@@ -389,39 +389,88 @@ async fn manifest_refusals_warn_and_budget_recovers() {
     // Spend the remaining budget through the raw call path so every attempt
     // is fenced, regardless of initial publication coalescing.
     loop {
-        let (rc, _, _) = client.call_with_headers_raw("noded", "noded.commands.set", &Default::default(), r#"["example.initial"]"#).await.unwrap();
-        if rc == 25 { break; }
+        let (rc, _, _) = client
+            .call_with_headers_raw(
+                "noded",
+                "noded.commands.set",
+                &Default::default(),
+                r#"["example.initial"]"#,
+            )
+            .await
+            .unwrap();
+        if rc == 25 {
+            break;
+        }
         assert_eq!(rc, 0);
     }
     // Subscribe after registration has settled: manifest recovery must emit
     // no register props invalidation.
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let watcher = bus::native_client::NodedClient::connect_anonymous(&url).await.unwrap();
-    watcher.call("noded", "noded.props.watch", serde_json::Value::Null).await.unwrap();
+    let watcher = bus::native_client::NodedClient::connect_anonymous(&url)
+        .await
+        .unwrap();
+    watcher
+        .call("noded", "noded.props.watch", serde_json::Value::Null)
+        .await
+        .unwrap();
     let mut changes = watcher.incoming_async().await.unwrap();
-    client.set_commands(vec![bus::CommandDescriptor::new("example.blocked", &[], "Example", true)]);
+    client.set_commands(vec![bus::CommandDescriptor::new(
+        "example.blocked",
+        &[],
+        "Example",
+        true,
+    )]);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if String::from_utf8_lossy(&capture.0.lock().unwrap()).contains("rc=\"25\"") { break; }
+            if String::from_utf8_lossy(&capture.0.lock().unwrap()).contains("rc=\"25\"") {
+                break;
+            }
             tokio::task::yield_now().await;
         }
-    }).await.unwrap();
-    client.set_commands(vec![bus::CommandDescriptor::new("example.newest", &[], "Example", true)]);
-    client.call("noded", "noded.ping", serde_json::Value::Null).await.unwrap();
-    assert_eq!(state.registry.read().await["maild"].info.meta["noded.registration_id"], incarnation);
-    assert!(tokio::time::timeout(Duration::from_millis(200), async {
-        loop {
-            let event = changes.recv().await.unwrap();
-            if event.command == "props.changed" { break; }
-        }
-    }).await.is_err());
+    })
+    .await
+    .unwrap();
+    client.set_commands(vec![bus::CommandDescriptor::new(
+        "example.newest",
+        &[],
+        "Example",
+        true,
+    )]);
+    client
+        .call("noded", "noded.ping", serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
+        state.registry.read().await["maild"].info.meta["noded.registration_id"],
+        incarnation
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                let event = changes.recv().await.unwrap();
+                if event.command == "props.changed" {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_err()
+    );
     tokio::time::pause();
     tokio::time::advance(super::super::commands::SET_WINDOW).await;
     tokio::time::resume();
-    client.set_commands(vec![bus::CommandDescriptor::new("example.newest", &[], "Example", true)]);
+    client.set_commands(vec![bus::CommandDescriptor::new(
+        "example.newest",
+        &[],
+        "Example",
+        true,
+    )]);
     wait_name(&state, "example.newest", true).await;
     assert!(!state.vouched_command("example.blocked").await);
-    assert_eq!(state.registry.read().await["maild"].info.meta["noded.registration_id"], incarnation);
+    assert_eq!(
+        state.registry.read().await["maild"].info.meta["noded.registration_id"],
+        incarnation
+    );
     watcher.close().await;
     client.set_commands(vec![bus::CommandDescriptor::new(
         "example@invalid",
@@ -511,23 +560,49 @@ async fn broker_limits_clear_sets_and_reregister_preserves_window() {
         assert_eq!(state.vouched_command("example.read").await, rc == "0");
     }
     for command in ["noded.register", "noded.deregister", "noded.register"] {
-        let request = BusMessage::new().with_header("command", command)
-            .with_header("from", "maild").with_header("to", "noded")
-            .with_header("type", "request").with_header("id", "register");
-        assert_eq!(raw_call(&mut sink, &mut stream, request, "register").await.get("rc"), Some("0"));
-        if command == "noded.deregister" { continue; }
-        let request = BusMessage::new().with_header("command", "noded.commands.set")
-            .with_header("to", "noded").with_header("id", "reset")
-            .with_header("type", "request").with_body("[]");
-        assert_eq!(raw_call(&mut sink, &mut stream, request, "reset").await.get("rc"), Some("25"));
+        let request = BusMessage::new()
+            .with_header("command", command)
+            .with_header("from", "maild")
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("id", "register");
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, request, "register")
+                .await
+                .get("rc"),
+            Some("0")
+        );
+        if command == "noded.deregister" {
+            continue;
+        }
+        let request = BusMessage::new()
+            .with_header("command", "noded.commands.set")
+            .with_header("to", "noded")
+            .with_header("id", "reset")
+            .with_header("type", "request")
+            .with_body("[]");
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, request, "reset")
+                .await
+                .get("rc"),
+            Some("25")
+        );
     }
     tokio::time::pause();
     tokio::time::advance(super::super::commands::SET_WINDOW).await;
     tokio::time::resume();
-    let request = BusMessage::new().with_header("command", "noded.commands.set")
-        .with_header("to", "noded").with_header("id", "expired")
-        .with_header("type", "request").with_body(r#"["example.read"]"#);
-    assert_eq!(raw_call(&mut sink, &mut stream, request, "expired").await.get("rc"), Some("0"));
+    let request = BusMessage::new()
+        .with_header("command", "noded.commands.set")
+        .with_header("to", "noded")
+        .with_header("id", "expired")
+        .with_header("type", "request")
+        .with_body(r#"["example.read"]"#);
+    assert_eq!(
+        raw_call(&mut sink, &mut stream, request, "expired")
+            .await
+            .get("rc"),
+        Some("0")
+    );
     assert!(state.vouched_command("example.read").await);
     sink.close().await.unwrap();
     task.abort();
