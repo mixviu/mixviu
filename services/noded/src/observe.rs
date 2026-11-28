@@ -914,9 +914,13 @@ fn projected_metadata_event(
         ),
     };
     EventBody {
-        class: projected
-            .as_ref()
-            .and_then(|p| p.reason.map(|_| "unrecognised")),
+        class: projected.as_ref().and_then(|p| {
+            if p.unlisted_identity {
+                Some("unlisted-identity")
+            } else {
+                p.reason.map(|_| "unrecognised")
+            }
+        }),
         reason: projected.as_ref().and_then(|p| p.reason),
         name_len: projected.as_ref().and_then(|p| p.name_len),
         to_sub_len: projected.as_ref().and_then(|p| p.to_sub_len),

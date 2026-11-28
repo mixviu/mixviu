@@ -1953,7 +1953,7 @@ mod tests {
             r.iter()
                 .find(|row| row["correlation_id"] == "example-forgery")
                 .unwrap()["from"],
-            "example-probe"
+            "svc-1"
         );
         assert!(
             !serde_json::to_string(&r)

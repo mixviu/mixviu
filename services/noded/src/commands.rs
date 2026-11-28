@@ -130,6 +130,7 @@ pub(super) const BROKER_CONTROL_VERBS: &[&str] = &[
     "noded.register",
     "noded.deregister",
     "noded.commands.set",
+    "noded.history.identities",
     "noded.ping",
     "noded.list",
     "noded.info",
@@ -168,6 +169,8 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
     "filesd",
     "provisiond",
     "sshm",
+    // Monitor origin preserves the identity, but this exact entry also honours
+    // its manifest commands. Removing it would change history behaviour.
     "mon",
 ];
 

@@ -5145,6 +5145,11 @@ async fn handle_noded_command(
                 state.observe.remove_owner(tx);
             }
             *service_name = Some(from.clone());
+            if history_projection::unlisted_identity(&from, origin, &state.registry.allowlist) {
+                tracing::warn!(
+                    "Registered identity is outside history_allowlist; history uses an opaque handle"
+                );
+            }
             tracing::info!("Service '{}' registered", from);
 
             let mut resp = respond("0");
@@ -5452,6 +5457,19 @@ async fn handle_noded_command(
             resp.set("command", "noded.inventory");
             resp.body = serde_json::to_string(&state.authority.load().posture.to_json())
                 .unwrap_or_else(|_| "{}".to_string());
+            let _ = tx.try_send(resp.to_wire());
+        }
+
+        "noded.history.identities" => {
+            let allowed = matches!(connection.identity,
+                bus::native_session::PeerIdentity::UnixPeer { uid, .. }
+                    if uid == unsafe { libc::geteuid() });
+            let mut resp = respond(if allowed { "0" } else { "10" });
+            resp.set("command", "noded.history.identities");
+            if allowed {
+                resp.body = serde_json::to_string(&state.registry.identity_map())
+                    .expect("identity map serializes");
+            }
             let _ = tx.try_send(resp.to_wire());
         }
 
@@ -6104,11 +6122,19 @@ fn reserved_task_name(name: &str) -> bool {
 }
 
 pub(crate) fn is_reserved_service_name(name: &str) -> bool {
-    reserved_broker_name(name) || reserved_task_name(name) || reserved_session_name(name)
+    reserved_broker_name(name)
+        || reserved_task_name(name)
+        || reserved_session_name(name)
+        || reserved_history_handle(name)
+}
+
+fn reserved_history_handle(name: &str) -> bool {
+    name.strip_prefix("svc-")
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_reserved_infrastructure_name(name: &str) -> bool {
-    reserved_broker_name(name) || reserved_task_name(name)
+    reserved_broker_name(name) || reserved_task_name(name) || reserved_history_handle(name)
 }
 
 fn valid_service_name(name: &str) -> bool {
@@ -8185,7 +8211,9 @@ pub(crate) mod tests {
             collision_canonical |= command_name == Some("noded.register")
                 && correlation == Some("collision-1")
                 && body["outcome"] == "rejected"
-                && body["from"] == "alice";
+                // Bob registered first; Alice owns the second boot handle.
+                && body["from"] == "svc-2"
+                && body["class"] == "unlisted-identity";
             failed_command_rejected |= correlation == Some("unknown-command-1")
                 && command_name == Some("unknown")
                 && body["reason"] == "unknown-verb"

@@ -15,9 +15,20 @@ pub(crate) const REASONS: &[&str] = &[
     "no-such-node",
     "oversize-name",
     "unregistered-source",
+    "unverified-peer",
 ];
 
+/// Shared history policy for warnings and snapshot handle allocation.
+pub(super) fn unlisted_identity(
+    name: &str,
+    origin: Origin,
+    allowlist: &std::collections::HashSet<String>,
+) -> bool {
+    origin == Origin::Client && !allowlist.contains(name)
+}
+
 struct KnownService {
+    handle: Option<String>,
     tx: mpsc::Sender<String>,
     has_manifest: bool,
     origin: Origin,
@@ -45,6 +56,7 @@ impl Names {
 /// All registry mutation paths (including session expiry) publish on guard
 /// drop, before unlocking. A closed channel stops vouching without a sweep.
 pub(crate) struct HistoryRegistry {
+    handles: std::sync::Mutex<HashMap<String, String>>,
     registry: RwLock<HashMap<String, ServiceEntry>>,
     pub(super) names: ArcSwap<Names>,
     // The single startup-only allowlist, shared through Registry's Arc.
@@ -55,8 +67,10 @@ impl HistoryRegistry {
         registry: HashMap<String, ServiceEntry>,
         allowlist: std::collections::HashSet<String>,
     ) -> Self {
-        let names = Self::snapshot(&registry, &allowlist);
+        let mut handles = HashMap::new();
+        let names = Self::snapshot(&registry, &allowlist, &mut handles);
         Self {
+            handles: std::sync::Mutex::new(handles),
             registry: RwLock::new(registry),
             names: ArcSwap::from_pointee(names),
             allowlist,
@@ -65,6 +79,7 @@ impl HistoryRegistry {
     fn snapshot(
         registry: &HashMap<String, ServiceEntry>,
         allowlist: &std::collections::HashSet<String>,
+        handles: &mut HashMap<String, String>,
     ) -> Names {
         let mut names = Names::default();
         for (service, entry) in registry {
@@ -74,6 +89,17 @@ impl HistoryRegistry {
             names.services.insert(
                 service.clone(),
                 KnownService {
+                    handle: if unlisted_identity(service, entry.origin, allowlist) {
+                        let next = handles.len() + 1;
+                        Some(
+                            handles
+                                .entry(service.clone())
+                                .or_insert_with(|| format!("svc-{next}"))
+                                .clone(),
+                        )
+                    } else {
+                        None
+                    },
                     tx: entry.tx.clone(),
                     has_manifest: !entry.commands.names.is_empty(),
                     origin: entry.origin,
@@ -91,6 +117,15 @@ impl HistoryRegistry {
             }
         }
         names
+    }
+    /// Only the operator command consumes this in-memory reverse map.
+    pub fn identity_map(&self) -> HashMap<String, String> {
+        self.handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(name, handle)| (handle.clone(), name.clone()))
+            .collect()
     }
     pub async fn read(&self) -> tokio::sync::RwLockReadGuard<'_, HashMap<String, ServiceEntry>> {
         self.registry.read().await
@@ -173,6 +208,7 @@ impl Drop for Write<'_> {
         self.owner.names.store(Arc::new(HistoryRegistry::snapshot(
             &self.guard,
             &self.owner.allowlist,
+            &mut self.owner.handles.lock().unwrap_or_else(|e| e.into_inner()),
         )));
     }
 }
@@ -185,6 +221,7 @@ pub(crate) struct Projector {
 
 #[derive(Default)]
 pub(crate) struct Projected {
+    pub unlisted_identity: bool,
     pub from: Option<String>,
     pub to: Option<String>,
     pub command: Option<String>,
@@ -195,31 +232,49 @@ pub(crate) struct Projected {
 
 impl Projector {
     /// The one local identity projection point, shared by sources and targets.
-    /// PR B adds provenance/allowlist handles here.
-    fn local_identity(&self, name: &str, names: &Names) -> Option<String> {
+    fn local_identity(
+        &self,
+        name: &str,
+        names: &Names,
+        unlisted: &mut bool,
+    ) -> Result<String, &'static str> {
         if name == "noded" {
-            return Some(name.to_owned());
+            return Ok(name.to_owned());
         }
-        let entry = names.services.get(name)?;
+        let entry = names.services.get(name).ok_or("unregistered-source")?;
         if entry.tx.is_closed() {
-            return None;
+            return Err("unregistered-source");
         }
         // Provenance comes from the creating broker path, never a prefix.
-        // PR B replaces only the Client arm with its handle policy.
         match entry.origin {
-            Origin::Logger | Origin::Monitor | Origin::Session | Origin::Bridge => {
-                Some(name.to_owned())
+            Origin::Logger | Origin::Monitor | Origin::Session => Ok(name.to_owned()),
+            Origin::Bridge => {
+                let peer = name.strip_prefix("bridge-").ok_or("unverified-peer")?;
+                let authority = self.authority.load();
+                match &authority.posture {
+                    crate::authority::Posture::Verified(a) if a.members_full.contains_key(peer) => {
+                        Ok(name.to_owned())
+                    }
+                    _ => Err("unverified-peer"),
+                }
             }
-            Origin::Client => Some(name.to_owned()),
+            Origin::Client => {
+                if let Some(handle) = &entry.handle {
+                    *unlisted = true;
+                    Ok(handle.clone())
+                } else {
+                    Ok(name.to_owned())
+                }
+            }
         }
     }
     /// Single component builder for destinations, replies and mesh sources.
-    /// PR B replaces the local registered-name arm here with opaque handles.
     fn address(
         &self,
         raw: &str,
         peer: Option<&str>,
         names: &Names,
+        unlisted: &mut bool,
     ) -> (String, Option<(&'static str, usize)>, Option<usize>) {
         let invalid = |reason| ("invalid-target".into(), Some((reason, raw.len())), None);
         if raw.len() > 253 {
@@ -270,14 +325,12 @@ impl Projector {
         if service == "noded" {
             return (format!("{node}.bus"), None, sub);
         }
-        if let Some(identity) = self.local_identity(service, names) {
-            return (identity, None, sub);
-        }
-        (
-            "unknown-target".into(),
-            Some(("no-such-service", service.len())),
-            sub,
-        )
+        let reason = match self.local_identity(service, names, unlisted) {
+            Ok(identity) => return (identity, None, sub),
+            Err("unverified-peer") => "unverified-peer",
+            Err(_) => "no-such-service",
+        };
+        ("unknown-target".into(), Some((reason, service.len())), sub)
     }
 
     pub fn project(&self, observation: &Observation<'_>) -> Projected {
@@ -289,11 +342,13 @@ impl Projector {
             && observation.message.get("type") != Some("response")
             && let Some(raw) = observation.message.from_addr()
         {
-            result.from = self.local_identity(raw, &names);
-            if result.from.is_none() {
-                result.from = Some("unknown-target".into());
-                result.reason = Some("unregistered-source");
-                result.name_len = Some(raw.len());
+            match self.local_identity(raw, &names, &mut result.unlisted_identity) {
+                Ok(identity) => result.from = Some(identity),
+                Err(reason) => {
+                    result.from = Some("unknown-target".into());
+                    result.reason = Some(reason);
+                    result.name_len = Some(raw.len());
+                }
             }
         }
         if observation.direction == ObserveDirection::MeshIn
@@ -313,7 +368,7 @@ impl Projector {
                             None,
                         )
                     } else {
-                        self.address(raw, peer, &names)
+                        self.address(raw, peer, &names, &mut result.unlisted_identity)
                     };
                 if let Some((reason, len)) = issue {
                     result.reason = Some(reason);
@@ -330,7 +385,8 @@ impl Projector {
             } else {
                 None
             };
-            let (value, issue, sub) = self.address(raw, peer, &names);
+            let (value, issue, sub) =
+                self.address(raw, peer, &names, &mut result.unlisted_identity);
             result.to = Some(value);
             result.to_sub_len = sub;
             if let Some((reason, len)) = issue {
