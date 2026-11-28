@@ -3,6 +3,83 @@ use super::super::history_projection::Projector;
 use super::*;
 use crate::observe::{Direction, Observation, Outcome};
 
+#[tokio::test]
+async fn configured_identities_are_opaque_in_every_local_slot() {
+    let (state, _rx) = fixture().await;
+    let template = state.registry.read().await["maild"].clone();
+    for index in 0..128 {
+        // Includes client lookalikes; provenance, never spelling, decides.
+        let name = if index == 0 { "t0-x".to_owned() } else { format!("blobd-example{index}") };
+        state.registry.write().await.insert(name.clone(), template.clone());
+        let handle = state.registry.identity_map().into_iter().find(|(_, n)| n == &name).unwrap().0;
+        for kind in ["request", "response"] {
+            for target in [name.clone(), format!("sub.{name}.alpha.bus")] {
+                let msg = BusMessage::new().with_header("type", kind)
+                    .with_header("from", &name).with_header("to", &target)
+                    .with_header("command", "example.read");
+                let row = observed_row(&state, &msg);
+                assert_eq!(row["from"], handle);
+                assert_eq!(row["to"], handle);
+                assert_eq!(row["class"], "unlisted-identity");
+                assert!(!row.to_string().contains(&name));
+            }
+        }
+        state.registry.write().await.remove(&name);
+        state.registry.write().await.insert(name.clone(), template.clone());
+        assert_eq!(state.registry.identity_map()[&handle], name);
+    }
+    let fresh = super::super::history_projection::HistoryRegistry::new(
+        HashMap::from([("blobd-restart".into(), template)]), Default::default());
+    assert_eq!(fresh.identity_map(), HashMap::from([("svc-1".into(), "blobd-restart".into())]));
+}
+
+#[tokio::test]
+async fn allowlist_replaces_defaults_and_origins_remain_verbatim() {
+    let (state, _rx) = fixture().await;
+    let template = state.registry.read().await["maild"].clone();
+    for allowlist in [super::super::commands::allowlist(None).unwrap(), std::collections::HashSet::from(["example-added".into()])] {
+        let registry = Arc::new(super::super::history_projection::HistoryRegistry::new(
+            HashMap::new(), allowlist.clone()));
+        let projector = Projector { registry: registry.clone(), authority: state.authority.clone(), node: "alpha".into() };
+        for name in super::super::commands::DEFAULT_ALLOWLIST.iter().copied().chain(["example-added", "blobd-instance"]) {
+            registry.write().await.insert(name.into(), template.clone());
+            let msg = BusMessage::new().with_header("from", name).with_header("to", name);
+            let p = projector.project(&Observation::canonical(Direction::Local, Outcome::Delivered, &msg, None));
+            assert_eq!(p.unlisted_identity, !allowlist.contains(name));
+            if allowlist.contains(name) { assert_eq!(p.from.as_deref(), Some(name)); }
+        }
+        for (name, origin) in [("log-observe-123", super::super::Origin::Logger), ("mon", super::super::Origin::Monitor), ("t0-example", super::super::Origin::Session), ("bridge-example", super::super::Origin::Bridge)] {
+            let mut entry = template.clone();
+            entry.origin = origin;
+            registry.write().await.insert(name.into(), entry);
+            let msg = BusMessage::new().with_header("from", name).with_header("to", name);
+            let p = projector.project(&Observation::canonical(Direction::Local, Outcome::Delivered, &msg, None));
+            assert_eq!(p.from.as_deref(), Some(name));
+            assert!(!p.unlisted_identity);
+        }
+    }
+}
+
+#[tokio::test]
+async fn identity_map_requires_kernel_local_operator_and_history_omits_body() {
+    let (state, _rx) = fixture().await;
+    let template = state.registry.read().await["maild"].clone();
+    state.registry.write().await.insert("blobd-example".into(), template);
+    let owner = unsafe { libc::geteuid() };
+    for identity in [bus::native_session::PeerIdentity::UnixPeer { uid: owner, pid: 1 }, bus::native_session::PeerIdentity::UnixPeer { uid: owner.wrapping_add(1), pid: 1 }, Default::default()] {
+        let allowed = matches!(identity, bus::native_session::PeerIdentity::UnixPeer { uid, .. } if uid == owner);
+        let connection = bus::native_session::PeerContext { identity, ..Default::default() };
+        let msg = BusMessage::new().with_header("command", "noded.history.identities").with_header("from", "maild");
+        let (tx, mut rx) = mpsc::channel(4);
+        super::super::handle_noded_command(&msg, &tx, &state, &mut None, "example", &connection, &mut Outcome::BrokerHandled).await;
+        let reply = bus_mod::parse(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(reply.get("rc"), Some(if allowed { "0" } else { "10" }));
+        assert_eq!(reply.body.contains("blobd-example"), allowed);
+        assert!(!observed_row(&state, &reply).to_string().contains("blobd-example"));
+        assert_eq!(observed_row(&state, &msg)["command"], "noded.history.identities");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "load measurement"]
 async fn history_observe_load() {
@@ -234,7 +311,7 @@ async fn only_tokened_logger_subscription_projects_on_shared_broker() {
                 let message = logger_incoming.recv().await.unwrap();
                 if message.command == "noded.observe.event" {
                     let row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
-                    if row["from"] == "example-observer"
+                    if row["from"] == "svc-1"
                         && row["message_type"] == "request"
                         && matches!(
                             row["command"].as_str(),

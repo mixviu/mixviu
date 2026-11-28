@@ -221,6 +221,8 @@ injects them (see [Reserved commands](#reserved-commands--what-the-runtime-injec
 
 ## Service-name derivation
 
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive one from an account, customer, mailbox or domain.
+
 The Bus service name is the `<svc>` the citizen registers under and the target
 others `send` to. It comes from `--name`, falling back to the **script's file
 stem**:

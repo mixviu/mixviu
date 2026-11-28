@@ -1,5 +1,35 @@
 # Bus history
 
+## Identity handles
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive one from an account, customer, mailbox or domain.
+
+History prints the broker-fixed `noded`, tokened logger and monitor, broker-issued
+sessions and authenticated admitted bridges verbatim, using stored registration
+origin rather than a name pattern. Other local registered identities stay verbatim
+only when in `noded.history_allowlist` (the existing node configuration key).
+Its shipped defaults are `maild webd dnsd blobd toolsd filesd provisiond sshm mon`;
+an explicit list replaces them. Unlisted client registration warns but succeeds.
+
+Every other registered local identity becomes `svc-<n>`, allocated from a per-boot
+counter, in both source and target slots, including replies. Rows carry
+`class: "unlisted-identity"`; any command or address diagnostic still carries its
+fixed `reason` and capped length. This class takes precedence over `unrecognised`
+when both apply. Live observers remain raw; routing and delivery use real names.
+
+`noded.history.identities` returns a JSON object mapping handles to real names.
+It requires a kernel-authenticated Unix connection with the broker's effective
+UID; TCP, mesh and other UIDs receive rc 10. The query itself enters history,
+but its response body never does. The map stays in memory until broker exit,
+including disconnected identities, so reconnecting a name keeps its handle.
+A new broker starts again at `svc-1`; interpret handles within the existing
+`logger_start` gap epoch, never across boots.
+
+Authenticated peers can still assert session-shaped names paired with their
+authenticated node. Such assertions are not local principals. A service reachable
+only by a session identity cannot vouch commands: manifest honouring requires an
+exact allowlisted identity. Both limitations remain tracked for follow-up.
+
 ## History projection
 
 Only broker-vouched names appear verbatim in history. Before a metadata row

@@ -77,6 +77,7 @@ pub(super) const BROKER_CONTROL_VERBS: &[&str] = &[
     "noded.register",
     "noded.deregister",
     "noded.commands.set",
+    "noded.history.identities",
     "noded.ping",
     "noded.list",
     "noded.info",

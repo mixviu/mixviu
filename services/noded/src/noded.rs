@@ -5136,6 +5136,9 @@ async fn handle_noded_command(
                 state.observe.remove_owner(tx);
             }
             *service_name = Some(from.clone());
+            if origin == Origin::Client && !state.registry.allowlist.contains(&from) {
+                tracing::warn!("Registered identity is outside history_allowlist; history uses an opaque handle");
+            }
             tracing::info!("Service '{}' registered", from);
 
             let mut resp = respond("0");
@@ -5426,6 +5429,18 @@ async fn handle_noded_command(
             resp.set("command", "noded.inventory");
             resp.body = serde_json::to_string(&state.authority.load().posture.to_json())
                 .unwrap_or_else(|_| "{}".to_string());
+            let _ = tx.try_send(resp.to_wire());
+        }
+
+        "noded.history.identities" => {
+            let allowed = matches!(connection.identity,
+                bus::native_session::PeerIdentity::UnixPeer { uid, .. }
+                    if uid == unsafe { libc::geteuid() });
+            let mut resp = respond(if allowed { "0" } else { "10" });
+            resp.set("command", "noded.history.identities");
+            if allowed {
+                resp.body = serde_json::to_string(&state.registry.identity_map()).expect("identity map serializes");
+            }
             let _ = tx.try_send(resp.to_wire());
         }
 
