@@ -232,14 +232,14 @@ impl Projector {
         }
         // Provenance comes from the creating broker path, never a prefix.
         match entry.origin {
-            Origin::Logger | Origin::Monitor | Origin::Session => {
-                Some(name.to_owned())
-            }
+            Origin::Logger | Origin::Monitor | Origin::Session => Some(name.to_owned()),
             Origin::Bridge => {
                 let peer = name.strip_prefix("bridge-")?;
                 let authority = self.authority.load();
                 match &authority.posture {
-                    crate::authority::Posture::Verified(a) if a.members_full.contains_key(peer) => Some(name.to_owned()),
+                    crate::authority::Posture::Verified(a) if a.members_full.contains_key(peer) => {
+                        Some(name.to_owned())
+                    }
                     _ => None,
                 }
             }
