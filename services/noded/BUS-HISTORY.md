@@ -68,10 +68,9 @@ automatically, alongside its existing HELP implementation. Reconnect registers
 again and republishes. An old broker's unknown-verb rc 10 is logged once at debug
 per connection; registration and serving continue.
 Other non-zero manifest return codes warn once per rc per connection. On rc 25,
-the publisher marks its set dirty, registers again with the original authenticated
-register body, then republishes current names. Refusals 20–24 and 26 are not
-retried. Recovery is bounded so a broker repeatedly returning 25 cannot cause
-an automatic registration loop; a later publication may attempt recovery again.
+the publisher marks its names dirty and republishes the newest names at the next
+`set_commands` or `set_command_names` call. It never re-registers for a manifest
+refusal. There is no automatic retry timer. Refusals 20–24 and 26 are not retried.
 
 Every refusal clears the previous manifest:
 
@@ -83,7 +82,7 @@ Every refusal clears the previous manifest:
 | 22 | A name exceeds 64 bytes |
 | 23 | A name exceeds six dot-separated segments |
 | 24 | Empty segment or character outside `[A-Za-z0-9_]`, including `@` |
-| 25 | More than 16 sets per registration, including refused attempts |
+| 25 | More than 64 admitted attempts in the last 60 seconds for this connection and name |
 | 26 | No current registration owned by this connection |
 
 Decoding happens outside the registry lock. The byte cap is
@@ -91,7 +90,13 @@ Decoding happens outside the registry lock. The byte cap is
 byte, quotes, commas and brackets. Whitespace consumes the same wire budget.
 The decoder stops at element 513 without allocating that name. Return-code
 precedence remains ownership, set budget, then decoding and name limits.
-A fresh registration resets the budget.
+The sliding window admits at most 64 attempts per 60 seconds, including malformed
+sets; over-budget refusals do not extend the window. This gives reload coalescing
+(typically at most three sets per burst) ample headroom while bounding loops.
+Budgets are keyed by transport channel and registered name, independently of the
+registry entry: re-register, deregister and alias round-trips cannot reset them.
+Expired timestamps and closed-channel buckets are pruned on the next set. A real
+reconnect uses a new channel and gets a fresh budget.
 Deregister, connection loss and replacement of a registration remove its set.
 There is no manifest relay across bridges.
 

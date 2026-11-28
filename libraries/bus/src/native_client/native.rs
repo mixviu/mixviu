@@ -479,7 +479,6 @@ fn classify_registration_rejection(body: &str) -> RegistrationRejectionKind {
 #[derive(Default)]
 struct ManifestState {
     dirty: bool,
-    registration_body: String,
     names: Vec<String>,
     identity: Option<String>,
     generation: u64,
@@ -550,7 +549,7 @@ impl ManifestPublisher {
         let task = tokio::spawn(async move {
             let mut warned = std::collections::HashSet::new();
             let mut serial = 0u64;
-            while let Some((mut generation, identity, mut body)) = rx.recv().await {
+            while let Some((generation, identity, body)) = rx.recv().await {
                 // Drop stale updates before contending for the socket.
                 if reader_state
                     .lock()
@@ -560,56 +559,7 @@ impl ManifestPublisher {
                 {
                     continue;
                 }
-                for attempt in 0..2 {
-                    let recovery = {
-                        let state = reader_state.lock().expect("manifest lock poisoned");
-                        if state.generation != generation
-                            || state.identity.as_ref() != Some(&identity)
-                        {
-                            break;
-                        }
-                        state.dirty.then(|| state.registration_body.clone())
-                    };
-                    if let Some(registration_body) = recovery {
-                        serial += 1;
-                        let request = BusMessage::new()
-                            .with_header("command", "noded.register")
-                            .with_header("from", &identity)
-                            .with_header("to", "noded")
-                            .with_header("type", "request")
-                            .with_body(&registration_body);
-                        let Some(reply) = Self::exchange(
-                            &sink,
-                            &pending,
-                            request,
-                            format!("manifest-register-{serial}"),
-                            &reader_state,
-                            generation,
-                        )
-                        .await
-                        else {
-                            break;
-                        };
-                        if reply
-                            .get("rc")
-                            .and_then(|rc| rc.parse::<u8>().ok())
-                            .is_none_or(|rc| rc >= crate::RC_ERROR)
-                        {
-                            let rc = reply.get("rc").unwrap_or("invalid");
-                            if warned.insert(format!("register:{rc}")) {
-                                tracing::warn!(rc, "manifest recovery registration refused");
-                            }
-                            break;
-                        }
-                        let mut state = reader_state.lock().expect("manifest lock poisoned");
-                        if state.generation != generation {
-                            break;
-                        }
-                        state.generation += 1;
-                        generation = state.generation;
-                        state.dirty = false;
-                        body = serde_json::to_string(&state.names).expect("names serialize");
-                    }
+                {
                     // Avoid contending for the sink for an already-stale set.
                     if reader_state
                         .lock()
@@ -617,7 +567,7 @@ impl ManifestPublisher {
                         .generation
                         != generation
                     {
-                        break;
+                        continue;
                     }
                     serial += 1;
                     let request = BusMessage::new()
@@ -640,7 +590,7 @@ impl ManifestPublisher {
                         if state.generation == generation {
                             state.dirty = true;
                         }
-                        break;
+                        continue;
                     };
                     let rc = reply.get("rc").unwrap_or("invalid");
                     if rc == "10" {
@@ -655,16 +605,13 @@ impl ManifestPublisher {
                         if state.generation == generation {
                             state.dirty = false;
                         }
-                        break;
+                        continue;
                     }
                     let mut state = reader_state.lock().expect("manifest lock poisoned");
                     if state.generation != generation {
-                        break;
+                        continue;
                     }
                     state.dirty = true;
-                    if attempt == 1 {
-                        break;
-                    } // A broken broker cannot cause a retry loop.
                 }
             }
         });
@@ -1579,11 +1526,6 @@ impl NodedClient {
             self.request_message(message, RESPONSE_TIMEOUT).await?;
         if rc < crate::RC_ERROR {
             if let Some(manifest) = &self.manifest {
-                manifest
-                    .state
-                    .lock()
-                    .expect("manifest lock poisoned")
-                    .registration_body = request_body.to_owned();
                 manifest.registered(Some(name.to_owned()));
             }
             return Ok(());
@@ -2619,7 +2561,6 @@ mod native_ingress_regression_tests {
                 names: vec!["example.read".into()],
                 identity: Some("example".into()),
                 generation: 1,
-                registration_body: String::new(),
             })),
             tx,
             task: tokio::spawn(async {}).abort_handle(),
@@ -2773,7 +2714,7 @@ mod native_ingress_regression_tests {
             .await
             .unwrap();
             client.set_commands(descriptors.clone());
-            for command in ["noded.register", "noded.commands.set"] {
+            for command in ["noded.commands.set"] {
                 let message = received.recv().await.unwrap();
                 let Message::Text(wire) = message else {
                     panic!("text request")
@@ -2781,8 +2722,7 @@ mod native_ingress_regression_tests {
                 let request = crate::parse(&wire).unwrap();
                 assert_eq!(request.command_name(), Some(command));
                 if command == "noded.commands.set" {
-                    // Recovery registration also clears dirty. Re-arm here to
-                    // independently prove the final-reply transition.
+                    // Independently prove the final-reply transition.
                     client
                         .manifest
                         .as_ref()

@@ -575,6 +575,7 @@ struct AppState {
     /// exactly that member's session (the §5.5 membership-recheck teardown).
     /// Populated on successful proof in every posture, before registration.
     /// Unix and unauthenticated sessions need no key revocation tracking.
+    manifest_budgets: Arc<std::sync::Mutex<commands::Budgets>>,
     live_sessions: Arc<RwLock<HashMap<String, GatedSession>>>,
 }
 
@@ -1292,6 +1293,7 @@ async fn serve(
         frame_policy,
         wg_bound,
         challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
+        manifest_budgets: Default::default(),
         live_sessions: Arc::new(RwLock::new(HashMap::new())),
     };
     state.observe.set_projector(history_projection::Projector {
@@ -5154,7 +5156,14 @@ async fn handle_noded_command(
                 .filter(|entry| entry.same_channel(tx));
             let rc = match entry {
                 // Decode outside the lock, but report ownership then budget then decode errors.
-                Some(entry) => entry.commands.replace_decoded(decoded),
+                Some(entry) => {
+                    if state.manifest_budgets.lock().expect("budget lock poisoned").admit(tx, service_name.as_deref().expect("owned name")) {
+                        entry.commands.replace_decoded(decoded)
+                    } else {
+                        entry.commands.names.clear();
+                        "25"
+                    }
+                },
                 None => "26",
             };
             let mut response = respond(rc);
@@ -7187,7 +7196,8 @@ pub(crate) mod tests {
             frame_policy: config::node::AdmissionMode::Observe,
             wg_bound: true,
             challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
-            live_sessions: Arc::new(RwLock::new(HashMap::new())),
+            manifest_budgets: Default::default(),
+        live_sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 

@@ -2,6 +2,43 @@
 //! Broker-held manifests. Validation never retains a partially accepted set.
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
 use std::collections::HashSet;
+use std::collections::VecDeque;
+use tokio::time::{Duration, Instant};
+
+pub(super) const SET_LIMIT: usize = 64;
+pub(super) const SET_WINDOW: Duration = Duration::from_secs(60);
+
+// Retained independently of registry entries: deregister and alias round-trips
+// on the same channel cannot mint a fresh window. Idle/closed buckets are pruned.
+#[derive(Default)]
+pub(super) struct Budgets(Vec<Bucket>);
+
+struct Bucket {
+    channel: tokio::sync::mpsc::Sender<String>,
+    identity: String,
+    times: VecDeque<Instant>,
+}
+
+impl Budgets {
+    pub fn admit(&mut self, tx: &tokio::sync::mpsc::Sender<String>, name: &str) -> bool {
+        let now = Instant::now();
+        self.0.retain_mut(|bucket| {
+            while bucket.times.front().is_some_and(|t| now.duration_since(*t) >= SET_WINDOW) {
+                bucket.times.pop_front();
+            }
+            !bucket.channel.is_closed() && !bucket.times.is_empty()
+        });
+        let index = self.0.iter().position(|b| b.channel.same_channel(tx) && b.identity == name);
+        let index = index.unwrap_or_else(|| {
+            self.0.push(Bucket { channel: tx.clone(), identity: name.to_owned(), times: VecDeque::new() });
+            self.0.len() - 1
+        });
+        let times = &mut self.0[index].times;
+        if times.len() == SET_LIMIT { return false; }
+        times.push_back(now);
+        true
+    }
+}
 
 // 512 strings: 64 ASCII bytes each, worst-case six-byte JSON Unicode escapes,
 // two quotes and one comma per string, plus the brackets (last comma omitted).
@@ -135,10 +172,7 @@ impl Manifest {
     }
     pub fn replace_decoded(&mut self, decoded: Result<Vec<String>, &'static str>) -> &'static str {
         self.names.clear();
-        if self.sets >= 16 {
-            return "25";
-        }
-        self.sets += 1;
+        self.sets = self.sets.saturating_add(1);
         let names = match decoded {
             Ok(names) => names,
             Err(rc) => return rc,
@@ -177,6 +211,23 @@ pub(super) fn allowlist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn sliding_window_expires_attempts_individually() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let mut budgets = Budgets::default();
+        assert!(budgets.admit(&tx, "example"));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 1..SET_LIMIT { assert!(budgets.admit(&tx, "example")); }
+        assert!(!budgets.admit(&tx, "example"));
+        tokio::time::advance(SET_WINDOW - Duration::from_secs(1)).await;
+        assert!(budgets.admit(&tx, "example"));
+        assert!(!budgets.admit(&tx, "example"));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(budgets.admit(&tx, "example"));
+        let (other, _rx) = tokio::sync::mpsc::channel(1);
+        assert!(budgets.admit(&other, "example"));
+    }
 
     #[test]
     fn control_verbs_cover_declared_noded_manifest_and_dispatch() {
@@ -281,12 +332,5 @@ mod tests {
             assert_eq!(manifest.replace(&names.to_string()), rc);
             assert!(manifest.names.is_empty());
         }
-        let mut manifest = Manifest::default();
-        for _ in 0..16 {
-            assert_eq!(manifest.replace(r#"["example.read"]"#), "0");
-        }
-        assert_eq!(manifest.replace("[]"), "25");
-        assert!(manifest.names.is_empty());
-        assert_eq!(manifest.replace("[]"), "25");
     }
 }
