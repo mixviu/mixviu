@@ -5157,13 +5157,18 @@ async fn handle_noded_command(
             let rc = match entry {
                 // Decode outside the lock, but report ownership then budget then decode errors.
                 Some(entry) => {
-                    if state.manifest_budgets.lock().expect("budget lock poisoned").admit(tx, service_name.as_deref().expect("owned name")) {
+                    if state
+                        .manifest_budgets
+                        .lock()
+                        .expect("budget lock poisoned")
+                        .admit(tx, service_name.as_deref().expect("owned name"))
+                    {
                         entry.commands.replace_decoded(decoded)
                     } else {
                         entry.commands.names.clear();
                         "25"
                     }
-                },
+                }
                 None => "26",
             };
             let mut response = respond(rc);
@@ -7197,7 +7202,7 @@ pub(crate) mod tests {
             wg_bound: true,
             challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
             manifest_budgets: Default::default(),
-        live_sessions: Arc::new(RwLock::new(HashMap::new())),
+            live_sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 

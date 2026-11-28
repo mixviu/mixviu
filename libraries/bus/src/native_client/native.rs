@@ -2714,14 +2714,14 @@ mod native_ingress_regression_tests {
             .await
             .unwrap();
             client.set_commands(descriptors.clone());
-            for command in ["noded.commands.set"] {
+            {
                 let message = received.recv().await.unwrap();
                 let Message::Text(wire) = message else {
                     panic!("text request")
                 };
                 let request = crate::parse(&wire).unwrap();
-                assert_eq!(request.command_name(), Some(command));
-                if command == "noded.commands.set" {
+                assert_eq!(request.command_name(), Some("noded.commands.set"));
+                {
                     // Independently prove the final-reply transition.
                     client
                         .manifest
@@ -2732,8 +2732,7 @@ mod native_ingress_regression_tests {
                         .unwrap()
                         .dirty = true;
                 }
-                let response = BusMessage::new()
-                    .with_header("rc", if command == "noded.register" { "0" } else { rc });
+                let response = BusMessage::new().with_header("rc", rc);
                 client
                     .pending
                     .lock()

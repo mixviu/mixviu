@@ -23,18 +23,31 @@ impl Budgets {
     pub fn admit(&mut self, tx: &tokio::sync::mpsc::Sender<String>, name: &str) -> bool {
         let now = Instant::now();
         self.0.retain_mut(|bucket| {
-            while bucket.times.front().is_some_and(|t| now.duration_since(*t) >= SET_WINDOW) {
+            while bucket
+                .times
+                .front()
+                .is_some_and(|t| now.duration_since(*t) >= SET_WINDOW)
+            {
                 bucket.times.pop_front();
             }
             !bucket.channel.is_closed() && !bucket.times.is_empty()
         });
-        let index = self.0.iter().position(|b| b.channel.same_channel(tx) && b.identity == name);
+        let index = self
+            .0
+            .iter()
+            .position(|b| b.channel.same_channel(tx) && b.identity == name);
         let index = index.unwrap_or_else(|| {
-            self.0.push(Bucket { channel: tx.clone(), identity: name.to_owned(), times: VecDeque::new() });
+            self.0.push(Bucket {
+                channel: tx.clone(),
+                identity: name.to_owned(),
+                times: VecDeque::new(),
+            });
             self.0.len() - 1
         });
         let times = &mut self.0[index].times;
-        if times.len() == SET_LIMIT { return false; }
+        if times.len() == SET_LIMIT {
+            return false;
+        }
         times.push_back(now);
         true
     }
@@ -218,7 +231,9 @@ mod tests {
         let mut budgets = Budgets::default();
         assert!(budgets.admit(&tx, "example"));
         tokio::time::advance(Duration::from_secs(1)).await;
-        for _ in 1..SET_LIMIT { assert!(budgets.admit(&tx, "example")); }
+        for _ in 1..SET_LIMIT {
+            assert!(budgets.admit(&tx, "example"));
+        }
         assert!(!budgets.admit(&tx, "example"));
         tokio::time::advance(SET_WINDOW - Duration::from_secs(1)).await;
         assert!(budgets.admit(&tx, "example"));
