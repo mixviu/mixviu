@@ -512,6 +512,7 @@ struct AppState {
     reload_to_drop_ms: Arc<std::sync::Mutex<Option<u64>>>,
     d2_seed: Option<mesh::seed::D2Seed>,
     peer_context: bus::native_session::PeerContext,
+    manifest_channel: Option<String>,
     sessions: Arc<tokio::sync::Mutex<session::Sessions>>,
     protected_responses: Arc<AtomicBool>,
     native_session_endpoint: Option<PathBuf>,
@@ -1259,6 +1260,7 @@ async fn serve(
         reload_to_drop_ms: Default::default(),
         d2_seed,
         peer_context: Default::default(),
+        manifest_channel: None,
         session_admission: SessionAdmission::default(),
         sessions: Arc::new(tokio::sync::Mutex::new(
             session::Sessions::with_grant_limit(pending_grants_per_parent),
@@ -2795,11 +2797,12 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
     // for topic operations when the peer has not called `noded.register`.
     // Dies with the connection; not federated.
     let anon_id = subscription::synth_anon_id();
+    let broker_connection = next_broker_connection(state.broker_epoch);
+    state.manifest_channel = Some(broker_connection.clone());
     let _manifest_budget = commands::ConnectionBudget {
         budgets: state.manifest_budgets.clone(),
-        channel: anon_id.clone(),
+        channel: broker_connection.clone(),
     };
-    let broker_connection = next_broker_connection(state.broker_epoch);
     let mut service_name: Option<String> = None;
 
     // SPEC 13 §9a (2-c-2b) — the per-session admission record, folded from each
@@ -5165,7 +5168,9 @@ async fn handle_noded_command(
                         .manifest_budgets
                         .lock()
                         .expect("budget lock poisoned")
-                        .admit(anon_id)
+                        // Direct handler tests have no socket; real transports
+                        // always supply their broker-assigned connection ID.
+                        .admit(state.manifest_channel.as_deref().unwrap_or(anon_id))
                     {
                         entry.commands.replace_decoded(decoded)
                     } else {
@@ -7172,6 +7177,7 @@ pub(crate) mod tests {
             reload_to_drop_ms: Default::default(),
             d2_seed: None,
             peer_context: Default::default(),
+            manifest_channel: None,
             session_admission: SessionAdmission::default(),
             sessions: Default::default(),
             protected_responses: Default::default(),

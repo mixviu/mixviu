@@ -620,7 +620,7 @@ async fn rename_churn_shares_one_channel_budget_and_teardown_removes_it() {
     let (url, task) = broker(state.clone()).await;
     let (mut sink, mut stream) = raw_connect(&url).await;
     for index in 0..68 {
-        raw_register(&mut sink, &mut stream, &format!("example.{index}")).await;
+        raw_register(&mut sink, &mut stream, &format!("example-{index}")).await;
         let set = BusMessage::new()
             .with_header("command", "noded.commands.set")
             .with_header("to", "noded")

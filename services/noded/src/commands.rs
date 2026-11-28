@@ -7,7 +7,7 @@ use tokio::time::{Duration, Instant};
 pub(super) const SET_LIMIT: usize = 64;
 pub(super) const SET_WINDOW: Duration = bus::MANIFEST_SET_WINDOW;
 
-/// One bucket per transport's broker-generated anonymous ID, never a service name.
+/// One bucket per broker-generated connection ID, never a service name.
 #[derive(Default)]
 pub(super) struct Budgets(HashMap<String, VecDeque<Instant>>);
 
