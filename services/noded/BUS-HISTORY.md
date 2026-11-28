@@ -68,9 +68,18 @@ automatically, alongside its existing HELP implementation. Reconnect registers
 again and republishes. An old broker's unknown-verb rc 10 is logged once at debug
 per connection; registration and serving continue.
 Other non-zero manifest return codes warn once per rc per connection. On rc 25,
-the publisher marks its names dirty and republishes the newest names at the next
-`set_commands` or `set_command_names` call. It never re-registers for a manifest
-refusal. There is no automatic retry timer. Refusals 20–24 and 26 are not retried.
+the publisher marks its names dirty and schedules one republish of the newest
+names 60 seconds after the refusal, conservatively allowing the window to expire.
+An earlier `set_commands` or `set_command_names` publication cancels that timer.
+There is at most one pending retry per connection. If a retry receives rc 25,
+it schedules one more after another full 60 seconds; there is no immediate loop.
+It never re-registers for a manifest refusal. Refusals 20–24 and 26 are not retried.
+
+Clients from before this change still re-register on rc 25, costing a false
+restart per recovery attempt. Upgrade those clients: a gold ships client and
+broker together and restarts services. This only affects a surviving old process
+already sending more than 64 sets per minute. Register incarnation semantics
+(`noded.registration_id` and register props changes) remain unchanged.
 
 Every refusal clears the previous manifest:
 
@@ -82,7 +91,7 @@ Every refusal clears the previous manifest:
 | 22 | A name exceeds 64 bytes |
 | 23 | A name exceeds six dot-separated segments |
 | 24 | Empty segment or character outside `[A-Za-z0-9_]`, including `@` |
-| 25 | More than 64 admitted attempts in the last 60 seconds for this connection and name |
+| 25 | More than 64 admitted attempts in the last 60 seconds for this connection |
 | 26 | No current registration owned by this connection |
 
 Decoding happens outside the registry lock. The byte cap is
@@ -93,10 +102,14 @@ precedence remains ownership, set budget, then decoding and name limits.
 The sliding window admits at most 64 attempts per 60 seconds, including malformed
 sets; over-budget refusals do not extend the window. This gives reload coalescing
 (typically at most three sets per burst) ample headroom while bounding loops.
-Budgets are keyed by transport channel and registered name, independently of the
-registry entry: re-register, deregister and alias round-trips cannot reset them.
-Expired timestamps and closed-channel buckets are pruned on the next set. A real
-reconnect uses a new channel and gets a fresh budget.
+Budgets use a map keyed only by the broker-generated transport connection ID,
+independently of the registry entry: re-register, deregister, rename churn and
+alias round-trips cannot reset them. Expired timestamps are pruned on that
+channel's next set; teardown removes its bucket even without another set.
+There is at most one bucket per live channel. Accepted trade-off: a real
+reconnect uses a new channel and gets a fresh budget, allowing legitimate
+supervised restarts to publish immediately. Reconnect churn is not rate-limited
+by this manifest budget.
 Deregister, connection loss and replacement of a registration remove its set.
 There is no manifest relay across bridges.
 

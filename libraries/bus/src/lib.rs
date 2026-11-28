@@ -22,6 +22,9 @@ mod protocol;
 pub mod service_info;
 pub use protocol::*;
 
+/// Conservative retry delay after rc 25; shared with the broker's sliding window.
+pub const MANIFEST_SET_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Manifest limits in broker return-code precedence order.
 pub const MAX_MANIFEST_NAMES: usize = 512;
 pub const MAX_MANIFEST_NAME_BYTES: usize = 64;

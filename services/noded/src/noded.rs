@@ -2795,6 +2795,10 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
     // for topic operations when the peer has not called `noded.register`.
     // Dies with the connection; not federated.
     let anon_id = subscription::synth_anon_id();
+    let _manifest_budget = commands::ConnectionBudget {
+        budgets: state.manifest_budgets.clone(),
+        channel: anon_id.clone(),
+    };
     let broker_connection = next_broker_connection(state.broker_epoch);
     let mut service_name: Option<String> = None;
 
@@ -5161,7 +5165,7 @@ async fn handle_noded_command(
                         .manifest_budgets
                         .lock()
                         .expect("budget lock poisoned")
-                        .admit(tx, service_name.as_deref().expect("owned name"))
+                        .admit(anon_id)
                     {
                         entry.commands.replace_decoded(decoded)
                     } else {

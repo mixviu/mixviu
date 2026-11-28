@@ -1,55 +1,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Broker-held manifests. Validation never retains a partially accepted set.
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
-use std::collections::HashSet;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::time::{Duration, Instant};
 
 pub(super) const SET_LIMIT: usize = 64;
-pub(super) const SET_WINDOW: Duration = Duration::from_secs(60);
+pub(super) const SET_WINDOW: Duration = bus::MANIFEST_SET_WINDOW;
 
-// Retained independently of registry entries: deregister and alias round-trips
-// on the same channel cannot mint a fresh window. Idle/closed buckets are pruned.
+/// One bucket per transport's broker-generated anonymous ID, never a service name.
 #[derive(Default)]
-pub(super) struct Budgets(Vec<Bucket>);
-
-struct Bucket {
-    channel: tokio::sync::mpsc::Sender<String>,
-    identity: String,
-    times: VecDeque<Instant>,
-}
+pub(super) struct Budgets(HashMap<String, VecDeque<Instant>>);
 
 impl Budgets {
-    pub fn admit(&mut self, tx: &tokio::sync::mpsc::Sender<String>, name: &str) -> bool {
+    pub fn admit(&mut self, channel: &str) -> bool {
         let now = Instant::now();
-        self.0.retain_mut(|bucket| {
-            while bucket
-                .times
-                .front()
-                .is_some_and(|t| now.duration_since(*t) >= SET_WINDOW)
-            {
-                bucket.times.pop_front();
-            }
-            !bucket.channel.is_closed() && !bucket.times.is_empty()
-        });
-        let index = self
-            .0
-            .iter()
-            .position(|b| b.channel.same_channel(tx) && b.identity == name);
-        let index = index.unwrap_or_else(|| {
-            self.0.push(Bucket {
-                channel: tx.clone(),
-                identity: name.to_owned(),
-                times: VecDeque::new(),
-            });
-            self.0.len() - 1
-        });
-        let times = &mut self.0[index].times;
-        if times.len() == SET_LIMIT {
-            return false;
+        let times = self.0.entry(channel.to_owned()).or_default();
+        while times.front().is_some_and(|t| now.duration_since(*t) >= SET_WINDOW) {
+            times.pop_front();
         }
+        if times.len() >= SET_LIMIT { return false; }
         times.push_back(now);
         true
+    }
+
+    #[cfg(test)]
+    pub fn bucket_count(&self) -> usize { self.0.len() }
+
+    #[cfg(test)]
+    pub fn attempts(&self) -> usize { self.0.values().map(VecDeque::len).sum() }
+}
+
+/// Covers normal teardown, early returns and task cancellation without retaining
+/// a sender or scanning other connections' buckets. Deregister does not drop it.
+pub(super) struct ConnectionBudget {
+    pub budgets: std::sync::Arc<std::sync::Mutex<Budgets>>,
+    pub channel: String,
+}
+
+impl Drop for ConnectionBudget {
+    fn drop(&mut self) {
+        self.budgets.lock().expect("budget lock poisoned").0.remove(&self.channel);
     }
 }
 
@@ -171,21 +161,15 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
 #[derive(Clone, Default)]
 pub(super) struct Manifest {
     pub names: HashSet<String>,
-    sets: u8,
 }
 
 impl Manifest {
-    #[cfg(test)]
-    pub fn attempts(&self) -> u8 {
-        self.sets
-    }
     #[cfg(test)]
     pub fn replace(&mut self, body: &str) -> &'static str {
         self.replace_decoded(decode(body))
     }
     pub fn replace_decoded(&mut self, decoded: Result<Vec<String>, &'static str>) -> &'static str {
         self.names.clear();
-        self.sets = self.sets.saturating_add(1);
         let names = match decoded {
             Ok(names) => names,
             Err(rc) => return rc,
@@ -227,21 +211,19 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn sliding_window_expires_attempts_individually() {
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let mut budgets = Budgets::default();
-        assert!(budgets.admit(&tx, "example"));
+        assert!(budgets.admit("channel-one"));
         tokio::time::advance(Duration::from_secs(1)).await;
         for _ in 1..SET_LIMIT {
-            assert!(budgets.admit(&tx, "example"));
+            assert!(budgets.admit("channel-one"));
         }
-        assert!(!budgets.admit(&tx, "example"));
+        assert!(!budgets.admit("channel-one"));
         tokio::time::advance(SET_WINDOW - Duration::from_secs(1)).await;
-        assert!(budgets.admit(&tx, "example"));
-        assert!(!budgets.admit(&tx, "example"));
+        assert!(budgets.admit("channel-one"));
+        assert!(!budgets.admit("channel-one"));
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(budgets.admit(&tx, "example"));
-        let (other, _rx) = tokio::sync::mpsc::channel(1);
-        assert!(budgets.admit(&other, "example"));
+        assert!(budgets.admit("channel-one"));
+        assert!(budgets.admit("channel-two"));
     }
 
     #[test]
