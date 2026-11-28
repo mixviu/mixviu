@@ -1,7 +1,60 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Broker-held manifests. Validation never retains a partially accepted set.
 use serde::de::{DeserializeSeed, SeqAccess, Visitor};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use tokio::time::{Duration, Instant};
+
+pub(super) const SET_LIMIT: usize = 64;
+pub(super) const SET_WINDOW: Duration = bus::MANIFEST_SET_WINDOW;
+
+/// One bucket per broker-generated connection ID, never a service name.
+#[derive(Default)]
+pub(super) struct Budgets(HashMap<String, VecDeque<Instant>>);
+
+impl Budgets {
+    pub fn admit(&mut self, channel: &str) -> bool {
+        let now = Instant::now();
+        let times = self.0.entry(channel.to_owned()).or_default();
+        while times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= SET_WINDOW)
+        {
+            times.pop_front();
+        }
+        if times.len() >= SET_LIMIT {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+
+    #[cfg(test)]
+    pub fn bucket_count(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(test)]
+    pub fn attempts(&self) -> usize {
+        self.0.values().map(VecDeque::len).sum()
+    }
+}
+
+/// Covers normal teardown, early returns and task cancellation without retaining
+/// a sender or scanning other connections' buckets. Deregister does not drop it.
+pub(super) struct ConnectionBudget {
+    pub budgets: std::sync::Arc<std::sync::Mutex<Budgets>>,
+    pub channel: String,
+}
+
+impl Drop for ConnectionBudget {
+    fn drop(&mut self) {
+        self.budgets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .0
+            .remove(&self.channel);
+    }
+}
 
 // 512 strings: 64 ASCII bytes each, worst-case six-byte JSON Unicode escapes,
 // two quotes and one comma per string, plus the brackets (last comma omitted).
@@ -121,24 +174,15 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
 #[derive(Clone, Default)]
 pub(super) struct Manifest {
     pub names: HashSet<String>,
-    sets: u8,
 }
 
 impl Manifest {
-    #[cfg(test)]
-    pub fn attempts(&self) -> u8 {
-        self.sets
-    }
     #[cfg(test)]
     pub fn replace(&mut self, body: &str) -> &'static str {
         self.replace_decoded(decode(body))
     }
     pub fn replace_decoded(&mut self, decoded: Result<Vec<String>, &'static str>) -> &'static str {
         self.names.clear();
-        if self.sets >= 16 {
-            return "25";
-        }
-        self.sets += 1;
         let names = match decoded {
             Ok(names) => names,
             Err(rc) => return rc,
@@ -177,6 +221,23 @@ pub(super) fn allowlist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn sliding_window_expires_attempts_individually() {
+        let mut budgets = Budgets::default();
+        assert!(budgets.admit("channel-one"));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 1..SET_LIMIT {
+            assert!(budgets.admit("channel-one"));
+        }
+        assert!(!budgets.admit("channel-one"));
+        tokio::time::advance(SET_WINDOW - Duration::from_secs(1)).await;
+        assert!(budgets.admit("channel-one"));
+        assert!(!budgets.admit("channel-one"));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(budgets.admit("channel-one"));
+        assert!(budgets.admit("channel-two"));
+    }
 
     #[test]
     fn control_verbs_cover_declared_noded_manifest_and_dispatch() {
@@ -281,12 +342,5 @@ mod tests {
             assert_eq!(manifest.replace(&names.to_string()), rc);
             assert!(manifest.names.is_empty());
         }
-        let mut manifest = Manifest::default();
-        for _ in 0..16 {
-            assert_eq!(manifest.replace(r#"["example.read"]"#), "0");
-        }
-        assert_eq!(manifest.replace("[]"), "25");
-        assert!(manifest.names.is_empty());
-        assert_eq!(manifest.replace("[]"), "25");
     }
 }

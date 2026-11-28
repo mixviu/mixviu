@@ -131,7 +131,14 @@ async fn empty_allowlist_honours_nothing_and_bursts_coalesce() {
     })
     .await
     .unwrap();
-    assert!(state.registry.read().await["maild"].commands.attempts() <= 3);
+    assert!(
+        state
+            .manifest_budgets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .attempts()
+            <= 3
+    );
     assert!(!state.vouched_command("example.cmd19").await);
     client.close().await;
     task.abort();
@@ -386,20 +393,98 @@ async fn manifest_refusals_warn_and_budget_recovers() {
     wait_name(&state, "example.initial", true).await;
     let incarnation =
         state.registry.read().await["maild"].info.meta["noded.registration_id"].clone();
-    for index in 0..17 {
-        let name = format!("example.cmd{index}");
-        client.set_commands(vec![bus::CommandDescriptor::new(
-            &name,
-            &[],
-            "Example",
-            true,
-        )]);
-        wait_name(&state, &name, true).await;
+    // Spend the remaining budget through the raw call path so every attempt
+    // is fenced, regardless of initial publication coalescing.
+    loop {
+        let (rc, _, _) = client
+            .call_with_headers_raw(
+                "noded",
+                "noded.commands.set",
+                &Default::default(),
+                r#"["example.initial"]"#,
+            )
+            .await
+            .unwrap();
+        if rc == 25 {
+            break;
+        }
+        assert_eq!(rc, 0);
     }
-    assert_ne!(
+    // Subscribe after registration has settled: manifest recovery must emit
+    // no register props invalidation.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let watcher = bus::native_client::NodedClient::connect_anonymous(&url)
+        .await
+        .unwrap();
+    watcher
+        .call("noded", "noded.props.watch", serde_json::Value::Null)
+        .await
+        .unwrap();
+    let mut changes = watcher.incoming_async().await.unwrap();
+    client.set_commands(vec![bus::CommandDescriptor::new(
+        "example.blocked",
+        &[],
+        "Example",
+        true,
+    )]);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if String::from_utf8_lossy(&capture.0.lock().unwrap()).contains("rc=\"25\"") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    client.set_commands(vec![bus::CommandDescriptor::new(
+        "example.newest",
+        &[],
+        "Example",
+        true,
+    )]);
+    client
+        .call("noded", "noded.ping", serde_json::Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(
         state.registry.read().await["maild"].info.meta["noded.registration_id"],
         incarnation
     );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                let event = changes.recv().await.unwrap();
+                if event.command == "props.changed" {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_err()
+    );
+    tokio::time::pause();
+    tokio::time::advance(super::super::commands::SET_WINDOW).await;
+    tokio::time::resume();
+    // No explicit publication: the one-shot retry must restore this static service.
+    wait_name(&state, "example.newest", true).await;
+    assert!(!state.vouched_command("example.blocked").await);
+    assert_eq!(
+        state.registry.read().await["maild"].info.meta["noded.registration_id"],
+        incarnation
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                if changes.recv().await.unwrap().command == "props.changed" {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_err()
+    );
+    watcher.close().await;
     client.set_commands(vec![bus::CommandDescriptor::new(
         "example@invalid",
         &[],
@@ -442,7 +527,7 @@ async fn manifest_refusals_warn_and_budget_recovers() {
 }
 
 #[tokio::test]
-async fn broker_limits_clear_the_previous_set_and_registration_resets_budget() {
+async fn broker_limits_clear_sets_and_reregister_preserves_window() {
     let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
     let (url, task) = broker(state.clone()).await;
     let (mut sink, mut stream) = raw_connect(&url).await;
@@ -471,14 +556,14 @@ async fn broker_limits_clear_the_previous_set_and_registration_resets_budget() {
             assert_eq!(state.vouched_command("example.read").await, expected == "0");
         }
     }
-    for index in 12..18 {
+    for index in 12..66 {
         let request = BusMessage::new()
             .with_header("command", "noded.commands.set")
             .with_header("to", "noded")
             .with_header("type", "request")
             .with_header("id", "budget")
             .with_body(r#"["example.read"]"#);
-        let rc = if index < 16 { "0" } else { "25" };
+        let rc = if index < 64 { "0" } else { "25" };
         assert_eq!(
             raw_call(&mut sink, &mut stream, request, "budget")
                 .await
@@ -487,20 +572,114 @@ async fn broker_limits_clear_the_previous_set_and_registration_resets_budget() {
         );
         assert_eq!(state.vouched_command("example.read").await, rc == "0");
     }
-    raw_register(&mut sink, &mut stream, "maild").await;
+    for command in ["noded.register", "noded.deregister", "noded.register"] {
+        let request = BusMessage::new()
+            .with_header("command", command)
+            .with_header("from", "maild")
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("id", "register");
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, request, "register")
+                .await
+                .get("rc"),
+            Some("0")
+        );
+        if command == "noded.deregister" {
+            continue;
+        }
+        let request = BusMessage::new()
+            .with_header("command", "noded.commands.set")
+            .with_header("to", "noded")
+            .with_header("id", "reset")
+            .with_header("type", "request")
+            .with_body("[]");
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, request, "reset")
+                .await
+                .get("rc"),
+            Some("25")
+        );
+    }
+    tokio::time::pause();
+    tokio::time::advance(super::super::commands::SET_WINDOW).await;
+    tokio::time::resume();
     let request = BusMessage::new()
         .with_header("command", "noded.commands.set")
         .with_header("to", "noded")
-        .with_header("id", "reset")
+        .with_header("id", "expired")
         .with_header("type", "request")
-        .with_body("[]");
+        .with_body(r#"["example.read"]"#);
     assert_eq!(
-        raw_call(&mut sink, &mut stream, request, "reset")
+        raw_call(&mut sink, &mut stream, request, "expired")
             .await
             .get("rc"),
         Some("0")
     );
+    assert!(state.vouched_command("example.read").await);
     sink.close().await.unwrap();
+    task.abort();
+}
+
+#[tokio::test]
+async fn rename_churn_shares_one_channel_budget_and_teardown_removes_it() {
+    let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+    let (url, task) = broker(state.clone()).await;
+    let (mut sink, mut stream) = raw_connect(&url).await;
+    for index in 0..68 {
+        raw_register(&mut sink, &mut stream, &format!("example-{index}")).await;
+        let set = BusMessage::new()
+            .with_header("command", "noded.commands.set")
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("id", "set")
+            .with_body(r#"["example.read"]"#);
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, set, "set").await.get("rc"),
+            Some(if index < 64 { "0" } else { "25" })
+        );
+        assert_eq!(
+            state
+                .manifest_budgets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .bucket_count(),
+            1
+        );
+        let deregister = BusMessage::new()
+            .with_header("command", "noded.deregister")
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("id", "dereg");
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, deregister, "dereg")
+                .await
+                .get("rc"),
+            Some("0")
+        );
+        assert_eq!(
+            state
+                .manifest_budgets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .bucket_count(),
+            1
+        );
+    }
+    sink.close().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while state
+            .manifest_budgets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .bucket_count()
+            != 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("teardown must remove the bucket without another set");
     task.abort();
 }
 

@@ -512,6 +512,7 @@ struct AppState {
     reload_to_drop_ms: Arc<std::sync::Mutex<Option<u64>>>,
     d2_seed: Option<mesh::seed::D2Seed>,
     peer_context: bus::native_session::PeerContext,
+    manifest_channel: Option<String>,
     sessions: Arc<tokio::sync::Mutex<session::Sessions>>,
     protected_responses: Arc<AtomicBool>,
     native_session_endpoint: Option<PathBuf>,
@@ -575,6 +576,7 @@ struct AppState {
     /// exactly that member's session (the §5.5 membership-recheck teardown).
     /// Populated on successful proof in every posture, before registration.
     /// Unix and unauthenticated sessions need no key revocation tracking.
+    manifest_budgets: Arc<std::sync::Mutex<commands::Budgets>>,
     live_sessions: Arc<RwLock<HashMap<String, GatedSession>>>,
 }
 
@@ -1258,6 +1260,7 @@ async fn serve(
         reload_to_drop_ms: Default::default(),
         d2_seed,
         peer_context: Default::default(),
+        manifest_channel: None,
         session_admission: SessionAdmission::default(),
         sessions: Arc::new(tokio::sync::Mutex::new(
             session::Sessions::with_grant_limit(pending_grants_per_parent),
@@ -1292,6 +1295,7 @@ async fn serve(
         frame_policy,
         wg_bound,
         challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
+        manifest_budgets: Default::default(),
         live_sessions: Arc::new(RwLock::new(HashMap::new())),
     };
     state.observe.set_projector(history_projection::Projector {
@@ -2794,6 +2798,11 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
     // Dies with the connection; not federated.
     let anon_id = subscription::synth_anon_id();
     let broker_connection = next_broker_connection(state.broker_epoch);
+    state.manifest_channel = Some(broker_connection.clone());
+    let _manifest_budget = commands::ConnectionBudget {
+        budgets: state.manifest_budgets.clone(),
+        channel: broker_connection.clone(),
+    };
     let mut service_name: Option<String> = None;
 
     // SPEC 13 §9a (2-c-2b) — the per-session admission record, folded from each
@@ -5146,16 +5155,33 @@ async fn handle_noded_command(
         }
 
         "noded.commands.set" => {
+            debug_assert!(state.manifest_channel.is_some());
             let decoded = commands::decode(&msg.body);
             let mut registry = state.registry.write().await;
             let entry = service_name
                 .as_deref()
                 .and_then(|name| registry.get_mut(name))
                 .filter(|entry| entry.same_channel(tx));
-            let rc = match entry {
+            let rc = match (entry, state.manifest_channel.as_deref()) {
                 // Decode outside the lock, but report ownership then budget then decode errors.
-                Some(entry) => entry.commands.replace_decoded(decoded),
-                None => "26",
+                (Some(entry), Some(channel)) => {
+                    if state
+                        .manifest_budgets
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .admit(channel)
+                    {
+                        entry.commands.replace_decoded(decoded)
+                    } else {
+                        entry.commands.names.clear();
+                        "25"
+                    }
+                }
+                (Some(entry), None) => {
+                    entry.commands.names.clear();
+                    "26"
+                }
+                (None, _) => "26",
             };
             let mut response = respond(rc);
             response.set("command", "noded.commands.set");
@@ -7154,6 +7180,7 @@ pub(crate) mod tests {
             reload_to_drop_ms: Default::default(),
             d2_seed: None,
             peer_context: Default::default(),
+            manifest_channel: Some(super::next_broker_connection(super::HexBytes([1; 16]))),
             session_admission: SessionAdmission::default(),
             sessions: Default::default(),
             protected_responses: Default::default(),
@@ -7187,6 +7214,7 @@ pub(crate) mod tests {
             frame_policy: config::node::AdmissionMode::Observe,
             wg_bound: true,
             challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
+            manifest_budgets: Default::default(),
             live_sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }

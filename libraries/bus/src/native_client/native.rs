@@ -479,7 +479,6 @@ fn classify_registration_rejection(body: &str) -> RegistrationRejectionKind {
 #[derive(Default)]
 struct ManifestState {
     dirty: bool,
-    registration_body: String,
     names: Vec<String>,
     identity: Option<String>,
     generation: u64,
@@ -508,6 +507,7 @@ impl ManifestPublisher {
     ) -> Option<BusMessage> {
         let mut sink = sink.lock().await;
         // Also fence a deregister/re-register that happened while waiting.
+        // The check is not held across the socket write; a concurrent newer publication follows a stale one immediately, so staleness does not persist.
         if state.lock().expect("manifest lock poisoned").generation != generation {
             return None;
         }
@@ -550,7 +550,23 @@ impl ManifestPublisher {
         let task = tokio::spawn(async move {
             let mut warned = std::collections::HashSet::new();
             let mut serial = 0u64;
-            while let Some((mut generation, identity, mut body)) = rx.recv().await {
+            let mut retry_at = None;
+            loop {
+                let (generation, identity, body) = tokio::select! {
+                    biased;
+                    update = rx.recv() => {
+                        // An explicit publication supersedes the pending retry.
+                        retry_at = None;
+                        let Some(update) = update else { break; };
+                        update
+                    }
+                    _ = async { tokio::time::sleep_until(retry_at.expect("armed retry")).await }, if retry_at.is_some() => {
+                        retry_at = None;
+                        let state = reader_state.lock().expect("manifest lock poisoned");
+                        let Some(identity) = state.identity.clone().filter(|_| state.dirty) else { continue; };
+                        (state.generation, identity, serde_json::to_string(&state.names).expect("names serialize"))
+                    }
+                };
                 // Drop stale updates before contending for the socket.
                 if reader_state
                     .lock()
@@ -560,56 +576,7 @@ impl ManifestPublisher {
                 {
                     continue;
                 }
-                for attempt in 0..2 {
-                    let recovery = {
-                        let state = reader_state.lock().expect("manifest lock poisoned");
-                        if state.generation != generation
-                            || state.identity.as_ref() != Some(&identity)
-                        {
-                            break;
-                        }
-                        state.dirty.then(|| state.registration_body.clone())
-                    };
-                    if let Some(registration_body) = recovery {
-                        serial += 1;
-                        let request = BusMessage::new()
-                            .with_header("command", "noded.register")
-                            .with_header("from", &identity)
-                            .with_header("to", "noded")
-                            .with_header("type", "request")
-                            .with_body(&registration_body);
-                        let Some(reply) = Self::exchange(
-                            &sink,
-                            &pending,
-                            request,
-                            format!("manifest-register-{serial}"),
-                            &reader_state,
-                            generation,
-                        )
-                        .await
-                        else {
-                            break;
-                        };
-                        if reply
-                            .get("rc")
-                            .and_then(|rc| rc.parse::<u8>().ok())
-                            .is_none_or(|rc| rc >= crate::RC_ERROR)
-                        {
-                            let rc = reply.get("rc").unwrap_or("invalid");
-                            if warned.insert(format!("register:{rc}")) {
-                                tracing::warn!(rc, "manifest recovery registration refused");
-                            }
-                            break;
-                        }
-                        let mut state = reader_state.lock().expect("manifest lock poisoned");
-                        if state.generation != generation {
-                            break;
-                        }
-                        state.generation += 1;
-                        generation = state.generation;
-                        state.dirty = false;
-                        body = serde_json::to_string(&state.names).expect("names serialize");
-                    }
+                {
                     // Avoid contending for the sink for an already-stale set.
                     if reader_state
                         .lock()
@@ -617,7 +584,7 @@ impl ManifestPublisher {
                         .generation
                         != generation
                     {
-                        break;
+                        continue;
                     }
                     serial += 1;
                     let request = BusMessage::new()
@@ -640,7 +607,7 @@ impl ManifestPublisher {
                         if state.generation == generation {
                             state.dirty = true;
                         }
-                        break;
+                        continue;
                     };
                     let rc = reply.get("rc").unwrap_or("invalid");
                     if rc == "10" {
@@ -655,16 +622,16 @@ impl ManifestPublisher {
                         if state.generation == generation {
                             state.dirty = false;
                         }
-                        break;
+                        continue;
                     }
                     let mut state = reader_state.lock().expect("manifest lock poisoned");
                     if state.generation != generation {
-                        break;
+                        continue;
                     }
                     state.dirty = true;
-                    if attempt == 1 {
-                        break;
-                    } // A broken broker cannot cause a retry loop.
+                    // One deadline in this publisher, no spawned retry tasks. A
+                    // further refusal can only retry after another full window.
+                    retry_at = Some(tokio::time::Instant::now() + crate::MANIFEST_SET_WINDOW);
                 }
             }
         });
@@ -1579,11 +1546,6 @@ impl NodedClient {
             self.request_message(message, RESPONSE_TIMEOUT).await?;
         if rc < crate::RC_ERROR {
             if let Some(manifest) = &self.manifest {
-                manifest
-                    .state
-                    .lock()
-                    .expect("manifest lock poisoned")
-                    .registration_body = request_body.to_owned();
                 manifest.registered(Some(name.to_owned()));
             }
             return Ok(());
@@ -2619,7 +2581,6 @@ mod native_ingress_regression_tests {
                 names: vec!["example.read".into()],
                 identity: Some("example".into()),
                 generation: 1,
-                registration_body: String::new(),
             })),
             tx,
             task: tokio::spawn(async {}).abort_handle(),
@@ -2643,6 +2604,85 @@ mod native_ingress_regression_tests {
             true,
         )]);
         assert_eq!(rx.try_recv().unwrap().2, r#"["example.read"]"#);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manifest_retry_is_single_cancellable_and_window_bounded() {
+        let client = drained_client();
+        let (sent, mut received) = mpsc::unbounded_channel();
+        let sink: WsSink = Box::pin(futures_util::sink::unfold(
+            sent,
+            |sent, message| async move {
+                sent.send(message).unwrap();
+                Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
+            },
+        ));
+        let publisher = ManifestPublisher::new(
+            Arc::new(Mutex::new(sink)),
+            &client.commands,
+            client.pending.clone(),
+        );
+        async fn answer(
+            client: &NodedClient,
+            received: &mut mpsc::UnboundedReceiver<Message>,
+            rc: &str,
+        ) -> String {
+            let Message::Text(wire) = received.recv().await.unwrap() else {
+                panic!("text request");
+            };
+            let request = crate::parse(&wire).unwrap();
+            assert_eq!(request.command_name(), Some("noded.commands.set"));
+            client
+                .pending
+                .lock()
+                .unwrap()
+                .remove(request.get("id").unwrap())
+                .unwrap()
+                .send(BusMessage::new().with_header("rc", rc))
+                .unwrap();
+            // Let the publisher consume the reply and arm/clear its deadline.
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            request.body
+        }
+        publisher.registered(Some("example".into()));
+        assert_eq!(answer(&client, &mut received, "25").await, "[]");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        publisher.set_names(vec!["example.newest".into()]);
+        assert_eq!(
+            answer(&client, &mut received, "0").await,
+            r#"["example.newest"]"#
+        );
+        tokio::time::advance(crate::MANIFEST_SET_WINDOW).await;
+        tokio::task::yield_now().await;
+        assert!(
+            received.try_recv().is_err(),
+            "explicit set cancelled the retry"
+        );
+
+        publisher.set_names(vec!["example.static".into()]);
+        answer(&client, &mut received, "25").await;
+        for rc in ["25", "0"] {
+            tokio::time::advance(crate::MANIFEST_SET_WINDOW - Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                received.try_recv().is_err(),
+                "no immediate or duplicate retry"
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(
+                answer(&client, &mut received, rc).await,
+                r#"["example.static"]"#
+            );
+        }
+        tokio::time::advance(crate::MANIFEST_SET_WINDOW).await;
+        tokio::task::yield_now().await;
+        assert!(
+            received.try_recv().is_err(),
+            "successful retry disarmed the timer"
+        );
+        assert!(!publisher.state.lock().unwrap().dirty);
     }
 
     #[tokio::test]
@@ -2773,16 +2813,15 @@ mod native_ingress_regression_tests {
             .await
             .unwrap();
             client.set_commands(descriptors.clone());
-            for command in ["noded.register", "noded.commands.set"] {
+            {
                 let message = received.recv().await.unwrap();
                 let Message::Text(wire) = message else {
                     panic!("text request")
                 };
                 let request = crate::parse(&wire).unwrap();
-                assert_eq!(request.command_name(), Some(command));
-                if command == "noded.commands.set" {
-                    // Recovery registration also clears dirty. Re-arm here to
-                    // independently prove the final-reply transition.
+                assert_eq!(request.command_name(), Some("noded.commands.set"));
+                {
+                    // Independently prove the final-reply transition.
                     client
                         .manifest
                         .as_ref()
@@ -2792,8 +2831,7 @@ mod native_ingress_regression_tests {
                         .unwrap()
                         .dirty = true;
                 }
-                let response = BusMessage::new()
-                    .with_header("rc", if command == "noded.register" { "0" } else { rc });
+                let response = BusMessage::new().with_header("rc", rc);
                 client
                     .pending
                     .lock()
