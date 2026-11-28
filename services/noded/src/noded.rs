@@ -5137,7 +5137,9 @@ async fn handle_noded_command(
             }
             *service_name = Some(from.clone());
             if origin == Origin::Client && !state.registry.allowlist.contains(&from) {
-                tracing::warn!("Registered identity is outside history_allowlist; history uses an opaque handle");
+                tracing::warn!(
+                    "Registered identity is outside history_allowlist; history uses an opaque handle"
+                );
             }
             tracing::info!("Service '{}' registered", from);
 
@@ -5439,7 +5441,8 @@ async fn handle_noded_command(
             let mut resp = respond(if allowed { "0" } else { "10" });
             resp.set("command", "noded.history.identities");
             if allowed {
-                resp.body = serde_json::to_string(&state.registry.identity_map()).expect("identity map serializes");
+                resp.body = serde_json::to_string(&state.registry.identity_map())
+                    .expect("identity map serializes");
             }
             let _ = tx.try_send(resp.to_wire());
         }
@@ -8172,7 +8175,8 @@ pub(crate) mod tests {
             collision_canonical |= command_name == Some("noded.register")
                 && correlation == Some("collision-1")
                 && body["outcome"] == "rejected"
-                && body["from"] == "alice";
+                && body["from"] == "svc-1"
+                && body["class"] == "unlisted-identity";
             failed_command_rejected |= correlation == Some("unknown-command-1")
                 && command_name == Some("unknown")
                 && body["reason"] == "unknown-verb"

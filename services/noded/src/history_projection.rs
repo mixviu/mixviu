@@ -81,7 +81,12 @@ impl HistoryRegistry {
                 KnownService {
                     handle: if entry.origin == Origin::Client && !allowlist.contains(service) {
                         let next = handles.len() + 1;
-                        Some(handles.entry(service.clone()).or_insert_with(|| format!("svc-{next}")).clone())
+                        Some(
+                            handles
+                                .entry(service.clone())
+                                .or_insert_with(|| format!("svc-{next}"))
+                                .clone(),
+                        )
                     } else {
                         None
                     },
@@ -105,8 +110,12 @@ impl HistoryRegistry {
     }
     /// Only the operator command consumes this in-memory reverse map.
     pub fn identity_map(&self) -> HashMap<String, String> {
-        self.handles.lock().unwrap_or_else(|e| e.into_inner())
-            .iter().map(|(name, handle)| (handle.clone(), name.clone())).collect()
+        self.handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(name, handle)| (handle.clone(), name.clone()))
+            .collect()
     }
     pub async fn read(&self) -> tokio::sync::RwLockReadGuard<'_, HashMap<String, ServiceEntry>> {
         self.registry.read().await
@@ -223,8 +232,16 @@ impl Projector {
         }
         // Provenance comes from the creating broker path, never a prefix.
         match entry.origin {
-            Origin::Logger | Origin::Monitor | Origin::Session | Origin::Bridge => {
+            Origin::Logger | Origin::Monitor | Origin::Session => {
                 Some(name.to_owned())
+            }
+            Origin::Bridge => {
+                let peer = name.strip_prefix("bridge-")?;
+                let authority = self.authority.load();
+                match &authority.posture {
+                    crate::authority::Posture::Verified(a) if a.members_full.contains_key(peer) => Some(name.to_owned()),
+                    _ => None,
+                }
             }
             Origin::Client => {
                 if let Some(handle) = &entry.handle {
@@ -353,7 +370,8 @@ impl Projector {
             } else {
                 None
             };
-            let (value, issue, sub) = self.address(raw, peer, &names, &mut result.unlisted_identity);
+            let (value, issue, sub) =
+                self.address(raw, peer, &names, &mut result.unlisted_identity);
             result.to = Some(value);
             result.to_sub_len = sub;
             if let Some((reason, len)) = issue {
