@@ -3,6 +3,7 @@
 //! Run alone on one worker in release mode; no active observe subscriptions.
 //! Command: cargo test --release --locked -p noded --test history_roundtrip -- --ignored --nocapture
 //! Client and broker runtimes both use four workers; CPU affinity is unpinned.
+//! The client is pinned by the tokio::test worker_threads attribute below.
 use bus::wire::BusMessage;
 use futures_util::{SinkExt, StreamExt};
 use std::time::{Duration, Instant};

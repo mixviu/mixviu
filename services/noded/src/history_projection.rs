@@ -133,7 +133,7 @@ impl Write<'_> {
     /// only before any mutable access or maintenance on this guard.
     pub fn unchanged(mut self) -> Self {
         debug_assert!(!self.touched);
-        self.changed = false;
+        self.changed = self.touched;
         self
     }
 

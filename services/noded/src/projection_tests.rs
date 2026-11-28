@@ -703,6 +703,24 @@ async fn index_publication_tracks_manifest_deregister_and_fail_safe_writes() {
     assert!(!state.vouched_command("example.write").await);
 }
 
+// Run explicitly in release mode: the debug assertion must be compiled out,
+// so this exercises the production fail-safe rather than assertion unwinding.
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+async fn mutation_then_unchanged_still_rebuilds_in_release() {
+    let (state, _service_rx) = fixture().await;
+    assert!(state.vouched_command("example.read").await);
+    let original = state.registry.names.load_full();
+    {
+        let mut guard = state.registry.write().await;
+        guard.remove("maild");
+        drop(guard.unchanged());
+    }
+    assert!(!Arc::ptr_eq(&original, &state.registry.names.load_full()));
+    assert!(!state.vouched_command("example.read").await);
+    assert!(!state.registry.names.load().registered("maild"));
+}
+
 #[tokio::test]
 async fn published_inner_command_is_projected_on_real_fanout() {
     use bus::native_session::{Assurance, BrokerPrincipal, HexBytes, PrincipalVersion};
