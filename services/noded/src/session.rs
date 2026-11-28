@@ -1732,6 +1732,27 @@ pub(super) mod queue_tests {
     }
 
     #[tokio::test]
+    async fn indexed_maintenance_publishes_only_for_registry_expiry() {
+        let now = now_ms().unwrap();
+        let (mut sessions, reg, _, id) = allocated_at(now);
+        let registry = super::super::history_projection::HistoryRegistry::new(reg, Default::default());
+        let original = registry.names.load_full();
+        {
+            let mut reg = registry.write().await.unchanged();
+            reg.maintain_now(&mut sessions).unwrap();
+        }
+        assert!(Arc::ptr_eq(&original, &registry.names.load_full()));
+        sessions.records.get_mut(&id).unwrap().deadline = now;
+        {
+            let mut reg = registry.write().await.unchanged();
+            reg.maintain_now(&mut sessions).unwrap();
+        }
+        assert!(!Arc::ptr_eq(&original, &registry.names.load_full()));
+        assert!(registry.read().await.is_empty());
+        assert_eq!(sessions.records[&id].view.state, BindingState::Suspended);
+    }
+
+    #[tokio::test]
     async fn one_scheduler_rearms_for_an_earlier_deadline_without_traffic() {
         let now = now_ms().unwrap();
         let (s, reg, p, id) = allocated_at(now);

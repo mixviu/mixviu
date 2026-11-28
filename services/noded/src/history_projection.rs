@@ -107,18 +107,38 @@ impl HistoryRegistry {
         Write {
             guard: self.registry.write().await,
             owner: self,
+            changed: true,
         }
     }
     pub fn try_write(&self) -> Result<Write<'_>, tokio::sync::TryLockError> {
         Ok(Write {
             guard: self.registry.try_write()?,
             owner: self,
+            changed: true,
         })
     }
 }
 pub(crate) struct Write<'a> {
     guard: tokio::sync::RwLockWriteGuard<'a, HashMap<String, ServiceEntry>>,
     owner: &'a HistoryRegistry,
+    changed: bool,
+}
+impl Write<'_> {
+    /// Opt out only at a proven no-op site. Any later mutable access restores
+    /// the fail-safe default, including future unannotated mutation paths.
+    pub fn unchanged(mut self) -> Self {
+        self.changed = false;
+        self
+    }
+
+    pub fn maintain_now(&mut self, sessions: &mut session::Sessions) -> Result<u64, bus::native_session::SessionError> {
+        let before = self.guard.len();
+        let result = sessions.maintain_now(&mut self.guard);
+        // Maintenance only removes registry entries (suspend/revoke, including
+        // descendants and clock failure); it never inserts or edits survivors.
+        self.changed |= self.guard.len() != before;
+        result
+    }
 }
 impl Deref for Write<'_> {
     type Target = HashMap<String, ServiceEntry>;
@@ -128,11 +148,15 @@ impl Deref for Write<'_> {
 }
 impl DerefMut for Write<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.changed = true;
         &mut self.guard
     }
 }
 impl Drop for Write<'_> {
     fn drop(&mut self) {
+        if !self.changed {
+            return;
+        }
         self.owner.names.store(Arc::new(HistoryRegistry::snapshot(
             &self.guard,
             &self.owner.allowlist,

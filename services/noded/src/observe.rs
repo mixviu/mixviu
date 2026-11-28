@@ -232,6 +232,7 @@ struct Subscription {
     owner_tx: mpsc::Sender<String>,
     filter: ObserveFilter,
     body: BodyMode,
+    history: bool,
     capacity: usize,
     queue: VecDeque<QueuedEvent>,
     queued_bytes: usize,
@@ -368,6 +369,26 @@ impl ObserveManager {
         request_id: Option<&str>,
         body: &str,
     ) -> Result<String, ObserveError> {
+        self.start_inner(owner_tx, request_id, body, false)
+    }
+
+    /// Called only after the broker verifies this connection's stored Logger origin.
+    pub(crate) fn start_history(
+        &self,
+        owner_tx: &mpsc::Sender<String>,
+        request_id: Option<&str>,
+        body: &str,
+    ) -> Result<String, ObserveError> {
+        self.start_inner(owner_tx, request_id, body, true)
+    }
+
+    fn start_inner(
+        &self,
+        owner_tx: &mpsc::Sender<String>,
+        request_id: Option<&str>,
+        body: &str,
+        history: bool,
+    ) -> Result<String, ObserveError> {
         let mut request = parse_start_request(body)?;
         normalise_filter(&mut request.filter)?;
         request.capacity = request.capacity.clamp(MIN_CAPACITY, MAX_CAPACITY);
@@ -406,6 +427,7 @@ impl ObserveManager {
             owner_tx: owner_tx.clone(),
             filter: request.filter,
             body: request.body,
+            history,
             capacity: request.capacity,
             queue: VecDeque::new(),
             queued_bytes: 0,
@@ -466,16 +488,15 @@ impl ObserveManager {
         if !self.is_active() {
             return;
         }
-        if is_observer_control_or_event(observation.message)
-            && (self.projector.get().is_none()
-                || observation.message.command_name() == Some("noded.observe.event"))
-        {
+        let observer_control = is_observer_control_or_event(observation.message);
+        if observer_control && observation.message.command_name() == Some("noded.observe.event") {
             return;
         }
 
         struct Target {
             id: String,
             mode: BodyMode,
+            history: bool,
             seq: u64,
         }
         // Match borrowed metadata before cloning anything. Reserve each matched
@@ -486,13 +507,15 @@ impl ObserveManager {
             inner
                 .subscriptions
                 .iter_mut()
-                .filter(|subscription| matches_filter(&subscription.filter, &observation))
+                .filter(|subscription| (!observer_control || subscription.history)
+                    && matches_filter(&subscription.filter, &observation))
                 .map(|subscription| {
                     let seq = subscription.next_seq;
                     subscription.next_seq = subscription.next_seq.wrapping_add(1);
                     Target {
                         id: subscription.id.clone(),
                         mode: subscription.body,
+                        history: subscription.history,
                         seq,
                     }
                 })
@@ -502,22 +525,14 @@ impl ObserveManager {
             return;
         }
 
-        let projected = self.projector.get().map(|p| p.project(&observation));
-        let metadata = projected_metadata_event(&observation, projected);
+        let metadata = metadata_event(&observation);
+        let history_metadata = targets.iter().any(|target| target.history).then(|| {
+            projected_metadata_event(&observation, self.projector.get().map(|p| p.project(&observation)))
+        });
         let redacted = targets
             .iter()
             .any(|target| target.mode == BodyMode::Redacted)
-            .then(|| {
-                let mut event = redacted_event(&observation);
-                event.from = metadata.from.clone();
-                event.to = metadata.to.clone();
-                event.command = metadata.command.clone();
-                event.class = metadata.class;
-                event.reason = metadata.reason;
-                event.name_len = metadata.name_len;
-                event.to_sub_len = metadata.to_sub_len;
-                event
-            });
+            .then(|| redacted_event(&observation));
 
         // All JSON and Bus wire serialisation happens outside the observation
         // mutex. The queued template leaves only dropped_count interpolation
@@ -529,6 +544,15 @@ impl ObserveManager {
                     BodyMode::None => metadata.clone(),
                     BodyMode::Redacted => redacted.clone().unwrap_or_else(|| metadata.clone()),
                 };
+                if target.history && let Some(metadata) = &history_metadata {
+                    event.from = metadata.from.clone();
+                    event.to = metadata.to.clone();
+                    event.command = metadata.command.clone();
+                    event.class = metadata.class;
+                    event.reason = metadata.reason;
+                    event.name_len = metadata.name_len;
+                    event.to_sub_len = metadata.to_sub_len;
+                }
                 event.seq = target.seq;
                 event_wire_template(&target.id, &event)
                     .ok()

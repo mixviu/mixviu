@@ -50,9 +50,11 @@ connection-chosen and recorded verbatim by design.
 
 Projection never drops a row or changes its sequence, direction, outcome, rc,
 size, correlation ID or peer. The logger persists the projection fields without
-retaining raw names or hashes. Raw diagnosis uses a live `noded.observe` tap
-with its existing payload policy; it is not retained in history. The diagnostic
-Bus calls themselves land in history; generated `noded.observe.event` frames
+retaining raw names or hashes. Only subscriptions started by a connection with
+the token-verified Logger origin receive history projection. Live `noded.observe`
+taps receive raw metadata with their existing payload policy; their start and
+stop calls are audited in history. `noded.tap` is the raw wire diagnosis path.
+Generated `noded.observe.event` frames
 remain suppressed to prevent observation feedback.
 
 ## Command manifests and authority

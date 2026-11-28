@@ -3067,9 +3067,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
 
         if let Some(p) = &state.principal {
-            let mut reg = state.registry.write().await;
+            let mut reg = state.registry.write().await.unchanged();
             let mut sessions = state.sessions.lock().await;
-            let Ok(now) = sessions.maintain_now(&mut reg) else {
+            let Ok(now) = reg.maintain_now(&mut sessions) else {
                 break;
             };
             let Some(principal) = sessions.principal(p.connection_id, now) else {
@@ -4237,7 +4237,7 @@ async fn fenced_registry_write(state: &AppState) -> FencedRegistryWrite<'_> {
                 return (fence, registry);
             }
         }
-        drop(state.registry.write().await);
+        drop(state.registry.write().await.unchanged());
     }
 }
 
@@ -5242,9 +5242,9 @@ async fn handle_noded_command(
             // client tolerates an old broker during the client-first
             // rollout (§9).
             let services: Vec<serde_json::Value> = {
-                let mut reg = state.registry.write().await;
+                let mut reg = state.registry.write().await.unchanged();
                 let mut sessions = state.sessions.lock().await;
-                let now = match sessions.maintain_now(&mut reg) {
+                let now = match reg.maintain_now(&mut sessions) {
                     Ok(now) => now,
                     Err(error) => {
                         let reply = session_delivery_error(
@@ -5430,7 +5430,17 @@ async fn handle_noded_command(
         }
 
         "noded.observe.start" => {
-            if let Err(error) = state.observe.start(tx, msg_id, &msg.body) {
+            // No wire field grants history status. The token-verified origin
+            // and channel ownership are both broker-stored registration facts.
+            let history = state.registry.read().await.values().any(|entry| {
+                entry.origin == Origin::Logger && entry.same_channel(tx)
+            });
+            let result = if history {
+                state.observe.start_history(tx, msg_id, &msg.body)
+            } else {
+                state.observe.start(tx, msg_id, &msg.body)
+            };
+            if let Err(error) = result {
                 outcome
                     .rejected
                     .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -8003,7 +8013,8 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn observe_covers_rejected_broker_response_and_route_outcomes_truthfully() {
-        let Some(url) = spawn_broker().await else {
+        let token = super::task_identity::Token::new();
+        let Some(url) = spawn_task_broker(super::task_identity::TaskIdentities { logger: Some(token.clone()), monitor: None }).await else {
             return;
         };
 
@@ -8013,7 +8024,7 @@ pub(crate) mod tests {
         let (mut alice_sink, mut alice_stream) = raw_connect(&url).await;
         raw_register(&mut alice_sink, &mut alice_stream, "alice").await;
 
-        let tower = bus::native_client::NodedClient::connect("tower-bevy-coverage", &url)
+        let tower = token.connect("log-observe-123", &url)
             .await
             .expect("tower register");
         tower
