@@ -8175,7 +8175,8 @@ pub(crate) mod tests {
             collision_canonical |= command_name == Some("noded.register")
                 && correlation == Some("collision-1")
                 && body["outcome"] == "rejected"
-                && body["from"] == "svc-1"
+                // Bob registered first; Alice owns the second boot handle.
+                && body["from"] == "svc-2"
                 && body["class"] == "unlisted-identity";
             failed_command_rejected |= correlation == Some("unknown-command-1")
                 && command_name == Some("unknown")
