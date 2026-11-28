@@ -5433,9 +5433,11 @@ async fn handle_noded_command(
             // No wire field grants history status. The token-verified origin
             // and channel ownership are both broker-stored registration facts.
             let registry = state.registry.read().await;
-            let history = state.observe.has_projector() && service_name.as_deref()
-                .and_then(|name| registry.get(name))
-                .is_some_and(|entry| entry.origin == Origin::Logger && entry.same_channel(tx));
+            let history = state.observe.has_projector()
+                && service_name
+                    .as_deref()
+                    .and_then(|name| registry.get(name))
+                    .is_some_and(|entry| entry.origin == Origin::Logger && entry.same_channel(tx));
             drop(registry);
             let result = if history {
                 state.observe.start_history(tx, msg_id, &msg.body)

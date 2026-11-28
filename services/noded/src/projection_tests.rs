@@ -107,7 +107,16 @@ async fn only_tokened_logger_subscription_projects_on_shared_broker() {
     let mut logger_incoming = logger.incoming_async().await.unwrap();
     let mut plain_incoming = plain.incoming_async().await.unwrap();
     for client in [&plain, &logger] {
-        assert!(client.call("noded", "noded.observe.start", serde_json::json!({"body":"full"})).await.is_err());
+        assert!(
+            client
+                .call(
+                    "noded",
+                    "noded.observe.start",
+                    serde_json::json!({"body":"full"})
+                )
+                .await
+                .is_err()
+        );
     }
     for mode in ["none", "redacted"] {
         let started = logger

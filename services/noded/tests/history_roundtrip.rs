@@ -115,8 +115,10 @@ async fn desk_registry_unix_roundtrips() {
         let stream = loop {
             match tokio::net::UnixStream::connect(&endpoint).await {
                 Ok(stream) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
-                    && Instant::now() < connect_deadline => {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ConnectionRefused
+                        && Instant::now() < connect_deadline =>
+                {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
                 Err(error) => panic!("Unix connect failed: {error}"),

@@ -538,17 +538,31 @@ impl ObserveManager {
         let history_metadata = targets.iter().any(|target| target.history).then(|| {
             projected_metadata_event(
                 &observation,
-                Some(self.projector.get().map(|p| p.project(&observation)).unwrap_or_else(|| {
-                    // Defence in depth for a history target created outside
-                    // start_history: never fall back to raw metadata/payload.
-                    crate::noded::history_projection::Projected {
-                        from: observation.message.from_addr().map(|_| "unknown-target".into()),
-                        to: observation.message.to_addr().map(|_| "unknown-target".into()),
-                        command: observation.message.command_name().map(|_| "unknown".into()),
-                        reason: Some("unregistered-source"),
-                        ..Default::default()
-                    }
-                })),
+                Some(
+                    self.projector
+                        .get()
+                        .map(|p| p.project(&observation))
+                        .unwrap_or_else(|| {
+                            // Defence in depth for a history target created outside
+                            // start_history: never fall back to raw metadata/payload.
+                            crate::noded::history_projection::Projected {
+                                from: observation
+                                    .message
+                                    .from_addr()
+                                    .map(|_| "unknown-target".into()),
+                                to: observation
+                                    .message
+                                    .to_addr()
+                                    .map(|_| "unknown-target".into()),
+                                command: observation
+                                    .message
+                                    .command_name()
+                                    .map(|_| "unknown".into()),
+                                reason: Some("unregistered-source"),
+                                ..Default::default()
+                            }
+                        }),
+                ),
             )
         });
         let redacted = targets
@@ -1224,20 +1238,30 @@ mod tests {
     async fn history_without_projector_refuses_start_and_redacts_defensively() {
         let manager = super::ObserveManager::new();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        assert_eq!(manager.start_history(&tx, None, "{}"), Err(super::ObserveError::Unavailable));
+        assert_eq!(
+            manager.start_history(&tx, None, "{}"),
+            Err(super::ObserveError::Unavailable)
+        );
         assert!(!manager.is_active());
         assert!(rx.try_recv().is_err());
         for mode in ["none", "redacted"] {
             // Deliberately bypass the public start guard to exercise the
             // impossible-state fallback through the real queue/serializer.
-            manager.start_inner(&tx, None, &format!(r#"{{"body":"{mode}"}}"#), true).unwrap();
+            manager
+                .start_inner(&tx, None, &format!(r#"{{"body":"{mode}"}}"#), true)
+                .unwrap();
             rx.try_recv().unwrap();
             let message = bus::wire::BusMessage::new()
                 .with_header("from", "source@example.com")
                 .with_header("to", "target@example.com")
                 .with_header("command", "verb@example.com")
                 .with_body(r#"{"value":"payload@example.com"}"#);
-            manager.observe(super::Observation::canonical(super::Direction::Local, super::Outcome::Rejected, &message, None));
+            manager.observe(super::Observation::canonical(
+                super::Direction::Local,
+                super::Outcome::Rejected,
+                &message,
+                None,
+            ));
             manager.drain_once();
             let wire = rx.try_recv().unwrap();
             assert!(!wire.contains("@example.com"));

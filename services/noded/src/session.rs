@@ -1759,7 +1759,8 @@ pub(super) mod queue_tests {
         survivor.origin = crate::noded::Origin::Client;
         survivor.commands.replace(r#"["example.read"]"#);
         reg.insert("maild".into(), survivor.clone());
-        let registry = super::super::history_projection::HistoryRegistry::new(reg, ["maild".into()].into());
+        let registry =
+            super::super::history_projection::HistoryRegistry::new(reg, ["maild".into()].into());
         {
             let mut guard = registry.write().await.unchanged();
             guard.maintain_now(&mut sessions).unwrap();
