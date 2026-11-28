@@ -466,11 +466,17 @@ async fn manifest_refusals_warn_and_budget_recovers() {
         state.registry.read().await["maild"].info.meta["noded.registration_id"],
         incarnation
     );
-    assert!(tokio::time::timeout(Duration::from_millis(200), async {
-        loop {
-            if changes.recv().await.unwrap().command == "props.changed" { break; }
-        }
-    }).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), async {
+            loop {
+                if changes.recv().await.unwrap().command == "props.changed" {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_err()
+    );
     watcher.close().await;
     client.set_commands(vec![bus::CommandDescriptor::new(
         "example@invalid",
@@ -615,15 +621,28 @@ async fn rename_churn_shares_one_channel_budget_and_teardown_removes_it() {
     let (mut sink, mut stream) = raw_connect(&url).await;
     for index in 0..68 {
         raw_register(&mut sink, &mut stream, &format!("example.{index}")).await;
-        let set = BusMessage::new().with_header("command", "noded.commands.set")
-            .with_header("to", "noded").with_header("type", "request")
-            .with_header("id", "set").with_body(r#"["example.read"]"#);
-        assert_eq!(raw_call(&mut sink, &mut stream, set, "set").await.get("rc"),
-            Some(if index < 64 { "0" } else { "25" }));
+        let set = BusMessage::new()
+            .with_header("command", "noded.commands.set")
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("id", "set")
+            .with_body(r#"["example.read"]"#);
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, set, "set").await.get("rc"),
+            Some(if index < 64 { "0" } else { "25" })
+        );
         assert_eq!(state.manifest_budgets.lock().unwrap().bucket_count(), 1);
-        let deregister = BusMessage::new().with_header("command", "noded.deregister")
-            .with_header("to", "noded").with_header("type", "request").with_header("id", "dereg");
-        assert_eq!(raw_call(&mut sink, &mut stream, deregister, "dereg").await.get("rc"), Some("0"));
+        let deregister = BusMessage::new()
+            .with_header("command", "noded.deregister")
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("id", "dereg");
+        assert_eq!(
+            raw_call(&mut sink, &mut stream, deregister, "dereg")
+                .await
+                .get("rc"),
+            Some("0")
+        );
         assert_eq!(state.manifest_budgets.lock().unwrap().bucket_count(), 1);
     }
     sink.close().await.unwrap();
@@ -631,7 +650,9 @@ async fn rename_churn_shares_one_channel_budget_and_teardown_removes_it() {
         while state.manifest_budgets.lock().unwrap().bucket_count() != 0 {
             tokio::task::yield_now().await;
         }
-    }).await.expect("teardown must remove the bucket without another set");
+    })
+    .await
+    .expect("teardown must remove the bucket without another set");
     task.abort();
 }
 

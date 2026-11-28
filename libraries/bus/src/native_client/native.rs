@@ -2609,44 +2609,78 @@ mod native_ingress_regression_tests {
     async fn manifest_retry_is_single_cancellable_and_window_bounded() {
         let client = drained_client();
         let (sent, mut received) = mpsc::unbounded_channel();
-        let sink: WsSink = Box::pin(futures_util::sink::unfold(sent, |sent, message| async move {
-            sent.send(message).unwrap();
-            Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
-        }));
+        let sink: WsSink = Box::pin(futures_util::sink::unfold(
+            sent,
+            |sent, message| async move {
+                sent.send(message).unwrap();
+                Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
+            },
+        ));
         let publisher = ManifestPublisher::new(
-            Arc::new(Mutex::new(sink)), &client.commands, client.pending.clone(),
+            Arc::new(Mutex::new(sink)),
+            &client.commands,
+            client.pending.clone(),
         );
-        async fn answer(client: &NodedClient, received: &mut mpsc::UnboundedReceiver<Message>, rc: &str) -> String {
-            let Message::Text(wire) = received.recv().await.unwrap() else { panic!("text request"); };
+        async fn answer(
+            client: &NodedClient,
+            received: &mut mpsc::UnboundedReceiver<Message>,
+            rc: &str,
+        ) -> String {
+            let Message::Text(wire) = received.recv().await.unwrap() else {
+                panic!("text request");
+            };
             let request = crate::parse(&wire).unwrap();
             assert_eq!(request.command_name(), Some("noded.commands.set"));
-            client.pending.lock().unwrap().remove(request.get("id").unwrap()).unwrap()
-                .send(BusMessage::new().with_header("rc", rc)).unwrap();
+            client
+                .pending
+                .lock()
+                .unwrap()
+                .remove(request.get("id").unwrap())
+                .unwrap()
+                .send(BusMessage::new().with_header("rc", rc))
+                .unwrap();
             // Let the publisher consume the reply and arm/clear its deadline.
-            for _ in 0..3 { tokio::task::yield_now().await; }
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
             request.body
         }
         publisher.registered(Some("example".into()));
         assert_eq!(answer(&client, &mut received, "25").await, "[]");
         tokio::time::advance(Duration::from_secs(30)).await;
         publisher.set_names(vec!["example.newest".into()]);
-        assert_eq!(answer(&client, &mut received, "0").await, r#"["example.newest"]"#);
+        assert_eq!(
+            answer(&client, &mut received, "0").await,
+            r#"["example.newest"]"#
+        );
         tokio::time::advance(crate::MANIFEST_SET_WINDOW).await;
         tokio::task::yield_now().await;
-        assert!(received.try_recv().is_err(), "explicit set cancelled the retry");
+        assert!(
+            received.try_recv().is_err(),
+            "explicit set cancelled the retry"
+        );
 
         publisher.set_names(vec!["example.static".into()]);
         answer(&client, &mut received, "25").await;
         for rc in ["25", "0"] {
             tokio::time::advance(crate::MANIFEST_SET_WINDOW - Duration::from_secs(1)).await;
             tokio::task::yield_now().await;
-            assert!(received.try_recv().is_err(), "no immediate or duplicate retry");
+            assert!(
+                received.try_recv().is_err(),
+                "no immediate or duplicate retry"
+            );
             tokio::time::advance(Duration::from_secs(1)).await;
-            assert_eq!(answer(&client, &mut received, rc).await, r#"["example.static"]"#);
+            assert_eq!(
+                answer(&client, &mut received, rc).await,
+                r#"["example.static"]"#
+            );
         }
         tokio::time::advance(crate::MANIFEST_SET_WINDOW).await;
         tokio::task::yield_now().await;
-        assert!(received.try_recv().is_err(), "successful retry disarmed the timer");
+        assert!(
+            received.try_recv().is_err(),
+            "successful retry disarmed the timer"
+        );
         assert!(!publisher.state.lock().unwrap().dirty);
     }
 

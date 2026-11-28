@@ -15,19 +15,28 @@ impl Budgets {
     pub fn admit(&mut self, channel: &str) -> bool {
         let now = Instant::now();
         let times = self.0.entry(channel.to_owned()).or_default();
-        while times.front().is_some_and(|t| now.duration_since(*t) >= SET_WINDOW) {
+        while times
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= SET_WINDOW)
+        {
             times.pop_front();
         }
-        if times.len() >= SET_LIMIT { return false; }
+        if times.len() >= SET_LIMIT {
+            return false;
+        }
         times.push_back(now);
         true
     }
 
     #[cfg(test)]
-    pub fn bucket_count(&self) -> usize { self.0.len() }
+    pub fn bucket_count(&self) -> usize {
+        self.0.len()
+    }
 
     #[cfg(test)]
-    pub fn attempts(&self) -> usize { self.0.values().map(VecDeque::len).sum() }
+    pub fn attempts(&self) -> usize {
+        self.0.values().map(VecDeque::len).sum()
+    }
 }
 
 /// Covers normal teardown, early returns and task cancellation without retaining
@@ -39,7 +48,11 @@ pub(super) struct ConnectionBudget {
 
 impl Drop for ConnectionBudget {
     fn drop(&mut self) {
-        self.budgets.lock().expect("budget lock poisoned").0.remove(&self.channel);
+        self.budgets
+            .lock()
+            .expect("budget lock poisoned")
+            .0
+            .remove(&self.channel);
     }
 }
 
