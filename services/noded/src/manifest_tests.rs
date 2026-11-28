@@ -131,7 +131,14 @@ async fn empty_allowlist_honours_nothing_and_bursts_coalesce() {
     })
     .await
     .unwrap();
-    assert!(state.manifest_budgets.lock().unwrap_or_else(|p| p.into_inner()).attempts() <= 3);
+    assert!(
+        state
+            .manifest_budgets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .attempts()
+            <= 3
+    );
     assert!(!state.vouched_command("example.cmd19").await);
     client.close().await;
     task.abort();
@@ -631,7 +638,14 @@ async fn rename_churn_shares_one_channel_budget_and_teardown_removes_it() {
             raw_call(&mut sink, &mut stream, set, "set").await.get("rc"),
             Some(if index < 64 { "0" } else { "25" })
         );
-        assert_eq!(state.manifest_budgets.lock().unwrap_or_else(|p| p.into_inner()).bucket_count(), 1);
+        assert_eq!(
+            state
+                .manifest_budgets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .bucket_count(),
+            1
+        );
         let deregister = BusMessage::new()
             .with_header("command", "noded.deregister")
             .with_header("to", "noded")
@@ -643,11 +657,24 @@ async fn rename_churn_shares_one_channel_budget_and_teardown_removes_it() {
                 .get("rc"),
             Some("0")
         );
-        assert_eq!(state.manifest_budgets.lock().unwrap_or_else(|p| p.into_inner()).bucket_count(), 1);
+        assert_eq!(
+            state
+                .manifest_budgets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .bucket_count(),
+            1
+        );
     }
     sink.close().await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
-        while state.manifest_budgets.lock().unwrap_or_else(|p| p.into_inner()).bucket_count() != 0 {
+        while state
+            .manifest_budgets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .bucket_count()
+            != 0
+        {
             tokio::task::yield_now().await;
         }
     })
