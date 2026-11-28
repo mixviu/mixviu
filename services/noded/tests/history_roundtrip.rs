@@ -18,7 +18,10 @@ impl Drop for Broker {
         let _ = self.child.kill();
         let _ = self.child.wait();
         if std::thread::panicking() {
-            eprintln!("round-trip broker log: {}", self.root.join("broker.log").display());
+            eprintln!(
+                "round-trip broker log: {}",
+                self.root.join("broker.log").display()
+            );
         } else {
             std::fs::remove_dir_all(&self.root).unwrap();
         }
@@ -66,19 +69,30 @@ async fn desk_registry_unix_roundtrips() {
     let endpoint = root.join("run/bus.sock");
     let names: Vec<_> = (0..40).map(|i| format!("example{i}")).collect();
     let config = root.join("etc/node.conf.mix");
-    std::fs::write(&config, serde_json::to_vec(&serde_json::json!({
-        "node":"alpha", "wg_ip":"127.0.0.1",
-        "noded":{"port":0,"unix_socket":endpoint,"admission":"off",
-            "frame_policy":"observe","history_allowlist":names}
-    })).unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&serde_json::json!({
+            "node":"alpha", "wg_ip":"127.0.0.1",
+            "noded":{"port":0,"unix_socket":endpoint,"admission":"off",
+                "frame_policy":"observe","history_allowlist":names}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let log = std::fs::File::create(root.join("broker.log")).unwrap();
     let child = std::process::Command::new(env!("CARGO_BIN_EXE_noded"))
         .args(["serve", "--no-monitor", "--no-log"])
-        .env_clear().env("PATH", "/usr/bin:/bin")
-        .env("HOME", root.join("home")).env("MIX_ETC", root.join("etc"))
-        .env("MIX_VAR", root.join("var")).env("MIX_RUN", root.join("run"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", root.join("home"))
+        .env("MIX_ETC", root.join("etc"))
+        .env("MIX_VAR", root.join("var"))
+        .env("MIX_RUN", root.join("run"))
         .env("MIX_NODE_CONFIG", config)
-        .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .spawn()
+        .unwrap();
     let mut broker = Broker { child, root };
     let deadline = Instant::now() + Duration::from_secs(10);
     while !endpoint.exists() {
