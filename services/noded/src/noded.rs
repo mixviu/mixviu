@@ -5155,22 +5155,21 @@ async fn handle_noded_command(
         }
 
         "noded.commands.set" => {
+            debug_assert!(state.manifest_channel.is_some());
             let decoded = commands::decode(&msg.body);
             let mut registry = state.registry.write().await;
             let entry = service_name
                 .as_deref()
                 .and_then(|name| registry.get_mut(name))
                 .filter(|entry| entry.same_channel(tx));
-            let rc = match entry {
+            let rc = match (entry, state.manifest_channel.as_deref()) {
                 // Decode outside the lock, but report ownership then budget then decode errors.
-                Some(entry) => {
+                (Some(entry), Some(channel)) => {
                     if state
                         .manifest_budgets
                         .lock()
-                        .expect("budget lock poisoned")
-                        // Direct handler tests have no socket; real transports
-                        // always supply their broker-assigned connection ID.
-                        .admit(state.manifest_channel.as_deref().unwrap_or(anon_id))
+                        .unwrap_or_else(|p| p.into_inner())
+                        .admit(channel)
                     {
                         entry.commands.replace_decoded(decoded)
                     } else {
@@ -5178,7 +5177,11 @@ async fn handle_noded_command(
                         "25"
                     }
                 }
-                None => "26",
+                (Some(entry), None) => {
+                    entry.commands.names.clear();
+                    "26"
+                }
+                (None, _) => "26",
             };
             let mut response = respond(rc);
             response.set("command", "noded.commands.set");
@@ -7177,7 +7180,7 @@ pub(crate) mod tests {
             reload_to_drop_ms: Default::default(),
             d2_seed: None,
             peer_context: Default::default(),
-            manifest_channel: None,
+            manifest_channel: Some(super::next_broker_connection(super::HexBytes([1; 16]))),
             session_admission: SessionAdmission::default(),
             sessions: Default::default(),
             protected_responses: Default::default(),

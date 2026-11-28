@@ -50,7 +50,7 @@ impl Drop for ConnectionBudget {
     fn drop(&mut self) {
         self.budgets
             .lock()
-            .expect("budget lock poisoned")
+            .unwrap_or_else(|p| p.into_inner())
             .0
             .remove(&self.channel);
     }

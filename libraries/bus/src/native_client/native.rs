@@ -507,6 +507,7 @@ impl ManifestPublisher {
     ) -> Option<BusMessage> {
         let mut sink = sink.lock().await;
         // Also fence a deregister/re-register that happened while waiting.
+        // The check is not held across the socket write; a concurrent newer publication follows a stale one immediately, so staleness does not persist.
         if state.lock().expect("manifest lock poisoned").generation != generation {
             return None;
         }
