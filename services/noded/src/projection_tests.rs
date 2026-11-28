@@ -90,38 +90,98 @@ async fn fixture() -> (AppState, mpsc::Receiver<String>) {
 async fn only_tokened_logger_subscription_projects_on_shared_broker() {
     let token = super::super::task_identity::Token::new();
     let url = spawn_task_broker(super::super::task_identity::TaskIdentities {
-        logger: Some(token.clone()), monitor: None,
-    }).await.unwrap();
-    assert!(bus::native_client::NodedClient::connect("log-observe-123", &url).await.is_err());
+        logger: Some(token.clone()),
+        monitor: None,
+    })
+    .await
+    .unwrap();
+    assert!(
+        bus::native_client::NodedClient::connect("log-observe-123", &url)
+            .await
+            .is_err()
+    );
     let logger = token.connect("log-observe-123", &url).await.unwrap();
-    let plain = bus::native_client::NodedClient::connect("example-observer", &url).await.unwrap();
+    let plain = bus::native_client::NodedClient::connect("example-observer", &url)
+        .await
+        .unwrap();
     let mut logger_incoming = logger.incoming_async().await.unwrap();
     let mut plain_incoming = plain.incoming_async().await.unwrap();
     for mode in ["none", "redacted"] {
-        let started = logger.call("noded", "noded.observe.start", serde_json::json!({"body":mode})).await.unwrap();
+        let started = logger
+            .call(
+                "noded",
+                "noded.observe.start",
+                serde_json::json!({"body":mode}),
+            )
+            .await
+            .unwrap();
         let id = started["subscription_id"].as_str().unwrap();
         // The request schema exposes no history switch; the stored origin wins.
         for client in [&plain, &logger] {
-            assert!(client.call("noded", "noded.observe.start", serde_json::json!({"history":false})).await.is_err());
+            assert!(
+                client
+                    .call(
+                        "noded",
+                        "noded.observe.start",
+                        serde_json::json!({"history":false})
+                    )
+                    .await
+                    .is_err()
+            );
         }
-        assert!(plain.call("noded", "noded.observe.start", serde_json::json!({"history":true})).await.is_err());
-        let refused = plain.call("noded", "noded.observe.stop", serde_json::json!({"subscription_id":id})).await.unwrap();
+        assert!(
+            plain
+                .call(
+                    "noded",
+                    "noded.observe.start",
+                    serde_json::json!({"history":true})
+                )
+                .await
+                .is_err()
+        );
+        let refused = plain
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":id}),
+            )
+            .await
+            .unwrap();
         assert_eq!(refused["stopped"], false);
-        let raw_started = plain.call("noded", "noded.observe.start", serde_json::json!({"body":mode})).await.unwrap();
+        let raw_started = plain
+            .call(
+                "noded",
+                "noded.observe.start",
+                serde_json::json!({"body":mode}),
+            )
+            .await
+            .unwrap();
         let raw_id = raw_started["subscription_id"].as_str().unwrap();
         let marker = format!("example-unvouched-{mode}");
-        let request = BusMessage::new().with_header("type", "request").with_header("id", &marker)
-            .with_header("to", "noded").with_header("command", "user@example.com");
+        let request = BusMessage::new()
+            .with_header("type", "request")
+            .with_header("id", &marker)
+            .with_header("to", "noded")
+            .with_header("command", "user@example.com");
         plain.send_raw(&request).await.unwrap();
-        for (incoming, expected) in [(&mut logger_incoming, "unknown"), (&mut plain_incoming, "user@example.com")] {
+        for (incoming, expected) in [
+            (&mut logger_incoming, "unknown"),
+            (&mut plain_incoming, "user@example.com"),
+        ] {
             let row = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     let message = incoming.recv().await.unwrap();
-                    if message.command != "noded.observe.event" { continue; }
+                    if message.command != "noded.observe.event" {
+                        continue;
+                    }
                     let row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
-                    if row["correlation_id"] == marker && row["message_type"] == "request" { break row; }
+                    if row["correlation_id"] == marker && row["message_type"] == "request" {
+                        break row;
+                    }
                 }
-            }).await.unwrap();
+            })
+            .await
+            .unwrap();
             assert_eq!(row["command"], expected);
             if expected == "unknown" {
                 assert_eq!(row["reason"], "unknown-verb");
@@ -131,9 +191,30 @@ async fn only_tokened_logger_subscription_projects_on_shared_broker() {
                 assert_eq!(row["from"], "example-observer");
             }
         }
-        plain.call("noded", "noded.observe.stop", serde_json::json!({"subscription_id":raw_id})).await.unwrap();
-        let audited = plain.call("noded", "noded.observe.start", serde_json::json!({"body":mode})).await.unwrap();
-        plain.call("noded", "noded.observe.stop", serde_json::json!({"subscription_id":audited["subscription_id"]})).await.unwrap();
+        plain
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":raw_id}),
+            )
+            .await
+            .unwrap();
+        let audited = plain
+            .call(
+                "noded",
+                "noded.observe.start",
+                serde_json::json!({"body":mode}),
+            )
+            .await
+            .unwrap();
+        plain
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":audited["subscription_id"]}),
+            )
+            .await
+            .unwrap();
         // Both live-tap controls remain audited in the logger subscription.
         let mut controls = std::collections::HashSet::new();
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -141,14 +222,28 @@ async fn only_tokened_logger_subscription_projects_on_shared_broker() {
                 let message = logger_incoming.recv().await.unwrap();
                 if message.command == "noded.observe.event" {
                     let row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
-                    if row["from"] == "example-observer" && row["message_type"] == "request"
-                        && matches!(row["command"].as_str(), Some("noded.observe.start" | "noded.observe.stop")) {
+                    if row["from"] == "example-observer"
+                        && row["message_type"] == "request"
+                        && matches!(
+                            row["command"].as_str(),
+                            Some("noded.observe.start" | "noded.observe.stop")
+                        )
+                    {
                         controls.insert(row["command"].as_str().unwrap().to_string());
                     }
                 }
             }
-        }).await.unwrap();
-        logger.call("noded", "noded.observe.stop", serde_json::json!({"subscription_id":id})).await.unwrap();
+        })
+        .await
+        .unwrap();
+        logger
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":id}),
+            )
+            .await
+            .unwrap();
     }
     plain.close().await;
     logger.close().await;
@@ -579,7 +674,13 @@ async fn index_publication_tracks_manifest_deregister_and_fail_safe_writes() {
     let original = state.registry.names.load_full();
     {
         let mut reg = state.registry.write().await.unchanged();
-        assert_eq!(reg.get_mut("maild").unwrap().commands.replace(r#"["example.write"]"#), "0");
+        assert_eq!(
+            reg.get_mut("maild")
+                .unwrap()
+                .commands
+                .replace(r#"["example.write"]"#),
+            "0"
+        );
     }
     assert!(!Arc::ptr_eq(&original, &state.registry.names.load_full()));
     assert!(!state.vouched_command("example.read").await);

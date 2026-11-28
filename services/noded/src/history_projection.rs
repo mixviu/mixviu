@@ -131,7 +131,10 @@ impl Write<'_> {
         self
     }
 
-    pub fn maintain_now(&mut self, sessions: &mut session::Sessions) -> Result<u64, bus::native_session::SessionError> {
+    pub fn maintain_now(
+        &mut self,
+        sessions: &mut session::Sessions,
+    ) -> Result<u64, bus::native_session::SessionError> {
         let before = self.guard.len();
         let result = sessions.maintain_now(&mut self.guard);
         // Maintenance only removes registry entries (suspend/revoke, including

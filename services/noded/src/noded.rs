@@ -5432,9 +5432,12 @@ async fn handle_noded_command(
         "noded.observe.start" => {
             // No wire field grants history status. The token-verified origin
             // and channel ownership are both broker-stored registration facts.
-            let history = state.registry.read().await.values().any(|entry| {
-                entry.origin == Origin::Logger && entry.same_channel(tx)
-            });
+            let history = state
+                .registry
+                .read()
+                .await
+                .values()
+                .any(|entry| entry.origin == Origin::Logger && entry.same_channel(tx));
             let result = if history {
                 state.observe.start_history(tx, msg_id, &msg.body)
             } else {
@@ -8014,7 +8017,12 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn observe_covers_rejected_broker_response_and_route_outcomes_truthfully() {
         let token = super::task_identity::Token::new();
-        let Some(url) = spawn_task_broker(super::task_identity::TaskIdentities { logger: Some(token.clone()), monitor: None }).await else {
+        let Some(url) = spawn_task_broker(super::task_identity::TaskIdentities {
+            logger: Some(token.clone()),
+            monitor: None,
+        })
+        .await
+        else {
             return;
         };
 
@@ -8024,7 +8032,8 @@ pub(crate) mod tests {
         let (mut alice_sink, mut alice_stream) = raw_connect(&url).await;
         raw_register(&mut alice_sink, &mut alice_stream, "alice").await;
 
-        let tower = token.connect("log-observe-123", &url)
+        let tower = token
+            .connect("log-observe-123", &url)
             .await
             .expect("tower register");
         tower

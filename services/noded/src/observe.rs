@@ -507,8 +507,10 @@ impl ObserveManager {
             inner
                 .subscriptions
                 .iter_mut()
-                .filter(|subscription| (!observer_control || subscription.history)
-                    && matches_filter(&subscription.filter, &observation))
+                .filter(|subscription| {
+                    (!observer_control || subscription.history)
+                        && matches_filter(&subscription.filter, &observation)
+                })
                 .map(|subscription| {
                     let seq = subscription.next_seq;
                     subscription.next_seq = subscription.next_seq.wrapping_add(1);
@@ -527,7 +529,10 @@ impl ObserveManager {
 
         let metadata = metadata_event(&observation);
         let history_metadata = targets.iter().any(|target| target.history).then(|| {
-            projected_metadata_event(&observation, self.projector.get().map(|p| p.project(&observation)))
+            projected_metadata_event(
+                &observation,
+                self.projector.get().map(|p| p.project(&observation)),
+            )
         });
         let redacted = targets
             .iter()
@@ -544,7 +549,9 @@ impl ObserveManager {
                     BodyMode::None => metadata.clone(),
                     BodyMode::Redacted => redacted.clone().unwrap_or_else(|| metadata.clone()),
                 };
-                if target.history && let Some(metadata) = &history_metadata {
+                if target.history
+                    && let Some(metadata) = &history_metadata
+                {
                     event.from = metadata.from.clone();
                     event.to = metadata.to.clone();
                     event.command = metadata.command.clone();

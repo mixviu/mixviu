@@ -1735,7 +1735,8 @@ pub(super) mod queue_tests {
     async fn indexed_maintenance_publishes_only_for_registry_expiry() {
         let now = now_ms().unwrap();
         let (mut sessions, reg, _, id) = allocated_at(now);
-        let registry = super::super::history_projection::HistoryRegistry::new(reg, Default::default());
+        let registry =
+            super::super::history_projection::HistoryRegistry::new(reg, Default::default());
         let original = registry.names.load_full();
         {
             let mut reg = registry.write().await.unchanged();
