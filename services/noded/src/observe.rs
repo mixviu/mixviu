@@ -172,6 +172,14 @@ struct StartResponse<'a> {
 
 #[derive(Clone, Debug, Serialize)]
 struct EventBody {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    class: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name_len: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to_sub_len: Option<usize>,
     seq: u64,
     ts: String,
     direction: Direction,
@@ -224,6 +232,7 @@ struct Subscription {
     owner_tx: mpsc::Sender<String>,
     filter: ObserveFilter,
     body: BodyMode,
+    history: bool,
     capacity: usize,
     queue: VecDeque<QueuedEvent>,
     queued_bytes: usize,
@@ -264,6 +273,7 @@ impl ObserveError {
 
 #[derive(Clone)]
 pub(crate) struct ObserveManager {
+    projector: Arc<std::sync::OnceLock<crate::noded::history_projection::Projector>>,
     next_id: Arc<AtomicU64>,
     active_subscriptions: Arc<AtomicUsize>,
     inner: Arc<Mutex<Inner>>,
@@ -279,6 +289,7 @@ pub(crate) struct ObserveManager {
 impl ObserveManager {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
+            projector: Default::default(),
             next_id: Arc::new(AtomicU64::new(1)),
             active_subscriptions: Arc::new(AtomicUsize::new(0)),
             inner: Arc::new(Mutex::new(Inner::default())),
@@ -287,6 +298,14 @@ impl ObserveManager {
             drain_passes: Arc::new(AtomicU64::new(0)),
             class: TrafficClass::Legacy,
         })
+    }
+
+    pub(crate) fn set_projector(&self, projector: crate::noded::history_projection::Projector) {
+        assert!(self.projector.set(projector).is_ok());
+    }
+
+    pub(crate) fn has_projector(&self) -> bool {
+        self.projector.get().is_some()
     }
 
     /// Shares subscriptions, quotas and queues; changes only the trusted
@@ -354,6 +373,29 @@ impl ObserveManager {
         request_id: Option<&str>,
         body: &str,
     ) -> Result<String, ObserveError> {
+        self.start_inner(owner_tx, request_id, body, false)
+    }
+
+    /// Called only after the broker verifies this connection's stored Logger origin.
+    pub(crate) fn start_history(
+        &self,
+        owner_tx: &mpsc::Sender<String>,
+        request_id: Option<&str>,
+        body: &str,
+    ) -> Result<String, ObserveError> {
+        if !self.has_projector() {
+            return Err(ObserveError::Unavailable);
+        }
+        self.start_inner(owner_tx, request_id, body, true)
+    }
+
+    fn start_inner(
+        &self,
+        owner_tx: &mpsc::Sender<String>,
+        request_id: Option<&str>,
+        body: &str,
+        history: bool,
+    ) -> Result<String, ObserveError> {
         let mut request = parse_start_request(body)?;
         normalise_filter(&mut request.filter)?;
         request.capacity = request.capacity.clamp(MIN_CAPACITY, MAX_CAPACITY);
@@ -392,6 +434,7 @@ impl ObserveManager {
             owner_tx: owner_tx.clone(),
             filter: request.filter,
             body: request.body,
+            history,
             capacity: request.capacity,
             queue: VecDeque::new(),
             queued_bytes: 0,
@@ -452,13 +495,15 @@ impl ObserveManager {
         if !self.is_active() {
             return;
         }
-        if is_observer_control_or_event(observation.message) {
+        let observer_control = is_observer_control_or_event(observation.message);
+        if observer_control && observation.message.command_name() == Some("noded.observe.event") {
             return;
         }
 
         struct Target {
             id: String,
             mode: BodyMode,
+            history: bool,
             seq: u64,
         }
         // Match borrowed metadata before cloning anything. Reserve each matched
@@ -469,13 +514,17 @@ impl ObserveManager {
             inner
                 .subscriptions
                 .iter_mut()
-                .filter(|subscription| matches_filter(&subscription.filter, &observation))
+                .filter(|subscription| {
+                    (!observer_control || subscription.history)
+                        && matches_filter(&subscription.filter, &observation)
+                })
                 .map(|subscription| {
                     let seq = subscription.next_seq;
                     subscription.next_seq = subscription.next_seq.wrapping_add(1);
                     Target {
                         id: subscription.id.clone(),
                         mode: subscription.body,
+                        history: subscription.history,
                         seq,
                     }
                 })
@@ -486,6 +535,36 @@ impl ObserveManager {
         }
 
         let metadata = metadata_event(&observation);
+        let history_metadata = targets.iter().any(|target| target.history).then(|| {
+            projected_metadata_event(
+                &observation,
+                Some(
+                    self.projector
+                        .get()
+                        .map(|p| p.project(&observation))
+                        .unwrap_or_else(|| {
+                            // Defence in depth for a history target created outside
+                            // start_history: never fall back to raw metadata/payload.
+                            crate::noded::history_projection::Projected {
+                                from: observation
+                                    .message
+                                    .from_addr()
+                                    .map(|_| "unknown-target".into()),
+                                to: observation
+                                    .message
+                                    .to_addr()
+                                    .map(|_| "unknown-target".into()),
+                                command: observation
+                                    .message
+                                    .command_name()
+                                    .map(|_| "unknown".into()),
+                                reason: Some("unregistered-source"),
+                                ..Default::default()
+                            }
+                        }),
+                ),
+            )
+        });
         let redacted = targets
             .iter()
             .any(|target| target.mode == BodyMode::Redacted)
@@ -501,6 +580,20 @@ impl ObserveManager {
                     BodyMode::None => metadata.clone(),
                     BodyMode::Redacted => redacted.clone().unwrap_or_else(|| metadata.clone()),
                 };
+                if target.history
+                    && let Some(metadata) = &history_metadata
+                {
+                    if !self.has_projector() {
+                        event = metadata.clone();
+                    }
+                    event.from = metadata.from.clone();
+                    event.to = metadata.to.clone();
+                    event.command = metadata.command.clone();
+                    event.class = metadata.class;
+                    event.reason = metadata.reason;
+                    event.name_len = metadata.name_len;
+                    event.to_sub_len = metadata.to_sub_len;
+                }
                 event.seq = target.seq;
                 event_wire_template(&target.id, &event)
                     .ok()
@@ -551,7 +644,7 @@ impl ObserveManager {
 
     /// One delivery pass. Returns whether any ring still holds events, which
     /// is what keeps the drainer's timer alive.
-    fn drain_once(&self) -> bool {
+    pub(crate) fn drain_once(&self) -> bool {
         struct DrainBatch {
             id: String,
             dropped_count: u64,
@@ -788,6 +881,13 @@ fn endpoint_matches(message: &BusMessage, service: &str) -> bool {
 }
 
 fn metadata_event(observation: &Observation<'_>) -> EventBody {
+    projected_metadata_event(observation, None)
+}
+
+fn projected_metadata_event(
+    observation: &Observation<'_>,
+    projected: Option<crate::noded::history_projection::Projected>,
+) -> EventBody {
     let bounded = |value: Option<&str>| {
         value.map(|s| {
             if observation.class.protected() {
@@ -801,19 +901,33 @@ fn metadata_event(observation: &Observation<'_>) -> EventBody {
             }
         })
     };
+    let (from, to, command) = match projected.as_ref() {
+        Some(p) => (p.from.clone(), p.to.clone(), p.command.clone()),
+        None => (
+            bounded(observation.message.from_addr()),
+            bounded(observation.message.to_addr().filter(|to| {
+                !observation.class.protected()
+                    || bus::wire::is_valid_label(to)
+                    || BusTarget::parse(to).is_some()
+            })),
+            bounded(observation.message.command_name()),
+        ),
+    };
     EventBody {
+        class: projected
+            .as_ref()
+            .and_then(|p| p.reason.map(|_| "unrecognised")),
+        reason: projected.as_ref().and_then(|p| p.reason),
+        name_len: projected.as_ref().and_then(|p| p.name_len),
+        to_sub_len: projected.as_ref().and_then(|p| p.to_sub_len),
         seq: 0,
         ts: datetime::Utc::now().to_rfc3339_opts(datetime::SecondsFormat::Millis, true),
         direction: observation.direction,
         outcome: observation.outcome,
         message_type: classify_message_type(observation.message),
-        from: bounded(observation.message.from_addr()),
-        to: bounded(observation.message.to_addr().filter(|to| {
-            !observation.class.protected()
-                || bus::wire::is_valid_label(to)
-                || bus::wire::BusTarget::parse(to).is_some()
-        })),
-        command: bounded(observation.message.command_name()),
+        from,
+        to,
+        command,
         size: observation
             .canonical_size
             .unwrap_or_else(|| observation.message.to_wire().len()),
@@ -1120,6 +1234,48 @@ pub(crate) fn response_wire(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn history_without_projector_refuses_start_and_redacts_defensively() {
+        let manager = super::ObserveManager::new();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        assert_eq!(
+            manager.start_history(&tx, None, "{}"),
+            Err(super::ObserveError::Unavailable)
+        );
+        assert!(!manager.is_active());
+        assert!(rx.try_recv().is_err());
+        for mode in ["none", "redacted"] {
+            // Deliberately bypass the public start guard to exercise the
+            // impossible-state fallback through the real queue/serializer.
+            manager
+                .start_inner(&tx, None, &format!(r#"{{"body":"{mode}"}}"#), true)
+                .unwrap();
+            rx.try_recv().unwrap();
+            let message = bus::wire::BusMessage::new()
+                .with_header("from", "source@example.com")
+                .with_header("to", "target@example.com")
+                .with_header("command", "verb@example.com")
+                .with_body(r#"{"value":"payload@example.com"}"#);
+            manager.observe(super::Observation::canonical(
+                super::Direction::Local,
+                super::Outcome::Rejected,
+                &message,
+                None,
+            ));
+            manager.drain_once();
+            let wire = rx.try_recv().unwrap();
+            assert!(!wire.contains("@example.com"));
+            let message = bus::wire::parse(&wire).unwrap();
+            let row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
+            assert_eq!(row["from"], "unknown-target");
+            assert_eq!(row["to"], "unknown-target");
+            assert_eq!(row["command"], "unknown");
+            assert_eq!(row["class"], "unrecognised");
+            assert!(row.get("payload").is_none());
+            manager.remove_owner(&tx);
+        }
+    }
+
     #[test]
     fn protected_metadata_bounds_utf8_bytes_and_rejects_unvalidated_targets() {
         let message = bus::wire::BusMessage::new()

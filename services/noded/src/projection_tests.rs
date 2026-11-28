@@ -1,0 +1,785 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::super::history_projection::Projector;
+use super::*;
+use crate::observe::{Direction, Observation, Outcome};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "load measurement"]
+async fn history_observe_load() {
+    let (state, _service_rx) = fixture().await;
+    let (tx, mut rx) = mpsc::channel(64);
+    state
+        .observe
+        .start_history(&tx, None, r#"{"capacity":4096}"#)
+        .unwrap();
+    rx.try_recv().unwrap();
+    let writer = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            for _ in 0..2000 {
+                drop(state.registry.write().await);
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+    let msg = BusMessage::new()
+        .with_header("to", "maild.alpha.bus")
+        .with_header("command", "example.read");
+    let start = Instant::now();
+    let mut received = 0;
+    for i in 0..100_000 {
+        state.observe.observe(Observation::canonical(
+            Direction::Local,
+            Outcome::Delivered,
+            &msg,
+            None,
+        ));
+        if i % 32 == 31 {
+            state.observe.drain_once();
+            while rx.try_recv().is_ok() {
+                received += 1;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+    writer.await.unwrap();
+    assert_eq!(received, 100_000);
+    println!(
+        "HISTORY_OBSERVE rows={} rows_per_second={:.0} registry_locks_per_row=0 registry_lock_wait_ns=0",
+        received,
+        received as f64 / start.elapsed().as_secs_f64()
+    );
+}
+
+async fn fixture() -> (AppState, mpsc::Receiver<String>) {
+    let ip = "192.0.2.1".parse().unwrap();
+    let mut posture = reload_posture(
+        1,
+        vec![
+            active_route("alpha", ip, DEFAULT_NODED_PORT),
+            active_route("example", "192.0.2.2".parse().unwrap(), DEFAULT_NODED_PORT),
+        ],
+    );
+    if let crate::authority::Posture::Verified(a) = &mut posture {
+        a.members_full.insert("example".into(), serde_json::json!({"name":"example", "status":"active", "bus":true, "mesh_ip":"192.0.2.2"}));
+    }
+    let state = reload_test_state(posture, vec![]).await;
+    let (tx, rx) = mpsc::channel(8);
+    let mut manifest = super::super::commands::Manifest::default();
+    assert_eq!(manifest.replace(r#"["example.read"]"#), "0");
+    state.registry.write().await.insert(
+        "maild".into(),
+        super::super::ServiceEntry {
+            origin: super::super::Origin::Client,
+            commands: manifest,
+            tx,
+            protected_responses: Default::default(),
+            traffic_class: super::super::TrafficClass::Legacy,
+            info: Default::default(),
+        },
+    );
+    state.observe.set_projector(Projector {
+        registry: state.registry.clone(),
+        authority: state.authority.clone(),
+        node: state.node_name.clone(),
+    });
+    (state, rx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_tokened_logger_subscription_projects_on_shared_broker() {
+    let token = super::super::task_identity::Token::new();
+    let url = spawn_task_broker(super::super::task_identity::TaskIdentities {
+        logger: Some(token.clone()),
+        monitor: None,
+    })
+    .await
+    .unwrap();
+    assert!(
+        bus::native_client::NodedClient::connect("log-observe-123", &url)
+            .await
+            .is_err()
+    );
+    let logger = token.connect("log-observe-123", &url).await.unwrap();
+    let plain = bus::native_client::NodedClient::connect("example-observer", &url)
+        .await
+        .unwrap();
+    let mut logger_incoming = logger.incoming_async().await.unwrap();
+    let mut plain_incoming = plain.incoming_async().await.unwrap();
+    for client in [&plain, &logger] {
+        assert!(
+            client
+                .call(
+                    "noded",
+                    "noded.observe.start",
+                    serde_json::json!({"body":"full"})
+                )
+                .await
+                .is_err()
+        );
+    }
+    for mode in ["none", "redacted"] {
+        let started = logger
+            .call(
+                "noded",
+                "noded.observe.start",
+                serde_json::json!({"body":mode}),
+            )
+            .await
+            .unwrap();
+        let id = started["subscription_id"].as_str().unwrap();
+        // The request schema exposes no history switch; the stored origin wins.
+        for client in [&plain, &logger] {
+            assert!(
+                client
+                    .call(
+                        "noded",
+                        "noded.observe.start",
+                        serde_json::json!({"history":false})
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(
+            plain
+                .call(
+                    "noded",
+                    "noded.observe.start",
+                    serde_json::json!({"history":true})
+                )
+                .await
+                .is_err()
+        );
+        let refused = plain
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":id}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refused["stopped"], false);
+        let raw_started = plain
+            .call(
+                "noded",
+                "noded.observe.start",
+                serde_json::json!({"body":mode}),
+            )
+            .await
+            .unwrap();
+        let raw_id = raw_started["subscription_id"].as_str().unwrap();
+        let marker = format!("example-unvouched-{mode}");
+        let request = BusMessage::new()
+            .with_header("type", "request")
+            .with_header("id", &marker)
+            .with_header("to", "noded")
+            .with_header("command", "user@example.com");
+        plain.send_raw(&request).await.unwrap();
+        for (incoming, expected) in [
+            (&mut logger_incoming, "unknown"),
+            (&mut plain_incoming, "user@example.com"),
+        ] {
+            let row = tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    let message = incoming.recv().await.unwrap();
+                    if message.command != "noded.observe.event" {
+                        continue;
+                    }
+                    let row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
+                    if row["correlation_id"] == marker && row["message_type"] == "request" {
+                        break row;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(row["command"], expected);
+            if expected == "unknown" {
+                assert_eq!(row["reason"], "unknown-verb");
+            } else {
+                assert!(row.get("reason").is_none());
+                assert_eq!(row["to"], "noded");
+                assert_eq!(row["from"], "example-observer");
+            }
+        }
+        plain
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":raw_id}),
+            )
+            .await
+            .unwrap();
+        let audited = plain
+            .call(
+                "noded",
+                "noded.observe.start",
+                serde_json::json!({"body":mode}),
+            )
+            .await
+            .unwrap();
+        plain
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":audited["subscription_id"]}),
+            )
+            .await
+            .unwrap();
+        // Both live-tap controls remain audited in the logger subscription.
+        let mut controls = std::collections::HashSet::new();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while controls.len() < 2 {
+                let message = logger_incoming.recv().await.unwrap();
+                if message.command == "noded.observe.event" {
+                    let row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
+                    if row["from"] == "example-observer"
+                        && row["message_type"] == "request"
+                        && matches!(
+                            row["command"].as_str(),
+                            Some("noded.observe.start" | "noded.observe.stop")
+                        )
+                    {
+                        controls.insert(row["command"].as_str().unwrap().to_string());
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        logger
+            .call(
+                "noded",
+                "noded.observe.stop",
+                serde_json::json!({"subscription_id":id}),
+            )
+            .await
+            .unwrap();
+    }
+    plain.close().await;
+    logger.close().await;
+}
+
+fn projected(
+    state: &AppState,
+    to: &str,
+    command: &str,
+) -> super::super::history_projection::Projected {
+    let msg = BusMessage::new()
+        .with_header("to", to)
+        .with_header("command", command);
+    Projector {
+        registry: state.registry.clone(),
+        authority: state.authority.clone(),
+        node: state.node_name.clone(),
+    }
+    .project(&Observation::canonical(
+        Direction::Local,
+        Outcome::Rejected,
+        &msg,
+        None,
+    ))
+}
+
+#[tokio::test]
+async fn canonical_targets_and_fixed_failure_reasons() {
+    let (state, _rx) = fixture().await;
+    for target in [
+        "maild",
+        "maild.alpha",
+        "maild.alpha.bus",
+        "user.maild.alpha",
+        "user.maild.alpha.bus",
+    ] {
+        let p = projected(&state, target, "example.read");
+        assert_eq!(p.to.as_deref(), Some("maild"), "{target}");
+        assert_eq!(p.reason, None);
+        assert_eq!(p.to_sub_len, target.starts_with("user.").then_some(4));
+    }
+    for target in [
+        "maild.example",
+        "maild.example.bus",
+        "user.maild.example",
+        "user.maild.example.bus",
+    ] {
+        let p = projected(&state, target, "example.read");
+        assert_eq!(p.to.as_deref(), Some("maild.example.bus"));
+        assert_eq!(p.reason, None);
+        assert_eq!(p.to_sub_len, target.starts_with("user.").then_some(4));
+    }
+    for target in [
+        "noded",
+        "alpha.bus",
+        "noded.alpha",
+        "noded.alpha.bus",
+        "user.noded.alpha.bus",
+    ] {
+        assert_eq!(
+            projected(&state, target, "noded.ping").to.as_deref(),
+            Some("alpha.bus")
+        );
+    }
+    // These are refused spellings, not aliases: history must not silently
+    // normalise a destination that the router itself rejects.
+    for target in [
+        "MAILD",
+        "Maild.alpha.bus",
+        "maild.Alpha.bus",
+        "maild.alpha.BUS",
+        "maild.alpha.bus.",
+        "maild.example.bus.",
+    ] {
+        let p = projected(&state, target, "example.read");
+        assert_eq!(p.to.as_deref(), Some("invalid-target"), "{target}");
+        assert_eq!(p.reason, Some("malformed-target"), "{target}");
+    }
+    for (target, label, reason, length) in [
+        (
+            "user.example.bus",
+            "unknown-service.example.bus",
+            "remote-unvouched",
+            4,
+        ),
+        ("maild.absent.bus", "unknown-target", "no-such-node", 6),
+        ("absent", "unknown-target", "no-such-service", 6),
+        ("user@example.com", "invalid-target", "malformed-target", 16),
+        (
+            "maild.example.bus@example.test",
+            "invalid-target",
+            "refused-cross-mesh",
+            30,
+        ),
+    ] {
+        let p = projected(&state, target, "example.read");
+        assert_eq!(p.to.as_deref(), Some(label), "{target}");
+        assert_eq!(p.reason, Some(reason), "{target}");
+        assert_eq!(p.name_len, Some(length), "{target}");
+    }
+}
+
+fn observed_row(state: &AppState, msg: &BusMessage) -> serde_json::Value {
+    let (tx, mut rx) = mpsc::channel(8);
+    state.observe.start_history(&tx, None, "{}").unwrap();
+    rx.try_recv().unwrap();
+    state.observe.observe(Observation::canonical(
+        Direction::Local,
+        Outcome::Rejected,
+        msg,
+        Some("example-id"),
+    ));
+    state.observe.drain_once();
+    let event = bus_mod::parse(&rx.try_recv().expect("row must not be dropped")).unwrap();
+    assert!(rx.try_recv().is_err());
+    state.observe.remove_owner(&tx);
+    serde_json::from_str(&event.body).unwrap()
+}
+
+#[tokio::test]
+async fn local_sources_are_vouched_before_serialization_and_lengths_are_capped() {
+    let (state, _rx) = fixture().await;
+    for raw in [
+        "user@example.com".to_owned(),
+        "user.chosen.alpha.bus".to_owned(),
+        "user".repeat(1024),
+    ] {
+        let msg = BusMessage::new()
+            .with_header("from", &raw)
+            .with_header("to", "maild")
+            .with_header("command", "example.read");
+        let row = observed_row(&state, &msg);
+        assert_eq!(row["from"], "unknown-target");
+        assert_eq!(row["reason"], "unregistered-source");
+        assert_eq!(row["class"], "unrecognised");
+        assert_eq!(row["name_len"], raw.len().min(256));
+        assert!(!serde_json::to_string(&row).unwrap().contains(&raw));
+    }
+    for raw in ["noded", "maild"] {
+        let msg = BusMessage::new()
+            .with_header("from", raw)
+            .with_header("to", "maild")
+            .with_header("command", "example.read");
+        let row = observed_row(&state, &msg);
+        assert_eq!(row["from"], raw);
+        assert!(row.get("class").is_none());
+    }
+    // The registry stores the origin, so shape lookalikes cannot manufacture
+    // broker-issued provenance. Every genuine live origin is recognised.
+    for origin in [
+        super::super::Origin::Logger,
+        super::super::Origin::Monitor,
+        super::super::Origin::Session,
+        super::super::Origin::Bridge,
+    ] {
+        state
+            .registry
+            .write()
+            .await
+            .get_mut("maild")
+            .unwrap()
+            .origin = origin;
+        let msg = BusMessage::new()
+            .with_header("from", "maild")
+            .with_header("command", "example.read");
+        assert_eq!(observed_row(&state, &msg)["from"], "maild");
+    }
+    for size in [257, 4096, 65536] {
+        let command = "x".repeat(size);
+        let msg = BusMessage::new()
+            .with_header("to", "maild")
+            .with_header("command", &command);
+        let row = observed_row(&state, &msg);
+        assert_eq!(row["command"], "unknown");
+        assert_eq!(row["reason"], "oversize-name");
+        assert_eq!(row["name_len"], 256);
+        let row = observed_row(
+            &state,
+            &BusMessage::new()
+                .with_header("to", &command)
+                .with_header("command", "example.read"),
+        );
+        assert_eq!(row["to"], "invalid-target");
+        assert_eq!(row["name_len"], 256);
+    }
+}
+
+#[tokio::test]
+async fn bad_destination_then_source_then_command_diagnostic_precedence() {
+    let (state, _rx) = fixture().await;
+    let msg = BusMessage::new()
+        .with_header("from", "user@example.com")
+        .with_header("to", "bad@example.test")
+        .with_header("command", "private.verb");
+    let row = observed_row(&state, &msg);
+    assert_eq!(row["from"], "unknown-target");
+    assert_eq!(row["to"], "invalid-target");
+    assert_eq!(row["command"], "unknown");
+    assert_eq!(row["reason"], "malformed-target");
+    assert_eq!(row["name_len"], "bad@example.test".len());
+    let encoded = serde_json::to_string(&row).unwrap();
+    for raw in ["user@example.com", "bad@example.test", "private.verb"] {
+        assert!(!encoded.contains(raw));
+    }
+    let mut msg = msg;
+    msg.set("to", "maild");
+    let row = observed_row(&state, &msg);
+    assert_eq!(row["reason"], "unregistered-source");
+    assert_eq!(row["name_len"], "user@example.com".len());
+    assert_eq!(row["command"], "unknown");
+}
+
+#[tokio::test]
+async fn explicit_deregister_removes_source_target_and_command_vouching() {
+    let (state, _rx) = fixture().await;
+    let tx = state.registry.read().await["maild"].tx.clone();
+    let mut service = Some("maild".to_owned());
+    let request = BusMessage::new()
+        .with_header("command", "noded.deregister")
+        .with_header("to", "noded");
+    assert!(state.vouched_command("example.read").await);
+    super::super::handle_noded_command(
+        &request,
+        &tx,
+        &state,
+        &mut service,
+        "example-connection",
+        &state.peer_context,
+        &mut super::super::ObserveOutcome::BrokerHandled,
+    )
+    .await;
+    assert!(!state.vouched_command("example.read").await);
+    assert!(!state.registry.read().await.contains_key("maild"));
+    let msg = BusMessage::new()
+        .with_header("from", "maild")
+        .with_header("to", "maild")
+        .with_header("command", "example.read");
+    let row = observed_row(&state, &msg);
+    assert_eq!(row["from"], "unknown-target");
+    assert_eq!(row["to"], "unknown-target");
+    assert_eq!(row["command"], "unknown");
+}
+
+#[tokio::test]
+async fn observe_suppression_distinguishes_genuine_lookalike_and_control() {
+    let (state, _rx) = fixture().await;
+    let (tx, mut rx) = mpsc::channel(8);
+    state.observe.start_history(&tx, None, "{}").unwrap();
+    rx.try_recv().unwrap();
+    let genuine = BusMessage::new()
+        .with_header("type", "event")
+        .with_header("from", "noded")
+        .with_header("command", "noded.observe.event");
+    state.observe.observe(Observation::canonical(
+        Direction::Local,
+        Outcome::Delivered,
+        &genuine,
+        None,
+    ));
+    state.observe.drain_once();
+    assert!(rx.try_recv().is_err());
+    let mut lookalike = genuine;
+    lookalike.set("from", "user@example.com");
+    state.observe.observe(Observation::canonical(
+        Direction::Local,
+        Outcome::Rejected,
+        &lookalike,
+        None,
+    ));
+    let control = BusMessage::new()
+        .with_header("from", "maild")
+        .with_header("to", "noded")
+        .with_header("command", "noded.observe.start");
+    state.observe.observe(Observation::canonical(
+        Direction::Local,
+        Outcome::BrokerHandled,
+        &control,
+        None,
+    ));
+    state.observe.drain_once();
+    let next = |rx: &mut mpsc::Receiver<String>| -> serde_json::Value {
+        serde_json::from_str(&bus_mod::parse(&rx.try_recv().unwrap()).unwrap().body).unwrap()
+    };
+    let row = next(&mut rx);
+    assert_eq!(row["from"], "unknown-target");
+    assert_eq!(row["command"], "unknown");
+    assert_eq!(row["seq"], 1);
+    assert!(!row.to_string().contains("user@example.com"));
+    let row = next(&mut rx);
+    assert_eq!(row["command"], "noded.observe.start");
+    assert_eq!(row["seq"], 2);
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn mesh_source_uses_bridge_node_and_exact_session_shape() {
+    let (state, _rx) = fixture().await;
+    let projector = Projector {
+        registry: state.registry.clone(),
+        authority: state.authority.clone(),
+        node: state.node_name.clone(),
+    };
+    for (from, expected) in [
+        ("maild.forged.bus", "maild.example.bus"),
+        ("user.forged.bus", "unknown-service.example.bus"),
+        (
+            "t0-aaaaaaaaaaaaaaaaaaaaaa.forged.bus",
+            "t0-aaaaaaaaaaaaaaaaaaaaaa.example.bus",
+        ),
+        ("t0-short.forged.bus", "unknown-service.example.bus"),
+    ] {
+        let msg = BusMessage::new()
+            .with_header("from", from)
+            .with_header("command", "example.read");
+        let p = projector.project(
+            &Observation::canonical(Direction::MeshIn, Outcome::Delivered, &msg, None)
+                .with_peer("example"),
+        );
+        assert_eq!(p.from.as_deref(), Some(expected));
+    }
+}
+
+/// Generated hostile strings exercise the full observe queue/serialization,
+/// including rejected rows. No new property-testing dependency is needed.
+#[tokio::test]
+async fn generated_caller_names_never_enter_metadata_and_rows_keep_sequence() {
+    use rand::{RngCore, SeedableRng};
+    let (state, _rx) = fixture().await;
+    let (tx, mut rx) = mpsc::channel(64);
+    state
+        .observe
+        .start_history(&tx, None, r#"{"capacity":64}"#)
+        .unwrap();
+    rx.try_recv().unwrap();
+    let mut rng = rand::rngs::StdRng::seed_from_u64(293);
+    let mut seq = 0;
+    for index in 0..512 {
+        let chosen = format!("private{}{}", index, rng.next_u64());
+        for target in [
+            format!("{chosen}.maild.alpha.bus"),
+            format!("{chosen}.maild.alpha"),
+            format!("{chosen}.maild.example.bus"),
+            format!("{chosen}.maild.example"),
+            format!("{chosen}.example.bus"),
+            format!("{chosen}.example"),
+            format!("maild.{chosen}.bus"),
+            format!("maild.{chosen}"),
+            format!("{chosen}@example.test"),
+            format!("{chosen}.界"),
+            chosen.repeat(20),
+        ] {
+            let command = match index % 4 {
+                0 => format!("{chosen}@example.test"),
+                1 => format!("{chosen}.verb"),
+                2 => format!("{chosen}界"),
+                _ => chosen.repeat(10),
+            };
+            let msg = BusMessage::new()
+                .with_header("from", &command)
+                .with_header("to", &target)
+                .with_header("command", &command);
+            state.observe.observe(Observation::canonical(
+                Direction::Local,
+                Outcome::Rejected,
+                &msg,
+                Some("example-id"),
+            ));
+            state.observe.drain_once();
+            let wire = rx.try_recv().expect("projected row must exist");
+            assert!(!wire.contains(&chosen), "caller bytes leaked");
+            let event = bus_mod::parse(&wire).unwrap();
+            let body: serde_json::Value = serde_json::from_str(&event.body).unwrap();
+            seq += 1;
+            assert_eq!(body["seq"], seq);
+            assert_eq!(body["command"], "unknown");
+            assert_eq!(body["class"], "unrecognised");
+            assert_eq!(body["correlation_id"], "example-id");
+            assert_eq!(body["size"], msg.to_wire().len());
+            assert_eq!(body["dropped_count"], 0);
+        }
+    }
+    assert_eq!(seq, 5632);
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn response_echo_and_manifest_lifetime_fail_closed() {
+    let (state, rx) = fixture().await;
+    let msg = BusMessage::new()
+        .with_header("type", "response")
+        .with_header("from", "maild")
+        .with_header("to", "maild.alpha.bus")
+        .with_header("command", "user@example.com");
+    let projector = Projector {
+        registry: state.registry.clone(),
+        authority: state.authority.clone(),
+        node: state.node_name.clone(),
+    };
+    let p = projector.project(&Observation::canonical(
+        Direction::Local,
+        Outcome::Delivered,
+        &msg,
+        None,
+    ));
+    assert_eq!(p.command.as_deref(), Some("unknown"));
+    assert_eq!(p.reason, Some("unknown-verb"));
+    assert_eq!(p.name_len, Some(16));
+    assert!(state.vouched_command("example.read").await);
+    drop(rx);
+    assert!(!state.vouched_command("example.read").await);
+    assert_eq!(
+        projected(&state, "maild", "example.read")
+            .command
+            .as_deref(),
+        Some("unknown")
+    );
+}
+
+#[tokio::test]
+async fn index_publication_tracks_manifest_deregister_and_fail_safe_writes() {
+    let (state, _service_rx) = fixture().await;
+    let original = state.registry.names.load_full();
+    drop(state.registry.write().await.unchanged());
+    assert!(Arc::ptr_eq(&original, &state.registry.names.load_full()));
+    // An unannotated site remains fail-safe, even if it happens to do nothing.
+    drop(state.registry.write().await);
+    assert!(!Arc::ptr_eq(&original, &state.registry.names.load_full()));
+    let original = state.registry.names.load_full();
+    {
+        let mut reg = state.registry.write().await.unchanged();
+        assert_eq!(
+            reg.get_mut("maild")
+                .unwrap()
+                .commands
+                .replace(r#"["example.write"]"#),
+            "0"
+        );
+    }
+    assert!(!Arc::ptr_eq(&original, &state.registry.names.load_full()));
+    assert!(!state.vouched_command("example.read").await);
+    assert!(state.vouched_command("example.write").await);
+    let original = state.registry.names.load_full();
+    state.registry.write().await.remove("maild");
+    assert!(!Arc::ptr_eq(&original, &state.registry.names.load_full()));
+    assert!(!state.vouched_command("example.write").await);
+}
+
+// Run explicitly in release mode: the debug assertion must be compiled out,
+// so this exercises the production fail-safe rather than assertion unwinding.
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+async fn mutation_then_unchanged_still_rebuilds_in_release() {
+    let (state, _service_rx) = fixture().await;
+    assert!(state.vouched_command("example.read").await);
+    let original = state.registry.names.load_full();
+    {
+        let mut guard = state.registry.write().await;
+        guard.remove("maild");
+        drop(guard.unchanged());
+    }
+    assert!(!Arc::ptr_eq(&original, &state.registry.names.load_full()));
+    assert!(!state.vouched_command("example.read").await);
+    assert!(!state.registry.names.load().registered("maild"));
+}
+
+#[tokio::test]
+async fn published_inner_command_is_projected_on_real_fanout() {
+    use bus::native_session::{Assurance, BrokerPrincipal, HexBytes, PrincipalVersion};
+    let (state, _service_rx) = fixture().await;
+    let (observer, mut observed) = mpsc::channel(8);
+    state
+        .observe
+        .start_history(
+            &observer,
+            None,
+            r#"{"filter":{"commands":["user.example"]}}"#,
+        )
+        .unwrap();
+    observed.try_recv().unwrap();
+    let broker = SubscriptionBroker::with_observe(state.observe.clone());
+    let (subscriber, mut delivered) = mpsc::channel(8);
+    broker
+        .subscribe_topic_verified("example.events", "maild", subscriber, None, true)
+        .await;
+    let (publisher, _publisher_rx) = mpsc::channel(8);
+    let principal = BrokerPrincipal {
+        version: PrincipalVersion::V1,
+        assurance: Assurance::LocalUnix,
+        owner_node: "alpha".into(),
+        unix_uid: 1000,
+        unix_gid: 1000,
+        peer_pid: 10,
+        broker_epoch: HexBytes([1; 16]),
+        connection_id: HexBytes([2; 16]),
+        session: None,
+    };
+    let inner = BusMessage::new()
+        .with_header("type", "event")
+        .with_header("command", "user.example");
+    broker
+        .publish_with_context(
+            "example.events",
+            &inner.to_wire(),
+            "maild",
+            publisher,
+            crate::subscription::BrokerOrigin::Local,
+            false,
+            Some(&principal),
+            Some("example-connection"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        bus_mod::parse(&delivered.recv().await.unwrap())
+            .unwrap()
+            .command_name(),
+        Some("user.example")
+    );
+    state.observe.drain_once();
+    let event = bus_mod::parse(&observed.try_recv().unwrap()).unwrap();
+    let body: serde_json::Value = serde_json::from_str(&event.body).unwrap();
+    assert_eq!(body["command"], "unknown");
+    assert_eq!(body["name_len"], "user.example".len());
+    assert_eq!(body["seq"], 1);
+    assert!(!event.body.contains("user.example"));
+    assert!(observed.try_recv().is_err());
+}

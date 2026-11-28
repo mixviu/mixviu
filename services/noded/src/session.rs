@@ -131,7 +131,7 @@ async fn sleep_until(
 }
 
 pub(super) fn spawn_maintenance(
-    registry: Arc<RwLock<HashMap<String, ServiceEntry>>>,
+    registry: super::Registry,
     sessions: Arc<tokio::sync::Mutex<Sessions>>,
     timer: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
 ) -> MaintenanceTask {
@@ -256,6 +256,8 @@ pub(crate) struct Sessions {
     last_maintained: Option<u64>,
     deadline_wake: Arc<tokio::sync::Notify>,
     clock_failed: bool,
+    #[cfg(test)]
+    panic_after_maintenance_removal: bool,
 }
 
 impl Default for Sessions {
@@ -332,6 +334,8 @@ impl Sessions {
             last_maintained: None,
             deadline_wake: Default::default(),
             clock_failed: false,
+            #[cfg(test)]
+            panic_after_maintenance_removal: false,
         }
     }
 
@@ -753,6 +757,9 @@ impl Sessions {
         }
     }
 
+    /// Registry invariant: maintenance only removes entries, never inserts or
+    /// edits surviving entries (origin, channel or manifest). Write's Names
+    /// publication elision depends on this, including the clock-failure path.
     pub(super) fn maintain_now(
         &mut self,
         reg: &mut HashMap<String, ServiceEntry>,
@@ -818,6 +825,8 @@ impl Sessions {
             .collect();
         expired.sort_by_key(|(_, _, deadline)| *deadline);
         for (id, state, deadline) in expired {
+            #[cfg(test)]
+            let before = reg.len();
             if state == BindingState::Attached {
                 self.suspend(id, reg, deadline);
                 if self.records[&id].deadline <= now {
@@ -825,6 +834,10 @@ impl Sessions {
                 }
             } else {
                 self.revoke(id, reg);
+            }
+            #[cfg(test)]
+            if self.panic_after_maintenance_removal && reg.len() != before {
+                panic!("injected maintenance panic after removal");
             }
         }
         self.results.retain(|r| r.expires > now);
@@ -1732,12 +1745,77 @@ pub(super) mod queue_tests {
     }
 
     #[tokio::test]
+    async fn maintenance_panic_rebuilds_removed_names_and_preserves_survivors() {
+        let now = now_ms().unwrap();
+        let (mut sessions, mut reg, _, id) = allocated_at(now);
+        let name = sessions.records[&id].view.name.clone();
+        // Keep the removed entry's receiver alive, so channel closure cannot
+        // mask a stale Names snapshot after unwinding.
+        let (tx, _rx) = mpsc::channel(8);
+        reg.get_mut(&name).unwrap().tx = tx.clone();
+        let connection = sessions.records[&id].connection.unwrap();
+        sessions.connections.get_mut(&connection).unwrap().tx = tx;
+        let mut survivor = reg[&name].clone();
+        survivor.origin = crate::noded::Origin::Client;
+        survivor.commands.replace(r#"["example.read"]"#);
+        reg.insert("maild".into(), survivor.clone());
+        let registry =
+            super::super::history_projection::HistoryRegistry::new(reg, ["maild".into()].into());
+        {
+            let mut guard = registry.write().await.unchanged();
+            guard.maintain_now(&mut sessions).unwrap();
+        }
+        let assert_survivor = |entry: &ServiceEntry| {
+            assert_eq!(entry.origin, survivor.origin);
+            assert!(entry.same_channel(&survivor.tx));
+            assert_eq!(entry.commands.names, survivor.commands.names);
+        };
+        assert_survivor(&registry.read().await["maild"]);
+        sessions.records.get_mut(&id).unwrap().deadline = now;
+        sessions.panic_after_maintenance_removal = true;
+        let mut guard = registry.write().await.unchanged();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            guard.maintain_now(&mut sessions).unwrap();
+        }));
+        assert!(panicked.is_err());
+        assert!(!registry.read().await.contains_key(&name));
+        assert_survivor(&registry.read().await["maild"]);
+        assert!(!registry.names.load().registered(&name));
+        assert!(registry.names.load().vouched_command("example.read"));
+    }
+
+    #[tokio::test]
+    async fn indexed_maintenance_publishes_only_for_registry_expiry() {
+        let now = now_ms().unwrap();
+        let (mut sessions, reg, _, id) = allocated_at(now);
+        let registry =
+            super::super::history_projection::HistoryRegistry::new(reg, Default::default());
+        let original = registry.names.load_full();
+        {
+            let mut reg = registry.write().await.unchanged();
+            reg.maintain_now(&mut sessions).unwrap();
+        }
+        assert!(Arc::ptr_eq(&original, &registry.names.load_full()));
+        sessions.records.get_mut(&id).unwrap().deadline = now;
+        {
+            let mut reg = registry.write().await.unchanged();
+            reg.maintain_now(&mut sessions).unwrap();
+        }
+        assert!(!Arc::ptr_eq(&original, &registry.names.load_full()));
+        assert!(registry.read().await.is_empty());
+        assert_eq!(sessions.records[&id].view.state, BindingState::Suspended);
+    }
+
+    #[tokio::test]
     async fn one_scheduler_rearms_for_an_earlier_deadline_without_traffic() {
         let now = now_ms().unwrap();
         let (s, reg, p, id) = allocated_at(now);
         let close = s.connections[&p.connection_id].close.clone();
         let sessions = Arc::new(tokio::sync::Mutex::new(s));
-        let registry = Arc::new(RwLock::new(reg));
+        let registry = Arc::new(super::super::history_projection::HistoryRegistry::new(
+            reg,
+            Default::default(),
+        ));
         let _scheduler = spawn_maintenance(
             registry.clone(),
             sessions.clone(),
