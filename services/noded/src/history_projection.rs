@@ -35,7 +35,7 @@ impl Names {
             .get(name)
             .is_some_and(|owners| owners.iter().any(|(_, tx)| !tx.is_closed()))
     }
-    fn registered(&self, name: &str) -> bool {
+    pub(super) fn registered(&self, name: &str) -> bool {
         self.services
             .get(name)
             .is_some_and(|entry| !entry.tx.is_closed())
@@ -108,6 +108,7 @@ impl HistoryRegistry {
             guard: self.registry.write().await,
             owner: self,
             changed: true,
+            touched: false,
         }
     }
     pub fn try_write(&self) -> Result<Write<'_>, tokio::sync::TryLockError> {
@@ -115,6 +116,7 @@ impl HistoryRegistry {
             guard: self.registry.try_write()?,
             owner: self,
             changed: true,
+            touched: false,
         })
     }
 }
@@ -122,11 +124,15 @@ pub(crate) struct Write<'a> {
     guard: tokio::sync::RwLockWriteGuard<'a, HashMap<String, ServiceEntry>>,
     owner: &'a HistoryRegistry,
     changed: bool,
+    touched: bool,
 }
 impl Write<'_> {
     /// Opt out only at a proven no-op site. Any later mutable access restores
     /// the fail-safe default, including future unannotated mutation paths.
+    /// Snapshot inputs must not be interior-mutable outside Write. Call this
+    /// only before any mutable access or maintenance on this guard.
     pub fn unchanged(mut self) -> Self {
+        debug_assert!(!self.touched);
         self.changed = false;
         self
     }
@@ -136,10 +142,13 @@ impl Write<'_> {
         sessions: &mut session::Sessions,
     ) -> Result<u64, bus::native_session::SessionError> {
         let before = self.guard.len();
+        let was_changed = self.changed;
+        self.changed = true;
+        self.touched = true;
         let result = sessions.maintain_now(&mut self.guard);
         // Maintenance only removes registry entries (suspend/revoke, including
         // descendants and clock failure); it never inserts or edits survivors.
-        self.changed |= self.guard.len() != before;
+        self.changed = was_changed || self.guard.len() != before;
         result
     }
 }
@@ -151,6 +160,7 @@ impl Deref for Write<'_> {
 }
 impl DerefMut for Write<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.touched = true;
         self.changed = true;
         &mut self.guard
     }

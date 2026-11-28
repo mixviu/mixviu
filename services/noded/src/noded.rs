@@ -5432,12 +5432,11 @@ async fn handle_noded_command(
         "noded.observe.start" => {
             // No wire field grants history status. The token-verified origin
             // and channel ownership are both broker-stored registration facts.
-            let history = state
-                .registry
-                .read()
-                .await
-                .values()
-                .any(|entry| entry.origin == Origin::Logger && entry.same_channel(tx));
+            let registry = state.registry.read().await;
+            let history = state.observe.has_projector() && service_name.as_deref()
+                .and_then(|name| registry.get(name))
+                .is_some_and(|entry| entry.origin == Origin::Logger && entry.same_channel(tx));
+            drop(registry);
             let result = if history {
                 state.observe.start_history(tx, msg_id, &msg.body)
             } else {
@@ -7880,10 +7879,10 @@ pub(crate) mod tests {
             .expect("every caller may observe");
         assert!(started["subscription_id"].is_string());
 
-        let tower = bus::native_client::NodedClient::connect("tower-bevy-7", &url)
+        let logger = bus::native_client::NodedClient::connect("tower-bevy-7", &url)
             .await
             .expect("tower register");
-        let started = tower
+        let started = logger
             .call(
                 "noded",
                 "noded.observe.start",
@@ -7899,7 +7898,7 @@ pub(crate) mod tests {
             .as_str()
             .expect("subscription id")
             .to_string();
-        let mut incoming = tower.incoming_async().await.expect("observer incoming");
+        let mut incoming = logger.incoming_async().await.expect("observer incoming");
 
         let sender = bus::native_client::NodedClient::connect("sender", &url)
             .await
@@ -7926,7 +7925,7 @@ pub(crate) mod tests {
         assert_eq!(body["command"], "noded.list");
         assert_eq!(body["outcome"], "broker_handled");
 
-        let stopped = tower
+        let stopped = logger
             .call(
                 "noded",
                 "noded.observe.stop",
@@ -8032,11 +8031,11 @@ pub(crate) mod tests {
         let (mut alice_sink, mut alice_stream) = raw_connect(&url).await;
         raw_register(&mut alice_sink, &mut alice_stream, "alice").await;
 
-        let tower = token
+        let logger = token
             .connect("log-observe-123", &url)
             .await
-            .expect("tower register");
-        tower
+            .expect("logger register");
+        logger
             .call(
                 "noded",
                 "noded.observe.start",
@@ -8044,7 +8043,7 @@ pub(crate) mod tests {
             )
             .await
             .expect("observe start");
-        let mut incoming = tower.incoming_async().await.expect("observer incoming");
+        let mut incoming = logger.incoming_async().await.expect("observer incoming");
 
         // Collision: the request's claimed `from:bob` must never become its
         // observed identity; this socket is canonically `alice`.

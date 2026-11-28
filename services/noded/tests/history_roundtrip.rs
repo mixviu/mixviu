@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Identical Unix request workload for pre-projection, round 3 and round 4.
 //! Run alone on one worker in release mode; no active observe subscriptions.
+//! Command: cargo test --release --locked -p noded --test history_roundtrip -- --ignored --nocapture
+//! Client and broker runtimes both use four workers; CPU affinity is unpinned.
 use bus::wire::BusMessage;
 use futures_util::{SinkExt, StreamExt};
 use std::time::{Duration, Instant};
@@ -84,6 +86,7 @@ async fn desk_registry_unix_roundtrips() {
         .args(["serve", "--no-monitor", "--no-log"])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .env("TOKIO_WORKER_THREADS", "4")
         .env("HOME", root.join("home"))
         .env("MIX_ETC", root.join("etc"))
         .env("MIX_VAR", root.join("var"))
@@ -108,7 +111,17 @@ async fn desk_registry_unix_roundtrips() {
     .unwrap();
     let mut clients = Vec::new();
     for name in &names {
-        let stream = tokio::net::UnixStream::connect(&endpoint).await.unwrap();
+        let connect_deadline = Instant::now() + Duration::from_secs(2);
+        let stream = loop {
+            match tokio::net::UnixStream::connect(&endpoint).await {
+                Ok(stream) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused
+                    && Instant::now() < connect_deadline => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("Unix connect failed: {error}"),
+            }
+        };
         let (mut socket, _) = tokio_tungstenite::client_async("ws://localhost/ws", stream)
             .await
             .unwrap();
@@ -151,9 +164,11 @@ async fn desk_registry_unix_roundtrips() {
     }
     samples.sort_by(f64::total_cmp);
     println!(
-        "UNIX_ROUNDTRIP median_ns={:.0} requests_per_second={:.0} subscriptions=0",
+        "UNIX_ROUNDTRIP median_ns={:.0} requests_per_second={:.0} subscriptions=0 min_ns={:.0} max_ns={:.0} broker_workers=4 client_workers=4 cpu_affinity=unpinned",
         samples[4],
-        1e9 / samples[4]
+        1e9 / samples[4],
+        samples[0],
+        samples[8]
     );
     drop(clients);
     drop(broker);

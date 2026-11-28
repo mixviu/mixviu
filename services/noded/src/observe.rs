@@ -304,6 +304,10 @@ impl ObserveManager {
         assert!(self.projector.set(projector).is_ok());
     }
 
+    pub(crate) fn has_projector(&self) -> bool {
+        self.projector.get().is_some()
+    }
+
     /// Shares subscriptions, quotas and queues; changes only the trusted
     /// delivery context. Protection can increase, never downgrade.
     pub(crate) fn for_class(self: &Arc<Self>, class: TrafficClass) -> Arc<Self> {
@@ -379,6 +383,9 @@ impl ObserveManager {
         request_id: Option<&str>,
         body: &str,
     ) -> Result<String, ObserveError> {
+        if !self.has_projector() {
+            return Err(ObserveError::Unavailable);
+        }
         self.start_inner(owner_tx, request_id, body, true)
     }
 
@@ -531,7 +538,17 @@ impl ObserveManager {
         let history_metadata = targets.iter().any(|target| target.history).then(|| {
             projected_metadata_event(
                 &observation,
-                self.projector.get().map(|p| p.project(&observation)),
+                Some(self.projector.get().map(|p| p.project(&observation)).unwrap_or_else(|| {
+                    // Defence in depth for a history target created outside
+                    // start_history: never fall back to raw metadata/payload.
+                    crate::noded::history_projection::Projected {
+                        from: observation.message.from_addr().map(|_| "unknown-target".into()),
+                        to: observation.message.to_addr().map(|_| "unknown-target".into()),
+                        command: observation.message.command_name().map(|_| "unknown".into()),
+                        reason: Some("unregistered-source"),
+                        ..Default::default()
+                    }
+                })),
             )
         });
         let redacted = targets
@@ -552,6 +569,9 @@ impl ObserveManager {
                 if target.history
                     && let Some(metadata) = &history_metadata
                 {
+                    if !self.has_projector() {
+                        event = metadata.clone();
+                    }
                     event.from = metadata.from.clone();
                     event.to = metadata.to.clone();
                     event.command = metadata.command.clone();
@@ -1200,6 +1220,38 @@ pub(crate) fn response_wire(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn history_without_projector_refuses_start_and_redacts_defensively() {
+        let manager = super::ObserveManager::new();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        assert_eq!(manager.start_history(&tx, None, "{}"), Err(super::ObserveError::Unavailable));
+        assert!(!manager.is_active());
+        assert!(rx.try_recv().is_err());
+        for mode in ["none", "redacted"] {
+            // Deliberately bypass the public start guard to exercise the
+            // impossible-state fallback through the real queue/serializer.
+            manager.start_inner(&tx, None, &format!(r#"{{"body":"{mode}"}}"#), true).unwrap();
+            rx.try_recv().unwrap();
+            let message = bus::wire::BusMessage::new()
+                .with_header("from", "source@example.com")
+                .with_header("to", "target@example.com")
+                .with_header("command", "verb@example.com")
+                .with_body(r#"{"value":"payload@example.com"}"#);
+            manager.observe(super::Observation::canonical(super::Direction::Local, super::Outcome::Rejected, &message, None));
+            manager.drain_once();
+            let wire = rx.try_recv().unwrap();
+            assert!(!wire.contains("@example.com"));
+            let message = bus::wire::parse(&wire).unwrap();
+            let row: serde_json::Value = serde_json::from_str(&message.body).unwrap();
+            assert_eq!(row["from"], "unknown-target");
+            assert_eq!(row["to"], "unknown-target");
+            assert_eq!(row["command"], "unknown");
+            assert_eq!(row["class"], "unrecognised");
+            assert!(row.get("payload").is_none());
+            manager.remove_owner(&tx);
+        }
+    }
+
     #[test]
     fn protected_metadata_bounds_utf8_bytes_and_rejects_unvalidated_targets() {
         let message = bus::wire::BusMessage::new()
