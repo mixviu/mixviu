@@ -4,12 +4,17 @@
 
 A service, instance, peer or `bus-svc` name is infrastructure. Never derive one from an account, customer, mailbox or domain.
 
+An allowlisted service's declared command names are printed verbatim, so they
+must not embed account, customer or domain names either.
+
 History prints the broker-fixed `noded`, tokened logger and monitor, broker-issued
 sessions and authenticated admitted bridges verbatim, using stored registration
 origin rather than a name pattern. Other local registered identities stay verbatim
 only when in `noded.history_allowlist` (the existing node configuration key).
 Its shipped defaults are `maild webd dnsd blobd toolsd filesd provisiond sshm mon`;
 an explicit list replaces them. Unlisted client registration warns but succeeds.
+The `svc-<digits>` handle shape is reserved: ordinary client registration refuses
+it, and history allowlist parsing refuses such entries at startup.
 
 Every other registered local identity becomes `svc-<n>`, allocated from a per-boot
 counter, in both source and target slots, including replies. Rows carry
@@ -22,8 +27,19 @@ It requires a kernel-authenticated Unix connection with the broker's effective
 UID; TCP, mesh and other UIDs receive rc 10. The query itself enters history,
 but its response body never does. The map stays in memory until broker exit,
 including disconnected identities, so reconnecting a name keeps its handle.
+There is no fixed map cap: its growth per boot is bounded by the registration
+rate and number of distinct unlisted names registered during that boot. Restart
+reclaims it; retaining old entries preserves handle stability on reconnect.
 A new broker starts again at `svc-1`; interpret handles within the existing
 `logger_start` gap epoch, never across boots.
+
+On a desk where noded runs as the desk user, UID equality means every process
+of that user, agents included, can read the handle map. That is the ruled local
+operator test. The map is memory-only and every query is audited in history.
+A stricter split needs a dedicated broker user, a later design question.
+
+A still-registered bridge that loses signed membership projects to
+`unknown-target` with the fixed reason `unverified-peer`, in sources and targets.
 
 Authenticated peers can still assert session-shaped names paired with their
 authenticated node. Such assertions are not local principals. A service reachable

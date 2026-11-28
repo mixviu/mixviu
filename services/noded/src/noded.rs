@@ -5136,7 +5136,7 @@ async fn handle_noded_command(
                 state.observe.remove_owner(tx);
             }
             *service_name = Some(from.clone());
-            if origin == Origin::Client && !state.registry.allowlist.contains(&from) {
+            if history_projection::unlisted_identity(&from, origin, &state.registry.allowlist) {
                 tracing::warn!(
                     "Registered identity is outside history_allowlist; history uses an opaque handle"
                 );
@@ -6096,11 +6096,15 @@ fn reserved_task_name(name: &str) -> bool {
 }
 
 pub(crate) fn is_reserved_service_name(name: &str) -> bool {
-    reserved_broker_name(name) || reserved_task_name(name) || reserved_session_name(name)
+    reserved_broker_name(name) || reserved_task_name(name) || reserved_session_name(name) || reserved_history_handle(name)
+}
+
+fn reserved_history_handle(name: &str) -> bool {
+    name.strip_prefix("svc-").is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_reserved_infrastructure_name(name: &str) -> bool {
-    reserved_broker_name(name) || reserved_task_name(name)
+    reserved_broker_name(name) || reserved_task_name(name) || reserved_history_handle(name)
 }
 
 fn valid_service_name(name: &str) -> bool {

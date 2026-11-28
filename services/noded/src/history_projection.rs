@@ -15,7 +15,13 @@ pub(crate) const REASONS: &[&str] = &[
     "no-such-node",
     "oversize-name",
     "unregistered-source",
+    "unverified-peer",
 ];
+
+/// Shared history policy for warnings and snapshot handle allocation.
+pub(super) fn unlisted_identity(name: &str, origin: Origin, allowlist: &std::collections::HashSet<String>) -> bool {
+    origin == Origin::Client && !allowlist.contains(name)
+}
 
 struct KnownService {
     handle: Option<String>,
@@ -79,7 +85,7 @@ impl HistoryRegistry {
             names.services.insert(
                 service.clone(),
                 KnownService {
-                    handle: if entry.origin == Origin::Client && !allowlist.contains(service) {
+                    handle: if unlisted_identity(service, entry.origin, allowlist) {
                         let next = handles.len() + 1;
                         Some(
                             handles
@@ -222,33 +228,33 @@ pub(crate) struct Projected {
 
 impl Projector {
     /// The one local identity projection point, shared by sources and targets.
-    fn local_identity(&self, name: &str, names: &Names, unlisted: &mut bool) -> Option<String> {
+    fn local_identity(&self, name: &str, names: &Names, unlisted: &mut bool) -> Result<String, &'static str> {
         if name == "noded" {
-            return Some(name.to_owned());
+            return Ok(name.to_owned());
         }
-        let entry = names.services.get(name)?;
+        let entry = names.services.get(name).ok_or("unregistered-source")?;
         if entry.tx.is_closed() {
-            return None;
+            return Err("unregistered-source");
         }
         // Provenance comes from the creating broker path, never a prefix.
         match entry.origin {
-            Origin::Logger | Origin::Monitor | Origin::Session => Some(name.to_owned()),
+            Origin::Logger | Origin::Monitor | Origin::Session => Ok(name.to_owned()),
             Origin::Bridge => {
-                let peer = name.strip_prefix("bridge-")?;
+                let peer = name.strip_prefix("bridge-").ok_or("unverified-peer")?;
                 let authority = self.authority.load();
                 match &authority.posture {
                     crate::authority::Posture::Verified(a) if a.members_full.contains_key(peer) => {
-                        Some(name.to_owned())
+                        Ok(name.to_owned())
                     }
-                    _ => None,
+                    _ => Err("unverified-peer"),
                 }
             }
             Origin::Client => {
                 if let Some(handle) = &entry.handle {
                     *unlisted = true;
-                    Some(handle.clone())
+                    Ok(handle.clone())
                 } else {
-                    Some(name.to_owned())
+                    Ok(name.to_owned())
                 }
             }
         }
@@ -310,12 +316,14 @@ impl Projector {
         if service == "noded" {
             return (format!("{node}.bus"), None, sub);
         }
-        if let Some(identity) = self.local_identity(service, names, unlisted) {
-            return (identity, None, sub);
-        }
+        let reason = match self.local_identity(service, names, unlisted) {
+            Ok(identity) => return (identity, None, sub),
+            Err("unverified-peer") => "unverified-peer",
+            Err(_) => "no-such-service",
+        };
         (
             "unknown-target".into(),
-            Some(("no-such-service", service.len())),
+            Some((reason, service.len())),
             sub,
         )
     }
@@ -329,11 +337,13 @@ impl Projector {
             && observation.message.get("type") != Some("response")
             && let Some(raw) = observation.message.from_addr()
         {
-            result.from = self.local_identity(raw, &names, &mut result.unlisted_identity);
-            if result.from.is_none() {
-                result.from = Some("unknown-target".into());
-                result.reason = Some("unregistered-source");
-                result.name_len = Some(raw.len());
+            match self.local_identity(raw, &names, &mut result.unlisted_identity) {
+                Ok(identity) => result.from = Some(identity),
+                Err(reason) => {
+                    result.from = Some("unknown-target".into());
+                    result.reason = Some(reason);
+                    result.name_len = Some(raw.len());
+                }
             }
         }
         if observation.direction == ObserveDirection::MeshIn
