@@ -9,17 +9,46 @@ async fn unlisted_manifest_cannot_vouch_identity_bearing_commands() {
     let name = "blobd-example-123";
     let (tx, mut rx) = mpsc::channel(8);
     let mut service = None;
-    for (command, body) in [("noded.register", ""), ("noded.commands.set", r#"["example_private.read"]"#)] {
-        let msg = BusMessage::new().with_header("command", command).with_header("from", name).with_body(body);
-        super::super::handle_noded_command(&msg, &tx, &state, &mut service, "example", &state.peer_context, &mut Outcome::BrokerHandled).await;
-        assert_eq!(bus_mod::parse(&rx.try_recv().unwrap()).unwrap().get("rc"), Some("0"));
+    for (command, body) in [
+        ("noded.register", ""),
+        ("noded.commands.set", r#"["example_private.read"]"#),
+    ] {
+        let msg = BusMessage::new()
+            .with_header("command", command)
+            .with_header("from", name)
+            .with_body(body);
+        super::super::handle_noded_command(
+            &msg,
+            &tx,
+            &state,
+            &mut service,
+            "example",
+            &state.peer_context,
+            &mut Outcome::BrokerHandled,
+        )
+        .await;
+        assert_eq!(
+            bus_mod::parse(&rx.try_recv().unwrap()).unwrap().get("rc"),
+            Some("0")
+        );
     }
     // Hyphens are also outside today's manifest grammar. Seed this declaration
     // directly to prove the allowlist boundary independently of validation.
-    state.registry.write().await.get_mut(name).unwrap().commands.names.insert("blobd-example-123.read".into());
+    state
+        .registry
+        .write()
+        .await
+        .get_mut(name)
+        .unwrap()
+        .commands
+        .names
+        .insert("blobd-example-123.read".into());
     for command in ["blobd-example-123.read", "example_private.read"] {
         assert!(!state.vouched_command(command).await);
-        let msg = BusMessage::new().with_header("from", name).with_header("to", name).with_header("command", command);
+        let msg = BusMessage::new()
+            .with_header("from", name)
+            .with_header("to", name)
+            .with_header("command", command);
         let row = observed_row(&state, &msg);
         assert_eq!(row["command"], "unknown");
         assert_eq!(row["reason"], "unlisted-service");
@@ -33,15 +62,28 @@ async fn unlisted_manifest_cannot_vouch_identity_bearing_commands() {
 async fn handle_shape_is_reserved_at_registration_and_allowlist_startup() {
     let (state, _rx) = fixture().await;
     for name in ["svc-0", "svc-1", "svc-001", "svc-999999999999999999999"] {
-        let msg = BusMessage::new().with_header("command", "noded.register").with_header("from", name);
+        let msg = BusMessage::new()
+            .with_header("command", "noded.register")
+            .with_header("from", name);
         let (tx, mut rx) = mpsc::channel(4);
-        super::super::handle_noded_command(&msg, &tx, &state, &mut None, "example", &state.peer_context, &mut Outcome::BrokerHandled).await;
+        super::super::handle_noded_command(
+            &msg,
+            &tx,
+            &state,
+            &mut None,
+            "example",
+            &state.peer_context,
+            &mut Outcome::BrokerHandled,
+        )
+        .await;
         let reply = bus_mod::parse(&rx.try_recv().unwrap()).unwrap();
         assert_eq!(reply.get("rc"), Some("10"));
         assert_eq!(reply.body, r#"{"error":"reserved_name"}"#);
         assert!(!state.registry.read().await.contains_key(name));
         let mut config = config::node::NodedConfig::default();
-        config.extra.insert("history_allowlist".into(), serde_json::json!([name]));
+        config
+            .extra
+            .insert("history_allowlist".into(), serde_json::json!([name]));
         assert!(super::super::commands::allowlist(Some(&config)).is_err());
     }
     for name in ["svc-", "svc-example", "svc-1x"] {
@@ -54,11 +96,19 @@ async fn deadmitted_registered_bridge_has_fixed_diagnostic_in_sources_and_target
     let (state, _rx) = fixture().await;
     let mut bridge = state.registry.read().await["maild"].clone();
     bridge.origin = super::super::Origin::Bridge;
-    state.registry.write().await.insert("bridge-example".into(), bridge);
-    let msg = BusMessage::new().with_header("from", "bridge-example").with_header("to", "bridge-example");
+    state
+        .registry
+        .write()
+        .await
+        .insert("bridge-example".into(), bridge);
+    let msg = BusMessage::new()
+        .with_header("from", "bridge-example")
+        .with_header("to", "bridge-example");
     assert_eq!(observed_row(&state, &msg)["from"], "bridge-example");
     let mut authority = state.authority.load_full().as_ref().clone();
-    if let crate::authority::Posture::Verified(a) = &mut authority.posture { a.members_full.remove("example"); }
+    if let crate::authority::Posture::Verified(a) = &mut authority.posture {
+        a.members_full.remove("example");
+    }
     state.authority.store(Arc::new(authority));
     assert!(state.registry.names.load().registered("bridge-example"));
     for kind in ["request", "response"] {
@@ -202,12 +252,54 @@ async fn identity_map_requires_kernel_local_operator_and_history_omits_body() {
     use bus::native_session::{PeerIdentity, TransportIdentity};
     for (identity, transport) in [
         (PeerIdentity::UnixPeer { uid: owner, pid: 1 }, None),
-        (PeerIdentity::UnixPeer { uid: owner.wrapping_add(1), pid: 1 }, None),
+        (
+            PeerIdentity::UnixPeer {
+                uid: owner.wrapping_add(1),
+                pid: 1,
+            },
+            None,
+        ),
         (PeerIdentity::Unauthenticated, None),
-        (PeerIdentity::Unauthenticated, Some(TransportIdentity::LegacyTcp { source_ip: "127.0.0.1".parse().unwrap() })),
-        (PeerIdentity::MeshAdmitted { node: "example".into(), key: [1;32], fingerprint: "example".into(), epoch: 1, revision: 1 }, None),
-        (PeerIdentity::Unauthenticated, Some(TransportIdentity::Mesh { source_ip: "192.0.2.2".parse().unwrap(), admission: Default::default() })),
-        (PeerIdentity::MeshAdmitted { node: "example".into(), key: [1;32], fingerprint: "example".into(), epoch: 1, revision: 1 }, Some(TransportIdentity::MeshTls { member: "example".into(), tls_key: [2;32], d2_key: [1;32], epoch: 1, revision: 1, source: "192.0.2.2:9000".parse().unwrap() })),
+        (
+            PeerIdentity::Unauthenticated,
+            Some(TransportIdentity::LegacyTcp {
+                source_ip: "127.0.0.1".parse().unwrap(),
+            }),
+        ),
+        (
+            PeerIdentity::MeshAdmitted {
+                node: "example".into(),
+                key: [1; 32],
+                fingerprint: "example".into(),
+                epoch: 1,
+                revision: 1,
+            },
+            None,
+        ),
+        (
+            PeerIdentity::Unauthenticated,
+            Some(TransportIdentity::Mesh {
+                source_ip: "192.0.2.2".parse().unwrap(),
+                admission: Default::default(),
+            }),
+        ),
+        (
+            PeerIdentity::MeshAdmitted {
+                node: "example".into(),
+                key: [1; 32],
+                fingerprint: "example".into(),
+                epoch: 1,
+                revision: 1,
+            },
+            Some(TransportIdentity::MeshTls {
+                member: "example".into(),
+                tls_key: [2; 32],
+                d2_key: [1; 32],
+                epoch: 1,
+                revision: 1,
+                source: "192.0.2.2:9000".parse().unwrap(),
+            }),
+        ),
     ] {
         let allowed = matches!(identity, bus::native_session::PeerIdentity::UnixPeer { uid, .. } if uid == owner);
         let connection = bus::native_session::PeerContext {
@@ -968,7 +1060,11 @@ async fn published_inner_command_is_projected_on_real_fanout() {
     let mut entry = state.registry.read().await["maild"].clone();
     // Exercise honouring independently of the hyphen-rejecting name grammar.
     entry.commands.names.insert("blobd-example-123.read".into());
-    state.registry.write().await.insert("blobd-example-123".into(), entry);
+    state
+        .registry
+        .write()
+        .await
+        .insert("blobd-example-123".into(), entry);
     let (observer, mut observed) = mpsc::channel(8);
     state
         .observe
@@ -982,7 +1078,13 @@ async fn published_inner_command_is_projected_on_real_fanout() {
     let broker = SubscriptionBroker::with_observe(state.observe.clone());
     let (subscriber, mut delivered) = mpsc::channel(8);
     broker
-        .subscribe_topic_verified("example.events", "blobd-example-123", subscriber, None, true)
+        .subscribe_topic_verified(
+            "example.events",
+            "blobd-example-123",
+            subscriber,
+            None,
+            true,
+        )
         .await;
     let (publisher, _publisher_rx) = mpsc::channel(8);
     let principal = BrokerPrincipal {
@@ -998,6 +1100,8 @@ async fn published_inner_command_is_projected_on_real_fanout() {
     };
     let inner = BusMessage::new()
         .with_header("type", "event")
+        .with_header("from", "blobd-example-123")
+        .with_header("to", "blobd-example-123")
         .with_header("command", "blobd-example-123.read");
     broker
         .publish_with_context(

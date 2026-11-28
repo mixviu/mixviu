@@ -116,6 +116,8 @@ pub(super) const DEFAULT_ALLOWLIST: &[&str] = &[
     "filesd",
     "provisiond",
     "sshm",
+    // Monitor origin preserves the identity, but this exact entry also honours
+    // its manifest commands. Removing it would change history behaviour.
     "mon",
 ];
 

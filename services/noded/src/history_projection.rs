@@ -19,7 +19,11 @@ pub(crate) const REASONS: &[&str] = &[
 ];
 
 /// Shared history policy for warnings and snapshot handle allocation.
-pub(super) fn unlisted_identity(name: &str, origin: Origin, allowlist: &std::collections::HashSet<String>) -> bool {
+pub(super) fn unlisted_identity(
+    name: &str,
+    origin: Origin,
+    allowlist: &std::collections::HashSet<String>,
+) -> bool {
     origin == Origin::Client && !allowlist.contains(name)
 }
 
@@ -228,7 +232,12 @@ pub(crate) struct Projected {
 
 impl Projector {
     /// The one local identity projection point, shared by sources and targets.
-    fn local_identity(&self, name: &str, names: &Names, unlisted: &mut bool) -> Result<String, &'static str> {
+    fn local_identity(
+        &self,
+        name: &str,
+        names: &Names,
+        unlisted: &mut bool,
+    ) -> Result<String, &'static str> {
         if name == "noded" {
             return Ok(name.to_owned());
         }
@@ -321,11 +330,7 @@ impl Projector {
             Err("unverified-peer") => "unverified-peer",
             Err(_) => "no-such-service",
         };
-        (
-            "unknown-target".into(),
-            Some((reason, service.len())),
-            sub,
-        )
+        ("unknown-target".into(), Some((reason, service.len())), sub)
     }
 
     pub fn project(&self, observation: &Observation<'_>) -> Projected {
