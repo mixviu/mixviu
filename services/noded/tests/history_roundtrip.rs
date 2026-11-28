@@ -8,6 +8,23 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 type Socket = WebSocketStream<tokio::net::UnixStream>;
 
+struct Broker {
+    child: std::process::Child,
+    root: std::path::PathBuf,
+}
+
+impl Drop for Broker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if std::thread::panicking() {
+            eprintln!("round-trip broker log: {}", self.root.join("broker.log").display());
+        } else {
+            std::fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+}
+
 async fn call(socket: &mut Socket, command: &str, body: &str) {
     let request = BusMessage::new()
         .with_header("type", "request")
@@ -43,32 +60,32 @@ async fn desk_registry_unix_roundtrips() {
     let root =
         std::env::temp_dir().join(format!("noded-roundtrip-{:032x}", rand::random::<u128>()));
     std::fs::create_dir(&root).unwrap();
-    let endpoint = root.join("bus.sock");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let listen = listener.local_addr().unwrap().to_string();
+    for dir in ["etc", "var", "run", "home"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+    }
+    let endpoint = root.join("run/bus.sock");
     let names: Vec<_> = (0..40).map(|i| format!("example{i}")).collect();
-    let mut network = config::node::NodedConfig::default();
-    network
-        .extra
-        .insert("history_allowlist".into(), serde_json::json!(names));
-    let (ready, waiting) = tokio::sync::oneshot::channel();
-    let broker = tokio::spawn(noded::run_on(
-        noded::RunConfig {
-            network: Some(network),
-            unix_socket: Some(endpoint.clone()),
-            pending_grants_per_parent: 32,
-            listen,
-            node: "alpha".into(),
-            mesh_addr: "127.0.0.1".into(),
-            mesh_config_path: None,
-            spec_dir: None,
-            admission_mode: config::node::AdmissionMode::Off,
-            frame_policy: config::node::AdmissionMode::Observe,
-        },
-        listener,
-        ready,
-    ));
-    waiting.await.unwrap();
+    let config = root.join("etc/node.conf.mix");
+    std::fs::write(&config, serde_json::to_vec(&serde_json::json!({
+        "node":"alpha", "wg_ip":"127.0.0.1",
+        "noded":{"port":0,"unix_socket":endpoint,"admission":"off",
+            "frame_policy":"observe","history_allowlist":names}
+    })).unwrap()).unwrap();
+    let log = std::fs::File::create(root.join("broker.log")).unwrap();
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_noded"))
+        .args(["serve", "--no-monitor", "--no-log"])
+        .env_clear().env("PATH", "/usr/bin:/bin")
+        .env("HOME", root.join("home")).env("MIX_ETC", root.join("etc"))
+        .env("MIX_VAR", root.join("var")).env("MIX_RUN", root.join("run"))
+        .env("MIX_NODE_CONFIG", config)
+        .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
+    let mut broker = Broker { child, root };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !endpoint.exists() {
+        assert!(broker.child.try_wait().unwrap().is_none(), "broker exited");
+        assert!(Instant::now() < deadline, "broker readiness timeout");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let manifest = serde_json::to_string(
         &(0..50)
             .map(|i| format!("example.command{i}"))
@@ -125,7 +142,5 @@ async fn desk_registry_unix_roundtrips() {
         1e9 / samples[4]
     );
     drop(clients);
-    broker.abort();
-    let _ = broker.await;
-    std::fs::remove_dir_all(root).unwrap();
+    drop(broker);
 }
