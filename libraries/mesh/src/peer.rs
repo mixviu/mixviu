@@ -542,6 +542,11 @@ struct ConnectAttempt {
     outcome: watch::Receiver<AttemptOutcome>,
 }
 
+type SelectedCandidates = (
+    HashMap<String, mesh_trust::routing::EndpointTransport>,
+    HashMap<String, Vec<mesh_trust::routing::Endpoint>>,
+);
+
 struct TransportState {
     candidates: HashMap<String, Vec<mesh_trust::routing::Endpoint>>,
     transports: HashMap<String, mesh_trust::routing::EndpointTransport>,
@@ -752,10 +757,7 @@ impl MeshPeers {
         revision: AuthorityRevision,
         keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
         tls_keys: Option<Arc<mesh_trust::identity::TlsAuthority>>,
-        selection: Option<(
-            HashMap<String, mesh_trust::routing::EndpointTransport>,
-            HashMap<String, Vec<mesh_trust::routing::Endpoint>>,
-        )>,
+        selection: Option<SelectedCandidates>,
     ) -> ReconcileReport {
         let mut state = self.state.write().await;
         let (transports, candidates) =
@@ -1297,7 +1299,7 @@ async fn connect_and_publish(
         let mut last = None;
         for candidate in candidates {
             // Selection is authoritative: never cross transports on failure.
-            if Some(candidate.transport) != peer.transport {
+            if candidate.transport != peer.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg) {
                 continue;
             }
             let mut retry = peer.clone();

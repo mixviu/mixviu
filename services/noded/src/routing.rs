@@ -247,6 +247,10 @@ pub(crate) struct RoutingAuthority {
 impl RoutingAuthority {
     pub(crate) async fn discover(&mut self) {
         let candidates = crate::discovery::candidates(self.discovery_domain.as_deref()).await;
+        self.reconcile_discovery(&candidates);
+    }
+
+    pub(crate) fn reconcile_discovery(&mut self, candidates: &[mesh::selection::DnsCandidate]) {
         let members = self
             .routes
             .peers
@@ -272,7 +276,7 @@ impl RoutingAuthority {
                 Some((name.clone(), selection.candidates.clone(), keys))
             })
             .collect::<Vec<_>>();
-        let reconciled = mesh::selection::reconcile_discovery(&candidates, &members);
+        let reconciled = mesh::selection::reconcile_discovery(candidates, &members);
         tracing::info!(
             dropped = reconciled.dropped,
             key_mismatches = reconciled.key_mismatches,
@@ -287,6 +291,8 @@ impl RoutingAuthority {
                 selection.candidates.retain(|e| e != &endpoint);
                 selection.candidates.insert(0, endpoint);
                 target.dns = true;
+                let endpoint = &selection.candidates[0];
+                tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = "dns-signed-tls", "selected routed address");
             }
         }
     }
@@ -573,8 +579,25 @@ mod tests {
     }
 
     #[test]
+    fn legacy_refusals_warn_once_per_peer_across_recomputed_views() {
+        let warns = Arc::new(AtomicU64::new(0));
+        let subscriber = tracing_subscriber::registry().with(CountWarns(warns.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            let view = std::iter::once(active("legacy-self", "192.0.2.1")).chain((2..=6).map(|i| active(&format!("legacy-refuse-{i}"), &format!("192.0.2.{i}")))).collect::<Vec<_>>();
+            for _ in 0..3 {
+                let mut authority = RoutingAuthority::new(accepted(view.clone()), "legacy-self", "192.0.2.1", 4200, &[]);
+                authority.select(false, config::node::LegacyTransport::Refuse);
+                assert!(authority.routes.desired_endpoints().is_empty());
+            }
+        });
+        assert_eq!(warns.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
     fn old_roster_tls_port_loads_but_cannot_choose_tls() {
-        let peer: PeerConfig = serde_json::from_value(serde_json::json!({"name":"beta", "mesh_ip":"192.0.2.2", "noded_port":4300, "tls_port":4400})).unwrap();
+        let roster: mesh::MeshConfig = config::from_conf_mix_str("node_name: 'alpha'\npeers: [{name: 'beta', mesh_ip: '192.0.2.2', noded_port: 4300, tls_port: 4400}]\n").unwrap();
+        let peer = roster.peers[0].clone();
         assert_eq!(peer.noded_url(), "ws://192.0.2.2:4300/ws");
         let mut authority = RoutingAuthority::new(
             accepted(vec![

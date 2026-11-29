@@ -211,7 +211,7 @@ mod tests {
             address: ep(4400, Tls).addr,
             key: Some("signed-key".into()),
         };
-        let valid = reconcile_discovery(&[candidate.clone()], &members);
+        let valid = reconcile_discovery(std::slice::from_ref(&candidate), &members);
         let forged = reconcile_discovery(
             &[DnsCandidate {
                 key: Some("forged".into()),
