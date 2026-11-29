@@ -761,9 +761,12 @@ impl MeshPeers {
     ) -> ReconcileReport {
         let mut state = self.state.write().await;
         let (transports, candidates) = selection.unwrap_or_else(|| {
-            let candidates = state.candidates.iter()
+            let candidates = state
+                .candidates
+                .iter()
                 .filter(|(name, _)| desired.get(*name) == state.desired.get(*name))
-                .map(|(name, candidates)| (name.clone(), candidates.clone())).collect();
+                .map(|(name, candidates)| (name.clone(), candidates.clone()))
+                .collect();
             (state.transports.clone(), candidates)
         });
         // Older callers update D2 or endpoints only; they have no opinion on TLS.

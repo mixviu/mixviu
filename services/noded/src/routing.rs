@@ -293,11 +293,15 @@ impl RoutingAuthority {
                 target.dns = true;
             }
         }
-        static SELECTIONS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, serde_json::Value>>> = std::sync::LazyLock::new(Default::default);
+        static SELECTIONS: std::sync::LazyLock<
+            std::sync::Mutex<HashMap<String, serde_json::Value>>,
+        > = std::sync::LazyLock::new(Default::default);
         let mut logged = SELECTIONS.lock().expect("selection diagnostics poisoned");
         logged.retain(|name, _| self.routes.peers.contains_key(name));
         for (name, target) in &self.routes.peers {
-            let Some(selection) = &target.selection else { continue; };
+            let Some(selection) = &target.selection else {
+                continue;
+            };
             let mut info = target.endpoint_info();
             info["reason"] = serde_json::json!(selection.reason);
             if logged.get(name) != Some(&info) {
@@ -317,12 +321,32 @@ impl RoutingAuthority {
             _ => None,
         };
         self.routes.peers.retain(|name, target| {
-            let endpoints = verified.and_then(|a| a.routing_view.iter().find_map(|m| match m {
-                RoutingMember::ActiveBus { name: n, endpoints, .. } if n == name => Some(endpoints.as_deref()),
-                _ => None,
-            })).flatten();
-            let has_key = verified.and_then(|a| a.members_full.get(name).map(|m| !mesh_trust::admission::select_bus_tls_pubkeys(m, a.epoch).is_empty())).unwrap_or(false);
-            match mesh::selection::select_endpoint(endpoints, target.mesh_ip(), target.noded_port(), tls_capable, legacy, has_key, verified.is_none()) {
+            let endpoints = verified
+                .and_then(|a| {
+                    a.routing_view.iter().find_map(|m| match m {
+                        RoutingMember::ActiveBus {
+                            name: n, endpoints, ..
+                        } if n == name => Some(endpoints.as_deref()),
+                        _ => None,
+                    })
+                })
+                .flatten();
+            let has_key = verified
+                .and_then(|a| {
+                    a.members_full.get(name).map(|m| {
+                        !mesh_trust::admission::select_bus_tls_pubkeys(m, a.epoch).is_empty()
+                    })
+                })
+                .unwrap_or(false);
+            match mesh::selection::select_endpoint(
+                endpoints,
+                target.mesh_ip(),
+                target.noded_port(),
+                tls_capable,
+                legacy,
+                has_key,
+                verified.is_none(),
+            ) {
                 Ok(selection) => {
                     target.selection = Some(selection);
                     true
@@ -330,8 +354,18 @@ impl RoutingAuthority {
                 Err(class) => {
                     mesh::tls::DIAL_REFUSALS.record_policy(class);
                     let mut logs = REFUSALS.lock().expect("selection diagnostics poisoned");
-                    if let Some((count, total)) = logs.entry(name.clone()).or_default().record(std::time::Instant::now()) {
-                        tracing::warn!(peer = name, class, count, total, "routed address refused (coalesced)");
+                    if let Some((count, total)) = logs
+                        .entry(name.clone())
+                        .or_default()
+                        .record(std::time::Instant::now())
+                    {
+                        tracing::warn!(
+                            peer = name,
+                            class,
+                            count,
+                            total,
+                            "routed address refused (coalesced)"
+                        );
                     }
                     false
                 }
