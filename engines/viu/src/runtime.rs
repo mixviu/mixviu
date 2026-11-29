@@ -1368,16 +1368,27 @@ mod idle_tests {
         // scenes.changed carries the full inventory, not an invalidation.
         // A timed-out boot list recovers from this already-subscribed topic.
         let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
-        notice.body = json!({"scenes":[{"name":"panel","diagnostic":{"message":"late error"}}]}).to_string();
-        scenes.call_with_headers_raw("noded", "topic.publish", &BTreeMap::from([
-            ("name".into(), "scenes.changed".into()),
-            ("retain".into(), "false".into()),
-        ]), &notice.to_wire()).await.unwrap();
+        notice.body =
+            json!({"scenes":[{"name":"panel","diagnostic":{"message":"late error"}}]}).to_string();
+        scenes
+            .call_with_headers_raw(
+                "noded",
+                "topic.publish",
+                &BTreeMap::from([
+                    ("name".into(), "scenes.changed".into()),
+                    ("retain".into(), "false".into()),
+                ]),
+                &notice.to_wire(),
+            )
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             while !state.lock().unwrap().errors.contains_key("panel") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(state.lock().unwrap().errors["panel"].contains("late error"));
         task.abort();
         forward.abort();
@@ -1395,7 +1406,9 @@ mod idle_tests {
         let server = tokio::spawn(async move {
             let mut gate = Some(gate);
             while let Some(request) = requests.recv().await {
-                if request.command != "settings.get" { continue; }
+                if request.command != "settings.get" {
+                    continue;
+                }
                 let n = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if n == 0 {
                     tokio::time::sleep(Duration::from_millis(1200)).await;
@@ -1403,8 +1416,17 @@ mod idle_tests {
                 }
                 let snapshot = idle_bus::snapshot(1, "late-start");
                 let body = json!({"status":"current", "snapshot":settings::compact::encode_values(&snapshot, &snapshot.values).unwrap()});
-                settings.respond_parts(request.generation, &request.from, &request.command,
-                    request.id.as_deref(), 0, &body.to_string()).await.unwrap();
+                settings
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &body.to_string(),
+                    )
+                    .await
+                    .unwrap();
             }
         });
         let _comp = idle_bus::Service::start(&broker, "comp").await;
@@ -1412,26 +1434,44 @@ mod idle_tests {
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::new()));
-        let task = tokio::spawn(worker_connected(client, "shell".into(), "comp".into(),
-            state.clone(), recv, incoming));
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
         tokio::time::timeout(Duration::from_secs(2), async {
             while reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         // The first authority response is still asleep beyond the shared
         // one-second deadline. Commands resume before that response arrives.
-        tokio::time::timeout(Duration::from_secs(3), caller.call("shell", "shell.ui.stats", json!({}))).await.unwrap().unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            caller.call("shell", "shell.ui.stats", json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(state.lock().unwrap().look.is_none());
         release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async {
             while state.lock().unwrap().look.is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         assert!(reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
         assert_eq!(state.lock().unwrap().look_revision, 1);
-        task.abort(); forward.abort(); server.abort();
+        task.abort();
+        forward.abort();
+        server.abort();
         caller.close().await;
     }
 
