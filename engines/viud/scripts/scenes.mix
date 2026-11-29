@@ -29,6 +29,7 @@ $state.handover_armed = false
 $state.upgrade_armed = false
 $state.upgrade_delay = 1
 $state.upgrade_seq = 0
+$state.upgrade_boot = true
 $state.upgrade_delays = $loader.upgrade_delays(env("MIX_VIUD_SCENES_UPGRADE_DELAYS", "[1,2,4,8,16,32,64]"))
 $state.editor_diagnostics_armed = false
 $state.editor_activation_armed = false
@@ -97,20 +98,30 @@ end
 
 fn refresh_services($s, $reconnect)
   $r = $s.io.rpc("noded", "noded.props.get", {})
+  $returning = contains((($r ?? {}).services ?? {}).registered ?? [], $s.host) and (not $s.host_live or $reconnect)
   $s = schedule_handover($loader.services($s, (($r ?? {}).services ?? {}).registered, $reconnect))
+  if $returning then
+    -- Fence an old waiter, including an exhausted live-host timeout ladder.
+    $s.upgrade_seq = $s.upgrade_seq + 1
+    $s.upgrade_armed = false
+    $s.upgrade_delay = 1
+    $s = schedule_upgrade($s, true)
+  end
   return schedule_editor_activation($s)
 end
 
 -- Local one-shot tasks release the writer while waiting. Retry only the
 -- failed availability requests, at 1, 2, 4 .. 64 seconds, then retain a flag.
 -- No idle task remains once the work succeeds or the budget is exhausted.
-fn schedule_upgrade($s)
+fn schedule_upgrade($s, $immediate = false)
   $s = $loader.prune_upgrades($s)
   $pending = $loader.upgrade_pending($s)
-  if len($pending) == 0 or $s.upgrade_armed then return $s end
+  if (len($pending) == 0 and not $s.upgrade_boot) or $s.upgrade_armed then return $s end
+  -- An absent host owes a registration event, not a timed poll. Boot gets
+  -- one deferred pass to discover work without blocking service startup.
+  if not $s.upgrade_boot and not $s.host_live then return $s end
   if $s.upgrade_delay > 64 then
     for $name in $pending
-      $s.upgrades[$name].retryable = false
       eprint("scenes upgrade exhausted: " .. json_encode({scene:$name, error_code:$s.upgrades[$name].error_code, rc:$s.upgrades[$name].context.rc}))
     end
     return $s
@@ -126,8 +137,8 @@ fn schedule_upgrade($s)
   end
   $s.upgrade_armed = true
   $s.upgrade_seq = $s.upgrade_seq + 1
-  task_start("scenes.upgrade.retry", json_encode({delay:$s.upgrade_delays[$rung], seq:$s.upgrade_seq}))
-  $s.upgrade_delay = $s.upgrade_delay * 2
+  task_start("scenes.upgrade.retry", json_encode({delay:($immediate or $s.upgrade_boot) ? 0 : $s.upgrade_delays[$rung], seq:$s.upgrade_seq}))
+  if not $immediate and not $s.upgrade_boot then $s.upgrade_delay = $s.upgrade_delay * 2 end
   return $s
 end
 
@@ -140,7 +151,9 @@ on scenes.upgrade.retry
   if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq then return end
   $state.upgrade_armed = false
   try
-    $state = $loader.upgrade($state, true)
+    $boot = $state.upgrade_boot
+    $state.upgrade_boot = false
+    $state = $loader.upgrade($state, not $boot)
   catch $message, $error
     -- Commit the read guard on the surviving state: the failed call's copy
     -- was discarded. A later command must not persist stale desired state
@@ -205,7 +218,7 @@ on bus.connected
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
     -- Arm boot work from the event pump, after evaluator globals have been
-    -- promoted for local tasks. Top-level evaluation only records failures.
+    -- promoted for local tasks. Never validate at top level.
     $state = schedule_upgrade($state)
     $state = $loader.changed($state)
   end
@@ -513,7 +526,5 @@ if is_reload_candidate() then
   $state = $loader.prepare_reload($state)
 else
   $state = $loader.rescan($state, false)
-  if $state.state_ok then $state = $loader.upgrade($state) end
-  $state = refresh_services($state, false)
   $state = $loader.changed($state)
 end

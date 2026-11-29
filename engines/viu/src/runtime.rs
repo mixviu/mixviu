@@ -786,7 +786,10 @@ async fn worker_connected(
         .subscribe_topic(&format!("{scenes}.changed"))
         .await
         .map_err(|e| e.to_string())?;
-    if let Ok(body) = client.call(&scenes, "scenes.list", json!({})).await {
+    if let Ok(Ok(body)) = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.call(&scenes, "scenes.list", json!({})),
+    ).await {
         state.lock().unwrap().errors = crate::dev_loop::errors(&body);
     }
     for suffix in [
@@ -851,8 +854,10 @@ async fn worker_connected(
             );
             comp_retry = comp_dirty.then(|| comp_retry_after(&mut comp_delay));
         }
+        // Subscribe and read share one budget, including when settingsd is slow.
+        let settings_deadline = tokio::time::Instant::now() + settings::native::BOOTSTRAP_BUDGET;
         while let Some(action) = work.take() {
-            let result = settings::native::execute(&client, &action).await;
+            let result = settings::native::execute_until(&client, &action, settings_deadline).await;
             work = consumer.complete(&action, result);
         }
         if let Some(update) = consumer.pending().cloned() {
@@ -1323,6 +1328,39 @@ mod idle_bus;
 #[cfg(test)]
 mod idle_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn silent_scenes_does_not_block_first_validation() {
+        let broker = test_broker::Broker::start();
+        let scenes = idle_bus::connect(&broker, "scenes").await;
+        let mut requests = scenes.incoming().unwrap();
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let _comp = idle_bus::Service::start(&broker, "comp").await;
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            Arc::new(Mutex::new(State::new())),
+            recv,
+            incoming,
+        ));
+        let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+            .await.unwrap().unwrap();
+        assert_eq!(request.command, "scenes.list");
+        // Keep scenes registered but never answer its list request. Invalid
+        // source deliberately gets a validation refusal: either reply proves
+        // the real command pump is alive, without a GUI or a valid fixture.
+        let reply = tokio::time::timeout(
+            Duration::from_secs(5),
+            scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
+        ).await.expect("first validation blocked behind scenes.list");
+        assert!(reply.is_err());
+        task.abort();
+        forward.abort();
+        scenes.close().await;
+    }
 
     async fn comp_failure_backoff(command: &str) {
         let broker = test_broker::Broker::start();
