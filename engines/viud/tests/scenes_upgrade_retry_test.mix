@@ -39,7 +39,7 @@ $real_upgrade = $loader.upgrade
 $real_rpc = $state.io.rpc
 fn fixture_rpc($target, $command, $body)
   if $trace.refuse and $command == "shell.scene.validate" then
-    raise("SCENES_UPSTREAM", "fixture live timeout", {target:$HOST, rc:-2})
+    raise("SCENES_UPSTREAM", "fixture live disconnect", {target:$HOST, rc:10, upstream:{error_code:"SERVICE_DISCONNECTED"}})
   end
   return $real_rpc($target, $command, $body)
 end
@@ -121,13 +121,18 @@ end
   wait_file($gate .. ".done")
   $again = call("scenes", "fixture.snapshot").value
   check(not $again.boot and not $again.armed and $again.calls == $full.calls + 2, "one full rerun then quiescent")
+  check(call("scenes", "RELOAD").rc == 0, "reload reconciliation accepted")
+  $again = call("scenes", "fixture.snapshot").value
+  check($again.calls == 1 and not $again.boot and not $again.armed, "reload commit consumes its full pass without scheduling a second")
+  -- Task sequences are per evaluator generation; retire our old gate files.
+  for $path in glob($tmp .. "/scenes/.task-*") remove($path) end
   check(call("scenes", "scenes.install", {template:"alpha"}).rc == 0, "install retry fixture")
   check(call("scenes", "scenes.install", {template:"removed"}).rc == 0, "install removal fixture")
   write_file($tmp .. "/templates/alpha/scene.mix", fixture_source("alpha", "new"))
   check(call("scenes", "fixture.arm").rc == 0, "arm timeout transport")
   check(call("scenes", "scenes.upgrade").rc == 0, "manual pass records timeout")
   $old = call("scenes", "fixture.snapshot").value
-  check($old.armed and $old.delay == 2, "live timeout gets timed rung")
+  check($old.armed and $old.delay == 2, "live SERVICE_DISCONNECTED gets timed rung")
   check(call("scenes", "fixture.rung").value.code == "SCENES_CONFIG", "rung guard retained")
   check(call("scenes", "scenes.upgrade", []).rc == 10, "malformed manual request refused")
   check(deep_eq(call("scenes", "fixture.snapshot").value, $old), "refusal retains waiter and budget")

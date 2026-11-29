@@ -348,6 +348,7 @@ on lifecycle.commit
     -- service reconciliation: mount accepted content, start each enabled
     -- behaviour exactly once (fresh generations, no retiring tombstones).
     $state = $loader.rescan($state, true)
+    $state.upgrade_boot = false
     $state = schedule_upgrade($loader.upgrade($state))
     $state = refresh_services($state, true)
   catch $message, $error
