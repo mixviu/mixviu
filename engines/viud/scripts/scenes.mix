@@ -179,7 +179,13 @@ on scenes.upgrade.retry
     $state.upgrade_boot = false
     $next = $loader.upgrade($state, not $boot)
     -- Never commit a result whose initiating generation has been retired.
-    if $state.upgrade_seq == $seq and $upgrade_flight.generation == $flight_generation then $state = $next end
+    if $state.upgrade_seq == $seq and $upgrade_flight.generation == $flight_generation then
+      $state = $next
+    elif $boot then
+      -- A retired full pass has not committed its discovered pending set.
+      -- Preserve the full-pass obligation for the coalesced rerun.
+      $state.upgrade_boot = true
+    end
   catch $message, $error
     -- Commit the read guard on the surviving state: the failed call's copy
     -- was discarded. A later command must not persist stale desired state
