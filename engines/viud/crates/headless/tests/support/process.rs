@@ -181,7 +181,7 @@ fn oom_evidence() -> String {
 #[allow(dead_code)] // The timing target uses spawn_measurement instead.
 pub fn spawn(scale: i32, explicit_node: Option<&str>, label: &str, bus: Option<&str>) -> Process {
     spawn_options(Options {
-        scale,
+        scale: scale as f64,
         explicit_node,
         label,
         bus,
@@ -218,7 +218,7 @@ pub fn spawn_measurement() -> Process {
 }
 
 struct Options<'a> {
-    scale: i32,
+    scale: f64,
     explicit_node: Option<&'a str>,
     label: &'a str,
     bus: Option<&'a str>,
@@ -235,7 +235,7 @@ struct Options<'a> {
 impl Default for Options<'_> {
     fn default() -> Self {
         Self {
-            scale: 1,
+            scale: 1.0,
             explicit_node: None,
             label: "",
             bus: None,
@@ -322,7 +322,7 @@ fn spawn_options(options: Options<'_>) -> Process {
     let log = root.join("viud.log");
     let stderr = fs::File::create(&log).unwrap();
     let mut command = Command::new(binary);
-    if label.starts_with("record-privacy-") {
+    if label.starts_with("record-privacy-") || label.starts_with("fractional-") {
         command.env(paths::env::test::TEST_RECORD_FIXTURE, &root);
     }
     if label == "cold-record" {
@@ -428,7 +428,7 @@ fn spawn_options(options: Options<'_>) -> Process {
     if let Some(node) = explicit_node {
         command.args(["--render-node", node]);
     }
-    if scale != 1 {
+    if scale != 1.0 {
         command.args(["--scale", &scale.to_string()]);
     }
     if let Some(service) = service {
@@ -554,6 +554,11 @@ pub fn spawn_preferences_size(
         label,
         bus: Some(bus),
         size,
+        scale: if label.starts_with("fractional-") {
+            2.5
+        } else {
+            1.0
+        },
         preferences: Some(preferences),
         ..Options::default()
     })
