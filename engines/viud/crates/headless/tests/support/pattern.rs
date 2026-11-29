@@ -42,13 +42,13 @@ use wayland_protocols::{
         wp_presentation_feedback::{self, WpPresentationFeedback},
     },
     wp::{
-        pointer_constraints::zv1::client::{
-            zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
-            zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
-        },
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+        },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+            zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
         },
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
@@ -1022,7 +1022,11 @@ impl Dispatch<ZwpConfinedPointerV1, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         use zwp_confined_pointer_v1::Event;
-        match event { Event::Confined => state.confined = true, Event::Unconfined => state.confined = false, _ => {} }
+        match event {
+            Event::Confined => state.confined = true,
+            Event::Unconfined => state.confined = false,
+            _ => {}
+        }
     }
 }
 delegate_noop!(State: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);

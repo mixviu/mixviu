@@ -338,7 +338,11 @@ fn confined_reveal(reset_absolute: bool) {
     if !inactive_fixture_available() {
         return;
     }
-    let label = if reset_absolute { "fullscreen-absolute" } else { "fullscreen-confine" };
+    let label = if reset_absolute {
+        "fullscreen-absolute"
+    } else {
+        "fullscreen-confine"
+    };
     let bus = Bus::start(label);
     let mut process = process::spawn_transitions(label, &bus.url);
     let mut app = Pattern::new(connect(&mut process));
@@ -384,14 +388,26 @@ fn confined_reveal(reset_absolute: bool) {
         "the region really stopped the first move"
     );
     if reset_absolute {
-        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":400,"y":400}));
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":400,"y":400}),
+        );
         for _ in 0..5 {
-            bus.call("comp.input.pointer.move", json!({"seat":"human","dx":0,"dy":10}));
+            bus.call(
+                "comp.input.pointer.move",
+                json!({"seat":"human","dx":0,"dy":10}),
+            );
         }
         thread::sleep(Duration::from_millis(350));
         panel_pixel(&bus, &process, "absolute-discards-old-intent", false);
-        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":400,"y":400}));
-        bus.call("comp.input.pointer.move", json!({"seat":"human","dx":0,"dy":290}));
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":400,"y":400}),
+        );
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","dx":0,"dy":290}),
+        );
     }
     for _ in 0..5 {
         bus.call(
@@ -699,9 +715,18 @@ fn exit_fullscreen(edge: bool) {
     // Inject through the real human keyboard path. That path uses inputd's
     // shared interceptor, then queues the compositor action before forwarding.
     if edge {
-        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":400,"y":719}));
-        bus.call("comp.input.pointer.move", json!({"seat":"human","dx":0,"dy":1}));
-        assert_eq!(authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"], true);
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":400,"y":719}),
+        );
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","dx":0,"dy":1}),
+        );
+        assert_eq!(
+            authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"],
+            true
+        );
     }
     bus.call(
         "comp.input.key",
@@ -717,7 +742,10 @@ fn exit_fullscreen(edge: bool) {
     }
     pump_patterns(&mut [&mut app]);
     if edge {
-        assert_eq!(authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"], false);
+        assert_eq!(
+            authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"],
+            false
+        );
     }
     assert!(
         !app.state.key_codes[before..].contains(&1),

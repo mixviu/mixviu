@@ -31,7 +31,11 @@ fn panel_eligible(panel: &smithay::desktop::LayerSurface) -> bool {
         && !crate::comp::panels::concealed(panel.wl_surface())
 }
 
-fn panel_at_edge(panel: &smithay::desktop::LayerSurface, at: Point<f64, Logical>, size: smithay::utils::Size<i32, Logical>) -> bool {
+fn panel_at_edge(
+    panel: &smithay::desktop::LayerSurface,
+    at: Point<f64, Logical>,
+    size: smithay::utils::Size<i32, Logical>,
+) -> bool {
     panel_eligible(panel) && on_edge(at, size, panel.cached_state().anchor)
 }
 
@@ -155,7 +159,10 @@ pub fn visible(output: &Output) -> bool {
 
 pub fn service(lp: &mut Loop) {
     let outputs: Vec<_> = lp.inner.space_state().state.outputs().cloned().collect();
-    if !outputs.iter().any(|output| super::focused_fullscreen(&lp.inner.space_state().state, output)) {
+    if !outputs
+        .iter()
+        .any(|output| super::focused_fullscreen(&lp.inner.space_state().state, output))
+    {
         lp.state.seat.fullscreen_edge = false;
     }
     for output in outputs {
