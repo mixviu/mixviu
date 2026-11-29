@@ -34,6 +34,8 @@ The map holds at most 65,536 entries per boot. Once full, new unlisted identitie
 project to the fixed `svc-overflow` label with `class: "unlisted-identity"`,
 without entering the map. Existing handles stay stable, including on reconnect;
 disconnecting does not free capacity. Restart reclaims the map.
+Past the cap, overflowed identities cannot be told apart or looked up. A node
+that reaches it has a client cycling names: find and fix that client.
 A new broker starts again at `svc-1`; interpret handles within the existing
 `logger_start` gap epoch, never across boots.
 
