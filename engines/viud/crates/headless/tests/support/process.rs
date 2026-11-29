@@ -554,7 +554,11 @@ pub fn spawn_preferences_size(
         label,
         bus: Some(bus),
         size,
-        scale: if label.starts_with("fractional-") { 2.5 } else { 1.0 },
+        scale: if label.starts_with("fractional-") {
+            2.5
+        } else {
+            1.0
+        },
         preferences: Some(preferences),
         ..Options::default()
     })

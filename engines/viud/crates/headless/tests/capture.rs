@@ -236,7 +236,12 @@ fn target(row: &Value) -> Value {
 }
 
 fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
-    process::spawn_preferences_size(label, bus, "1280x720", json!({"fractional_invisible":"full", "workspaces_count":2}))
+    process::spawn_preferences_size(
+        label,
+        bus,
+        "1280x720",
+        json!({"fractional_invisible":"full", "workspaces_count":2}),
+    )
 }
 
 fn scale_pump(pattern: &mut Pattern, duration: Duration) {
