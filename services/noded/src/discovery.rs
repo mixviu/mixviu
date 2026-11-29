@@ -56,7 +56,7 @@ async fn resolve(resolver: &impl Lookup, domain: Option<&str>) -> anyhow::Result
 
 pub(crate) async fn candidates(domain: Option<&str>) -> Vec<DnsCandidate> {
     if domain.is_none() { return Vec::new(); }
-    let result = async {
+    let result: anyhow::Result<Vec<DnsCandidate>> = async {
         let resolver = hickory_resolver::Resolver::builder_tokio()?.build()?;
         tokio::time::timeout(Duration::from_secs(10), resolve(&resolver, domain)).await?
     }.await;

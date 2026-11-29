@@ -10,7 +10,9 @@
 //! `noded` keeps the last signed table in force.
 
 use std::collections::{BTreeMap, HashMap};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
+#[cfg(test)]
+use std::net::SocketAddr;
 
 use anyhow::Result;
 use mesh::PeerConfig;
@@ -67,6 +69,10 @@ impl RouteTarget {
     pub(crate) fn endpoint_info(&self) -> serde_json::Value {
         let peer = self.clone().into_peer();
         serde_json::json!({ "address": peer.noded_addr(), "transport": peer.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg), "source": if self.dns { "dns" } else { "inventory" } })
+    }
+
+    pub(crate) fn dial_candidates(&self) -> Vec<mesh_trust::routing::Endpoint> {
+        self.selection.as_ref().map(|s| s.candidates.clone()).unwrap_or_else(|| vec![mesh_trust::routing::Endpoint { addr: self.peer.noded_addr(), transport: self.peer.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg) }])
     }
 
     pub(crate) fn mesh_ip(&self) -> IpAddr {
@@ -152,6 +158,7 @@ impl RouterTable {
         self.peers.values()
     }
 
+    #[cfg(test)]
     pub(crate) fn desired_endpoints(&self) -> HashMap<String, SocketAddr> {
         self.peers
             .values()
@@ -246,6 +253,7 @@ impl RoutingAuthority {
 
     pub(crate) fn select(&mut self, tls_capable: bool, legacy: config::node::LegacyTransport) {
         static REFUSALS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, mesh::DiagnosticLog>>> = std::sync::LazyLock::new(Default::default);
+        static SELECTIONS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, mesh::selection::Selection>>> = std::sync::LazyLock::new(Default::default);
         let verified = match &self.posture { Posture::Verified(a) => Some(a), _ => None };
         self.routes.peers.retain(|name, target| {
             let endpoints = verified.and_then(|a| a.routing_view.iter().find_map(|m| match m {
@@ -256,11 +264,16 @@ impl RoutingAuthority {
             match mesh::selection::select_endpoint(endpoints, target.mesh_ip(), target.noded_port(), tls_capable, legacy, has_key, verified.is_none()) {
                 Ok(selection) => {
                     let endpoint = &selection.candidates[0];
-                    tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = selection.reason, "selected routed address");
+                    let mut logged = SELECTIONS.lock().expect("selection diagnostics poisoned");
+                    if logged.get(name) != Some(&selection) {
+                        tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = selection.reason, "selected routed address");
+                        logged.insert(name.clone(), selection.clone());
+                    }
                     target.selection = Some(selection);
                     true
                 }
                 Err(class) => {
+                    SELECTIONS.lock().expect("selection diagnostics poisoned").remove(name);
                     mesh::tls::DIAL_REFUSALS.record(target.peer.noded_addr(), class);
                     let mut logs = REFUSALS.lock().expect("selection diagnostics poisoned");
                     if let Some((count, total)) = logs.entry(name.clone()).or_default().record(std::time::Instant::now()) {

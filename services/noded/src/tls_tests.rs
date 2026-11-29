@@ -107,6 +107,11 @@ async fn tls_brokers() -> (
             .collect(),
     );
     if let crate::authority::Posture::Verified(a) = &mut posture {
+        for member in &mut a.routing_view {
+            if let crate::authority::RoutingMember::ActiveBus { mesh_ip, noded_port, endpoints, .. } = member {
+                *endpoints = Some(vec![mesh_trust::routing::Endpoint { addr: std::net::SocketAddr::new(*mesh_ip, *noded_port), transport: mesh_trust::routing::EndpointTransport::Tls }]);
+            }
+        }
         a.mesh = "example.test".into();
         for (i, peer) in peers.iter().enumerate() {
             let b64 = base64::engine::general_purpose::STANDARD;
@@ -124,13 +129,14 @@ async fn tls_brokers() -> (
         state.node_name = name.clone();
         state.d2_seed = Some(mesh::seed::D2Seed::new([11 + i as u8; 32]));
         state.frame_policy = AdmissionMode::Enforce;
-        let authority = crate::routing::RoutingAuthority::new(
+        let mut authority = crate::routing::RoutingAuthority::new(
             posture.clone(),
             name,
             "127.0.0.1",
             peers[i].noded_port,
             &peers,
         );
+        authority.select(true, config::node::LegacyTransport::Allow);
         let tls = Arc::new(mesh::TlsRuntime {
             credential,
             sessions: mesh::tls_limits::Sessions::new(8),

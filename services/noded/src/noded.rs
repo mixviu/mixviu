@@ -2195,7 +2195,7 @@ async fn reconcile_transport_authority(
         crate::authority::Posture::Verified(a) => Some((authority.keys.clone(), a.mesh.clone())),
         _ => None,
     };
-    mesh.reconcile_selected(authority.routes.peers().cloned().map(|p| p.into_peer()).collect(), authority.revision(), keys, authority.tls_keys.clone()).await
+    mesh.reconcile_selected(authority.routes.peers().cloned().map(|p| { let candidates = p.dial_candidates(); (p.into_peer(), candidates) }).collect(), authority.revision(), keys, authority.tls_keys.clone()).await
 }
 
 const RELOAD_TEARDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

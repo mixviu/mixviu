@@ -532,6 +532,7 @@ struct ConnectAttempt {
 }
 
 struct TransportState {
+    candidates: HashMap<String, Vec<mesh_trust::routing::Endpoint>>,
     transports: HashMap<String, mesh_trust::routing::EndpointTransport>,
     tls: Option<Arc<TlsRuntime>>,
     tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
@@ -544,6 +545,11 @@ struct TransportState {
 }
 
 impl TransportState {
+    fn permits(&self, peer: &PeerConfig) -> bool {
+        use mesh_trust::routing::EndpointTransport::WsWg;
+        self.desired.get(&peer.name) == Some(&peer.noded_addr())
+            && self.transports.get(&peer.name).copied().unwrap_or(WsWg) == peer.transport.unwrap_or(WsWg)
+    }
     fn authenticates(&self, context: &bus::native_session::PeerContext) -> bool {
         context.mesh_peer().is_some_and(|(node, key)| {
             self.keys.as_ref().is_some_and(|(keys, _)| {
@@ -591,6 +597,7 @@ impl MeshPeers {
             legacy: std::sync::RwLock::new(config::node::LegacyTransport::Allow),
             state: Arc::new(RwLock::new(TransportState {
                 transports: config.peers.iter().filter_map(|p| p.transport.map(|t| (p.name.clone(), t))).collect(),
+                candidates: HashMap::new(),
                 tls: None,
                 tls_keys: Default::default(),
                 frame_enforce: false,
@@ -625,14 +632,15 @@ impl MeshPeers {
 
     pub async fn reconcile_selected(
         &self,
-        peers: Vec<PeerConfig>,
+        peers: Vec<(PeerConfig, Vec<mesh_trust::routing::Endpoint>)>,
         revision: AuthorityRevision,
         keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
         tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
     ) -> ReconcileReport {
-        let transports = peers.iter().map(|p| (p.name.clone(), p.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg))).collect();
-        let desired = peers.iter().map(|p| (p.name.clone(), p.noded_addr())).collect();
-        self.reconcile(desired, revision, keys, Some(tls_keys), Some(transports)).await
+        let transports = peers.iter().map(|(p, _)| (p.name.clone(), p.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg))).collect();
+        let desired = peers.iter().map(|(p, _)| (p.name.clone(), p.noded_addr())).collect();
+        let candidates = peers.into_iter().map(|(p, c)| (p.name, c)).collect();
+        self.reconcile(desired, revision, keys, Some(tls_keys), Some((transports, candidates))).await
     }
 
     pub async fn peer_context(&self, peer: &str) -> Option<bus::native_session::PeerContext> {
@@ -706,10 +714,10 @@ impl MeshPeers {
         revision: AuthorityRevision,
         keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
         tls_keys: Option<Arc<mesh_trust::identity::TlsAuthority>>,
-        transports: Option<HashMap<String, mesh_trust::routing::EndpointTransport>>,
+        selection: Option<(HashMap<String, mesh_trust::routing::EndpointTransport>, HashMap<String, Vec<mesh_trust::routing::Endpoint>>)>,
     ) -> ReconcileReport {
         let mut state = self.state.write().await;
-        let transports = transports.unwrap_or_else(|| state.transports.clone());
+        let (transports, candidates) = selection.unwrap_or_else(|| (state.transports.clone(), state.candidates.clone()));
         // Older callers update D2 or endpoints only; they have no opinion on TLS.
         let tls_keys = tls_keys.unwrap_or_else(|| {
             if keys.is_some() {
@@ -794,6 +802,7 @@ impl MeshPeers {
 
         state.desired = desired;
         state.transports = transports;
+        state.candidates = candidates;
         state.revision = revision;
         report.connections_retained = state
             .connections
@@ -991,7 +1000,7 @@ impl MeshPeers {
     ) -> Result<()> {
         let target = peer.noded_addr();
         let current = state.connections.get(&peer.name);
-        if state.desired.get(&peer.name) != Some(&target)
+        if !state.permits(peer)
             || current.is_none_or(|cached| cached.generation != connection.generation)
             || connection.target != target
             || !connection.connected.load(Ordering::Acquire)
@@ -1028,7 +1037,7 @@ impl MeshPeers {
 
         let attempt = {
             let mut state = self.state.write().await;
-            if state.desired.get(&peer.name) != Some(&target) {
+            if !state.permits(peer) {
                 anyhow::bail!("Route to {} is no longer authorised", peer.name);
             }
             if let Some(connection) = state.connections.get(&peer.name).filter(|connection| {
@@ -1120,7 +1129,7 @@ impl MeshPeers {
     async fn cached_connection(&self, peer: &PeerConfig) -> Option<Arc<RemoteBroker>> {
         let target = peer.noded_addr();
         let state = self.state.read().await;
-        if state.desired.get(&peer.name) != Some(&target) {
+        if !state.permits(peer) {
             return None;
         }
         state
@@ -1224,8 +1233,25 @@ async fn connect_and_publish(
 
     // Nagle off on this end too: TCP_NODELAY is per socket, so the remote
     // broker's accept hook cannot cover the side that dialled.
-    let tls = state.read().await.tls.clone();
-    let connect = tokio::time::timeout(CONNECT_TIMEOUT, dial(&peer, tls));
+    let (tls, candidates) = {
+        let state = state.read().await;
+        (state.tls.clone(), state.candidates.get(&peer.name).cloned().unwrap_or_default())
+    };
+    let connect = async {
+        if candidates.is_empty() { return tokio::time::timeout(CONNECT_TIMEOUT, dial(&peer, tls)).await; }
+        let mut last = None;
+        for candidate in candidates {
+            // Selection is authoritative: never cross transports on failure.
+            if Some(candidate.transport) != peer.transport { continue; }
+            let mut retry = peer.clone();
+            retry.mesh_ip = candidate.addr.ip();
+            retry.noded_port = candidate.addr.port();
+            let result = tokio::time::timeout(CONNECT_TIMEOUT, dial(&retry, tls.clone())).await;
+            if matches!(&result, Ok(Ok(_))) { return result; }
+            last = Some(result);
+        }
+        last.unwrap_or_else(|| Ok(Err(anyhow::anyhow!("no selected dial candidate"))))
+    };
     let (ws_stream, tls_peer, transport_closed) = tokio::select! {
         biased;
         changed = attempt_cancel.changed() => {
@@ -3091,6 +3117,8 @@ mod tests {
         let old = test_connection(target);
         let replacement = test_connection(target);
         let state = RwLock::new(TransportState {
+            candidates: Default::default(),
+            transports: Default::default(),
             tls: None,
             tls_keys: Default::default(),
             frame_enforce: false,
