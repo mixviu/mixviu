@@ -24,9 +24,11 @@ use surfaces::{StackBand, SurfaceId};
 
 use crate::state::Loop;
 use crate::window::interface::record::window::LoopWindow;
+pub mod reveal;
 
 #[derive(Debug, Default)]
 pub struct FullscreenOutputs {
+    pending: std::cell::RefCell<Vec<Window>>,
     /// The output (smithay name) a window's fullscreen was asked for.
     selected: HashMap<SurfaceId, String>,
     /// Each fullscreen window's band to return to on leaving; a non-normal
@@ -35,6 +37,20 @@ pub struct FullscreenOutputs {
 }
 
 impl FullscreenOutputs {
+    pub fn set_pending(&self, window: &Window, value: bool) {
+        let mut pending = self.pending.borrow_mut();
+        pending.retain(|candidate| candidate != window);
+        if value { pending.push(window.clone()); }
+        crate::window::interface::draw::fullscreen::mark_pending(window, value);
+    }
+
+    pub fn cancel_handle(&self, handle: &SurfaceHandle) {
+        self.pending.borrow_mut().retain(|window| {
+            let keep = SurfaceHandle::of_window(window).as_ref() != Some(handle);
+            if !keep { crate::window::interface::draw::fullscreen::mark_pending(window, false); }
+            keep
+        });
+    }
     /// `Effect::SetFullscreenOutput` (`None` clears the selection).
     pub fn select(&mut self, id: SurfaceId, output: Option<String>) {
         match output {
@@ -76,6 +92,10 @@ fn output_for(lp: &Loop, window: &Window) -> Option<Output> {
     let selected = SurfaceHandle::of_window(window)
         .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
         .and_then(|id| lp.inner.comp.fullscreen.selected(id).map(str::to_string));
+    output_in_space(space, window, selected.as_deref())
+}
+
+pub fn output_in_space(space: &smithay::desktop::Space<Window>, window: &Window, selected: Option<&str>) -> Option<Output> {
     if let Some(name) = selected
         && let Some(output) = space.outputs().find(|output| output.name() == name)
     {
@@ -215,21 +235,34 @@ pub fn target(lp: &mut Loop, window: &Window) -> Option<(Point<i32, Logical>, Si
 /// client's own request, an X11 state change) gets its band back. Read off
 /// the windows rather than hooked into the engine's `fullscreen_set`, so every path
 /// is covered by one rule.
-pub fn service(lp: &mut Loop) {
-    let waiting: Vec<_> = lp
-        .inner
-        .all_world_spaces()
-        .iter()
-        .flat_map(|space| space.state.elements())
-        .filter(|window| crate::window::interface::draw::fullscreen::pending(window))
-        .cloned()
-        .collect();
-    for window in waiting {
-        crate::window::interface::draw::fullscreen::fullscreen_set(lp, window.clone(), true);
-        if window.is_fullscreen() {
-            retarget(lp, &window);
-        }
+pub trait FullscreenService {
+    fn fullscreen_state(&self) -> &FullscreenOutputs;
+    fn apply_pending_fullscreen(&mut self, window: Window);
+    fn maintain_fullscreen(&mut self) {}
+}
+
+impl FullscreenService for Loop {
+    fn fullscreen_state(&self) -> &FullscreenOutputs { &self.inner.comp.fullscreen }
+    fn apply_pending_fullscreen(&mut self, window: Window) {
+        crate::window::interface::draw::fullscreen::fullscreen_set(self, window, true);
     }
+    fn maintain_fullscreen(&mut self) {
+        reveal::service(self);
+        restore_bands(self);
+    }
+}
+
+pub fn service(host: &mut impl FullscreenService) {
+    host.maintain_fullscreen();
+    // Empty in the steady state: never walk every world for retry work.
+    let waiting = host.fullscreen_state().pending.borrow().clone();
+    if waiting.is_empty() { return; }
+    for window in waiting {
+        host.apply_pending_fullscreen(window);
+    }
+}
+
+fn restore_bands(lp: &mut Loop) {
     if lp.inner.comp.fullscreen.restore_band.is_empty() {
         return;
     }
@@ -260,12 +293,17 @@ pub fn service(lp: &mut Loop) {
 /// fullscreen toplevel. Share this rule between rendering and input; leave
 /// layer arrangement and exclusive zones intact.
 pub fn covers_top(space: &smithay::desktop::Space<Window>, output: &Output) -> bool {
+    !reveal::visible(output) && focused_fullscreen(space, output)
+}
+
+fn focused_fullscreen(space: &smithay::desktop::Space<Window>, output: &Output) -> bool {
     let Some(geometry) = space.output_geometry(output) else {
         return false;
     };
     space.elements().any(|window| {
         window.is_fullscreen()
-            && protocols::window::ident::states(window).activated
+            && protocols::window::ident::surface(window)
+                .is_some_and(|surface| protocols::window::ident::keyboard_focused(&surface))
             && protocols::window::ident::is_shown(window)
             && space.element_location(window) == Some(geometry.loc)
             && crate::camera::transform::translate::slot::expected_size(window)

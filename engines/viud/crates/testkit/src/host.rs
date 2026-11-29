@@ -31,6 +31,22 @@ use world::window::lifecycle::event::WindowLifecycleEvent;
 /// The fake output's mode.
 pub const OUTPUT_SIZE: (i32, i32) = (1920, 1080);
 
+impl world::comp::fullscreen::FullscreenService for TestHost {
+    fn fullscreen_state(&self) -> &world::comp::fullscreen::FullscreenOutputs { &self.comp.fullscreen }
+    fn apply_pending_fullscreen(&mut self, window: Window) {
+        let hosted = self.space.state.elements().any(|candidate| candidate == &window);
+        let space = if hosted { &mut self.space.state } else { &mut self.other_space.state };
+        let selected = SurfaceHandle::of_window(&window)
+            .and_then(|handle| self.comp.registry.id_for_handle(&handle))
+            .and_then(|id| self.comp.fullscreen.selected(id));
+        let target = world::comp::fullscreen::output_in_space(space, &window, selected)
+            .and_then(|output| space.output_geometry(&output))
+            .map(|geo| (geo.loc, geo.size));
+        world::window::interface::draw::fullscreen::fullscreen_set_in_space(
+            &self.comp, space, &window, true, target, false);
+    }
+}
+
 pub struct TestHost {
     pub space: SpaceState,
     pub other_space: SpaceState,

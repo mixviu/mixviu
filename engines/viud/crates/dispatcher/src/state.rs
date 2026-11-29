@@ -867,6 +867,12 @@ impl SeatHandler for Dispatch {
             return;
         }
         // The comp registry's focus edge (primary seat only).
+        if let Some(old) = &self.seat.previous_focus {
+            protocols::window::ident::set_keyboard_focused(old, false);
+        }
+        if let Some(surface) = focused {
+            protocols::window::ident::set_keyboard_focused(surface, true);
+        }
         self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Focus(
             focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve),
         ));

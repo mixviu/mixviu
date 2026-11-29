@@ -98,6 +98,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.unmaximize"
         | "comp.window.fullscreen"
         | "comp.window.unfullscreen"
+        | "comp.window.exit_fullscreen"
         | "comp.window.minimize"
         | "comp.window.restore"
         | "comp.window.focus"
@@ -176,6 +177,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.unmaximize",
     "comp.window.fullscreen",
     "comp.window.unfullscreen",
+    "comp.window.exit_fullscreen",
     "comp.window.minimize",
     "comp.window.restore",
     "comp.window.focus",

@@ -478,6 +478,7 @@ struct Placement {
     menu_button: bool,
     action_count: usize,
     fullscreen: bool,
+    fullscreen_pending: bool,
     maximized: bool,
     foreign_id: Option<String>,
     layer: Option<LayerSnapshot>,
@@ -650,6 +651,7 @@ impl Placements {
                 action_count: decor::render::layout_of(window)
                     .map_or(0, |layout| layout.action_buttons.len()),
                 fullscreen: window.is_fullscreen(),
+                fullscreen_pending: world::window::interface::draw::fullscreen::pending(window),
                 maximized: SurfaceHandle::of_window(window)
                     .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
                     .is_some_and(|id| lp.inner.comp.placement(id).maximized()),
@@ -787,6 +789,7 @@ fn project_surface(
         foreign_id: window_row.then_some(placement.foreign_id).flatten(),
         generation: record.generation(),
         window: WindowExtras {
+            fullscreen_pending: placement.fullscreen_pending,
             window_x,
             window_y,
             window_width,

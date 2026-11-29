@@ -220,6 +220,9 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::ExitFullscreen => Some(ControlReply::Body(serde_json::json!({
+            "changed": world::window::interface::draw::fullscreen::fullscreen_unset_focused(lp)
+        }))),
         WindowOp::DisplayBlank { .. } => unreachable!("display handled before lock gate"),
         WindowOp::TilesGet { output, workspace } => Some(world::comp::geometry::tiles_get(
             &lp.inner.comp,
@@ -1092,7 +1095,10 @@ pub fn window_facts(lp: &Loop, id: SurfaceId) -> WindowFacts {
             .and_then(|space| space.state.element_location(&window))
             .unwrap_or_default();
     let fullscreen = window.is_fullscreen();
-    let geometry = window.geometry();
+    let mut geometry = window.geometry();
+    if fullscreen && let Some(size) = slot::expected_size(&window) {
+        geometry.size = size;
+    }
     WindowFacts {
         requested_maximized,
         requested_tiled: matches!(

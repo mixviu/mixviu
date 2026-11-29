@@ -350,6 +350,7 @@ impl CompState {
                 }
             }
             SurfaceEvent::Dormant(handle) => {
+                self.fullscreen.cancel_handle(&handle);
                 // The chrome's seat state (hover, armed button, double-click).
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
@@ -362,6 +363,7 @@ impl CompState {
                 }
             }
             SurfaceEvent::Destroyed(handle) => {
+                self.fullscreen.cancel_handle(&handle);
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
                     self.forget(id);
@@ -372,6 +374,7 @@ impl CompState {
                 self.layer_explicit.remove(&handle);
             }
             SurfaceEvent::Buffer { handle, attached } => {
+                if !attached { self.fullscreen.cancel_handle(&handle); }
                 let Some(id) = self.registry.id_for_handle(&handle) else {
                     return;
                 };

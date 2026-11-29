@@ -268,9 +268,9 @@ fn the_shipped_keymap_binds_no_user_key() {
 }
 
 #[test]
-fn the_shipped_keymap_is_only_the_scene_editor_chord() {
+fn the_shipped_keymap_has_scene_editor_and_fullscreen_recovery() {
     let rows = default_keymap().physical;
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 5);
     for (row, modifiers) in rows.iter().zip(SCENE_EDITOR_CHORDS) {
         assert_eq!(row.stroke.code, SCENE_EDITOR_KEY);
         assert_eq!(row.stroke.modifiers, modifiers);

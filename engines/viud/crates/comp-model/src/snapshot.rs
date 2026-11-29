@@ -253,6 +253,7 @@ pub struct SurfaceSnapshot {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowExtras {
+    pub fullscreen_pending: bool,
     pub window_x: f32,
     pub window_y: f32,
     pub window_width: f32,
@@ -299,6 +300,7 @@ pub struct LayerSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    pub fullscreen_pending: bool,
     pub agent_seat: bool,
     pub opacity: f64,
     pub z: i32,
@@ -870,6 +872,7 @@ window_snapshot!(
     focused,
     maximized,
     fullscreen,
+    fullscreen_pending,
     minimized,
     output,
     band,
@@ -1089,6 +1092,7 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         focused: surface.focused,
         maximized: surface.maximized,
         fullscreen: surface.fullscreen,
+        fullscreen_pending: surface.window.fullscreen_pending,
         minimized: surface.minimized,
         output: surface.output.clone(),
         band: surface.band,
