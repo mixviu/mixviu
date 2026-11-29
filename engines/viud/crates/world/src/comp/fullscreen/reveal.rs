@@ -30,9 +30,12 @@ pub fn release_confine(
     if let Some(surface) = pointer.current_focus() {
         let mut locked = false;
         with_pointer_constraint(&surface, &pointer, |constraint| {
-            locked = constraint.is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Locked(_)));
+            locked = constraint
+                .is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Locked(_)));
         });
-        if locked { return None; }
+        if locked {
+            return None;
+        }
     }
     let current = pointer.current_location();
     let edge = lp.inner.space_state().state.outputs().find_map(|output| {
