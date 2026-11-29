@@ -11,13 +11,17 @@ trait Lookup {
 
 impl Lookup for hickory_resolver::TokioResolver {
     async fn records(&self, name: &str, kind: RecordType) -> anyhow::Result<Vec<RData>> {
-        Ok(self
-            .lookup(name, kind)
-            .await?
-            .answers()
-            .iter()
-            .map(|r| r.data.clone())
-            .collect())
+        use hickory_resolver::net::{DnsError, NetError, NoRecords};
+        use hickory_resolver::proto::op::ResponseCode;
+        match self.lookup(name, kind).await {
+            Ok(lookup) => Ok(lookup.answers().iter().map(|r| r.data.clone()).collect()),
+            // An IPv4-only signed location need not publish AAAA (or vice versa).
+            Err(NetError::Dns(DnsError::NoRecordsFound(NoRecords {
+                response_code: ResponseCode::NoError | ResponseCode::NXDomain,
+                ..
+            }))) => Ok(Vec::new()),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
