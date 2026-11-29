@@ -251,6 +251,8 @@ on bus.connected
     $state.connection = $event.args.generation
     $state.published = ""
     try
+      -- Explicit initial snapshot: do not depend on our own registration
+      -- notice being delivered. Upgrade validation remains deferred below.
       $state = refresh_services($state, $reconnect)
     catch $message, $error
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
@@ -350,6 +352,8 @@ on lifecycle.commit
     $state = $loader.rescan($state, true)
     $state.upgrade_boot = false
     $state = schedule_upgrade($loader.upgrade($state))
+    -- A registered host wakes one immediate retry-only pass for any pending
+    -- failures after this full pass; successful work is not upgraded twice.
     $state = refresh_services($state, true)
   catch $message, $error
     $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}

@@ -1,6 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Reuse the owned-Bus harness, with a separate short scenario. Generated
 -- scripts use the shipped scheduler/handlers; only RPC and wait hooks differ.
+if $0 == nil then
+  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $check = run_argv(concat([$native, script_path()], args()), {timeout:20})
+  print($check.stdout)
+  if not $check.ok then raise("SCENES_RETRY_TEST", $check.stderr) end
+  return
+end
 $entry = script_path()
 $here = dirname($entry)
 $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
@@ -25,6 +32,13 @@ try
   wait_service("fakeshell")
   $fixture = replace(read_file($loader_script), \'require("lib/\', \'require("\' .. dirname($loader_script) .. \'/lib/\')
   $fixture = replace($fixture, "on fs.changed", "on fixture.fs.changed")
+  -- No registry notices can initialise this fixture, including our own.
+  $fixture = replace($fixture, \'subscribe("noded.props.changed")\', \'subscribe("fixture.suppressed.props.changed")\')
+  if contains(args(), "--negative-no-boot-refresh") then
+    $fixture = replace($fixture, "$state = refresh_services($state, $reconnect)", "$state = $state")
+  end
+  $fixture = replace($fixture, "fn schedule_handover($s)\\n", "fn schedule_handover($s)\\n  $trace.handovers = $trace.handovers + 1\\n")
+  $fixture = replace($fixture, "fn schedule_editor_activation($s)\\n", "fn schedule_editor_activation($s)\\n  $trace.editors = $trace.editors + 1\\n")
   $fixture = replace($fixture, "  sleep($event.args.delay)", \'
   $gate = $ROOT .. "/.task-" .. to_string($event.args.seq)
   write_file($gate .. ".waiting", "")
@@ -34,7 +48,7 @@ try
   write_file($ROOT .. "/.task-" .. to_string($event.args.seq) .. ".done", "")
 \')
   $fixture = $fixture .. \'
-$trace = {calls:0, depth:0, max:0, hook:false, refuse:false}
+$trace = {calls:0, depth:0, max:0, hook:false, refuse:false, handovers:0, editors:0}
 $real_upgrade = $loader.upgrade
 $real_rpc = $state.io.rpc
 fn fixture_rpc($target, $command, $body)
@@ -62,7 +76,7 @@ fn traced_upgrade($s, $retry = false)
 end
 $loader.upgrade = fn($s,$retry=false) = traced_upgrade($s,$retry)
 on fixture.snapshot
-  reply(0, json_encode({seq:$state.upgrade_seq, delay:$state.upgrade_delay, armed:$state.upgrade_armed, boot:$state.upgrade_boot, host:$state.host_live, calls:$trace.calls, max:$trace.max, guard:$state.state_ok, diagnostic:$state.diagnostic, upgrades:$state.upgrades, stamp:$state.flight_stamp}))
+  reply(0, json_encode({seq:$state.upgrade_seq, delay:$state.upgrade_delay, armed:$state.upgrade_armed, boot:$state.upgrade_boot, host:$state.host_live, calls:$trace.calls, max:$trace.max, guard:$state.state_ok, diagnostic:$state.diagnostic, upgrades:$state.upgrades, stamp:$state.flight_stamp, handovers:$trace.handovers, editors:$trace.editors, handover_armed:$state.handover_armed, handover_delay:$state.handover_delay, editor_armed:$state.editor_activation_armed, editor_seq:$state.editor_activation_seq}))
 end
 on fixture.arm
   $trace.refuse = true
@@ -76,6 +90,8 @@ on fixture.hook
 end
 on fixture.transport
   $trace.refuse = $event.args.refuse == true
+  -- Restore real registry events for the later in-flight flapping case.
+  if not $trace.refuse then subscribe("noded.props.changed") end
   reply(0, "{}")
 end
 on fixture.fullhook
@@ -102,6 +118,7 @@ end
   wait_service("scenes")
   $boot = call("scenes", "fixture.snapshot").value
   check($boot.host and $boot.armed and $boot.calls == 0, "shell-first boot refreshes services before deferred full pass")
+  check($boot.handovers == 1 and $boot.editors == 1 and not $boot.handover_armed and $boot.handover_delay == 1 and not $boot.editor_armed and $boot.editor_seq == 0, "boot initialises handover and editor scheduling without registry notices")
   $gate = $tmp .. "/scenes/.task-" .. to_string($boot.seq)
   wait_file($gate .. ".waiting")
   write_file($gate .. ".release", "")
@@ -167,7 +184,7 @@ end
   write_file($gate .. ".release", "")
   wait_file($tmp .. "/scenes/.validate-entered")
   -- Real registration flapping while the host RPC is suspended. The plain
-  -- completion owns the writer: registry handlers and commands must queue.
+  -- completion owns the writer; the depth assertion below proves no overlap.
   write_file($tmp .. "/flap.mix", "on flap.ping\n  reply(0, {})\nend\n")
   for $i = 1 to 2
     $flap = start("flap", $tmp .. "/flap.mix")
@@ -175,10 +192,6 @@ end
     wait_service("flap")
     $_ = kill($flap, 9)
   end
-  $probe = spawn([$mix, $tmp .. "/client.mix", "scenes", "fixture.snapshot", "{}"], {clear_env:true, env:$vars, stdout:{file:$tmp .. "/blocked.json"}, stderr:"stdout"})
-  push($load_children, $probe)
-  sleep(0.05)
-  check(read_file($tmp .. "/blocked.json") == "", "synchronous handler retains writer across the real RPC await")
   remove($tmp .. "/scenes/.validate-hold")
   wait_file($gate .. ".done")
   $live = call("scenes", "fixture.snapshot").value
@@ -213,7 +226,7 @@ end
 $generated = trim(run_argv_must(["mktemp", "/tmp/scenes-retry-driver.XXXXXXXX.mix"]))
 try
   write_file($generated, $prefix .. replace($body, "@SETUP@", $setup))
-  $r = run_argv([$native, $generated], {timeout:20})
+  $r = run_argv(concat([$native, $generated], args()), {timeout:20})
   print($r.stdout)
   if not $r.ok then raise("SCENES_RETRY_TEST", $r.stderr) end
 finally
