@@ -288,6 +288,7 @@ on fixture.exhaust
   $state.upgrade_seq = $state.upgrade_seq + 1
   $state.upgrade_delay = 128
   $state.host_live = true
+  $state.upgrades.alpha.context.rc = -2
   $state = schedule_upgrade($state)
   $state.host_live = false
   reply(0, json_encode({pending:$loader.upgrade_pending($state), armed:$state.upgrade_armed}))

@@ -789,7 +789,9 @@ async fn worker_connected(
     if let Ok(Ok(body)) = tokio::time::timeout(
         Duration::from_secs(3),
         client.call(&scenes, "scenes.list", json!({})),
-    ).await {
+    )
+    .await
+    {
         state.lock().unwrap().errors = crate::dev_loop::errors(&body);
     }
     for suffix in [
@@ -1347,7 +1349,9 @@ mod idle_tests {
             incoming,
         ));
         let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
-            .await.unwrap().unwrap();
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(request.command, "scenes.list");
         // Keep scenes registered but never answer its list request. Invalid
         // source deliberately gets a validation refusal: either reply proves
@@ -1355,7 +1359,9 @@ mod idle_tests {
         let reply = tokio::time::timeout(
             Duration::from_secs(5),
             scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
-        ).await.expect("first validation blocked behind scenes.list");
+        )
+        .await
+        .expect("first validation blocked behind scenes.list");
         assert!(reply.is_err());
         task.abort();
         forward.abort();

@@ -120,6 +120,7 @@ fn schedule_upgrade($s, $immediate = false)
   -- An absent host owes a registration event, not a timed poll. Boot gets
   -- one deferred pass to discover work without blocking service startup.
   if not $s.upgrade_boot and not $s.host_live then return $s end
+  if not $s.upgrade_boot and not $immediate and len(filter($pending, fn($n) = ($s.upgrades[$n].context.rc ?? 0) < 0)) == 0 then return $s end
   if $s.upgrade_delay > 64 then
     for $name in $pending
       eprint("scenes upgrade exhausted: " .. json_encode({scene:$name, error_code:$s.upgrades[$name].error_code, rc:$s.upgrades[$name].context.rc}))
@@ -150,6 +151,7 @@ end
 on scenes.upgrade.retry
   if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq then return end
   $state.upgrade_armed = false
+  if not $state.upgrade_boot and not $state.host_live then return end
   try
     $boot = $state.upgrade_boot
     $state.upgrade_boot = false
