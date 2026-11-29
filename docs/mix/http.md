@@ -13,10 +13,11 @@ GET/HEAD to GET; 307/308 keep method and body. Relative locations resolve
 against the current URL. Cross-origin hops strip credentials and auth/cookie
 headers. Timeouts cover the whole chain. `http_stream` accepts the option too.
 
-On transport failure, `failed_url` names the failed hop and `os_errno` is
-included when the source OS error provides it. The existing error text stays
-unchanged. File transfers retain their existing no-follow behaviour when the
-option is omitted.
+On transport failure, `failed_url` is set only when `max_redirects` is given.
+Otherwise it is absent: ureq exposes only the original URL, which may not be
+the failed hop. `os_errno` is included on both paths when the source OS error
+provides it. The existing error text stays unchanged. `http_get_file` and
+`http_put_file` keep redirects disabled and do not accept `max_redirects`.
 
 ## Response streams and idle timeouts
 

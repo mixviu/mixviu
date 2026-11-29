@@ -164,6 +164,20 @@ async fn methods_relative_locations_and_cross_origin_auth() {
     }
 }
 
+#[tokio::test]
+async fn post_and_multipart_accept_limits_and_bad_limits_refuse() {
+    let server = Fixture::new(String::new());
+    for call in [
+        format!("http_post(\"{}/r303\", \"payload\", {{max_redirects: 0}})", server.url),
+        format!("http_post_multipart(\"{}/r303\", {{a: \"b\"}}, {{}}, {{max_redirects: 0}})", server.url),
+    ] {
+        assert_eq!(run(&format!("$r = {call}\nprint($r.status)\n")).await, "303\n");
+    }
+    for value in ["-1", "0.5", "true", "\"1\""] {
+        assert_eq!(run(&format!("try\n $r = http_get(\"{}/end\", {{max_redirects: {value}}})\n print(\"accepted\")\ncatch $m\n print(\"refused\")\nend\n", server.url)).await, "refused\n");
+    }
+}
+
 #[cfg(feature = "ws")]
 #[tokio::test]
 async fn transport_failures_name_hop_and_errno() {
@@ -183,14 +197,15 @@ async fn transport_failures_name_hop_and_errno() {
         reserved.local_addr().unwrap().as_socket().unwrap()
     );
     let server = Fixture::new(refused.clone());
-    for opts in [
-        "{timeout: 2}",
-        "{max_redirects: 1}",
-        "{idle_timeout: 1}",
-        "{max_redirects: 1, idle_timeout: 1}",
+    for (opts, explicit) in [
+        ("{timeout: 2}", false),
+        ("{max_redirects: 1}", true),
+        ("{idle_timeout: 1}", false),
+        ("{max_redirects: 1, idle_timeout: 1}", true),
     ] {
         for url in [&refused, &format!("{}/target", server.url)] {
-            assert_eq!(run(&format!("$r = http_get(\"{url}\", {opts})\nprint($r.status)\nprint($r.os_errno)\nprint($r.failed_url)\n")).await, format!("0\n111\n{refused}\n"));
+            let expected = if explicit { refused.as_str() } else { "nil" };
+            assert_eq!(run(&format!("$r = http_get(\"{url}\", {opts})\nprint($r.status)\nprint($r.os_errno)\nprint($r.failed_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await, format!("0\n111\n{expected}\n{explicit}\n"));
         }
     }
 }

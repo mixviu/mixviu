@@ -257,8 +257,6 @@ fn drain_response(
         Ok(()) => http_body_into_map(status, bytes, map),
         Err(e) => {
             if !over_cap {
-                let failed = map.get("final_url").cloned().unwrap_or(Value::Nil);
-                map.insert("failed_url".into(), failed);
                 http_os_errno_into_map(map, &e);
             }
             failure(
@@ -374,7 +372,7 @@ pub(super) fn put(args: Vec<Value>) -> MixResult<Option<Value>> {
             }
         }
         Err(e) => {
-            http_ureq_failure_details(&mut map, &e, url);
+            http_os_errno_into_map(&mut map, &e);
             failure(&mut map, http_transport_error_code(&e), e);
         }
     }
@@ -598,7 +596,7 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         let response = match req.call() {
             Ok(r) | Err(ureq::Error::Status(_, r)) => r,
             Err(e) => {
-                http_ureq_failure_details(&mut map, &e, url);
+                http_os_errno_into_map(&mut map, &e);
                 code = http_transport_error_code(&e);
                 return Err(io::Error::other(e));
             }
@@ -667,7 +665,6 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
             code = "HTTP_BODY";
             check_deadline(opts.deadline)?;
             let n = reader.read(&mut buf).inspect_err(|e| {
-                map.insert("failed_url".into(), Value::String(url.into()));
                 http_os_errno_into_map(&mut map, e);
             })?;
             check_deadline(opts.deadline)?;

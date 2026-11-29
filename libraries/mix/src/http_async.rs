@@ -279,7 +279,9 @@ async fn perform(
         let mut current_headers = headers.to_vec();
         let mut redirects = 0;
         let mut response = loop {
-            map.insert("failed_url".into(), Value::String(current_url.to_string()));
+            if opts.max_redirects.is_some() {
+                map.insert("failed_url".into(), Value::String(current_url.to_string()));
+            }
             // ureq encodes URL userinfo literally, without percent-decoding,
             // and an explicit Authorization header takes precedence. Prevent
             // reqwest from applying its different automatic userinfo handling.
