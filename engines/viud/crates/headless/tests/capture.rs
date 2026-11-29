@@ -235,6 +235,10 @@ fn target(row: &Value) -> Value {
     json!({"id":row["id"],"generation":row["generation"]})
 }
 
+fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
+    process::spawn_preferences_size(label, bus, "1280x720", json!({"fractional_invisible":"full", "workspaces_count":2}))
+}
+
 fn scale_pump(pattern: &mut Pattern, duration: Duration) {
     let until = Instant::now() + duration;
     while Instant::now() < until {
@@ -280,7 +284,7 @@ fn fractional_pan_off_and_grace_band_republish_real_scale() {
         return;
     }
     let bus = Bus::start("fractional-pan");
-    let mut process = process::spawn_scale_probe("fractional-pan", &bus.url);
+    let mut process = spawn_scale_probe("fractional-pan", &bus.url);
     let mut client = Pattern::scale_probe(connect(&mut process));
     client.wait_callback(0);
     bus.ready();
@@ -333,7 +337,7 @@ fn fractional_hidden_zoom_reaches_client_before_return() {
         return;
     }
     let bus = Bus::start("fractional-zoom");
-    let mut process = process::spawn_scale_probe("fractional-zoom", &bus.url);
+    let mut process = spawn_scale_probe("fractional-zoom", &bus.url);
     let mut client = Pattern::scale_probe(connect(&mut process));
     client.wait_callback(0);
     bus.ready();
@@ -411,7 +415,7 @@ fn fractional_minimised_destination_stays_suspended() {
         return;
     }
     let bus = Bus::start("fractional-still-hidden");
-    let mut process = process::spawn_scale_probe("fractional-still-hidden", &bus.url);
+    let mut process = spawn_scale_probe("fractional-still-hidden", &bus.url);
     let mut client = Pattern::scale_probe(connect(&mut process));
     client.wait_callback(0);
     bus.ready();
@@ -456,7 +460,7 @@ fn fractional_visual_hidden_keeps_full_idle_behaviour() {
         return;
     }
     let bus = Bus::start("fractional-visual-hidden");
-    let mut process = process::spawn_scale_probe("fractional-visual-hidden", &bus.url);
+    let mut process = spawn_scale_probe("fractional-visual-hidden", &bus.url);
     let mut client = Pattern::scale_probe(connect(&mut process));
     client.wait_callback(0);
     bus.ready();
@@ -486,7 +490,7 @@ fn fractional_parked_world_is_not_retained() {
         return;
     }
     let bus = Bus::start("fractional-parked");
-    let mut process = process::spawn_scale_probe("fractional-parked", &bus.url);
+    let mut process = spawn_scale_probe("fractional-parked", &bus.url);
     let mut client = Pattern::scale_probe(connect(&mut process));
     client.wait_callback(0);
     bus.ready();
@@ -506,7 +510,7 @@ fn fractional_return(minimized: bool, suspended: bool, activate: bool) {
         return;
     }
     let bus = Bus::start("fractional-return");
-    let mut process = process::spawn_scale_probe("fractional-return", &bus.url);
+    let mut process = spawn_scale_probe("fractional-return", &bus.url);
     let mut client = Pattern::scale_probe(connect(&mut process));
     client.wait_callback(0);
     bus.ready();

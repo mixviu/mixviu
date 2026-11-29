@@ -423,9 +423,7 @@ impl Pattern {
         let mut queue = conn.new_event_queue::<State>();
         let qh = queue.handle();
         let registry = conn.display().get_registry(&qh, ());
-        let mut state = State::default();
-        state.scale_probe = scale_probe;
-        state.scale120 = 120;
+        let mut state = State { scale_probe, scale120: 120, ..State::default() };
         queue.roundtrip(&mut state).unwrap();
         let find = |name: &str| {
             state

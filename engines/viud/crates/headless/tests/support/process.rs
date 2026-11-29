@@ -543,16 +543,6 @@ pub fn spawn_preferences(label: &str, bus: &str, preferences: serde_json::Value)
     spawn_preferences_size(label, bus, "1280x720", preferences)
 }
 
-pub fn spawn_scale_probe(label: &str, bus: &str) -> Process {
-    spawn_options(Options {
-        label,
-        bus: Some(bus),
-        scale: 2.5,
-        preferences: Some(serde_json::json!({"fractional_invisible":"full", "workspaces_count":2})),
-        ..Options::default()
-    })
-}
-
 #[allow(dead_code)]
 pub fn spawn_preferences_size(
     label: &str,
@@ -564,6 +554,7 @@ pub fn spawn_preferences_size(
         label,
         bus: Some(bus),
         size,
+        scale: if label.starts_with("fractional-") { 2.5 } else { 1.0 },
         preferences: Some(preferences),
         ..Options::default()
     })
