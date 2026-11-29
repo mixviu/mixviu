@@ -182,6 +182,7 @@ where
         corner_engaged: false,
         constraint_deferred: false,
         previous_focus: None,
+        fullscreen_focus_root: None,
         libseat: None,
         keyboards: Vec::new(),
         touch_devices: Vec::new(),

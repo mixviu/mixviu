@@ -268,9 +268,9 @@ fn the_shipped_keymap_binds_no_user_key() {
 }
 
 #[test]
-fn the_shipped_keymap_is_only_the_scene_editor_chord() {
+fn the_shipped_keymap_has_scene_editor_and_fullscreen_recovery() {
     let rows = default_keymap().physical;
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 5);
     for (row, modifiers) in rows.iter().zip(SCENE_EDITOR_CHORDS) {
         assert_eq!(row.stroke.code, SCENE_EDITOR_KEY);
         assert_eq!(row.stroke.modifiers, modifiers);
@@ -392,6 +392,29 @@ const RIGHT_MODS: [(u16, &str); 3] = [
     (KEY_RIGHTALT, "right alt"),
     (KEY_RIGHTSHIFT, "right shift"),
 ];
+
+#[test]
+fn super_escape_recovery_is_press_latched_and_never_reemitted_to_the_client() {
+    for modifiers in [
+        vec![KEY_LEFTMETA],
+        vec![KEY_RIGHTMETA],
+        vec![KEY_LEFTMETA, KEY_RIGHTMETA],
+    ] {
+        let mut run = Run::new(Resolver::new(default_keymap()));
+        run.tap_chord(&modifiers, 1);
+        assert_eq!(run.fired, ["comp.window.exit_fullscreen"]);
+        assert!(!run.emitted_codes().contains(&1));
+        run.assert_balanced();
+    }
+    let mut negative = Run::new(Resolver::new(default_keymap()));
+    negative.tap_chord(&[], 1);
+    assert!(negative.fired.is_empty());
+    assert!(
+        negative.emitted_codes().contains(&1),
+        "bare Escape belongs to the app"
+    );
+    negative.assert_balanced();
+}
 
 #[test]
 fn unbound_f_keys_are_swallowed_on_every_edge() {

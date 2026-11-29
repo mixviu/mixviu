@@ -41,6 +41,7 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use surfaces::{SurfaceId, SurfaceRecord, SurfaceRole};
 use protocols::window::ident;
 use world::state::Loop;
+use world::window::interface::record::window::LoopWindow;
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::{PopupKind, PopupManager, Window, layer_map_for_output};
 use smithay::output::Output;
@@ -477,6 +478,7 @@ struct Placement {
     menu_button: bool,
     action_count: usize,
     fullscreen: bool,
+    fullscreen_pending: bool,
     maximized: bool,
     foreign_id: Option<String>,
     layer: Option<LayerSnapshot>,
@@ -588,14 +590,25 @@ impl Placements {
         location: Point<i32, Logical>,
         output: Option<String>,
     ) {
-        let geometry = window.geometry();
+        let mut geometry = window.geometry();
+        // Fullscreen is the applied compositor slot, even while the client
+        // has not yet acknowledged its configure or replaced its buffer.
+        if window.is_fullscreen()
+            && let Some(size) = world::camera::transform::translate::slot::expected_size(window)
+        {
+            geometry.loc = (0, 0).into();
+            geometry.size = size;
+        }
         // The buffer origin: the element location is the window geometry's.
         let origin = location - geometry.loc;
         let root = ident::surface(window);
-        let size = root
-            .as_ref()
-            .and_then(surface_size)
-            .unwrap_or_else(|| window.bbox().size);
+        let size = if window.is_fullscreen() {
+            geometry.size
+        } else {
+            root.as_ref()
+                .and_then(surface_size)
+                .unwrap_or_else(|| window.bbox().size)
+        };
         let decoration = match window.toplevel() {
             Some(toplevel) => Some(
                 match toplevel
@@ -637,7 +650,8 @@ impl Placements {
                 menu_button: decor::window::menu_side(window).is_some(),
                 action_count: decor::render::layout_of(window)
                     .map_or(0, |layout| layout.action_buttons.len()),
-                fullscreen: ident::states(window).fullscreen,
+                fullscreen: window.is_fullscreen(),
+                fullscreen_pending: world::window::interface::draw::fullscreen::pending(window),
                 maximized: SurfaceHandle::of_window(window)
                     .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
                     .is_some_and(|id| lp.inner.comp.placement(id).maximized()),
@@ -775,6 +789,7 @@ fn project_surface(
         foreign_id: window_row.then_some(placement.foreign_id).flatten(),
         generation: record.generation(),
         window: WindowExtras {
+            fullscreen_pending: placement.fullscreen_pending,
             window_x,
             window_y,
             window_width,

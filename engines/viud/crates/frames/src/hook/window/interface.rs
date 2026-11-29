@@ -159,7 +159,13 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
                     );
                 }
             }
-            WindowLifecycleEvent::Activate(window, _origin) => {
+            WindowLifecycleEvent::Activate(window, origin) => {
+                if let Some(surface) = ident::surface(&window) {
+                    ident::allow_fullscreen_cover(
+                        &surface,
+                        origin == dispatcher::wire::trait_::wire_trait::ActivationOrigin::Operator,
+                    );
+                }
                 if world::comp::live_window_space(
                     &_loop.inner.comp,
                     _loop.inner.all_world_spaces(),
@@ -448,6 +454,11 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         .x11_surface()
         .is_some_and(|x11| x11.is_override_redirect())
     {
+        if let Some(surface) = ident::surface(&window) {
+            // Initial-map policy grants focus again on remap too, after a
+            // previous foreign activation may have denied cover authority.
+            ident::allow_fullscreen_cover(&surface, true);
+        }
         activate_window(state, window.clone());
     }
 

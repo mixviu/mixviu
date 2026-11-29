@@ -2,6 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
+#[path = "support/fullscreen_security.rs"]
+mod fullscreen_security;
 #[path = "support/osd.rs"]
 mod osd;
 #[path = "support/owned_bus.rs"]
@@ -58,6 +60,7 @@ fn initial_fullscreen_before_first_buffer_fills_the_output() {
         }
         let row = bus.window(&mut pattern);
         if resized && row["fullscreen"] == true && row["width"] == 1600 && row["height"] == 900 {
+            assert_eq!(row["fullscreen_pending"], false);
             assert_eq!(row["window_x"], 0);
             assert_eq!(row["window_y"], 0);
             break;
@@ -70,6 +73,77 @@ fn initial_fullscreen_before_first_buffer_fills_the_output() {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(pattern.state.size, (1600, 900));
+    let row = bus.window(&mut pattern);
+    for _ in 0..2 {
+        let reply = bus.call("comp.window.fullscreen", place_args(&row, json!({})));
+        assert_eq!(reply["changed"], false, "{reply}");
+        let after = bus.window(&mut pattern);
+        for key in ["fullscreen", "window_x", "window_y", "width", "height"] {
+            assert_eq!(after[key], row[key], "{after}");
+        }
+    }
+}
+
+#[test]
+fn focused_fullscreen_covers_top_but_not_overlay_and_restores_panel_input() {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fullscreen-panel");
+    let mut process = process::spawn(1, None, "fullscreen-panel", Some(&bus.url));
+    let mut app = Pattern::named(connect(&mut process), "fullscreen-app", true);
+    app.wait_callback(0);
+    let mut furniture = Pattern::named(connect(&mut process), "furniture-owner", false);
+    furniture.wait_callback(0);
+    let (_panel, _panel_role) = furniture.layer("test-panel", Layer::Top, 0xff213243);
+    bus.ready();
+    let row = bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture]);
+    // Top is visible while the fullscreen window is inactive (negative control).
+    let (w, _, pixels) = ppm(&bus, &process, "panel-inactive", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":20,"y":700}),
+    );
+    let before = furniture.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(furniture.state.pointer_buttons, before + 2);
+    bus.call("comp.window.focus", place_args(&row, json!({})));
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    let (w, _, pixels) = ppm(&bus, &process, "panel-covered", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x30, 0x40, 0xd0]);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":20,"y":700}),
+    );
+    let before = app.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(app.state.pointer_buttons, before + 2);
+    let (overlay, role) = furniture.layer("test-tooltip", Layer::Overlay, 0xffaabbcc);
+    let (w, _, pixels) = ppm(&bus, &process, "overlay-visible", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0xaa, 0xbb, 0xcc]);
+    role.destroy();
+    overlay.destroy();
+    bus.call("comp.window.unfullscreen", place_args(&row, json!({})));
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    let (w, _, pixels) = ppm(&bus, &process, "panel-restored", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
+    let before = furniture.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(furniture.state.pointer_buttons, before + 2);
 }
 
 #[test]

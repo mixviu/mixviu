@@ -55,6 +55,8 @@ pub struct Seat<Handler: SeatHandler> {
     /// surface's constraint once the cursor leaves every corner.
     pub constraint_deferred: bool,
     pub previous_focus: Option<WlSurface>,
+    /// Primary keyboard's owning toplevel, retained across popup teardown.
+    pub fullscreen_focus_root: Option<WlSurface>,
     pub libseat: Option<LibSeatSession>,
     /// Physical (libinput) keyboard devices, tracked on DeviceAdded/Removed so
     /// `led_state_changed` can mirror the xkb NumLock/CapsLock/ScrollLock state onto

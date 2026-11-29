@@ -62,6 +62,7 @@ use world::camera::transform::translate::slot;
 use world::comp::usable::Reserved;
 use world::state::Loop;
 use world::window::interface::draw::visible::DrawWindow;
+use world::window::interface::record::window::LoopWindow;
 
 /// An output's usable area: its
 /// `geometry` (host Space, logical) less what layer-shell exclusive zones
@@ -219,6 +220,9 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::ExitFullscreen => Some(ControlReply::Body(serde_json::json!({
+            "changed": world::window::interface::draw::fullscreen::fullscreen_unset_focused(lp)
+        }))),
         WindowOp::DisplayBlank { .. } => unreachable!("display handled before lock gate"),
         WindowOp::TilesGet { output, workspace } => Some(world::comp::geometry::tiles_get(
             &lp.inner.comp,
@@ -564,6 +568,19 @@ fn stats_reset(lp: &mut Loop, target: Option<&comp_model::request::StatsTarget>)
 /// activation (the raise) lands at the frame step, so the keyboard is focused
 /// at once for the read-back either way.
 fn focus(lp: &mut Loop, id: u64, generation: u64, raise: bool) -> ControlReply {
+    focus_from(lp, id, generation, raise, ActivationOrigin::Operator)
+}
+
+fn focus_from(
+    lp: &mut Loop,
+    id: u64,
+    generation: u64,
+    raise: bool,
+    origin: ActivationOrigin,
+) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     let sid = match lp
         .inner
         .comp
@@ -595,8 +612,16 @@ fn focus(lp: &mut Loop, id: u64, generation: u64, raise: bool) -> ControlReply {
         Err(reply) => return reply,
     };
     let reason = decision.reason;
-    execute(lp, decision.effects);
+    execute_from(lp, decision.effects, origin);
     if reason.is_none() {
+        if let Some(window) = window_of(lp, sid)
+            && let Some(surface) = protocols::window::ident::surface(&window)
+        {
+            protocols::window::ident::allow_fullscreen_cover(
+                &surface,
+                origin == ActivationOrigin::Operator,
+            );
+        }
         focus_keyboard(lp, sid);
     }
     let focused = lp
@@ -659,9 +684,22 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
 /// `comp.window.restore` of one window: activated (the default), or only
 /// restored without moving focus (`activate: false`).
 fn restore(lp: &mut Loop, id: u64, generation: u64, activate: bool) -> ControlReply {
+    restore_from(lp, id, generation, activate, ActivationOrigin::Operator)
+}
+
+fn restore_from(
+    lp: &mut Loop,
+    id: u64,
+    generation: u64,
+    activate: bool,
+    origin: ActivationOrigin,
+) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     match policy::window::restore(&mut lp.inner.comp.registry, id, generation, activate) {
         Ok((reply, effects)) => {
-            execute(lp, effects);
+            execute_from(lp, effects, origin);
             reply
         }
         Err(reply) => reply,
@@ -742,8 +780,7 @@ fn untiled_by_unmaximize(
 fn requested(lp: &Loop, id: SurfaceId, state: WindowState) -> bool {
     match state {
         WindowState::Maximized => lp.inner.comp.placement(id).maximized(),
-        WindowState::Fullscreen => window_of(lp, id)
-            .is_some_and(|window| protocols::window::ident::states(&window).fullscreen),
+        WindowState::Fullscreen => window_of(lp, id).is_some_and(|window| window.is_fullscreen()),
     }
 }
 
@@ -1091,8 +1128,12 @@ pub fn window_facts(lp: &Loop, id: SurfaceId) -> WindowFacts {
         world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), &window)
             .and_then(|space| space.state.element_location(&window))
             .unwrap_or_default();
-    let fullscreen = protocols::window::ident::states(&window).fullscreen;
-    let geometry = window.geometry();
+    let fullscreen = window.is_fullscreen();
+    let mut geometry = window.geometry();
+    if fullscreen && let Some(size) = slot::expected_size(&window) {
+        geometry.loc = (0, 0).into();
+        geometry.size = size;
+    }
     WindowFacts {
         requested_maximized,
         requested_tiled: matches!(
@@ -1519,6 +1560,27 @@ fn persist_workspaces(lp: &mut Loop, body: &mut Value) {
 
 /// Carry out the effects the workspace policy returned.
 pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
+    execute_from(lp, effects, ActivationOrigin::Operator);
+}
+
+pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigin) {
+    // Defence in depth for callers below the command/helper lock gates. Refuse
+    // the batch before any side effects, including indirect focus/raise paths.
+    if world::comp::session_lock::active(lp)
+        && effects.iter().any(|effect| {
+            matches!(
+                effect,
+                Effect::Focus(_)
+                    | Effect::Raise(_)
+                    | Effect::Activate(_)
+                    | Effect::Restore(_)
+                    | Effect::Minimize(_)
+                    | Effect::Settle { .. }
+            )
+        })
+    {
+        return;
+    }
     let _span = ledger::frame_trace::span("comp_workspace_effects", 0);
     // Policy has already updated visibility. Wake every arrival and flush the
     // protocol batch before any effect can schedule its first redraw.
@@ -1569,10 +1631,20 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                 moved = true;
             }
             Effect::Activate(id) => {
-                activate(lp, id);
+                activate_from(lp, id, origin);
                 moved = true;
             }
-            Effect::Focus(id) => focus_keyboard(lp, id),
+            Effect::Focus(id) => {
+                if let Some(window) = window_of(lp, id)
+                    && let Some(surface) = protocols::window::ident::surface(&window)
+                {
+                    protocols::window::ident::allow_fullscreen_cover(
+                        &surface,
+                        origin == ActivationOrigin::Operator,
+                    );
+                }
+                focus_keyboard(lp, id);
+            }
             // Stacking: the draw order (hit-testing follows it) and the Space.
             Effect::Raise(id) => {
                 raise_now(lp, id);
@@ -1589,7 +1661,7 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                 lp.inner.comp.note_minimized(id, false);
                 crate::x11::sync_window(lp, id);
                 bring_into_view(lp, id);
-                activate(lp, id);
+                activate_from(lp, id, origin);
                 moved = true;
             }
             // Shown again where it is. The focus is left exactly as it is,
@@ -1617,9 +1689,16 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                     // back at once, and a queued request read as refused.
                     WindowState::Fullscreen => {
                         if let Some(window) = window_of(lp, id) {
+                            // Fullscreen changes geometry, not focus authority.
+                            // Only an explicit operator command may grant it here.
+                            if origin == ActivationOrigin::Operator
+                                && let Some(surface) = protocols::window::ident::surface(&window)
+                            {
+                                protocols::window::ident::allow_fullscreen_cover(&surface, true);
+                            }
                             // Already fullscreen and asked again (an `{output}`):
                             // move it there (a re-target); `fullscreen_set` returns early.
-                            if enabled && protocols::window::ident::states(&window).fullscreen {
+                            if enabled && window.is_fullscreen() {
                                 world::comp::fullscreen::retarget(lp, &window);
                             } else {
                                 world::window::interface::draw::fullscreen::fullscreen_set(
@@ -1726,10 +1805,19 @@ fn raise_now(lp: &mut Loop, id: SurfaceId) {
 /// `comp_control_smoke`'s occluded refusal) must already see the new
 /// order. Idempotent with the engine's later activation.
 fn activate(lp: &mut Loop, id: SurfaceId) {
+    activate_from(lp, id, ActivationOrigin::Operator);
+}
+
+fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     raise_now(lp, id);
     if let Some(window) = window_of(lp, id) {
-        lp.inner
-            .request_activation(window, ActivationOrigin::Foreign);
+        if let Some(surface) = protocols::window::ident::surface(&window) {
+            protocols::window::ident::allow_fullscreen_cover(
+                &surface,
+                origin == ActivationOrigin::Operator,
+            );
+        }
+        lp.inner.request_activation(window, origin);
     }
 }
 
@@ -1853,25 +1941,12 @@ pub fn apply_client_requests(lp: &mut Loop) {
             // `WM_CHANGE_STATE` NormalState: a restore (switches to the
             // window's workspace when allowed).
             WindowRequest::Unminimize => {
-                let _ = window(
-                    lp,
-                    &WindowOp::Restore {
-                        target: Some((window_id, generation)),
-                        activate: true,
-                    },
-                );
+                let _ = restore_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
             // `_NET_ACTIVE_WINDOW`: activate (focus with raise; rule 6
             // brings it on screen).
             WindowRequest::Activate => {
-                let _ = window(
-                    lp,
-                    &WindowOp::Focus {
-                        id: window_id,
-                        generation,
-                        raise: true,
-                    },
-                );
+                let _ = focus_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
             // `_NET_WM_DESKTOP`: a move without a
             // switch. All-desktops (sticky) and an index past the count are

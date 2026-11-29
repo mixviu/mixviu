@@ -60,6 +60,8 @@ pub enum StatsTarget {
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
+    /// Exit fullscreen on the primary keyboard focus (inputd recovery action).
+    ExitFullscreen,
     /// Panel colour-pipeline state; never changes the desktop scene.
     DisplayBlank {
         on: bool,
@@ -970,6 +972,10 @@ pub fn parse_window_command(
                 output: output_arg(object)?,
                 workspace,
             }))
+        }
+        "comp.window.exit_fullscreen" => {
+            args_object(args, &empty, &[])?;
+            Ok(WindowCommand::Op(WindowOp::ExitFullscreen))
         }
         "comp.window.maximize"
         | "comp.window.unmaximize"

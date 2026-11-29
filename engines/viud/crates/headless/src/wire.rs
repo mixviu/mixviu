@@ -415,9 +415,165 @@ fn fixture_pre_drain_frame(state: &mut Loop) {
 #[inline]
 pub fn test_pre_drain_frame(_state: &mut Loop) {
     #[cfg(feature = "test-support")]
+    fixture_fullscreen_gap(_state);
+    #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_FRAME).is_some() {
         fixture_pre_drain_frame(_state);
     }
+}
+
+/// An atomic output outage at a fullscreen request, using real Space mapping
+/// and the Loop entry point. Restore the output before any frame can run;
+/// the ordinary main-loop fullscreen service, not this fixture, must retry.
+#[cfg(feature = "test-support")]
+fn fixture_fullscreen_gap(state: &mut Loop) {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
+    use world::window::interface::record::window::LoopWindow;
+    let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let path =
+        std::path::PathBuf::from(root).join(format!("fullscreen-gap-{}", std::process::id()));
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    std::fs::remove_file(&path).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let id = request["id"].as_u64().unwrap();
+    let window = state
+        .inner
+        .all_world_spaces()
+        .iter()
+        .flat_map(|space| space.state.elements())
+        .find(|window| {
+            window
+                .uuid()
+                .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+                .is_some_and(|record| record.0 == id)
+        })
+        .unwrap()
+        .clone();
+    if request["activate"] == true
+        || request["client_fullscreen"] == true
+        || request["effects"] == true
+    {
+        let before: Vec<_> = state
+            .inner
+            .space_state()
+            .state
+            .elements()
+            .map(|w| w.uuid())
+            .collect();
+        use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle, WindowRequest};
+        if request["activate"] == true {
+            state.inner.comp.apply(SurfaceEvent::Request {
+                handle: SurfaceHandle::of_window(&window).unwrap(),
+                request: WindowRequest::Activate,
+            });
+            policy_host::control::apply_client_requests(state);
+        }
+        if request["client_fullscreen"] == true {
+            // Both XWM and xdg handlers queue this exact deferred request.
+            state
+                .state
+                .deferred
+                .push(dispatcher::state::deferred::Deferred::WindowFullscreen {
+                    window: protocols::window::find::Shell::Xdg(window.toplevel().unwrap().clone()),
+                    on: true,
+                });
+        }
+        if request["effects"] == true {
+            let id = state
+                .inner
+                .comp
+                .registry
+                .surface_rows()
+                .find(|row| row.id().0 == id)
+                .unwrap()
+                .id();
+            let effects = if request["focus_raise"] == true {
+                vec![
+                    policy::effect::Effect::Focus(id),
+                    policy::effect::Effect::Raise(id),
+                ]
+            } else {
+                vec![policy::effect::Effect::RequestWindowState {
+                    id,
+                    state: comp_model::request::WindowState::Fullscreen,
+                    enabled: true,
+                    output: None,
+                }]
+            };
+            policy_host::control::execute_from(
+                state,
+                effects,
+                dispatcher::wire::trait_::wire_trait::ActivationOrigin::Foreign,
+            );
+        }
+        let focused = state
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus());
+        let target_focused = protocols::window::ident::surface(&window) == focused;
+        std::fs::write(
+            path.with_extension("ack"),
+            serde_json::to_vec(&serde_json::json!({"target_focused":target_focused,
+                "cover_allowed": protocols::window::ident::surface(&window)
+                    .is_some_and(|surface| protocols::window::ident::fullscreen_cover_allowed(&surface)),
+                "stack_unchanged": before == state.inner.space_state().state.elements().map(|w| w.uuid()).collect::<Vec<_>>() })).unwrap(),
+        )
+        .unwrap();
+        return;
+    }
+    let owner = state.inner.world_of_window(&window).unwrap();
+    let space = &state.inner.space_of_mut(owner).state;
+    let outputs: Vec<_> = space
+        .outputs()
+        .map(|output| (output.clone(), space.output_geometry(output).unwrap().loc))
+        .collect();
+    for (output, _) in &outputs {
+        state.inner.space_of_mut(owner).state.unmap_output(output);
+    }
+    world::window::interface::draw::fullscreen::fullscreen_set(state, window.clone(), true);
+    let deferred = serde_json::json!({
+        "fullscreen": window.is_fullscreen(),
+        "fullscreen_pending": world::window::interface::draw::fullscreen::pending(&window),
+        "protocol_fullscreen": protocols::window::ident::states(&window).fullscreen,
+    });
+    if request["unset"] == true {
+        world::window::interface::draw::fullscreen::fullscreen_set(state, window, false);
+    } else if request["bus_unset"] == true {
+        let generation = state
+            .inner
+            .comp
+            .registry
+            .surface_rows()
+            .find(|row| row.id().0 == id)
+            .unwrap()
+            .generation();
+        let comp_model::request::WindowCommand::Op(op) = comp_model::request::parse_window_command(
+            "comp.window.unfullscreen",
+            &serde_json::json!({"id":id,"generation":generation}),
+        )
+        .unwrap() else {
+            unreachable!()
+        };
+        policy_host::control::window(state, &op).unwrap();
+    }
+    for (output, loc) in &outputs {
+        state
+            .inner
+            .space_of_mut(owner)
+            .state
+            .map_output(output, *loc);
+    }
+    std::fs::write(
+        path.with_extension("ack"),
+        serde_json::to_vec(&deferred).unwrap(),
+    )
+    .unwrap();
 }
 
 /// Reserve the installed renderer for inactive VT frames only.

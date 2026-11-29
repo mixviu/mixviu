@@ -11,25 +11,41 @@ use protocols::window::shell;
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Size};
 
+#[derive(Default)]
+struct Pending(std::cell::Cell<bool>);
+
+pub fn pending(window: &Window) -> bool {
+    window
+        .user_data()
+        .get::<Pending>()
+        .is_some_and(|p| p.0.get())
+}
+
+pub(crate) fn mark_pending(window: &Window, value: bool) {
+    window.user_data().insert_if_missing(Pending::default);
+    window.user_data().get::<Pending>().unwrap().0.set(value);
+}
+
 /// Apply (or clear) fullscreen on a window.
 ///
-/// This compositor has no physical "screen" to fill (the canvas is a
-/// pannable/zoomable world), so "fullscreen" means: tell the client its
-/// fullscreen size equals the region it conceptually owns.
-///
-///   * Ungrouped window  → its own current size (it is already "as large as
-///     its screen"); we only flip the protocol state.
-///   * Grouped window     → the group's padded bounding box, and we move the
-///     window to fill that region.
+/// Fullscreen fills the owning output, including its panel reserve. Without
+/// output geometry the request stays pending, with no protocol flag or slot
+/// change. The compositor records the old slot only when it can apply both.
 ///
 /// The window is raised to the top of the stack so it stays above its peers
 /// and captures input within its bounds. Pre-fullscreen geometry is stored so
 /// it can be restored on un-fullscreen.
 pub fn fullscreen_set(_loop: &mut Loop, window: Window, fullscreen: bool) {
+    if !fullscreen || window.is_fullscreen() {
+        _loop.inner.comp.fullscreen.set_pending(&window, false);
+    }
     if crate::comp::live_window_space(&_loop.inner.comp, _loop.inner.all_world_spaces(), &window)
         .is_none()
-        || window.is_fullscreen() == fullscreen
     {
+        _loop.inner.comp.fullscreen.set_pending(&window, false);
+        return;
+    }
+    if window.is_fullscreen() == fullscreen {
         return;
     }
     let owner_world = _loop
@@ -61,13 +77,25 @@ pub fn fullscreen_set_in_space(
     target: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     activate: bool,
 ) -> bool {
+    if !fullscreen {
+        comp.fullscreen.set_pending(window, false);
+    }
     let Some(current_loc) = space.element_location(window) else {
         return false;
     };
     if fullscreen {
         if window.is_fullscreen() {
+            comp.fullscreen.set_pending(window, false);
             return false;
         }
+        let Some((target_loc, target_size)) = target else {
+            if !pending(window) {
+                logging::debug!("deferring fullscreen until the owning Space has output geometry");
+            }
+            comp.fullscreen.set_pending(window, true);
+            return false;
+        };
+        comp.fullscreen.set_pending(window, false);
         // The window's PRE-fullscreen slot (what it's rendered at + what the group bbox uses).
         let current_size = slot::expected_size(window)
             .filter(|s| s.w > 0 && s.h > 0)
@@ -75,7 +103,6 @@ pub fn fullscreen_set_in_space(
 
         // Fullscreen covers an output's whole geometry, since world
         // coordinates are output-logical.
-        let (target_loc, target_size) = target.unwrap_or((current_loc, current_size));
 
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: current_loc,
@@ -125,7 +152,7 @@ pub fn fullscreen_set_in_space(
     true
 }
 
-/// F11: clear fullscreen on the keyboard-focused window, but only if it is
+/// Recovery action: clear fullscreen on the keyboard-focused window, only if it is
 /// currently fullscreen (set via the protocol). Never enters fullscreen.
 /// Returns `true` when it actually un-fullscreened a window (so the key is
 /// consumed), `false` otherwise (so the key falls through to the client).

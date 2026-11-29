@@ -683,6 +683,7 @@
     {name:"comp.window.unmaximize", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.fullscreen", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.unfullscreen", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.exit_fullscreen", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.minimize", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.restore", owner:"viud", version:"0.1.12", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.focus", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
