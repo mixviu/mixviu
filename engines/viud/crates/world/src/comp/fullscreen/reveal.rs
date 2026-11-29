@@ -98,10 +98,13 @@ pub fn service(lp: &mut Loop) {
             .borrow_mut();
         let was = state.visible;
         let mut arm = false;
-        if state.visible {
+        if !super::focused_fullscreen(&lp.inner.space_state().state, &output) {
+            state.visible = false;
+            state.since = None;
+        } else if state.visible {
             state.visible = inside || held || edge;
             state.since = None;
-        } else if edge && super::focused_fullscreen(&lp.inner.space_state().state, &output) {
+        } else if edge {
             let now = Instant::now();
             if let Some(since) = state.since {
                 state.visible = now.duration_since(since) >= DWELL;

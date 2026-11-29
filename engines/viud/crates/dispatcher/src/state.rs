@@ -866,13 +866,21 @@ impl SeatHandler for Dispatch {
         if *seat != self.seat.seat {
             return;
         }
-        // The comp registry's focus edge (primary seat only).
-        if let Some(old) = &self.seat.previous_focus {
-            protocols::window::ident::set_keyboard_focused(old, false);
+        // Every focusing path (including any future xdg-activation) must
+        // carry ActivationOrigin and deny cover without valid input authority.
+        // Popup keyboard grabs belong to their toplevel, not new cover owners.
+        if let Some(old) = self.seat.fullscreen_focus_root.take() {
+            protocols::window::ident::set_keyboard_focused(&old, false);
         }
-        if let Some(surface) = focused {
+        let root = focused.map(|surface| {
+            self.popup.state.find_popup(surface)
+                .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
+                .unwrap_or_else(|| surface.clone())
+        });
+        if let Some(surface) = &root {
             protocols::window::ident::set_keyboard_focused(surface, true);
         }
+        self.seat.fullscreen_focus_root = root;
         self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Focus(
             focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve),
         ));

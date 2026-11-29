@@ -453,6 +453,20 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         })
         .unwrap()
         .clone();
+    if request["activate"] == true {
+        use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle, WindowRequest};
+        state.inner.comp.apply(SurfaceEvent::Request {
+            handle: SurfaceHandle::of_window(&window).unwrap(),
+            request: WindowRequest::Activate,
+        });
+        policy_host::control::apply_client_requests(state);
+        let focused = state.state.seat.seat.get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus());
+        let target_focused = protocols::window::ident::surface(&window) == focused;
+        std::fs::write(path.with_extension("ack"),
+            serde_json::to_vec(&serde_json::json!({"target_focused":target_focused})).unwrap()).unwrap();
+        return;
+    }
     let owner = state.inner.world_of_window(&window).unwrap();
     let space = &state.inner.space_of_mut(owner).state;
     let outputs: Vec<_> = space
@@ -470,6 +484,14 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
     });
     if request["unset"] == true {
         world::window::interface::draw::fullscreen::fullscreen_set(state, window, false);
+    } else if request["bus_unset"] == true {
+        let generation = state.inner.comp.registry.surface_rows()
+            .find(|row| row.id().0 == id).unwrap().generation();
+        let comp_model::request::WindowCommand::Op(op) =
+            comp_model::request::parse_window_command("comp.window.unfullscreen",
+                &serde_json::json!({"id":id,"generation":generation})).unwrap()
+            else { unreachable!() };
+        policy_host::control::window(state, &op).unwrap();
     }
     for (output, loc) in &outputs {
         state

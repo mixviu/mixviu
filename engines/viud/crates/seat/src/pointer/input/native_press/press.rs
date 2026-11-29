@@ -61,6 +61,7 @@ fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
         for band in [Layer::Overlay, Layer::Top] {
             for layer in map.layers_on(band).rev() {
                 if band == Layer::Top
+                    && !protocols::layershell::osd::marked(layer.wl_surface())
                     && world::comp::fullscreen::covers_top(&_loop.inner.space_state().state, output)
                 {
                     continue;

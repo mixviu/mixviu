@@ -578,6 +578,9 @@ fn focus_from(
     raise: bool,
     origin: ActivationOrigin,
 ) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     let sid = match lp
         .inner
         .comp
@@ -1128,6 +1131,7 @@ pub fn window_facts(lp: &Loop, id: SurfaceId) -> WindowFacts {
     let fullscreen = window.is_fullscreen();
     let mut geometry = window.geometry();
     if fullscreen && let Some(size) = slot::expected_size(&window) {
+        geometry.loc = (0, 0).into();
         geometry.size = size;
     }
     WindowFacts {
@@ -1613,7 +1617,17 @@ fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigin) {
                 activate_from(lp, id, origin);
                 moved = true;
             }
-            Effect::Focus(id) => focus_keyboard(lp, id),
+            Effect::Focus(id) => {
+                if let Some(window) = window_of(lp, id)
+                    && let Some(surface) = protocols::window::ident::surface(&window)
+                {
+                    protocols::window::ident::allow_fullscreen_cover(
+                        &surface,
+                        origin == ActivationOrigin::Operator,
+                    );
+                }
+                focus_keyboard(lp, id);
+            }
             // Stacking: the draw order (hit-testing follows it) and the Space.
             Effect::Raise(id) => {
                 raise_now(lp, id);

@@ -137,6 +137,77 @@ fn edge_dwell_reveals_panel_and_popup_holds_it_until_pointer_leaves() {
     move_to(&bus, 400, 400);
     pump_patterns(&mut [&mut furniture, &mut app]);
     panel_pixel(&bus, &process, "popup-ended-recovered", false);
+    move_to(&bus, 20, 719);
+    thread::sleep(Duration::from_millis(350));
+    move_to(&bus, 20, 700);
+    panel_pixel(&bus, &process, "reveal-before-exit", true);
+    app.fullscreen(false);
+    panel_pixel(&bus, &process, "exit-clears-reveal", true);
+    app.fullscreen(true);
+    panel_pixel(&bus, &process, "next-fullscreen-covers", false);
+}
+
+#[test]
+fn foreign_fullscreen_activation_is_refused_under_session_lock() {
+    if !process::record_available() { return; }
+    let bus = Bus::start("fullscreen-lock");
+    let mut process = process::spawn(1, None, "fullscreen-lock", Some(&bus.url));
+    let mut app = Pattern::named(connect(&mut process), "locked-app", true);
+    app.wait_callback(0);
+    let mut other = Pattern::named(connect(&mut process), "lock-owner", false);
+    other.wait_callback(0);
+    bus.ready();
+    let row = bus.window_for("locked-app", &mut [&mut app, &mut other]);
+    for locked in [false, true] {
+        let _lock = locked.then(|| other.lock_session());
+        let path = process.root.join(format!("fullscreen-gap-{}", process.child.id()));
+        let ack = path.with_extension("ack");
+        let _ = fs::remove_file(&ack);
+        fs::write(&path, serde_json::to_vec(&json!({"id":row["id"],"activate":true})).unwrap()).unwrap();
+        app.commit(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ack.exists() {
+            pump_patterns(&mut [&mut app, &mut other]);
+            assert!(Instant::now() < deadline, "X11 activation fixture not observed");
+        }
+        let reply: Value = serde_json::from_slice(&fs::read(&ack).unwrap()).unwrap();
+        assert_eq!(reply["target_focused"], !locked, "foreign/X11 activation under lock={locked}");
+    }
+}
+
+#[test]
+fn fullscreen_keyboard_grabbing_popup_keeps_panel_covered() {
+    if !inactive_fixture_available() { return; }
+    let bus = Bus::start("fullscreen-popup-grab");
+    let mut process = process::spawn_transitions("fullscreen-popup-grab", &bus.url);
+    let mut app = Pattern::new(connect(&mut process));
+    app.wait_callback(0);
+    let mut furniture = Pattern::named(connect(&mut process), "popup-furniture", false);
+    furniture.wait_callback(0);
+    let _panel = furniture.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    bus.ready();
+    let row = bus.window(&mut app);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    bus.call("comp.window.focus", place_args(&row, json!({})));
+    bus.call("comp.input.pointer.move",json!({"seat":"human","output":"headless-0","x":400,"y":400}));
+    bus.call("comp.input.pointer.button",json!({"seat":"human","button":"left","action":"press"}));
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    let (surface, popup) = app.popup(true);
+    let focus = bus.call("comp.props.get",json!({"path":"input.seats.human.keyboard_focus"}));
+    assert!(!focus.is_null());
+    assert_ne!(focus["id"], row["id"], "keyboard grab really focuses popup");
+    panel_pixel(&bus, &process, "fullscreen-popup-grab-covered", false);
+    popup.destroy();
+    surface.destroy();
+    bus.call("comp.input.pointer.button",json!({"seat":"human","button":"left","action":"release"}));
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    panel_pixel(&bus, &process, "fullscreen-popup-ended-covered", false);
+    app.fullscreen(false);
+    panel_pixel(&bus, &process, "fullscreen-popup-unset-control", true);
 }
 
 #[test]
@@ -144,8 +215,11 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
     if !process::record_available() {
         return;
     }
-    for unset in [false, true] {
-        let label = if unset {
+    for mode in ["apply", "unset", "bus-unset"] {
+        let unset = mode != "apply";
+        let label = if mode == "bus-unset" {
+            "fullscreen-gap-bus-unset"
+        } else if unset {
             "fullscreen-gap-unset"
         } else {
             "fullscreen-gap-apply"
@@ -161,7 +235,7 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
             .join(format!("fullscreen-gap-{}", process.child.id()));
         fs::write(
             &path,
-            serde_json::to_vec(&json!({"id":row["id"],"unset":unset})).unwrap(),
+            serde_json::to_vec(&json!({"id":row["id"],"unset":mode == "unset","bus_unset":mode == "bus-unset"})).unwrap(),
         )
         .unwrap();
         app.commit(false); // Wake the real Wayland dispatch / output-outage fixture.

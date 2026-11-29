@@ -455,6 +455,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
         .is_some_and(|x11| x11.is_override_redirect())
     {
         if let Some(surface) = ident::surface(&window) {
+            // Initial-map policy grants focus again on remap too, after a
+            // previous foreign activation may have denied cover authority.
             ident::allow_fullscreen_cover(&surface, true);
         }
         activate_window(state, window.clone());
