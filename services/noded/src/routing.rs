@@ -274,7 +274,7 @@ impl RoutingAuthority {
                 }
                 Err(class) => {
                     SELECTIONS.lock().expect("selection diagnostics poisoned").remove(name);
-                    mesh::tls::DIAL_REFUSALS.record(target.peer.noded_addr(), class);
+                    mesh::tls::DIAL_REFUSALS.record_policy(class);
                     let mut logs = REFUSALS.lock().expect("selection diagnostics poisoned");
                     if let Some((count, total)) = logs.entry(name.clone()).or_default().record(std::time::Instant::now()) {
                         tracing::warn!(peer = name, class, count, total, "routed address refused (coalesced)");
@@ -449,6 +449,52 @@ mod tests {
 
     fn active(name: &str, ip: &str) -> RoutingMember {
         active_at(name, ip, DEFAULT_NODED_PORT)
+    }
+
+    #[test]
+    fn epoch_27_shape_preserves_all_five_legacy_peers_and_custom_ports() {
+        for port in [DEFAULT_NODED_PORT, 4321] {
+            let view = (1..=6).map(|i| active_at(&format!("node{i}"), &format!("192.0.2.{i}"), port)).collect();
+            let mut posture = accepted(view);
+            if let Posture::Verified(a) = &mut posture { a.epoch = 27; }
+            let mut authority = RoutingAuthority::new(posture.clone(), "node1", "192.0.2.1", port, &[]);
+            let before = authority.routes.desired_endpoints();
+            authority.select(false, config::node::LegacyTransport::Allow);
+            assert_eq!(authority.routes.desired_endpoints(), before);
+            assert_eq!(before.len(), 5);
+            for target in authority.routes.peers() {
+                let peer = target.clone().into_peer();
+                assert_eq!(peer.noded_url(), format!("ws://{}:{port}/ws", target.mesh_ip()));
+                assert_eq!(target.selection.as_ref().unwrap().reason, "implicit-no-endpoints");
+            }
+            let mut refused = RoutingAuthority::new(posture, "node1", "192.0.2.1", port, &[]);
+            refused.select(false, config::node::LegacyTransport::Refuse);
+            assert!(refused.routes.desired_endpoints().is_empty());
+        }
+    }
+
+    #[test]
+    fn empty_endpoints_do_not_inherit_legacy_and_roster_obeys_legacy() {
+        let mut empty = active("beta", "192.0.2.2");
+        if let RoutingMember::ActiveBus { endpoints, .. } = &mut empty { *endpoints = Some(vec![]); }
+        let mut authority = RoutingAuthority::new(accepted(vec![active("alpha", "192.0.2.1"), empty, active("gamma", "192.0.2.3")]), "alpha", "192.0.2.1", 4200, &[]);
+        authority.select(false, config::node::LegacyTransport::Allow);
+        assert!(authority.routes.resolve("beta").is_none());
+        assert!(authority.routes.resolve("gamma").is_some());
+        for legacy in [config::node::LegacyTransport::Allow, config::node::LegacyTransport::Refuse] {
+            let mut authority = RoutingAuthority::new(Posture::Unverified { reason: "test".into() }, "alpha", "192.0.2.1", 4200, &[etc_peer("beta", "192.0.2.2", 4300)]);
+            authority.select(false, legacy);
+            assert_eq!(authority.routes.resolve("beta").is_some(), legacy == config::node::LegacyTransport::Allow);
+        }
+    }
+
+    #[test]
+    fn old_roster_tls_port_loads_but_cannot_choose_tls() {
+        let peer: PeerConfig = serde_json::from_value(serde_json::json!({"name":"beta", "mesh_ip":"192.0.2.2", "noded_port":4300, "tls_port":4400})).unwrap();
+        assert_eq!(peer.noded_url(), "ws://192.0.2.2:4300/ws");
+        let mut authority = RoutingAuthority::new(accepted(vec![active("alpha", "192.0.2.1"), active("beta", "192.0.2.2")]), "alpha", "192.0.2.1", 4200, &[peer]);
+        authority.select(false, config::node::LegacyTransport::Allow);
+        assert_eq!(authority.routes.resolve("beta").unwrap().into_peer().noded_url(), "ws://192.0.2.2:4200/ws");
     }
 
     fn etc_peer(name: &str, ip: &str, port: u16) -> PeerConfig {

@@ -101,6 +101,11 @@ impl Refusals {
     pub fn record(&self, peer: std::net::SocketAddr, class: &'static str) {
         self.record_at(peer, class, std::time::Instant::now());
     }
+    /// Policy refusals already have per-member DiagnosticLog coalescing.
+    pub fn record_policy(&self, class: &'static str) {
+        self.total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *self.peers.lock().expect("TLS refusals poisoned").classes.entry(class).or_default() += 1;
+    }
     fn record_at(&self, peer: std::net::SocketAddr, class: &'static str, now: std::time::Instant) {
         let total = self
             .total

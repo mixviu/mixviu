@@ -11,7 +11,7 @@ trait Lookup {
 
 impl Lookup for hickory_resolver::TokioResolver {
     async fn records(&self, name: &str, kind: RecordType) -> anyhow::Result<Vec<RData>> {
-        Ok(self.lookup(name, kind).await?.iter().cloned().collect())
+        Ok(self.lookup(name, kind).await?.answers().iter().map(|r| r.data.clone()).collect())
     }
 }
 
@@ -31,7 +31,7 @@ async fn resolve(resolver: &impl Lookup, domain: Option<&str>) -> anyhow::Result
         let mut fields = std::collections::HashMap::new();
         for record in txt {
             if let RData::TXT(txt) = record {
-                for part in txt.txt_data() {
+                for part in txt.txt_data.iter() {
                     if let Ok(part) = std::str::from_utf8(part)
                         && let Some((key, value)) = part.split_once('=') {
                         fields.insert(key.to_owned(), value.to_owned());
@@ -42,11 +42,11 @@ async fn resolve(resolver: &impl Lookup, domain: Option<&str>) -> anyhow::Result
         if fields.get("proto").map(String::as_str) != Some("tls") || fields.get("path").map(String::as_str) != Some("/ws") { continue; }
         for record in srv.into_iter().take(16) {
             let RData::SRV(srv) = record else { continue; };
-            let host = srv.target().to_utf8();
+            let host = srv.target.to_utf8();
             for kind in [RecordType::A, RecordType::AAAA] {
                 for record in bounded(resolver, &host, kind).await? {
                     let ip = match record { RData::A(a) => IpAddr::V4(a.0), RData::AAAA(a) => IpAddr::V6(a.0), _ => continue };
-                    candidates.push(DnsCandidate { address: SocketAddr::new(ip, srv.port()), key: fields.get("key").cloned() });
+                    candidates.push(DnsCandidate { address: SocketAddr::new(ip, srv.port), key: fields.get("key").cloned() });
                 }
             }
         }
@@ -63,5 +63,39 @@ pub(crate) async fn candidates(domain: Option<&str>) -> Vec<DnsCandidate> {
     match result {
         Ok(candidates) => candidates,
         Err(error) => { tracing::warn!(%error, "DNS-SD unavailable; using inventory endpoints"); Vec::new() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use hickory_resolver::proto::rr::{Name, rdata::{PTR, SRV, TXT, A}};
+    struct Fixture { calls: AtomicUsize, stall: bool }
+    impl Lookup for Fixture {
+        async fn records(&self, name: &str, kind: RecordType) -> anyhow::Result<Vec<RData>> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            if self.stall { std::future::pending::<()>().await; }
+            let instance = "beta._mixbus._tcp.mesh.example.org.";
+            Ok(match (name, kind) {
+                ("_mixbus._tcp.mesh.example.org.", RecordType::PTR) => vec![RData::PTR(PTR(Name::from_ascii(instance)?))],
+                (n, RecordType::SRV) if n == instance => vec![RData::SRV(SRV::new(0, 0, 4400, Name::from_ascii("beta.mesh.example.org.")?))],
+                (n, RecordType::TXT) if n == instance => vec![RData::TXT(TXT::new(vec!["proto=tls".into(), "path=/ws".into(), "epoch=27".into(), "key=forged".into()]))],
+                ("beta.mesh.example.org.", RecordType::A) => vec![RData::A(A("192.0.2.2".parse()?))],
+                _ => vec![],
+            })
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hermetic_dns_sd_and_timeout_and_absent_domain() {
+        let fixture = Fixture { calls: AtomicUsize::new(0), stall: false };
+        assert!(resolve(&fixture, None).await.unwrap().is_empty());
+        assert_eq!(fixture.calls.load(Ordering::Relaxed), 0);
+        let candidates = resolve(&fixture, Some("mesh.example.org")).await.unwrap();
+        assert_eq!(candidates, vec![DnsCandidate { address: "192.0.2.2:4400".parse().unwrap(), key: Some("forged".into()) }]);
+        let fixture = Fixture { calls: AtomicUsize::new(0), stall: true };
+        assert!(resolve(&fixture, Some("mesh.example.org")).await.is_err());
+        assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
     }
 }

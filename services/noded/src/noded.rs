@@ -986,6 +986,13 @@ async fn mesh_incoming_loop(
     }
 }
 
+fn validate_legacy_listeners(legacy: config::node::LegacyTransport, listeners: &[(std::net::SocketAddr, bool)]) -> Result<()> {
+    let plain_address = listeners.iter().find_map(|(addr, encrypted)| (!encrypted && !addr.ip().is_loopback()).then_some(addr));
+    anyhow::ensure!(legacy != config::node::LegacyTransport::Refuse || plain_address.is_none(),
+        "noded.legacy_transport=refuse disallows non-TLS listener {}", plain_address.map(|a| a.to_string()).unwrap_or_default());
+    Ok(())
+}
+
 async fn bind_tcp_listeners(
     legacy: &str,
     configured: Option<&[config::node::NodedListener]>,
@@ -1129,11 +1136,7 @@ async fn serve(
     let tls_refusals = Arc::new(crate::tls_ingress::Refusals::default());
     let listeners = bind_tcp_listeners(&listen, network.listen.as_deref(), bound).await?;
     let legacy = network.legacy_transport.unwrap_or_default();
-    let plain_address = listeners.iter().find_map(|(tcp, encrypted)| {
-        tcp.local_addr().ok().filter(|addr| !encrypted && !addr.ip().is_loopback())
-    });
-    anyhow::ensure!(legacy != config::node::LegacyTransport::Refuse || plain_address.is_none(),
-        "noded.legacy_transport=refuse disallows non-TLS listener {}", plain_address.map(|a| a.to_string()).unwrap_or_default());
+    validate_legacy_listeners(legacy, &listeners.iter().map(|(tcp, encrypted)| Ok((tcp.local_addr()?, *encrypted))).collect::<std::io::Result<Vec<_>>>()?)?;
     tracing::info!(event = "transport.legacy", legacy_transport = if legacy == config::node::LegacyTransport::Allow { "allow" } else { "refuse" }, source = if network.legacy_transport.is_some() { "configured" } else { "default" }, tls_capable = tls.is_some());
     let (listen, listener_port, wg_bound) =
         legacy_listener_posture(&listen, explicit_listen, &listeners, &mesh_addr)?;

@@ -68,3 +68,61 @@ pub fn reconcile_discovery(
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use EndpointTransport::{Tls, WsWg};
+    use LegacyTransport::{Allow, Refuse};
+    fn ep(port: u16, transport: EndpointTransport) -> Endpoint {
+        Endpoint { addr: SocketAddr::new("192.0.2.2".parse().unwrap(), port), transport }
+    }
+    fn choose(endpoints: Option<&[Endpoint]>, capable: bool, legacy: LegacyTransport, key: bool) -> Result<Selection, &'static str> {
+        select_endpoint(endpoints, "192.0.2.2".parse().unwrap(), 4300, capable, legacy, key, false)
+    }
+    #[test]
+    fn legacy_matrix_and_signed_order() {
+        for capable in [false, true] {
+            assert_eq!(choose(None, capable, Allow, false).unwrap().candidates, vec![ep(4300, WsWg)]);
+            assert_eq!(choose(None, capable, Refuse, false), Err("legacy-refused"));
+            assert_eq!(choose(Some(&[]), capable, Allow, false), Err("no-usable-endpoint"));
+        }
+        let both = [ep(4400, Tls), ep(4200, WsWg), ep(4500, Tls)];
+        for legacy in [Allow, Refuse] {
+            let selected = choose(Some(&both), true, legacy, true).unwrap();
+            assert_eq!(selected.candidates, vec![ep(4400, Tls), ep(4500, Tls)]);
+            assert_eq!(choose(Some(&both), true, legacy, false), Err("missing-bus-tls-key"));
+        }
+        let selected = choose(Some(&both), false, Allow, true).unwrap();
+        assert_eq!(selected.candidates, vec![ep(4200, WsWg)]);
+        assert_eq!(selected.reason, "signed-ws-wg;local-not-tls-capable");
+        assert_eq!(choose(Some(&both), false, Refuse, true), Err("legacy-refused"));
+        assert_eq!(choose(Some(&[ep(4400, Tls)]), false, Allow, true), Err("no-usable-endpoint"));
+        let fallback = select_endpoint(None, "192.0.2.2".parse().unwrap(), 4300, false, Allow, false, true).unwrap();
+        assert_eq!(fallback.reason, "etc-roster-fallback");
+        assert_eq!(fallback.candidates, vec![ep(4300, WsWg)]);
+    }
+
+    #[test]
+    fn admission_and_frame_policy_are_independent() {
+        for admission in ["off", "observe", "enforce"] {
+            for frame in ["off", "observe", "enforce"] {
+                let config: config::node::NodedConfig = serde_json::from_value(serde_json::json!({"admission": admission, "frame_policy": frame, "legacy_transport": "allow"})).unwrap();
+                assert_eq!(choose(None, false, config.legacy_transport.unwrap(), false).unwrap().candidates, vec![ep(4300, WsWg)]);
+            }
+        }
+    }
+
+    #[test]
+    fn dns_requires_exact_signed_tls_location_and_ignores_txt_key() {
+        let members = vec![("beta".into(), vec![ep(4400, Tls), ep(4200, WsWg)], vec!["signed-key".into()])];
+        let candidate = DnsCandidate { address: ep(4400, Tls).addr, key: Some("signed-key".into()) };
+        let valid = reconcile_discovery(&[candidate.clone()], &members);
+        let forged = reconcile_discovery(&[DnsCandidate { key: Some("forged".into()), ..candidate }], &members);
+        assert_eq!(valid.matches, forged.matches);
+        assert_eq!(forged.key_mismatches, 1);
+        let unknown = reconcile_discovery(&[DnsCandidate { address: ep(4999, Tls).addr, key: None }, DnsCandidate { address: ep(4200, WsWg).addr, key: None }], &members);
+        assert_eq!(unknown.dropped, 2);
+        assert!(unknown.matches.is_empty());
+    }
+}

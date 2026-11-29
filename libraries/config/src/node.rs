@@ -294,6 +294,26 @@ pub enum LegacyTransport {
     Refuse,
 }
 
+#[cfg(test)]
+mod legacy_tests {
+    use super::*;
+    #[test]
+    fn legacy_transport_is_restart_only_and_strictly_typed() {
+        let absent: NodedConfig = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(absent.legacy_transport.unwrap_or_default(), LegacyTransport::Allow);
+        assert!(absent.discovery_domain.is_none());
+        for (text, expected) in [("allow", LegacyTransport::Allow), ("refuse", LegacyTransport::Refuse)] {
+            let parsed: NodedConfig = serde_json::from_value(serde_json::json!({"legacy_transport": text, "discovery_domain": "mesh.example.org"})).unwrap();
+            assert_eq!(parsed.legacy_transport, Some(expected));
+            assert_eq!(parsed.discovery_domain.as_deref(), Some("mesh.example.org"));
+        }
+        for value in [serde_json::json!("observe"), serde_json::json!(true), serde_json::json!(""), serde_json::Value::Null] {
+            let error = serde_json::from_value::<NodedConfig>(serde_json::json!({"legacy_transport": value})).unwrap_err();
+            assert!(error.to_string().contains("noded.legacy_transport"), "{error}");
+        }
+    }
+}
+
 fn legacy_transport<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<LegacyTransport>, D::Error> {
     LegacyTransport::deserialize(deserializer).map(Some).map_err(|e| serde::de::Error::custom(format!("noded.legacy_transport: {e}")))
 }
