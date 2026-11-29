@@ -73,6 +73,7 @@ pub fn apply_pointer_constraint(
     if sync(_loop) {
         return (candidate, false);
     }
+    world::comp::fullscreen::reveal::release_confine(_loop, candidate);
     let Some(pointer) = _loop.state.seat.seat.get_pointer() else {
         return (candidate, false);
     };

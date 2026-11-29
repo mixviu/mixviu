@@ -180,6 +180,7 @@ where
         unlock_restoration_location: None,
         constraints_suspended: false,
         corner_engaged: false,
+        fullscreen_edge: false,
         constraint_deferred: false,
         previous_focus: None,
         fullscreen_focus_root: None,

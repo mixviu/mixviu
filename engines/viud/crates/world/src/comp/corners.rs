@@ -19,7 +19,8 @@
 //! the corner; a constraint broken (or, in the engine's `new_constraint`,
 //! declined) while a corner is engaged is re-activated by the first real motion
 //! sample outside every corner, never by a detector reset. A LOCKED pointer
-//! never moves and so never reaches a corner (a known limit).
+//! never moves and so never reaches a corner (a known limit); Super+Escape
+//! remains the guaranteed fullscreen exit.
 //!
 //! Not here yet: the hover/flash affordance, with the furniture drawing work.
 
@@ -339,7 +340,7 @@ pub fn sample(
     if engaged && !was_engaged {
         break_constraint(lp);
         lp.state.seat.constraint_deferred = true;
-    } else if !engaged && lp.state.seat.constraint_deferred {
+    } else if !engaged && !lp.state.seat.fullscreen_edge && lp.state.seat.constraint_deferred {
         lp.state.seat.constraint_deferred = false;
         activate_pending_constraint(lp);
     }
