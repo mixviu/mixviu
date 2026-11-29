@@ -1090,6 +1090,8 @@ async fn assert_preclaim_refused<S: AsyncRead + AsyncWrite + Unpin>(
         "c1-234567aaaaaaaaaaaaaaaa",
         "t00-aaaaaaaaaaaaaaaaaaaaaa",
         "czzzzzzz-aaaaaaaaaaaaaaaaaaaaaa",
+        "svc-1",
+        "svc-overflow",
     ] {
         send(
             caller,

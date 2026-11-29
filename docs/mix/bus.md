@@ -1,5 +1,17 @@
 # bus — MixViu Agent Bus messaging (send / emit / address / on)
 
+`noded.commands.set` is the broker's command manifest verb. Its body is a full
+JSON array, for example `["example.read", "example.write"]`; it replaces the
+sender's registered set. Native clients and `mix --serve` publish automatically
+after named registration and on changes, without altering HELP or the register
+body. Anonymous connections never publish. Only exact node-allowlisted identities
+vouch for names; no prefix or pattern grants authority. The logger's
+`log.props.get`, `log.props.list` and `log.props.describe` are broker control
+verbs, and `log` is not allowlisted. Limits are 512 names, 64 bytes per name, six
+dot-separated `[A-Za-z0-9_]` segments and 16 sets per registration. A refused
+set clears the previous set. See [the broker history contract](../../services/noded/BUS-HISTORY.md)
+for return codes and `noded.history_allowlist` configuration.
+
 **Bus messaging is what makes Mix more than "a better shell."** `send`, `emit`,
 `address`, and `on … end` are *language keywords*, not library calls — Mix talks
 to a local message broker (and, over the mesh, to remote brokers) with no SDK,
@@ -743,6 +755,18 @@ end
 ```
 
 ---
+
+## Broker naming reservations
+
+`noded`, `noded-*`, `log`, `log-observe-*`, `anon-*`, `bridge-*` and `mon`
+are reserved: ordinary registration returns rc 10 (`reserved_name`). The
+BROKER-017 session-name shape rule is unchanged. Only tokened in-process
+logger and monitor tasks may claim their own names; an admitted mesh peer
+may claim its own `bridge-<peer>` identity. `t0-x` and `c0-x` remain ordinary
+client names. A disabled task's name remains reserved.
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive
+one from an account, customer, mailbox or domain.
 
 ## Serve mode — Mix as a daemon (citizen)
 

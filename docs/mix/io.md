@@ -1,5 +1,38 @@
 # io — files & I/O builtins
 
+## HTTP redirects and transport failures
+
+`http_get`, `http_request`, `http_post` and `http_post_multipart` accept
+`max_redirects: N` in their options map. N is an integer in 0..=100 counting
+followed hops. Zero returns the first response, including its 3xx status,
+`headers.location` and the requested `final_url`. Omitting the option preserves
+the existing redirect behaviour and limit (five responses, at most four hops).
+Exhaustion returns `status: 0`, `error_code: "HTTP_TOO_MANY_REDIRECTS"` and
+`error_details.location` from the last response.
+
+Explicit traversal resolves relative locations. For 301/302/303 it discards
+the body and changes methods other than GET/HEAD to GET. For 307/308 it keeps
+the method and body. Cross-origin hops strip URL credentials, Authorization,
+Proxy-Authorization and Cookie headers. The whole-call timeout covers all hops.
+These options also work with `idle_timeout` and `http_stream`.
+
+HTTP transport failures add `os_errno` when the underlying OS error supplies
+one. `failed_url` names the current attempted hop on every explicit-path failure
+and is absent on success or when `max_redirects` is omitted.
+Existing `error` text is retained. `http_get_file` and `http_put_file` keep
+redirects disabled and do not accept `max_redirects`; they add `os_errno`
+where available.
+
+Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
+`HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
+`bytes_received`, and clear response headers; a rejected Location is diagnosed
+at the hop that supplied it, without attempting the rejected target.
+
+Buffered successes omit `bytes_received` on both sync and async paths;
+stream results and failure diagnostics retain it.
+
+See [HTTP](http.md) for the remaining request and transfer options.
+
 The **io** builtin category — read, write, walk, and stat the filesystem, plus
 stdin, path-string helpers, and the embedded SQLite client. Every example below
 was run against **mix 0.21.2** and shows real output, except the sub-second
