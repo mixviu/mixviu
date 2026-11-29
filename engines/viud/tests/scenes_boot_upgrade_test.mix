@@ -178,7 +178,7 @@ print(json_encode({rc:$rc, value:$v, reply:$reply}))
     write_file($tmp .. "/templates/" .. $name .. "/scene.mix", fixture_source($name, "old"))
     write_file($tmp .. "/templates/" .. $name .. "/template.conf.mix", "{title:'Test'}\n")
   end
-  $bus = $pb.start({dir:$tmp .. "/bus", name:"scenes-boot-test", noded:$noded})
+  $bus = $pb.start({dir:$tmp .. "/bus", name:"scenes-boot-test", noded:$noded, export:false})
   $vars = merge($pb.client_env($bus), {PATH:env("PATH"), HOME:$tmp .. "/home", MIX_STATS:"off",
     SCENES_DIR:$tmp .. "/scenes", SCENES_TEMPLATES:$tmp .. "/templates", SCENES_FIRST_RUN:"0",
     MIX_VIUD_SCENES_UPGRADE_DELAYS:"[1,1,1,1,1,1,1]",
