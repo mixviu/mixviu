@@ -2,6 +2,16 @@
 -- Real loader + adapter on an owned private Bus. Host arrival is ordered by
 -- observing the loader's failure, never by a guessed startup sleep. Deadlines
 -- bound the harness only; no assertion depends on a narrow timing interval.
+-- app_mix's embedded worker deliberately refuses shell exports. This is a
+-- service integration test: re-enter the native interpreter with explicit
+-- argv, retaining the same real private Bus and service-process assertions.
+if $0 == nil then
+  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $check = run_argv([$native, script_path()], {timeout:20})
+  print($check.stdout)
+  if not $check.ok then raise("SCENES_BOOT_TEST", $check.stderr) end
+  return
+end
 $here = dirname(script_path())
 $repo = realpath($here .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
