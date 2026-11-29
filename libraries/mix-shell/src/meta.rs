@@ -3396,6 +3396,8 @@ mod ai_tests {
             assert!(!executable_on_path("which"));
             assert!(!executable_on_path("not-installed"));
             assert!(!executable_on_path("not-executable"));
+            std::fs::remove_file(Path::new(&path).join("claude")).unwrap();
+            assert!(!executable_on_path("claude"));
             return;
         }
         use std::os::unix::fs::PermissionsExt;
