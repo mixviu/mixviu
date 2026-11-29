@@ -1602,6 +1602,8 @@ pub(super) mod queue_tests {
             "noded-7",
             "t0-aaaaaaaaaaaaaaaaaaaaaa",
             "client-name",
+            "svc-1",
+            "svc-overflow",
         ] {
             sessions.records.get_mut(&id).unwrap().view.name = name.into();
             assert!(sessions.install(id, &mut registry).is_err(), "{name}");
@@ -1782,6 +1784,70 @@ pub(super) mod queue_tests {
         assert_survivor(&registry.read().await["maild"]);
         assert!(!registry.names.load().registered(&name));
         assert!(registry.names.load().vouched_command("example.read"));
+    }
+
+    #[test]
+    fn maintain_now_only_removes_entries_and_preserves_every_survivor_field() {
+        for mode in ["noop", "suspend", "revoke", "clock-failure"] {
+            let now = now_ms().unwrap();
+            let (mut sessions, mut reg, _, id) = allocated_at(now);
+            let mut survivor = reg.values().next().unwrap().clone();
+            survivor.origin = crate::noded::Origin::Client;
+            survivor.commands.names.insert("example.read".into());
+            survivor.info = bus::ServiceInfo::from_name("example");
+            reg.insert("example".into(), survivor);
+            match mode {
+                "suspend" => sessions.records.get_mut(&id).unwrap().deadline = now,
+                "revoke" => {
+                    sessions.records.get_mut(&id).unwrap().deadline = now.saturating_sub(RESUME_MS)
+                }
+                "clock-failure" => sessions.clock_failed = true,
+                _ => {}
+            }
+            let before = reg.clone();
+            let protection_before: HashMap<_, _> = reg
+                .iter()
+                .map(|(name, entry)| {
+                    (
+                        name.clone(),
+                        entry.protected_responses.load(Ordering::Relaxed),
+                    )
+                })
+                .collect();
+            let result = sessions.maintain_now(&mut reg);
+            assert_eq!(result.is_err(), mode == "clock-failure");
+            assert!(reg.contains_key("example"));
+            assert_eq!(reg.len(), if mode == "noop" { 2 } else { 1 });
+            for (name, entry) in &reg {
+                // Key membership catches insertion paired with removal. Exhaustive
+                // destructuring forces new entry fields to join this invariant.
+                let old = before
+                    .get(name)
+                    .expect("maintenance inserted a registry entry");
+                let ServiceEntry {
+                    origin,
+                    commands,
+                    protected_responses,
+                    traffic_class,
+                    tx,
+                    info,
+                } = entry;
+                assert_eq!(*origin, old.origin);
+                let commands::Manifest { names } = commands;
+                assert_eq!(*names, old.commands.names);
+                assert!(tx.same_channel(&old.tx));
+                assert_eq!(*traffic_class, old.traffic_class);
+                assert!(Arc::ptr_eq(protected_responses, &old.protected_responses));
+                assert_eq!(
+                    protected_responses.load(Ordering::Relaxed),
+                    protection_before[name]
+                );
+                assert_eq!(
+                    serde_json::to_value(info).unwrap(),
+                    serde_json::to_value(&old.info).unwrap()
+                );
+            }
+        }
     }
 
     #[tokio::test]

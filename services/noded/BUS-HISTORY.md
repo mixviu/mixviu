@@ -13,23 +13,29 @@ origin rather than a name pattern. Other local registered identities stay verbat
 only when in `noded.history_allowlist` (the existing node configuration key).
 Its shipped defaults are `maild webd dnsd blobd toolsd filesd provisiond sshm mon`;
 an explicit list replaces them. Unlisted client registration warns but succeeds.
-The `svc-<digits>` handle shape is reserved: ordinary client registration refuses
-it, and history allowlist parsing refuses such entries at startup.
+The `svc-<digits>` handle shape and `svc-overflow` are reserved: ordinary
+client registration and history allowlist parsing refuse them.
 
 Every other registered local identity becomes `svc-<n>`, allocated from a per-boot
 counter, in both source and target slots, including replies. Rows carry
 `class: "unlisted-identity"`; any command or address diagnostic still carries its
 fixed `reason` and capped length. This class takes precedence over `unrecognised`
 when both apply. Live observers remain raw; routing and delivery use real names.
+For example, a handle row with an unrecognised command carries only
+`class: "unlisted-identity"`, with `command: "unknown"` and its fixed
+`reason` and capped `name_len`; it does not carry a second class.
 
 `noded.history.identities` returns a JSON object mapping handles to real names.
 It requires a kernel-authenticated Unix connection with the broker's effective
-UID; TCP, mesh and other UIDs receive rc 10. The query itself enters history,
-but its response body never does. The map stays in memory until broker exit,
-including disconnected identities, so reconnecting a name keeps its handle.
-There is no fixed map cap: its growth per boot is bounded by the registration
-rate and number of distinct unlisted names registered during that boot. Restart
-reclaims it; retaining old entries preserves handle stability on reconnect.
+UID or UID 0; TCP, TLS, mesh and other UIDs receive rc 10. The query itself
+enters history, but its response body never does. The map stays in memory until
+broker exit, including disconnected identities, so reconnecting a name keeps its handle.
+The map holds at most 65,536 entries per boot. Once full, new unlisted identities
+project to the fixed `svc-overflow` label with `class: "unlisted-identity"`,
+without entering the map. Existing handles stay stable, including on reconnect;
+disconnecting does not free capacity. Restart reclaims the map.
+Past the cap, overflowed identities cannot be told apart or looked up. A node
+that reaches it has a client cycling names: find and fix that client.
 A new broker starts again at `svc-1`; interpret handles within the existing
 `logger_start` gap epoch, never across boots.
 
