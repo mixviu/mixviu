@@ -216,10 +216,14 @@ pub fn target(lp: &mut Loop, window: &Window) -> Option<(Point<i32, Logical>, Si
 /// the windows rather than hooked into the engine's `fullscreen_set`, so every path
 /// is covered by one rule.
 pub fn service(lp: &mut Loop) {
-    let waiting: Vec<_> = lp.inner.all_world_spaces().iter()
+    let waiting: Vec<_> = lp
+        .inner
+        .all_world_spaces()
+        .iter()
         .flat_map(|space| space.state.elements())
         .filter(|window| crate::window::interface::draw::fullscreen::pending(window))
-        .cloned().collect();
+        .cloned()
+        .collect();
     for window in waiting {
         crate::window::interface::draw::fullscreen::fullscreen_set(lp, window.clone(), true);
         if window.is_fullscreen() {
@@ -256,13 +260,16 @@ pub fn service(lp: &mut Loop) {
 /// fullscreen toplevel. Share this rule between rendering and input; leave
 /// layer arrangement and exclusive zones intact.
 pub fn covers_top(space: &smithay::desktop::Space<Window>, output: &Output) -> bool {
-    let Some(geometry) = space.output_geometry(output) else { return false; };
+    let Some(geometry) = space.output_geometry(output) else {
+        return false;
+    };
     space.elements().any(|window| {
         window.is_fullscreen()
             && protocols::window::ident::states(window).activated
             && protocols::window::ident::is_shown(window)
             && space.element_location(window) == Some(geometry.loc)
-            && crate::camera::transform::translate::slot::expected_size(window) == Some(geometry.size)
+            && crate::camera::transform::translate::slot::expected_size(window)
+                == Some(geometry.size)
     })
 }
 

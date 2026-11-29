@@ -699,7 +699,8 @@ pub fn surface_under_filtered_cx(
     // is further narrowed by the surface's own input region inside
     // `surface_under`.
     let check_layer = |layer_band: Layer, osd_only: bool| -> Option<SurfaceHit> {
-        if layer_band == Layer::Top && !osd_only
+        if layer_band == Layer::Top
+            && !osd_only
             && crate::comp::fullscreen::covers_top(&hcx.space_state().state, output)
         {
             return None;

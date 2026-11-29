@@ -601,10 +601,13 @@ impl Placements {
         // The buffer origin: the element location is the window geometry's.
         let origin = location - geometry.loc;
         let root = ident::surface(window);
-        let size = if window.is_fullscreen() { geometry.size } else { root
-            .as_ref()
-            .and_then(surface_size)
-            .unwrap_or_else(|| window.bbox().size) };
+        let size = if window.is_fullscreen() {
+            geometry.size
+        } else {
+            root.as_ref()
+                .and_then(surface_size)
+                .unwrap_or_else(|| window.bbox().size)
+        };
         let decoration = match window.toplevel() {
             Some(toplevel) => Some(
                 match toplevel

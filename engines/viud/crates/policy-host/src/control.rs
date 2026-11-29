@@ -61,8 +61,8 @@ use surfaces::{SurfaceId, WindowTargetError};
 use world::camera::transform::translate::slot;
 use world::comp::usable::Reserved;
 use world::state::Loop;
-use world::window::interface::record::window::LoopWindow;
 use world::window::interface::draw::visible::DrawWindow;
+use world::window::interface::record::window::LoopWindow;
 
 /// An output's usable area: its
 /// `geometry` (host Space, logical) less what layer-shell exclusive zones
@@ -743,8 +743,7 @@ fn untiled_by_unmaximize(
 fn requested(lp: &Loop, id: SurfaceId, state: WindowState) -> bool {
     match state {
         WindowState::Maximized => lp.inner.comp.placement(id).maximized(),
-        WindowState::Fullscreen => window_of(lp, id)
-            .is_some_and(|window| window.is_fullscreen()),
+        WindowState::Fullscreen => window_of(lp, id).is_some_and(|window| window.is_fullscreen()),
     }
 }
 

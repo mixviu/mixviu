@@ -15,7 +15,10 @@ use smithay::utils::{Logical, Point, Size};
 struct Pending(std::cell::Cell<bool>);
 
 pub fn pending(window: &Window) -> bool {
-    window.user_data().get::<Pending>().is_some_and(|p| p.0.get())
+    window
+        .user_data()
+        .get::<Pending>()
+        .is_some_and(|p| p.0.get())
 }
 
 fn set_pending(window: &Window, value: bool) {
