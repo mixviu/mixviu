@@ -2080,8 +2080,7 @@ fn executable_on_path(name: &str) -> bool {
     )
 }
 
-const MIX_ASSISTANT_PROMPT: &str =
-    "You are a Mix shell assistant. Mix has structured values (maps and lists), \
+const MIX_ASSISTANT_PROMPT: &str = "You are a Mix shell assistant. Mix has structured values (maps and lists), \
      copied on assignment, $-sigil variables, if … then … end blocks, and blocks \
      closed by end. Use Bus IPC and run_argv for external programs. Check \
      mix man overview, mix man syntax and mix builtins <name>; do not assume \
@@ -2089,14 +2088,18 @@ const MIX_ASSISTANT_PROMPT: &str =
 
 /// Build without spawning so continuation and question handling can be tested.
 fn ask_command(args: &[&str], context: &str) -> Option<std::process::Command> {
-    let continue_last = args.first().is_some_and(|a| *a == "-c" || *a == "--continue");
+    let continue_last = args
+        .first()
+        .is_some_and(|a| *a == "-c" || *a == "--continue");
     let words = if continue_last { &args[1..] } else { args };
     if words.is_empty() {
         return None;
     }
     let prompt = format!(
         "{} Session context: {}. \n\nQuestion: {}",
-        MIX_ASSISTANT_PROMPT, context, words.join(" ")
+        MIX_ASSISTANT_PROMPT,
+        context,
+        words.join(" ")
     );
     let mut command = std::process::Command::new("claude");
     if continue_last {
@@ -3408,7 +3411,10 @@ mod ai_tests {
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(dir.path().join("not-executable"), "").unwrap();
         let output = std::process::Command::new(env::current_exe().unwrap())
-            .args(["--exact", "meta::ai_tests::probe_uses_path_without_external_which"])
+            .args([
+                "--exact",
+                "meta::ai_tests::probe_uses_path_without_external_which",
+            ])
             .env("PATH", dir.path())
             .output()
             .unwrap();
@@ -3425,7 +3431,10 @@ mod ai_tests {
                 "{} Session context: test session. \n\nQuestion: what next?",
                 MIX_ASSISTANT_PROMPT
             );
-            assert_eq!(command.get_args().collect::<Vec<_>>(), ["--continue", "-p", &prompt]);
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["--continue", "-p", &prompt]
+            );
             assert!(ask_command(&[flag], "").is_none());
         }
         let command = ask_command(&["question"], "").unwrap();
