@@ -62,9 +62,10 @@ async fn resolve(
                 }
             }
         }
-        if fields.get("proto").map(String::as_str) != Some("tls")
+        if fields.get("proto").map(String::as_str) != Some("wss")
             || fields.get("path").map(String::as_str) != Some("/ws")
         {
+            tracing::warn!(event = "discovery.dropped", instance, proto = ?fields.get("proto"), path = ?fields.get("path"), "DNS-SD location has unsupported protocol or path");
             continue;
         }
         for record in srv.into_iter().take(16) {
@@ -119,6 +120,7 @@ mod tests {
     struct Fixture {
         calls: AtomicUsize,
         stall: bool,
+        proto: &'static str,
     }
     impl Lookup for Fixture {
         async fn records(&self, name: &str, kind: RecordType) -> anyhow::Result<Vec<RData>> {
@@ -138,7 +140,8 @@ mod tests {
                     Name::from_ascii("beta.mesh.example.org.")?,
                 ))],
                 (n, RecordType::TXT) if n == instance => vec![RData::TXT(TXT::new(vec![
-                    "proto=tls".into(),
+                    "txtvers=1".into(),
+                    format!("proto={}", self.proto),
                     "path=/ws".into(),
                     "epoch=27".into(),
                     "key=forged".into(),
@@ -156,6 +159,7 @@ mod tests {
         let fixture = Fixture {
             calls: AtomicUsize::new(0),
             stall: false,
+            proto: "wss",
         };
         assert!(resolve(&fixture, None).await.unwrap().is_empty());
         assert_eq!(fixture.calls.load(Ordering::Relaxed), 0);
@@ -170,8 +174,14 @@ mod tests {
         let fixture = Fixture {
             calls: AtomicUsize::new(0),
             stall: true,
+            proto: "wss",
         };
         assert!(resolve(&fixture, Some("mesh.example.org")).await.is_err());
         assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
+        for proto in ["tls", "ws", "", "https"] {
+            let fixture = Fixture { calls: AtomicUsize::new(0), stall: false, proto };
+            assert!(resolve(&fixture, Some("mesh.example.org")).await.unwrap().is_empty());
+            assert_eq!(fixture.calls.load(Ordering::Relaxed), 3, "no address lookups for rejected proto");
+        }
     }
 }

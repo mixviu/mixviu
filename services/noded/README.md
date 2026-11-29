@@ -26,6 +26,12 @@ failure preserves inventory endpoints. Discovery and selection run at boot
 and on accepted inventory reloads. A changed address or transport retires
 the old link; losing the last usable endpoint removes it.
 
+The DNS-SD TXT contract is `txtvers=1`, `proto=wss`, `path=/ws`,
+`epoch=<inventory epoch>` and `key=<public key>`. `proto` names the dial
+scheme; only `wss` candidates are accepted, with other values dropped and
+diagnosed. The TXT epoch and key are informational only. Admission and key
+pinning always use the accepted signed inventory.
+
 `noded.peers` adds `selected_endpoint` to each peer, with `address`,
 `transport` and `source` (`inventory` or `dns`). `noded.info` exposes the
 same entries under `meta.peers`.
