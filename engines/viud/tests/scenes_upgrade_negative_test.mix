@@ -1,4 +1,1 @@
--- SPDX-License-Identifier: MIT OR Apache-2.0
--- Expected failure, explicitly selected by CBC. app_mix supplies the negative
--- argument; the service fixture's re-entry shim must preserve it.
-require("scenes_boot_upgrade_test.mix")
+scenes_boot_upgrade_test.mix

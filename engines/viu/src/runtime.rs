@@ -1335,8 +1335,7 @@ mod idle_tests {
     #[tokio::test]
     async fn silent_scenes_does_not_block_first_validation() {
         let broker = test_broker::Broker::start();
-        let scenes = idle_bus::connect(&broker, "scenes").await;
-        let mut requests = scenes.incoming().unwrap();
+        let (scenes, mut requests, scenes_forward) = idle_bus::native(&broker, "scenes").await;
         let _settings = idle_bus::Service::start(&broker, "settingsd").await;
         let _comp = idle_bus::Service::start(&broker, "comp").await;
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
@@ -1364,7 +1363,7 @@ mod idle_tests {
         )
         .await
         .expect("first validation blocked behind scenes.list");
-        assert!(reply.is_err());
+        assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
         // scenes.changed carries the full inventory, not an invalidation.
         // A timed-out boot list recovers from this already-subscribed topic.
         let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
@@ -1392,6 +1391,7 @@ mod idle_tests {
         assert!(state.lock().unwrap().errors["panel"].contains("late error"));
         task.abort();
         forward.abort();
+        scenes_forward.abort();
         scenes.close().await;
     }
 
@@ -1430,7 +1430,7 @@ mod idle_tests {
             }
         });
         let _comp = idle_bus::Service::start(&broker, "comp").await;
-        let caller = idle_bus::connect(&broker, "test").await;
+        let (caller, _caller_incoming, caller_forward) = idle_bus::native(&broker, "test").await;
         let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
         let state = Arc::new(Mutex::new(State::new()));
@@ -1472,6 +1472,7 @@ mod idle_tests {
         task.abort();
         forward.abort();
         server.abort();
+        caller_forward.abort();
         caller.close().await;
     }
 
