@@ -114,7 +114,18 @@ the existing routing view and behaviour.
 authenticated payload JSON and exits non-zero on refusal. Use
 `--genesis-pub-base64` for a literal public key; omitting both uses the
 signer's secrets-DB root. Existing `--json` report and `--include-payload`
-options remain available. Closed keys and tombstoned records must stay in
+options remain available. The v1 JSON report adds `discovery` without changing
+the format identifier or existing fields. It contains one object per strict
+routing member in signed order: `name`, signed `bus` (boolean or null if
+absent), signed `status` (string or null if absent), `d2_keys`, `bus_tls_keys`,
+and `endpoints`. Keys use inventory base64 encoding and the shared selectors
+at the accepted epoch, preserving selector order. Parsed endpoints retain
+signed order as `{"addr":"198.51.100.5:4200","transport":"tls"}` or
+`{"addr":"192.0.2.5:4200","transport":"ws-wg"}`; absent endpoints are
+`null`, while an explicit empty list stays `[]`. Invalid endpoints fail verify
+with `endpoints_invalid` and identify the member.
+
+Closed keys and tombstoned records must stay in
 authored inventories; reload also checks against the currently accepted
 inventory, without persisted key history. Every accepted `d2` and `bus-tls`
 key must remain under the same purpose. If all its accepted records are
