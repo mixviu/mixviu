@@ -192,6 +192,11 @@ mod tests {
 /// output). A window in a non-normal band is lifted to the normal one for
 /// the duration (a bottom-band video must not stay behind other windows).
 pub fn target(lp: &mut Loop, window: &Window) -> Option<(Point<i32, Logical>, Size<i32, Logical>)> {
+    let output = output_for(lp, window)?;
+    let geometry =
+        crate::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), window)?
+            .state
+            .output_geometry(&output)?;
     // Every fullscreen window holds its band to return to, so a band set
     // while fullscreen lands there instead of demoting it (band::set).
     if let Some(id) = record_id(lp, window)
@@ -203,11 +208,6 @@ pub fn target(lp: &mut Loop, window: &Window) -> Option<(Point<i32, Logical>, Si
             super::band::apply(lp, id, StackBand::Normal, "comp.window");
         }
     }
-    let output = output_for(lp, window)?;
-    let geometry =
-        crate::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), window)?
-            .state
-            .output_geometry(&output)?;
     Some((geometry.loc, geometry.size))
 }
 
@@ -216,6 +216,16 @@ pub fn target(lp: &mut Loop, window: &Window) -> Option<(Point<i32, Logical>, Si
 /// the windows rather than hooked into the engine's `fullscreen_set`, so every path
 /// is covered by one rule.
 pub fn service(lp: &mut Loop) {
+    let waiting: Vec<_> = lp.inner.all_world_spaces().iter()
+        .flat_map(|space| space.state.elements())
+        .filter(|window| crate::window::interface::draw::fullscreen::pending(window))
+        .cloned().collect();
+    for window in waiting {
+        crate::window::interface::draw::fullscreen::fullscreen_set(lp, window.clone(), true);
+        if window.is_fullscreen() {
+            retarget(lp, &window);
+        }
+    }
     if lp.inner.comp.fullscreen.restore_band.is_empty() {
         return;
     }
@@ -240,6 +250,20 @@ pub fn service(lp: &mut Loop) {
             super::band::apply(lp, id, band, "comp.window");
         }
     }
+}
+
+/// Top furniture is covered only on the output occupied by the active
+/// fullscreen toplevel. Share this rule between rendering and input; leave
+/// layer arrangement and exclusive zones intact.
+pub fn covers_top(space: &smithay::desktop::Space<Window>, output: &Output) -> bool {
+    let Some(geometry) = space.output_geometry(output) else { return false; };
+    space.elements().any(|window| {
+        window.is_fullscreen()
+            && protocols::window::ident::states(window).activated
+            && protocols::window::ident::is_shown(window)
+            && space.element_location(window) == Some(geometry.loc)
+            && crate::camera::transform::translate::slot::expected_size(window) == Some(geometry.size)
+    })
 }
 
 /// `comp.window.fullscreen {output}` on a window that is already fullscreen

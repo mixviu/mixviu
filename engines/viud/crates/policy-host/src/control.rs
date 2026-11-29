@@ -61,6 +61,7 @@ use surfaces::{SurfaceId, WindowTargetError};
 use world::camera::transform::translate::slot;
 use world::comp::usable::Reserved;
 use world::state::Loop;
+use world::window::interface::record::window::LoopWindow;
 use world::window::interface::draw::visible::DrawWindow;
 
 /// An output's usable area: its
@@ -743,7 +744,7 @@ fn requested(lp: &Loop, id: SurfaceId, state: WindowState) -> bool {
     match state {
         WindowState::Maximized => lp.inner.comp.placement(id).maximized(),
         WindowState::Fullscreen => window_of(lp, id)
-            .is_some_and(|window| protocols::window::ident::states(&window).fullscreen),
+            .is_some_and(|window| window.is_fullscreen()),
     }
 }
 
@@ -1091,7 +1092,7 @@ pub fn window_facts(lp: &Loop, id: SurfaceId) -> WindowFacts {
         world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), &window)
             .and_then(|space| space.state.element_location(&window))
             .unwrap_or_default();
-    let fullscreen = protocols::window::ident::states(&window).fullscreen;
+    let fullscreen = window.is_fullscreen();
     let geometry = window.geometry();
     WindowFacts {
         requested_maximized,
@@ -1619,7 +1620,7 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                         if let Some(window) = window_of(lp, id) {
                             // Already fullscreen and asked again (an `{output}`):
                             // move it there (a re-target); `fullscreen_set` returns early.
-                            if enabled && protocols::window::ident::states(&window).fullscreen {
+                            if enabled && window.is_fullscreen() {
                                 world::comp::fullscreen::retarget(lp, &window);
                             } else {
                                 world::window::interface::draw::fullscreen::fullscreen_set(

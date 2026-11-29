@@ -633,7 +633,7 @@ pub fn run(service: String, comp: String) -> Result<(), String> {
         };
         let options = LayerOptions {
             namespace: format!("viu-panel-{edge}"),
-            layer: Layer::Overlay,
+            layer: Layer::Top,
             anchor,
             keyboard: KeyboardInteractivity::OnDemand,
             exclusive_zone: 0,

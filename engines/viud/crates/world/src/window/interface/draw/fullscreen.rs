@@ -11,6 +11,18 @@ use protocols::window::shell;
 use smithay::desktop::Window;
 use smithay::utils::{Logical, Point, Size};
 
+#[derive(Default)]
+struct Pending(std::cell::Cell<bool>);
+
+pub fn pending(window: &Window) -> bool {
+    window.user_data().get::<Pending>().is_some_and(|p| p.0.get())
+}
+
+fn set_pending(window: &Window, value: bool) {
+    window.user_data().insert_if_missing(Pending::default);
+    window.user_data().get::<Pending>().unwrap().0.set(value);
+}
+
 /// Apply (or clear) fullscreen on a window.
 ///
 /// This compositor has no physical "screen" to fill (the canvas is a
@@ -26,6 +38,9 @@ use smithay::utils::{Logical, Point, Size};
 /// and captures input within its bounds. Pre-fullscreen geometry is stored so
 /// it can be restored on un-fullscreen.
 pub fn fullscreen_set(_loop: &mut Loop, window: Window, fullscreen: bool) {
+    if !fullscreen {
+        set_pending(&window, false);
+    }
     if crate::comp::live_window_space(&_loop.inner.comp, _loop.inner.all_world_spaces(), &window)
         .is_none()
         || window.is_fullscreen() == fullscreen
@@ -68,6 +83,14 @@ pub fn fullscreen_set_in_space(
         if window.is_fullscreen() {
             return false;
         }
+        let Some((target_loc, target_size)) = target else {
+            if !pending(window) {
+                debug!("deferring fullscreen until the owning Space has output geometry");
+            }
+            set_pending(window, true);
+            return false;
+        };
+        set_pending(window, false);
         // The window's PRE-fullscreen slot (what it's rendered at + what the group bbox uses).
         let current_size = slot::expected_size(window)
             .filter(|s| s.w > 0 && s.h > 0)
@@ -75,7 +98,6 @@ pub fn fullscreen_set_in_space(
 
         // Fullscreen covers an output's whole geometry, since world
         // coordinates are output-logical.
-        let (target_loc, target_size) = target.unwrap_or((current_loc, current_size));
 
         window.set_fullscreen(Some(WindowFullscreen {
             restore_loc: current_loc,

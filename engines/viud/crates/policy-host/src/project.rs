@@ -41,6 +41,7 @@ use dispatcher::wire::trait_::wire_trait::WireTrait;
 use surfaces::{SurfaceId, SurfaceRecord, SurfaceRole};
 use protocols::window::ident;
 use world::state::Loop;
+use world::window::interface::record::window::LoopWindow;
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::{PopupKind, PopupManager, Window, layer_map_for_output};
 use smithay::output::Output;
@@ -637,7 +638,7 @@ impl Placements {
                 menu_button: decor::window::menu_side(window).is_some(),
                 action_count: decor::render::layout_of(window)
                     .map_or(0, |layout| layout.action_buttons.len()),
-                fullscreen: ident::states(window).fullscreen,
+                fullscreen: window.is_fullscreen(),
                 maximized: SurfaceHandle::of_window(window)
                     .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
                     .is_some_and(|id| lp.inner.comp.placement(id).maximized()),
