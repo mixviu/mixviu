@@ -210,7 +210,7 @@ async fn policy_mesh_state(
     endpoint: std::net::SocketAddr,
 ) -> (AppState, mpsc::UnboundedReceiver<MeshInbound>, PeerConfig) {
     let peer = PeerConfig {
-    tls_port: None,
+    transport: None,
         name: "beta".into(),
         mesh_ip: endpoint.ip(),
         noded_port: endpoint.port(),

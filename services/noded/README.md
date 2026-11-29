@@ -1,5 +1,49 @@
 # noded
 
+`noded.legacy_transport` accepts `"allow"` (the default) or `"refuse"`.
+It is fixed until restart and independent of admission and frame policy.
+With `refuse`, a non-TLS TCP listener on a non-loopback address prevents
+startup, including the legacy single listen bind.
+
+Outbound transport comes from accepted signed inventory endpoints. A node
+with a configured, successfully prepared TLS listener prefers the peer's
+`tls` endpoints in signed order and requires its current signed `bus-tls`
+credential. TLS failures retry TLS only; they never fall back to plain
+WebSockets. Otherwise `allow` permits signed `ws-wg` endpoints. Only an
+absent endpoints field permits an implicit `mesh_ip:noded_port` legacy
+endpoint; an explicit empty list permits none. Unverified startup uses the
+roster address under the same legacy setting. The obsolete roster
+`tls_port` key is ignored.
+
+`noded.discovery_domain` is optional and has no default. For example,
+`discovery_domain: "mesh.example.org"` enables bounded DNS-SD lookups of
+`_mixbus._tcp.mesh.example.org`: PTR instances, SRV locations, TXT metadata,
+then address records. Only TLS locations matching a signed TLS endpoint
+may be selected. TXT keys are diagnostic evidence only, never identity or
+admission authority. Unknown locations are dropped and counted in the
+reconciliation diagnostic. Missing configuration performs no lookup; DNS
+failure preserves inventory endpoints. Discovery and selection run at boot
+and on accepted inventory reloads. A changed address or transport retires
+the old link; losing the last usable endpoint removes it.
+
+The DNS-SD TXT contract is `txtvers=1`, `proto=wss`, `path=/ws`,
+`epoch=<inventory epoch>` and `key=<public key>`. `proto` names the dial
+scheme; `txtvers=1`, `proto=wss` and `path=/ws` are required, with other values
+dropped in one summary per discovery pass. The TXT epoch and key are informational only. Admission and key
+pinning always use the accepted signed inventory.
+
+Discovery never changes signed candidate order or membership; it only marks
+matching endpoint sources as `dns`. Source returns to `inventory` when no
+match remains. Each SRV target contributes at most 16 A/AAAA addresses and
+each instance at most 1024 bytes of TXT data. Excess data is dropped and
+summarised. Resolver errors skip the affected instance; a pass timeout keeps
+the inventory candidates. Empty or invalid discovery domains fail startup;
+one trailing dot is stripped.
+
+`noded.peers` adds `selected_endpoint` to each peer, with `address`,
+`transport` and `source` (`inventory` or `dns`). `noded.info` exposes the
+same entries under `meta.peers`.
+
 ## Broker naming reservations
 
 Ordinary registrations cannot claim `noded`, `noded-*`, `log`,
@@ -75,10 +119,10 @@ names, even to the same value, refuses startup. `noded.peers` emits `mesh_addr`
 for self and each peer, with `wg_ip` retained as a one-release JSON alias;
 `noded.info` also preserves that alias.
 
-A mesh peer's optional `tls_port` selects `wss://` with a mandatory member pin.
-It is temporary until PR 4 adds inventory endpoints and DNS-SD. A failed TLS
-dial never falls back to the peer's legacy `noded_port`. A node with configured
-TLS peers also needs its own TLS credential, even without a TLS listener.
+TLS dials use selected signed endpoints with a mandatory member pin. Local
+TLS capability comes from a configured TLS listener and successful credential
+preparation. A failed TLS dial retries TLS endpoints only and never falls
+back to a legacy endpoint.
 
 Both D2 proof directions run inside TLS and bind to its RFC 9266 exporter.
 TLS admission always requires both credentials, including when legacy admission
