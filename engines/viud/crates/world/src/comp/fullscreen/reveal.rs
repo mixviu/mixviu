@@ -2,9 +2,9 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Compositor-owned edge dwell. Clients never arbitrate its deadline or verdict.
 use crate::state::Loop;
-use smithay::wayland::shell::wlr_layer::{Anchor, Layer};
-use smithay::utils::{Logical, Point};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point};
+use smithay::wayland::shell::wlr_layer::{Anchor, Layer};
 use smithay::{
     desktop::{WindowSurfaceType, layer_map_for_output},
     output::Output,
@@ -50,10 +50,21 @@ pub fn release_confine(
         if !geo.to_f64().contains(current) {
             return None;
         }
-        if !super::focused_fullscreen(space, output) { return None; }
-        output.user_data().insert_if_missing(|| RefCell::new(Reveal::default()));
-        let mut state = output.user_data().get::<RefCell<Reveal>>().unwrap().borrow_mut();
-        let previous = state.attempt.take().filter(|(owner, _)| Some(owner) == surface.as_ref());
+        if !super::focused_fullscreen(space, output) {
+            return None;
+        }
+        output
+            .user_data()
+            .insert_if_missing(|| RefCell::new(Reveal::default()));
+        let mut state = output
+            .user_data()
+            .get::<RefCell<Reveal>>()
+            .unwrap()
+            .borrow_mut();
+        let previous = state
+            .attempt
+            .take()
+            .filter(|(owner, _)| Some(owner) == surface.as_ref());
         let attempted = if confined {
             // Confinement rewinds the real cursor. Keep outward intent across
             // small pushes; reversing direction returns to the real cursor.
@@ -62,20 +73,24 @@ pub fn release_confine(
             let offset = previous - current;
             let point = if offset.x * delta.x < 0.0 || offset.y * delta.y < 0.0 {
                 candidate
-            } else { previous + delta };
+            } else {
+                previous + delta
+            };
             state.attempt = surface.clone().map(|owner| (owner, point));
             point
-        } else { candidate };
+        } else {
+            candidate
+        };
         let mut at = attempted - geo.loc.to_f64();
         at.x = at.x.clamp(0.0, f64::from((geo.size.w - 1).max(0)));
         at.y = at.y.clamp(0.0, f64::from((geo.size.h - 1).max(0)));
         let contact = layer_map_for_output(output)
-                .layers_on(Layer::Top)
-                .any(|panel| {
-                    panel.namespace().starts_with("viu-panel-")
-                        && !crate::comp::panels::concealed(panel.wl_surface())
-                        && on_edge(at, geo.size, panel.cached_state().anchor)
-                });
+            .layers_on(Layer::Top)
+            .any(|panel| {
+                panel.namespace().starts_with("viu-panel-")
+                    && !crate::comp::panels::concealed(panel.wl_surface())
+                    && on_edge(at, geo.size, panel.cached_state().anchor)
+            });
         contact.then_some(geo.loc.to_f64() + at)
     });
     lp.state.seat.fullscreen_edge = edge.is_some();
@@ -177,7 +192,13 @@ pub fn service(lp: &mut Loop) {
             .unwrap()
             .borrow_mut();
         let was = state.visible;
-        if lp.state.seat.seat.get_pointer().is_none_or(|pointer| !geo.to_f64().contains(pointer.current_location())) {
+        if lp
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .is_none_or(|pointer| !geo.to_f64().contains(pointer.current_location()))
+        {
             state.attempt = None;
         }
         let mut arm = false;
