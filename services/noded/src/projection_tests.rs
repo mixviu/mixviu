@@ -10,6 +10,7 @@ async fn handle_cap_keeps_old_handles_and_never_stores_overflow() {
     state.registry = Arc::new(super::super::history_projection::HistoryRegistry::with_handle_cap(
         HashMap::new(), state.registry.allowlist.clone(), 2,
     ));
+    state.observe = ObserveManager::new();
     state.observe.set_projector(Projector {
         registry: state.registry.clone(),
         authority: state.authority.clone(),
