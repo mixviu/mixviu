@@ -111,10 +111,10 @@ names, even to the same value, refuses startup. `noded.peers` emits `mesh_addr`
 for self and each peer, with `wg_ip` retained as a one-release JSON alias;
 `noded.info` also preserves that alias.
 
-A mesh peer's optional `tls_port` selects `wss://` with a mandatory member pin.
-It is temporary until PR 4 adds inventory endpoints and DNS-SD. A failed TLS
-dial never falls back to the peer's legacy `noded_port`. A node with configured
-TLS peers also needs its own TLS credential, even without a TLS listener.
+TLS dials use selected signed endpoints with a mandatory member pin. Local
+TLS capability comes from a configured TLS listener and successful credential
+preparation. A failed TLS dial retries TLS endpoints only and never falls
+back to a legacy endpoint.
 
 Both D2 proof directions run inside TLS and bind to its RFC 9266 exporter.
 TLS admission always requires both credentials, including when legacy admission
