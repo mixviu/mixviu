@@ -255,7 +255,13 @@ fn drain_response(
     })();
     match result {
         Ok(()) => http_body_into_map(status, bytes, map),
-        Err(e) => failure(
+        Err(e) => {
+            if !over_cap {
+                let failed = map.get("final_url").cloned().unwrap_or(Value::Nil);
+                map.insert("failed_url".into(), failed);
+                http_os_errno_into_map(map, &e);
+            }
+            failure(
             map,
             if over_cap {
                 "HTTP_BODY_LIMIT"
@@ -265,7 +271,8 @@ fn drain_response(
                 "HTTP_BODY"
             },
             e,
-        ),
+            );
+        }
     }
 }
 
@@ -659,7 +666,10 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         loop {
             code = "HTTP_BODY";
             check_deadline(opts.deadline)?;
-            let n = reader.read(&mut buf)?;
+            let n = reader.read(&mut buf).inspect_err(|e| {
+                map.insert("failed_url".into(), Value::String(url.into()));
+                http_os_errno_into_map(&mut map, e);
+            })?;
             check_deadline(opts.deadline)?;
             if n == 0 {
                 break;

@@ -1,5 +1,23 @@
 # http — HTTP client builtins
 
+## Redirect limits and failed hops
+
+`http_get`, `http_post`, `http_request` and `http_post_multipart` accept
+`max_redirects: N` (non-negative integer). Zero returns the first response,
+including 3xx status, `headers.location` and the requested `final_url`.
+Positive values allow that many followed hops. Exhaustion returns status 0,
+`HTTP_TOO_MANY_REDIRECTS` and `error_details.location`. Omitting the option
+preserves each path's existing response-counted limit of five responses.
+Explicit 301/302/303 hops discard bodies and convert methods other than
+GET/HEAD to GET; 307/308 keep method and body. Relative locations resolve
+against the current URL. Cross-origin hops strip credentials and auth/cookie
+headers. Timeouts cover the whole chain. `http_stream` accepts the option too.
+
+On transport failure, `failed_url` names the failed hop and `os_errno` is
+included when the source OS error provides it. The existing error text stays
+unchanged. File transfers retain their existing no-follow behaviour when the
+option is omitted.
+
 ## Response streams and idle timeouts
 
 `http_get`, `http_post` and `http_request` accept `idle_timeout`: positive

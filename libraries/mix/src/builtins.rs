@@ -345,7 +345,7 @@ builtin_table! {
     ("run_rc", CapabilityClass::Process,          "system",  "Run shell command, return {rc, stdout, stderr, timed_out, interrupted} map. run_rc(cmd, [{timeout: seconds}]) — 0 (default) = no deadline; timeout → rc=-1 timed_out=true", contract!((cmd: string, opts?: any_of(map, nil)) -> map("run_rc_result", {rc: number, stdout: string, stderr: string, timed_out: bool, interrupted: bool}); effects[must_use, blocking, shell]; failure[returns_result])),
     ("run_stream", CapabilityClass::Process,      "system",  "Run an argv LIST directly (no sh), inheriting stdio so output streams live and the child can use the terminal (interactive when it has a pty, e.g. ssh -t); returns the exit code. run_stream(argv, [{env, clear_env, cwd}]) — same env/cwd semantics as run_argv, so an interactive child gets variables without an `env` prefix exposing them in its ps argv (v0.51.0). The run_argv-only opts (timeout, stdin, stdout, stderr, max_output, stream) are rejected by name: this runner blocks until the child exits and captures nothing", contract!((argv: list(string), opts?: any_of(map("run_stream_options", {env: map, clear_env: bool, cwd: any_of(string, nil)}), nil)) -> number; effects[must_use, blocking]; failure[returns_result])),
     ("exec_argv", CapabilityClass::Process, "system", "Replace this process directly, preserving pid/pgid and stdio. Only env, clear_env and cwd options. Never returns on success; failure raises with errno and restores cwd, mask and dispositions. Refused in serve mode, handlers or with managed children. Inherited ignores survive except SIGPIPE; target mask is empty. Mix-owned descriptors are CLOEXEC; inherited non-CLOEXEC descriptors pass through", contract!((argv: list(string), opts?: any_of(map("exec_argv_options", {env: map, clear_env: bool, cwd: any_of(string, nil)}), nil)) -> nil; effects[blocking]; failure[raises])),
-    ("run_argv", CapabilityClass::Process,        "system",  "Run an argv list directly (no shell) with structured stdio routing and a whole-call deadline that starts before route opening. opts: timeout; grace (seconds: at the deadline SIGTERM the process group, wait up to grace for it, then SIGKILL — default 0 = SIGKILL at once; refused with timeout:0); stdin nil|string|bytes|buffer|{file}|{null:true}|{inherit:true} (only when mix's own stdin is not a terminal, else STDIN_TERMINAL — use run_stream); stdout capture|inherit|null|{file,append?,mode?}; stderr capture|inherit|null|stdout|{file,append?,mode?}; cwd/env/clear_env; max_output; stream. stdout/stderr default capture; output files default truncate, mode 0o600. Routed non-capture streams return \"\" with truncation false and are not capped. stderr:stdout merges into stdout. File-open failure or route-open deadline is a PROCESS_STDIO value and the child is not spawned. Captured output abandoned at a deadline is returned partially with its truncation flag true. stream:true + stdout:inherit and all bad options raise OPTION_INVALID before spawn. opts may be nil (defaults). Ordinary command/setup failure is encoded in the VALUE; timeout default 30s; max_output default 8 MiB per captured stream", contract!((argv: list(string), opts?: any_of(map("run_argv_options", {timeout: number, grace: number, stdin: any_of(string, bytes, buffer, map, nil), stdout: any_of(string, map), stderr: any_of(string, map), cwd: any_of(string, nil), env: map, clear_env: bool, max_output: number, stream: bool}), nil)) -> map("process_result", {ok: bool, exit_code: any, stdout: string, stderr: string, timed_out: bool, interrupted: bool, signal: any, duration_ms: number, stdout_truncated: bool, stderr_truncated: bool, utf8_lossy: bool, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result])),
+    ("run_argv", CapabilityClass::Process,        "system",  "Run an argv list directly (no shell) with structured stdio routing and a whole-call deadline that starts before route opening. opts: timeout; grace (seconds: at the deadline SIGTERM the process group, wait up to grace for it, then SIGKILL — default 0 = SIGKILL at once; refused with timeout:0); stdin nil|string|bytes|buffer|{file}|{null:true}|{inherit:true} (only when mix's own stdin is not a terminal, else STDIN_TERMINAL — use run_stream); stdout capture|inherit|null|{file,append?,mode?}; stderr capture|inherit|null|stdout|{file,append?,mode?}; cwd/env/clear_env; max_output; stream. stdout/stderr default capture; output files default truncate, mode 0o600. Routed non-capture streams return \"\" with truncation false and are not capped. stderr:stdout merges into stdout. File-open failure or route-open deadline is a PROCESS_STDIO value and the child is not spawned. Captured output abandoned at a deadline is returned partially with its truncation flag true. stream:true + stdout:inherit and all bad options raise OPTION_INVALID before spawn. opts may be nil (defaults). Ordinary command/setup failure is encoded in the VALUE; timeout default 30s; max_output default 8 MiB per captured stream", contract!((argv: list(string), opts?: any_of(map("run_argv_options", {timeout: number, grace: number, stdin: any_of(string, bytes, buffer, map, nil), stdout: any_of(string, map), stderr: any_of(string, map), cwd: any_of(string, nil), env: map, clear_env: bool, max_output: number, stream: bool}), nil)) -> map("process_result", {ok: bool, exit_code: any, stdout: string, stderr: string, timed_out: bool, interrupted: bool, signal: any, duration_ms: number, stdout_truncated: bool, stderr_truncated: bool, utf8_lossy: bool, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result])),
     ("run_parallel", CapabilityClass::Process,    "system",  "Run many argv jobs concurrently with a bounded worker pool: run_parallel(jobs[, {max, timeout}]) -> list of process_result maps in INPUT order. Each job is an argv list (like run_argv's first arg) OR a {argv, stdin, cwd, env, clear_env, stdout, stderr, max_output, timeout, grace} map mirroring run_argv's options. max bounds concurrency (default 8, hard-capped at 256 live workers — excess jobs still run, drained by index); a top-level timeout (seconds) overrides every job's own. A job may NOT disable its deadline (timeout: 0 is refused) — one hung job would park the whole batch. Each result is EXACTLY run_argv's process_result map, so existing result-handling code ports unchanged; one job's ordinary failure (nonzero/timeout/spawn) is DATA in its map, never a raise. Process-level fan-out (std::thread over the run_argv engine), NOT in-language concurrency — the evaluator is single-threaded and Values never cross a thread; a job's `stream` flag is ignored (parallel tee would interleave). The killer use is ssh_mix fan-out: run_parallel of ssh argvs. A parse error in ANY job fails the whole call before spawning (v0.82.0)", contract!((jobs: list, opts?: any_of(map("run_parallel_options", {max: number, timeout: number}), nil)) -> list; effects[must_use, blocking]; failure[returns_result])),
     ("run_argv_must", CapabilityClass::Process,   "system",  "Fail-fast run_argv with the same structured stdio opts: returns captured stdout unchanged when ok and no captured stream truncated (\"\" when stdout is routed), else raises PROCESS_EXIT_NONZERO / PROCESS_TIMEOUT / PROCESS_SIGNAL / PROCESS_INTERRUPTED / PROCESS_OUTPUT_LIMIT or the result's setup/lifecycle error_code (PROCESS_STDIO / PROCESS_SPAWN / PROCESS_IO / PROCESS_INTERNAL) with the complete result map in $err.details.result", contract!((argv: list(string), opts?: any_of(map("run_argv_options", {timeout: number, grace: number, stdin: any_of(string, bytes, buffer, map, nil), stdout: any_of(string, map), stderr: any_of(string, map), cwd: any_of(string, nil), env: map, clear_env: bool, max_output: number, stream: bool}), nil)) -> string; effects[blocking]; failure[raises])),
     ("run_pipeline", CapabilityClass::Process,    "system",  "Run one or more argv stages without a shell, connecting each stdout to the next stdin. Stage maps accept argv/cwd/env/clear_env/stderr, plus stdin on the first stage and stdout on the last, using run_argv's stdio grammar. Every route and pipe is prepared before any stage runs, so PIPELINE_STDIO means no stage ran. Returns a distinct pipeline_result with final stdout/exit fields and per-stage outcomes. One whole-call deadline starts before route opening; captured output abandoned at that deadline is partial with its truncation flag true. Non-final SIGPIPE is NOT accepted by default: any stage killed by a signal makes the pipeline not-ok, matching `set -o pipefail`. Pass allow_signal:true to accept a non-final SIGPIPE when every downstream stage succeeded (the `yes | head -1` idiom). Every stage carries status ok|exit_nonzero|signal|broken_pipe|timeout|interrupted|setup_error and broken_pipe (killed by SIGPIPE: its reader closed); the result carries status ok|exit_nonzero|signal|broken_pipe|timeout|interrupted|setup_error, failed_stage (the RIGHTMOST non-ok stage, pipefail's rule; nil when none) and a one-line human summary — gates branch on status, never on text. Ordinary failure is encoded in the VALUE — never raises", contract!((stages: list, opts?: any_of(map("run_pipeline_options", {timeout: number, max_output: number, allow_signal: bool}), nil)) -> map("pipeline_result", {ok: bool, exit_code: any, stdout: string, stderr: string, timed_out: bool, interrupted: bool, signal: any, duration_ms: number, stdout_truncated: bool, stderr_truncated: bool, utf8_lossy: bool, error_code: any, error: any, stages: list(map("pipeline_stage_result", {index: number, argv: list(string), ok: bool, exit_code: any, signal: any, duration_ms: number, stderr: string, stderr_truncated: bool, utf8_lossy: bool, accepted_signal: bool, status: string, broken_pipe: bool})), status: string, failed_stage: any, summary: string}); effects[must_use, blocking]; failure[returns_result])),
@@ -413,10 +413,10 @@ builtin_table! {
     ("hash_file", CapabilityClass::FsRead,     "system",  "Streaming digest of a file, fixed 64 KiB working set whatever the size: hash_file(path[, \"md5\"|\"sha1\"|\"sha256\"|\"blake3\"|nil][, {raw:true}]) → lowercase hex, or bytes with {raw:true}. md5/sha1 added v0.66.0 and are BROKEN hashes for legacy interop only (v0.24.0)", contract!((path: string, algo?: any_of(string, nil), opts?: any_of(map, nil)) -> any_of(string, bytes); failure[raises]; hints[algo: "one of \"md5\", \"sha1\", \"sha256\" or \"blake3\"; a map here is the options map placed one position early — write hash_file(path, \"sha256\", {raw: true})"])),
     ("uuid", CapabilityClass::Pure,            "system",  "Generate a new random UUID v4 string", contract!(() -> string)),
     ("dkim_keygen", CapabilityClass::Pure,     "system",  "Generate a DKIM keypair. dkim_keygen(\"rsa\", [bits=2048]) or dkim_keygen(\"ed25519\") → {algorithm, private_pem, public_b64, dns_txt_record}", contract!((algo: string, bits?: number) -> map("dkim_keypair", {algorithm: string, private_pem: string, public_b64: string, dns_txt_record: string}))),
-    ("http_get", CapabilityClass::Network,        "system",  "HTTP GET. http_get(url, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem}] — whole-call timeout default 30, 0 disables; idle_timeout optional positive seconds (fractions allowed, max one year), longest response byte gap; idle failure HTTP_IDLE_TIMEOUT and cut body HTTP_STREAM_CUT retain bytes with bytes_received on failure only; ssl_verify default true, false skips TLS cert/hostname checks like curl -k; ca_file/ca_pem ADD a private CA to the default roots — mutually exclusive with each other and with ssl_verify:false, 4 MiB cap, bad PEM raises HTTP_TLS, v0.29.0) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). `body` is the response decoded as UTF-8 (nil if not valid UTF-8); `bytes` is the raw byte buffer. Response bodies are capped at 64 MiB (over-cap → {status:0, error}).", contract!((url: string, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
-    ("http_post", CapabilityClass::Network,       "system",  "HTTP POST. http_post(url, body, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get.", contract!((url: string, body: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
-    ("http_request", CapabilityClass::Network,    "system",  "HTTP any-command. http_request(method, url, [body], [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get.", contract!((method: string, url: string, body?: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
-    ("http_post_multipart", CapabilityClass::Network, "system", "HTTP POST with a multipart/form-data body: http_post_multipart(url, fields, files, [headers], [opts]) → http_response map. `fields` is a map of string form fields; `files` is a map of field_name → {filename, content_type?, data: bytes|buffer} (raw binary payloads, the webhook/file-upload slot — v0.103.12). The boundary is generated, and the Content-Type header is set accordingly.", contract!((url: string, fields: map, files: map, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_get", CapabilityClass::Network,        "system",  "HTTP GET. http_get(url, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}] — whole-call timeout default 30, 0 disables; idle_timeout optional positive seconds (fractions allowed, max one year), longest response byte gap; idle failure HTTP_IDLE_TIMEOUT and cut body HTTP_STREAM_CUT retain bytes with bytes_received on failure only; ssl_verify default true, false skips TLS cert/hostname checks like curl -k; ca_file/ca_pem ADD a private CA to the default roots — mutually exclusive with each other and with ssl_verify:false, 4 MiB cap, bad PEM raises HTTP_TLS, v0.29.0) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). `body` is the response decoded as UTF-8 (nil if not valid UTF-8); `bytes` is the raw byte buffer. Response bodies are capped at 64 MiB (over-cap → {status:0, error}). max_redirects is a non-negative integer hop limit; 0 returns the first response, omitted preserves the existing limit. Exhaustion returns HTTP_TOO_MANY_REDIRECTS with error_details.location. Transport failures add failed_url and os_errno when available. Explicit 301/302/303 discard the body and change methods other than GET/HEAD to GET; 307/308 replay method and body. Cross-origin redirects strip credentials and auth headers.", contract!((url: string, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_post", CapabilityClass::Network,       "system",  "HTTP POST. http_post(url, body, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get.", contract!((url: string, body: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_request", CapabilityClass::Network,    "system",  "HTTP any-command. http_request(method, url, [body], [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get.", contract!((method: string, url: string, body?: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_post_multipart", CapabilityClass::Network, "system", "HTTP POST with a multipart/form-data body: http_post_multipart(url, fields, files, [headers], [opts]) → http_response map. `fields` is a map of string form fields; `files` is a map of field_name → {filename, content_type?, data: bytes|buffer} (raw binary payloads, the webhook/file-upload slot — v0.103.12). The boundary is generated, and the Content-Type header is set accordingly. Redirect options and structured transport fields match http_get.", contract!((url: string, fields: map, files: map, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
     ("http_put_file", CapabilityClass::Network, "system", "Stream a regular file or inclusive range with exact Content-Length. Opts: method PUT/POST/PATCH (default PUT), range:{start,end}, headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. Redirects disabled; 3xx returned. Deadline is cooperative and best-effort during blocking DNS/IO. Fixed 64 KiB transfer buffer; response capped at 64 MiB. Operational errors return status:0; invalid options raise. bytes_written counts source bytes consumed, size is window size, blake3 hashes that window (nil on failure). published is false (no local publication).", contract!((url: string, path: string, opts?: map("http_put_file_options", {method: string, range: map, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsRead])),
     ("http_get_file", CapabilityClass::Network, "system", "Stream GET through a unique temp sibling and publish atomically. Opts: overwrite (default false), append (default false; requires expect_blake3 and matching 206 Content-Range), expect_blake3 (64 lowercase hex), max_bytes (final size), headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. 200/206 require identity framing and Content-Length; missing length or encoded responses return HTTP_IDENTITY_FRAMING. Append copies and hashes the existing prefix. Redirects returned; error bodies never installed. No-replace is atomic. Deadline is cooperative and best-effort during blocking DNS/IO. bytes_written counts downloaded bytes, size includes prefix, blake3 hashes the final file. published records publication even if directory fsync fails. Operational errors return status:0; invalid options raise.", contract!((url: string, path: string, opts?: map("http_get_file_options", {overwrite: bool, append: bool, expect_blake3: string, max_bytes: number, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsWrite]; cond_caps[append: FsRead, ca_file: FsRead])),
     ("bytes_len", CapabilityClass::Pure,       "system",  "Length of a Value::Bytes buffer in bytes (v0.3.1)", contract!((b: any_of(bytes, buffer)) -> number)),
@@ -22323,11 +22323,21 @@ fn http_ureq_failure_details(
 #[cfg(feature = "http")]
 fn http_redirect_limit(map: &mut indexmap::IndexMap<String, Value>, location: &str) {
     map.insert("status".into(), Value::Number(0.0));
-    map.insert("error_code".into(), Value::String("HTTP_TOO_MANY_REDIRECTS".into()));
-    map.insert("error".into(), Value::String("HTTP redirect limit exceeded".into()));
-    map.insert("error_details".into(), Value::map(indexmap::IndexMap::from([
-        ("location".into(), Value::String(location.into())),
-    ])));
+    map.insert(
+        "error_code".into(),
+        Value::String("HTTP_TOO_MANY_REDIRECTS".into()),
+    );
+    map.insert(
+        "error".into(),
+        Value::String("HTTP redirect limit exceeded".into()),
+    );
+    map.insert(
+        "error_details".into(),
+        Value::map(indexmap::IndexMap::from([(
+            "location".into(),
+            Value::String(location.into()),
+        )])),
+    );
 }
 
 /// Only explicit limits enter this path. In particular, omitted limits retain
@@ -22342,7 +22352,9 @@ fn http_dispatch_explicit(
     limit: u64,
 ) -> Value {
     let started = std::time::Instant::now();
-    let agent = http_agent_builder(opts.insecure, opts.ca_agent.as_ref()).redirects(0).build();
+    let agent = http_agent_builder(opts.insecure, opts.ca_agent.as_ref())
+        .redirects(0)
+        .build();
     let mut method = method.to_string();
     let mut current = url.to_string();
     let mut headers = headers.to_vec();
@@ -22352,17 +22364,23 @@ fn http_dispatch_explicit(
         let mut request = agent.request(&method, &current);
         if opts.timeout_s > 0 {
             let remaining = std::time::Duration::from_secs(opts.timeout_s)
-                .checked_sub(started.elapsed()).filter(|d| !d.is_zero());
+                .checked_sub(started.elapsed())
+                .filter(|d| !d.is_zero());
             let Some(remaining) = remaining else {
                 map.insert("status".into(), Value::Number(0.0));
                 map.insert("error_code".into(), Value::String("HTTP_TIMEOUT".into()));
-                map.insert("error".into(), Value::String("HTTP whole-call timeout expired".into()));
+                map.insert(
+                    "error".into(),
+                    Value::String("HTTP whole-call timeout expired".into()),
+                );
                 map.insert("failed_url".into(), Value::String(current));
                 break;
             };
             request = request.timeout(remaining);
         }
-        for (key, value) in &headers { request = request.set(key, value); }
+        for (key, value) in &headers {
+            request = request.set(key, value);
+        }
         let response = match body {
             Some(HttpBody::Text(text)) => request.send_string(text),
             Some(HttpBody::Bytes(bytes)) => request.send_bytes(bytes),
@@ -22373,7 +22391,10 @@ fn http_dispatch_explicit(
             Err(error) => {
                 http_ureq_failure_details(&mut map, &error, &current);
                 map.insert("status".into(), Value::Number(0.0));
-                map.insert("error_code".into(), Value::String(http_transport_error_code(&error).into()));
+                map.insert(
+                    "error_code".into(),
+                    Value::String(http_transport_error_code(&error).into()),
+                );
                 map.insert("error".into(), Value::String(error.to_string()));
                 break;
             }
@@ -22393,7 +22414,9 @@ fn http_dispatch_explicit(
                     http_redirect_limit(&mut map, location.unwrap_or_default());
                     break;
                 }
-                if discard { body = None; }
+                if discard {
+                    body = None;
+                }
                 current = next;
                 followed += 1;
             }
@@ -22409,7 +22432,10 @@ fn http_dispatch_explicit(
             }
         }
     }
-    map.insert("duration_ms".into(), Value::Number(started.elapsed().as_millis() as f64));
+    map.insert(
+        "duration_ms".into(),
+        Value::Number(started.elapsed().as_millis() as f64),
+    );
     map.entry("error_code".into()).or_insert(Value::Nil);
     map.entry("error".into()).or_insert(Value::Nil);
     Value::map(map)
@@ -22514,7 +22540,14 @@ fn source_has_io_kind(e: &(dyn std::error::Error + 'static), kinds: &[std::io::E
 /// literal `timeout` HTTP header, pass the opts slot explicitly:
 /// `http_get(url, {timeout: "60s"}, {})`.
 #[cfg(feature = "http")]
-const HTTP_OPT_KEYS: [&str; 6] = ["timeout", "idle_timeout", "ssl_verify", "ca_file", "ca_pem", "max_redirects"];
+const HTTP_OPT_KEYS: [&str; 6] = [
+    "timeout",
+    "idle_timeout",
+    "ssl_verify",
+    "ca_file",
+    "ca_pem",
+    "max_redirects",
+];
 
 /// True when a lone trailing map is the OPTS map (not headers): non-empty and
 /// every key is a recognised http opt. Lets `http_get(url, {ssl_verify: false})`
@@ -22686,7 +22719,10 @@ fn parse_http_opts(name: &str, v: Option<&Value>) -> MixResult<HttpOpts> {
         None => None,
     };
     Ok(HttpOpts {
-        max_redirects: map.get("max_redirects").map(|v| parse_nonneg_int_opt(name, "max_redirects", v)).transpose()?,
+        max_redirects: map
+            .get("max_redirects")
+            .map(|v| parse_nonneg_int_opt(name, "max_redirects", v))
+            .transpose()?,
         timeout_s,
         idle,
         insecure,
@@ -22722,13 +22758,7 @@ fn builtin_http_get(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args_between("http_get", &args, 1, 3)?;
     let url = args[0].to_mix_string();
     let (headers, opts) = http_headers_and_timeout("http_get", args.get(1), args.get(2))?;
-    Ok(Some(http_dispatch(
-        "GET",
-        &url,
-        None,
-        &headers,
-        &opts,
-    )))
+    Ok(Some(http_dispatch("GET", &url, None, &headers, &opts)))
 }
 
 #[cfg(feature = "http")]
@@ -22742,13 +22772,7 @@ fn builtin_http_post(args: Vec<Value>) -> MixResult<Option<Value>> {
         _ => None,
     };
     let (headers, opts) = http_headers_and_timeout("http_post", args.get(2), args.get(3))?;
-    Ok(Some(http_dispatch(
-        "POST",
-        &url,
-        body,
-        &headers,
-        &opts,
-    )))
+    Ok(Some(http_dispatch("POST", &url, body, &headers, &opts)))
 }
 
 /// `http_post_multipart(url, fields, files, [headers], [opts])` — a POST
@@ -22913,13 +22937,7 @@ fn builtin_http_request(args: Vec<Value>) -> MixResult<Option<Value>> {
         && http_map_is_opts(m)
     {
         let opts = parse_http_opts("http_request", args.get(2))?;
-        return Ok(Some(http_dispatch(
-            &method,
-            &url,
-            None,
-            &[],
-            &opts,
-        )));
+        return Ok(Some(http_dispatch(&method, &url, None, &[], &opts)));
     }
     let (text, bytes) = match args.get(2) {
         None | Some(Value::Nil) => (None, None),
@@ -22931,13 +22949,7 @@ fn builtin_http_request(args: Vec<Value>) -> MixResult<Option<Value>> {
         _ => None,
     };
     let (headers, opts) = http_headers_and_timeout("http_request", args.get(3), args.get(4))?;
-    Ok(Some(http_dispatch(
-        &method,
-        &url,
-        body,
-        &headers,
-        &opts,
-    )))
+    Ok(Some(http_dispatch(&method, &url, body, &headers, &opts)))
 }
 
 // --- DNS builtins (stdlib) ---

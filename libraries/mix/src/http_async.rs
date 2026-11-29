@@ -22,12 +22,16 @@ pub(super) fn redirect_hop(
     if !matches!(status, 301 | 302 | 303 | 307 | 308) {
         return Ok(None);
     }
-    let Some(location) = location else { return Ok(None) };
+    let Some(location) = location else {
+        return Ok(None);
+    };
     let current = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
     let mut next = current.join(location).map_err(|e| e.to_string())?;
     if current.origin() != next.origin() {
-        headers.retain(|(key, _)| !["authorization", "cookie", "proxy-authorization"]
-            .contains(&key.to_ascii_lowercase().as_str()));
+        headers.retain(|(key, _)| {
+            !["authorization", "cookie", "proxy-authorization"]
+                .contains(&key.to_ascii_lowercase().as_str())
+        });
         let _ = next.set_username("");
         let _ = next.set_password(None);
     }
@@ -37,8 +41,9 @@ pub(super) fn redirect_hop(
         if !["GET", "HEAD"].contains(&method.as_str()) {
             *method = "GET".into();
         }
-        headers.retain(|(key, _)| !["content-length", "transfer-encoding"]
-            .contains(&key.to_ascii_lowercase().as_str()));
+        headers.retain(|(key, _)| {
+            !["content-length", "transfer-encoding"].contains(&key.to_ascii_lowercase().as_str())
+        });
     }
     Ok(Some((next.to_string(), discard)))
 }
@@ -343,16 +348,28 @@ async fn perform(
             };
             let status = response.status().as_u16();
             if let Some(limit) = opts.max_redirects {
-                if limit == 0 { break response; }
-                let location = response.headers().get(reqwest::header::LOCATION)
+                if limit == 0 {
+                    break response;
+                }
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
                     .and_then(|value| value.to_str().ok());
-                match redirect_hop(status, location, current_url.as_str(), &mut current_method, &mut current_headers) {
+                match redirect_hop(
+                    status,
+                    location,
+                    current_url.as_str(),
+                    &mut current_method,
+                    &mut current_headers,
+                ) {
                     Ok(Some((next, discard))) => {
                         if redirects == limit {
                             http_redirect_limit(&mut map, location.unwrap_or_default());
                             return Ok(());
                         }
-                        if discard { current_body = None; }
+                        if discard {
+                            current_body = None;
+                        }
                         current_url = reqwest::Url::parse(&next).expect("resolved URL");
                         redirects += 1;
                         continue;
@@ -407,7 +424,7 @@ async fn perform(
         };
         let status = response.status().as_u16();
         map.insert("status".into(), Value::Number(status as f64));
-        map.insert("final_url".into(), Value::String(current_url.to_string()));
+        map.insert("final_url".into(), Value::String(if opts.max_redirects == Some(0) { url.into() } else { current_url.to_string() }));
         let mut response_headers = indexmap::IndexMap::new();
         for key in response.headers().keys() {
             response_headers.insert(
