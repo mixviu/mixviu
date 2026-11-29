@@ -62,7 +62,7 @@ fn traced_upgrade($s, $retry = false)
 end
 $loader.upgrade = fn($s,$retry=false) = traced_upgrade($s,$retry)
 on fixture.snapshot
-  reply(0, json_encode({seq:$state.upgrade_seq, delay:$state.upgrade_delay, armed:$state.upgrade_armed, host:$state.host_live, calls:$trace.calls, max:$trace.max, guard:$state.state_ok, diagnostic:$state.diagnostic, upgrades:$state.upgrades, stamp:$state.flight_stamp}))
+  reply(0, json_encode({seq:$state.upgrade_seq, delay:$state.upgrade_delay, armed:$state.upgrade_armed, boot:$state.upgrade_boot, host:$state.host_live, calls:$trace.calls, max:$trace.max, guard:$state.state_ok, diagnostic:$state.diagnostic, upgrades:$state.upgrades, stamp:$state.flight_stamp}))
 end
 on fixture.arm
   $trace.refuse = true
@@ -76,6 +76,12 @@ on fixture.hook
 end
 on fixture.transport
   $trace.refuse = $event.args.refuse == true
+  reply(0, "{}")
+end
+on fixture.fullhook
+  $state.upgrade_boot = true
+  $trace.hook = true
+  $state = wake_upgrade($state)
   reply(0, "{}")
 end
 on fixture.rung
@@ -101,6 +107,20 @@ end
   write_file($gate .. ".release", "")
   wait_file($gate .. ".done")
   check(call("scenes", "fixture.snapshot").value.calls == 1, "exactly one full boot pass")
+  check(call("scenes", "fixture.fullhook").rc == 0, "retire a full pass before it has discovered pending work")
+  $full = call("scenes", "fixture.snapshot").value
+  $gate = $tmp .. "/scenes/.task-" .. to_string($full.seq)
+  wait_file($gate .. ".waiting")
+  write_file($gate .. ".release", "")
+  wait_file($gate .. ".done")
+  $again = call("scenes", "fixture.snapshot").value
+  check($again.boot and $again.armed and $again.calls == $full.calls + 1, "retired full pass retains full reconciliation obligation")
+  $gate = $tmp .. "/scenes/.task-" .. to_string($again.seq)
+  wait_file($gate .. ".waiting")
+  write_file($gate .. ".release", "")
+  wait_file($gate .. ".done")
+  $again = call("scenes", "fixture.snapshot").value
+  check(not $again.boot and not $again.armed and $again.calls == $full.calls + 2, "one full rerun then quiescent")
   check(call("scenes", "scenes.install", {template:"alpha"}).rc == 0, "install retry fixture")
   check(call("scenes", "scenes.install", {template:"removed"}).rc == 0, "install removal fixture")
   write_file($tmp .. "/templates/alpha/scene.mix", fixture_source("alpha", "new"))
