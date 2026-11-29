@@ -825,6 +825,7 @@ async fn worker_connected(
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
     let mut scenes_refresh = None;
+    let mut scenes_refresh_again = false;
     #[cfg(test)]
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();
     #[cfg(test)]
@@ -965,6 +966,10 @@ async fn worker_connected(
                 }
             }=>{
                 scenes_refresh=None;
+                if scenes_refresh_again {
+                    scenes_refresh_again=false;
+                    scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));
+                }
                 if let Some(body)=body {
                     let mut shared=state.lock().unwrap();
                     shared.errors=crate::dev_loop::errors(&body);
@@ -1007,8 +1012,9 @@ async fn worker_connected(
                     // This public topic is not broker-owner-stamped. Treat it
                     // only as a hint; an authoritative read supplies errors.
                     // Poll it alongside commands, never on their reply path.
-                    if command.header("broker_origin")==Some("local") && command.topic()==Some(format!("{scenes}.changed").as_str()) && scenes_refresh.is_none() {
-                        scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));
+                    if command.header("broker_origin")==Some("local") && command.topic()==Some(format!("{scenes}.changed").as_str()) {
+                        if scenes_refresh.is_some() {scenes_refresh_again=true;}
+                        else {scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));}
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local") {
                         if let Ok(body)=serde_json::from_str::<Value>(&command.body) {
