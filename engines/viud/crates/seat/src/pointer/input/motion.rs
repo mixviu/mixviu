@@ -13,6 +13,8 @@ pub fn absolute<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionAbsoluteEvent,
     _loop: &mut Loop,
 ) {
+    // Absolute devices bypass confinement; discard any relative edge claim.
+    _loop.state.seat.fullscreen_edge = false;
     // Compute the physical screen position (`raw_pos`) and the normalized world
     // point BEFORE the bus so the motion systems receive precisely what the rim
     // computed (the pan delta uses the physical screen, transforms +

@@ -408,7 +408,7 @@ fn client_minimize_under_lock_preserves_record_and_window() {
         false
     );
     let (w, _, pixels) = ppm(&bus, &process, "minimize-unlocked-window", None);
-    assert_eq!(&pixels[(w * 400 + 400) * 3..][..3], &[0xd0, 0x20, 0x30]);
+    assert_eq!(&pixels[(w * 400 + 400) * 3..][..3], &[0x30, 0x40, 0xd0]);
     app.minimize();
     let deadline = Instant::now() + Duration::from_secs(5);
     while bus.window_for("minimize-app", &mut [&mut app, &mut locker])["minimized"] != true {

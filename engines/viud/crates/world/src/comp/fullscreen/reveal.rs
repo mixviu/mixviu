@@ -20,41 +20,44 @@ const DWELL: Duration = Duration::from_millis(300);
 pub fn release_confine(
     lp: &mut Loop,
     candidate: smithay::utils::Point<f64, smithay::utils::Logical>,
-) {
+) -> Option<smithay::utils::Point<f64, smithay::utils::Logical>> {
     use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
+    lp.state.seat.fullscreen_edge = false;
     if crate::comp::session_lock::active(lp) {
-        return;
+        return None;
     }
-    let Some(pointer) = lp.state.seat.seat.get_pointer() else {
-        return;
-    };
+    let pointer = lp.state.seat.seat.get_pointer()?;
+    if let Some(surface) = pointer.current_focus() {
+        let mut locked = false;
+        with_pointer_constraint(&surface, &pointer, |constraint| {
+            locked = constraint.is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Locked(_)));
+        });
+        if locked { return None; }
+    }
     let current = pointer.current_location();
-    let edge = lp.inner.space_state().state.outputs().any(|output| {
+    let edge = lp.inner.space_state().state.outputs().find_map(|output| {
         let space = &lp.inner.space_state().state;
-        let Some(geo) = space.output_geometry(output) else {
-            return false;
-        };
+        let geo = space.output_geometry(output)?;
         if !geo.to_f64().contains(current) {
-            return false;
+            return None;
         }
         let mut at = candidate - geo.loc.to_f64();
         at.x = at.x.clamp(0.0, f64::from((geo.size.w - 1).max(0)));
         at.y = at.y.clamp(0.0, f64::from((geo.size.h - 1).max(0)));
-        super::focused_fullscreen(space, output)
+        let contact = super::focused_fullscreen(space, output)
             && layer_map_for_output(output)
                 .layers_on(Layer::Top)
                 .any(|panel| {
                     panel.namespace().starts_with("viu-panel-")
                         && !crate::comp::panels::concealed(panel.wl_surface())
                         && on_edge(at, geo.size, panel.cached_state().anchor)
-                })
+                });
+        contact.then_some(geo.loc.to_f64() + at)
     });
-    lp.state.seat.fullscreen_edge = edge;
-    if !edge {
-        return;
-    }
+    lp.state.seat.fullscreen_edge = edge.is_some();
+    let point = edge?;
     let Some(surface) = pointer.current_focus() else {
-        return;
+        return Some(point);
     };
     let mut confined = false;
     with_pointer_constraint(&surface, &pointer, |constraint| {
@@ -65,6 +68,7 @@ pub fn release_confine(
         lp.state.deactivate_constraint_for(&surface, &pointer);
         lp.state.seat.constraint_deferred = true;
     }
+    Some(point)
 }
 
 fn on_edge(
@@ -127,23 +131,7 @@ pub fn service(lp: &mut Loop) {
                     if let Some(rect) = map.layer_geometry(panel) {
                         inside |= rect.to_f64().contains(at);
                     }
-                    let within = at.x >= 0.0
-                        && at.y >= 0.0
-                        && at.x < f64::from(geo.size.w)
-                        && at.y < f64::from(geo.size.h);
-                    edge |= within
-                        && ((anchor.contains(Anchor::LEFT)
-                            && !anchor.contains(Anchor::RIGHT)
-                            && at.x < 1.0)
-                            || (anchor.contains(Anchor::RIGHT)
-                                && !anchor.contains(Anchor::LEFT)
-                                && at.x >= f64::from(geo.size.w - 1))
-                            || (anchor.contains(Anchor::TOP)
-                                && !anchor.contains(Anchor::BOTTOM)
-                                && at.y < 1.0)
-                            || (anchor.contains(Anchor::BOTTOM)
-                                && !anchor.contains(Anchor::TOP)
-                                && at.y >= f64::from(geo.size.h - 1)));
+                    edge |= on_edge(at, geo.size, anchor);
                 }
                 held |= pointer.current_focus().as_ref().is_some_and(&belongs);
                 held |= pointer
