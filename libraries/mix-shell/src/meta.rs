@@ -2088,15 +2088,15 @@ const MIX_ASSISTANT_PROMPT: &str =
      Bash or Python syntax.";
 
 /// Build without spawning so continuation and question handling can be tested.
-fn ask_command(args: &[String], context: &str) -> Option<std::process::Command> {
-    let continue_last = args.first().is_some_and(|a| a == "-c" || a == "--continue");
+fn ask_command(args: &[&str], context: &str) -> Option<std::process::Command> {
+    let continue_last = args.first().is_some_and(|a| *a == "-c" || *a == "--continue");
     let words = if continue_last { &args[1..] } else { args };
     if words.is_empty() {
         return None;
     }
     let prompt = format!(
-        "{}. Session context: {}. \n\nQuestion: {}",
-        MIX_ASSISTANT_PROMPT.trim_end_matches('.'), context, words.join(" ")
+        "{} Session context: {}. \n\nQuestion: {}",
+        MIX_ASSISTANT_PROMPT, context, words.join(" ")
     );
     let mut command = std::process::Command::new("claude");
     if continue_last {
@@ -2107,7 +2107,7 @@ fn ask_command(args: &[String], context: &str) -> Option<std::process::Command> 
 }
 
 /// `mix ask [-c|--continue] QUESTION`: Claude query with session context.
-fn cmd_ask(args: &[String], eval: &Evaluator) {
+fn cmd_ask(args: &[&str], eval: &Evaluator) {
     let Some(mut command) = ask_command(args, &build_context_summary(eval)) else {
         eprintln!("mix ask: requires a question");
         eprintln!("Usage: mix ask [-c|--continue] QUESTION");
@@ -3416,7 +3416,7 @@ mod ai_tests {
     #[test]
     fn ask_continue_argv_without_spawning_claude() {
         for flag in ["-c", "--continue"] {
-            let args = [flag, "what", "next?"].map(String::from);
+            let args = [flag, "what", "next?"];
             let command = ask_command(&args, "test session").unwrap();
             assert_eq!(command.get_program(), "claude");
             let prompt = format!(
@@ -3424,9 +3424,9 @@ mod ai_tests {
                 MIX_ASSISTANT_PROMPT
             );
             assert_eq!(command.get_args().collect::<Vec<_>>(), ["--continue", "-p", &prompt]);
-            assert!(ask_command(&[flag.to_string()], "").is_none());
+            assert!(ask_command(&[flag], "").is_none());
         }
-        let command = ask_command(&["question".into()], "").unwrap();
+        let command = ask_command(&["question"], "").unwrap();
         assert_eq!(command.get_args().next().unwrap(), "-p");
         assert!(ask_command(&[], "").is_none());
     }
