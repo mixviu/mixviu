@@ -7,7 +7,7 @@
 -- argv, retaining the same real private Bus and service-process assertions.
 if $0 == nil then
   $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
-  $check = run_argv([$native, script_path()], {timeout:20})
+  $check = run_argv(concat([$native, script_path()], args()), {timeout:20})
   print($check.stdout)
   if not $check.ok then raise("SCENES_BOOT_TEST", $check.stderr) end
   return
@@ -300,6 +300,7 @@ on fixture.exhaust
   $state.host_live = true
   $state.upgrades.alpha.context.rc = -2
   $state = schedule_upgrade($state)
+  $state = schedule_upgrade($state)
   $state.host_live = false
   reply(0, json_encode({pending:$loader.upgrade_pending($state), armed:$state.upgrade_armed}))
 end
@@ -316,9 +317,12 @@ end
   wait_failure(false)
   $exhausted = call("scenes", "fixture.exhaust").value
   check(contains($exhausted.pending, "alpha") and not $exhausted.armed, "exhaustion keeps work without an idle timer")
+  check(rows().alpha.upgrade.exhausted, "inventory labels exhaustion separately from retry eligibility")
+  check(count_of(read_file($tmp .. "/scenes.log"), "scenes upgrade exhausted:") == len($exhausted.pending), "exhaustion logs only once per pending scene")
   check(contains(read_file($tmp .. "/scenes.log"), "scenes upgrade exhausted:"), "exhausted budget logged")
-  $arrived = monotonic()
   $children.host = start("fakeshell", $host_script)
+  wait_service("fakeshell")
+  $arrived = monotonic()
   $done = false
   $deadline = $arrived + 1
   while monotonic() < $deadline

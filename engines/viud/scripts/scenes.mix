@@ -30,6 +30,7 @@ $state.upgrade_armed = false
 $state.upgrade_delay = 1
 $state.upgrade_seq = 0
 $state.upgrade_boot = true
+$upgrade_flight = {active:false, rerun:false}
 $state.upgrade_delays = $loader.upgrade_delays(env("MIX_VIUD_SCENES_UPGRADE_DELAYS", "[1,2,4,8,16,32,64]"))
 $state.editor_diagnostics_armed = false
 $state.editor_activation_armed = false
@@ -101,13 +102,24 @@ fn refresh_services($s, $reconnect)
   $returning = contains((($r ?? {}).services ?? {}).registered ?? [], $s.host) and (not $s.host_live or $reconnect)
   $s = schedule_handover($loader.services($s, (($r ?? {}).services ?? {}).registered, $reconnect))
   if $returning then
-    -- Fence an old waiter, including an exhausted live-host timeout ladder.
-    $s.upgrade_seq = $s.upgrade_seq + 1
-    $s.upgrade_armed = false
-    $s.upgrade_delay = 1
-    $s = schedule_upgrade($s, true)
+    $s = wake_upgrade($s)
   end
   return schedule_editor_activation($s)
+end
+
+fn wake_upgrade($s)
+  -- Separate from the state copy returned by upgrade(). Plain handlers hold
+  -- Mix's writer permit across RPCs; retain this guard if a caller requests
+  -- another pass from inside an upgrade hook as well.
+  if $upgrade_flight.active then
+    $upgrade_flight.rerun = true
+    return $s
+  end
+  $s.upgrade_seq = $s.upgrade_seq + 1
+  $s.upgrade_armed = false
+  $s.upgrade_delay = 1
+  for $name in $loader.upgrade_pending($s) $s.upgrades[$name].exhausted = false end
+  return schedule_upgrade($s, true)
 end
 
 -- Local one-shot tasks release the writer while waiting. Retry only the
@@ -120,10 +132,15 @@ fn schedule_upgrade($s, $immediate = false)
   -- An absent host owes a registration event, not a timed poll. Boot gets
   -- one deferred pass to discover work without blocking service startup.
   if not $s.upgrade_boot and not $s.host_live then return $s end
-  if not $s.upgrade_boot and not $immediate and len(filter($pending, fn($n) = ($s.upgrades[$n].context.rc ?? 0) < 0)) == 0 then return $s end
+  -- upgrade_pending already admits only host availability failures. A live
+  -- registry snapshot may race a disconnect/not-found reply; retry all of
+  -- those, until a departure snapshot switches us to registration waiting.
   if $s.upgrade_delay > 64 then
     for $name in $pending
-      eprint("scenes upgrade exhausted: " .. json_encode({scene:$name, error_code:$s.upgrades[$name].error_code, rc:$s.upgrades[$name].context.rc}))
+      if $s.upgrades[$name].exhausted != true then
+        eprint("scenes upgrade exhausted: " .. json_encode({scene:$name, error_code:$s.upgrades[$name].error_code, rc:$s.upgrades[$name].context.rc}))
+      end
+      $s.upgrades[$name].exhausted = true
     end
     return $s
   end
@@ -149,13 +166,18 @@ on scenes.upgrade.retry async
 end
 
 on scenes.upgrade.retry
-  if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq then return end
+  if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq or not $state.upgrade_armed then return end
+  if $upgrade_flight.active then $upgrade_flight.rerun = true; return end
   $state.upgrade_armed = false
   if not $state.upgrade_boot and not $state.host_live then return end
+  $upgrade_flight.active = true
+  $seq = $state.upgrade_seq
   try
     $boot = $state.upgrade_boot
     $state.upgrade_boot = false
-    $state = $loader.upgrade($state, not $boot)
+    $next = $loader.upgrade($state, not $boot)
+    -- Never commit a result whose initiating generation has been retired.
+    if $state.upgrade_seq == $seq then $state = $next end
   catch $message, $error
     -- Commit the read guard on the surviving state: the failed call's copy
     -- was discarded. A later command must not persist stale desired state
@@ -171,7 +193,13 @@ on scenes.upgrade.retry
       $state.upgrades[$name].retryable = false
     end
   end
-  $state = schedule_upgrade($state)
+  $upgrade_flight.active = false
+  if $upgrade_flight.rerun then
+    $upgrade_flight.rerun = false
+    $state = wake_upgrade($state)
+  else
+    $state = schedule_upgrade($state)
+  end
   $state = $loader.changed($state)
 end
 

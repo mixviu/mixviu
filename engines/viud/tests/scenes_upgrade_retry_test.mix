@@ -1,0 +1,192 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Reuse the owned-Bus harness, with a separate short scenario. Generated
+-- scripts use the shipped scheduler/handlers; only RPC and wait hooks differ.
+$entry = script_path()
+$here = dirname($entry)
+$native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$source = read_file($here .. "/scenes_boot_upgrade_test.mix")
+$prefix = slice($source, 0, index_of($source, "\ntry\n  if env("))
+$prefix = replace($prefix, '$here = dirname(script_path())', '$here = ' .. json_encode($here))
+$prefix = replace($prefix, 'require("../../../tests/lib/private_bus.mix")', 'require(' .. json_encode(realpath($here .. "/../../../tests/lib/private_bus.mix")) .. ')')
+$setup = slice($source, index_of($source, '  write_file($tmp .. "/client.mix"'), index_of($source, '  $bad_config ='))
+$body = '
+try
+@SETUP@
+  $host_source = replace(read_file($host_script), \'require("../../../scripts/lib/scenes.mix")\', \'require(\' .. json_encode(dirname($loader_script) .. "/lib/scenes.mix") .. \')\')
+  $host_source = replace($host_source, "on shell.scene.validate\n", \'on shell.scene.validate
+  if is_file(env("SCENES_DIR") .. "/.validate-hold") then
+    write_file(env("SCENES_DIR") .. "/.validate-entered", "")
+    while is_file(env("SCENES_DIR") .. "/.validate-hold") sleep(0.005) end
+  end
+\')
+  $host_script = $tmp .. "/host.mix"
+  write_file($host_script, $host_source)
+  $children.host = start("fakeshell", $host_script)
+  wait_service("fakeshell")
+  $fixture = replace(read_file($loader_script), \'require("lib/\', \'require("\' .. dirname($loader_script) .. \'/lib/\')
+  $fixture = replace($fixture, "on fs.changed", "on fixture.fs.changed")
+  $fixture = replace($fixture, "  sleep($event.args.delay)", \'
+  $gate = $ROOT .. "/.task-" .. to_string($event.args.seq)
+  write_file($gate .. ".waiting", "")
+  while not is_file($gate .. ".release") sleep(0.005) end
+\')
+  $fixture = replace($fixture, "on scenes.upgrade.retry\n", \'on scenes.upgrade.retry
+  write_file($ROOT .. "/.task-" .. to_string($event.args.seq) .. ".done", "")
+\')
+  $fixture = $fixture .. \'
+$trace = {calls:0, depth:0, max:0, hook:false, refuse:false}
+$real_upgrade = $loader.upgrade
+$real_rpc = $state.io.rpc
+fn fixture_rpc($target, $command, $body)
+  if $trace.refuse and $command == "shell.scene.validate" then
+    raise("SCENES_UPSTREAM", "fixture live timeout", {target:$HOST, rc:-2})
+  end
+  return $real_rpc($target, $command, $body)
+end
+$state.io.rpc = fn($a,$b,$c) = fixture_rpc($a,$b,$c)
+fn traced_upgrade($s, $retry = false)
+  $trace.calls = $trace.calls + 1
+  $trace.depth = $trace.depth + 1
+  $trace.max = max($trace.max, $trace.depth)
+  if $trace.hook then
+    $trace.hook = false
+    -- Three registration requests during the call coalesce outside $state.
+    for $i = 1 to 3 $state = wake_upgrade($state) end
+    -- Retire the initiating generation to exercise the post-call fence,
+    -- even though real writer-serialised registry dispatch cannot do so.
+    $state.upgrade_seq = $state.upgrade_seq + 1
+    $state.flight_stamp = "new registration"
+  end
+  try return $real_upgrade($s, $retry)
+  finally $trace.depth = $trace.depth - 1 end
+end
+$loader.upgrade = fn($s,$retry=false) = traced_upgrade($s,$retry)
+on fixture.snapshot
+  reply(0, json_encode({seq:$state.upgrade_seq, delay:$state.upgrade_delay, armed:$state.upgrade_armed, host:$state.host_live, calls:$trace.calls, max:$trace.max, guard:$state.state_ok, diagnostic:$state.diagnostic, upgrades:$state.upgrades, stamp:$state.flight_stamp}))
+end
+on fixture.arm
+  $trace.refuse = true
+  $state = wake_upgrade($state)
+  reply(0, "{}")
+end
+on fixture.hook
+  $trace.hook = true
+  reply(0, "{}")
+end
+on fixture.transport
+  $trace.refuse = $event.args.refuse == true
+  reply(0, "{}")
+end
+on fixture.rung
+  $probe = $state
+  $probe.upgrade_armed = false
+  $probe.upgrade_delay = 2
+  $probe.upgrade_delays = []
+  try
+    $probe = schedule_upgrade($probe)
+    reply(0, "{}")
+  catch $message, $error
+    reply(10, json_encode({code:$error.code}))
+  end
+end
+\'
+  write_file($tmp .. "/gated.mix", $fixture)
+  $children.loader = start("scenes", $tmp .. "/gated.mix")
+  wait_service("scenes")
+  $boot = call("scenes", "fixture.snapshot").value
+  check($boot.host and $boot.armed and $boot.calls == 0, "shell-first boot refreshes services before deferred full pass")
+  $gate = $tmp .. "/scenes/.task-" .. to_string($boot.seq)
+  wait_file($gate .. ".waiting")
+  write_file($gate .. ".release", "")
+  wait_file($gate .. ".done")
+  check(call("scenes", "fixture.snapshot").value.calls == 1, "exactly one full boot pass")
+  check(call("scenes", "scenes.install", {template:"alpha"}).rc == 0, "install retry fixture")
+  write_file($tmp .. "/templates/alpha/scene.mix", fixture_source("alpha", "new"))
+  check(call("scenes", "fixture.arm").rc == 0, "arm timeout transport")
+  check(call("scenes", "scenes.upgrade").rc == 0, "manual pass records timeout")
+  $old = call("scenes", "fixture.snapshot").value
+  check($old.armed and $old.delay == 2, "live timeout gets timed rung")
+  check(call("scenes", "fixture.rung").value.code == "SCENES_CONFIG", "rung guard retained")
+  check(call("scenes", "scenes.upgrade", []).rc == 10, "malformed manual request refused")
+  check(deep_eq(call("scenes", "fixture.snapshot").value, $old), "refusal retains waiter and budget")
+  check(call("scenes", "scenes.upgrade").rc == 0, "manual pass supersedes long waiter")
+  $fresh = call("scenes", "fixture.snapshot").value
+  check($fresh.seq != $old.seq and $fresh.delay == 2, "manual resets budget and sequence")
+  $old_gate = $tmp .. "/scenes/.task-" .. to_string($old.seq)
+  wait_file($old_gate .. ".waiting")
+  write_file($old_gate .. ".release", "")
+  wait_file($old_gate .. ".done")
+  check(deep_eq(call("scenes", "fixture.snapshot").value, $fresh), "stale completion neither runs nor changes the new arm")
+  check(call("scenes", "fixture.hook").rc == 0, "registration hook enabled")
+  $gate = $tmp .. "/scenes/.task-" .. to_string($fresh.seq)
+  wait_file($gate .. ".waiting")
+  write_file($gate .. ".release", "")
+  wait_file($gate .. ".done")
+  $rerun = call("scenes", "fixture.snapshot").value
+  check($rerun.calls == $fresh.calls + 1 and $rerun.max == 1 and $rerun.armed and $rerun.delay == 1, "in-flight registration requests produce one immediate rerun, no overlap")
+  check($rerun.stamp == "new registration", "stale return cannot overwrite the newer generation")
+  $gate = $tmp .. "/scenes/.task-" .. to_string($rerun.seq)
+  wait_file($gate .. ".waiting")
+  write_file($gate .. ".release", "")
+  wait_file($gate .. ".done")
+  $after = call("scenes", "fixture.snapshot").value
+  check($after.calls == $rerun.calls + 1 and $after.max == 1 and $after.delay == 2, "exactly one rerun then normal backoff")
+  $gate = $tmp .. "/scenes/.task-" .. to_string($after.seq)
+  wait_file($gate .. ".waiting")
+  check(call("scenes", "fixture.transport", {refuse:false}).rc == 0, "use real RPC")
+  write_file($tmp .. "/scenes/.validate-hold", "")
+  write_file($gate .. ".release", "")
+  wait_file($tmp .. "/scenes/.validate-entered")
+  -- Real registration flapping while the host RPC is suspended. The plain
+  -- completion owns the writer: registry handlers and commands must queue.
+  write_file($tmp .. "/flap.mix", "on flap.ping\n  reply(0, {})\nend\n")
+  for $i = 1 to 2
+    $flap = start("flap", $tmp .. "/flap.mix")
+    push($load_children, $flap)
+    wait_service("flap")
+    $_ = kill($flap, 9)
+  end
+  $probe = spawn([$mix, $tmp .. "/client.mix", "scenes", "fixture.snapshot", "{}"], {clear_env:true, env:$vars, stdout:{file:$tmp .. "/blocked.json"}, stderr:"stdout"})
+  push($load_children, $probe)
+  sleep(0.05)
+  check(read_file($tmp .. "/blocked.json") == "", "synchronous handler retains writer across the real RPC await")
+  remove($tmp .. "/scenes/.validate-hold")
+  wait_file($gate .. ".done")
+  $live = call("scenes", "fixture.snapshot").value
+  check($live.max == 1 and $live.calls == $after.calls + 1 and not $live.armed, "registration flapping during RPC cannot overlap or overwrite a successful pass")
+  -- Release any superseded timeout waiter as well; it must remain fenced.
+  for $path in glob($tmp .. "/scenes/.task-*.waiting")
+    write_file(replace($path, ".waiting", ".release"), "")
+  end
+  check(call("scenes", "fixture.transport", {refuse:true}).rc == 0, "restore timeout hook")
+  write_file($tmp .. "/templates/alpha/scene.mix", fixture_source("alpha", "newer"))
+  check(call("scenes", "scenes.upgrade").rc == 0, "arm read-guard retry")
+  $after = call("scenes", "fixture.snapshot").value
+  $gate = $tmp .. "/scenes/.task-" .. to_string($after.seq)
+  wait_file($gate .. ".waiting")
+  write_file($tmp .. "/scenes/state.conf.mix", "{not valid state")
+  check(call("scenes", "scenes.upgrade").value.error_code == "SCENES_STATE_UNREADABLE", "manual rejects unreadable state")
+  $refused = call("scenes", "fixture.snapshot").value
+  check($refused.seq == $after.seq and $refused.delay == $after.delay and $refused.armed == $after.armed, "failed manual retains budget")
+  write_file($gate .. ".release", "")
+  wait_file($gate .. ".done")
+  $broken = call("scenes", "fixture.snapshot").value
+  check(not $broken.guard and $broken.diagnostic.error_code == "SCENES_STATE_UNREADABLE" and not $broken.upgrades.alpha.retryable, "retry catch commits read guard and stops failed work")
+  for $command in ["scenes.enable", "scenes.remove", "scenes.reset"]
+    check(call("scenes", $command, {name:"alpha"}).value.error_code == "SCENES_STATE_UNREADABLE", "read guard refuses " .. $command)
+    check(read_file($tmp .. "/scenes/state.conf.mix") == "{not valid state", "unreadable bytes retained")
+  end
+  print("PASS restored retry/fencing/read-guard/rung coverage seconds=" .. to_string(monotonic() - $started))
+finally
+  cleanup()
+end
+'
+$generated = trim(run_argv_must(["mktemp", "/tmp/scenes-retry-driver.XXXXXXXX.mix"]))
+try
+  write_file($generated, $prefix .. replace($body, "@SETUP@", $setup))
+  $r = run_argv([$native, $generated], {timeout:20})
+  print($r.stdout)
+  if not $r.ok then raise("SCENES_RETRY_TEST", $r.stderr) end
+finally
+  remove($generated)
+end

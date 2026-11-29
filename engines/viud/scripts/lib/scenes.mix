@@ -2668,7 +2668,9 @@ end
 
 fn upgrade_summary($u)
   if $u == nil then return nil end
-  $out = {reason:$u.reason, error_code:$u.error_code, context:$u.context, retryable:$u.retryable}
+  -- retryable means recoverable on registration/manual action, not an active
+  -- timer. Exhaustion is explicit for inventory consumers.
+  $out = {reason:$u.reason, error_code:$u.error_code, context:$u.context, retryable:$u.retryable, exhausted:$u.exhausted == true}
   for $key in ["old", "local", "new"]
     $r = $u[$key]
     if type($r) == "map" then $out[$key] = {template:$r.template, digest:$r.digest,
