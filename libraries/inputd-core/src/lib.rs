@@ -1,3 +1,6 @@
+/// Shipped recovery bindings: scene editor (Ctrl+Alt+P) and fullscreen exit
+/// (Super+Escape). Bare F-keys and Right-modifier arrows remain unbound user
+/// keys. A held recovery chord fires once and never reaches the client.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! inputd's pure core. No evdev, no Bus, no clock: the daemon feeds it the

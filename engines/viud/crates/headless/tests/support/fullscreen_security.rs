@@ -51,6 +51,14 @@ fn unfocused_fullscreen_and_self_activation_never_cover_and_focus_loss_is_immedi
     panel_pixel(&bus, &process, "focus-lost", true);
     click(&bus, &mut furniture, &mut app);
     assert_eq!(bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture])["fullscreen"], true);
+    // The still-fullscreen app stays in workspace 1 while another world is shown.
+    bus.call("comp.window.send_to_workspace", place_args(&fr, json!({"index":2})));
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    panel_pixel(&bus, &process, "other-world-visible", true);
+    click(&bus, &mut furniture, &mut app);
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    bus.call("comp.window.focus", place_args(&ar, json!({})));
+    panel_pixel(&bus, &process, "return-to-fullscreen-world", false);
 }
 
 #[test]
@@ -103,6 +111,7 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
         let row = bus.window(&mut app);
         let path = process.root.join(format!("fullscreen-gap-{}", process.child.id()));
         fs::write(&path, serde_json::to_vec(&json!({"id":row["id"],"unset":unset})).unwrap()).unwrap();
+        app.commit(false); // Wake the real Wayland dispatch / output-outage fixture.
         let ack = path.with_extension("ack");
         let deadline = Instant::now() + Duration::from_secs(5);
         while !ack.exists() {

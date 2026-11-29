@@ -394,6 +394,22 @@ const RIGHT_MODS: [(u16, &str); 3] = [
 ];
 
 #[test]
+fn super_escape_recovery_is_press_latched_and_never_reemitted_to_the_client() {
+    for modifiers in [vec![KEY_LEFTMETA], vec![KEY_RIGHTMETA], vec![KEY_LEFTMETA, KEY_RIGHTMETA]] {
+        let mut run = Run::new(Resolver::new(default_keymap()));
+        run.tap_chord(&modifiers, 1);
+        assert_eq!(run.fired, ["comp.window.exit_fullscreen"]);
+        assert!(!run.emitted_codes().contains(&1));
+        run.assert_balanced();
+    }
+    let mut negative = Run::new(Resolver::new(default_keymap()));
+    negative.tap_chord(&[], 1);
+    assert!(negative.fired.is_empty());
+    assert!(negative.emitted_codes().contains(&1), "bare Escape belongs to the app");
+    negative.assert_balanced();
+}
+
+#[test]
 fn unbound_f_keys_are_swallowed_on_every_edge() {
     let mut run = Run::new(Resolver::new(default_keymap()));
     for code in F_KEYS {

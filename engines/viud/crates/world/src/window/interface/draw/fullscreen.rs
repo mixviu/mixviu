@@ -46,8 +46,11 @@ pub fn fullscreen_set(_loop: &mut Loop, window: Window, fullscreen: bool) {
     }
     if crate::comp::live_window_space(&_loop.inner.comp, _loop.inner.all_world_spaces(), &window)
         .is_none()
-        || window.is_fullscreen() == fullscreen
     {
+        _loop.inner.comp.fullscreen.set_pending(&window, false);
+        return;
+    }
+    if window.is_fullscreen() == fullscreen {
         return;
     }
     let owner_world = _loop
@@ -154,7 +157,7 @@ pub fn fullscreen_set_in_space(
     true
 }
 
-/// F11: clear fullscreen on the keyboard-focused window, but only if it is
+/// Recovery action: clear fullscreen on the keyboard-focused window, only if it is
 /// currently fullscreen (set via the protocol). Never enters fullscreen.
 /// Returns `true` when it actually un-fullscreened a window (so the key is
 /// consumed), `false` otherwise (so the key falls through to the client).

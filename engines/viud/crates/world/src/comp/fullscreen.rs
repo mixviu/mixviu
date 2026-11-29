@@ -34,6 +34,7 @@ pub struct FullscreenOutputs {
     /// Each fullscreen window's band to return to on leaving; a non-normal
     /// band is lifted to normal meanwhile.
     restore_band: HashMap<SurfaceId, StackBand>,
+    restore_windows: HashMap<SurfaceId, Window>,
 }
 
 impl FullscreenOutputs {
@@ -71,6 +72,7 @@ impl FullscreenOutputs {
     pub fn forget(&mut self, id: SurfaceId) {
         self.selected.remove(&id);
         self.restore_band.remove(&id);
+        self.restore_windows.remove(&id);
     }
 
     /// The band a fullscreen window returns to (`None`: not fullscreen).
@@ -224,6 +226,7 @@ pub fn target(lp: &mut Loop, window: &Window) -> Option<(Point<i32, Logical>, Si
         && let Some(band) = lp.inner.comp.registry.get(id).map(|record| record.band())
     {
         lp.inner.comp.fullscreen.set_restore_band(id, band);
+        lp.inner.comp.fullscreen.restore_windows.insert(id, window.clone());
         if band != StackBand::Normal {
             super::band::apply(lp, id, StackBand::Normal, "comp.window");
         }
@@ -272,11 +275,12 @@ fn restore_bands(lp: &mut Loop) {
         .fullscreen
         .restore_band
         .iter()
-        .filter(|(id, _)| !window_of(lp, **id).is_some_and(|window| window.is_fullscreen()))
+        .filter(|(id, _)| !lp.inner.comp.fullscreen.restore_windows.get(id).is_some_and(|window| window.is_fullscreen()))
         .map(|(id, band)| (*id, *band))
         .collect();
     for (id, band) in left {
         lp.inner.comp.fullscreen.restore_band.remove(&id);
+        lp.inner.comp.fullscreen.restore_windows.remove(&id);
         let alive = lp
             .inner
             .comp

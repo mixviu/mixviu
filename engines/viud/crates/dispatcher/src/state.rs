@@ -944,8 +944,9 @@ impl SeatHandler for Dispatch {
             // pointer unlocked, so the pointer-over check + constraint activate are safe there.
             self.pending_constraint_activation = focused.cloned();
             self.arm_drain();
-            self.seat.previous_focus = focused.cloned();
         }
+        // Keyboard-only seats must retire the old cover authority too.
+        self.seat.previous_focus = focused.cloned();
 
         // Follow keyboard focus with tablet-pad focus: `leave` the old client's pad,
         // `enter` the new one, so pad button/ring/strip/dial/mode events are gated to
