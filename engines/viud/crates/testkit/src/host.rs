@@ -160,7 +160,10 @@ impl TestHost {
                     );
                     placed += 1;
                 }
-                WindowLifecycleEvent::Activate(window, _) => {
+                WindowLifecycleEvent::Activate(window, origin) => {
+                    if let Some(surface) = ident::surface(&window) {
+                        ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
+                    }
                     if world::comp::live_window_space(&self.comp, self.all_world_spaces(), &window)
                         .is_none()
                     {

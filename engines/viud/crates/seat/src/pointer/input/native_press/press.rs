@@ -188,6 +188,9 @@ pub fn apply_focus(
         // the window and ends by taking the toplevel's surface for KEYBOARD
         // focus, which is a property of the window, not of where the click fell.
         SurfaceHit::Window { window, .. } | SurfaceHit::WindowChrome { window, .. } => {
+            if let Some(surface) = protocols::window::ident::surface(window) {
+                protocols::window::ident::allow_fullscreen_cover(&surface, true);
+            }
             _loop
                 .inner
                 .space_state_mut()

@@ -568,6 +568,10 @@ fn stats_reset(lp: &mut Loop, target: Option<&comp_model::request::StatsTarget>)
 /// activation (the raise) lands at the frame step, so the keyboard is focused
 /// at once for the read-back either way.
 fn focus(lp: &mut Loop, id: u64, generation: u64, raise: bool) -> ControlReply {
+    focus_from(lp, id, generation, raise, ActivationOrigin::Operator)
+}
+
+fn focus_from(lp: &mut Loop, id: u64, generation: u64, raise: bool, origin: ActivationOrigin) -> ControlReply {
     let sid = match lp
         .inner
         .comp
@@ -599,8 +603,13 @@ fn focus(lp: &mut Loop, id: u64, generation: u64, raise: bool) -> ControlReply {
         Err(reply) => return reply,
     };
     let reason = decision.reason;
-    execute(lp, decision.effects);
+    execute_from(lp, decision.effects, origin);
     if reason.is_none() {
+        if let Some(window) = window_of(lp, sid)
+            && let Some(surface) = protocols::window::ident::surface(&window)
+        {
+            protocols::window::ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
+        }
         focus_keyboard(lp, sid);
     }
     let focused = lp
@@ -1525,6 +1534,10 @@ fn persist_workspaces(lp: &mut Loop, body: &mut Value) {
 
 /// Carry out the effects the workspace policy returned.
 pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
+    execute_from(lp, effects, ActivationOrigin::Operator);
+}
+
+fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigin) {
     let _span = ledger::frame_trace::span("comp_workspace_effects", 0);
     // Policy has already updated visibility. Wake every arrival and flush the
     // protocol batch before any effect can schedule its first redraw.
@@ -1575,7 +1588,7 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                 moved = true;
             }
             Effect::Activate(id) => {
-                activate(lp, id);
+                activate_from(lp, id, origin);
                 moved = true;
             }
             Effect::Focus(id) => focus_keyboard(lp, id),
@@ -1595,7 +1608,7 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                 lp.inner.comp.note_minimized(id, false);
                 crate::x11::sync_window(lp, id);
                 bring_into_view(lp, id);
-                activate(lp, id);
+                activate_from(lp, id, origin);
                 moved = true;
             }
             // Shown again where it is. The focus is left exactly as it is,
@@ -1623,6 +1636,9 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
                     // back at once, and a queued request read as refused.
                     WindowState::Fullscreen => {
                         if let Some(window) = window_of(lp, id) {
+                            if let Some(surface) = protocols::window::ident::surface(&window) {
+                                protocols::window::ident::allow_fullscreen_cover(&surface, true);
+                            }
                             // Already fullscreen and asked again (an `{output}`):
                             // move it there (a re-target); `fullscreen_set` returns early.
                             if enabled && window.is_fullscreen() {
@@ -1732,10 +1748,14 @@ fn raise_now(lp: &mut Loop, id: SurfaceId) {
 /// `comp_control_smoke`'s occluded refusal) must already see the new
 /// order. Idempotent with the engine's later activation.
 fn activate(lp: &mut Loop, id: SurfaceId) {
+    activate_from(lp, id, ActivationOrigin::Operator);
+}
+
+fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     raise_now(lp, id);
     if let Some(window) = window_of(lp, id) {
         lp.inner
-            .request_activation(window, ActivationOrigin::Foreign);
+            .request_activation(window, origin);
     }
 }
 
@@ -1863,21 +1883,14 @@ pub fn apply_client_requests(lp: &mut Loop) {
                     lp,
                     &WindowOp::Restore {
                         target: Some((window_id, generation)),
-                        activate: true,
+                        activate: false,
                     },
                 );
             }
             // `_NET_ACTIVE_WINDOW`: activate (focus with raise; rule 6
             // brings it on screen).
             WindowRequest::Activate => {
-                let _ = window(
-                    lp,
-                    &WindowOp::Focus {
-                        id: window_id,
-                        generation,
-                        raise: true,
-                    },
-                );
+                let _ = focus_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
             // `_NET_WM_DESKTOP`: a move without a
             // switch. All-desktops (sticky) and an index past the count are

@@ -133,6 +133,10 @@ fn activated_fullscreen_in_another_world_has_no_cover_authority() {
     fullscreen_set_in_space(&host.comp, &mut host.space.state, &window, true,
         Some(((0, 0).into(), (1920, 1080).into())), false);
     assert!(world::comp::fullscreen::covers_top(&host.space.state, &host.output));
+    protocols::window::ident::allow_fullscreen_cover(&surface, false);
+    assert!(!world::comp::fullscreen::covers_top(&host.space.state, &host.output),
+        "untrusted activation cannot grant cover even with real keyboard focus");
+    protocols::window::ident::allow_fullscreen_cover(&surface, true);
     host.space.state.unmap_elem(&window);
     host.other_space.state.map_element(window, (0, 0), false);
     assert!(!world::comp::fullscreen::covers_top(&host.space.state, &host.output));

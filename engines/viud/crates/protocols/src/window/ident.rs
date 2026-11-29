@@ -509,6 +509,24 @@ pub fn x11_icon(window: &Window) -> Option<Vec<u32>> {
 #[derive(Default)]
 struct KeyboardFocus(std::cell::Cell<bool>);
 
+#[derive(Default)]
+struct CoverDenied(std::cell::Cell<bool>);
+
+/// Foreign-toplevel activation has no input serial. It can focus for legacy
+/// dock behaviour, but cannot grant authority to hide trusted Top furniture.
+pub fn allow_fullscreen_cover(surface: &WlSurface, allowed: bool) {
+    compositor::with_states(surface, |states| {
+        states.data_map.insert_if_missing(CoverDenied::default);
+        states.data_map.get::<CoverDenied>().unwrap().0.set(!allowed);
+    });
+}
+
+pub fn fullscreen_cover_allowed(surface: &WlSurface) -> bool {
+    compositor::with_states(surface, |states| {
+        !states.data_map.get::<CoverDenied>().is_some_and(|mark| mark.0.get())
+    })
+}
+
 pub fn set_keyboard_focused(surface: &WlSurface, focused: bool) {
     smithay::wayland::compositor::with_states(surface, |states| {
         states.data_map.insert_if_missing(KeyboardFocus::default);
