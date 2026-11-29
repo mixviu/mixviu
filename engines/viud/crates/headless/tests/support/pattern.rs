@@ -686,6 +686,13 @@ impl Pattern {
         (surface, popup)
     }
 
+    pub fn allow_resize(&mut self) {
+        self._top.set_min_size(0, 0);
+        self._top.set_max_size(0, 0);
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
     pub fn fullscreen(&mut self, on: bool) {
         if on {
             self._top.set_fullscreen(None);

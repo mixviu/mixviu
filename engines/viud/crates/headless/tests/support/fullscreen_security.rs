@@ -61,6 +61,7 @@ fn fullscreen_requests_preserve_foreign_denial_until_click_or_operator() {
             process::spawn_transitions(&format!("fullscreen-authority-{mode}"), &bus.url);
         let mut app = Pattern::named(connect(&mut process), "authority-app", false);
         app.wait_callback(0);
+        app.allow_resize(); // The Bus deliberately refuses fixed-size clients.
         let mut panel = Pattern::named(connect(&mut process), "authority-panel", false);
         panel.wait_callback(0);
         let _layer = panel.layer("viu-panel-bottom", Layer::Top, 0xff213243);
@@ -102,11 +103,21 @@ fn fullscreen_requests_preserve_foreign_denial_until_click_or_operator() {
         assert_eq!(applied["fullscreen"], true);
         assert_eq!(applied["fullscreen_pending"], false);
         panel_pixel(&bus, &process, &format!("foreign-then-{mode}-denied"), true);
-        bus.call("comp.input.pointer.move",json!({"seat":"human","output":"headless-0","x":20,"y":700}));
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":20,"y":700}),
+        );
         let before = panel.state.pointer_buttons;
-        bus.call("comp.input.pointer.button",json!({"seat":"human","button":"left","action":"click"}));
-        pump_patterns(&mut [&mut panel,&mut app]);
-        assert_eq!(panel.state.pointer_buttons,before+2,"denied cover leaves panel hit-testable");
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":"left","action":"click"}),
+        );
+        pump_patterns(&mut [&mut panel, &mut app]);
+        assert_eq!(
+            panel.state.pointer_buttons,
+            before + 2,
+            "denied cover leaves panel hit-testable"
+        );
         // Real primary-seat user input is the authority, including unchanged focus.
         bus.call(
             "comp.input.pointer.move",
@@ -145,11 +156,18 @@ fn initial_map_self_fullscreen_retains_placement_authority() {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let row = bus.window_for("initial-app", &mut [&mut app, &mut panel]);
-        if row["fullscreen"] == true { break; }
-        assert!(Instant::now() < deadline,"initial fullscreen did not settle: {row}");
+        if row["fullscreen"] == true {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "initial fullscreen did not settle: {row}"
+        );
     }
     app.solid_buffer(COLOURS[2]);
-    let cb=app.state.callbacks; app.commit(true); app.wait_callback(cb);
+    let cb = app.state.callbacks;
+    app.commit(true);
+    app.wait_callback(cb);
     panel_pixel(&bus, &process, "initial-map-self-fullscreen-covered", false);
     app.fullscreen(false);
     panel_pixel(&bus, &process, "initial-map-unset-control", true);
