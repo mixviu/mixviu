@@ -1563,7 +1563,17 @@ pub fn execute(lp: &mut Loop, effects: Vec<Effect>) {
     execute_from(lp, effects, ActivationOrigin::Operator);
 }
 
-fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigin) {
+pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigin) {
+    // Defence in depth for callers below the command/helper lock gates. Refuse
+    // the batch before any side effects, including indirect focus/raise paths.
+    if world::comp::session_lock::active(lp)
+        && effects.iter().any(|effect| matches!(effect,
+            Effect::Focus(_) | Effect::Raise(_) | Effect::Activate(_)
+                | Effect::Restore(_) | Effect::Minimize(_) | Effect::Settle { .. }
+        ))
+    {
+        return;
+    }
     let _span = ledger::frame_trace::span("comp_workspace_effects", 0);
     // Policy has already updated visibility. Wake every arrival and flush the
     // protocol batch before any effect can schedule its first redraw.
@@ -1672,7 +1682,10 @@ fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigin) {
                     // back at once, and a queued request read as refused.
                     WindowState::Fullscreen => {
                         if let Some(window) = window_of(lp, id) {
-                            if let Some(surface) = protocols::window::ident::surface(&window) {
+                            // Fullscreen changes geometry, not focus authority.
+                            // Only an explicit operator command may grant it here.
+                            if origin == ActivationOrigin::Operator
+                                && let Some(surface) = protocols::window::ident::surface(&window) {
                                 protocols::window::ident::allow_fullscreen_cover(&surface, true);
                             }
                             // Already fullscreen and asked again (an `{output}`):
