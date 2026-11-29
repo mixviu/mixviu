@@ -95,7 +95,7 @@ async fn tls_brokers() -> (
             name: name.into(),
             mesh_ip: address.ip(),
             noded_port: address.port(),
-            tls_port: Some(address.port()),
+            transport: Some(mesh_trust::routing::EndpointTransport::Tls),
         });
         listeners.push(tcp);
     }
@@ -730,7 +730,8 @@ async fn tls_dial_timeout_is_counted_and_coalesced() {
     let (states, peers, tasks) = tls_brokers().await;
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut peer = peers[1].clone();
-    peer.tls_port = Some(tcp.local_addr().unwrap().port());
+    peer.noded_port = tcp.local_addr().unwrap().port();
+    peer.transport = Some(mesh_trust::routing::EndpointTransport::Tls);
     let hold = tokio::spawn(async move {
         let mut sockets = Vec::new();
         loop {

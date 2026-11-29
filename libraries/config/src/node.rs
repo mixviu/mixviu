@@ -280,6 +280,22 @@ pub struct NodedConfig {
     pub mesh_config: Option<String>,
     /// SPEC 13 §9a D2 admission posture (off | observe | enforce). Default off.
     pub admission: AdmissionMode,
+    #[serde(deserialize_with = "legacy_transport")]
+    pub legacy_transport: Option<LegacyTransport>,
+    pub discovery_domain: Option<String>,
+}
+
+/// Restart-only permission to use plain mesh WebSockets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LegacyTransport {
+    #[default]
+    Allow,
+    Refuse,
+}
+
+fn legacy_transport<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<LegacyTransport>, D::Error> {
+    LegacyTransport::deserialize(deserializer).map(Some).map_err(|e| serde::de::Error::custom(format!("noded.legacy_transport: {e}")))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -359,6 +375,8 @@ impl Default for NodedConfig {
             pending_grants_per_parent: 32,
             mesh_config: None,
             admission: AdmissionMode::Off,
+            legacy_transport: None,
+            discovery_domain: None,
         }
     }
 }

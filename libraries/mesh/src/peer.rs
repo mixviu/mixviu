@@ -30,8 +30,7 @@ pub use mesh_trust::routing::DEFAULT_NODED_PORT;
 /// using the pre-rename `hub_port` key will fail to load instead of
 /// silently falling through to the `noded_port` default and connecting
 /// to the wrong port on a node that customized it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeerConfig {
     /// Human-readable node name (used in Bus addresses like `files.delta.bus`)
     pub name: String,
@@ -43,9 +42,26 @@ pub struct PeerConfig {
     /// Broker WebSocket port on that node (default 4200)
     #[serde(default = "default_noded_port")]
     pub noded_port: u16,
-    /// Temporary until inventory endpoints and DNS-SD land in PR 4.
-    #[serde(default)]
-    pub tls_port: Option<u16>,
+    /// Runtime selection only; config cannot choose the transport.
+    #[serde(skip)]
+    pub transport: Option<mesh_trust::routing::EndpointTransport>,
+}
+
+impl<'de> Deserialize<'de> for PeerConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RosterPeer {
+            name: String,
+            mesh_ip: IpAddr,
+            #[serde(default = "default_noded_port")]
+            noded_port: u16,
+            #[serde(default, rename = "tls_port")]
+            _obsolete: serde::de::IgnoredAny,
+        }
+        let peer = RosterPeer::deserialize(deserializer)?;
+        Ok(Self { name: peer.name, mesh_ip: peer.mesh_ip, noded_port: peer.noded_port, transport: None })
+    }
 }
 
 fn default_noded_port() -> u16 {
@@ -55,7 +71,7 @@ fn default_noded_port() -> u16 {
 impl PeerConfig {
     /// Typed transport address for cache identity and IPv6-safe URL rendering.
     pub fn noded_addr(&self) -> SocketAddr {
-        SocketAddr::new(self.mesh_ip, self.tls_port.unwrap_or(self.noded_port))
+        SocketAddr::new(self.mesh_ip, self.noded_port)
     }
 
     /// WebSocket URL for this peer's broker.
@@ -64,7 +80,7 @@ impl PeerConfig {
         // (`[::1]:4200`); direct interpolation would emit an invalid URL.
         format!(
             "{}://{}/ws",
-            if self.tls_port.is_some() { "wss" } else { "ws" },
+            if self.transport == Some(mesh_trust::routing::EndpointTransport::Tls) { "wss" } else { "ws" },
             self.noded_addr()
         )
     }
@@ -516,6 +532,7 @@ struct ConnectAttempt {
 }
 
 struct TransportState {
+    transports: HashMap<String, mesh_trust::routing::EndpointTransport>,
     tls: Option<Arc<TlsRuntime>>,
     tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
     frame_enforce: bool,
@@ -548,6 +565,7 @@ pub struct TlsRuntime {
 ///
 /// Used by noded to bridge messages to remote nodes.
 pub struct MeshPeers {
+    legacy: std::sync::RwLock<config::node::LegacyTransport>,
     config: MeshConfig,
     /// Desired endpoints, active connections and shared attempts have one
     /// linearisation point. Network I/O never runs while this lock is held.
@@ -570,8 +588,9 @@ impl MeshPeers {
             .map(|peer| (peer.name.clone(), peer.noded_addr()))
             .collect();
         Self {
-            config,
+            legacy: std::sync::RwLock::new(config::node::LegacyTransport::Allow),
             state: Arc::new(RwLock::new(TransportState {
+                transports: config.peers.iter().filter_map(|p| p.transport.map(|t| (p.name.clone(), t))).collect(),
                 tls: None,
                 tls_keys: Default::default(),
                 frame_enforce: false,
@@ -581,6 +600,7 @@ impl MeshPeers {
                 connections: HashMap::new(),
                 attempts: HashMap::new(),
             })),
+            config,
             pending: Arc::new(Mutex::new(HashMap::new())),
             incoming_tx,
         }
@@ -593,6 +613,26 @@ impl MeshPeers {
 
     pub async fn set_tls(&self, tls: Arc<TlsRuntime>) {
         self.state.write().await.tls = Some(tls);
+    }
+
+    pub fn set_legacy_transport(&self, legacy: config::node::LegacyTransport) {
+        *self.legacy.write().expect("legacy configuration poisoned") = legacy;
+    }
+
+    pub async fn selection_policy(&self) -> (bool, config::node::LegacyTransport) {
+        (self.state.read().await.tls.is_some(), *self.legacy.read().expect("legacy configuration poisoned"))
+    }
+
+    pub async fn reconcile_selected(
+        &self,
+        peers: Vec<PeerConfig>,
+        revision: AuthorityRevision,
+        keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
+        tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
+    ) -> ReconcileReport {
+        let transports = peers.iter().map(|p| (p.name.clone(), p.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg))).collect();
+        let desired = peers.iter().map(|p| (p.name.clone(), p.noded_addr())).collect();
+        self.reconcile(desired, revision, keys, Some(tls_keys), Some(transports)).await
     }
 
     pub async fn peer_context(&self, peer: &str) -> Option<bus::native_session::PeerContext> {
@@ -636,7 +676,7 @@ impl MeshPeers {
         keys: mesh_trust::identity::KeyAuthority,
         mesh: String,
     ) -> ReconcileReport {
-        self.reconcile(desired, revision, Some((keys, mesh)), None)
+        self.reconcile(desired, revision, Some((keys, mesh)), None, None)
             .await
     }
 
@@ -645,7 +685,7 @@ impl MeshPeers {
         desired: HashMap<String, SocketAddr>,
         revision: AuthorityRevision,
     ) -> ReconcileReport {
-        self.reconcile(desired, revision, None, None).await
+        self.reconcile(desired, revision, None, None, None).await
     }
 
     pub async fn reconcile_security(
@@ -656,7 +696,7 @@ impl MeshPeers {
         mesh: String,
         tls_keys: Arc<mesh_trust::identity::TlsAuthority>,
     ) -> ReconcileReport {
-        self.reconcile(desired, revision, Some((keys, mesh)), Some(tls_keys))
+        self.reconcile(desired, revision, Some((keys, mesh)), Some(tls_keys), None)
             .await
     }
 
@@ -666,8 +706,10 @@ impl MeshPeers {
         revision: AuthorityRevision,
         keys: Option<(mesh_trust::identity::KeyAuthority, String)>,
         tls_keys: Option<Arc<mesh_trust::identity::TlsAuthority>>,
+        transports: Option<HashMap<String, mesh_trust::routing::EndpointTransport>>,
     ) -> ReconcileReport {
         let mut state = self.state.write().await;
+        let transports = transports.unwrap_or_else(|| state.transports.clone());
         // Older callers update D2 or endpoints only; they have no opinion on TLS.
         let tls_keys = tls_keys.unwrap_or_else(|| {
             if keys.is_some() {
@@ -685,7 +727,7 @@ impl MeshPeers {
                     report.removed += 1;
                     reasons.insert(name.clone(), ConnectionRetireReason::Removed);
                 }
-                Some(new_endpoint) if new_endpoint != old_endpoint => {
+                Some(new_endpoint) if new_endpoint != old_endpoint || transports.get(name) != state.transports.get(name) => {
                     report.endpoint_changed += 1;
                     reasons.insert(
                         name.clone(),
@@ -751,6 +793,7 @@ impl MeshPeers {
         }
 
         state.desired = desired;
+        state.transports = transports;
         state.revision = revision;
         report.connections_retained = state
             .connections
@@ -1122,7 +1165,7 @@ async fn dial(
 )> {
     let tcp = tokio::net::TcpStream::connect(peer.noded_addr()).await?;
     tcp.set_nodelay(true)?;
-    let (io, identity, closed): (Box<dyn PeerIo>, _, _) = if peer.tls_port.is_some() {
+    let (io, identity, closed): (Box<dyn PeerIo>, _, _) = if peer.transport == Some(mesh_trust::routing::EndpointTransport::Tls) {
         let tls =
             tls.ok_or_else(|| anyhow::anyhow!("TLS peer configured without TLS credential"))?;
         let config = tls
@@ -1191,7 +1234,7 @@ async fn connect_and_publish(
         }
         result = connect => match result {
             Err(_) => {
-                if peer.tls_port.is_some() {
+                if peer.transport == Some(mesh_trust::routing::EndpointTransport::Tls) {
                     crate::tls::DIAL_REFUSALS.record(target, "timeout");
                 } else {
                 tracing::warn!(
@@ -1205,7 +1248,7 @@ async fn connect_and_publish(
                 anyhow::bail!("Connection to {} timed out after {}ms", peer.name, CONNECT_TIMEOUT.as_millis());
             }
             Ok(Err(error)) => {
-                if peer.tls_port.is_some() && !error.is::<TlsSessionCap>() { crate::tls::DIAL_REFUSALS.record(target, "dial-or-pin"); }
+                if peer.transport == Some(mesh_trust::routing::EndpointTransport::Tls) && !error.is::<TlsSessionCap>() { crate::tls::DIAL_REFUSALS.record(target, "dial-or-pin"); }
                 anyhow::bail!("Failed to connect to {}: {error}", peer.name)
             },
             Ok(Ok(connected)) => connected,
@@ -2049,7 +2092,7 @@ mod tests {
 
     fn peer(name: &str, endpoint: SocketAddr) -> PeerConfig {
         PeerConfig {
-            tls_port: None,
+            transport: None,
             name: name.into(),
             mesh_ip: endpoint.ip(),
             noded_port: endpoint.port(),
@@ -2330,7 +2373,7 @@ mod tests {
     async fn cache_reuses_only_the_same_resolved_endpoint() {
         let mesh = test_mesh();
         let original = PeerConfig {
-            tls_port: None,
+            transport: None,
             name: "beta".into(),
             mesh_ip: "192.0.2.2".parse().unwrap(),
             noded_port: DEFAULT_NODED_PORT,
@@ -2350,14 +2393,14 @@ mod tests {
         assert!(Arc::ptr_eq(&reused, &connection));
 
         let changed_ip = PeerConfig {
-            tls_port: None,
+            transport: None,
             mesh_ip: "192.0.2.3".parse().unwrap(),
             ..original.clone()
         };
         assert!(mesh.cached_connection(&changed_ip).await.is_none());
 
         let changed_port = PeerConfig {
-            tls_port: None,
+            transport: None,
             noded_port: 4300,
             ..original.clone()
         };
@@ -2372,7 +2415,7 @@ mod tests {
     async fn disconnected_cache_entry_is_not_reused() {
         let mesh = test_mesh();
         let peer = PeerConfig {
-            tls_port: None,
+            transport: None,
             name: "beta".into(),
             mesh_ip: "192.0.2.2".parse().unwrap(),
             noded_port: DEFAULT_NODED_PORT,
