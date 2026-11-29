@@ -366,7 +366,7 @@ fn confined_pointer_still_reveals_and_clicks_fullscreen_panel() {
     panel_pixel(&bus, &process, "confine-short-of-edge", false);
     bus.call(
         "comp.input.pointer.move",
-        json!({"seat":"human","dx":0,"dy":319}),
+        json!({"seat":"human","dx":0,"dy":500}),
     );
     thread::sleep(Duration::from_millis(350));
     panel_pixel(&bus, &process, "confine-edge-revealed", true);
