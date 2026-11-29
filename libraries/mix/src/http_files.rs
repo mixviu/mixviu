@@ -366,7 +366,10 @@ pub(super) fn put(args: Vec<Value>) -> MixResult<Option<Value>> {
                 drain_response(resp, &mut map, opts.deadline);
             }
         }
-        Err(e) => failure(&mut map, http_transport_error_code(&e), e),
+        Err(e) => {
+            http_ureq_failure_details(&mut map, &e, url);
+            failure(&mut map, http_transport_error_code(&e), e);
+        }
     }
     if matches!(map.get("error"), Some(Value::Nil)) {
         map.insert(
@@ -588,6 +591,7 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         let response = match req.call() {
             Ok(r) | Err(ureq::Error::Status(_, r)) => r,
             Err(e) => {
+                http_ureq_failure_details(&mut map, &e, url);
                 code = http_transport_error_code(&e);
                 return Err(io::Error::other(e));
             }
