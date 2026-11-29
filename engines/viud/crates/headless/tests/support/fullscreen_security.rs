@@ -86,7 +86,12 @@ fn fullscreen_requests_preserve_foreign_denial_until_click_or_operator() {
                 );
             }
             _ => {
-                authority_fixture(&process, &mut app, json!({"id":row["id"],"effects":true}));
+                let result =
+                    authority_fixture(&process, &mut app, json!({"id":row["id"],"effects":true}));
+                assert_eq!(
+                    result["cover_allowed"], false,
+                    "foreign-then-effect-denied: fullscreen must preserve cover denial"
+                );
             }
         }
         let deadline = Instant::now() + Duration::from_secs(5);
