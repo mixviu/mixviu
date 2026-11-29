@@ -26,7 +26,7 @@ impl Fixture {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let task = thread::spawn(move || {
-            while !flag.load(Ordering::Relaxed) {
+            'connections: while !flag.load(Ordering::Relaxed) {
                 let (mut stream, _) = match listener.accept() {
                     Ok(pair) => pair,
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -41,8 +41,10 @@ impl Fixture {
                 let mut bytes = Vec::new();
                 let (head, body) = loop {
                     let mut buf = [0; 4096];
-                    let n = stream.read(&mut buf).unwrap();
-                    assert_ne!(n, 0);
+                    let n = match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => continue 'connections,
+                        Ok(n) => n,
+                    };
                     bytes.extend_from_slice(&buf[..n]);
                     if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
                         let head = String::from_utf8(bytes[..end].to_vec()).unwrap();
@@ -66,7 +68,26 @@ impl Fixture {
                 let mut words = head.lines().next().unwrap().split_whitespace();
                 let method = words.next().unwrap();
                 let path = words.next().unwrap();
-                let (status, location) = if let Some(code) = path.strip_prefix("/r") {
+                if path == "/badstatus" {
+                    let _ = stream.write_all(b"not HTTP\r\n\r\n");
+                    continue;
+                }
+                if path == "/delay" {
+                    thread::sleep(Duration::from_millis(1200));
+                }
+                if path == "/drip" {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na");
+                    for byte in [b'b', b'c'] {
+                        thread::sleep(Duration::from_millis(200));
+                        if stream.write_all(&[byte]).is_err() { break; }
+                    }
+                    continue;
+                }
+                let (status, location) = if path == "/noloc" {
+                    (301, None)
+                } else if path == "/notmodified" {
+                    (304, None)
+                } else if let Some(code) = path.strip_prefix("/r") {
                     (code.parse::<u16>().unwrap(), Some("end".to_string()))
                 } else if let Some(hops) = path.strip_prefix("/chain") {
                     let hops: u32 = hops.parse().unwrap();
@@ -90,7 +111,7 @@ impl Fixture {
                 let location = location
                     .map(|s| format!("Location: {s}\r\n"))
                     .unwrap_or_default();
-                write!(stream, "HTTP/1.1 {status} Fixture\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                let _ = write!(stream, "HTTP/1.1 {status} Fixture\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
         Self {
@@ -104,7 +125,10 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.task.take().unwrap().join().unwrap();
+        if let Some(task) = self.task.take() {
+            let result = task.join();
+            if !thread::panicking() { result.expect("fixture thread failed"); }
+        }
     }
 }
 
@@ -117,13 +141,96 @@ async fn run(source: &str) -> String {
     out.to_string_lossy()
 }
 
+// 0: synchronous ureq; 1: async buffered; 2: async callback stream.
+fn request(kind: u8, method: &str, url: &str, options: &str) -> String {
+    let options = if kind == 1 {
+        format!("{options}, idle_timeout: 0.05")
+    } else { options.to_string() };
+    if kind == 2 {
+        format!("http_stream(\"{method}\", \"{url}\", fn($line) = true, nil, nil, {{{options}}})")
+    } else {
+        format!("http_request(\"{method}\", \"{url}\", nil, nil, {{{options}}})")
+    }
+}
+
+async fn assert_failure(call: &str, code: &str, hop: &str, received: usize) {
+    assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint($r.error_code)\nprint($r.failed_url)\nprint($r.final_url)\nprint(length(keys($r.headers)))\nprint($r.bytes_received)\n")).await,
+        format!("0\n{code}\n{hop}\n{hop}\n0\n{received}\n"), "{call}");
+}
+
+#[tokio::test]
+async fn stream_explicit_no_follow_exhaustion_and_success() {
+    let server = Fixture::new(String::new());
+    let url = format!("{}/chain2", server.url);
+    let call = format!("http_stream(\"GET\", \"{url}\", fn($line) = print($line), nil, nil, {{max_redirects: 0}})");
+    assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint($r.headers.location[0])\nprint($r.final_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await,
+        format!("GET||false\n301\n/chain1\n{url}\nfalse\n"));
+    let call = request(2, "GET", &url, "max_redirects: 1");
+    assert_failure(&call, "HTTP_TOO_MANY_REDIRECTS", &format!("{}/chain1", server.url), 0).await;
+    assert_eq!(run(&format!("$r = {call}\nprint($r.error_details.location)\n")).await, "/end\n");
+    for options in ["max_redirects: 2", "timeout: 2"] {
+        let call = request(2, "GET", &url, options);
+        assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint(contains(keys($r), \"failed_url\"))\n")).await, "200\nfalse\n");
+    }
+    // A callback stopping early is also a successful outcome.
+    let call = format!("http_stream(\"GET\", \"{url}\", fn($line) = false, nil, nil, {{max_redirects: 2}})");
+    assert_eq!(run(&format!("$r = {call}\nprint($r.stopped)\nprint(contains(keys($r), \"failed_url\"))\n")).await, "true\nfalse\n");
+}
+
+#[tokio::test]
+async fn redirect_edge_cases_and_failure_shapes() {
+    let destination = Fixture::new(String::new());
+    let relative = Fixture::new(format!("{}/end", destination.url.strip_prefix("http:").unwrap()));
+    for kind in 0..=2 {
+        for (path, status) in [("noloc", 301), ("notmodified", 304)] {
+            let url = format!("{}/{path}", destination.url);
+            let call = request(kind, "GET", &url, "max_redirects: 1");
+            assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint($r.final_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await, format!("{status}\n{url}\nfalse\n"));
+        }
+        let call = request(kind, "GET", &format!("{}/target", relative.url), "max_redirects: 1");
+        assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint($r.final_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await, format!("200\n{}/end\nfalse\n", destination.url));
+        for location in ["http://[", "file:///etc/passwd", "ftp://example.com/file"] {
+            let server = Fixture::new(location.into());
+            let hop = format!("{}/target", server.url);
+            assert_failure(&request(kind, "GET", &hop, "max_redirects: 1"), "HTTP_PROTOCOL", &hop, 0).await;
+        }
+        for hop in [format!("{}/badstatus", destination.url), "ftp://example.com/file".into()] {
+            assert_failure(&request(kind, "GET", &hop, "max_redirects: 1"), "HTTP_PROTOCOL", &hop, 0).await;
+        }
+        let hop = format!("{}/chain1", destination.url);
+        assert_failure(&request(kind, "GET", &format!("{}/chain2", destination.url), "max_redirects: 1"), "HTTP_TOO_MANY_REDIRECTS", &hop, 0).await;
+        let hop = format!("{}/end", destination.url);
+        assert_failure(&request(kind, "BAD METHOD", &hop, "max_redirects: 1"), "HTTP_PROTOCOL", &hop, 0).await;
+    }
+}
+
+#[tokio::test]
+async fn explicit_whole_call_timeouts_name_the_current_hop() {
+    for kind in [0, 2] {
+        let server = Fixture::new(String::new());
+        let hop = format!("{}/delay", server.url);
+        assert_failure(&request(kind, "GET", &hop, "max_redirects: 1, timeout: 1"), "HTTP_TIMEOUT", &hop, 0).await;
+    }
+}
+
+#[tokio::test]
+async fn explicit_idle_timeout_still_fires_after_a_redirect() {
+    for kind in [1, 2] {
+        let destination = Fixture::new(String::new());
+        let hop = format!("{}/drip", destination.url);
+        let server = Fixture::new(hop.clone());
+        let options = if kind == 2 { "max_redirects: 1, timeout: 2, idle_timeout: 0.05" } else { "max_redirects: 1, timeout: 2" };
+        assert_failure(&request(kind, "GET", &format!("{}/target", server.url), options), "HTTP_IDLE_TIMEOUT", &hop, 1).await;
+    }
+}
+
 #[tokio::test]
 async fn explicit_limits_and_default_budget() {
     let server = Fixture::new(String::new());
     for idle in ["", ", idle_timeout: 1"] {
         let opts = format!("{{max_redirects: 0{idle}}}");
-        assert_eq!(run(&format!("$r = http_get(\"{}/chain2\", {opts})\nprint($r.status)\nprint($r.headers.location[0])\nprint($r.final_url)\n", server.url)).await,
-            format!("301\n/chain1\n{}/chain2\n", server.url));
+        assert_eq!(run(&format!("$r = http_get(\"{}/chain2\", {opts})\nprint($r.status)\nprint($r.headers.location[0])\nprint($r.final_url)\nprint($r.body)\n", server.url)).await,
+            format!("301\n/chain1\n{}/chain2\nGET||false\n", server.url));
         assert_eq!(run(&format!("$r = http_get(\"{}/chain2\", {{max_redirects: 1{idle}}})\nprint($r.status)\nprint($r.error_code)\nprint($r.error_details.location)\n", server.url)).await,
             "0\nHTTP_TOO_MANY_REDIRECTS\n/end\n");
         assert_eq!(
@@ -182,12 +289,11 @@ async fn post_and_multipart_accept_limits_and_bad_limits_refuse() {
             "303\n"
         );
     }
-    for value in ["-1", "0.5", "true", "\"1\""] {
+    for value in ["-1", "0.5", "true", "\"1\"", "101", "1e30"] {
         assert_eq!(run(&format!("try\n $r = http_get(\"{}/end\", {{max_redirects: {value}}})\n print(\"accepted\")\ncatch $m\n print(\"refused\")\nend\n", server.url)).await, "refused\n");
     }
 }
 
-#[cfg(feature = "ws")]
 #[tokio::test]
 async fn transport_failures_name_hop_and_errno() {
     // Bound but not listening: reserves the port without allowing a race for it.
@@ -206,6 +312,11 @@ async fn transport_failures_name_hop_and_errno() {
         reserved.local_addr().unwrap().as_socket().unwrap()
     );
     let server = Fixture::new(refused.clone());
+    for url in [&refused, &format!("{}/target", server.url)] {
+        let call = request(2, "GET", url, "max_redirects: 1");
+        assert_failure(&call, "HTTP_CONNECT", &refused, 0).await;
+        assert_eq!(run(&format!("$r = {call}\nprint($r.os_errno)\n")).await, format!("{}\n", libc::ECONNREFUSED));
+    }
     for (opts, explicit) in [
         ("{timeout: 2}", false),
         ("{max_redirects: 1}", true),
@@ -214,7 +325,7 @@ async fn transport_failures_name_hop_and_errno() {
     ] {
         for url in [&refused, &format!("{}/target", server.url)] {
             let expected = if explicit { refused.as_str() } else { "nil" };
-            assert_eq!(run(&format!("$r = http_get(\"{url}\", {opts})\nprint($r.status)\nprint($r.os_errno)\nprint($r.failed_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await, format!("0\n111\n{expected}\n{explicit}\n"));
+            assert_eq!(run(&format!("$r = http_get(\"{url}\", {opts})\nprint($r.status)\nprint($r.os_errno)\nprint($r.failed_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await, format!("0\n{}\n{expected}\n{explicit}\n", libc::ECONNREFUSED));
         }
     }
 }

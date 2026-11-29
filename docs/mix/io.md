@@ -3,7 +3,7 @@
 ## HTTP redirects and transport failures
 
 `http_get`, `http_request`, `http_post` and `http_post_multipart` accept
-`max_redirects: N` in their options map. N is a non-negative integer counting
+`max_redirects: N` in their options map. N is an integer in 0..=100 counting
 followed hops. Zero returns the first response, including its 3xx status,
 `headers.location` and the requested `final_url`. Omitting the option preserves
 the existing redirect behaviour and limit (five responses, at most four hops).
@@ -17,8 +17,8 @@ Proxy-Authorization and Cookie headers. The whole-call timeout covers all hops.
 These options also work with `idle_timeout` and `http_stream`.
 
 HTTP transport failures add `os_errno` when the underlying OS error supplies
-one. `failed_url` is set only when `max_redirects` is given, naming the failing
-hop; otherwise it is absent, because ureq exposes only the original URL.
+one. `failed_url` names the current attempted hop on every explicit-path failure
+and is absent on success or when `max_redirects` is omitted.
 Existing `error` text is retained. `http_get_file` and `http_put_file` keep
 redirects disabled and do not accept `max_redirects`; they add `os_errno`
 where available.
@@ -1755,3 +1755,8 @@ mix help              the full categorized builtin reference
 - [modules](functions.md) — `source` / `include` for loading `.mix` code (vs `load_data` for inert data)
 - [capabilities](capabilities.md) — the FsRead/FsWrite gating an embedder can apply to these builtins
 - [builtins index](builtins.md) · [mix repo](https://github.com/markc/mixos)
+
+Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
+`HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
+`bytes_received`, and clear response headers; a rejected Location is diagnosed
+at the hop that supplied it, without attempting the rejected target.

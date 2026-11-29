@@ -27,6 +27,9 @@ pub(super) fn redirect_hop(
     };
     let current = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
     let mut next = current.join(location).map_err(|e| e.to_string())?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(format!("unsupported redirect scheme: {}", next.scheme()));
+    }
     if current.origin() != next.origin() {
         headers.retain(|(key, _)| {
             !["authorization", "cookie", "proxy-authorization"]
@@ -223,6 +226,7 @@ async fn perform(
     }
     let mut bytes = Vec::new();
     let mut received = 0usize;
+    let mut attempted = url.to_string();
     let mut pending = Vec::new();
     let flag = eval.interrupt_flag();
     let result = async {
@@ -279,9 +283,7 @@ async fn perform(
         let mut current_headers = headers.to_vec();
         let mut redirects = 0;
         let mut response = loop {
-            if opts.max_redirects.is_some() {
-                map.insert("failed_url".into(), Value::String(current_url.to_string()));
-            }
+            attempted = current_url.to_string();
             // ureq encodes URL userinfo literally, without percent-decoding,
             // and an explicit Authorization header takes precedence. Prevent
             // reqwest from applying its different automatic userinfo handling.
@@ -534,9 +536,6 @@ async fn perform(
     }
     .await;
     result?;
-    if matches!(map.get("error"), Some(Value::Nil)) {
-        map.shift_remove("failed_url");
-    }
     if callback.is_some() {
         // Complete lines have already been delivered; preserve the unfinished
         // line on failure for diagnostics/recovery, without duplicating them.
@@ -549,6 +548,9 @@ async fn perform(
     http_body_into_map(status, bytes, &mut map);
     if callback.is_some() || status == 0 {
         map.insert("bytes_received".into(), Value::Number(received as f64));
+    }
+    if opts.max_redirects.is_some() {
+        http_explicit_outcome(&mut map, &attempted);
     }
     map.insert(
         "duration_ms".into(),
