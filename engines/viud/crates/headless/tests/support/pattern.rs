@@ -145,15 +145,30 @@ impl Pattern {
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
-    pub fn confine(&mut self) -> wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::ZwpConfinedPointerV1 {
-        use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{ZwpPointerConstraintsV1, Lifetime};
-        let name = self.state.globals.iter().find(|(_, name, _)| name == "zwp_pointer_constraints_v1").unwrap().0;
+    pub fn confine(&mut self) -> wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::ZwpConfinedPointerV1{
+        use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
+            Lifetime, ZwpPointerConstraintsV1,
+        };
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "zwp_pointer_constraints_v1")
+            .unwrap()
+            .0;
         let qh = self.queue.handle();
         let manager: ZwpPointerConstraintsV1 = self.registry.bind(name, 1, &qh, ());
         let region = self.compositor.create_region(&qh, ());
         region.add(0, 0, 1280, 680);
         let (_, pointer) = self.state.last_enter.clone().expect("pointer entered app");
-        let confined = manager.confine_pointer(&self.surface, &pointer, Some(&region), Lifetime::Persistent, &qh, ());
+        let confined = manager.confine_pointer(
+            &self.surface,
+            &pointer,
+            Some(&region),
+            Lifetime::Persistent,
+            &qh,
+            (),
+        );
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
         region.destroy();

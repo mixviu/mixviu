@@ -176,7 +176,11 @@ fn focused_window(_loop: &Loop) -> Option<Window> {
         .get_keyboard()
         .and_then(|kb| kb.current_focus())?;
     // A popup keyboard grab belongs to its toplevel, as in the focus stamp.
-    let focus = _loop.state.popup.state.find_popup(&focus)
+    let focus = _loop
+        .state
+        .popup
+        .state
+        .find_popup(&focus)
         .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
         .unwrap_or(focus);
 
