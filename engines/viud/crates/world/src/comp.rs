@@ -657,8 +657,7 @@ impl CompState {
         self.workspaces.current(self.default_output.as_ref())
     }
 
-    /// Whether a record is hidden: it carries a workspace and is minimised or
-    /// off the current one (policy `presentable`, less the mapped term).
+    /// Generation-checked visual attributes, including collapsed-group visibility.
     pub fn visual(&self, id: SurfaceId) -> comp_model::request::VisualAttributes {
         self.visuals
             .get(&id)
@@ -671,11 +670,18 @@ impl CompState {
             .unwrap_or_default()
     }
 
+    /// Whether the visual layer permits this window to be shown. Shared by
+    /// pane-scale retention and reveal wakeups; policy hiding is separate.
+    pub fn visually_visible(&self, id: SurfaceId) -> bool {
+        self.visual(id).visible
+    }
+
+    /// Workspace-bearing records hidden by visuals, minimisation or workspace.
     pub fn hidden_id(&self, id: SurfaceId) -> bool {
         let current = self.current_workspace();
         self.registry.get(id).is_some_and(|record| {
             record.role().carries_workspace()
-                && (!self.visual(id).visible
+                && (!self.visually_visible(id)
                     || record.minimized()
                     || !policy::workspaces::on_workspace(record, current))
         })

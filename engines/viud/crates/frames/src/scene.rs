@@ -157,7 +157,7 @@ fn update_fractional(state: &mut Loop) {
                     || !comp
                         .registry
                         .id_for_handle(&handle)
-                        .is_some_and(|id| comp.visual(id).visible)
+                        .is_some_and(|id| comp.visually_visible(id))
                 {
                     continue;
                 }
@@ -213,6 +213,9 @@ fn update_fractional(state: &mut Loop) {
             }
         }
     }
+    // Both idle sources contain window roots only. Emitting a root traverses
+    // its subsurfaces; popups are separate roots and never enter these lists.
+    // Retaining the window therefore also keeps its children's existing scale.
     let mut idle: Vec<WlSurface> = Vec::new();
     if optimized {
         // Windows of every non-hosted world: invisible by definition — scale 1

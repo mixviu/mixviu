@@ -415,6 +415,15 @@ fn fractional_restore_wakes_before_reveal() {
 
 #[test]
 fn fractional_minimised_destination_stays_suspended() {
+    fractional_invisible_destination_stays_suspended(false);
+}
+
+#[test]
+fn fractional_visual_hidden_destination_stays_suspended() {
+    fractional_invisible_destination_stays_suspended(true);
+}
+
+fn fractional_invisible_destination_stays_suspended(visual_hidden: bool) {
     use pattern::ScaleEvent;
     if !process::record_available() {
         return;
@@ -425,7 +434,11 @@ fn fractional_minimised_destination_stays_suspended() {
     client.wait_callback(0);
     bus.ready();
     let row = bus.window(&mut client);
-    bus.call("comp.window.minimize", target(&row));
+    if visual_hidden {
+        bus.call("comp.window.place", place_args(&row, json!({"visible":false})));
+    } else {
+        bus.call("comp.window.minimize", target(&row));
+    }
     bus.call("comp.workspace.switch", json!({"index":2}));
     scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(7));
     // xdg-shell.xml xdg_toplevel.state: suspended=9, not zero-indexed.
@@ -455,7 +468,7 @@ fn fractional_minimised_destination_stays_suspended() {
         ScaleEvent::Configure(_, _, s) => !s.contains(&9),
         _ => false,
     }));
-    assert_eq!(bus.window(&mut client)["minimized"], true);
+    assert_eq!(bus.window(&mut client)["minimized"], !visual_hidden);
 }
 
 #[test]
@@ -487,6 +500,49 @@ fn fractional_visual_hidden_keeps_full_idle_behaviour() {
             .iter()
             .any(|(_, e)| matches!(e, ScaleEvent::Preferred(300)))
     );
+}
+
+#[test]
+fn fractional_retained_children_are_not_independently_idled() {
+    use pattern::ScaleEvent;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-children");
+    let mut process = spawn_scale_probe("fractional-children", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    scale_pump(&mut client, Duration::from_secs(2));
+    let (subsurface, _sub) = client.subsurface();
+    let _sub_scale = client.observe_child_scale(&subsurface, "subsurface");
+    let (popup, _popup) = client.popup(false);
+    let _popup_scale = client.observe_child_scale(&popup, "popup");
+    scale_pump(&mut client, Duration::from_secs(2));
+    for label in ["subsurface", "popup"] {
+        assert!(client.state.events.iter().any(|(_, e)|
+            *e == ScaleEvent::ChildPreferred(label.into(), 300)), "{:?}", client.state.events);
+    }
+    let start = client.state.events.len();
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(2));
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert!(!client.state.events[start..].iter().any(|(_, e)| matches!(e,
+        ScaleEvent::Preferred(_) | ScaleEvent::BufferScale(_) | ScaleEvent::ChildPreferred(..))),
+        "retained tree changed scale: {:?}", client.state.events);
+    // Positive control: idling the ROOT propagates to its subsurface. The
+    // popup is not a Space element and cannot be independently selected by
+    // either idle list; it keeps its seeded scale, as before this fix.
+    fractional_camera(&bus, &process, &mut client,
+        row["window_x"].as_f64().unwrap() + 200.0 + 256.0 + 256.0,
+        row["window_y"].as_f64().unwrap() + 80.0, 1.0);
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert!(client.state.events[start..].iter().any(|(_, e)|
+        *e == ScaleEvent::ChildPreferred("subsurface".into(), 120)), "{:?}", client.state.events);
+    assert!(!client.state.events[start..].iter().any(|(_, e)|
+        matches!(e, ScaleEvent::ChildPreferred(label, 120) if label == "popup")), "{:?}", client.state.events);
 }
 
 #[test]
@@ -567,6 +623,12 @@ fn fractional_return(minimized: bool, suspended: bool, activate: bool) {
     }
     scale_pump(&mut client, Duration::from_secs(2));
     let events = &client.state.events[returning..];
+    if !suspended && !minimized {
+        assert!(
+            !events.iter().any(|(_, e)| matches!(e, ScaleEvent::Configure(..))),
+            "plain return sent a configure: {events:?}"
+        );
+    }
     assert!(
         !events
             .iter()

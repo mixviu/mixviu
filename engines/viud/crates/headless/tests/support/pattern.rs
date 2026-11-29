@@ -99,6 +99,7 @@ pub struct State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScaleEvent {
     Preferred(u32),
+    ChildPreferred(String, u32),
     BufferScale(i32),
     Configure(i32, i32, Vec<u32>),
     Ack(u32),
@@ -136,6 +137,17 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    /// Observe a child separately: its events must not resize the toplevel.
+    pub fn observe_child_scale(&mut self, surface: &WlSurface, label: &str) -> WpFractionalScaleV1 {
+        let name = self.state.globals.iter()
+            .find(|(_, name, _)| name == "wp_fractional_scale_manager_v1").unwrap().0;
+        let qh = self.queue.handle();
+        let manager: WpFractionalScaleManagerV1 = self.registry.bind(name, 1, &qh, ());
+        let scale = manager.get_fractional_scale(surface, &qh, label.to_string());
+        self.queue.roundtrip(&mut self.state).unwrap();
+        scale
+    }
+
     /// Send a new buffer and destroy its role in the same Wayland read batch.
     pub fn commit_then_destroy(&mut self) {
         self.surface.attach(Some(&self.buffer), 0, 0);
@@ -934,6 +946,20 @@ impl Dispatch<WlSurface, ()> for State {
 delegate_noop!(State: ignore WpViewporter);
 delegate_noop!(State: ignore WpViewport);
 delegate_noop!(State: ignore WpFractionalScaleManagerV1);
+impl Dispatch<WpFractionalScaleV1, String> for State {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        label: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state.log_scale(ScaleEvent::ChildPreferred(label.clone(), scale));
+        }
+    }
+}
 impl Dispatch<WpFractionalScaleV1, ()> for State {
     fn event(
         state: &mut Self,
