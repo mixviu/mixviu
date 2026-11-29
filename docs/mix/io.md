@@ -22,6 +22,7 @@ and is absent on success or when `max_redirects` is omitted.
 Existing `error` text is retained. `http_get_file` and `http_put_file` keep
 redirects disabled and do not accept `max_redirects`; they add `os_errno`
 where available.
+
 Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
 `HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
 `bytes_received`, and clear response headers; a rejected Location is diagnosed
