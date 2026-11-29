@@ -168,10 +168,19 @@ async fn methods_relative_locations_and_cross_origin_auth() {
 async fn post_and_multipart_accept_limits_and_bad_limits_refuse() {
     let server = Fixture::new(String::new());
     for call in [
-        format!("http_post(\"{}/r303\", \"payload\", {{max_redirects: 0}})", server.url),
-        format!("http_post_multipart(\"{}/r303\", {{a: \"b\"}}, {{}}, {{max_redirects: 0}})", server.url),
+        format!(
+            "http_post(\"{}/r303\", \"payload\", {{max_redirects: 0}})",
+            server.url
+        ),
+        format!(
+            "http_post_multipart(\"{}/r303\", {{a: \"b\"}}, {{}}, {{max_redirects: 0}})",
+            server.url
+        ),
     ] {
-        assert_eq!(run(&format!("$r = {call}\nprint($r.status)\n")).await, "303\n");
+        assert_eq!(
+            run(&format!("$r = {call}\nprint($r.status)\n")).await,
+            "303\n"
+        );
     }
     for value in ["-1", "0.5", "true", "\"1\""] {
         assert_eq!(run(&format!("try\n $r = http_get(\"{}/end\", {{max_redirects: {value}}})\n print(\"accepted\")\ncatch $m\n print(\"refused\")\nend\n", server.url)).await, "refused\n");

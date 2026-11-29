@@ -260,15 +260,15 @@ fn drain_response(
                 http_os_errno_into_map(map, &e);
             }
             failure(
-            map,
-            if over_cap {
-                "HTTP_BODY_LIMIT"
-            } else if source_is_timeout(&e) {
-                "HTTP_TIMEOUT"
-            } else {
-                "HTTP_BODY"
-            },
-            e,
+                map,
+                if over_cap {
+                    "HTTP_BODY_LIMIT"
+                } else if source_is_timeout(&e) {
+                    "HTTP_TIMEOUT"
+                } else {
+                    "HTTP_BODY"
+                },
+                e,
             );
         }
     }
