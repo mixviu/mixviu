@@ -435,7 +435,10 @@ fn fractional_invisible_destination_stays_suspended(visual_hidden: bool) {
     bus.ready();
     let row = bus.window(&mut client);
     if visual_hidden {
-        bus.call("comp.window.place", place_args(&row, json!({"visible":false})));
+        bus.call(
+            "comp.window.place",
+            place_args(&row, json!({"visible":false})),
+        );
     } else {
         bus.call("comp.window.minimize", target(&row));
     }
@@ -521,28 +524,55 @@ fn fractional_retained_children_are_not_independently_idled() {
     let _popup_scale = client.observe_child_scale(&popup, "popup");
     scale_pump(&mut client, Duration::from_secs(2));
     for label in ["subsurface", "popup"] {
-        assert!(client.state.events.iter().any(|(_, e)|
-            *e == ScaleEvent::ChildPreferred(label.into(), 300)), "{:?}", client.state.events);
+        assert!(
+            client
+                .state
+                .events
+                .iter()
+                .any(|(_, e)| *e == ScaleEvent::ChildPreferred(label.into(), 300)),
+            "{:?}",
+            client.state.events
+        );
     }
     let start = client.state.events.len();
     bus.call("comp.workspace.switch", json!({"index":2}));
     scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(2));
     bus.call("comp.workspace.switch", json!({"index":1}));
     scale_pump(&mut client, Duration::from_secs(2));
-    assert!(!client.state.events[start..].iter().any(|(_, e)| matches!(e,
-        ScaleEvent::Preferred(_) | ScaleEvent::BufferScale(_) | ScaleEvent::ChildPreferred(..))),
-        "retained tree changed scale: {:?}", client.state.events);
+    assert!(
+        !client.state.events[start..].iter().any(|(_, e)| matches!(
+            e,
+            ScaleEvent::Preferred(_) | ScaleEvent::BufferScale(_) | ScaleEvent::ChildPreferred(..)
+        )),
+        "retained tree changed scale: {:?}",
+        client.state.events
+    );
     // Positive control: idling the ROOT propagates to its subsurface. The
     // popup is not a Space element and cannot be independently selected by
     // either idle list; it keeps its seeded scale, as before this fix.
-    fractional_camera(&bus, &process, &mut client,
+    fractional_camera(
+        &bus,
+        &process,
+        &mut client,
         row["window_x"].as_f64().unwrap() + 200.0 + 256.0 + 256.0,
-        row["window_y"].as_f64().unwrap() + 80.0, 1.0);
+        row["window_y"].as_f64().unwrap() + 80.0,
+        1.0,
+    );
     scale_pump(&mut client, Duration::from_secs(2));
-    assert!(client.state.events[start..].iter().any(|(_, e)|
-        *e == ScaleEvent::ChildPreferred("subsurface".into(), 120)), "{:?}", client.state.events);
-    assert!(!client.state.events[start..].iter().any(|(_, e)|
-        matches!(e, ScaleEvent::ChildPreferred(label, 120) if label == "popup")), "{:?}", client.state.events);
+    assert!(
+        client.state.events[start..]
+            .iter()
+            .any(|(_, e)| *e == ScaleEvent::ChildPreferred("subsurface".into(), 120)),
+        "{:?}",
+        client.state.events
+    );
+    assert!(
+        !client.state.events[start..]
+            .iter()
+            .any(|(_, e)| matches!(e, ScaleEvent::ChildPreferred(label, 120) if label == "popup")),
+        "{:?}",
+        client.state.events
+    );
 }
 
 #[test]
@@ -625,7 +655,9 @@ fn fractional_return(minimized: bool, suspended: bool, activate: bool) {
     let events = &client.state.events[returning..];
     if !suspended && !minimized {
         assert!(
-            !events.iter().any(|(_, e)| matches!(e, ScaleEvent::Configure(..))),
+            !events
+                .iter()
+                .any(|(_, e)| matches!(e, ScaleEvent::Configure(..))),
             "plain return sent a configure: {events:?}"
         );
     }

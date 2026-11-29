@@ -139,8 +139,13 @@ pub struct Pattern {
 impl Pattern {
     /// Observe a child separately: its events must not resize the toplevel.
     pub fn observe_child_scale(&mut self, surface: &WlSurface, label: &str) -> WpFractionalScaleV1 {
-        let name = self.state.globals.iter()
-            .find(|(_, name, _)| name == "wp_fractional_scale_manager_v1").unwrap().0;
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "wp_fractional_scale_manager_v1")
+            .unwrap()
+            .0;
         let qh = self.queue.handle();
         let manager: WpFractionalScaleManagerV1 = self.registry.bind(name, 1, &qh, ());
         let scale = manager.get_fractional_scale(surface, &qh, label.to_string());
