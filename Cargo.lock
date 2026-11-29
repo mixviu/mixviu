@@ -3914,6 +3914,7 @@ dependencies = [
  "frames",
  "graphics",
  "headless",
+ "inputd-core",
  "ledger",
  "libc",
  "lz4_flex",
