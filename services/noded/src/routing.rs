@@ -291,8 +291,19 @@ impl RoutingAuthority {
                 selection.candidates.retain(|e| e != &endpoint);
                 selection.candidates.insert(0, endpoint);
                 target.dns = true;
+            }
+        }
+        static SELECTIONS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, serde_json::Value>>> = std::sync::LazyLock::new(Default::default);
+        let mut logged = SELECTIONS.lock().expect("selection diagnostics poisoned");
+        logged.retain(|name, _| self.routes.peers.contains_key(name));
+        for (name, target) in &self.routes.peers {
+            let Some(selection) = &target.selection else { continue; };
+            let mut info = target.endpoint_info();
+            info["reason"] = serde_json::json!(selection.reason);
+            if logged.get(name) != Some(&info) {
                 let endpoint = &selection.candidates[0];
-                tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = "dns-signed-tls", "selected routed address");
+                tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = selection.reason, source = if target.dns { "dns" } else { "inventory" }, "selected routed address");
+                logged.insert(name.clone(), info);
             }
         }
     }
@@ -300,9 +311,6 @@ impl RoutingAuthority {
     pub(crate) fn select(&mut self, tls_capable: bool, legacy: config::node::LegacyTransport) {
         static REFUSALS: std::sync::LazyLock<
             std::sync::Mutex<HashMap<String, mesh::DiagnosticLog>>,
-        > = std::sync::LazyLock::new(Default::default);
-        static SELECTIONS: std::sync::LazyLock<
-            std::sync::Mutex<HashMap<String, mesh::selection::Selection>>,
         > = std::sync::LazyLock::new(Default::default);
         let verified = match &self.posture {
             Posture::Verified(a) => Some(a),
@@ -316,17 +324,10 @@ impl RoutingAuthority {
             let has_key = verified.and_then(|a| a.members_full.get(name).map(|m| !mesh_trust::admission::select_bus_tls_pubkeys(m, a.epoch).is_empty())).unwrap_or(false);
             match mesh::selection::select_endpoint(endpoints, target.mesh_ip(), target.noded_port(), tls_capable, legacy, has_key, verified.is_none()) {
                 Ok(selection) => {
-                    let endpoint = &selection.candidates[0];
-                    let mut logged = SELECTIONS.lock().expect("selection diagnostics poisoned");
-                    if logged.get(name) != Some(&selection) {
-                        tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = selection.reason, "selected routed address");
-                        logged.insert(name.clone(), selection.clone());
-                    }
                     target.selection = Some(selection);
                     true
                 }
                 Err(class) => {
-                    SELECTIONS.lock().expect("selection diagnostics poisoned").remove(name);
                     mesh::tls::DIAL_REFUSALS.record_policy(class);
                     let mut logs = REFUSALS.lock().expect("selection diagnostics poisoned");
                     if let Some((count, total)) = logs.entry(name.clone()).or_default().record(std::time::Instant::now()) {

@@ -408,6 +408,21 @@ async fn signed_selection_retries_tls_in_order_without_legacy_fallback() {
     assert_eq!(selected.transport, Some(Tls));
     tls_ping(&states[0], &selected).await;
     tokio::time::timeout(Duration::from_secs(1), failure).await.unwrap().unwrap();
+    // Removing the working alternate must retire the connection even though
+    // its first-choice address is unchanged. All remaining TLS attempts fail.
+    let mut posture = states[0].authority.load().posture.clone();
+    if let crate::authority::Posture::Verified(a) = &mut posture {
+        a.epoch += 1;
+        for member in &mut a.routing_view {
+            if let crate::authority::RoutingMember::ActiveBus { name, endpoints, .. } = member
+                && name == "beta" {
+                *endpoints = Some(vec![Endpoint { addr: failed_addr, transport: Tls }, Endpoint { addr: legacy_addr, transport: WsWg }]);
+            }
+        }
+    }
+    super::apply_observed_inventory_reload(&states[0], posture).await;
+    assert!(states[0].mesh.peer_context("beta").await.is_none());
+    assert!(states[0].mesh.send(selected, BusMessage::empty()).await.is_err());
     assert!(tokio::time::timeout(Duration::from_millis(100), legacy.accept()).await.is_err());
     for task in tasks { task.abort(); }
 }

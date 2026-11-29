@@ -760,8 +760,12 @@ impl MeshPeers {
         selection: Option<SelectedCandidates>,
     ) -> ReconcileReport {
         let mut state = self.state.write().await;
-        let (transports, candidates) =
-            selection.unwrap_or_else(|| (state.transports.clone(), HashMap::new()));
+        let (transports, candidates) = selection.unwrap_or_else(|| {
+            let candidates = state.candidates.iter()
+                .filter(|(name, _)| desired.get(*name) == state.desired.get(*name))
+                .map(|(name, candidates)| (name.clone(), candidates.clone())).collect();
+            (state.transports.clone(), candidates)
+        });
         // Older callers update D2 or endpoints only; they have no opinion on TLS.
         let tls_keys = tls_keys.unwrap_or_else(|| {
             if keys.is_some() {
@@ -781,7 +785,8 @@ impl MeshPeers {
                 }
                 Some(new_endpoint)
                     if new_endpoint != old_endpoint
-                        || transports.get(name) != state.transports.get(name) =>
+                        || transports.get(name) != state.transports.get(name)
+                        || candidates.get(name) != state.candidates.get(name) =>
                 {
                     report.endpoint_changed += 1;
                     reasons.insert(
