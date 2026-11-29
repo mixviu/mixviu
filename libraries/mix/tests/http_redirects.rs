@@ -72,6 +72,10 @@ impl Fixture {
                     let _ = stream.write_all(b"not HTTP\r\n\r\n");
                     continue;
                 }
+                if path == "/cut" {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\na");
+                    continue;
+                }
                 if path == "/delay" {
                     thread::sleep(Duration::from_millis(1200));
                 }
@@ -281,11 +285,17 @@ async fn redirect_edge_cases_and_failure_shapes() {
 
 #[tokio::test]
 async fn explicit_whole_call_timeouts_name_the_current_hop() {
-    for kind in [0, 2] {
+    for kind in 0..=2 {
         let server = Fixture::new(String::new());
         let hop = format!("{}/delay", server.url);
+        // The idle budget must exceed the whole-call cap for kind 1.
+        let call = if kind == 1 {
+            format!("http_request(\"GET\", \"{hop}\", nil, nil, {{max_redirects: 1, timeout: 1, idle_timeout: 2}})")
+        } else {
+            request(kind, "GET", &hop, "max_redirects: 1, timeout: 1")
+        };
         assert_failure(
-            &request(kind, "GET", &hop, "max_redirects: 1, timeout: 1"),
+            &call,
             "HTTP_TIMEOUT",
             &hop,
             0,
@@ -312,6 +322,26 @@ async fn explicit_idle_timeout_still_fires_after_a_redirect() {
             1,
         )
         .await;
+    }
+}
+
+#[tokio::test]
+async fn default_mid_body_failures_never_name_a_failed_hop() {
+    let server = Fixture::new(String::new());
+    for (kind, path, code) in [(0, "cut", "HTTP_BODY"), (1, "drip", "HTTP_IDLE_TIMEOUT"), (2, "cut", "HTTP_STREAM_CUT")] {
+        let call = request(kind, "GET", &format!("{}/{path}", server.url), "timeout: 2");
+        assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint($r.error_code)\nprint(contains(keys($r), \"failed_url\"))\n")).await, format!("0\n{code}\nfalse\n"));
+    }
+}
+
+#[tokio::test]
+async fn buffered_success_omits_bytes_received_on_both_paths() {
+    let server = Fixture::new(String::new());
+    for kind in [0, 1] {
+        for options in ["timeout: 2", "max_redirects: 1"] {
+            let call = request(kind, "GET", &format!("{}/end", server.url), options);
+            assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint(contains(keys($r), \"bytes_received\"))\n")).await, "200\nfalse\n");
+        }
     }
 }
 
@@ -417,18 +447,15 @@ async fn transport_failures_name_hop_and_errno() {
     );
     let server = Fixture::new(refused.clone());
     for kind in [0, 1] {
+        let call = request(kind, "GET", &format!("{}/target", server.url), "max_redirects: 1");
         assert_failure(
-            &request(
-                kind,
-                "GET",
-                &format!("{}/target", server.url),
-                "max_redirects: 1",
-            ),
+            &call,
             "HTTP_CONNECT",
             &refused,
             0,
         )
         .await;
+        assert_eq!(run(&format!("$r = {call}\nprint($r.os_errno)\n")).await, format!("{}\n", libc::ECONNREFUSED));
     }
     for url in [&refused, &format!("{}/target", server.url)] {
         let call = request(2, "GET", url, "max_redirects: 1");

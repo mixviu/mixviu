@@ -22,6 +22,14 @@ and is absent on success or when `max_redirects` is omitted.
 Existing `error` text is retained. `http_get_file` and `http_put_file` keep
 redirects disabled and do not accept `max_redirects`; they add `os_errno`
 where available.
+Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
+`HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
+`bytes_received`, and clear response headers; a rejected Location is diagnosed
+at the hop that supplied it, without attempting the rejected target.
+
+Buffered successes omit `bytes_received` on both sync and async paths;
+stream results and failure diagnostics retain it.
+
 See [HTTP](http.md) for the remaining request and transfer options.
 
 The **io** builtin category — read, write, walk, and stat the filesystem, plus
@@ -1755,8 +1763,3 @@ mix help              the full categorized builtin reference
 - [modules](functions.md) — `source` / `include` for loading `.mix` code (vs `load_data` for inert data)
 - [capabilities](capabilities.md) — the FsRead/FsWrite gating an embedder can apply to these builtins
 - [builtins index](builtins.md) · [mix repo](https://github.com/markc/mixos)
-
-Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
-`HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
-`bytes_received`, and clear response headers; a rejected Location is diagnosed
-at the hop that supplied it, without attempting the rejected target.

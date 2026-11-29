@@ -18,6 +18,14 @@ and is absent on success or when `max_redirects` is omitted. `os_errno` is inclu
 provides it. The existing error text stays unchanged. `http_get_file` and
 `http_put_file` keep redirects disabled and do not accept `max_redirects`.
 
+Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
+`HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
+`bytes_received`, and clear response headers; a rejected Location is diagnosed
+at the hop that supplied it, without attempting the rejected target.
+
+Buffered successes omit `bytes_received` on both sync and async paths;
+stream results and failure diagnostics retain it.
+
 ## Response streams and idle timeouts
 
 `http_get`, `http_post` and `http_request` accept `idle_timeout`: positive
@@ -744,8 +752,3 @@ a browser and a script, not a load. The moment the words "certificate",
 - [Bus messaging](bus.md) — in-mesh RPC (`send`/`emit`); HTTP is for the world *outside* the mesh
 - [the manual index](README.md) — every page in this manual
 - `mix what http_get` · `mix what http_post` · `mix what http_request` · `mix builtins system` · the [mix repo](https://github.com/markc/mixos)
-
-Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
-`HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
-`bytes_received`, and clear response headers; a rejected Location is diagnosed
-at the hop that supplied it, without attempting the rejected target.

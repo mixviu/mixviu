@@ -22011,8 +22011,8 @@ fn finalise_http_response(
             if map.contains_key("bytes_received") {
                 map.insert("bytes_received".into(), Value::Number(buf.len() as f64));
             }
-            let failed = map.get("final_url").cloned().unwrap_or(Value::Nil);
-            map.insert("failed_url".into(), failed);
+            // Only the explicit traversal's outcome normaliser names a
+            // failed hop; this finaliser also serves the default path.
             http_os_errno_into_map(map, &e);
             map.insert("status".into(), Value::Number(0.0));
             // A timeout while draining the body is a timeout, not a
@@ -22467,6 +22467,9 @@ fn http_dispatch_explicit(
     map.entry("error_code".into()).or_insert(Value::Nil);
     map.entry("error".into()).or_insert(Value::Nil);
     http_explicit_outcome(&mut map, &current);
+    if matches!(map.get("status"), Some(Value::Number(n)) if *n != 0.0) {
+        map.shift_remove("bytes_received");
+    }
     Value::map(map)
 }
 
