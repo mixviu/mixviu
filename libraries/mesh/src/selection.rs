@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Transport policy, independent of admission and frame policy.
-use std::net::{IpAddr, SocketAddr};
 use config::node::LegacyTransport;
 use mesh_trust::routing::{Endpoint, EndpointTransport};
+use std::net::{IpAddr, SocketAddr};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
@@ -21,19 +21,48 @@ pub fn select_endpoint(
     roster_fallback: bool,
 ) -> Result<Selection, &'static str> {
     let listed = endpoints.unwrap_or(&[]);
-    let tls: Vec<_> = listed.iter().filter(|e| e.transport == EndpointTransport::Tls).cloned().collect();
+    let tls: Vec<_> = listed
+        .iter()
+        .filter(|e| e.transport == EndpointTransport::Tls)
+        .cloned()
+        .collect();
     if local_tls_capable && !tls.is_empty() {
-        if !has_bus_tls_key { return Err("missing-bus-tls-key"); }
-        return Ok(Selection { candidates: tls, reason: "signed-tls".into() });
+        if !has_bus_tls_key {
+            return Err("missing-bus-tls-key");
+        }
+        return Ok(Selection {
+            candidates: tls,
+            reason: "signed-tls".into(),
+        });
     }
     let candidates = match endpoints {
-        None => vec![Endpoint { addr: SocketAddr::new(mesh_ip, noded_port), transport: EndpointTransport::WsWg }],
-        Some(list) => list.iter().filter(|e| e.transport == EndpointTransport::WsWg).cloned().collect(),
+        None => vec![Endpoint {
+            addr: SocketAddr::new(mesh_ip, noded_port),
+            transport: EndpointTransport::WsWg,
+        }],
+        Some(list) => list
+            .iter()
+            .filter(|e| e.transport == EndpointTransport::WsWg)
+            .cloned()
+            .collect(),
     };
-    if candidates.is_empty() { return Err("no-usable-endpoint"); }
-    if legacy == LegacyTransport::Refuse { return Err("legacy-refused"); }
-    let mut reason = if roster_fallback { "etc-roster-fallback" } else if endpoints.is_none() { "implicit-no-endpoints" } else { "signed-ws-wg" }.to_string();
-    if !tls.is_empty() { reason.push_str(";local-not-tls-capable"); }
+    if candidates.is_empty() {
+        return Err("no-usable-endpoint");
+    }
+    if legacy == LegacyTransport::Refuse {
+        return Err("legacy-refused");
+    }
+    let mut reason = if roster_fallback {
+        "etc-roster-fallback"
+    } else if endpoints.is_none() {
+        "implicit-no-endpoints"
+    } else {
+        "signed-ws-wg"
+    }
+    .to_string();
+    if !tls.is_empty() {
+        reason.push_str(";local-not-tls-capable");
+    }
     Ok(Selection { candidates, reason })
 }
 
@@ -57,14 +86,27 @@ pub fn reconcile_discovery(
 ) -> DiscoveryReconciliation {
     let mut result = DiscoveryReconciliation::default();
     for candidate in candidates {
-        let found = members.iter().find_map(|(name, endpoints, keys)| endpoints.iter()
-            .find(|e| e.transport == EndpointTransport::Tls && e.addr == candidate.address)
-            .map(|e| (name, e, keys)));
+        let found = members.iter().find_map(|(name, endpoints, keys)| {
+            endpoints
+                .iter()
+                .find(|e| e.transport == EndpointTransport::Tls && e.addr == candidate.address)
+                .map(|e| (name, e, keys))
+        });
         if let Some((name, endpoint, keys)) = found {
-            if candidate.key.as_ref().is_some_and(|key| !keys.contains(key)) { result.key_mismatches += 1; }
+            if candidate
+                .key
+                .as_ref()
+                .is_some_and(|key| !keys.contains(key))
+            {
+                result.key_mismatches += 1;
+            }
             let matched = (name.clone(), endpoint.clone());
-            if !result.matches.contains(&matched) { result.matches.push(matched); }
-        } else { result.dropped += 1; }
+            if !result.matches.contains(&matched) {
+                result.matches.push(matched);
+            }
+        } else {
+            result.dropped += 1;
+        }
     }
     result
 }
@@ -75,30 +117,70 @@ mod tests {
     use EndpointTransport::{Tls, WsWg};
     use LegacyTransport::{Allow, Refuse};
     fn ep(port: u16, transport: EndpointTransport) -> Endpoint {
-        Endpoint { addr: SocketAddr::new("192.0.2.2".parse().unwrap(), port), transport }
+        Endpoint {
+            addr: SocketAddr::new("192.0.2.2".parse().unwrap(), port),
+            transport,
+        }
     }
-    fn choose(endpoints: Option<&[Endpoint]>, capable: bool, legacy: LegacyTransport, key: bool) -> Result<Selection, &'static str> {
-        select_endpoint(endpoints, "192.0.2.2".parse().unwrap(), 4300, capable, legacy, key, false)
+    fn choose(
+        endpoints: Option<&[Endpoint]>,
+        capable: bool,
+        legacy: LegacyTransport,
+        key: bool,
+    ) -> Result<Selection, &'static str> {
+        select_endpoint(
+            endpoints,
+            "192.0.2.2".parse().unwrap(),
+            4300,
+            capable,
+            legacy,
+            key,
+            false,
+        )
     }
     #[test]
     fn legacy_matrix_and_signed_order() {
         for capable in [false, true] {
-            assert_eq!(choose(None, capable, Allow, false).unwrap().candidates, vec![ep(4300, WsWg)]);
+            assert_eq!(
+                choose(None, capable, Allow, false).unwrap().candidates,
+                vec![ep(4300, WsWg)]
+            );
             assert_eq!(choose(None, capable, Refuse, false), Err("legacy-refused"));
-            assert_eq!(choose(Some(&[]), capable, Allow, false), Err("no-usable-endpoint"));
+            assert_eq!(
+                choose(Some(&[]), capable, Allow, false),
+                Err("no-usable-endpoint")
+            );
         }
         let both = [ep(4400, Tls), ep(4200, WsWg), ep(4500, Tls)];
         for legacy in [Allow, Refuse] {
             let selected = choose(Some(&both), true, legacy, true).unwrap();
             assert_eq!(selected.candidates, vec![ep(4400, Tls), ep(4500, Tls)]);
-            assert_eq!(choose(Some(&both), true, legacy, false), Err("missing-bus-tls-key"));
+            assert_eq!(
+                choose(Some(&both), true, legacy, false),
+                Err("missing-bus-tls-key")
+            );
         }
         let selected = choose(Some(&both), false, Allow, true).unwrap();
         assert_eq!(selected.candidates, vec![ep(4200, WsWg)]);
         assert_eq!(selected.reason, "signed-ws-wg;local-not-tls-capable");
-        assert_eq!(choose(Some(&both), false, Refuse, true), Err("legacy-refused"));
-        assert_eq!(choose(Some(&[ep(4400, Tls)]), false, Allow, true), Err("no-usable-endpoint"));
-        let fallback = select_endpoint(None, "192.0.2.2".parse().unwrap(), 4300, false, Allow, false, true).unwrap();
+        assert_eq!(
+            choose(Some(&both), false, Refuse, true),
+            Err("legacy-refused")
+        );
+        assert_eq!(
+            choose(Some(&[ep(4400, Tls)]), false, Allow, true),
+            Err("no-usable-endpoint")
+        );
+        let fallback = select_endpoint(
+            None,
+            "192.0.2.2".parse().unwrap(),
+            4300,
+            false,
+            Allow,
+            false,
+            true,
+        )
+        .unwrap();
         assert_eq!(fallback.reason, "etc-roster-fallback");
         assert_eq!(fallback.candidates, vec![ep(4300, WsWg)]);
     }
@@ -108,20 +190,50 @@ mod tests {
         for admission in ["off", "observe", "enforce"] {
             for frame in ["off", "observe", "enforce"] {
                 let config: config::node::NodedConfig = serde_json::from_value(serde_json::json!({"admission": admission, "frame_policy": frame, "legacy_transport": "allow"})).unwrap();
-                assert_eq!(choose(None, false, config.legacy_transport.unwrap(), false).unwrap().candidates, vec![ep(4300, WsWg)]);
+                assert_eq!(
+                    choose(None, false, config.legacy_transport.unwrap(), false)
+                        .unwrap()
+                        .candidates,
+                    vec![ep(4300, WsWg)]
+                );
             }
         }
     }
 
     #[test]
     fn dns_requires_exact_signed_tls_location_and_ignores_txt_key() {
-        let members = vec![("beta".into(), vec![ep(4400, Tls), ep(4200, WsWg)], vec!["signed-key".into()])];
-        let candidate = DnsCandidate { address: ep(4400, Tls).addr, key: Some("signed-key".into()) };
+        let members = vec![(
+            "beta".into(),
+            vec![ep(4400, Tls), ep(4200, WsWg)],
+            vec!["signed-key".into()],
+        )];
+        let candidate = DnsCandidate {
+            address: ep(4400, Tls).addr,
+            key: Some("signed-key".into()),
+        };
         let valid = reconcile_discovery(&[candidate.clone()], &members);
-        let forged = reconcile_discovery(&[DnsCandidate { key: Some("forged".into()), ..candidate }], &members);
+        let forged = reconcile_discovery(
+            &[DnsCandidate {
+                key: Some("forged".into()),
+                ..candidate
+            }],
+            &members,
+        );
         assert_eq!(valid.matches, forged.matches);
         assert_eq!(forged.key_mismatches, 1);
-        let unknown = reconcile_discovery(&[DnsCandidate { address: ep(4999, Tls).addr, key: None }, DnsCandidate { address: ep(4200, WsWg).addr, key: None }], &members);
+        let unknown = reconcile_discovery(
+            &[
+                DnsCandidate {
+                    address: ep(4999, Tls).addr,
+                    key: None,
+                },
+                DnsCandidate {
+                    address: ep(4200, WsWg).addr,
+                    key: None,
+                },
+            ],
+            &members,
+        );
         assert_eq!(unknown.dropped, 2);
         assert!(unknown.matches.is_empty());
     }

@@ -986,10 +986,18 @@ async fn mesh_incoming_loop(
     }
 }
 
-fn validate_legacy_listeners(legacy: config::node::LegacyTransport, listeners: &[(std::net::SocketAddr, bool)]) -> Result<()> {
-    let plain_address = listeners.iter().find_map(|(addr, encrypted)| (!encrypted && !addr.ip().is_loopback()).then_some(addr));
-    anyhow::ensure!(legacy != config::node::LegacyTransport::Refuse || plain_address.is_none(),
-        "noded.legacy_transport=refuse disallows non-TLS listener {}", plain_address.map(|a| a.to_string()).unwrap_or_default());
+fn validate_legacy_listeners(
+    legacy: config::node::LegacyTransport,
+    listeners: &[(std::net::SocketAddr, bool)],
+) -> Result<()> {
+    let plain_address = listeners
+        .iter()
+        .find_map(|(addr, encrypted)| (!encrypted && !addr.ip().is_loopback()).then_some(addr));
+    anyhow::ensure!(
+        legacy != config::node::LegacyTransport::Refuse || plain_address.is_none(),
+        "noded.legacy_transport=refuse disallows non-TLS listener {}",
+        plain_address.map(|a| a.to_string()).unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -1000,11 +1008,22 @@ mod legacy_listener_tests {
     fn refuse_rejects_only_plain_non_loopback_listeners() {
         use config::node::LegacyTransport::{Allow, Refuse};
         let public = "192.0.2.1:4200".parse().unwrap();
-        let error = validate_legacy_listeners(Refuse, &[(public, false)]).unwrap_err().to_string();
+        let error = validate_legacy_listeners(Refuse, &[(public, false)])
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("noded.legacy_transport") && error.contains("192.0.2.1:4200"));
         assert!(validate_legacy_listeners(Refuse, &[(public, true)]).is_ok());
         assert!(validate_legacy_listeners(Allow, &[(public, false)]).is_ok());
-        assert!(validate_legacy_listeners(Refuse, &[("127.0.0.1:4200".parse().unwrap(), false), ("[::1]:4200".parse().unwrap(), false)]).is_ok());
+        assert!(
+            validate_legacy_listeners(
+                Refuse,
+                &[
+                    ("127.0.0.1:4200".parse().unwrap(), false),
+                    ("[::1]:4200".parse().unwrap(), false)
+                ]
+            )
+            .is_ok()
+        );
     }
 }
 
@@ -1151,8 +1170,27 @@ async fn serve(
     let tls_refusals = Arc::new(crate::tls_ingress::Refusals::default());
     let listeners = bind_tcp_listeners(&listen, network.listen.as_deref(), bound).await?;
     let legacy = network.legacy_transport.unwrap_or_default();
-    validate_legacy_listeners(legacy, &listeners.iter().map(|(tcp, encrypted)| Ok((tcp.local_addr()?, *encrypted))).collect::<std::io::Result<Vec<_>>>()?)?;
-    tracing::info!(event = "transport.legacy", legacy_transport = if legacy == config::node::LegacyTransport::Allow { "allow" } else { "refuse" }, source = if network.legacy_transport.is_some() { "configured" } else { "default" }, tls_capable = tls.is_some());
+    validate_legacy_listeners(
+        legacy,
+        &listeners
+            .iter()
+            .map(|(tcp, encrypted)| Ok((tcp.local_addr()?, *encrypted)))
+            .collect::<std::io::Result<Vec<_>>>()?,
+    )?;
+    tracing::info!(
+        event = "transport.legacy",
+        legacy_transport = if legacy == config::node::LegacyTransport::Allow {
+            "allow"
+        } else {
+            "refuse"
+        },
+        source = if network.legacy_transport.is_some() {
+            "configured"
+        } else {
+            "default"
+        },
+        tls_capable = tls.is_some()
+    );
     let (listen, listener_port, wg_bound) =
         legacy_listener_posture(&listen, explicit_listen, &listeners, &mesh_addr)?;
     let mut unix_listener = match unix_socket.as_deref() {
@@ -2213,7 +2251,21 @@ async fn reconcile_transport_authority(
         crate::authority::Posture::Verified(a) => Some((authority.keys.clone(), a.mesh.clone())),
         _ => None,
     };
-    mesh.reconcile_selected(authority.routes.peers().cloned().map(|p| { let candidates = p.dial_candidates(); (p.into_peer(), candidates) }).collect(), authority.revision(), keys, authority.tls_keys.clone()).await
+    mesh.reconcile_selected(
+        authority
+            .routes
+            .peers()
+            .cloned()
+            .map(|p| {
+                let candidates = p.dial_candidates();
+                (p.into_peer(), candidates)
+            })
+            .collect(),
+        authority.revision(),
+        keys,
+        authority.tls_keys.clone(),
+    )
+    .await
 }
 
 const RELOAD_TEARDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
