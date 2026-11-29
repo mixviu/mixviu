@@ -30,7 +30,7 @@ $state.upgrade_armed = false
 $state.upgrade_delay = 1
 $state.upgrade_seq = 0
 $state.upgrade_boot = true
-$upgrade_flight = {active:false, rerun:false}
+$upgrade_flight = {active:false, rerun:false, generation:0}
 $state.upgrade_delays = $loader.upgrade_delays(env("MIX_VIUD_SCENES_UPGRADE_DELAYS", "[1,2,4,8,16,32,64]"))
 $state.editor_diagnostics_armed = false
 $state.editor_activation_armed = false
@@ -111,6 +111,7 @@ fn wake_upgrade($s)
   -- Separate from the state copy returned by upgrade(). Plain handlers hold
   -- Mix's writer permit across RPCs; retain this guard if a caller requests
   -- another pass from inside an upgrade hook as well.
+  $upgrade_flight.generation = $upgrade_flight.generation + 1
   if $upgrade_flight.active then
     $upgrade_flight.rerun = true
     return $s
@@ -172,12 +173,13 @@ on scenes.upgrade.retry
   if not $state.upgrade_boot and not $state.host_live then return end
   $upgrade_flight.active = true
   $seq = $state.upgrade_seq
+  $flight_generation = $upgrade_flight.generation
   try
     $boot = $state.upgrade_boot
     $state.upgrade_boot = false
     $next = $loader.upgrade($state, not $boot)
     -- Never commit a result whose initiating generation has been retired.
-    if $state.upgrade_seq == $seq then $state = $next end
+    if $state.upgrade_seq == $seq and $upgrade_flight.generation == $flight_generation then $state = $next end
   catch $message, $error
     -- Commit the read guard on the surviving state: the failed call's copy
     -- was discarded. A later command must not persist stale desired state

@@ -48,16 +48,16 @@ fn traced_upgrade($s, $retry = false)
   $trace.calls = $trace.calls + 1
   $trace.depth = $trace.depth + 1
   $trace.max = max($trace.max, $trace.depth)
-  if $trace.hook then
+  $retired = $trace.hook
+  if $retired then
     $trace.hook = false
     -- Three registration requests during the call coalesce outside $state.
     for $i = 1 to 3 $state = wake_upgrade($state) end
-    -- Retire the initiating generation to exercise the post-call fence,
-    -- even though real writer-serialised registry dispatch cannot do so.
-    $state.upgrade_seq = $state.upgrade_seq + 1
-    $state.flight_stamp = "new registration"
   end
-  try return $real_upgrade($s, $retry)
+  try
+    $out = $real_upgrade($s, $retry)
+    if $retired then $out.flight_stamp = "stale result" end
+    return $out
   finally $trace.depth = $trace.depth - 1 end
 end
 $loader.upgrade = fn($s,$retry=false) = traced_upgrade($s,$retry)
@@ -71,6 +71,7 @@ on fixture.arm
 end
 on fixture.hook
   $trace.hook = true
+  $state.flight_stamp = "new registration"
   reply(0, "{}")
 end
 on fixture.transport
