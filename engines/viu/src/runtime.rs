@@ -774,8 +774,13 @@ mod baseline_tests {
 }
 
 async fn scenes_snapshot(client: &bus::SupervisedClient, scenes: &str) -> Option<Value> {
-    tokio::time::timeout(Duration::from_secs(1), client.call(scenes, "scenes.list", json!({})))
-        .await.ok()?.ok()
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        client.call(scenes, "scenes.list", json!({})),
+    )
+    .await
+    .ok()?
+    .ok()
 }
 
 async fn worker_connected(
@@ -1405,14 +1410,32 @@ mod idle_tests {
             )
             .await
             .unwrap();
-        let refresh = tokio::time::timeout(Duration::from_secs(1), requests.recv()).await.unwrap().unwrap();
+        let refresh = tokio::time::timeout(Duration::from_secs(1), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(refresh.command, "scenes.list");
         // The authority may be slow too: commands still receive replies while
         // this refresh is outstanding on the existing connection.
-        let reply = tokio::time::timeout(Duration::from_millis(500), scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"}))).await.unwrap();
+        let reply = tokio::time::timeout(
+            Duration::from_millis(500),
+            scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
+        )
+        .await
+        .unwrap();
         assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
-        scenes.respond_parts(refresh.generation, &refresh.from, &refresh.command, refresh.id.as_deref(), 0,
-            &json!({"scenes":[{"name":"panel","diagnostic":{"message":"late error"}}]}).to_string()).await.unwrap();
+        scenes
+            .respond_parts(
+                refresh.generation,
+                &refresh.from,
+                &refresh.command,
+                refresh.id.as_deref(),
+                0,
+                &json!({"scenes":[{"name":"panel","diagnostic":{"message":"late error"}}]})
+                    .to_string(),
+            )
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             while !state.lock().unwrap().errors.contains_key("panel") {
                 tokio::time::sleep(Duration::from_millis(10)).await;
