@@ -146,7 +146,11 @@ async fn instance_candidates(
     Ok(candidates)
 }
 
-async fn resolve(resolver: &impl Lookup, domain: &str, pass: &mut DiscoveryPass) -> anyhow::Result<()> {
+async fn resolve(
+    resolver: &impl Lookup,
+    domain: &str,
+    pass: &mut DiscoveryPass,
+) -> anyhow::Result<()> {
     let ptr = bounded(
         resolver,
         &format!("_mixbus._tcp.{domain}."),
@@ -188,7 +192,12 @@ async fn candidates_with<R: Lookup>(
             return failure;
         }
     };
-    match tokio::time::timeout(Duration::from_secs(10), resolve(&resolver, domain, &mut failure)).await {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        resolve(&resolver, domain, &mut failure),
+    )
+    .await
+    {
         Ok(Ok(())) => failure,
         Ok(Err(_)) => {
             failure.candidates.clear();
@@ -342,13 +351,25 @@ mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(10));
         let mut slow = Fixture::normal();
         slow.delay = Duration::from_millis(1900);
-        slow.txt(vec!["txtvers=1".into(), "proto=ws".into(), "path=/ws".into()]);
+        slow.txt(vec![
+            "txtvers=1".into(),
+            "proto=ws".into(),
+            "path=/ws".into(),
+        ]);
         for name in ["gamma", "delta"] {
-            slow.records.get_mut(&(format!("_mixbus._tcp.{DOMAIN}."), RecordType::PTR)).unwrap()
-                .push(RData::PTR(PTR(Name::from_ascii(format!("{name}._mixbus._tcp.{DOMAIN}.")).unwrap())));
+            slow.records
+                .get_mut(&(format!("_mixbus._tcp.{DOMAIN}."), RecordType::PTR))
+                .unwrap()
+                .push(RData::PTR(PTR(Name::from_ascii(format!(
+                    "{name}._mixbus._tcp.{DOMAIN}."
+                ))
+                .unwrap())));
         }
         let pass = candidates_with(Some(DOMAIN), || Ok(slow)).await;
-        assert_eq!(pass.drops["proto"], 1, "timeout retains prior reason counts");
+        assert_eq!(
+            pass.drops["proto"], 1,
+            "timeout retains prior reason counts"
+        );
         assert_eq!(pass.drops["aggregate-timeout"], 1);
     }
 
