@@ -49,6 +49,27 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn set_members(&self, members: Value) {
+        let mut envelope = SignedInventory::parse(&std::fs::read(&self.signed).unwrap()).unwrap();
+        envelope.payload.members = members;
+        envelope.signatures[0].sig = B64.encode(
+            SigningKey::from_bytes(&[7; 32])
+                .sign(&envelope.payload.canonical_bytes())
+                .to_bytes(),
+        );
+        std::fs::write(&self.signed, serde_json::to_vec(&envelope).unwrap()).unwrap();
+    }
+
+    fn verify_json(&self) -> Output {
+        run(&strings(&[
+            "verify",
+            self.signed.to_str().unwrap(),
+            "--genesis-pub",
+            self.genesis_pub.to_str().unwrap(),
+            "--json",
+        ]))
+    }
+
     fn new() -> Self {
         Self::with_recovery_generation(None)
     }
@@ -385,6 +406,78 @@ fn signed_endpoints_survive_verify_and_hostname_refuses() {
             assert_eq!(json_stdout(&output)["members"][0]["endpoints"], endpoints);
         }
     }
+}
+
+#[test]
+fn discovery_selects_keys_and_preserves_member_and_endpoint_order() {
+    let fixture = Fixture::new();
+    let d2 = B64.encode([10; 32]);
+    let first = B64.encode([12; 32]);
+    let second = B64.encode([11; 32]);
+    let endpoints = json!([
+        {"addr":"198.51.100.5:4400","transport":"tls"},
+        {"addr":"192.0.2.5:4500","transport":"ws-wg"}
+    ]);
+    let mut members = json!([
+        {"name":"alpha","mesh_ip":"192.0.2.5","bus":true,"status":"active",
+         "credentials":[{"kind":"d2","pubkey":d2,"from_epoch":7}]},
+        {"name":"beta","mesh_ip":"192.0.2.6","bus":false,"status":"active",
+         "endpoints":[],"credentials":[
+            {"kind":"bus-tls","pubkey":first,"from_epoch":1,"until_epoch":8},
+            {"kind":"bus-tls","pubkey":B64.encode([13;32]),"from_epoch":1,"until_epoch":7},
+            {"kind":"bus-tls","pubkey":second,"from_epoch":7,"until_epoch":null},
+            {"kind":"bus-tls","pubkey":B64.encode([14;32]),"from_epoch":8},
+            {"kind":"bus-tls","pubkey":B64.encode([15;32]),"from_epoch":1,"until_epoch":6}
+         ]},
+        {"name":"retired","status":"tombstoned","endpoints":[],
+         "credentials":[{"kind":"d2","pubkey":d2,"from_epoch":1},
+                        {"kind":"bus-tls","pubkey":first,"from_epoch":1}]}
+    ]);
+    fixture.set_members(members.clone());
+    let output = fixture.verify_json();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report = json_stdout(&output);
+    assert_eq!(report["discovery"], json!([
+        {"name":"alpha","bus":true,"status":"active","d2_keys":[d2],"bus_tls_keys":[],"endpoints":null},
+        {"name":"beta","bus":false,"status":"active","d2_keys":[],"bus_tls_keys":[first,second],"endpoints":[]},
+        {"name":"retired","bus":null,"status":"tombstoned","d2_keys":[d2],"bus_tls_keys":[first],"endpoints":[]}
+    ]));
+    members[0]["endpoints"] = endpoints.clone();
+    fixture.set_members(members.clone());
+    let output = fixture.verify_json();
+    assert!(output.status.success());
+    assert_eq!(json_stdout(&output)["discovery"][0]["endpoints"], endpoints);
+    members[0]["endpoints"] = json!([{"addr":"node.example.org:4400","transport":"tls"}]);
+    fixture.set_members(members);
+    let output = fixture.verify_json();
+    assert!(!output.status.success());
+    let report = json_stdout(&output);
+    assert_eq!(report["error"]["code"], "endpoints_invalid");
+    assert!(report["error"]["message"].as_str().unwrap().contains("alpha"));
+}
+
+#[test]
+fn discovery_is_additive_to_the_v1_report() {
+    let fixture = Fixture::new();
+    let envelope = SignedInventory::parse(&std::fs::read(&fixture.signed).unwrap()).unwrap();
+    let output = fixture.verify_json();
+    assert!(output.status.success());
+    let mut report = json_stdout(&output);
+    assert!(report.as_object_mut().unwrap().remove("discovery").is_some());
+    // Every original report field, including the complete routing view, stays
+    // byte-for-byte identical when serialised with the same JSON encoder.
+    let original = json!({
+        "ok":true,"format":"cosmix-mesh-sign.verify.v1","epoch":7,
+        "mesh":"example.internal","schema_version":1,
+        "recovery_generation":0,"payload_recovery_generation":null,
+        "via_recovery":false,"verified_by":["genesis"],
+        "canonical_blake3":envelope.payload.canonical_blake3(),
+        "authoring_blake3":envelope.payload.authoring_blake3(),"member_count":1,
+        "routing_view":{"valid":true,"members":[{
+            "class":"active-bus","name":"alpha","mesh_ip":"192.0.2.5","noded_port":4300
+        }]}
+    });
+    assert_eq!(serde_json::to_vec(&report).unwrap(), serde_json::to_vec(&original).unwrap());
 }
 
 #[test]
