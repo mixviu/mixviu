@@ -993,6 +993,21 @@ fn validate_legacy_listeners(legacy: config::node::LegacyTransport, listeners: &
     Ok(())
 }
 
+#[cfg(test)]
+mod legacy_listener_tests {
+    use super::*;
+    #[test]
+    fn refuse_rejects_only_plain_non_loopback_listeners() {
+        use config::node::LegacyTransport::{Allow, Refuse};
+        let public = "192.0.2.1:4200".parse().unwrap();
+        let error = validate_legacy_listeners(Refuse, &[(public, false)]).unwrap_err().to_string();
+        assert!(error.contains("noded.legacy_transport") && error.contains("192.0.2.1:4200"));
+        assert!(validate_legacy_listeners(Refuse, &[(public, true)]).is_ok());
+        assert!(validate_legacy_listeners(Allow, &[(public, false)]).is_ok());
+        assert!(validate_legacy_listeners(Refuse, &[("127.0.0.1:4200".parse().unwrap(), false), ("[::1]:4200".parse().unwrap(), false)]).is_ok());
+    }
+}
+
 async fn bind_tcp_listeners(
     legacy: &str,
     configured: Option<&[config::node::NodedListener]>,
@@ -5351,6 +5366,7 @@ async fn handle_noded_command(
             meta.insert("refusal_totals".into(), refusal_totals());
             meta.insert("tls_inbound".into(), state.tls_refusals.snapshot());
             meta.insert("tls_dial".into(), mesh::tls::DIAL_REFUSALS.snapshot());
+            meta.insert("peers".into(), serde_json::Value::Array(state.authority.load().routes.peers().map(|peer| serde_json::json!({ "name": peer.name(), "selected_endpoint": peer.endpoint_info() })).collect()));
             meta.insert(
                 "tls_sessions_per_member".into(),
                 serde_json::json!(

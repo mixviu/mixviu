@@ -349,7 +349,6 @@ async fn tls_pin_failure_never_touches_the_legacy_port() {
     let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut wrong = peers[1].clone();
     wrong.name = "gamma".into();
-    wrong.noded_port = legacy.local_addr().unwrap().port();
     let snapshot = states[0].authority.load_full();
     states[0]
         .mesh

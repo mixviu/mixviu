@@ -717,7 +717,7 @@ impl MeshPeers {
         selection: Option<(HashMap<String, mesh_trust::routing::EndpointTransport>, HashMap<String, Vec<mesh_trust::routing::Endpoint>>)>,
     ) -> ReconcileReport {
         let mut state = self.state.write().await;
-        let (transports, candidates) = selection.unwrap_or_else(|| (state.transports.clone(), state.candidates.clone()));
+        let (transports, candidates) = selection.unwrap_or_else(|| (state.transports.clone(), HashMap::new()));
         // Older callers update D2 or endpoints only; they have no opinion on TLS.
         let tls_keys = tls_keys.unwrap_or_else(|| {
             if keys.is_some() {
@@ -2435,6 +2435,28 @@ mod tests {
             &mesh.cached_connection(&original).await.unwrap(),
             &connection
         ));
+    }
+
+    #[tokio::test]
+    async fn transport_change_at_same_address_retires_link_and_refusal_removes_it() {
+        use mesh_trust::routing::{Endpoint, EndpointTransport::{Tls, WsWg}};
+        let mesh = test_mesh();
+        let plain = PeerConfig { name: "beta".into(), mesh_ip: "192.0.2.2".parse().unwrap(), noded_port: 4200, transport: Some(WsWg) };
+        let endpoint = |transport| Endpoint { addr: plain.noded_addr(), transport };
+        mesh.reconcile_selected(vec![(plain.clone(), vec![endpoint(WsWg)])], AuthorityRevision::default(), None, Default::default()).await;
+        let connection = test_connection(plain.noded_addr());
+        mesh.state.write().await.connections.insert(plain.name.clone(), connection.clone());
+        let secure = PeerConfig { transport: Some(Tls), ..plain.clone() };
+        let report = mesh.reconcile_selected(vec![(secure.clone(), vec![endpoint(Tls)])], AuthorityRevision::default(), None, Default::default()).await;
+        assert_eq!(report.endpoint_changed, 1);
+        assert_eq!(report.connections_retired[0].reason, ConnectionRetireReason::EndpointChanged { replacement: plain.noded_addr() });
+        assert!(!connection.connected.load(Ordering::Acquire));
+        assert!(mesh.ensure_connected(&plain).await.is_err(), "stale plain selection is fenced");
+        let connection = test_connection(secure.noded_addr());
+        mesh.state.write().await.connections.insert(secure.name.clone(), connection.clone());
+        let report = mesh.reconcile_selected(vec![], AuthorityRevision::default(), None, Default::default()).await;
+        assert_eq!(report.connections_retired[0].reason, ConnectionRetireReason::Removed);
+        assert!(mesh.ensure_connected(&secure).await.is_err());
     }
 
     #[tokio::test]

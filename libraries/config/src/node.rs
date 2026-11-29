@@ -280,7 +280,7 @@ pub struct NodedConfig {
     pub mesh_config: Option<String>,
     /// SPEC 13 §9a D2 admission posture (off | observe | enforce). Default off.
     pub admission: AdmissionMode,
-    #[serde(deserialize_with = "legacy_transport")]
+    #[serde(deserialize_with = "legacy_transport", skip_serializing_if = "Option::is_none")]
     pub legacy_transport: Option<LegacyTransport>,
     pub discovery_domain: Option<String>,
 }

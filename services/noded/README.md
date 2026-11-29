@@ -1,5 +1,35 @@
 # noded
 
+`noded.legacy_transport` accepts `"allow"` (the default) or `"refuse"`.
+It is fixed until restart and independent of admission and frame policy.
+With `refuse`, a non-TLS TCP listener on a non-loopback address prevents
+startup, including the legacy single listen bind.
+
+Outbound transport comes from accepted signed inventory endpoints. A node
+with a configured, successfully prepared TLS listener prefers the peer's
+`tls` endpoints in signed order and requires its current signed `bus-tls`
+credential. TLS failures retry TLS only; they never fall back to plain
+WebSockets. Otherwise `allow` permits signed `ws-wg` endpoints. Only an
+absent endpoints field permits an implicit `mesh_ip:noded_port` legacy
+endpoint; an explicit empty list permits none. Unverified startup uses the
+roster address under the same legacy setting. The obsolete roster
+`tls_port` key is ignored.
+
+`noded.discovery_domain` is optional and has no default. For example,
+`discovery_domain: "mesh.example.org"` enables bounded DNS-SD lookups of
+`_mixbus._tcp.mesh.example.org`: PTR instances, SRV locations, TXT metadata,
+then address records. Only TLS locations matching a signed TLS endpoint
+may be selected. TXT keys are diagnostic evidence only, never identity or
+admission authority. Unknown locations are dropped and counted in the
+reconciliation diagnostic. Missing configuration performs no lookup; DNS
+failure preserves inventory endpoints. Discovery and selection run at boot
+and on accepted inventory reloads. A changed address or transport retires
+the old link; losing the last usable endpoint removes it.
+
+`noded.peers` adds `selected_endpoint` to each peer, with `address`,
+`transport` and `source` (`inventory` or `dns`). `noded.info` exposes the
+same entries under `meta.peers`.
+
 ## Broker naming reservations
 
 Ordinary registrations cannot claim `noded`, `noded-*`, `log`,
