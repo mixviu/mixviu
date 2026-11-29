@@ -986,6 +986,19 @@ async fn mesh_incoming_loop(
     }
 }
 
+fn validate_configured_legacy_listeners(
+    legacy: config::node::LegacyTransport,
+    listen: &str,
+    configured: Option<&[config::node::NodedListener]>,
+) -> Result<()> {
+    let addresses = match configured {
+        Some(entries) => entries.iter().map(|e| (e.addr, e.tls)).collect(),
+        // Host names are resolved at bind time and checked again afterwards.
+        None => listen.parse().ok().map(|addr| vec![(addr, false)]).unwrap_or_default(),
+    };
+    validate_legacy_listeners(legacy, &addresses)
+}
+
 fn validate_legacy_listeners(
     legacy: config::node::LegacyTransport,
     listeners: &[(std::net::SocketAddr, bool)],
@@ -1014,6 +1027,10 @@ mod legacy_listener_tests {
         assert!(error.contains("noded.legacy_transport") && error.contains("192.0.2.1:4200"));
         assert!(validate_legacy_listeners(Refuse, &[(public, true)]).is_ok());
         assert!(validate_legacy_listeners(Allow, &[(public, false)]).is_ok());
+        assert!(validate_configured_legacy_listeners(Refuse, "192.0.2.1:4200", None).unwrap_err().to_string().contains("noded.legacy_transport"));
+        let entries = [config::node::NodedListener { addr: public, tls: false }];
+        assert!(validate_configured_legacy_listeners(Refuse, "127.0.0.1:0", Some(&entries)).is_err());
+        assert!(validate_configured_legacy_listeners(Allow, "127.0.0.1:0", Some(&entries)).is_ok());
         assert!(
             validate_legacy_listeners(
                 Refuse,
@@ -1152,7 +1169,9 @@ async fn serve(
         crate::authority::Posture::Verified(a) => (true, a.epoch),
         crate::authority::Posture::Unverified { .. } => (false, 0),
     };
-    let network = network.unwrap_or_default();
+    let mut network = network.unwrap_or_default();
+    network.discovery_domain = crate::discovery::validate_domain(network.discovery_domain)?;
+    validate_configured_legacy_listeners(network.legacy_transport.unwrap_or_default(), &listen, network.listen.as_deref())?;
     let explicit_listen = network.listen.is_some();
     let tls_configured = network
         .listen
@@ -1226,7 +1245,7 @@ async fn serve(
         listener_port,
         etc_roster.as_ref(),
     );
-    initial_authority.select(tls.is_some(), legacy);
+    initial_authority.select_config(tls.is_some(), &network);
     initial_authority.discovery_domain = network.discovery_domain.clone();
     initial_authority.discover().await;
     anyhow::ensure!(

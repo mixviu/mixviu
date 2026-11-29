@@ -11,13 +11,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
-#[cfg(test)]
 use std::net::SocketAddr;
 
 use anyhow::Result;
 use mesh::PeerConfig;
 
 use crate::authority::{Posture, RoutingMember};
+
+type RefusalLogs = HashMap<(String, String), mesh::DiagnosticLog>;
+static REFUSALS: std::sync::LazyLock<std::sync::Mutex<RefusalLogs>> = std::sync::LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RouteSource {
@@ -41,14 +43,14 @@ impl RouteSource {
 pub(crate) struct RouteTarget {
     peer: PeerConfig,
     selection: Option<mesh::selection::Selection>,
-    dns: bool,
+    dns: Vec<SocketAddr>,
 }
 
 impl RouteTarget {
     fn signed(name: &str, mesh_ip: IpAddr, noded_port: u16) -> Self {
         Self {
             selection: None,
-            dns: false,
+            dns: Vec::new(),
             peer: PeerConfig {
                 transport: None,
                 name: name.to_string(),
@@ -62,7 +64,7 @@ impl RouteTarget {
         Self {
             peer: peer.clone(),
             selection: None,
-            dns: false,
+            dns: Vec::new(),
         }
     }
 
@@ -72,7 +74,7 @@ impl RouteTarget {
 
     pub(crate) fn endpoint_info(&self) -> serde_json::Value {
         let peer = self.clone().into_peer();
-        serde_json::json!({ "address": peer.noded_addr(), "transport": peer.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg), "source": if self.dns { "dns" } else { "inventory" } })
+        serde_json::json!({ "address": peer.noded_addr(), "transport": peer.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg), "source": if self.dns.contains(&peer.noded_addr()) { "dns" } else { "inventory" } })
     }
 
     pub(crate) fn dial_candidates(&self) -> Vec<mesh_trust::routing::Endpoint> {
@@ -236,6 +238,7 @@ pub(crate) fn local_eligibility(view: &[RoutingMember], canonical_node: &str) ->
 /// classification, and both inventory-reporting commands.
 #[derive(Debug, Clone)]
 pub(crate) struct RoutingAuthority {
+    canonical_node: String,
     pub(crate) discovery_domain: Option<String>,
     pub(crate) keys: mesh_trust::identity::KeyAuthority,
     pub(crate) tls_keys: std::sync::Arc<mesh_trust::identity::TlsAuthority>,
@@ -245,12 +248,19 @@ pub(crate) struct RoutingAuthority {
 }
 
 impl RoutingAuthority {
+    pub(crate) fn select_config(&mut self, tls_capable: bool, config: &config::node::NodedConfig) {
+        self.select(tls_capable, config.legacy_transport.unwrap_or_default());
+    }
     pub(crate) async fn discover(&mut self) {
-        let candidates = crate::discovery::candidates(self.discovery_domain.as_deref()).await;
-        self.reconcile_discovery(&candidates);
+        let pass = crate::discovery::candidates(self.discovery_domain.as_deref()).await;
+        let reconciled = self.reconcile_discovery(&pass.candidates);
+        pass.diagnose(reconciled.dropped, reconciled.key_mismatches);
     }
 
-    pub(crate) fn reconcile_discovery(&mut self, candidates: &[mesh::selection::DnsCandidate]) {
+    pub(crate) fn reconcile_discovery(&mut self, candidates: &[mesh::selection::DnsCandidate]) -> mesh::selection::DiscoveryReconciliation {
+        for target in self.routes.peers.values_mut() {
+            target.dns.clear();
+        }
         let members = self
             .routes
             .peers
@@ -277,20 +287,10 @@ impl RoutingAuthority {
             })
             .collect::<Vec<_>>();
         let reconciled = mesh::selection::reconcile_discovery(candidates, &members);
-        tracing::info!(
-            dropped = reconciled.dropped,
-            key_mismatches = reconciled.key_mismatches,
-            "DNS-SD reconciliation"
-        );
-        for (name, endpoint) in reconciled.matches {
-            if let Some(target) = self.routes.peers.get_mut(&name) {
-                if target.dns {
-                    continue;
-                }
-                let selection = target.selection.as_mut().expect("selected member");
-                selection.candidates.retain(|e| e != &endpoint);
-                selection.candidates.insert(0, endpoint);
-                target.dns = true;
+        for (name, endpoint) in &reconciled.matches {
+            if let Some(target) = self.routes.peers.get_mut(name) {
+                // DNS annotates provenance only; signed candidates never change.
+                target.dns.push(endpoint.addr);
             }
         }
         static SELECTIONS: std::sync::LazyLock<
@@ -306,16 +306,16 @@ impl RoutingAuthority {
             info["reason"] = serde_json::json!(selection.reason);
             if logged.get(name) != Some(&info) {
                 let endpoint = &selection.candidates[0];
-                tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = selection.reason, source = if target.dns { "dns" } else { "inventory" }, "selected routed address");
+                tracing::info!(peer = name, address = %endpoint.addr, transport = ?endpoint.transport, reason = selection.reason, source = if target.dns.contains(&endpoint.addr) { "dns" } else { "inventory" }, "selected routed address");
                 logged.insert(name.clone(), info);
             }
         }
+        reconciled
     }
 
     pub(crate) fn select(&mut self, tls_capable: bool, legacy: config::node::LegacyTransport) {
-        static REFUSALS: std::sync::LazyLock<
-            std::sync::Mutex<HashMap<String, mesh::DiagnosticLog>>,
-        > = std::sync::LazyLock::new(Default::default);
+        let mut logs = REFUSALS.lock().expect("selection diagnostics poisoned");
+        logs.retain(|(node, peer), _| node != &self.canonical_node || self.routes.peers.contains_key(peer));
         let verified = match &self.posture {
             Posture::Verified(a) => Some(a),
             _ => None,
@@ -353,9 +353,8 @@ impl RoutingAuthority {
                 }
                 Err(class) => {
                     mesh::tls::DIAL_REFUSALS.record_policy(class);
-                    let mut logs = REFUSALS.lock().expect("selection diagnostics poisoned");
                     if let Some((count, total)) = logs
-                        .entry(name.clone())
+                        .entry((self.canonical_node.clone(), name.clone()))
                         .or_default()
                         .record(std::time::Instant::now())
                     {
@@ -433,6 +432,7 @@ impl RoutingAuthority {
             Posture::Unverified { .. } => Default::default(),
         });
         Self {
+            canonical_node: canonical_node.to_owned(),
             discovery_domain: None,
             keys,
             tls_keys,
@@ -539,6 +539,64 @@ mod tests {
         active_at(name, ip, DEFAULT_NODED_PORT)
     }
 
+    fn tls_test_authority() -> RoutingAuthority {
+        use base64::Engine as _;
+        use mesh_trust::routing::{Endpoint, EndpointTransport::{Tls, WsWg}};
+        let mut beta = active("beta", "192.0.2.2");
+        if let RoutingMember::ActiveBus { endpoints, .. } = &mut beta {
+            *endpoints = Some(vec![Endpoint { addr: "192.0.2.2:4400".parse().unwrap(), transport: Tls }, Endpoint { addr: "192.0.2.2:4500".parse().unwrap(), transport: Tls }, Endpoint { addr: "192.0.2.2:4200".parse().unwrap(), transport: WsWg }]);
+        }
+        let mut posture = accepted(vec![active("alpha", "192.0.2.1"), beta]);
+        if let Posture::Verified(a) = &mut posture {
+            a.members_full.insert("beta".into(), serde_json::json!({"status":"active", "bus":true, "credentials":[{"kind":"bus-tls", "pubkey":base64::engine::general_purpose::STANDARD.encode([7;32]), "from_epoch":1}]}));
+        }
+        RoutingAuthority::new(posture, "alpha", "192.0.2.1", 4200, &[])
+    }
+
+    #[test]
+    fn routing_selection_is_independent_of_admission_and_frame_policy_configs() {
+        for capable in [false, true] {
+            for legacy in ["allow", "refuse"] {
+                let mut expected = None;
+                for admission in ["off", "observe", "enforce"] {
+                    for frame in ["off", "observe", "enforce"] {
+                        let config: config::node::NodedConfig = serde_json::from_value(serde_json::json!({"admission": admission, "frame_policy": frame, "legacy_transport": legacy})).unwrap();
+                        assert_eq!(crate::noded::frame_policy_config(&config, None).unwrap(), serde_json::from_value::<config::node::AdmissionMode>(serde_json::json!(frame)).unwrap());
+                        let mut authority = tls_test_authority();
+                        authority.select_config(capable, &config);
+                        if let Some(expected) = &expected { assert_eq!(&authority.routes, expected); }
+                        else { expected = Some(authority.routes); }
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dns_changes_only_provenance_never_signed_candidates_or_reload_retirement() {
+        use mesh::selection::DnsCandidate;
+        let mut authority = tls_test_authority();
+        authority.select(true, config::node::LegacyTransport::Allow);
+        let signed = authority.routes.resolve("beta").unwrap().dial_candidates();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mesh = mesh::MeshPeers::new(mesh::MeshConfig { node_name: "alpha".into(), peers: vec![], d2_seed: None }, tx);
+        mesh.reconcile_selected(vec![(authority.routes.resolve("beta").unwrap().into_peer(), signed.clone())], authority.revision(), None, authority.tls_keys.clone()).await;
+        for addresses in [vec![signed[1].addr], vec![signed[1].addr, signed[0].addr], vec![]] {
+            let dns = addresses.iter().map(|addr| DnsCandidate { srv: addr.to_string(), address: *addr, key: Some("forged".into()) }).collect::<Vec<_>>();
+            // Exercise the reload transport fence and source reset even when
+            // reusing an authority object instead of reconstructing the view.
+            authority.reconcile_discovery(&dns);
+            let target = authority.routes.resolve("beta").unwrap();
+            assert_eq!(target.dial_candidates(), signed);
+            assert_eq!(target.endpoint_info()["source"], if addresses.contains(&signed[0].addr) { "dns" } else { "inventory" });
+            assert_eq!(target.dns.contains(&signed[1].addr), addresses.contains(&signed[1].addr));
+            let report = mesh.reconcile_selected(vec![(target.into_peer(), signed.clone())], authority.revision(), None, authority.tls_keys.clone()).await;
+            assert_eq!(report.endpoint_changed, 0);
+            assert!(report.connections_retired.is_empty());
+        }
+    }
+
+    // The rollout guard: gold precedes inventories carrying signed endpoints.
     #[test]
     fn epoch_27_shape_preserves_all_five_legacy_peers_and_custom_ports() {
         for port in [DEFAULT_NODED_PORT, 4321] {
@@ -637,6 +695,9 @@ mod tests {
             }
         });
         assert_eq!(warns.load(Ordering::Relaxed), 5);
+        let mut authority = RoutingAuthority::new(accepted(vec![active("legacy-self", "192.0.2.1")]), "legacy-self", "192.0.2.1", 4200, &[]);
+        authority.select(false, config::node::LegacyTransport::Refuse);
+        assert!(!REFUSALS.lock().unwrap().keys().any(|(node, _)| node == "legacy-self"));
     }
 
     #[test]

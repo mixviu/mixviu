@@ -589,6 +589,7 @@ pub struct TlsRuntime {
 /// Used by noded to bridge messages to remote nodes.
 pub struct MeshPeers {
     legacy: std::sync::RwLock<config::node::LegacyTransport>,
+    legacy_started: AtomicBool,
     config: MeshConfig,
     /// Desired endpoints, active connections and shared attempts have one
     /// linearisation point. Network I/O never runs while this lock is held.
@@ -612,6 +613,7 @@ impl MeshPeers {
             .collect();
         Self {
             legacy: std::sync::RwLock::new(config::node::LegacyTransport::Allow),
+            legacy_started: AtomicBool::new(false),
             state: Arc::new(RwLock::new(TransportState {
                 transports: config
                     .peers
@@ -643,11 +645,16 @@ impl MeshPeers {
         self.state.write().await.tls = Some(tls);
     }
 
+    /// Configure once before startup selection. Changing policy requires restart.
     pub fn set_legacy_transport(&self, legacy: config::node::LegacyTransport) {
-        *self.legacy.write().expect("legacy configuration poisoned") = legacy;
+        let mut current = self.legacy.write().expect("legacy configuration poisoned");
+        debug_assert!(!self.legacy_started.swap(true, Ordering::AcqRel) || *current == legacy,
+            "legacy_transport cannot change after start");
+        *current = legacy;
     }
 
     pub async fn selection_policy(&self) -> (bool, config::node::LegacyTransport) {
+        self.legacy_started.store(true, Ordering::Release);
         (
             self.state.read().await.tls.is_some(),
             *self.legacy.read().expect("legacy configuration poisoned"),
@@ -676,6 +683,10 @@ impl MeshPeers {
             .map(|(p, _)| (p.name.clone(), p.noded_addr()))
             .collect();
         let candidates = peers.into_iter().map(|(p, c)| (p.name, c)).collect();
+        // Unlike an identity-only update, selection supplies an explicit TLS
+        // snapshot, including an empty one for Unverified. Never retain pins
+        // without inventory authority on a forced Verified->Unverified change;
+        // ordinary inventory reloads keep last good instead of downgrading.
         self.reconcile(
             desired,
             revision,
@@ -1219,6 +1230,15 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> PeerIo for 
 #[error("TLS session-cap")]
 struct TlsSessionCap;
 
+fn record_dial_result<T>(peer: &PeerConfig, result: &std::result::Result<Result<T>, tokio::time::error::Elapsed>) {
+    if peer.transport != Some(mesh_trust::routing::EndpointTransport::Tls) { return; }
+    match result {
+        Err(_) => crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "timeout"),
+        Ok(Err(error)) if !error.is::<TlsSessionCap>() => crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "dial-or-pin"),
+        _ => {}
+    }
+}
+
 async fn dial(
     peer: &PeerConfig,
     tls: Option<Arc<TlsRuntime>>,
@@ -1302,7 +1322,9 @@ async fn connect_and_publish(
     };
     let connect = async {
         if candidates.is_empty() {
-            return tokio::time::timeout(CONNECT_TIMEOUT, dial(&peer, tls)).await;
+            let result = tokio::time::timeout(CONNECT_TIMEOUT, dial(&peer, tls)).await;
+            record_dial_result(&peer, &result);
+            return (target, result);
         }
         let mut last = None;
         for candidate in candidates {
@@ -1318,12 +1340,13 @@ async fn connect_and_publish(
             retry.mesh_ip = candidate.addr.ip();
             retry.noded_port = candidate.addr.port();
             let result = tokio::time::timeout(CONNECT_TIMEOUT, dial(&retry, tls.clone())).await;
+            record_dial_result(&retry, &result);
             if matches!(&result, Ok(Ok(_))) {
-                return result;
+                return (candidate.addr, result);
             }
-            last = Some(result);
+            last = Some((candidate.addr, result));
         }
-        last.unwrap_or_else(|| Ok(Err(anyhow::anyhow!("no selected dial candidate"))))
+        last.unwrap_or_else(|| (target, Ok(Err(anyhow::anyhow!("no selected dial candidate")))))
     };
     let (ws_stream, tls_peer, transport_closed) = tokio::select! {
         biased;
@@ -1332,25 +1355,22 @@ async fn connect_and_publish(
             anyhow::bail!("Route to {} was revoked during connection", peer.name);
         }
         result = connect => match result {
-            Err(_) => {
-                if peer.transport == Some(mesh_trust::routing::EndpointTransport::Tls) {
-                    crate::tls::DIAL_REFUSALS.record(target, "timeout");
-                } else {
+            (failed_target, Err(_)) => {
+                if peer.transport != Some(mesh_trust::routing::EndpointTransport::Tls) {
                 tracing::warn!(
                     event = "mesh.connection.failed",
                     cause = "connect-timeout",
                     peer = %peer.name,
-                    endpoint = %target,
+                    endpoint = %failed_target,
                     timeout_ms = CONNECT_TIMEOUT.as_millis() as u64,
                 );
                 }
                 anyhow::bail!("Connection to {} timed out after {}ms", peer.name, CONNECT_TIMEOUT.as_millis());
             }
-            Ok(Err(error)) => {
-                if peer.transport == Some(mesh_trust::routing::EndpointTransport::Tls) && !error.is::<TlsSessionCap>() { crate::tls::DIAL_REFUSALS.record(target, "dial-or-pin"); }
+            (_, Ok(Err(error))) => {
                 anyhow::bail!("Failed to connect to {}: {error}", peer.name)
             },
-            Ok(Ok(connected)) => connected,
+            (_, Ok(Ok(connected))) => connected,
         }
     };
 
@@ -2508,6 +2528,15 @@ mod tests {
             &mesh.cached_connection(&original).await.unwrap(),
             &connection
         ));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "legacy_transport cannot change after start")]
+    fn legacy_policy_cannot_change_after_configuration() {
+        let mesh = test_mesh();
+        mesh.set_legacy_transport(config::node::LegacyTransport::Refuse);
+        mesh.set_legacy_transport(config::node::LegacyTransport::Allow);
     }
 
     #[tokio::test]

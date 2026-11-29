@@ -69,6 +69,8 @@ pub fn select_endpoint(
 /// DNS supplies locations only. Inventory remains the endpoint authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsCandidate {
+    /// Stable identity of the instance SRV, shared by all its addresses.
+    pub srv: String,
     pub address: SocketAddr,
     pub key: Option<String>,
 }
@@ -85,7 +87,10 @@ pub fn reconcile_discovery(
     members: &[(String, Vec<Endpoint>, Vec<String>)],
 ) -> DiscoveryReconciliation {
     let mut result = DiscoveryReconciliation::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut matched_srvs = std::collections::HashSet::new();
     for candidate in candidates {
+        seen.insert(&candidate.srv);
         let found = members.iter().find_map(|(name, endpoints, keys)| {
             endpoints
                 .iter()
@@ -93,6 +98,7 @@ pub fn reconcile_discovery(
                 .map(|e| (name, e, keys))
         });
         if let Some((name, endpoint, keys)) = found {
+            matched_srvs.insert(&candidate.srv);
             if candidate
                 .key
                 .as_ref()
@@ -104,10 +110,9 @@ pub fn reconcile_discovery(
             if !result.matches.contains(&matched) {
                 result.matches.push(matched);
             }
-        } else {
-            result.dropped += 1;
         }
     }
+    result.dropped = seen.difference(&matched_srvs).count();
     // DNS answer order is untrusted. Preserve the signed endpoint preference.
     result.matches.sort_by_key(|(name, endpoint)| {
         members
@@ -224,6 +229,7 @@ mod tests {
             vec!["signed-key".into()],
         )];
         let candidate = DnsCandidate {
+            srv: "beta.example.org:4400".into(),
             address: ep(4400, Tls).addr,
             key: Some("signed-key".into()),
         };
@@ -240,25 +246,29 @@ mod tests {
         let unknown = reconcile_discovery(
             &[
                 DnsCandidate {
+                    srv: ep(4999, Tls).addr.to_string(),
                     address: ep(4999, Tls).addr,
                     key: None,
                 },
                 DnsCandidate {
+                    srv: ep(4999, Tls).addr.to_string(),
                     address: ep(4200, WsWg).addr,
                     key: None,
                 },
             ],
             &members,
         );
-        assert_eq!(unknown.dropped, 2);
+        assert_eq!(unknown.dropped, 1, "one non-member SRV with two address candidates");
         assert!(unknown.matches.is_empty());
         let members = vec![("beta".into(), vec![ep(4400, Tls), ep(4500, Tls)], vec![])];
         let reversed = [
             DnsCandidate {
+                srv: "beta.example.org:4400".into(),
                 address: ep(4500, Tls).addr,
                 key: None,
             },
             DnsCandidate {
+                srv: "beta.example.org:4400".into(),
                 address: ep(4400, Tls).addr,
                 key: None,
             },

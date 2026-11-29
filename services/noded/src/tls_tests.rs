@@ -344,9 +344,8 @@ async fn tls_brokers_prove_both_directions_and_revoke_either_exact_key_only() {
 }
 
 #[tokio::test]
-async fn tls_pin_failure_never_touches_the_legacy_port() {
+async fn tls_pin_failure_refuses_a_different_signed_member() {
     let (states, peers, tasks) = tls_brokers().await;
-    let legacy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut wrong = peers[1].clone();
     wrong.name = "gamma".into();
     let snapshot = states[0].authority.load_full();
@@ -369,14 +368,19 @@ async fn tls_pin_failure_never_touches_the_legacy_port() {
             .is_err()
     );
     assert!(mesh::tls::DIAL_REFUSALS.total() > before);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), legacy.accept())
-            .await
-            .is_err()
-    );
     for task in tasks {
         task.abort();
     }
+}
+
+#[test]
+fn legacy_refuse_counts_exactly_five_peer_refusals() {
+    if log_capture_subprocess("legacy_refuse_counts_exactly_five_peer_refusals") { return; }
+    let view = (1..=6).map(|i| active_route(&format!("node{i}"), format!("192.0.2.{i}").parse().unwrap(), 4200)).collect();
+    let mut authority = crate::routing::RoutingAuthority::new(reload_posture(27, view), "node1", "192.0.2.1", 4200, &[]);
+    authority.select(false, config::node::LegacyTransport::Refuse);
+    assert!(authority.routes.desired_endpoints().is_empty());
+    assert_eq!(mesh::tls::DIAL_REFUSALS.snapshot()["classes"]["legacy-refused"], 5);
 }
 
 #[tokio::test]
@@ -424,6 +428,50 @@ async fn signed_selection_retries_tls_in_order_without_legacy_fallback() {
     assert!(states[0].mesh.peer_context("beta").await.is_none());
     assert!(states[0].mesh.send(selected, BusMessage::empty()).await.is_err());
     assert!(tokio::time::timeout(Duration::from_millis(100), legacy.accept()).await.is_err());
+    for task in tasks { task.abort(); }
+}
+
+#[tokio::test]
+async fn failed_alternate_tls_dial_is_attributed_to_its_actual_address() {
+    if log_capture_subprocess("failed_alternate_tls_dial_is_attributed_to_its_actual_address") { return; }
+    use tracing_subscriber::{Layer, layer::Context, prelude::*};
+    struct Peers(Arc<StdMutex<Vec<String>>>);
+    impl<S: tracing::Subscriber> Layer<S> for Peers {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+            struct Visitor<'a>(&'a mut Vec<String>);
+            impl tracing::field::Visit for Visitor<'_> {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "peer" { self.0.push(format!("{value:?}")); }
+                }
+            }
+            if *event.metadata().level() == tracing::Level::WARN {
+                event.record(&mut Visitor(&mut self.0.lock().unwrap()));
+            }
+        }
+    }
+    let captured = Arc::new(StdMutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::registry().with(Peers(captured.clone()));
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let (states, _, tasks) = tls_brokers().await;
+    let mut endpoints = Vec::new();
+    let mut servers = Vec::new();
+    for host in ["127.0.0.42:0", "127.0.0.43:0"] {
+        let tcp = tokio::net::TcpListener::bind(host).await.unwrap();
+        endpoints.push(mesh_trust::routing::Endpoint { addr: tcp.local_addr().unwrap(), transport: mesh_trust::routing::EndpointTransport::Tls });
+        servers.push(tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut tcp, _) = tcp.accept().await.unwrap();
+            tcp.write_all(b"invalid TLS").await.unwrap();
+        }));
+    }
+    let snapshot = states[0].authority.load_full();
+    let peer = PeerConfig { name: "beta".into(), mesh_ip: endpoints[0].addr.ip(), noded_port: endpoints[0].addr.port(), transport: Some(mesh_trust::routing::EndpointTransport::Tls) };
+    states[0].mesh.reconcile_selected(vec![(peer.clone(), endpoints.clone())], snapshot.revision(), Some((snapshot.keys.clone(), "example.test".into())), snapshot.tls_keys.clone()).await;
+    assert!(states[0].mesh.send(peer, BusMessage::empty()).await.is_err());
+    for server in servers { server.await.unwrap(); }
+    let lines = captured.lock().unwrap();
+    for endpoint in endpoints { assert!(lines.iter().any(|line| line == &endpoint.addr.to_string()), "{lines:?}"); }
     for task in tasks { task.abort(); }
 }
 

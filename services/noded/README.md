@@ -28,9 +28,17 @@ the old link; losing the last usable endpoint removes it.
 
 The DNS-SD TXT contract is `txtvers=1`, `proto=wss`, `path=/ws`,
 `epoch=<inventory epoch>` and `key=<public key>`. `proto` names the dial
-scheme; only `wss` candidates are accepted, with other values dropped and
-diagnosed. The TXT epoch and key are informational only. Admission and key
+scheme; `txtvers=1`, `proto=wss` and `path=/ws` are required, with other values
+dropped in one summary per discovery pass. The TXT epoch and key are informational only. Admission and key
 pinning always use the accepted signed inventory.
+
+Discovery never changes signed candidate order or membership; it only marks
+matching endpoint sources as `dns`. Source returns to `inventory` when no
+match remains. Each SRV target contributes at most 16 A/AAAA addresses and
+each instance at most 1024 bytes of TXT data. Excess data is dropped and
+summarised. Resolver errors skip the affected instance; a pass timeout keeps
+the inventory candidates. Empty or invalid discovery domains fail startup;
+one trailing dot is stripped.
 
 `noded.peers` adds `selected_endpoint` to each peer, with `address`,
 `transport` and `source` (`inventory` or `dns`). `noded.info` exposes the
