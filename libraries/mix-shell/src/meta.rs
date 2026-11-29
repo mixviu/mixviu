@@ -2080,7 +2080,7 @@ fn executable_on_path(name: &str) -> bool {
     )
 }
 
-const MIX_ASSISTANT_PROMPT: &str = "You are a Mix shell assistant. Mix has structured values (maps and lists), \
+const ASSISTANT_PROMPT: &str = "You are a Mix shell assistant. Mix has structured values (maps and lists), \
      copied on assignment, $-sigil variables, if … then … end blocks, and blocks \
      closed by end. Use Bus IPC and run_argv for external programs. Check \
      mix man overview, mix man syntax and mix builtins <name>; do not assume \
@@ -2097,7 +2097,7 @@ fn ask_command(args: &[&str], context: &str) -> Option<std::process::Command> {
     }
     let prompt = format!(
         "{} Session context: {}. \n\nQuestion: {}",
-        MIX_ASSISTANT_PROMPT,
+        ASSISTANT_PROMPT,
         context,
         words.join(" ")
     );
@@ -2150,7 +2150,7 @@ fn cmd_chat(eval: &Evaluator) {
     let context = build_context_summary(eval);
     let system_prompt = format!(
         "{} Session: {}. Help with Mix scripting, debugging and MixViu operations.",
-        MIX_ASSISTANT_PROMPT, context
+        ASSISTANT_PROMPT, context
     );
 
     let status = std::process::Command::new("claude")
@@ -3429,7 +3429,7 @@ mod ai_tests {
             assert_eq!(command.get_program(), "claude");
             let prompt = format!(
                 "{} Session context: test session. \n\nQuestion: what next?",
-                MIX_ASSISTANT_PROMPT
+                ASSISTANT_PROMPT
             );
             assert_eq!(
                 command.get_args().collect::<Vec<_>>(),
