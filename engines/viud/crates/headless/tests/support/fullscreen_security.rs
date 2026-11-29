@@ -369,6 +369,8 @@ fn confined_pointer_still_reveals_and_clicks_fullscreen_panel() {
         json!({"seat":"human","dx":0,"dy":500}),
     );
     thread::sleep(Duration::from_millis(350));
+    eprintln!("CONFINE_DIAG {}", bus.call("comp.props.get", json!({"path":"input.seats.human"})));
+    eprintln!("CONFINE_TRUTH {}", bus.call("viud.truth", json!({})));
     panel_pixel(&bus, &process, "confine-edge-revealed", true);
     let before = furniture.state.pointer_buttons;
     bus.call(
