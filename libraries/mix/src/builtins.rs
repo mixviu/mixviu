@@ -22001,7 +22001,12 @@ fn finalise_http_response(
             );
             map.insert("error_code".into(), Value::String("HTTP_BODY_LIMIT".into()));
         }
-        Ok(_) => http_body_into_map(status, buf, map),
+        Ok(_) => {
+            if map.contains_key("bytes_received") {
+                map.insert("bytes_received".into(), Value::Number(buf.len() as f64));
+            }
+            http_body_into_map(status, buf, map);
+        }
         Err(e) => {
             if map.contains_key("bytes_received") {
                 map.insert("bytes_received".into(), Value::Number(buf.len() as f64));

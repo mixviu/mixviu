@@ -162,7 +162,7 @@ async fn assert_failure(call: &str, code: &str, hop: &str, received: usize) {
 async fn stream_explicit_no_follow_exhaustion_and_success() {
     let server = Fixture::new(String::new());
     let url = format!("{}/chain2", server.url);
-    let call = format!("http_stream(\"GET\", \"{url}\", fn($line) = print($line), nil, nil, {{max_redirects: 0}})");
+    let call = format!("http_stream(\"GET\", \"{url}\", fn($line)\nprint($line)\nreturn true\nend, nil, nil, {{max_redirects: 0}})");
     assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint($r.headers.location[0])\nprint($r.final_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await,
         format!("GET||false\n301\n/chain1\n{url}\nfalse\n"));
     let call = request(2, "GET", &url, "max_redirects: 1");
@@ -292,6 +292,11 @@ async fn post_and_multipart_accept_limits_and_bad_limits_refuse() {
     for value in ["-1", "0.5", "true", "\"1\"", "101", "1e30"] {
         assert_eq!(run(&format!("try\n $r = http_get(\"{}/end\", {{max_redirects: {value}}})\n print(\"accepted\")\ncatch $m\n print(\"refused\")\nend\n", server.url)).await, "refused\n");
     }
+    assert_eq!(run(&format!("try\n $r = http_get(\"{}/end\", {{max_redirects: 101}})\ncatch $m\n print(contains($m, \"0..=100\"))\nend\n", server.url)).await, "true\n");
+    for kind in 0..=2 {
+        let call = request(kind, "GET", &format!("{}/end", server.url), "max_redirects: 100");
+        assert_eq!(run(&format!("$r = {call}\nprint($r.status)\n")).await, "200\n");
+    }
 }
 
 #[tokio::test]
@@ -312,6 +317,9 @@ async fn transport_failures_name_hop_and_errno() {
         reserved.local_addr().unwrap().as_socket().unwrap()
     );
     let server = Fixture::new(refused.clone());
+    for kind in [0, 1] {
+        assert_failure(&request(kind, "GET", &format!("{}/target", server.url), "max_redirects: 1"), "HTTP_CONNECT", &refused, 0).await;
+    }
     for url in [&refused, &format!("{}/target", server.url)] {
         let call = request(2, "GET", url, "max_redirects: 1");
         assert_failure(&call, "HTTP_CONNECT", &refused, 0).await;
