@@ -179,6 +179,8 @@ pub fn service(lp: &mut Loop) {
             state.since = None;
         }
         if state.visible != was {
+            // The newly exposed panel must receive a stationary pointer's click.
+            lp.inner.comp.mark_input_geometry_dirty();
             lp.state
                 .schedule_redraw(dispatcher::state::RedrawReason::Focus);
         }
