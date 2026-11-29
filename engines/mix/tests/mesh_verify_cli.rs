@@ -435,13 +435,20 @@ fn discovery_selects_keys_and_preserves_member_and_endpoint_order() {
     ]);
     fixture.set_members(members.clone());
     let output = fixture.verify_json();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let report = json_stdout(&output);
-    assert_eq!(report["discovery"], json!([
-        {"name":"alpha","bus":true,"status":"active","d2_keys":[d2],"bus_tls_keys":[],"endpoints":null},
-        {"name":"beta","bus":false,"status":"active","d2_keys":[],"bus_tls_keys":[first,second],"endpoints":[]},
-        {"name":"retired","bus":null,"status":"tombstoned","d2_keys":[d2],"bus_tls_keys":[first],"endpoints":[]}
-    ]));
+    assert_eq!(
+        report["discovery"],
+        json!([
+            {"name":"alpha","bus":true,"status":"active","d2_keys":[d2],"bus_tls_keys":[],"endpoints":null},
+            {"name":"beta","bus":false,"status":"active","d2_keys":[],"bus_tls_keys":[first,second],"endpoints":[]},
+            {"name":"retired","bus":null,"status":"tombstoned","d2_keys":[d2],"bus_tls_keys":[first],"endpoints":[]}
+        ])
+    );
     members[0]["endpoints"] = endpoints.clone();
     fixture.set_members(members.clone());
     let output = fixture.verify_json();
@@ -453,7 +460,12 @@ fn discovery_selects_keys_and_preserves_member_and_endpoint_order() {
     assert!(!output.status.success());
     let report = json_stdout(&output);
     assert_eq!(report["error"]["code"], "endpoints_invalid");
-    assert!(report["error"]["message"].as_str().unwrap().contains("alpha"));
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("alpha")
+    );
 }
 
 #[test]
@@ -463,7 +475,13 @@ fn discovery_is_additive_to_the_v1_report() {
     let output = fixture.verify_json();
     assert!(output.status.success());
     let mut report = json_stdout(&output);
-    assert!(report.as_object_mut().unwrap().remove("discovery").is_some());
+    assert!(
+        report
+            .as_object_mut()
+            .unwrap()
+            .remove("discovery")
+            .is_some()
+    );
     // Every original report field, including the complete routing view, stays
     // byte-for-byte identical when serialised with the same JSON encoder.
     let original = json!({
@@ -477,7 +495,10 @@ fn discovery_is_additive_to_the_v1_report() {
             "class":"active-bus","name":"alpha","mesh_ip":"192.0.2.5","noded_port":4300
         }]}
     });
-    assert_eq!(serde_json::to_vec(&report).unwrap(), serde_json::to_vec(&original).unwrap());
+    assert_eq!(
+        serde_json::to_vec(&report).unwrap(),
+        serde_json::to_vec(&original).unwrap()
+    );
 }
 
 #[test]
