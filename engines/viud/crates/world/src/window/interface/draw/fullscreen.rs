@@ -85,7 +85,7 @@ pub fn fullscreen_set_in_space(
         }
         let Some((target_loc, target_size)) = target else {
             if !pending(window) {
-                debug!("deferring fullscreen until the owning Space has output geometry");
+                logging::debug!("deferring fullscreen until the owning Space has output geometry");
             }
             set_pending(window, true);
             return false;
