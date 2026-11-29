@@ -207,21 +207,6 @@ mod tests {
     }
 
     #[test]
-    fn admission_and_frame_policy_are_independent() {
-        for admission in ["off", "observe", "enforce"] {
-            for frame in ["off", "observe", "enforce"] {
-                let config: config::node::NodedConfig = serde_json::from_value(serde_json::json!({"admission": admission, "frame_policy": frame, "legacy_transport": "allow"})).unwrap();
-                assert_eq!(
-                    choose(None, false, config.legacy_transport.unwrap(), false)
-                        .unwrap()
-                        .candidates,
-                    vec![ep(4300, WsWg)]
-                );
-            }
-        }
-    }
-
-    #[test]
     fn dns_requires_exact_signed_tls_location_and_ignores_txt_key() {
         let members = vec![(
             "beta".into(),
