@@ -54,10 +54,13 @@ fn unfocused_fullscreen_and_self_activation_never_cover_and_focus_loss_is_immedi
     let configured = Instant::now() + Duration::from_secs(5);
     while app.state.size != (1280, 720) {
         app.pump();
-        assert!(Instant::now() < configured, "fullscreen configure not received");
+        assert!(
+            Instant::now() < configured,
+            "fullscreen configure not received"
+        );
         thread::sleep(Duration::from_millis(5));
     }
-    app.change_buffer();
+    app.solid_buffer(COLOURS[2]);
     let callback = app.state.callbacks;
     app.commit(true);
     app.wait_callback(callback);
