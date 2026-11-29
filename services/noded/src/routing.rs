@@ -584,9 +584,19 @@ mod tests {
         let subscriber = tracing_subscriber::registry().with(CountWarns(warns.clone()));
         tracing::subscriber::with_default(subscriber, || {
             tracing::callsite::rebuild_interest_cache();
-            let view = std::iter::once(active("legacy-self", "192.0.2.1")).chain((2..=6).map(|i| active(&format!("legacy-refuse-{i}"), &format!("192.0.2.{i}")))).collect::<Vec<_>>();
+            let view = std::iter::once(active("legacy-self", "192.0.2.1"))
+                .chain(
+                    (2..=6).map(|i| active(&format!("legacy-refuse-{i}"), &format!("192.0.2.{i}"))),
+                )
+                .collect::<Vec<_>>();
             for _ in 0..3 {
-                let mut authority = RoutingAuthority::new(accepted(view.clone()), "legacy-self", "192.0.2.1", 4200, &[]);
+                let mut authority = RoutingAuthority::new(
+                    accepted(view.clone()),
+                    "legacy-self",
+                    "192.0.2.1",
+                    4200,
+                    &[],
+                );
                 authority.select(false, config::node::LegacyTransport::Refuse);
                 assert!(authority.routes.desired_endpoints().is_empty());
             }

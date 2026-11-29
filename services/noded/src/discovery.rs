@@ -179,9 +179,22 @@ mod tests {
         assert!(resolve(&fixture, Some("mesh.example.org")).await.is_err());
         assert_eq!(fixture.calls.load(Ordering::Relaxed), 1);
         for proto in ["tls", "ws", "", "https"] {
-            let fixture = Fixture { calls: AtomicUsize::new(0), stall: false, proto };
-            assert!(resolve(&fixture, Some("mesh.example.org")).await.unwrap().is_empty());
-            assert_eq!(fixture.calls.load(Ordering::Relaxed), 3, "no address lookups for rejected proto");
+            let fixture = Fixture {
+                calls: AtomicUsize::new(0),
+                stall: false,
+                proto,
+            };
+            assert!(
+                resolve(&fixture, Some("mesh.example.org"))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                fixture.calls.load(Ordering::Relaxed),
+                3,
+                "no address lookups for rejected proto"
+            );
         }
     }
 
@@ -189,16 +202,34 @@ mod tests {
     async fn timeout_preserves_inventory_and_matching_dns_is_only_location_evidence() {
         use mesh_trust::routing::{Endpoint, EndpointTransport::Tls};
         let member = crate::authority::RoutingMember::ActiveBus {
-            name: "beta".into(), mesh_ip: "192.0.2.2".parse().unwrap(), noded_port: 4200,
-            endpoints: Some(vec![Endpoint { addr: "192.0.2.2:4400".parse().unwrap(), transport: Tls }]),
+            name: "beta".into(),
+            mesh_ip: "192.0.2.2".parse().unwrap(),
+            noded_port: 4200,
+            endpoints: Some(vec![Endpoint {
+                addr: "192.0.2.2:4400".parse().unwrap(),
+                transport: Tls,
+            }]),
         };
         // Construct the signed routing shape without requiring a real network.
         let mut self_member = member.clone();
-        if let crate::authority::RoutingMember::ActiveBus { name, mesh_ip, .. } = &mut self_member { *name = "alpha".into(); *mesh_ip = "192.0.2.1".parse().unwrap(); }
+        if let crate::authority::RoutingMember::ActiveBus { name, mesh_ip, .. } = &mut self_member {
+            *name = "alpha".into();
+            *mesh_ip = "192.0.2.1".parse().unwrap();
+        }
         let posture = crate::authority::Posture::Verified(crate::authority::Accepted {
-            epoch: 27, recovery_generation: 0, via_recovery: false, mesh: "mesh.example.org".into(), hash: "test".into(), verified_by: vec![], verify_keys: vec![], members: vec![], routing_view: vec![self_member, member], members_full: Default::default(),
+            epoch: 27,
+            recovery_generation: 0,
+            via_recovery: false,
+            mesh: "mesh.example.org".into(),
+            hash: "test".into(),
+            verified_by: vec![],
+            verify_keys: vec![],
+            members: vec![],
+            routing_view: vec![self_member, member],
+            members_full: Default::default(),
         });
-        let mut authority = crate::routing::RoutingAuthority::new(posture, "alpha", "192.0.2.1", 4200, &[]);
+        let mut authority =
+            crate::routing::RoutingAuthority::new(posture, "alpha", "192.0.2.1", 4200, &[]);
         // Give the selector an epoch-valid public key, never the TXT value.
         if let crate::authority::Posture::Verified(a) = &mut authority.posture {
             use base64::Engine as _;
@@ -206,14 +237,27 @@ mod tests {
         }
         authority.select(true, config::node::LegacyTransport::Allow);
         let inventory = authority.routes.desired_endpoints();
-        let stalled = Fixture { calls: AtomicUsize::new(0), stall: true, proto: "wss" };
-        let failed = resolve(&stalled, Some("mesh.example.org")).await.unwrap_or_default();
+        let stalled = Fixture {
+            calls: AtomicUsize::new(0),
+            stall: true,
+            proto: "wss",
+        };
+        let failed = resolve(&stalled, Some("mesh.example.org"))
+            .await
+            .unwrap_or_default();
         authority.reconcile_discovery(&failed);
         assert_eq!(authority.routes.desired_endpoints(), inventory);
-        let resolver = Fixture { calls: AtomicUsize::new(0), stall: false, proto: "wss" };
+        let resolver = Fixture {
+            calls: AtomicUsize::new(0),
+            stall: false,
+            proto: "wss",
+        };
         let candidates = resolve(&resolver, Some("mesh.example.org")).await.unwrap();
         authority.reconcile_discovery(&candidates);
         assert_eq!(authority.routes.desired_endpoints(), inventory);
-        assert_eq!(authority.routes.resolve("beta").unwrap().endpoint_info()["source"], "dns");
+        assert_eq!(
+            authority.routes.resolve("beta").unwrap().endpoint_info()["source"],
+            "dns"
+        );
     }
 }

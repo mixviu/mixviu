@@ -1299,7 +1299,11 @@ async fn connect_and_publish(
         let mut last = None;
         for candidate in candidates {
             // Selection is authoritative: never cross transports on failure.
-            if candidate.transport != peer.transport.unwrap_or(mesh_trust::routing::EndpointTransport::WsWg) {
+            if candidate.transport
+                != peer
+                    .transport
+                    .unwrap_or(mesh_trust::routing::EndpointTransport::WsWg)
+            {
                 continue;
             }
             let mut retry = peer.clone();
