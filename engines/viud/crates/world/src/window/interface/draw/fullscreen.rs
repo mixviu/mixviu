@@ -76,6 +76,9 @@ pub fn fullscreen_set_in_space(
     target: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     activate: bool,
 ) -> bool {
+    if !fullscreen {
+        set_pending(window, false);
+    }
     let Some(current_loc) = space.element_location(window) else {
         return false;
     };

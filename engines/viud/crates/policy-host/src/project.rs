@@ -589,14 +589,22 @@ impl Placements {
         location: Point<i32, Logical>,
         output: Option<String>,
     ) {
-        let geometry = window.geometry();
+        let mut geometry = window.geometry();
+        // Fullscreen is the applied compositor slot, even while the client
+        // has not yet acknowledged its configure or replaced its buffer.
+        if window.is_fullscreen()
+            && let Some(size) = world::camera::transform::translate::slot::expected_size(window)
+        {
+            geometry.loc = (0, 0).into();
+            geometry.size = size;
+        }
         // The buffer origin: the element location is the window geometry's.
         let origin = location - geometry.loc;
         let root = ident::surface(window);
-        let size = root
+        let size = if window.is_fullscreen() { geometry.size } else { root
             .as_ref()
             .and_then(surface_size)
-            .unwrap_or_else(|| window.bbox().size);
+            .unwrap_or_else(|| window.bbox().size) };
         let decoration = match window.toplevel() {
             Some(toplevel) => Some(
                 match toplevel
