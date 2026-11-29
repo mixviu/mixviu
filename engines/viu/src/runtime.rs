@@ -270,11 +270,8 @@ impl LayerProgram for Program {
             } else {
                 (0, snap.thickness_px as u32)
             }),
-            layer: Some(if snap.mode == PanelMode::Docked {
-                Layer::Top
-            } else {
-                Layer::Overlay
-            }),
+            // Panel modes change geometry/reserve, never trusted overlay priority.
+            layer: Some(Layer::Top),
             margin: Some(margin),
         }
     }
