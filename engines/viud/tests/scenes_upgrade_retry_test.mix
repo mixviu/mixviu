@@ -102,6 +102,7 @@ end
   wait_file($gate .. ".done")
   check(call("scenes", "fixture.snapshot").value.calls == 1, "exactly one full boot pass")
   check(call("scenes", "scenes.install", {template:"alpha"}).rc == 0, "install retry fixture")
+  check(call("scenes", "scenes.install", {template:"removed"}).rc == 0, "install removal fixture")
   write_file($tmp .. "/templates/alpha/scene.mix", fixture_source("alpha", "new"))
   check(call("scenes", "fixture.arm").rc == 0, "arm timeout transport")
   check(call("scenes", "scenes.upgrade").rc == 0, "manual pass records timeout")
@@ -110,6 +111,7 @@ end
   check(call("scenes", "fixture.rung").value.code == "SCENES_CONFIG", "rung guard retained")
   check(call("scenes", "scenes.upgrade", []).rc == 10, "malformed manual request refused")
   check(deep_eq(call("scenes", "fixture.snapshot").value, $old), "refusal retains waiter and budget")
+  check(call("scenes", "scenes.remove", {name:"removed"}).rc == 0, "remove during live timeout ladder")
   check(call("scenes", "scenes.upgrade").rc == 0, "manual pass supersedes long waiter")
   $fresh = call("scenes", "fixture.snapshot").value
   check($fresh.seq != $old.seq and $fresh.delay == 2, "manual resets budget and sequence")
@@ -118,6 +120,7 @@ end
   write_file($old_gate .. ".release", "")
   wait_file($old_gate .. ".done")
   check(deep_eq(call("scenes", "fixture.snapshot").value, $fresh), "stale completion neither runs nor changes the new arm")
+  check($fresh.upgrades.removed == nil, "removed work cannot return through a stale completion")
   check(call("scenes", "fixture.hook").rc == 0, "registration hook enabled")
   $gate = $tmp .. "/scenes/.task-" .. to_string($fresh.seq)
   wait_file($gate .. ".waiting")
