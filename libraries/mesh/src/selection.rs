@@ -108,6 +108,12 @@ pub fn reconcile_discovery(
             result.dropped += 1;
         }
     }
+    // DNS answer order is untrusted. Preserve the signed endpoint preference.
+    result.matches.sort_by_key(|(name, endpoint)| {
+        members.iter().enumerate().find_map(|(member_index, (member, endpoints, _))| {
+            (member == name).then(|| endpoints.iter().position(|e| e == endpoint).map(|index| (member_index, index))).flatten()
+        })
+    });
     result
 }
 
@@ -236,5 +242,8 @@ mod tests {
         );
         assert_eq!(unknown.dropped, 2);
         assert!(unknown.matches.is_empty());
+        let members = vec![("beta".into(), vec![ep(4400, Tls), ep(4500, Tls)], vec![])];
+        let reversed = [DnsCandidate { address: ep(4500, Tls).addr, key: None }, DnsCandidate { address: ep(4400, Tls).addr, key: None }];
+        assert_eq!(reconcile_discovery(&reversed, &members).matches, vec![("beta".into(), ep(4400, Tls)), ("beta".into(), ep(4500, Tls))]);
     }
 }
