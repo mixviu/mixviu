@@ -1819,6 +1819,11 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         mutable
     ),
     descriptor!(
+        &[L("windows"), S, L("fullscreen_pending")],
+        Bool,
+        "Fullscreen request deferred until output geometry is available"
+    ),
+    descriptor!(
         &[L("windows"), S, L("output")],
         String,
         "Output key or null"

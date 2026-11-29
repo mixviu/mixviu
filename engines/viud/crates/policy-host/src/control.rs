@@ -681,9 +681,14 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
 /// `comp.window.restore` of one window: activated (the default), or only
 /// restored without moving focus (`activate: false`).
 fn restore(lp: &mut Loop, id: u64, generation: u64, activate: bool) -> ControlReply {
+    restore_from(lp, id, generation, activate, ActivationOrigin::Operator)
+}
+
+fn restore_from(lp: &mut Loop, id: u64, generation: u64, activate: bool, origin: ActivationOrigin) -> ControlReply {
+    if world::comp::session_lock::active(lp) { return ControlReply::Locked; }
     match policy::window::restore(&mut lp.inner.comp.registry, id, generation, activate) {
         Ok((reply, effects)) => {
-            execute(lp, effects);
+            execute_from(lp, effects, origin);
             reply
         }
         Err(reply) => reply,
@@ -1763,6 +1768,9 @@ fn activate(lp: &mut Loop, id: SurfaceId) {
 fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     raise_now(lp, id);
     if let Some(window) = window_of(lp, id) {
+        if let Some(surface) = protocols::window::ident::surface(&window) {
+            protocols::window::ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
+        }
         lp.inner.request_activation(window, origin);
     }
 }
@@ -1887,13 +1895,7 @@ pub fn apply_client_requests(lp: &mut Loop) {
             // `WM_CHANGE_STATE` NormalState: a restore (switches to the
             // window's workspace when allowed).
             WindowRequest::Unminimize => {
-                let _ = window(
-                    lp,
-                    &WindowOp::Restore {
-                        target: Some((window_id, generation)),
-                        activate: false,
-                    },
-                );
+                let _ = restore_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
             // `_NET_ACTIVE_WINDOW`: activate (focus with raise; rule 6
             // brings it on screen).

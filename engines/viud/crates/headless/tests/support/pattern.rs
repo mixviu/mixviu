@@ -82,6 +82,7 @@ pub struct State {
     pub pointer_positions: Vec<(f64, f64)>,
     pub pointer_motions: u64,
     pub keys: u64,
+    pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
@@ -1136,7 +1137,10 @@ impl Dispatch<WlKeyboard, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_keyboard::Event::Key { .. } => state.keys += 1,
+            wl_keyboard::Event::Key { key, .. } => {
+                state.keys += 1;
+                state.key_codes.push(key);
+            }
             wl_keyboard::Event::Enter { .. } => state.keyboard_enters += 1,
             _ => {}
         }

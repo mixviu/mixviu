@@ -210,14 +210,23 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
     };
     let fire = resolver.resolve(1, modifiers, Edge::Press);
     assert!(fire.swallow);
-    let before = app.state.keys;
-    bus.call(
-        fire.command.unwrap().as_str(),
-        fire.args.unwrap_or(json!({})),
-    );
-    app.pump();
-    assert_eq!(bus.window(&mut app)["fullscreen"], false);
-    assert_eq!(app.state.keys, before, "inputd swallows the escape stroke");
+    assert_eq!(fire.command.unwrap().as_str(), "comp.window.exit_fullscreen");
+    let before = app.state.key_codes.len();
+    bus.call("comp.input.key", json!({"seat":"human","key":"Escape"}));
+    pump_patterns(&mut [&mut app]);
+    assert!(app.state.key_codes[before..].contains(&1), "bare Escape reaches the client");
+    assert_eq!(bus.window(&mut app)["fullscreen"], true);
+    let before = app.state.key_codes.len();
+    // Inject through the real human keyboard path. That path uses inputd's
+    // shared interceptor, then queues the compositor action before forwarding.
+    bus.call("comp.input.key", json!({"seat":"human","key":"Escape","modifiers":["super"]}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bus.window(&mut app)["fullscreen"] != false {
+        app.pump();
+        assert!(Instant::now() < deadline, "native Super+Escape did not exit fullscreen");
+    }
+    pump_patterns(&mut [&mut app]);
+    assert!(!app.state.key_codes[before..].contains(&1), "Escape never reaches the fullscreen client");
     let release = resolver.resolve(1, modifiers, Edge::Release);
     assert!(release.swallow);
     assert!(release.command.is_none());

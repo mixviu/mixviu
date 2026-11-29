@@ -10,6 +10,25 @@ const LEFT: u32 = codes::KEY_LEFT as u32 + XKB_OFFSET;
 const RIGHT: u32 = codes::KEY_RIGHT as u32 + XKB_OFFSET;
 const P: u32 = codes::KEY_P as u32 + XKB_OFFSET;
 
+#[test]
+fn native_recovery_uses_inputd_defaults_and_survives_user_keymap_reload() {
+    let mut layer = UserKeys::default();
+    for reload in [false, true] {
+        if reload { layer.replace(workspace_rows()); }
+        let super_key = xkb(codes::KEY_LEFTMETA);
+        assert!(!layer.edge(super_key, true, false).took);
+        let press = layer.edge(xkb(1), true, false);
+        assert!(press.took);
+        assert_eq!(press.fire.unwrap().command, "comp.window.exit_fullscreen");
+        assert!(layer.edge(xkb(1), false, false).took);
+        layer.edge(super_key, false, false);
+        assert!(!layer.edge(xkb(1), true, false).took, "bare Escape passes");
+        layer.edge(xkb(1), false, false);
+    }
+    let loaded = parse_keymap(&serde_json::to_string(&inputd_core::default_keymap()).unwrap()).unwrap();
+    assert!(!loaded.dropped.iter().any(|reason| reason.contains("Escape")));
+}
+
 fn xkb(code: u16) -> u32 {
     u32::from(code) + XKB_OFFSET
 }

@@ -92,6 +92,7 @@ pub struct UserKeyEdge {
 /// modifiers, and the key that is repeating.
 #[derive(Clone, Debug)]
 pub struct UserKeys {
+    rows: Vec<PhysicalBinding>,
     resolver: Resolver,
     locked: Resolver,
     interceptor: Interceptor,
@@ -110,8 +111,9 @@ impl UserKeys {
     /// The layer over `rows` (already admitted by [`parse_keymap`]).
     pub fn new(rows: Vec<PhysicalBinding>) -> Self {
         let mut resolver = Resolver::new(InputKeymap::default());
-        resolver.replace_physical(rows);
+        resolver.replace_physical(with_recovery(&rows));
         Self {
+            rows,
             resolver,
             locked: Resolver::new(InputKeymap::default()),
             interceptor: Interceptor::new(),
@@ -122,7 +124,7 @@ impl UserKeys {
 
     /// The user's rows in force.
     pub fn rows(&self) -> &[PhysicalBinding] {
-        self.resolver.physical_rows()
+        &self.rows
     }
 
     /// Replace the rows (a keymap reload). Held keys keep their latches:
@@ -132,7 +134,8 @@ impl UserKeys {
         if rows.as_slice() == self.rows() {
             return false;
         }
-        self.resolver.replace_physical(rows);
+        self.resolver.replace_physical(with_recovery(&rows));
+        self.rows = rows;
         true
     }
 
@@ -222,6 +225,18 @@ impl UserKeys {
     }
 }
 
+/// Use inputd's canonical recovery rows in viud's existing physical-key
+/// interceptor too. No second chord matcher or client-visible key path.
+fn recovery_rows() -> Vec<PhysicalBinding> {
+    inputd_core::default_keymap().physical.into_iter()
+        .filter(|row| row.action.as_str() == "comp.window.exit_fullscreen")
+        .collect()
+}
+
+fn with_recovery(rows: &[PhysicalBinding]) -> Vec<PhysicalBinding> {
+    recovery_rows().into_iter().chain(rows.iter().cloned()).collect()
+}
+
 fn evdev(xkb_keycode: u32) -> Option<u16> {
     xkb_keycode
         .checked_sub(XKB_OFFSET)
@@ -309,6 +324,9 @@ pub fn parse_keymap(text: &str) -> Result<LoadedKeymap, String> {
             }
         };
         if !inputd_schema::is_user_key(&row.stroke) {
+            // Already supplied by inputd's shared default. Do not warn when
+            // loading its shipped keymap; arbitrary non-user rows stay barred.
+            if recovery_rows().contains(&row) { continue; }
             dropped.push(format!(
                 "row {index}: {} is not a user key",
                 chord(&row.stroke)
