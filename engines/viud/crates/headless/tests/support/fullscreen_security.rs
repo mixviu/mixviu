@@ -397,8 +397,11 @@ fn client_minimize_under_lock_preserves_record_and_window() {
     let lock = locker.lock_session();
     app.minimize();
     pump_patterns(&mut [&mut app, &mut locker]);
+    // windows.list intentionally hides all windows while locked. The surface
+    // record remains inspectable and must still agree with the engine.
+    let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
     assert_eq!(
-        bus.window_for("minimize-app", &mut [&mut app, &mut locker])["minimized"],
+        surfaces[format!("s{}", row["id"])]["minimized"],
         false
     );
     lock.unlock_and_destroy();
