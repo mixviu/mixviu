@@ -1,6 +1,3 @@
-/// Shipped recovery bindings: scene editor (Ctrl+Alt+P) and fullscreen exit
-/// (Super+Escape). Bare F-keys and Right-modifier arrows remain unbound user
-/// keys. A held recovery chord fires once and never reaches the client.
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! inputd's pure core. No evdev, no Bus, no clock: the daemon feeds it the
@@ -265,11 +262,9 @@ pub const SCENE_EDITOR_CHORDS: [SideModifiers; 2] = [
     },
 ];
 
-/// The shipped keymap. It binds **no user key**: every bare F-key and every
-/// right-hand arrow is unbound, so the classifier swallows it until the
-/// person binds it. The only rows are the system-reserved scene-editor
-/// recovery chord and Super+Escape fullscreen exit. The editor action is `scenes.editor.open {"safe":true}` sent to the loader,
-/// which treats a safe open over a visible editor as a close.
+/// Shipped recovery bindings: scene editor (Ctrl+Alt+P) and fullscreen exit
+/// (Super+Escape). Bare F-keys and Right-modifier arrows remain unbound user
+/// keys. A held recovery chord fires once and never reaches the client.
 pub fn default_keymap() -> InputKeymap {
     InputKeymap {
         version: inputd_schema::KEYMAP_SCHEMA_VERSION,

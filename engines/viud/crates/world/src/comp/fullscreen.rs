@@ -347,17 +347,6 @@ pub fn retarget(lp: &mut Loop, window: &Window) {
         .schedule_redraw(dispatcher::state::RedrawReason::WindowState);
 }
 
-/// The window of record `id`, if one is in a world Space.
-fn window_of(lp: &Loop, id: SurfaceId) -> Option<Window> {
-    let handle = lp.inner.comp.registry.get(id)?.handle().clone();
-    lp.inner
-        .all_world_spaces()
-        .iter()
-        .flat_map(|space| space.state.elements())
-        .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))
-        .cloned()
-}
-
 fn record_id(lp: &Loop, window: &Window) -> Option<SurfaceId> {
     SurfaceHandle::of_window(window)
         .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
