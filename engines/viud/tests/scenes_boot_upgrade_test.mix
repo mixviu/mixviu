@@ -322,7 +322,12 @@ end
   $done = false
   $deadline = $arrived + 1
   while monotonic() < $deadline
-    if contains(read_file($tmp .. "/scenes/alpha/scene.mix"), "after-exhaustion") then $done = true; break end
+    -- Placement renames the old directory before installing the staged one.
+    -- A read in that small gap is a polling miss, not a failed upgrade.
+    try
+      if contains(read_file($tmp .. "/scenes/alpha/scene.mix"), "after-exhaustion") then $done = true; break end
+    catch $ignored
+    end
     sleep(0.01)
   end
   check($done, "registration re-arms exhausted work within one second")
