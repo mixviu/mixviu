@@ -453,30 +453,62 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         })
         .unwrap()
         .clone();
-    if request["activate"] == true || request["client_fullscreen"] == true || request["effects"] == true {
-        let before: Vec<_> = state.inner.space_state().state.elements().map(|w| w.uuid()).collect();
+    if request["activate"] == true
+        || request["client_fullscreen"] == true
+        || request["effects"] == true
+    {
+        let before: Vec<_> = state
+            .inner
+            .space_state()
+            .state
+            .elements()
+            .map(|w| w.uuid())
+            .collect();
         use dispatcher::wire::trait_::surface_event::{SurfaceEvent, SurfaceHandle, WindowRequest};
         if request["activate"] == true {
             state.inner.comp.apply(SurfaceEvent::Request {
-            handle: SurfaceHandle::of_window(&window).unwrap(),
-            request: WindowRequest::Activate,
-        });
+                handle: SurfaceHandle::of_window(&window).unwrap(),
+                request: WindowRequest::Activate,
+            });
             policy_host::control::apply_client_requests(state);
         }
         if request["client_fullscreen"] == true {
             // Both XWM and xdg handlers queue this exact deferred request.
-            state.state.deferred.push(dispatcher::state::deferred::Deferred::WindowFullscreen {
-                window: protocols::window::find::Shell::Xdg(window.toplevel().unwrap().clone()), on: true,
-            });
+            state
+                .state
+                .deferred
+                .push(dispatcher::state::deferred::Deferred::WindowFullscreen {
+                    window: protocols::window::find::Shell::Xdg(window.toplevel().unwrap().clone()),
+                    on: true,
+                });
         }
         if request["effects"] == true {
-            let id = state.inner.comp.registry.surface_rows().find(|row| row.id().0 == id).unwrap().id();
+            let id = state
+                .inner
+                .comp
+                .registry
+                .surface_rows()
+                .find(|row| row.id().0 == id)
+                .unwrap()
+                .id();
             let effects = if request["focus_raise"] == true {
-                vec![policy::effect::Effect::Focus(id), policy::effect::Effect::Raise(id)]
+                vec![
+                    policy::effect::Effect::Focus(id),
+                    policy::effect::Effect::Raise(id),
+                ]
             } else {
-                vec![policy::effect::Effect::RequestWindowState { id, state: comp_model::request::WindowState::Fullscreen, enabled: true, output: None }]
+                vec![policy::effect::Effect::RequestWindowState {
+                    id,
+                    state: comp_model::request::WindowState::Fullscreen,
+                    enabled: true,
+                    output: None,
+                }]
             };
-            policy_host::control::execute_from(state, effects, dispatcher::wire::trait_::wire_trait::ActivationOrigin::Foreign);
+            policy_host::control::execute_from(
+                state,
+                effects,
+                dispatcher::wire::trait_::wire_trait::ActivationOrigin::Foreign,
+            );
         }
         let focused = state
             .state

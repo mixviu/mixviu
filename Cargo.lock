@@ -3923,6 +3923,7 @@ dependencies = [
  "motion",
  "outputs",
  "paths",
+ "policy",
  "policy-host",
  "protocols",
  "recorder",

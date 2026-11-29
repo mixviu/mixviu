@@ -34,7 +34,9 @@ fn click(bus: &Bus, receiver: &mut Pattern, other: &mut Pattern) {
 }
 
 fn authority_fixture(process: &process::Process, app: &mut Pattern, request: Value) -> Value {
-    let path = process.root.join(format!("fullscreen-gap-{}", process.child.id()));
+    let path = process
+        .root
+        .join(format!("fullscreen-gap-{}", process.child.id()));
     let ack = path.with_extension("ack");
     let _ = fs::remove_file(&ack);
     fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
@@ -50,10 +52,13 @@ fn authority_fixture(process: &process::Process, app: &mut Pattern, request: Val
 
 #[test]
 fn fullscreen_requests_preserve_foreign_denial_until_click_or_operator() {
-    if !inactive_fixture_available() { return; }
+    if !inactive_fixture_available() {
+        return;
+    }
     for mode in ["xdg", "deferred", "effect"] {
         let bus = Bus::start(&format!("fullscreen-authority-{mode}"));
-        let mut process = process::spawn_transitions(&format!("fullscreen-authority-{mode}"), &bus.url);
+        let mut process =
+            process::spawn_transitions(&format!("fullscreen-authority-{mode}"), &bus.url);
         let mut app = Pattern::named(connect(&mut process), "authority-app", false);
         app.wait_callback(0);
         let mut panel = Pattern::named(connect(&mut process), "authority-panel", false);
@@ -63,68 +68,120 @@ fn fullscreen_requests_preserve_foreign_denial_until_click_or_operator() {
         let row = bus.window_for("authority-app", &mut [&mut app, &mut panel]);
         let control = process.control.as_ref().unwrap();
         control.send(b"A").unwrap();
-        let mut ack = [0]; control.recv(&mut ack).unwrap(); assert_eq!(ack, *b"A");
-        assert_eq!(authority_fixture(&process, &mut app, json!({"id":row["id"],"activate":true}))["target_focused"], true);
+        let mut ack = [0];
+        control.recv(&mut ack).unwrap();
+        assert_eq!(ack, *b"A");
+        assert_eq!(
+            authority_fixture(&process, &mut app, json!({"id":row["id"],"activate":true}))["target_focused"],
+            true
+        );
         match mode {
             "xdg" => app.fullscreen(true),
-            "deferred" => { authority_fixture(&process, &mut app, json!({"id":row["id"],"client_fullscreen":true})); }
-            _ => { authority_fixture(&process, &mut app, json!({"id":row["id"],"effects":true})); }
+            "deferred" => {
+                authority_fixture(
+                    &process,
+                    &mut app,
+                    json!({"id":row["id"],"client_fullscreen":true}),
+                );
+            }
+            _ => {
+                authority_fixture(&process, &mut app, json!({"id":row["id"],"effects":true}));
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while app.state.size != (1280,720) {
-            app.pump(); assert!(Instant::now()<deadline, "fullscreen configure");
+        while app.state.size != (1280, 720) {
+            app.pump();
+            assert!(Instant::now() < deadline, "fullscreen configure");
             thread::sleep(Duration::from_millis(5));
         }
         app.solid_buffer(COLOURS[2]);
-        let cb=app.state.callbacks; app.commit(true); app.wait_callback(cb);
+        let cb = app.state.callbacks;
+        app.commit(true);
+        app.wait_callback(cb);
         let applied = bus.window_for("authority-app", &mut [&mut app, &mut panel]);
-        assert_eq!(applied["fullscreen"], true); assert_eq!(applied["fullscreen_pending"], false);
+        assert_eq!(applied["fullscreen"], true);
+        assert_eq!(applied["fullscreen_pending"], false);
         panel_pixel(&bus, &process, &format!("foreign-then-{mode}-denied"), true);
-        move_to(&bus,20,700); click(&bus, &mut panel, &mut app);
-        // Real primary-seat user input is the authority, including unchanged focus.
-        bus.call("comp.input.pointer.move",json!({"seat":"human","output":"headless-0","x":400,"y":400}));
+        bus.call("comp.input.pointer.move",json!({"seat":"human","output":"headless-0","x":20,"y":700}));
+        let before = panel.state.pointer_buttons;
         bus.call("comp.input.pointer.button",json!({"seat":"human","button":"left","action":"click"}));
+        pump_patterns(&mut [&mut panel,&mut app]);
+        assert_eq!(panel.state.pointer_buttons,before+2,"denied cover leaves panel hit-testable");
+        // Real primary-seat user input is the authority, including unchanged focus.
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":400,"y":400}),
+        );
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":"left","action":"click"}),
+        );
         panel_pixel(&bus, &process, &format!("user-click-{mode}-covers"), false);
         authority_fixture(&process, &mut app, json!({"id":row["id"],"activate":true}));
-        panel_pixel(&bus, &process, &format!("foreign-again-{mode}-denied"), true);
-        bus.call("comp.window.fullscreen",place_args(&row,json!({})));
+        panel_pixel(
+            &bus,
+            &process,
+            &format!("foreign-again-{mode}-denied"),
+            true,
+        );
+        bus.call("comp.window.fullscreen", place_args(&row, json!({})));
         panel_pixel(&bus, &process, &format!("operator-{mode}-covers"), false);
     }
 }
 
 #[test]
 fn initial_map_self_fullscreen_retains_placement_authority() {
-    if !process::record_available() { return; }
-    let bus=Bus::start("fullscreen-initial-authority");
-    let mut process=process::spawn(1,None,"fullscreen-initial-authority",Some(&bus.url));
-    let mut panel=Pattern::named(connect(&mut process),"initial-panel",false);
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fullscreen-initial-authority");
+    let mut process = process::spawn(1, None, "fullscreen-initial-authority", Some(&bus.url));
+    let mut panel = Pattern::named(connect(&mut process), "initial-panel", false);
     panel.wait_callback(0);
-    let _layer=panel.layer("viu-panel-bottom",Layer::Top,0xff213243);
+    let _layer = panel.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     bus.ready();
-    let mut app=Pattern::named(connect(&mut process),"initial-app",true);
+    let mut app = Pattern::named(connect(&mut process), "initial-app", true);
     app.wait_callback(0);
-    let row=bus.window_for("initial-app",&mut [&mut app,&mut panel]);
-    assert_eq!(row["fullscreen"],true);
-    panel_pixel(&bus,&process,"initial-map-self-fullscreen-covered",false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let row = bus.window_for("initial-app", &mut [&mut app, &mut panel]);
+        if row["fullscreen"] == true { break; }
+        assert!(Instant::now() < deadline,"initial fullscreen did not settle: {row}");
+    }
+    app.solid_buffer(COLOURS[2]);
+    let cb=app.state.callbacks; app.commit(true); app.wait_callback(cb);
+    panel_pixel(&bus, &process, "initial-map-self-fullscreen-covered", false);
     app.fullscreen(false);
-    panel_pixel(&bus,&process,"initial-map-unset-control",true);
+    panel_pixel(&bus, &process, "initial-map-unset-control", true);
 }
 
 #[test]
 fn fullscreen_effect_batch_cannot_focus_or_raise_under_lock() {
-    if !process::record_available() { return; }
-    let bus=Bus::start("fullscreen-effect-lock");
-    let mut process=process::spawn(1,None,"fullscreen-effect-lock",Some(&bus.url));
-    let mut app=Pattern::named(connect(&mut process),"effect-target",false);
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fullscreen-effect-lock");
+    let mut process = process::spawn(1, None, "fullscreen-effect-lock", Some(&bus.url));
+    let mut app = Pattern::named(connect(&mut process), "effect-target", false);
     app.wait_callback(0);
-    let mut other=Pattern::named(connect(&mut process),"effect-other",false);
+    let mut other = Pattern::named(connect(&mut process), "effect-other", false);
     other.wait_callback(0);
     bus.ready();
-    let row=bus.window_for("effect-target",&mut [&mut app,&mut other]);
-    let _lock=other.lock_session();
-    let reply=authority_fixture(&process,&mut app,json!({"id":row["id"],"effects":true,"focus_raise":true}));
-    assert_eq!(reply["target_focused"],false,"locked effect focus refused");
-    assert_eq!(reply["stack_unchanged"],true,"locked effect raise refused");
+    let row = bus.window_for("effect-target", &mut [&mut app, &mut other]);
+    let _lock = other.lock_session();
+    let reply = authority_fixture(
+        &process,
+        &mut app,
+        json!({"id":row["id"],"effects":true,"focus_raise":true}),
+    );
+    assert_eq!(
+        reply["target_focused"], false,
+        "locked effect focus refused"
+    );
+    assert_eq!(
+        reply["stack_unchanged"], true,
+        "locked effect raise refused"
+    );
 }
 
 #[test]
