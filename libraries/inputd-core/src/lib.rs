@@ -283,19 +283,33 @@ pub fn default_keymap() -> InputKeymap {
                 repeat: RepeatPolicy::Ignore,
                 passthrough: false,
             })
-            .chain([
-                SideModifiers { left_super: true, ..SideModifiers::NONE },
-                SideModifiers { right_super: true, ..SideModifiers::NONE },
-                SideModifiers { left_super: true, right_super: true, ..SideModifiers::NONE },
-            ].into_iter().map(|modifiers| PhysicalBinding {
-                stroke: PhysicalStroke { code: 1, modifiers },
-                action: ActionId::from_static("comp.window.exit_fullscreen"),
-                args: None,
-                service: Some("comp".into()),
-                scope: BindingScope::default(),
-                repeat: RepeatPolicy::Ignore,
-                passthrough: false,
-            }))
+            .chain(
+                [
+                    SideModifiers {
+                        left_super: true,
+                        ..SideModifiers::NONE
+                    },
+                    SideModifiers {
+                        right_super: true,
+                        ..SideModifiers::NONE
+                    },
+                    SideModifiers {
+                        left_super: true,
+                        right_super: true,
+                        ..SideModifiers::NONE
+                    },
+                ]
+                .into_iter()
+                .map(|modifiers| PhysicalBinding {
+                    stroke: PhysicalStroke { code: 1, modifiers },
+                    action: ActionId::from_static("comp.window.exit_fullscreen"),
+                    args: None,
+                    service: Some("comp".into()),
+                    scope: BindingScope::default(),
+                    repeat: RepeatPolicy::Ignore,
+                    passthrough: false,
+                }),
+            )
             .collect(),
     }
 }

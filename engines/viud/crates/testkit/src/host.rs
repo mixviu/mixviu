@@ -32,10 +32,20 @@ use world::window::lifecycle::event::WindowLifecycleEvent;
 pub const OUTPUT_SIZE: (i32, i32) = (1920, 1080);
 
 impl world::comp::fullscreen::FullscreenService for TestHost {
-    fn fullscreen_state(&self) -> &world::comp::fullscreen::FullscreenOutputs { &self.comp.fullscreen }
+    fn fullscreen_state(&self) -> &world::comp::fullscreen::FullscreenOutputs {
+        &self.comp.fullscreen
+    }
     fn apply_pending_fullscreen(&mut self, window: Window) {
-        let hosted = self.space.state.elements().any(|candidate| candidate == &window);
-        let space = if hosted { &mut self.space.state } else { &mut self.other_space.state };
+        let hosted = self
+            .space
+            .state
+            .elements()
+            .any(|candidate| candidate == &window);
+        let space = if hosted {
+            &mut self.space.state
+        } else {
+            &mut self.other_space.state
+        };
         let selected = SurfaceHandle::of_window(&window)
             .and_then(|handle| self.comp.registry.id_for_handle(&handle))
             .and_then(|id| self.comp.fullscreen.selected(id));
@@ -43,7 +53,8 @@ impl world::comp::fullscreen::FullscreenService for TestHost {
             .and_then(|output| space.output_geometry(&output))
             .map(|geo| (geo.loc, geo.size));
         world::window::interface::draw::fullscreen::fullscreen_set_in_space(
-            &self.comp, space, &window, true, target, false);
+            &self.comp, space, &window, true, target, false,
+        );
     }
 }
 
@@ -162,7 +173,10 @@ impl TestHost {
                 }
                 WindowLifecycleEvent::Activate(window, origin) => {
                     if let Some(surface) = ident::surface(&window) {
-                        ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
+                        ident::allow_fullscreen_cover(
+                            &surface,
+                            origin == ActivationOrigin::Operator,
+                        );
                     }
                     if world::comp::live_window_space(&self.comp, self.all_world_spaces(), &window)
                         .is_none()

@@ -161,8 +161,10 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
             }
             WindowLifecycleEvent::Activate(window, origin) => {
                 if let Some(surface) = ident::surface(&window) {
-                    ident::allow_fullscreen_cover(&surface,
-                        origin == dispatcher::wire::trait_::wire_trait::ActivationOrigin::Operator);
+                    ident::allow_fullscreen_cover(
+                        &surface,
+                        origin == dispatcher::wire::trait_::wire_trait::ActivationOrigin::Operator,
+                    );
                 }
                 if world::comp::live_window_space(
                     &_loop.inner.comp,

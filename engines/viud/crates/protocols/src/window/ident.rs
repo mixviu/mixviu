@@ -517,25 +517,41 @@ struct CoverDenied(std::cell::Cell<bool>);
 pub fn allow_fullscreen_cover(surface: &WlSurface, allowed: bool) {
     compositor::with_states(surface, |states| {
         states.data_map.insert_if_missing(CoverDenied::default);
-        states.data_map.get::<CoverDenied>().unwrap().0.set(!allowed);
+        states
+            .data_map
+            .get::<CoverDenied>()
+            .unwrap()
+            .0
+            .set(!allowed);
     });
 }
 
 pub fn fullscreen_cover_allowed(surface: &WlSurface) -> bool {
     compositor::with_states(surface, |states| {
-        !states.data_map.get::<CoverDenied>().is_some_and(|mark| mark.0.get())
+        !states
+            .data_map
+            .get::<CoverDenied>()
+            .is_some_and(|mark| mark.0.get())
     })
 }
 
 pub fn set_keyboard_focused(surface: &WlSurface, focused: bool) {
     smithay::wayland::compositor::with_states(surface, |states| {
         states.data_map.insert_if_missing(KeyboardFocus::default);
-        states.data_map.get::<KeyboardFocus>().unwrap().0.set(focused);
+        states
+            .data_map
+            .get::<KeyboardFocus>()
+            .unwrap()
+            .0
+            .set(focused);
     });
 }
 
 pub fn keyboard_focused(surface: &WlSurface) -> bool {
     smithay::wayland::compositor::with_states(surface, |states| {
-        states.data_map.get::<KeyboardFocus>().is_some_and(|mark| mark.0.get())
+        states
+            .data_map
+            .get::<KeyboardFocus>()
+            .is_some_and(|mark| mark.0.get())
     })
 }

@@ -571,7 +571,13 @@ fn focus(lp: &mut Loop, id: u64, generation: u64, raise: bool) -> ControlReply {
     focus_from(lp, id, generation, raise, ActivationOrigin::Operator)
 }
 
-fn focus_from(lp: &mut Loop, id: u64, generation: u64, raise: bool, origin: ActivationOrigin) -> ControlReply {
+fn focus_from(
+    lp: &mut Loop,
+    id: u64,
+    generation: u64,
+    raise: bool,
+    origin: ActivationOrigin,
+) -> ControlReply {
     let sid = match lp
         .inner
         .comp
@@ -608,7 +614,10 @@ fn focus_from(lp: &mut Loop, id: u64, generation: u64, raise: bool, origin: Acti
         if let Some(window) = window_of(lp, sid)
             && let Some(surface) = protocols::window::ident::surface(&window)
         {
-            protocols::window::ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
+            protocols::window::ident::allow_fullscreen_cover(
+                &surface,
+                origin == ActivationOrigin::Operator,
+            );
         }
         focus_keyboard(lp, sid);
     }
@@ -1754,8 +1763,7 @@ fn activate(lp: &mut Loop, id: SurfaceId) {
 fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     raise_now(lp, id);
     if let Some(window) = window_of(lp, id) {
-        lp.inner
-            .request_activation(window, origin);
+        lp.inner.request_activation(window, origin);
     }
 }
 

@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Compositor-owned edge dwell. Clients never arbitrate its deadline or verdict.
-use std::{cell::RefCell, time::{Duration, Instant}};
-use smithay::{desktop::{layer_map_for_output, WindowSurfaceType}, output::Output};
-use smithay::wayland::shell::wlr_layer::{Anchor, Layer};
 use crate::state::Loop;
+use smithay::wayland::shell::wlr_layer::{Anchor, Layer};
+use smithay::{
+    desktop::{WindowSurfaceType, layer_map_for_output},
+    output::Output,
+};
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 
 const DWELL: Duration = Duration::from_millis(300);
 
@@ -15,22 +21,28 @@ struct Reveal {
 }
 
 pub fn visible(output: &Output) -> bool {
-    output.user_data().get::<RefCell<Reveal>>()
+    output
+        .user_data()
+        .get::<RefCell<Reveal>>()
         .is_some_and(|state| state.borrow().visible)
 }
 
 pub fn service(lp: &mut Loop) {
     let outputs: Vec<_> = lp.inner.space_state().state.outputs().cloned().collect();
     for output in outputs {
-        let Some(geo) = lp.inner.space_state().state.output_geometry(&output) else { continue; };
+        let Some(geo) = lp.inner.space_state().state.output_geometry(&output) else {
+            continue;
+        };
         let map = layer_map_for_output(&output);
-        let panels: Vec<_> = map.layers_on(Layer::Top)
+        let panels: Vec<_> = map
+            .layers_on(Layer::Top)
             .filter(|layer| layer.namespace().starts_with("viu-panel-"))
             .collect();
-        let belongs = |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
-            map.layer_for_surface(surface, WindowSurfaceType::ALL)
-                .is_some_and(|layer| panels.contains(&layer))
-        };
+        let belongs =
+            |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
+                map.layer_for_surface(surface, WindowSurfaceType::ALL)
+                    .is_some_and(|layer| panels.contains(&layer))
+            };
         let mut edge = false;
         let mut inside = false;
         let mut held = false;
@@ -42,26 +54,47 @@ pub fn service(lp: &mut Loop) {
                     if let Some(rect) = map.layer_geometry(panel) {
                         inside |= rect.to_f64().contains(at);
                     }
-                    let within = at.x >= 0.0 && at.y >= 0.0
-                        && at.x < f64::from(geo.size.w) && at.y < f64::from(geo.size.h);
-                    edge |= within && (
-                        (anchor.contains(Anchor::LEFT) && !anchor.contains(Anchor::RIGHT) && at.x < 1.0)
-                        || (anchor.contains(Anchor::RIGHT) && !anchor.contains(Anchor::LEFT) && at.x >= f64::from(geo.size.w - 1))
-                        || (anchor.contains(Anchor::TOP) && !anchor.contains(Anchor::BOTTOM) && at.y < 1.0)
-                        || (anchor.contains(Anchor::BOTTOM) && !anchor.contains(Anchor::TOP) && at.y >= f64::from(geo.size.h - 1)));
+                    let within = at.x >= 0.0
+                        && at.y >= 0.0
+                        && at.x < f64::from(geo.size.w)
+                        && at.y < f64::from(geo.size.h);
+                    edge |= within
+                        && ((anchor.contains(Anchor::LEFT)
+                            && !anchor.contains(Anchor::RIGHT)
+                            && at.x < 1.0)
+                            || (anchor.contains(Anchor::RIGHT)
+                                && !anchor.contains(Anchor::LEFT)
+                                && at.x >= f64::from(geo.size.w - 1))
+                            || (anchor.contains(Anchor::TOP)
+                                && !anchor.contains(Anchor::BOTTOM)
+                                && at.y < 1.0)
+                            || (anchor.contains(Anchor::BOTTOM)
+                                && !anchor.contains(Anchor::TOP)
+                                && at.y >= f64::from(geo.size.h - 1)));
                 }
                 held |= pointer.current_focus().as_ref().is_some_and(&belongs);
-                held |= pointer.grab_start_data().and_then(|g| g.focus)
+                held |= pointer
+                    .grab_start_data()
+                    .and_then(|g| g.focus)
                     .is_some_and(|(surface, _)| belongs(&surface));
             }
             if let Some(keyboard) = seat.get_keyboard() {
                 held |= keyboard.current_focus().as_ref().is_some_and(&belongs);
-                held |= keyboard.grab_start_data().and_then(|g| g.focus)
-                    .as_ref().is_some_and(&belongs);
+                held |= keyboard
+                    .grab_start_data()
+                    .and_then(|g| g.focus)
+                    .as_ref()
+                    .is_some_and(&belongs);
             }
         }
-        output.user_data().insert_if_missing(|| RefCell::new(Reveal::default()));
-        let mut state = output.user_data().get::<RefCell<Reveal>>().unwrap().borrow_mut();
+        output
+            .user_data()
+            .insert_if_missing(|| RefCell::new(Reveal::default()));
+        let mut state = output
+            .user_data()
+            .get::<RefCell<Reveal>>()
+            .unwrap()
+            .borrow_mut();
         let was = state.visible;
         let mut arm = false;
         if state.visible {
@@ -79,14 +112,17 @@ pub fn service(lp: &mut Loop) {
             state.since = None;
         }
         if state.visible != was {
-            lp.state.schedule_redraw(dispatcher::state::RedrawReason::Focus);
+            lp.state
+                .schedule_redraw(dispatcher::state::RedrawReason::Focus);
         }
         if arm {
-            use smithay::reexports::calloop::timer::{Timer, TimeoutAction};
-            let _ = lp.loop_handle.insert_source(Timer::from_duration(DWELL), |_, _, lp| {
-                service(lp);
-                TimeoutAction::Drop
-            });
+            use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+            let _ = lp
+                .loop_handle
+                .insert_source(Timer::from_duration(DWELL), |_, _, lp| {
+                    service(lp);
+                    TimeoutAction::Drop
+                });
         }
     }
 }

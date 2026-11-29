@@ -686,25 +686,41 @@ impl Pattern {
     }
 
     pub fn fullscreen(&mut self, on: bool) {
-        if on { self._top.set_fullscreen(None); } else { self._top.unset_fullscreen(); }
+        if on {
+            self._top.set_fullscreen(None);
+        } else {
+            self._top.unset_fullscreen();
+        }
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
     pub fn self_activate_without_serial(&mut self) {
         use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
-        let name = self.state.globals.iter().find(|(_, name, _)| name == "xdg_activation_v1").unwrap().0;
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "xdg_activation_v1")
+            .unwrap()
+            .0;
         let qh = self.queue.handle();
         let manager: XdgActivationV1 = self.registry.bind(name, 1, &qh, ());
         let token = manager.get_activation_token(&qh, ());
         self.state.activation_token = None;
         token.commit();
-        while self.state.activation_token.is_none() { self.queue.roundtrip(&mut self.state).unwrap(); }
+        while self.state.activation_token.is_none() {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         manager.activate(self.state.activation_token.take().unwrap(), &self.surface);
         self.queue.roundtrip(&mut self.state).unwrap();
-        token.destroy(); manager.destroy();
+        token.destroy();
+        manager.destroy();
     }
 
-    pub fn layer_popup(&mut self, parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1) -> (WlSurface, XdgPopup) {
+    pub fn layer_popup(
+        &mut self,
+        parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    ) -> (WlSurface, XdgPopup) {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let positioner = self.shell.create_positioner(&qh, ());
@@ -718,7 +734,9 @@ impl Pattern {
         parent.get_popup(&popup);
         self.state.popup_configured = false;
         surface.commit();
-        while !self.state.popup_configured { self.queue.roundtrip(&mut self.state).unwrap(); }
+        while !self.state.popup_configured {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         let buffer = buffer(&self.shm, &qh, 80, 60, |_, _| 0xffff00ff);
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, 80, 60);

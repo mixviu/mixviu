@@ -41,14 +41,18 @@ impl FullscreenOutputs {
     pub fn set_pending(&self, window: &Window, value: bool) {
         let mut pending = self.pending.borrow_mut();
         pending.retain(|candidate| candidate != window);
-        if value { pending.push(window.clone()); }
+        if value {
+            pending.push(window.clone());
+        }
         crate::window::interface::draw::fullscreen::mark_pending(window, value);
     }
 
     pub fn cancel_handle(&self, handle: &SurfaceHandle) {
         self.pending.borrow_mut().retain(|window| {
             let keep = SurfaceHandle::of_window(window).as_ref() != Some(handle);
-            if !keep { crate::window::interface::draw::fullscreen::mark_pending(window, false); }
+            if !keep {
+                crate::window::interface::draw::fullscreen::mark_pending(window, false);
+            }
             keep
         });
     }
@@ -97,7 +101,11 @@ fn output_for(lp: &Loop, window: &Window) -> Option<Output> {
     output_in_space(space, window, selected.as_deref())
 }
 
-pub fn output_in_space(space: &smithay::desktop::Space<Window>, window: &Window, selected: Option<&str>) -> Option<Output> {
+pub fn output_in_space(
+    space: &smithay::desktop::Space<Window>,
+    window: &Window,
+    selected: Option<&str>,
+) -> Option<Output> {
     if let Some(name) = selected
         && let Some(output) = space.outputs().find(|output| output.name() == name)
     {
@@ -226,7 +234,11 @@ pub fn target(lp: &mut Loop, window: &Window) -> Option<(Point<i32, Logical>, Si
         && let Some(band) = lp.inner.comp.registry.get(id).map(|record| record.band())
     {
         lp.inner.comp.fullscreen.set_restore_band(id, band);
-        lp.inner.comp.fullscreen.restore_windows.insert(id, window.clone());
+        lp.inner
+            .comp
+            .fullscreen
+            .restore_windows
+            .insert(id, window.clone());
         if band != StackBand::Normal {
             super::band::apply(lp, id, StackBand::Normal, "comp.window");
         }
@@ -245,7 +257,9 @@ pub trait FullscreenService {
 }
 
 impl FullscreenService for Loop {
-    fn fullscreen_state(&self) -> &FullscreenOutputs { &self.inner.comp.fullscreen }
+    fn fullscreen_state(&self) -> &FullscreenOutputs {
+        &self.inner.comp.fullscreen
+    }
     fn apply_pending_fullscreen(&mut self, window: Window) {
         crate::window::interface::draw::fullscreen::fullscreen_set(self, window, true);
     }
@@ -259,7 +273,9 @@ pub fn service(host: &mut impl FullscreenService) {
     host.maintain_fullscreen();
     // Empty in the steady state: never walk every world for retry work.
     let waiting = host.fullscreen_state().pending.borrow().clone();
-    if waiting.is_empty() { return; }
+    if waiting.is_empty() {
+        return;
+    }
     for window in waiting {
         host.apply_pending_fullscreen(window);
     }
@@ -275,7 +291,14 @@ fn restore_bands(lp: &mut Loop) {
         .fullscreen
         .restore_band
         .iter()
-        .filter(|(id, _)| !lp.inner.comp.fullscreen.restore_windows.get(id).is_some_and(|window| window.is_fullscreen()))
+        .filter(|(id, _)| {
+            !lp.inner
+                .comp
+                .fullscreen
+                .restore_windows
+                .get(id)
+                .is_some_and(|window| window.is_fullscreen())
+        })
         .map(|(id, band)| (*id, *band))
         .collect();
     for (id, band) in left {
@@ -306,9 +329,10 @@ fn focused_fullscreen(space: &smithay::desktop::Space<Window>, output: &Output) 
     };
     space.elements().any(|window| {
         window.is_fullscreen()
-            && protocols::window::ident::surface(window)
-                .is_some_and(|surface| protocols::window::ident::keyboard_focused(&surface)
-                    && protocols::window::ident::fullscreen_cover_allowed(&surface))
+            && protocols::window::ident::surface(window).is_some_and(|surface| {
+                protocols::window::ident::keyboard_focused(&surface)
+                    && protocols::window::ident::fullscreen_cover_allowed(&surface)
+            })
             && protocols::window::ident::is_shown(window)
             && space.element_location(window) == Some(geometry.loc)
             && crate::camera::transform::translate::slot::expected_size(window)

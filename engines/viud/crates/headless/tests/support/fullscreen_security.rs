@@ -5,24 +5,38 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 fn panel_pixel(bus: &Bus, process: &process::Process, label: &str, panel: bool) {
     let (w, _, pixels) = ppm(bus, process, label, None);
-    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3],
-        if panel { &[0x21, 0x32, 0x43] } else { &[0x30, 0x40, 0xd0] });
+    assert_eq!(
+        &pixels[(w * 700 + 20) * 3..][..3],
+        if panel {
+            &[0x21, 0x32, 0x43]
+        } else {
+            &[0x30, 0x40, 0xd0]
+        }
+    );
 }
 
 fn move_to(bus: &Bus, x: i32, y: i32) {
-    bus.call("comp.input.pointer.move", json!({"seat":"agent","output":"headless-0","x":x,"y":y}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":x,"y":y}),
+    );
 }
 
 fn click(bus: &Bus, receiver: &mut Pattern, other: &mut Pattern) {
     let before = receiver.state.pointer_buttons;
-    bus.call("comp.input.pointer.button", json!({"seat":"agent","button":"left","action":"click"}));
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
     pump_patterns(&mut [receiver, other]);
     assert_eq!(receiver.state.pointer_buttons, before + 2);
 }
 
 #[test]
 fn unfocused_fullscreen_and_self_activation_never_cover_and_focus_loss_is_immediate() {
-    if !process::record_available() { return; }
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("fullscreen-real-focus");
     let mut process = process::spawn(1, None, "fullscreen-real-focus", Some(&bus.url));
     let mut app = Pattern::named(connect(&mut process), "fullscreen-app", false);
@@ -35,7 +49,10 @@ fn unfocused_fullscreen_and_self_activation_never_cover_and_focus_loss_is_immedi
     let fr = bus.window_for("furniture", &mut [&mut app, &mut furniture]);
     app.fullscreen(true);
     pump_patterns(&mut [&mut app, &mut furniture]);
-    assert_eq!(bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture])["fullscreen"], true);
+    assert_eq!(
+        bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture])["fullscreen"],
+        true
+    );
     move_to(&bus, 20, 700);
     panel_pixel(&bus, &process, "unfocused-request", true);
     click(&bus, &mut furniture, &mut app);
@@ -50,9 +67,15 @@ fn unfocused_fullscreen_and_self_activation_never_cover_and_focus_loss_is_immedi
     // No pump or sleep between focus loss and capture: same-frame visibility.
     panel_pixel(&bus, &process, "focus-lost", true);
     click(&bus, &mut furniture, &mut app);
-    assert_eq!(bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture])["fullscreen"], true);
+    assert_eq!(
+        bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture])["fullscreen"],
+        true
+    );
     // The still-fullscreen app stays in workspace 1 while another world is shown.
-    bus.call("comp.window.send_to_workspace", place_args(&fr, json!({"index":2})));
+    bus.call(
+        "comp.window.send_to_workspace",
+        place_args(&fr, json!({"index":2})),
+    );
     bus.call("comp.workspace.switch", json!({"index":2}));
     panel_pixel(&bus, &process, "other-world-visible", true);
     click(&bus, &mut furniture, &mut app);
@@ -63,7 +86,9 @@ fn unfocused_fullscreen_and_self_activation_never_cover_and_focus_loss_is_immedi
 
 #[test]
 fn edge_dwell_reveals_panel_and_popup_holds_it_until_pointer_leaves() {
-    if !process::record_available() { return; }
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("fullscreen-edge");
     let mut process = process::spawn(1, None, "fullscreen-edge", Some(&bus.url));
     let mut app = Pattern::named(connect(&mut process), "edge-app", true);
@@ -92,7 +117,8 @@ fn edge_dwell_reveals_panel_and_popup_holds_it_until_pointer_leaves() {
     click(&bus, &mut furniture, &mut app);
     let (w, _, pixels) = ppm(&bus, &process, "panel-popup-held", None);
     assert_eq!(&pixels[(w * 650 + 40) * 3..][..3], &[0xff, 0, 0xff]);
-    popup_role.destroy(); popup_surface.destroy();
+    popup_role.destroy();
+    popup_surface.destroy();
     move_to(&bus, 400, 400);
     pump_patterns(&mut [&mut furniture, &mut app]);
     panel_pixel(&bus, &process, "popup-ended-recovered", false);
@@ -100,17 +126,29 @@ fn edge_dwell_reveals_panel_and_popup_holds_it_until_pointer_leaves() {
 
 #[test]
 fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
-    if !process::record_available() { return; }
+    if !process::record_available() {
+        return;
+    }
     for unset in [false, true] {
-        let label = if unset { "fullscreen-gap-unset" } else { "fullscreen-gap-apply" };
+        let label = if unset {
+            "fullscreen-gap-unset"
+        } else {
+            "fullscreen-gap-apply"
+        };
         let bus = Bus::start(label);
         let mut process = process::spawn_size(label, &bus.url, "1536x864");
         let mut app = Pattern::named(connect(&mut process), label, false);
         app.wait_callback(0);
         bus.ready();
         let row = bus.window(&mut app);
-        let path = process.root.join(format!("fullscreen-gap-{}", process.child.id()));
-        fs::write(&path, serde_json::to_vec(&json!({"id":row["id"],"unset":unset})).unwrap()).unwrap();
+        let path = process
+            .root
+            .join(format!("fullscreen-gap-{}", process.child.id()));
+        fs::write(
+            &path,
+            serde_json::to_vec(&json!({"id":row["id"],"unset":unset})).unwrap(),
+        )
+        .unwrap();
         app.commit(false); // Wake the real Wayland dispatch / output-outage fixture.
         let ack = path.with_extension("ack");
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -120,7 +158,10 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
             thread::sleep(Duration::from_millis(5));
         }
         let deferred: Value = serde_json::from_slice(&fs::read(ack).unwrap()).unwrap();
-        assert_eq!(deferred, json!({"fullscreen":false,"fullscreen_pending":true,"protocol_fullscreen":false}));
+        assert_eq!(
+            deferred,
+            json!({"fullscreen":false,"fullscreen_pending":true,"protocol_fullscreen":false})
+        );
         loop {
             let after = bus.window(&mut app);
             if after["fullscreen"] == !unset && after["fullscreen_pending"] == false {
@@ -128,20 +169,27 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
                     assert_eq!(after["width"], row["width"]);
                     assert_eq!(after["height"], row["height"]);
                 } else {
-                    assert_eq!(after["width"], 1536); assert_eq!(after["height"], 864);
-                    assert_eq!(after["window_x"], 0); assert_eq!(after["window_y"], 0);
+                    assert_eq!(after["width"], 1536);
+                    assert_eq!(after["height"], 864);
+                    assert_eq!(after["window_x"], 0);
+                    assert_eq!(after["window_y"], 0);
                 }
                 break;
             }
-            assert!(Instant::now() < deadline, "pending request never settled: {after}");
+            assert!(
+                Instant::now() < deadline,
+                "pending request never settled: {after}"
+            );
         }
     }
 }
 
 #[test]
 fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
-    use inputd_core::{Resolver, Edge, inputd_schema::SideModifiers};
-    if !process::record_available() { return; }
+    use inputd_core::{Edge, Resolver, inputd_schema::SideModifiers};
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("fullscreen-escape");
     let mut process = process::spawn(1, None, "fullscreen-escape", Some(&bus.url));
     let mut app = Pattern::new(connect(&mut process));
@@ -151,15 +199,26 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
     bus.call("comp.window.focus", place_args(&row, json!({})));
     let resolver = Resolver::new(inputd_core::default_keymap());
     // This is inputd's physical resolver, not a second viud key matcher.
-    assert!(!resolver.resolve(1, SideModifiers::NONE, Edge::Press).swallow);
-    let modifiers = SideModifiers { left_super:true, ..SideModifiers::NONE };
+    assert!(
+        !resolver
+            .resolve(1, SideModifiers::NONE, Edge::Press)
+            .swallow
+    );
+    let modifiers = SideModifiers {
+        left_super: true,
+        ..SideModifiers::NONE
+    };
     let fire = resolver.resolve(1, modifiers, Edge::Press);
     assert!(fire.swallow);
     let before = app.state.keys;
-    bus.call(fire.command.unwrap().as_str(), fire.args.unwrap_or(json!({})));
+    bus.call(
+        fire.command.unwrap().as_str(),
+        fire.args.unwrap_or(json!({})),
+    );
     app.pump();
     assert_eq!(bus.window(&mut app)["fullscreen"], false);
     assert_eq!(app.state.keys, before, "inputd swallows the escape stroke");
     let release = resolver.resolve(1, modifiers, Edge::Release);
-    assert!(release.swallow); assert!(release.command.is_none());
+    assert!(release.swallow);
+    assert!(release.command.is_none());
 }

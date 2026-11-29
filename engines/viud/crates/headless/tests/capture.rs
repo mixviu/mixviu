@@ -2,6 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
+#[path = "support/fullscreen_security.rs"]
+mod fullscreen_security;
 #[path = "support/osd.rs"]
 mod osd;
 #[path = "support/owned_bus.rs"]
@@ -16,8 +18,6 @@ mod window_motion;
 mod window_motion_retention;
 #[path = "support/window_motion_review.rs"]
 mod window_motion_review;
-#[path = "support/fullscreen_security.rs"]
-mod fullscreen_security;
 
 use pattern::{COLOURS, Pattern};
 use serde_json::{Value, json};
@@ -102,9 +102,15 @@ fn focused_fullscreen_covers_top_but_not_overlay_and_restores_panel_input() {
     // Top is visible while the fullscreen window is inactive (negative control).
     let (w, _, pixels) = ppm(&bus, &process, "panel-inactive", None);
     assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
-    bus.call("comp.input.pointer.move", json!({"seat":"agent","output":"headless-0","x":20,"y":700}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":20,"y":700}),
+    );
     let before = furniture.state.pointer_buttons;
-    bus.call("comp.input.pointer.button", json!({"seat":"agent","button":"left","action":"click"}));
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
     pump_patterns(&mut [&mut app, &mut furniture]);
     assert_eq!(furniture.state.pointer_buttons, before + 2);
     bus.call("comp.window.focus", place_args(&row, json!({})));
