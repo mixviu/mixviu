@@ -10,7 +10,9 @@
 //! - a user key the user bound `passthrough` goes on to the next layer;
 //! - every other user key is swallowed;
 //! - no user key ever reaches a client, and no shipped default binds one
-//!   (the default keymap is empty).
+//!   (the default user keymap is empty).
+//! Inputd's canonical fullscreen recovery rows also run in this same
+//! interceptor, before the compositor table, including after keymap reloads.
 //!
 //! The decision is inputd's own: the same [`Resolver`] and press-latched
 //! [`Interceptor`], fed the side-exact evdev code of every key edge. A key
@@ -228,13 +230,18 @@ impl UserKeys {
 /// Use inputd's canonical recovery rows in viud's existing physical-key
 /// interceptor too. No second chord matcher or client-visible key path.
 fn recovery_rows() -> Vec<PhysicalBinding> {
-    inputd_core::default_keymap().physical.into_iter()
+    inputd_core::default_keymap()
+        .physical
+        .into_iter()
         .filter(|row| row.action.as_str() == "comp.window.exit_fullscreen")
         .collect()
 }
 
 fn with_recovery(rows: &[PhysicalBinding]) -> Vec<PhysicalBinding> {
-    recovery_rows().into_iter().chain(rows.iter().cloned()).collect()
+    recovery_rows()
+        .into_iter()
+        .chain(rows.iter().cloned())
+        .collect()
 }
 
 fn evdev(xkb_keycode: u32) -> Option<u16> {
@@ -326,7 +333,9 @@ pub fn parse_keymap(text: &str) -> Result<LoadedKeymap, String> {
         if !inputd_schema::is_user_key(&row.stroke) {
             // Already supplied by inputd's shared default. Do not warn when
             // loading its shipped keymap; arbitrary non-user rows stay barred.
-            if recovery_rows().contains(&row) { continue; }
+            if recovery_rows().contains(&row) {
+                continue;
+            }
             dropped.push(format!(
                 "row {index}: {} is not a user key",
                 chord(&row.stroke)

@@ -8,8 +8,10 @@ use super::*;
 
 #[test]
 fn fullscreen_recovery_is_focused_and_accepts_no_client_target() {
-    assert!(matches!(parse_window_command("comp.window.exit_fullscreen", &json!({})).unwrap(),
-        WindowCommand::Op(WindowOp::ExitFullscreen)));
+    assert!(matches!(
+        parse_window_command("comp.window.exit_fullscreen", &json!({})).unwrap(),
+        WindowCommand::Op(WindowOp::ExitFullscreen)
+    ));
     assert!(parse_window_command("comp.window.exit_fullscreen", &json!({"id":1})).is_err());
 }
 

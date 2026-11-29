@@ -684,8 +684,16 @@ fn restore(lp: &mut Loop, id: u64, generation: u64, activate: bool) -> ControlRe
     restore_from(lp, id, generation, activate, ActivationOrigin::Operator)
 }
 
-fn restore_from(lp: &mut Loop, id: u64, generation: u64, activate: bool, origin: ActivationOrigin) -> ControlReply {
-    if world::comp::session_lock::active(lp) { return ControlReply::Locked; }
+fn restore_from(
+    lp: &mut Loop,
+    id: u64,
+    generation: u64,
+    activate: bool,
+    origin: ActivationOrigin,
+) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     match policy::window::restore(&mut lp.inner.comp.registry, id, generation, activate) {
         Ok((reply, effects)) => {
             execute_from(lp, effects, origin);
@@ -1769,7 +1777,10 @@ fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     raise_now(lp, id);
     if let Some(window) = window_of(lp, id) {
         if let Some(surface) = protocols::window::ident::surface(&window) {
-            protocols::window::ident::allow_fullscreen_cover(&surface, origin == ActivationOrigin::Operator);
+            protocols::window::ident::allow_fullscreen_cover(
+                &surface,
+                origin == ActivationOrigin::Operator,
+            );
         }
         lp.inner.request_activation(window, origin);
     }

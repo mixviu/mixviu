@@ -14,7 +14,9 @@ const P: u32 = codes::KEY_P as u32 + XKB_OFFSET;
 fn native_recovery_uses_inputd_defaults_and_survives_user_keymap_reload() {
     let mut layer = UserKeys::default();
     for reload in [false, true] {
-        if reload { layer.replace(workspace_rows()); }
+        if reload {
+            layer.replace(workspace_rows());
+        }
         let super_key = xkb(codes::KEY_LEFTMETA);
         assert!(!layer.edge(super_key, true, false).took);
         let press = layer.edge(xkb(1), true, false);
@@ -25,8 +27,9 @@ fn native_recovery_uses_inputd_defaults_and_survives_user_keymap_reload() {
         assert!(!layer.edge(xkb(1), true, false).took, "bare Escape passes");
         layer.edge(xkb(1), false, false);
     }
-    let loaded = parse_keymap(&serde_json::to_string(&inputd_core::default_keymap()).unwrap()).unwrap();
-    assert!(!loaded.dropped.iter().any(|reason| reason.contains("Escape")));
+    let defaults = inputd_core::default_keymap();
+    let loaded = parse_keymap(&json!({"version":defaults.version,"physical":defaults.physical}).to_string()).unwrap();
+    assert_eq!(loaded.dropped.len(), 2, "only the pre-existing editor rows are outside the user-key layer");
 }
 
 fn xkb(code: u16) -> u32 {

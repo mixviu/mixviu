@@ -37,6 +37,7 @@ pub fn service(lp: &mut Loop) {
         let panels: Vec<_> = map
             .layers_on(Layer::Top)
             .filter(|layer| layer.namespace().starts_with("viu-panel-"))
+            .filter(|layer| !crate::comp::panels::concealed(layer.wl_surface()))
             .collect();
         let belongs =
             |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {

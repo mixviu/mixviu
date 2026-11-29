@@ -28,14 +28,9 @@ pub(crate) fn mark_pending(window: &Window, value: bool) {
 
 /// Apply (or clear) fullscreen on a window.
 ///
-/// This compositor has no physical "screen" to fill (the canvas is a
-/// pannable/zoomable world), so "fullscreen" means: tell the client its
-/// fullscreen size equals the region it conceptually owns.
-///
-///   * Ungrouped window  → its own current size (it is already "as large as
-///     its screen"); we only flip the protocol state.
-///   * Grouped window     → the group's padded bounding box, and we move the
-///     window to fill that region.
+/// Fullscreen fills the owning output, including its panel reserve. Without
+/// output geometry the request stays pending, with no protocol flag or slot
+/// change. The compositor records the old slot only when it can apply both.
 ///
 /// The window is raised to the top of the stack so it stays above its peers
 /// and captures input within its bounds. Pre-fullscreen geometry is stored so
