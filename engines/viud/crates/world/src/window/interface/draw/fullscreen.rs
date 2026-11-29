@@ -164,6 +164,7 @@ pub fn fullscreen_unset_focused(_loop: &mut Loop) -> bool {
         return false;
     }
     fullscreen_set(_loop, window, false);
+    _loop.state.seat.fullscreen_edge = false;
     true
 }
 

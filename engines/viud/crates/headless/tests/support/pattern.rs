@@ -42,6 +42,10 @@ use wayland_protocols::{
         wp_presentation_feedback::{self, WpPresentationFeedback},
     },
     wp::{
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+            zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+        },
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -145,10 +149,7 @@ impl Pattern {
         self.queue.roundtrip(&mut self.state).unwrap();
     }
 
-    pub fn confine(&mut self) -> wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::ZwpConfinedPointerV1{
-        use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
-            Lifetime, ZwpPointerConstraintsV1,
-        };
+    pub fn confine(&mut self) -> ZwpConfinedPointerV1 {
         let name = self
             .state
             .globals
@@ -1010,12 +1011,17 @@ impl Dispatch<WpPresentationFeedback, (u64, i32, i32, u32)> for State {
 }
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore wayland_client::protocol::wl_region::WlRegion);
-delegate_noop!(State: ignore wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::ZwpPointerConstraintsV1);
-impl Dispatch<wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::ZwpConfinedPointerV1, ()> for State {
-    fn event(state: &mut Self, _: &wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::ZwpConfinedPointerV1,
-        event: wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::Event,
-        _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_confined_pointer_v1::Event;
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+impl Dispatch<ZwpConfinedPointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_confined_pointer_v1::Event;
         match event { Event::Confined => state.confined = true, Event::Unconfined => state.confined = false, _ => {} }
     }
 }

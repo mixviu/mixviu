@@ -16,6 +16,25 @@ use std::{
 
 const DWELL: Duration = Duration::from_millis(300);
 
+/// Absolute devices start a fresh relative intent on every output.
+pub fn absolute(lp: &mut Loop) {
+    lp.state.seat.fullscreen_edge = false;
+    for output in lp.inner.space_state().state.outputs() {
+        if let Some(state) = output.user_data().get::<RefCell<Reveal>>() {
+            state.borrow_mut().attempt = None;
+        }
+    }
+}
+
+fn panel_eligible(panel: &smithay::desktop::LayerSurface) -> bool {
+    panel.namespace().starts_with("viu-panel-")
+        && !crate::comp::panels::concealed(panel.wl_surface())
+}
+
+fn panel_at_edge(panel: &smithay::desktop::LayerSurface, at: Point<f64, Logical>, size: smithay::utils::Size<i32, Logical>) -> bool {
+    panel_eligible(panel) && on_edge(at, size, panel.cached_state().anchor)
+}
+
 /// Sample attempted motion before confinement, just as hot corners do. Giving
 /// the edge the pointer lets the ordinary dwell timer and panel hit test run.
 /// A locked pointer cannot reach an edge; Super+Escape is the guaranteed exit.
@@ -86,11 +105,7 @@ pub fn release_confine(
         at.y = at.y.clamp(0.0, f64::from((geo.size.h - 1).max(0)));
         let contact = layer_map_for_output(output)
             .layers_on(Layer::Top)
-            .any(|panel| {
-                panel.namespace().starts_with("viu-panel-")
-                    && !crate::comp::panels::concealed(panel.wl_surface())
-                    && on_edge(at, geo.size, panel.cached_state().anchor)
-            });
+            .any(|panel| panel_at_edge(panel, at, geo.size));
         contact.then_some(geo.loc.to_f64() + at)
     });
     lp.state.seat.fullscreen_edge = edge.is_some();
@@ -140,6 +155,9 @@ pub fn visible(output: &Output) -> bool {
 
 pub fn service(lp: &mut Loop) {
     let outputs: Vec<_> = lp.inner.space_state().state.outputs().cloned().collect();
+    if !outputs.iter().any(|output| super::focused_fullscreen(&lp.inner.space_state().state, output)) {
+        lp.state.seat.fullscreen_edge = false;
+    }
     for output in outputs {
         let Some(geo) = lp.inner.space_state().state.output_geometry(&output) else {
             continue;
@@ -147,8 +165,7 @@ pub fn service(lp: &mut Loop) {
         let map = layer_map_for_output(&output);
         let panels: Vec<_> = map
             .layers_on(Layer::Top)
-            .filter(|layer| layer.namespace().starts_with("viu-panel-"))
-            .filter(|layer| !crate::comp::panels::concealed(layer.wl_surface()))
+            .filter(|layer| panel_eligible(layer))
             .collect();
         let belongs =
             |surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface| {
@@ -162,11 +179,10 @@ pub fn service(lp: &mut Loop) {
             if let Some(pointer) = seat.get_pointer() {
                 let at = pointer.current_location() - geo.loc.to_f64();
                 for panel in &panels {
-                    let anchor = panel.cached_state().anchor;
                     if let Some(rect) = map.layer_geometry(panel) {
                         inside |= rect.to_f64().contains(at);
                     }
-                    edge |= on_edge(at, geo.size, anchor);
+                    edge |= panel_at_edge(panel, at, geo.size);
                 }
                 held |= pointer.current_focus().as_ref().is_some_and(&belongs);
                 held |= pointer

@@ -1579,6 +1579,7 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
                     | Effect::Restore(_)
                     | Effect::Minimize(_)
                     | Effect::Settle { .. }
+                    // Fullscreen can raise; deny geometry effects under lock too.
                     | Effect::RequestWindowState { .. }
             )
         })

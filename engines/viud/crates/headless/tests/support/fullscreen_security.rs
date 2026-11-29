@@ -326,11 +326,21 @@ fn edge_dwell_reveals_panel_and_popup_holds_it_until_pointer_leaves() {
 
 #[test]
 fn confined_pointer_still_reveals_and_clicks_fullscreen_panel() {
+    confined_reveal(false);
+}
+
+#[test]
+fn absolute_motion_discards_confined_reveal_intent() {
+    confined_reveal(true);
+}
+
+fn confined_reveal(reset_absolute: bool) {
     if !inactive_fixture_available() {
         return;
     }
-    let bus = Bus::start("fullscreen-confine");
-    let mut process = process::spawn_transitions("fullscreen-confine", &bus.url);
+    let label = if reset_absolute { "fullscreen-absolute" } else { "fullscreen-confine" };
+    let bus = Bus::start(label);
+    let mut process = process::spawn_transitions(label, &bus.url);
     let mut app = Pattern::new(connect(&mut process));
     app.wait_callback(0);
     let mut furniture = Pattern::named(connect(&mut process), "confine-panel", false);
@@ -350,6 +360,7 @@ fn confined_pointer_still_reveals_and_clicks_fullscreen_panel() {
     );
     pump_patterns(&mut [&mut app, &mut furniture]);
     let confined = app.confine();
+    // spawn_transitions fixes the output at 1280x720; confine ends at y680.
     assert!(
         app.state.confined,
         "client really confined the human pointer"
@@ -372,6 +383,16 @@ fn confined_pointer_still_reveals_and_clicks_fullscreen_panel() {
         pointer["y"], 400,
         "the region really stopped the first move"
     );
+    if reset_absolute {
+        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":400,"y":400}));
+        for _ in 0..5 {
+            bus.call("comp.input.pointer.move", json!({"seat":"human","dx":0,"dy":10}));
+        }
+        thread::sleep(Duration::from_millis(350));
+        panel_pixel(&bus, &process, "absolute-discards-old-intent", false);
+        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":400,"y":400}));
+        bus.call("comp.input.pointer.move", json!({"seat":"human","dx":0,"dy":290}));
+    }
     for _ in 0..5 {
         bus.call(
             "comp.input.pointer.move",
@@ -618,6 +639,15 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
 
 #[test]
 fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
+    exit_fullscreen(false);
+}
+
+#[test]
+fn keyboard_exit_clears_reveal_constraint_deferral() {
+    exit_fullscreen(true);
+}
+
+fn exit_fullscreen(edge: bool) {
     use inputd_core::{Edge, Resolver, inputd_schema::SideModifiers};
     if !inactive_fixture_available() {
         return;
@@ -626,6 +656,12 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
     let mut process = process::spawn_transitions("fullscreen-escape", &bus.url);
     let mut app = Pattern::new(connect(&mut process));
     app.wait_callback(0);
+    let _furniture = edge.then(|| {
+        let mut panel = Pattern::named(connect(&mut process), "exit-panel", false);
+        panel.wait_callback(0);
+        let layer = panel.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+        (panel, layer)
+    });
     bus.ready();
     let row = bus.window(&mut app);
     let control = process.control.as_ref().unwrap();
@@ -662,6 +698,11 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
     let before = app.state.key_codes.len();
     // Inject through the real human keyboard path. That path uses inputd's
     // shared interceptor, then queues the compositor action before forwarding.
+    if edge {
+        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":400,"y":719}));
+        bus.call("comp.input.pointer.move", json!({"seat":"human","dx":0,"dy":1}));
+        assert_eq!(authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"], true);
+    }
     bus.call(
         "comp.input.key",
         json!({"seat":"human","key":"Escape","modifiers":["super"]}),
@@ -675,6 +716,9 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
         );
     }
     pump_patterns(&mut [&mut app]);
+    if edge {
+        assert_eq!(authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"], false);
+    }
     assert!(
         !app.state.key_codes[before..].contains(&1),
         "Escape never reaches the fullscreen client"
