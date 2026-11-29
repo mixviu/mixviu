@@ -2,7 +2,7 @@
 -- Real loader + adapter on an owned private Bus. Host arrival is ordered by
 -- observing the loader's failure, never by a guessed startup sleep. Deadlines
 -- bound the harness only; no assertion depends on a narrow timing interval.
-$here = dirname(realpath($0))
+$here = dirname(script_path())
 $repo = realpath($here .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = env("MIX_TEST_MIX_EXE", "/proc/" .. to_string(pid()) .. "/exe")
