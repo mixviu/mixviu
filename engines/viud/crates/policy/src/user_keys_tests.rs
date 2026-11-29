@@ -28,8 +28,14 @@ fn native_recovery_uses_inputd_defaults_and_survives_user_keymap_reload() {
         layer.edge(xkb(1), false, false);
     }
     let defaults = inputd_core::default_keymap();
-    let loaded = parse_keymap(&json!({"version":defaults.version,"physical":defaults.physical}).to_string()).unwrap();
-    assert_eq!(loaded.dropped.len(), 2, "only the pre-existing editor rows are outside the user-key layer");
+    let loaded =
+        parse_keymap(&json!({"version":defaults.version,"physical":defaults.physical}).to_string())
+            .unwrap();
+    assert_eq!(
+        loaded.dropped.len(),
+        2,
+        "only the pre-existing editor rows are outside the user-key layer"
+    );
 }
 
 fn xkb(code: u16) -> u32 {

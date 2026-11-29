@@ -11,7 +11,8 @@ fn panel_pixel(bus: &Bus, process: &process::Process, label: &str, panel: bool) 
             &[0x21, 0x32, 0x43]
         } else {
             &[0x30, 0x40, 0xd0]
-        }
+        },
+        "panel pixels: {label}"
     );
 }
 
@@ -49,6 +50,17 @@ fn unfocused_fullscreen_and_self_activation_never_cover_and_focus_loss_is_immedi
     let fr = bus.window_for("furniture", &mut [&mut app, &mut furniture]);
     app.fullscreen(true);
     pump_patterns(&mut [&mut app, &mut furniture]);
+    // Pattern must honour the fullscreen configure, as a real app would.
+    let configured = Instant::now() + Duration::from_secs(5);
+    while app.state.size != (1280, 720) {
+        app.pump();
+        assert!(Instant::now() < configured, "fullscreen configure not received");
+        thread::sleep(Duration::from_millis(5));
+    }
+    app.change_buffer();
+    let callback = app.state.callbacks;
+    app.commit(true);
+    app.wait_callback(callback);
     assert_eq!(
         bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture])["fullscreen"],
         true
@@ -140,7 +152,7 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
         let mut app = Pattern::named(connect(&mut process), label, false);
         app.wait_callback(0);
         bus.ready();
-        let row = bus.window(&mut app);
+        let row = bus.window_for(label, &mut [&mut app]);
         let path = process
             .root
             .join(format!("fullscreen-gap-{}", process.child.id()));
@@ -163,7 +175,7 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
             json!({"fullscreen":false,"fullscreen_pending":true,"protocol_fullscreen":false})
         );
         loop {
-            let after = bus.window(&mut app);
+            let after = bus.window_for(label, &mut [&mut app]);
             if after["fullscreen"] == !unset && after["fullscreen_pending"] == false {
                 if unset {
                     assert_eq!(after["width"], row["width"]);
@@ -191,11 +203,16 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
         return;
     }
     let bus = Bus::start("fullscreen-escape");
-    let mut process = process::spawn(1, None, "fullscreen-escape", Some(&bus.url));
+    let mut process = process::spawn_transitions("fullscreen-escape", &bus.url);
     let mut app = Pattern::new(connect(&mut process));
     app.wait_callback(0);
     bus.ready();
     let row = bus.window(&mut app);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
     bus.call("comp.window.focus", place_args(&row, json!({})));
     let resolver = Resolver::new(inputd_core::default_keymap());
     // This is inputd's physical resolver, not a second viud key matcher.
