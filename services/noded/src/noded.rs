@@ -6129,8 +6129,10 @@ pub(crate) fn is_reserved_service_name(name: &str) -> bool {
 fn identity_map_readable(connection: &bus::native_session::PeerContext) -> bool {
     // PeerContext.transport is the broker-owned listener snapshot: require
     // Some(LocalUnix), not a missing snapshot or any mesh/TCP/TLS transport.
-    matches!(connection.transport, Some(TransportIdentity::LocalUnix { .. }))
-        && matches!(connection.identity,
+    matches!(
+        connection.transport,
+        Some(TransportIdentity::LocalUnix { .. })
+    ) && matches!(connection.identity,
             bus::native_session::PeerIdentity::UnixPeer { uid, .. }
                 if uid == 0 || uid == unsafe { libc::geteuid() })
 }
