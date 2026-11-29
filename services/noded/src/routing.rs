@@ -19,7 +19,8 @@ use mesh::PeerConfig;
 use crate::authority::{Posture, RoutingMember};
 
 type RefusalLogs = HashMap<(String, String), mesh::DiagnosticLog>;
-static REFUSALS: std::sync::LazyLock<std::sync::Mutex<RefusalLogs>> = std::sync::LazyLock::new(Default::default);
+static REFUSALS: std::sync::LazyLock<std::sync::Mutex<RefusalLogs>> =
+    std::sync::LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RouteSource {
@@ -257,7 +258,10 @@ impl RoutingAuthority {
         pass.diagnose(reconciled.dropped, reconciled.key_mismatches);
     }
 
-    pub(crate) fn reconcile_discovery(&mut self, candidates: &[mesh::selection::DnsCandidate]) -> mesh::selection::DiscoveryReconciliation {
+    pub(crate) fn reconcile_discovery(
+        &mut self,
+        candidates: &[mesh::selection::DnsCandidate],
+    ) -> mesh::selection::DiscoveryReconciliation {
         for target in self.routes.peers.values_mut() {
             target.dns.clear();
         }
@@ -315,7 +319,9 @@ impl RoutingAuthority {
 
     pub(crate) fn select(&mut self, tls_capable: bool, legacy: config::node::LegacyTransport) {
         let mut logs = REFUSALS.lock().expect("selection diagnostics poisoned");
-        logs.retain(|(node, peer), _| node != &self.canonical_node || self.routes.peers.contains_key(peer));
+        logs.retain(|(node, peer), _| {
+            node != &self.canonical_node || self.routes.peers.contains_key(peer)
+        });
         let verified = match &self.posture {
             Posture::Verified(a) => Some(a),
             _ => None,
@@ -541,10 +547,26 @@ mod tests {
 
     fn tls_test_authority() -> RoutingAuthority {
         use base64::Engine as _;
-        use mesh_trust::routing::{Endpoint, EndpointTransport::{Tls, WsWg}};
+        use mesh_trust::routing::{
+            Endpoint,
+            EndpointTransport::{Tls, WsWg},
+        };
         let mut beta = active("beta", "192.0.2.2");
         if let RoutingMember::ActiveBus { endpoints, .. } = &mut beta {
-            *endpoints = Some(vec![Endpoint { addr: "192.0.2.2:4400".parse().unwrap(), transport: Tls }, Endpoint { addr: "192.0.2.2:4500".parse().unwrap(), transport: Tls }, Endpoint { addr: "192.0.2.2:4200".parse().unwrap(), transport: WsWg }]);
+            *endpoints = Some(vec![
+                Endpoint {
+                    addr: "192.0.2.2:4400".parse().unwrap(),
+                    transport: Tls,
+                },
+                Endpoint {
+                    addr: "192.0.2.2:4500".parse().unwrap(),
+                    transport: Tls,
+                },
+                Endpoint {
+                    addr: "192.0.2.2:4200".parse().unwrap(),
+                    transport: WsWg,
+                },
+            ]);
         }
         let mut posture = accepted(vec![active("alpha", "192.0.2.1"), beta]);
         if let Posture::Verified(a) = &mut posture {
@@ -561,11 +583,20 @@ mod tests {
                 for admission in ["off", "observe", "enforce"] {
                     for frame in ["off", "observe", "enforce"] {
                         let config: config::node::NodedConfig = serde_json::from_value(serde_json::json!({"admission": admission, "frame_policy": frame, "legacy_transport": legacy})).unwrap();
-                        assert_eq!(crate::noded::frame_policy_config(&config, None).unwrap(), serde_json::from_value::<config::node::AdmissionMode>(serde_json::json!(frame)).unwrap());
+                        assert_eq!(
+                            crate::noded::frame_policy_config(&config, None).unwrap(),
+                            serde_json::from_value::<config::node::AdmissionMode>(
+                                serde_json::json!(frame)
+                            )
+                            .unwrap()
+                        );
                         let mut authority = tls_test_authority();
                         authority.select_config(capable, &config);
-                        if let Some(expected) = &expected { assert_eq!(&authority.routes, expected); }
-                        else { expected = Some(authority.routes); }
+                        if let Some(expected) = &expected {
+                            assert_eq!(&authority.routes, expected);
+                        } else {
+                            expected = Some(authority.routes);
+                        }
                     }
                 }
             }
@@ -579,18 +610,62 @@ mod tests {
         authority.select(true, config::node::LegacyTransport::Allow);
         let signed = authority.routes.resolve("beta").unwrap().dial_candidates();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let mesh = mesh::MeshPeers::new(mesh::MeshConfig { node_name: "alpha".into(), peers: vec![], d2_seed: None }, tx);
-        mesh.reconcile_selected(vec![(authority.routes.resolve("beta").unwrap().into_peer(), signed.clone())], authority.revision(), None, authority.tls_keys.clone()).await;
-        for addresses in [vec![signed[1].addr], vec![signed[1].addr, signed[0].addr], vec![]] {
-            let dns = addresses.iter().map(|addr| DnsCandidate { srv: addr.to_string(), address: *addr, key: Some("forged".into()) }).collect::<Vec<_>>();
+        let mesh = mesh::MeshPeers::new(
+            mesh::MeshConfig {
+                node_name: "alpha".into(),
+                peers: vec![],
+                d2_seed: None,
+            },
+            tx,
+        );
+        mesh.reconcile_selected(
+            vec![(
+                authority.routes.resolve("beta").unwrap().into_peer(),
+                signed.clone(),
+            )],
+            authority.revision(),
+            None,
+            authority.tls_keys.clone(),
+        )
+        .await;
+        for addresses in [
+            vec![signed[1].addr],
+            vec![signed[1].addr, signed[0].addr],
+            vec![],
+        ] {
+            let dns = addresses
+                .iter()
+                .map(|addr| DnsCandidate {
+                    srv: addr.to_string(),
+                    address: *addr,
+                    key: Some("forged".into()),
+                })
+                .collect::<Vec<_>>();
             // Exercise the reload transport fence and source reset even when
             // reusing an authority object instead of reconstructing the view.
             authority.reconcile_discovery(&dns);
             let target = authority.routes.resolve("beta").unwrap();
             assert_eq!(target.dial_candidates(), signed);
-            assert_eq!(target.endpoint_info()["source"], if addresses.contains(&signed[0].addr) { "dns" } else { "inventory" });
-            assert_eq!(target.dns.contains(&signed[1].addr), addresses.contains(&signed[1].addr));
-            let report = mesh.reconcile_selected(vec![(target.into_peer(), signed.clone())], authority.revision(), None, authority.tls_keys.clone()).await;
+            assert_eq!(
+                target.endpoint_info()["source"],
+                if addresses.contains(&signed[0].addr) {
+                    "dns"
+                } else {
+                    "inventory"
+                }
+            );
+            assert_eq!(
+                target.dns.contains(&signed[1].addr),
+                addresses.contains(&signed[1].addr)
+            );
+            let report = mesh
+                .reconcile_selected(
+                    vec![(target.into_peer(), signed.clone())],
+                    authority.revision(),
+                    None,
+                    authority.tls_keys.clone(),
+                )
+                .await;
             assert_eq!(report.endpoint_changed, 0);
             assert!(report.connections_retired.is_empty());
         }
@@ -695,9 +770,21 @@ mod tests {
             }
         });
         assert_eq!(warns.load(Ordering::Relaxed), 5);
-        let mut authority = RoutingAuthority::new(accepted(vec![active("legacy-self", "192.0.2.1")]), "legacy-self", "192.0.2.1", 4200, &[]);
+        let mut authority = RoutingAuthority::new(
+            accepted(vec![active("legacy-self", "192.0.2.1")]),
+            "legacy-self",
+            "192.0.2.1",
+            4200,
+            &[],
+        );
         authority.select(false, config::node::LegacyTransport::Refuse);
-        assert!(!REFUSALS.lock().unwrap().keys().any(|(node, _)| node == "legacy-self"));
+        assert!(
+            !REFUSALS
+                .lock()
+                .unwrap()
+                .keys()
+                .any(|(node, _)| node == "legacy-self")
+        );
     }
 
     #[test]

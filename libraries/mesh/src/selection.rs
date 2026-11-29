@@ -258,7 +258,10 @@ mod tests {
             ],
             &members,
         );
-        assert_eq!(unknown.dropped, 1, "one non-member SRV with two address candidates");
+        assert_eq!(
+            unknown.dropped, 1,
+            "one non-member SRV with two address candidates"
+        );
         assert!(unknown.matches.is_empty());
         let members = vec![("beta".into(), vec![ep(4400, Tls), ep(4500, Tls)], vec![])];
         let reversed = [

@@ -648,8 +648,10 @@ impl MeshPeers {
     /// Configure once before startup selection. Changing policy requires restart.
     pub fn set_legacy_transport(&self, legacy: config::node::LegacyTransport) {
         let mut current = self.legacy.write().expect("legacy configuration poisoned");
-        debug_assert!(!self.legacy_started.swap(true, Ordering::AcqRel) || *current == legacy,
-            "legacy_transport cannot change after start");
+        debug_assert!(
+            !self.legacy_started.swap(true, Ordering::AcqRel) || *current == legacy,
+            "legacy_transport cannot change after start"
+        );
         *current = legacy;
     }
 
@@ -1230,11 +1232,18 @@ impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> PeerIo for 
 #[error("TLS session-cap")]
 struct TlsSessionCap;
 
-fn record_dial_result<T>(peer: &PeerConfig, result: &std::result::Result<Result<T>, tokio::time::error::Elapsed>) {
-    if peer.transport != Some(mesh_trust::routing::EndpointTransport::Tls) { return; }
+fn record_dial_result<T>(
+    peer: &PeerConfig,
+    result: &std::result::Result<Result<T>, tokio::time::error::Elapsed>,
+) {
+    if peer.transport != Some(mesh_trust::routing::EndpointTransport::Tls) {
+        return;
+    }
     match result {
         Err(_) => crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "timeout"),
-        Ok(Err(error)) if !error.is::<TlsSessionCap>() => crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "dial-or-pin"),
+        Ok(Err(error)) if !error.is::<TlsSessionCap>() => {
+            crate::tls::DIAL_REFUSALS.record(peer.noded_addr(), "dial-or-pin")
+        }
         _ => {}
     }
 }
@@ -1346,7 +1355,12 @@ async fn connect_and_publish(
             }
             last = Some((candidate.addr, result));
         }
-        last.unwrap_or_else(|| (target, Ok(Err(anyhow::anyhow!("no selected dial candidate")))))
+        last.unwrap_or_else(|| {
+            (
+                target,
+                Ok(Err(anyhow::anyhow!("no selected dial candidate"))),
+            )
+        })
     };
     let (ws_stream, tls_peer, transport_closed) = tokio::select! {
         biased;
