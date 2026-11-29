@@ -960,12 +960,7 @@ pub fn dispatch(args: &[&str], eval: &Evaluator, version: &str) -> Option<String
         // Session context and AI integration
         "context" | "snapshot" => cmd_context(eval),
         "ask" => {
-            if args.len() < 2 {
-                eprintln!("mix ask: requires a question");
-            } else {
-                let question = args[1..].join(" ");
-                cmd_ask(&question, eval);
-            }
+            cmd_ask(&args[1..], eval);
         }
         "chat" => cmd_chat(eval),
 
@@ -1881,7 +1876,8 @@ fn cmd_help_overview() {
     println!("  mix dogfood      Agent writes mix scripts, reports awkward patterns");
     println!("  mix fuzz         Agent generates random Mix code, finds crashes");
     println!("  mix teach        Agent creates tutorial from recent features");
-    println!("  mix ask QUESTION One-shot Claude query with session context");
+    println!("  mix ask [-c|--continue] QUESTION  Claude query with session context");
+    println!("                   -c, --continue: continue last conversation in this directory");
     println!("  mix chat         Interactive Claude with Mix-aware system prompt");
     println!();
     println!("Session and integration:");
@@ -1902,13 +1898,7 @@ fn cmd_help_overview() {
 /// Check for Claude Code CLI and run an AI-powered command.
 fn cmd_ai(label: &str, prompt: &str) {
     // Check if claude CLI is available on PATH
-    let has_claude = std::process::Command::new("which")
-        .arg("claude")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let has_claude = executable_on_path("claude");
 
     if !has_claude {
         eprintln!("mix {}: requires Claude Code CLI", label);
@@ -2082,15 +2072,48 @@ fn build_context_summary(eval: &Evaluator) -> String {
     summary
 }
 
-/// `mix ask QUESTION`: one-shot Claude query with session context
-fn cmd_ask(question: &str, eval: &Evaluator) {
-    let has_claude = std::process::Command::new("which")
-        .arg("claude")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+/// Use the same regular-file and kernel execute-permission lookup as `which()`.
+fn executable_on_path(name: &str) -> bool {
+    matches!(
+        mix::builtins::call_builtin("which", vec![Value::String(name.to_string())]),
+        Ok(Some(Value::String(_)))
+    )
+}
+
+const MIX_ASSISTANT_PROMPT: &str =
+    "You are a Mix shell assistant. Mix has structured values (maps and lists), \
+     copied on assignment, $-sigil variables, if … then … end blocks, and blocks \
+     closed by end. Use Bus IPC and run_argv for external programs. Check \
+     mix man overview, mix man syntax and mix builtins <name>; do not assume \
+     Bash or Python syntax.";
+
+/// Build without spawning so continuation and question handling can be tested.
+fn ask_command(args: &[String], context: &str) -> Option<std::process::Command> {
+    let continue_last = args.first().is_some_and(|a| a == "-c" || a == "--continue");
+    let words = if continue_last { &args[1..] } else { args };
+    if words.is_empty() {
+        return None;
+    }
+    let prompt = format!(
+        "{}. Session context: {}. \n\nQuestion: {}",
+        MIX_ASSISTANT_PROMPT.trim_end_matches('.'), context, words.join(" ")
+    );
+    let mut command = std::process::Command::new("claude");
+    if continue_last {
+        command.arg("--continue");
+    }
+    command.args(["-p", &prompt]);
+    Some(command)
+}
+
+/// `mix ask [-c|--continue] QUESTION`: Claude query with session context.
+fn cmd_ask(args: &[String], eval: &Evaluator) {
+    let Some(mut command) = ask_command(args, &build_context_summary(eval)) else {
+        eprintln!("mix ask: requires a question");
+        eprintln!("Usage: mix ask [-c|--continue] QUESTION");
+        return;
+    };
+    let has_claude = executable_on_path("claude");
 
     if !has_claude {
         eprintln!("mix ask: requires Claude Code CLI");
@@ -2098,16 +2121,7 @@ fn cmd_ask(question: &str, eval: &Evaluator) {
         return;
     }
 
-    let context = build_context_summary(eval);
-    let prompt = format!(
-        "You are a Mix shell assistant. Mix is an ARexx-inspired scripting language \
-         with Bus IPC (send/address/emit), PARSE, everything-is-a-string semantics. \
-         Session context: {}. \n\nQuestion: {}",
-        context, question
-    );
-
-    let status = std::process::Command::new("claude")
-        .args(["-p", &prompt])
+    let status = command
         .stdin(std::process::Stdio::inherit())
         .stdout(std::process::Stdio::inherit())
         .stderr(std::process::Stdio::inherit())
@@ -2122,13 +2136,7 @@ fn cmd_ask(question: &str, eval: &Evaluator) {
 
 /// `mix chat`: start interactive Claude with Mix-aware system prompt
 fn cmd_chat(eval: &Evaluator) {
-    let has_claude = std::process::Command::new("which")
-        .arg("claude")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let has_claude = executable_on_path("claude");
 
     if !has_claude {
         eprintln!("mix chat: requires Claude Code CLI");
@@ -2138,13 +2146,8 @@ fn cmd_chat(eval: &Evaluator) {
 
     let context = build_context_summary(eval);
     let system_prompt = format!(
-        "You are a Mix shell assistant embedded in an interactive Mix REPL session. \
-         Mix is a pure-Rust ARexx-inspired scripting language for the MixViu sovereign stack. \
-         Key features: everything-is-a-string, PARSE instruction, Bus IPC (send/address/emit), \
-         function scope isolation, $sigil variables, keyword-driven syntax (no braces). \
-         Session: {}. \
-         Help the user with Mix scripting, debugging, and MixViu operations.",
-        context
+        "{} Session: {}. Help with Mix scripting, debugging and MixViu operations.",
+        MIX_ASSISTANT_PROMPT, context
     );
 
     let status = std::process::Command::new("claude")
@@ -2309,13 +2312,7 @@ fn cmd_claude_port(action: &str) {
                 if p.contains('/') {
                     std::path::Path::new(p).is_file()
                 } else {
-                    std::process::Command::new("which")
-                        .arg(p)
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false)
+                    executable_on_path(p)
                 }
             });
 
@@ -3383,6 +3380,56 @@ fn which_command(name: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod ai_tests {
+    use super::*;
+
+    #[test]
+    fn probe_uses_path_without_external_which() {
+        // Re-exec only this test with an isolated PATH; never mutate the test
+        // runner's environment while other tests may be using it.
+        let path = env::var_os("PATH").unwrap_or_default();
+        if Path::new(&path).join(".mix-ask-probe").is_file() {
+            assert!(executable_on_path("claude"));
+            assert!(!executable_on_path("which"));
+            assert!(!executable_on_path("not-installed"));
+            assert!(!executable_on_path("not-executable"));
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".mix-ask-probe"), "").unwrap();
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, "").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.path().join("not-executable"), "").unwrap();
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "meta::ai_tests::probe_uses_path_without_external_which"])
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    #[test]
+    fn ask_continue_argv_without_spawning_claude() {
+        for flag in ["-c", "--continue"] {
+            let args = [flag, "what", "next?"].map(String::from);
+            let command = ask_command(&args, "test session").unwrap();
+            assert_eq!(command.get_program(), "claude");
+            let prompt = format!(
+                "{} Session context: test session. \n\nQuestion: what next?",
+                MIX_ASSISTANT_PROMPT
+            );
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["--continue", "-p", &prompt]);
+            assert!(ask_command(&[flag.to_string()], "").is_none());
+        }
+        let command = ask_command(&["question".into()], "").unwrap();
+        assert_eq!(command.get_args().next().unwrap(), "-p");
+        assert!(ask_command(&[], "").is_none());
+    }
 }
 
 #[cfg(test)]
