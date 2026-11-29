@@ -265,14 +265,22 @@ impl RoutingAuthority {
         for target in self.routes.peers.values_mut() {
             target.dns.clear();
         }
-        let members = self
-            .routes
-            .peers
-            .iter()
-            .filter_map(|(name, target)| {
-                let selection = target.selection.as_ref()?;
-                let keys = match &self.posture {
-                    Posture::Verified(a) => a
+        let members = match &self.posture {
+            Posture::Verified(a) => a
+                .routing_view
+                .iter()
+                .filter_map(|member| {
+                    let RoutingMember::ActiveBus {
+                        name,
+                        endpoints: Some(endpoints),
+                        ..
+                    } = member
+                    else {
+                        return None;
+                    };
+                    // Membership diagnostics use signed locations even when
+                    // local capability or policy prevents selecting them.
+                    let keys = a
                         .members_full
                         .get(name)
                         .map(|m| {
@@ -284,12 +292,12 @@ impl RoutingAuthority {
                                 })
                                 .collect()
                         })
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                };
-                Some((name.clone(), selection.candidates.clone(), keys))
-            })
-            .collect::<Vec<_>>();
+                        .unwrap_or_default();
+                    Some((name.clone(), endpoints.clone(), keys))
+                })
+                .collect::<Vec<_>>(),
+            Posture::Unverified { .. } => Vec::new(),
+        };
         let reconciled = mesh::selection::reconcile_discovery(candidates, &members);
         for (name, endpoint) in &reconciled.matches {
             if let Some(target) = self.routes.peers.get_mut(name) {
@@ -669,6 +677,17 @@ mod tests {
             assert_eq!(report.endpoint_changed, 0);
             assert!(report.connections_retired.is_empty());
         }
+        authority.select(false, config::node::LegacyTransport::Allow);
+        let legacy = authority.routes.resolve("beta").unwrap().dial_candidates();
+        let reconciled = authority.reconcile_discovery(&[DnsCandidate {
+            srv: "member.example.org".into(),
+            address: signed[1].addr,
+            key: None,
+        }]);
+        assert_eq!(reconciled.dropped, 0);
+        let target = authority.routes.resolve("beta").unwrap();
+        assert_eq!(target.dial_candidates(), legacy);
+        assert_eq!(target.endpoint_info()["source"], "inventory");
     }
 
     // The rollout guard: gold precedes inventories carrying signed endpoints.
