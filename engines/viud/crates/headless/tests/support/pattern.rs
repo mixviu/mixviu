@@ -94,6 +94,7 @@ pub struct State {
     pub times: Vec<u64>,
     pub idled: u64,
     layer_size: Option<(i32, i32)>,
+    activation_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,8 +290,13 @@ impl Pattern {
         let shell: ZwlrLayerShellV1 = self.registry.bind(name, 1, &qh, ());
         let surface = self.compositor.create_surface(&qh, ());
         let role = shell.get_layer_surface(&surface, None, layer, namespace.into(), &qh, ());
-        role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
-        role.set_size(0, 0);
+        if namespace == "viu-panel-bottom" {
+            role.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
+            role.set_size(0, 40);
+        } else {
+            role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
+            role.set_size(0, 0);
+        }
         role.set_exclusive_zone(-1);
         self.state.layer_size = None;
         surface.commit();
@@ -679,6 +685,48 @@ impl Pattern {
         (surface, popup)
     }
 
+    pub fn fullscreen(&mut self, on: bool) {
+        if on { self._top.set_fullscreen(None); } else { self._top.unset_fullscreen(); }
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    pub fn self_activate_without_serial(&mut self) {
+        use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+        let name = self.state.globals.iter().find(|(_, name, _)| name == "xdg_activation_v1").unwrap().0;
+        let qh = self.queue.handle();
+        let manager: XdgActivationV1 = self.registry.bind(name, 1, &qh, ());
+        let token = manager.get_activation_token(&qh, ());
+        self.state.activation_token = None;
+        token.commit();
+        while self.state.activation_token.is_none() { self.queue.roundtrip(&mut self.state).unwrap(); }
+        manager.activate(self.state.activation_token.take().unwrap(), &self.surface);
+        self.queue.roundtrip(&mut self.state).unwrap();
+        token.destroy(); manager.destroy();
+    }
+
+    pub fn layer_popup(&mut self, parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1) -> (WlSurface, XdgPopup) {
+        let qh = self.queue.handle();
+        let surface = self.compositor.create_surface(&qh, ());
+        let positioner = self.shell.create_positioner(&qh, ());
+        positioner.set_size(80, 60);
+        positioner.set_anchor_rect(0, 0, 1, 1);
+        positioner.set_anchor(Anchor::TopLeft);
+        positioner.set_gravity(Gravity::TopRight);
+        positioner.set_offset(20, 0);
+        let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg.get_popup(None, &positioner, &qh, ());
+        parent.get_popup(&popup);
+        self.state.popup_configured = false;
+        surface.commit();
+        while !self.state.popup_configured { self.queue.roundtrip(&mut self.state).unwrap(); }
+        let buffer = buffer(&self.shm, &qh, 80, 60, |_, _| 0xffff00ff);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, 80, 60);
+        surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        (surface, popup)
+    }
+
     pub fn lock_session(&mut self) -> ExtSessionLockV1 {
         let (n, _, v) = self
             .state
@@ -697,6 +745,17 @@ impl Pattern {
         lock
     }
 }
+
+impl Dispatch<wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::XdgActivationTokenV1, ()> for State {
+    fn event(state: &mut Self, _: &wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::XdgActivationTokenV1,
+        event: wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::Event,
+        _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::Event::Done { token } = event {
+            state.activation_token = Some(token);
+        }
+    }
+}
+delegate_noop!(State: ignore wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1);
 
 fn buffer(
     shm: &WlShm,

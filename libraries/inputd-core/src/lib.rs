@@ -265,7 +265,7 @@ pub const SCENE_EDITOR_CHORDS: [SideModifiers; 2] = [
 /// The shipped keymap. It binds **no user key**: every bare F-key and every
 /// right-hand arrow is unbound, so the classifier swallows it until the
 /// person binds it. The only rows are the system-reserved scene-editor
-/// recovery chord, `scenes.editor.open {"safe":true}` sent to the loader,
+/// recovery chord and Super+Escape fullscreen exit. The editor action is `scenes.editor.open {"safe":true}` sent to the loader,
 /// which treats a safe open over a visible editor as a close.
 pub fn default_keymap() -> InputKeymap {
     InputKeymap {

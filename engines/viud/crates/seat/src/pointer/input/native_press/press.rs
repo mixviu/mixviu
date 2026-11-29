@@ -60,6 +60,7 @@ fn exclusive_layer(_loop: &Loop) -> Option<WlSurface> {
         let map = layer_map_for_output(output);
         for band in [Layer::Overlay, Layer::Top] {
             for layer in map.layers_on(band).rev() {
+                if band == Layer::Top && world::comp::fullscreen::covers_top(&_loop.inner.space_state().state, output) { continue; }
                 if layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
                     && !protocols::layershell::osd::marked(layer.wl_surface())
                 {

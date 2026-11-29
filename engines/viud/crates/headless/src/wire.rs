@@ -415,9 +415,47 @@ fn fixture_pre_drain_frame(state: &mut Loop) {
 #[inline]
 pub fn test_pre_drain_frame(_state: &mut Loop) {
     #[cfg(feature = "test-support")]
+    fixture_fullscreen_gap(_state);
+    #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_FRAME).is_some() {
         fixture_pre_drain_frame(_state);
     }
+}
+
+/// An atomic output outage at a fullscreen request, using real Space mapping
+/// and the Loop entry point. Restore the output before any frame can run;
+/// the ordinary main-loop fullscreen service, not this fixture, must retry.
+#[cfg(feature = "test-support")]
+fn fixture_fullscreen_gap(state: &mut Loop) {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
+    use world::window::interface::record::window::LoopWindow;
+    let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") else { return; };
+    let path = std::path::PathBuf::from(root).join(format!("fullscreen-gap-{}", std::process::id()));
+    let Ok(bytes) = std::fs::read(&path) else { return; };
+    std::fs::remove_file(&path).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let id = request["id"].as_u64().unwrap();
+    let window = state.inner.all_world_spaces().iter()
+        .flat_map(|space| space.state.elements())
+        .find(|window| window.uuid().and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+            .is_some_and(|record| record.0 == id)).unwrap().clone();
+    let owner = state.inner.world_of_window(&window).unwrap();
+    let space = &state.inner.space_of_mut(owner).state;
+    let outputs: Vec<_> = space.outputs()
+        .map(|output| (output.clone(), space.output_geometry(output).unwrap().loc))
+        .collect();
+    for (output, _) in &outputs { state.inner.space_of_mut(owner).state.unmap_output(output); }
+    world::window::interface::draw::fullscreen::fullscreen_set(state, window.clone(), true);
+    let deferred = serde_json::json!({
+        "fullscreen": window.is_fullscreen(),
+        "fullscreen_pending": world::window::interface::draw::fullscreen::pending(&window),
+        "protocol_fullscreen": protocols::window::ident::states(&window).fullscreen,
+    });
+    if request["unset"] == true {
+        world::window::interface::draw::fullscreen::fullscreen_set(state, window, false);
+    }
+    for (output, loc) in &outputs { state.inner.space_of_mut(owner).state.map_output(output, *loc); }
+    std::fs::write(path.with_extension("ack"), serde_json::to_vec(&deferred).unwrap()).unwrap();
 }
 
 /// Reserve the installed renderer for inactive VT frames only.

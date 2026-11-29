@@ -16,6 +16,8 @@ mod window_motion;
 mod window_motion_retention;
 #[path = "support/window_motion_review.rs"]
 mod window_motion_review;
+#[path = "support/fullscreen_security.rs"]
+mod fullscreen_security;
 
 use pattern::{COLOURS, Pattern};
 use serde_json::{Value, json};
@@ -58,6 +60,7 @@ fn initial_fullscreen_before_first_buffer_fills_the_output() {
         }
         let row = bus.window(&mut pattern);
         if resized && row["fullscreen"] == true && row["width"] == 1600 && row["height"] == 900 {
+            assert_eq!(row["fullscreen_pending"], false);
             assert_eq!(row["window_x"], 0);
             assert_eq!(row["window_y"], 0);
             break;
@@ -99,10 +102,15 @@ fn focused_fullscreen_covers_top_but_not_overlay_and_restores_panel_input() {
     // Top is visible while the fullscreen window is inactive (negative control).
     let (w, _, pixels) = ppm(&bus, &process, "panel-inactive", None);
     assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
+    bus.call("comp.input.pointer.move", json!({"seat":"agent","output":"headless-0","x":20,"y":700}));
+    let before = furniture.state.pointer_buttons;
+    bus.call("comp.input.pointer.button", json!({"seat":"agent","button":"left","action":"click"}));
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(furniture.state.pointer_buttons, before + 2);
     bus.call("comp.window.focus", place_args(&row, json!({})));
     pump_patterns(&mut [&mut app, &mut furniture]);
     let (w, _, pixels) = ppm(&bus, &process, "panel-covered", None);
-    assert_ne!(&pixels[(w * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x30, 0x40, 0xd0]);
     bus.call(
         "comp.input.pointer.move",
         json!({"seat":"agent","output":"headless-0","x":20,"y":700}),

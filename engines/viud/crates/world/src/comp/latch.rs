@@ -45,6 +45,7 @@ fn candidate(lp: &Loop) -> Option<WlSurface> {
     let space = &lp.inner.host_space().state;
     for band in [Layer::Overlay, Layer::Top] {
         for output in space.outputs() {
+            if band == Layer::Top && super::fullscreen::covers_top(space, output) { continue; }
             let map = layer_map_for_output(output);
             for layer in map.layers_on(band).rev() {
                 if layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
