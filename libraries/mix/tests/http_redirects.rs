@@ -173,7 +173,7 @@ async fn stream_explicit_no_follow_exhaustion_and_success() {
     let server = Fixture::new(String::new());
     let url = format!("{}/chain2", server.url);
     let call = format!(
-        "http_stream(\"GET\", \"{url}\", fn($line)\nprint($line)\nreturn true\nend, nil, nil, {{max_redirects: 0}})"
+        "http_stream(\"GET\", \"{url}\", fn($line); print($line); return true; end, nil, nil, {{max_redirects: 0}})"
     );
     assert_eq!(run(&format!("$r = {call}\nprint($r.status)\nprint($r.headers.location[0])\nprint($r.final_url)\nprint(contains(keys($r), \"failed_url\"))\n")).await,
         format!("GET||false\n301\n/chain1\n{url}\nfalse\n"));
