@@ -22361,7 +22361,8 @@ fn http_explicit_outcome(map: &mut indexmap::IndexMap<String, Value>, current: &
         map.insert("final_url".into(), Value::String(current.into()));
         // No interim response headers masquerade as a failed exchange.
         map.insert("headers".into(), Value::map(indexmap::IndexMap::new()));
-        map.entry("bytes_received".into()).or_insert(Value::Number(0.0));
+        map.entry("bytes_received".into())
+            .or_insert(Value::Number(0.0));
     } else {
         map.shift_remove("failed_url");
     }
@@ -22752,7 +22753,10 @@ fn parse_http_opts(name: &str, v: Option<&Value>) -> MixResult<HttpOpts> {
             .map(|v| {
                 let limit = parse_nonneg_int_opt(name, "max_redirects", v)?;
                 if limit > 100 {
-                    return Err(MixError::structured("OPTION_INVALID", "max_redirects must be an integer in 0..=100"));
+                    return Err(MixError::structured(
+                        "OPTION_INVALID",
+                        "max_redirects must be an integer in 0..=100",
+                    ));
                 }
                 Ok(limit)
             })
