@@ -773,6 +773,16 @@ mod baseline_tests {
     }
 }
 
+async fn scenes_snapshot(client: &bus::SupervisedClient, scenes: &str) -> Option<Value> {
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        client.call(scenes, "scenes.list", json!({})),
+    )
+    .await
+    .ok()?
+    .ok()
+}
+
 async fn worker_connected(
     client: bus::SupervisedClient,
     service: String,
@@ -786,7 +796,12 @@ async fn worker_connected(
         .subscribe_topic(&format!("{scenes}.changed"))
         .await
         .map_err(|e| e.to_string())?;
-    if let Ok(body) = client.call(&scenes, "scenes.list", json!({})).await {
+    if let Ok(Ok(body)) = tokio::time::timeout(
+        Duration::from_secs(3),
+        client.call(&scenes, "scenes.list", json!({})),
+    )
+    .await
+    {
         state.lock().unwrap().errors = crate::dev_loop::errors(&body);
     }
     for suffix in [
@@ -814,6 +829,8 @@ async fn worker_connected(
     let mut comp_dirty = true;
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
+    let mut scenes_refresh = None;
+    let mut scenes_refresh_again = false;
     #[cfg(test)]
     let mut checkpoints: Vec<bus::IncomingCommand> = Vec::new();
     #[cfg(test)]
@@ -851,8 +868,11 @@ async fn worker_connected(
             );
             comp_retry = comp_dirty.then(|| comp_retry_after(&mut comp_delay));
         }
+        // Subscribe and read share one budget, including when settingsd is slow.
+        use settings::native::BOOTSTRAP_BUDGET as SETTINGS_WORK_BUDGET;
+        let settings_deadline = tokio::time::Instant::now() + SETTINGS_WORK_BUDGET;
         while let Some(action) = work.take() {
-            let result = settings::native::execute(&client, &action).await;
+            let result = settings::native::execute_until(&client, &action, settings_deadline).await;
             work = consumer.complete(&action, result);
         }
         if let Some(update) = consumer.pending().cloned() {
@@ -944,6 +964,23 @@ async fn worker_connected(
             }
         }
         tokio::select! {
+            body=async {
+                match scenes_refresh.as_mut() {
+                    Some(refresh)=>refresh.await,
+                    None=>std::future::pending().await,
+                }
+            }=>{
+                scenes_refresh=None;
+                if scenes_refresh_again {
+                    scenes_refresh_again=false;
+                    scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));
+                }
+                if let Some(body)=body {
+                    let mut shared=state.lock().unwrap();
+                    shared.errors=crate::dev_loop::errors(&body);
+                    shared.wake();
+                }
+            }
             changed=states.changed()=>{if changed.is_err(){break;} states.borrow_and_update();}
             _=wake.notified()=>{}
             _=recovery_deadline(deadline)=>{
@@ -977,12 +1014,12 @@ async fn worker_connected(
                             let arrived = body["path"] == "services.registered" && body["new"].as_array().is_some_and(|names| names.contains(&json!(comp)));
                             if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
-                    if command.header("broker_service")==Some(scenes.as_str()) && command.header("broker_origin")==Some("local") && command.topic()==Some(format!("{scenes}.changed").as_str()) {
-                        if let Ok(body)=serde_json::from_str::<Value>(&command.body) {
-                            let mut shared=state.lock().unwrap();
-                            shared.errors=crate::dev_loop::errors(&body);
-                            shared.wake();
-                        }
+                    // This public topic is not broker-owner-stamped. Treat it
+                    // only as a hint; an authoritative read supplies errors.
+                    // Poll it alongside commands, never on their reply path.
+                    if command.header("broker_origin")==Some("local") && command.topic()==Some(format!("{scenes}.changed").as_str()) {
+                        if scenes_refresh.is_some() {scenes_refresh_again=true;}
+                        else {scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));}
                     }
                     if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local") {
                         if let Ok(body)=serde_json::from_str::<Value>(&command.body) {
@@ -1323,6 +1360,177 @@ mod idle_bus;
 #[cfg(test)]
 mod idle_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn silent_scenes_does_not_block_first_validation() {
+        let broker = test_broker::Broker::start();
+        let (scenes, mut requests, scenes_forward) = idle_bus::native(&broker, "scenes").await;
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let _comp = idle_bus::Service::start(&broker, "comp").await;
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let state = Arc::new(Mutex::new(State::new()));
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        let request = tokio::time::timeout(Duration::from_secs(2), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.command, "scenes.list");
+        // Keep scenes registered but never answer its list request. Invalid
+        // source deliberately gets a validation refusal: either reply proves
+        // the real command pump is alive, without a GUI or a valid fixture.
+        let reply = tokio::time::timeout(
+            Duration::from_secs(5),
+            scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
+        )
+        .await
+        .expect("first validation blocked behind scenes.list");
+        assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
+        // A public notification is only a hint. Ignore its untrusted payload
+        // and recover the timed-out boot inventory through the owner RPC.
+        let mut notice = bus::BusMessage::new().with_header("command", "scenes.changed");
+        notice.body =
+            json!({"scenes":[{"name":"spoofed","diagnostic":{"message":"forged"}}]}).to_string();
+        scenes
+            .call_with_headers_raw(
+                "noded",
+                "topic.publish",
+                &BTreeMap::from([
+                    ("name".into(), "scenes.changed".into()),
+                    ("retain".into(), "false".into()),
+                ]),
+                &notice.to_wire(),
+            )
+            .await
+            .unwrap();
+        let refresh = tokio::time::timeout(Duration::from_secs(1), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refresh.command, "scenes.list");
+        // The authority may be slow too: commands still receive replies while
+        // this refresh is outstanding on the existing connection.
+        let reply = tokio::time::timeout(
+            Duration::from_millis(500),
+            scenes.call("shell", "shell.scene.validate", json!({"source":"invalid"})),
+        )
+        .await
+        .unwrap();
+        assert!(reply.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
+        scenes
+            .respond_parts(
+                refresh.generation,
+                &refresh.from,
+                &refresh.command,
+                refresh.id.as_deref(),
+                0,
+                &json!({"scenes":[{"name":"panel","diagnostic":{"message":"late error"}}]})
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !state.lock().unwrap().errors.contains_key("panel") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(state.lock().unwrap().errors["panel"].contains("late error"));
+        assert!(!state.lock().unwrap().errors.contains_key("spoofed"));
+        task.abort();
+        forward.abort();
+        scenes_forward.abort();
+        scenes.close().await;
+    }
+
+    #[tokio::test]
+    async fn late_settings_response_retries_without_losing_initial_state() {
+        let broker = test_broker::Broker::start();
+        let settings = idle_bus::connect(&broker, "settingsd").await;
+        let mut requests = settings.incoming().unwrap();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = reads.clone();
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut gate = Some(gate);
+            while let Some(request) = requests.recv().await {
+                if request.command != "settings.get" {
+                    continue;
+                }
+                let n = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    let _ = gate.take().unwrap().await;
+                }
+                let snapshot = idle_bus::snapshot(1, "late-start");
+                let body = json!({"status":"current", "snapshot":settings::compact::encode_values(&snapshot, &snapshot.values).unwrap()});
+                settings
+                    .respond_parts(
+                        request.generation,
+                        &request.from,
+                        &request.command,
+                        request.id.as_deref(),
+                        0,
+                        &body.to_string(),
+                    )
+                    .await
+                    .unwrap();
+            }
+        });
+        let _comp = idle_bus::Service::start(&broker, "comp").await;
+        let (caller, _caller_incoming, caller_forward) = idle_bus::native(&broker, "test").await;
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let state = Arc::new(Mutex::new(State::new()));
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            incoming,
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // The first authority response is still asleep beyond the shared
+        // one-second deadline. Commands resume before that response arrives.
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            caller.call("shell", "shell.ui.stats", json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(state.lock().unwrap().look.is_none());
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.lock().unwrap().look.is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(reads.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        assert_eq!(state.lock().unwrap().look_revision, 1);
+        task.abort();
+        forward.abort();
+        server.abort();
+        caller_forward.abort();
+        caller.close().await;
+    }
 
     async fn comp_failure_backoff(command: &str) {
         let broker = test_broker::Broker::start();
