@@ -414,6 +414,8 @@ fn discovery_selects_keys_and_preserves_member_and_endpoint_order() {
     let d2 = B64.encode([10; 32]);
     let first = B64.encode([12; 32]);
     let second = B64.encode([11; 32]);
+    let retired_d2 = B64.encode([16; 32]);
+    let retired_tls = B64.encode([17; 32]);
     let endpoints = json!([
         {"addr":"198.51.100.5:4400","transport":"tls"},
         {"addr":"192.0.2.5:4500","transport":"ws-wg"}
@@ -430,14 +432,15 @@ fn discovery_selects_keys_and_preserves_member_and_endpoint_order() {
             {"kind":"bus-tls","pubkey":B64.encode([15;32]),"from_epoch":1,"until_epoch":6}
          ]},
         {"name":"retired","status":"tombstoned","endpoints":[],
-         "credentials":[{"kind":"d2","pubkey":d2,"from_epoch":1},
-                        {"kind":"bus-tls","pubkey":first,"from_epoch":1}]}
+         "credentials":[{"kind":"d2","pubkey":retired_d2,"from_epoch":1},
+                        {"kind":"bus-tls","pubkey":retired_tls,"from_epoch":1}]}
     ]);
     fixture.set_members(members.clone());
     let output = fixture.verify_json();
     assert!(
         output.status.success(),
-        "{}",
+        "stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     let report = json_stdout(&output);
@@ -446,7 +449,7 @@ fn discovery_selects_keys_and_preserves_member_and_endpoint_order() {
         json!([
             {"name":"alpha","bus":true,"status":"active","d2_keys":[d2],"bus_tls_keys":[],"endpoints":null},
             {"name":"beta","bus":false,"status":"active","d2_keys":[],"bus_tls_keys":[first,second],"endpoints":[]},
-            {"name":"retired","bus":null,"status":"tombstoned","d2_keys":[d2],"bus_tls_keys":[first],"endpoints":[]}
+            {"name":"retired","bus":null,"status":"tombstoned","d2_keys":[retired_d2],"bus_tls_keys":[retired_tls],"endpoints":[]}
         ])
     );
     members[0]["endpoints"] = endpoints.clone();
