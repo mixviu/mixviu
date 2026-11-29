@@ -59,3 +59,12 @@ for $case in ["engines/viud/tests/scenes_boot_upgrade_test.mix", "engines/viud/t
   print("SERVICE_TEST " .. json_encode({service:"scenes", case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
   if not $r.ok then raise("SCENES_TEST", "scene loader upgrade regression failed: " .. $case) end
 end
+-- Exercise the negative entry in normal CI too. Only its intended deadline
+-- refusal counts: a setup error or timeout must fail this stage.
+$r = run_argv([$mix, "engines/viud/tests/scenes_upgrade_negative_test.mix"], {timeout:25,
+  env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_STATS:"off"}})
+print($r.stdout .. $r.stderr)
+if $r.ok or not contains($r.stderr, "registration re-arms exhausted work within one second") then
+  raise("SCENES_NEGATIVE_TEST", "control did not fail at registration deadline")
+end
+print("PASS scenes negative control fails at registration deadline")
