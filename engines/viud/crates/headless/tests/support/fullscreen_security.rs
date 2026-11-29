@@ -199,7 +199,7 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
 #[test]
 fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
     use inputd_core::{Edge, Resolver, inputd_schema::SideModifiers};
-    if !process::record_available() {
+    if !inactive_fixture_available() {
         return;
     }
     let bus = Bus::start("fullscreen-escape");
