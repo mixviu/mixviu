@@ -28,8 +28,8 @@ For example, a handle row with an unrecognised command carries only
 `noded.history.identities` returns a JSON object mapping handles to real names.
 It requires a kernel-authenticated Unix connection with the broker's effective
 UID or UID 0; TCP, TLS, mesh and other UIDs receive rc 10. The query itself
-enters history, but its response body never does. The map stays in memory until broker exit,
-including disconnected identities, so reconnecting a name keeps its handle.
+enters history, but its response body never does. The map stays in memory until
+broker exit, including disconnected identities, so reconnecting a name keeps its handle.
 The map holds at most 65,536 entries per boot. Once full, new unlisted identities
 project to the fixed `svc-overflow` label with `class: "unlisted-identity"`,
 without entering the map. Existing handles stay stable, including on reconnect;

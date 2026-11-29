@@ -66,7 +66,7 @@ async fn mesh_handle_shaped_sources_never_serialize_verbatim() {
     let (tx, mut rx) = mpsc::channel(8);
     state.observe.start_history(&tx, None, "{}").unwrap();
     rx.try_recv().unwrap();
-    for from in ["svc-1", "svc-987.example.bus", "svc-overflow.example.bus"] {
+    for from in ["svc-1", "svc-987.example.bus", "svc-overflow", "svc-overflow.example.bus"] {
         let msg = BusMessage::new()
             .with_header("from", from)
             .with_header("to", "maild")
@@ -337,7 +337,7 @@ async fn identity_map_requires_kernel_local_operator_and_history_omits_body() {
         .insert("blobd-example".into(), template);
     let owner = unsafe { libc::geteuid() };
     use bus::native_session::{PeerIdentity, TransportIdentity};
-    for (identity, transport) in [
+    let mut cases = vec![
         (PeerIdentity::UnixPeer { uid: owner, pid: 1 }, None),
         (PeerIdentity::UnixPeer { uid: 0, pid: 1 }, None),
         (
@@ -412,13 +412,39 @@ async fn identity_map_requires_kernel_local_operator_and_history_omits_body() {
                 source: "192.0.2.2:9000".parse().unwrap(),
             }),
         ),
-    ] {
-        let allowed = matches!(identity, bus::native_session::PeerIdentity::UnixPeer { uid, .. } if uid == owner || uid == 0);
+    ];
+    // Pin the helper independently with expected outcomes, then send every
+    // combination through the handler using that same policy helper.
+    for (uid, permitted_uid) in [(0, true), (owner, true), (owner.wrapping_add(1), false)] {
+        for (transport, local_listener) in [
+            (None, false),
+            (Some(TransportIdentity::LocalUnix { uid, gid: uid, peer_pid: 1 }), true),
+            (Some(TransportIdentity::LegacyTcp {
+                source_ip: "127.0.0.1".parse().unwrap(),
+            }), false),
+            (Some(TransportIdentity::Mesh {
+                source_ip: "192.0.2.2".parse().unwrap(), admission: Default::default(),
+            }), false),
+            (Some(TransportIdentity::MeshTls {
+                member: "example".into(), tls_key: [2; 32], d2_key: [1; 32],
+                epoch: 1, revision: 1, source: "192.0.2.2:9000".parse().unwrap(),
+            }), false),
+        ] {
+            let identity = PeerIdentity::UnixPeer { uid, pid: 1 };
+            let connection = bus::native_session::PeerContext {
+                identity: identity.clone(), transport: transport.clone(), ..Default::default()
+            };
+            assert_eq!(super::super::identity_map_readable(&connection), permitted_uid && local_listener);
+            cases.push((identity, transport));
+        }
+    }
+    for (identity, transport) in cases {
         let connection = bus::native_session::PeerContext {
             identity,
             transport,
             ..Default::default()
         };
+        let allowed = super::super::identity_map_readable(&connection);
         let msg = BusMessage::new()
             .with_header("command", "noded.history.identities")
             .with_header("from", "maild");

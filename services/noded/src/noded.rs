@@ -5461,9 +5461,7 @@ async fn handle_noded_command(
         }
 
         "noded.history.identities" => {
-            let allowed = matches!(connection.identity,
-                bus::native_session::PeerIdentity::UnixPeer { uid, .. }
-                    if uid == 0 || uid == unsafe { libc::geteuid() });
+            let allowed = identity_map_readable(connection);
             let mut resp = respond(if allowed { "0" } else { "10" });
             resp.set("command", "noded.history.identities");
             if allowed {
@@ -6126,6 +6124,15 @@ pub(crate) fn is_reserved_service_name(name: &str) -> bool {
         || reserved_task_name(name)
         || reserved_session_name(name)
         || reserved_history_handle(name)
+}
+
+fn identity_map_readable(connection: &bus::native_session::PeerContext) -> bool {
+    // PeerContext.transport is the broker-owned listener snapshot: require
+    // Some(LocalUnix), not a missing snapshot or any mesh/TCP/TLS transport.
+    matches!(connection.transport, Some(TransportIdentity::LocalUnix { .. }))
+        && matches!(connection.identity,
+            bus::native_session::PeerIdentity::UnixPeer { uid, .. }
+                if uid == 0 || uid == unsafe { libc::geteuid() })
 }
 
 fn reserved_history_handle(name: &str) -> bool {
@@ -9991,6 +9998,8 @@ pub(crate) mod tests {
                 "anon-x",
                 "bridge-example",
                 "mon",
+                "svc-1",
+                "svc-overflow",
             ] {
                 let id = format!("reserved-{who}-{name}");
                 let request = BusMessage::new()

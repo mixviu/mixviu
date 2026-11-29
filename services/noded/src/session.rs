@@ -1602,6 +1602,8 @@ pub(super) mod queue_tests {
             "noded-7",
             "t0-aaaaaaaaaaaaaaaaaaaaaa",
             "client-name",
+            "svc-1",
+            "svc-overflow",
         ] {
             sessions.records.get_mut(&id).unwrap().view.name = name.into();
             assert!(sessions.install(id, &mut registry).is_err(), "{name}");
@@ -1831,7 +1833,8 @@ pub(super) mod queue_tests {
                     info,
                 } = entry;
                 assert_eq!(*origin, old.origin);
-                assert_eq!(commands.names, old.commands.names);
+                let commands::Manifest { names } = commands;
+                assert_eq!(*names, old.commands.names);
                 assert!(tx.same_channel(&old.tx));
                 assert_eq!(*traffic_class, old.traffic_class);
                 assert!(Arc::ptr_eq(protected_responses, &old.protected_responses));
