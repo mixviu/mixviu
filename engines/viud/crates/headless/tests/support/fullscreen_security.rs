@@ -156,6 +156,7 @@ fn foreign_fullscreen_activation_is_refused_under_session_lock() {
     app.wait_callback(0);
     let mut other = Pattern::named(connect(&mut process), "lock-owner", false);
     other.wait_callback(0);
+    let _panel = other.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     bus.ready();
     let row = bus.window_for("locked-app", &mut [&mut app, &mut other]);
     for locked in [false, true] {
@@ -172,6 +173,13 @@ fn foreign_fullscreen_activation_is_refused_under_session_lock() {
         }
         let reply: Value = serde_json::from_slice(&fs::read(&ack).unwrap()).unwrap();
         assert_eq!(reply["target_focused"], !locked, "foreign/X11 activation under lock={locked}");
+        if !locked {
+            move_to(&bus, 20, 700);
+            panel_pixel(&bus, &process, "foreign-focus-denied-cover", true);
+            bus.call("comp.workspace.switch", json!({"index":2}));
+            bus.call("comp.workspace.switch", json!({"index":1}));
+            panel_pixel(&bus, &process, "operator-workspace-focus-restores-cover", false);
+        }
     }
 }
 

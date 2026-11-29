@@ -873,7 +873,9 @@ impl SeatHandler for Dispatch {
             protocols::window::ident::set_keyboard_focused(&old, false);
         }
         let root = focused.map(|surface| {
-            self.popup.state.find_popup(surface)
+            self.popup
+                .state
+                .find_popup(surface)
                 .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
                 .unwrap_or_else(|| surface.clone())
         });
