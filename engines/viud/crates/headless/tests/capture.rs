@@ -654,11 +654,13 @@ fn fractional_return(minimized: bool, suspended: bool, activate: bool) {
     scale_pump(&mut client, Duration::from_secs(2));
     let events = &client.state.events[returning..];
     if !suspended && !minimized {
+        // Workspace focus can legitimately change xdg_toplevel states. A
+        // retained scale must not jiggle the logical size on a plain return.
         assert!(
             !events
                 .iter()
-                .any(|(_, e)| matches!(e, ScaleEvent::Configure(..))),
-            "plain return sent a configure: {events:?}"
+                .any(|(_, e)| matches!(e, ScaleEvent::Configure(w, h, _) if (*w != 0 && *w != 200) || (*h != 0 && *h != 160))),
+            "plain return changed logical size: {events:?}"
         );
     }
     assert!(
