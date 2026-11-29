@@ -11,6 +11,7 @@
 //! - every other user key is swallowed;
 //! - no user key ever reaches a client, and no shipped default binds one
 //!   (the default user keymap is empty).
+//!
 //! Inputd's canonical fullscreen recovery rows also run in this same
 //! interceptor, before the compositor table, including after keymap reloads.
 //!

@@ -12,8 +12,9 @@ fn unavailable_output_never_sets_fullscreen_or_replaces_the_restore_rectangle() 
     let (_, _, _) = h.mapped_toplevel(640, 480);
     let window = h.wire.inner.space.state.elements().next().unwrap().clone();
     let original = h.wire.inner.space.state.element_location(&window).unwrap();
-    let original_size = Some(window.geometry().size);
-    slot::set_expected_size(&window, original_size.unwrap());
+    let size = window.geometry().size;
+    let original_size = Some(size);
+    slot::set_expected_size(&window, size);
     let host = &mut h.wire.inner;
     // None is exactly the target result when the owning Space has no output
     // geometry. The former floating fallback makes these assertions fail.
