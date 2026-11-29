@@ -4,6 +4,7 @@ use super::*;
 use std::ops::{Deref, DerefMut};
 
 pub(crate) const NAME_LEN_CAP: usize = 256;
+const HANDLE_CAP: usize = 65_536;
 pub(crate) const REASONS: &[&str] = &[
     "unknown-verb",
     "no-manifest",
@@ -57,6 +58,7 @@ impl Names {
 /// drop, before unlocking. A closed channel stops vouching without a sweep.
 pub(crate) struct HistoryRegistry {
     handles: std::sync::Mutex<HashMap<String, String>>,
+    handle_cap: usize,
     registry: RwLock<HashMap<String, ServiceEntry>>,
     pub(super) names: ArcSwap<Names>,
     // The single startup-only allowlist, shared through Registry's Arc.
@@ -67,10 +69,18 @@ impl HistoryRegistry {
         registry: HashMap<String, ServiceEntry>,
         allowlist: std::collections::HashSet<String>,
     ) -> Self {
+        Self::with_handle_cap(registry, allowlist, HANDLE_CAP)
+    }
+    pub(super) fn with_handle_cap(
+        registry: HashMap<String, ServiceEntry>,
+        allowlist: std::collections::HashSet<String>,
+        handle_cap: usize,
+    ) -> Self {
         let mut handles = HashMap::new();
-        let names = Self::snapshot(&registry, &allowlist, &mut handles);
+        let names = Self::snapshot(&registry, &allowlist, &mut handles, handle_cap);
         Self {
             handles: std::sync::Mutex::new(handles),
+            handle_cap,
             registry: RwLock::new(registry),
             names: ArcSwap::from_pointee(names),
             allowlist,
@@ -80,6 +90,7 @@ impl HistoryRegistry {
         registry: &HashMap<String, ServiceEntry>,
         allowlist: &std::collections::HashSet<String>,
         handles: &mut HashMap<String, String>,
+        handle_cap: usize,
     ) -> Names {
         let mut names = Names::default();
         for (service, entry) in registry {
@@ -90,13 +101,15 @@ impl HistoryRegistry {
                 service.clone(),
                 KnownService {
                     handle: if unlisted_identity(service, entry.origin, allowlist) {
-                        let next = handles.len() + 1;
-                        Some(
-                            handles
-                                .entry(service.clone())
-                                .or_insert_with(|| format!("svc-{next}"))
-                                .clone(),
-                        )
+                        Some(if let Some(handle) = handles.get(service) {
+                            handle.clone()
+                        } else if handles.len() < handle_cap {
+                            let handle = format!("svc-{}", handles.len() + 1);
+                            handles.insert(service.clone(), handle.clone());
+                            handle
+                        } else {
+                            "svc-overflow".into()
+                        })
                     } else {
                         None
                     },
@@ -209,6 +222,7 @@ impl Drop for Write<'_> {
             &self.guard,
             &self.owner.allowlist,
             &mut self.owner.handles.lock().unwrap_or_else(|e| e.into_inner()),
+            self.owner.handle_cap,
         )));
     }
 }

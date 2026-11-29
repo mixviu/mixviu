@@ -4,6 +4,62 @@ use super::*;
 use crate::observe::{Direction, Observation, Outcome};
 
 #[tokio::test]
+async fn handle_cap_keeps_old_handles_and_never_stores_overflow() {
+    let (mut state, _rx) = fixture().await;
+    let template = state.registry.read().await["maild"].clone();
+    state.registry = Arc::new(super::super::history_projection::HistoryRegistry::with_handle_cap(
+        HashMap::new(), state.registry.allowlist.clone(), 2,
+    ));
+    state.observe.set_projector(Projector {
+        registry: state.registry.clone(),
+        authority: state.authority.clone(),
+        node: state.node_name.clone(),
+    });
+    for (name, expected) in [
+        ("example-one", "svc-1"), ("example-two", "svc-2"),
+        ("example-three", "svc-overflow"), ("example-four", "svc-overflow"),
+    ] {
+        state.registry.write().await.insert(name.into(), template.clone());
+        let msg = BusMessage::new().with_header("from", name).with_header("to", name)
+            .with_header("command", "private.read");
+        let row = observed_row(&state, &msg);
+        assert_eq!(row["from"], expected);
+        assert_eq!(row["to"], expected);
+        assert_eq!(row["class"], "unlisted-identity");
+        assert!(!row.to_string().contains(name));
+    }
+    state.registry.write().await.remove("example-one");
+    state.registry.write().await.insert("example-one".into(), template);
+    assert_eq!(state.registry.identity_map(), HashMap::from([
+        ("svc-1".into(), "example-one".into()), ("svc-2".into(), "example-two".into()),
+    ]));
+    let msg = BusMessage::new().with_header("from", "example-one");
+    assert_eq!(observed_row(&state, &msg)["from"], "svc-1");
+}
+
+#[tokio::test]
+async fn mesh_handle_shaped_sources_never_serialize_verbatim() {
+    let (state, _rx) = fixture().await;
+    let (tx, mut rx) = mpsc::channel(8);
+    state.observe.start_history(&tx, None, "{}").unwrap();
+    rx.try_recv().unwrap();
+    for from in ["svc-1", "svc-987.example.bus", "svc-overflow.example.bus"] {
+        let msg = BusMessage::new().with_header("from", from)
+            .with_header("to", "maild").with_header("command", "example.read");
+        state.observe.observe(
+            Observation::canonical(Direction::MeshIn, Outcome::Delivered, &msg, None)
+                .with_peer("example"),
+        );
+        state.observe.drain_once();
+        let event = bus_mod::parse(&rx.try_recv().unwrap()).unwrap();
+        let row: serde_json::Value = serde_json::from_str(&event.body).unwrap();
+        assert_eq!(row["from"], "unknown-service.example.bus");
+        assert_eq!(row["reason"], "remote-unvouched");
+        assert!(!event.body.contains("svc-"), "{}", event.body);
+    }
+}
+
+#[tokio::test]
 async fn unlisted_manifest_cannot_vouch_identity_bearing_commands() {
     let (state, _rx) = fixture().await;
     let name = "blobd-example-123";
@@ -61,7 +117,7 @@ async fn unlisted_manifest_cannot_vouch_identity_bearing_commands() {
 #[tokio::test]
 async fn handle_shape_is_reserved_at_registration_and_allowlist_startup() {
     let (state, _rx) = fixture().await;
-    for name in ["svc-0", "svc-1", "svc-001", "svc-999999999999999999999"] {
+    for name in ["svc-0", "svc-1", "svc-001", "svc-999999999999999999999", "svc-overflow"] {
         let msg = BusMessage::new()
             .with_header("command", "noded.register")
             .with_header("from", name);
@@ -252,6 +308,9 @@ async fn identity_map_requires_kernel_local_operator_and_history_omits_body() {
     use bus::native_session::{PeerIdentity, TransportIdentity};
     for (identity, transport) in [
         (PeerIdentity::UnixPeer { uid: owner, pid: 1 }, None),
+        (PeerIdentity::UnixPeer { uid: 0, pid: 1 }, None),
+        (PeerIdentity::UnixPeer { uid: owner, pid: 1 },
+            Some(TransportIdentity::LocalUnix { uid: owner, gid: owner, peer_pid: 1 })),
         (
             PeerIdentity::UnixPeer {
                 uid: owner.wrapping_add(1),
@@ -301,7 +360,7 @@ async fn identity_map_requires_kernel_local_operator_and_history_omits_body() {
             }),
         ),
     ] {
-        let allowed = matches!(identity, bus::native_session::PeerIdentity::UnixPeer { uid, .. } if uid == owner);
+        let allowed = matches!(identity, bus::native_session::PeerIdentity::UnixPeer { uid, .. } if uid == owner || uid == 0);
         let connection = bus::native_session::PeerContext {
             identity,
             transport,
