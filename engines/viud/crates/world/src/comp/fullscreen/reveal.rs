@@ -3,6 +3,8 @@
 //! Compositor-owned edge dwell. Clients never arbitrate its deadline or verdict.
 use crate::state::Loop;
 use smithay::wayland::shell::wlr_layer::{Anchor, Layer};
+use smithay::utils::{Logical, Point};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::{
     desktop::{WindowSurfaceType, layer_map_for_output},
     output::Output,
@@ -27,11 +29,15 @@ pub fn release_confine(
         return None;
     }
     let pointer = lp.state.seat.seat.get_pointer()?;
-    if let Some(surface) = pointer.current_focus() {
+    let surface = pointer.current_focus();
+    let mut confined = false;
+    if let Some(surface) = &surface {
         let mut locked = false;
-        with_pointer_constraint(&surface, &pointer, |constraint| {
-            locked = constraint
-                .is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Locked(_)));
+        with_pointer_constraint(surface, &pointer, |constraint| {
+            if let Some(c) = constraint.filter(|c| c.is_active()) {
+                locked = matches!(&*c, PointerConstraint::Locked(_));
+                confined = matches!(&*c, PointerConstraint::Confined(_));
+            }
         });
         if locked {
             return None;
@@ -44,11 +50,26 @@ pub fn release_confine(
         if !geo.to_f64().contains(current) {
             return None;
         }
-        let mut at = candidate - geo.loc.to_f64();
+        if !super::focused_fullscreen(space, output) { return None; }
+        output.user_data().insert_if_missing(|| RefCell::new(Reveal::default()));
+        let mut state = output.user_data().get::<RefCell<Reveal>>().unwrap().borrow_mut();
+        let previous = state.attempt.take().filter(|(owner, _)| Some(owner) == surface.as_ref());
+        let attempted = if confined {
+            // Confinement rewinds the real cursor. Keep outward intent across
+            // small pushes; reversing direction returns to the real cursor.
+            let delta = candidate - current;
+            let previous = previous.map_or(current, |(_, point)| point);
+            let offset = previous - current;
+            let point = if offset.x * delta.x < 0.0 || offset.y * delta.y < 0.0 {
+                candidate
+            } else { previous + delta };
+            state.attempt = surface.clone().map(|owner| (owner, point));
+            point
+        } else { candidate };
+        let mut at = attempted - geo.loc.to_f64();
         at.x = at.x.clamp(0.0, f64::from((geo.size.w - 1).max(0)));
         at.y = at.y.clamp(0.0, f64::from((geo.size.h - 1).max(0)));
-        let contact = super::focused_fullscreen(space, output)
-            && layer_map_for_output(output)
+        let contact = layer_map_for_output(output)
                 .layers_on(Layer::Top)
                 .any(|panel| {
                     panel.namespace().starts_with("viu-panel-")
@@ -62,11 +83,6 @@ pub fn release_confine(
     let Some(surface) = pointer.current_focus() else {
         return Some(point);
     };
-    let mut confined = false;
-    with_pointer_constraint(&surface, &pointer, |constraint| {
-        confined = constraint
-            .is_some_and(|c| c.is_active() && matches!(&*c, PointerConstraint::Confined(_)));
-    });
     if confined {
         lp.state.deactivate_constraint_for(&surface, &pointer);
         lp.state.seat.constraint_deferred = true;
@@ -97,6 +113,7 @@ fn on_edge(
 struct Reveal {
     since: Option<Instant>,
     visible: bool,
+    attempt: Option<(WlSurface, Point<f64, Logical>)>,
 }
 
 pub fn visible(output: &Output) -> bool {
@@ -160,10 +177,14 @@ pub fn service(lp: &mut Loop) {
             .unwrap()
             .borrow_mut();
         let was = state.visible;
+        if lp.state.seat.seat.get_pointer().is_none_or(|pointer| !geo.to_f64().contains(pointer.current_location())) {
+            state.attempt = None;
+        }
         let mut arm = false;
         if !super::focused_fullscreen(&lp.inner.space_state().state, &output) {
             state.visible = false;
             state.since = None;
+            state.attempt = None;
         } else if state.visible {
             state.visible = inside || held || edge;
             state.since = None;

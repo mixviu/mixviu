@@ -364,6 +364,14 @@ fn confined_pointer_still_reveals_and_clicks_fullscreen_panel() {
         "motion short of the edge stays confined"
     );
     panel_pixel(&bus, &process, "confine-short-of-edge", false);
+    let pointer = bus.call("comp.props.get", json!({"path":"input.seats.human.pointer"}));
+    assert_eq!(pointer["y"], 400, "the region really stopped the first move");
+    for _ in 0..5 {
+        bus.call("comp.input.pointer.move", json!({"seat":"human","dx":0,"dy":10}));
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(350));
+    panel_pixel(&bus, &process, "confine-small-pushes-revealed", true);
     bus.call(
         "comp.input.pointer.move",
         json!({"seat":"human","dx":0,"dy":500}),
