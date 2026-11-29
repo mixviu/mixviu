@@ -1796,14 +1796,22 @@ pub(super) mod queue_tests {
             reg.insert("example".into(), survivor);
             match mode {
                 "suspend" => sessions.records.get_mut(&id).unwrap().deadline = now,
-                "revoke" => sessions.records.get_mut(&id).unwrap().deadline =
-                    now.saturating_sub(RESUME_MS),
+                "revoke" => {
+                    sessions.records.get_mut(&id).unwrap().deadline = now.saturating_sub(RESUME_MS)
+                }
                 "clock-failure" => sessions.clock_failed = true,
                 _ => {}
             }
             let before = reg.clone();
-            let protection_before: HashMap<_, _> = reg.iter().map(|(name, entry)|
-                (name.clone(), entry.protected_responses.load(Ordering::Relaxed))).collect();
+            let protection_before: HashMap<_, _> = reg
+                .iter()
+                .map(|(name, entry)| {
+                    (
+                        name.clone(),
+                        entry.protected_responses.load(Ordering::Relaxed),
+                    )
+                })
+                .collect();
             let result = sessions.maintain_now(&mut reg);
             assert_eq!(result.is_err(), mode == "clock-failure");
             assert!(reg.contains_key("example"));
@@ -1811,15 +1819,30 @@ pub(super) mod queue_tests {
             for (name, entry) in &reg {
                 // Key membership catches insertion paired with removal. Exhaustive
                 // destructuring forces new entry fields to join this invariant.
-                let old = before.get(name).expect("maintenance inserted a registry entry");
-                let ServiceEntry { origin, commands, protected_responses, traffic_class, tx, info } = entry;
+                let old = before
+                    .get(name)
+                    .expect("maintenance inserted a registry entry");
+                let ServiceEntry {
+                    origin,
+                    commands,
+                    protected_responses,
+                    traffic_class,
+                    tx,
+                    info,
+                } = entry;
                 assert_eq!(*origin, old.origin);
                 assert_eq!(commands.names, old.commands.names);
                 assert!(tx.same_channel(&old.tx));
                 assert_eq!(*traffic_class, old.traffic_class);
                 assert!(Arc::ptr_eq(protected_responses, &old.protected_responses));
-                assert_eq!(protected_responses.load(Ordering::Relaxed), protection_before[name]);
-                assert_eq!(serde_json::to_value(info).unwrap(), serde_json::to_value(&old.info).unwrap());
+                assert_eq!(
+                    protected_responses.load(Ordering::Relaxed),
+                    protection_before[name]
+                );
+                assert_eq!(
+                    serde_json::to_value(info).unwrap(),
+                    serde_json::to_value(&old.info).unwrap()
+                );
             }
         }
     }

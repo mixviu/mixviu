@@ -26,6 +26,8 @@ async fn handle_cap_keeps_old_handles_and_never_stores_overflow() {
         assert_eq!(row["from"], expected);
         assert_eq!(row["to"], expected);
         assert_eq!(row["class"], "unlisted-identity");
+        assert_eq!(row["command"], "unknown");
+        assert_eq!(row["reason"], "unlisted-service");
         assert!(!row.to_string().contains(name));
     }
     state.registry.write().await.remove("example-one");
@@ -311,6 +313,10 @@ async fn identity_map_requires_kernel_local_operator_and_history_omits_body() {
         (PeerIdentity::UnixPeer { uid: 0, pid: 1 }, None),
         (PeerIdentity::UnixPeer { uid: owner, pid: 1 },
             Some(TransportIdentity::LocalUnix { uid: owner, gid: owner, peer_pid: 1 })),
+        (PeerIdentity::UnixPeer { uid: 0, pid: 1 },
+            Some(TransportIdentity::LocalUnix { uid: 0, gid: 0, peer_pid: 1 })),
+        (PeerIdentity::Unauthenticated,
+            Some(TransportIdentity::LocalUnix { uid: 0, gid: 0, peer_pid: 1 })),
         (
             PeerIdentity::UnixPeer {
                 uid: owner.wrapping_add(1),

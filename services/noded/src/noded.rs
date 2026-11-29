@@ -6129,8 +6129,10 @@ pub(crate) fn is_reserved_service_name(name: &str) -> bool {
 }
 
 fn reserved_history_handle(name: &str) -> bool {
-    name == "svc-overflow" || name.strip_prefix("svc-")
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+    name == "svc-overflow"
+        || name
+            .strip_prefix("svc-")
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn is_reserved_infrastructure_name(name: &str) -> bool {

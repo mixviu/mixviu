@@ -38,10 +38,7 @@ pub enum PeerIdentity {
     /// Must only be built from kernel peer credentials (SO_PEERCRED on AF_UNIX),
     /// never caller-supplied data. `noded.history.identities` relies on this
     /// invariant to authorise access to its private identity map.
-    UnixPeer {
-        uid: u32,
-        pid: u32,
-    },
+    UnixPeer { uid: u32, pid: u32 },
     MeshAdmitted {
         node: String,
         key: [u8; 32],
