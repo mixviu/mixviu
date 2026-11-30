@@ -42,6 +42,9 @@ mod contract;
 
 #[path = "../../../services/settingsd/src/design_transition.rs"]
 mod design_transition;
+#[allow(dead_code, reason = "revision-2 support used by the following authority PR")]
+#[path = "../../../services/settingsd/src/test_design.rs"]
+mod test_design;
 
 #[test]
 fn a_copied_sealed_profile_keeps_its_format_and_digests() {

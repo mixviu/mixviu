@@ -1,3 +1,4 @@
+fn old() -> Accepted { crate::test_design::fixture() }
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use crate::{registry_migration as migration, store::{self, Accepted, Store, Stored, PRIMARY, BACKUP, encode}};
