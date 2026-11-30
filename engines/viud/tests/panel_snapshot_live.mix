@@ -151,6 +151,8 @@ on snapshot.run async
     -- by loader retries. Every mutation must have a revisioned Bus hint.
     $source = "---\nscene: 1\nname: publication-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Publication probe'}\n```\n"
     host_trigger("shell.scene.load", {source:$source}, "page load")
+    host_trigger("shell.scene.load", {source:replace($source,"publication-probe","publication-other")}, "second page load")
+    host_trigger("shell.panel.page.set", {edge:"left",id:"scene-publication-other"}, "page selection")
     host_trigger("shell.panel.mode", {edge:"left",mode:"pinned"}, "mode")
     wait_mapping(true)
     -- Finish the entry before concealing; the final unmap must publish.
@@ -160,7 +162,9 @@ on snapshot.run async
     -- Mode and final unmap are two state changes even if hints coalesce.
     wait_mapping(false, $hide_base.revision + 2)
     host_trigger("shell.panel.resize", {edge:"left",thickness_px:460}, "size")
-    host_trigger("shell.scene.unload", {scene:"publication-probe"}, "selected page unload")
+    host_trigger("shell.scene.unload", {scene:"publication-other"}, "selected page unload")
+    check(rpc("shell", "shell.props.get").panels.left.page == "scene-publication-probe", "unload did not select the rendered fallback")
+    host_trigger("shell.scene.unload", {scene:"publication-probe"}, "last page unload")
     start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
     ready("scenes", "scenes.list")
     for $name in ["launcher", "calendar"]
