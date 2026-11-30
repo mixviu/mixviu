@@ -20710,6 +20710,9 @@ mod local_task_tests {
 
     #[test]
     fn promotion_probe_raw_slot_shapes() {
+        let spawn = Expr::FunctionCall { name: "task_start".into(), args: Vec::new() };
+        assert!(!Evaluator::is_expr_sync(&spawn));
+        assert!(!Evaluator::is_expr_sync_self(&spawn, "helper", 0));
         run(async {
             for source in [
                 "for $i = 1 to 3\n $x = task_start(\"idle\", \"{}\")\nend",

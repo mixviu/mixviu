@@ -304,9 +304,11 @@ pub struct Scope {
     /// Today's hot paths apply unchanged; no `RefCell` borrow on any
     /// lookup.
     ///
-    /// **Shared mode** (`Some(handle)`): `frames[0]` is an empty
-    /// **local root** frame (it still indexes `frames[0]` so `floor`
-    /// arithmetic stays unchanged); globals live behind `handle`,
+    /// **Shared mode** (`Some(handle)`): globals live behind `handle`.
+    /// `frames[0]` remains an empty scaffold for a script root, or
+    /// stores private bindings for an invocation root; `root_is_global`
+    /// determines placement, independently of storage. Floor arithmetic
+    /// stays unchanged. The handle is
     /// Rc-cloned across every per-invocation `Scope` that points at
     /// the same citizen-wide global frame. The discipline is
     /// **never hold a `RefCell` borrow across `.await`** — every
@@ -1295,7 +1297,9 @@ impl Scope {
     /// would strand module top-level vars in an empty local-root frame
     /// (the shared-globals `update_or_set` double-miss falls through to
     /// a local insert) — harvesting one is the single silent defect
-    /// that kills `require`, hence the debug asserts.
+    /// that kills `require`, hence the always-on assertions. Module loading
+    /// refuses dispatch and defers sleep's event pump before either handle
+    /// can be promoted.
     pub(crate) fn into_module_parts(
         mut self,
     ) -> (FxHashMap<String, Value>, HashMap<String, Rc<MixFunction>>) {
