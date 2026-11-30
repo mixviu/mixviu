@@ -495,7 +495,7 @@ Registration does not imply those operations work.
 ## Shell panel snapshots
 
 The field and semantic reference is
-[`share/scenes/panel-snapshot.json`](../share/scenes/panel-snapshot.json).
+[`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
 The host embeds that data file; the loader reads its installed copy from the
 scene share. Both validate required field types, selected-page membership,
 output identity and integer revisions.
