@@ -70,6 +70,7 @@ try
   $control.failures = 1
   $control.snapshot = snapshot("B", 3, "o_other")
   $s.open = "editor"
+  $s.desired.recovery.left = {name:"editor",page:"one",previous:"two",mode:"hidden",phase:"pinning"}
   $s = $loader.panel_snapshot($s)
   check($s.panel_output == "o_other" and $s.open == nil and len(keys($s.desired.recovery)) == 0, "removed output discards the old pin and its recovery")
 
