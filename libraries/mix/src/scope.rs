@@ -538,10 +538,10 @@ impl Scope {
     /// `Rc` into the per-invocation `Scope::with_shared` constructor,
     /// so the parent and the spawned child see the same global state.
     ///
-    /// **Safety / live-window note.** Promotion mutates `frames[0]`
-    /// (via `std::mem::take`), invalidating any in-flight `*mut Value`
-    /// cached pointer into the old frame. The evaluator must exclude
-    /// dispatch from raw-slot windows, including non-yielding builtins.
+    /// **Safety / live-window note.** Moving a map need not relocate its
+    /// buckets, but subsequent shared mutations can. No raw slot may stay
+    /// live across promotion. The evaluator excludes dispatch from raw-slot
+    /// windows, including non-yielding builtins.
     /// Function floors remain valid: only frame zero changes storage.
     #[allow(dead_code)] // wired by C.7d's Class C spawn path
     pub(crate) fn shared_globals_handle(&mut self) -> SharedGlobals {
