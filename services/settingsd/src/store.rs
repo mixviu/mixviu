@@ -35,6 +35,15 @@ pub(crate) fn legacy_fence(format: u32) -> anyhow::Result<()> {
 fn registry_two() -> u32 {
     2
 }
+fn supported_interpretation(revision: u32) -> anyhow::Result<()> {
+    let current = crate::design_transition::revision();
+    anyhow::ensure!(
+        revision <= current,
+        "accepted interpretation revision {revision} is newer than supported current interpretation revision {current}"
+    );
+    anyhow::ensure!(revision > 0, "accepted interpretation revision 0 is missing or invalid");
+    Ok(())
+}
 fn format_one() -> u32 {
     1
 }
@@ -222,13 +231,7 @@ impl Accepted {
     pub(crate) fn check_stored_fields(&self) -> anyhow::Result<()> {
         legacy_fence(self.format)?;
         if self.format == FORMAT {
-            anyhow::ensure!(
-                self.interpretation_revision > 0
-                    && self.interpretation_revision <= crate::design_transition::revision(),
-                "accepted interpretation revision {} differs from current interpretation revision {}",
-                self.interpretation_revision,
-                crate::design_transition::revision()
-            );
+            supported_interpretation(self.interpretation_revision)?;
             anyhow::ensure!(
                 self.effective_digest == settings::digest(&self.effective_map)?,
                 "accepted stored effective map digest mismatch"
@@ -730,13 +733,7 @@ impl Store {
                 anyhow::bail!("accepted format {format} is newer than {FORMAT}");
             }
             if header.format == Some(FORMAT) {
-                anyhow::ensure!(
-                    header.interpretation_revision > 0
-                        && header.interpretation_revision <= crate::design_transition::revision(),
-                    "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
-                    header.interpretation_revision,
-                    crate::design_transition::revision()
-                );
+                supported_interpretation(header.interpretation_revision)?;
             }
         }
         // Header and full record use the exact same bounded bytes. A second
@@ -1076,13 +1073,7 @@ impl Store {
                 registry::REGISTRY_VERSION
             );
             if h.format == FORMAT {
-                anyhow::ensure!(
-                    h.interpretation_revision > 0
-                        && h.interpretation_revision <= crate::design_transition::revision(),
-                    "accepted interpretation revision {} differs from current interpretation revision {}",
-                    h.interpretation_revision,
-                    crate::design_transition::revision()
-                );
+                supported_interpretation(h.interpretation_revision)?;
             }
         }
         Ok(())

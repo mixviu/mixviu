@@ -368,6 +368,21 @@ fn validate_reports_its_base_and_rejects_stale_editors_without_writing() {
     assert_eq!(state.accepted.receipts.len(), 1);
 }
 #[test]
+fn validate_fences_before_rejecting_reserved_operation_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let mut edit = request(&state, "design-reserved", "light");
+    edit.binding.instance = "other".into();
+    assert_eq!(state.validate(&edit).unwrap_err()["status"], "wrong_target");
+    edit.binding = binding();
+    edit.expected_revision = Revision(0);
+    assert_eq!(state.validate(&edit).unwrap_err()["status"], "conflict");
+    edit.expected_revision = state.accepted.revision;
+    assert_eq!(state.validate(&edit).unwrap_err()["path"], "operation_id");
+    state.role = settingsd::authority::Role::Mirror { node: "example".into() };
+    assert_eq!(state.validate(&edit).unwrap_err()["status"], "authority_unreachable");
+}
+#[test]
 fn pinned_source_and_snapshot_survive_restart_and_valid_tampering_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let state = authority(dir.path());

@@ -25,6 +25,10 @@
 use crate::format4::{self, Record};
 use crate::migration::KEPT;
 use crate::store::{self, Accepted, BACKUP, PRIMARY, Store, Stored, encode};
+use serde_json::{Value, json};
+use settings::*;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 
 #[cfg(test)]
 #[test]
@@ -44,10 +48,6 @@ fn design_transition_revision_two_fences_downgrade_before_lock_or_target_proof()
         assert!(!root.path().join(store::LOCK).exists());
     });
 }
-use serde_json::{Value, json};
-use settings::*;
-use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
 
 pub const KEPT5: &str = "desktop.format5.conf.mix";
 pub const KEPT5_PREVIOUS: &str = "desktop.format5.previous.conf.mix";
@@ -117,6 +117,9 @@ pub fn downgrade(
         let (candidate, report) = reverse(&accepted, &text)?;
         (candidate, report, (!resumed).then_some(text))
     };
+    // Refuse locally detectable incompatibilities before creating the stage.
+    check_candidate(&candidate, binding)
+        .map_err(|e| anyhow::anyhow!("format-4 downgrade candidate refused before staging: {e}"))?;
     // Prove it with the target before either live file is touched.
     let stage = store.root().join(STAGE);
     if stage.exists() {
@@ -220,7 +223,7 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
         revision,
         outcome: Outcome::Changed,
     });
-    store::trim_receipts(&mut receipts);
+    trim_legacy_receipts(&mut receipts);
     let effective = v1::resolve_with_embedded(&reversed.desktop, &source.embedded_source)
         .map_err(|e| anyhow::anyhow!("the format-4 record does not resolve: {e:?}"))?;
     let mut record = Record {
@@ -243,6 +246,31 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
         encode(&record)?,
         json!({"route":"reverse","revision":record.revision}),
     ))
+}
+
+/// Old binaries cap the total, without separate allowances for migrations.
+fn trim_legacy_receipts(receipts: &mut Vec<Receipt>) {
+    while receipts.len() > MAX_RECEIPTS {
+        let index = receipts.iter().position(|r| {
+            store::internal_operation(&r.operation_id)
+                || matches!(r.operation_id.as_str(), "migrate-v2" | "downgrade-4")
+        }).unwrap_or(0);
+        receipts.remove(index);
+    }
+}
+
+fn check_candidate(bytes: &[u8], binding: &Binding) -> anyhow::Result<()> {
+    let Stored::Format4(record) = Stored::parse(std::str::from_utf8(bytes)?)? else {
+        anyhow::bail!("target requires format 4");
+    };
+    anyhow::ensure!(record.format == format4::FORMAT, "target requires format 4");
+    anyhow::ensure!(
+        record.receipts.len() <= MAX_RECEIPTS,
+        "target's total receipt limit {MAX_RECEIPTS} exceeded"
+    );
+    record.check(binding)?;
+    record.effective()?;
+    Ok(())
 }
 
 /// The kept format-4 record, unchanged, and the values set since the
@@ -298,4 +326,83 @@ fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heavy_source(users: usize) -> Accepted {
+        let mut source = Accepted::initial(
+            Binding { instance: "example".into(), profile: "default".into() },
+            registry::Values::new(),
+        ).unwrap();
+        for id in (0..users).map(|n| format!("user-{n}"))
+            .chain(["migrate-v2".into(), "downgrade-4".into()])
+            .chain((0..store::MAX_MIGRATION_RECEIPTS).map(|n| format!("design-1-2-{n}")))
+        {
+            source.receipts.push(Receipt {
+                operation_id: id, request_digest: "a".repeat(64),
+                incarnation: source.incarnation.clone(), revision: source.revision,
+                outcome: Outcome::Changed,
+            });
+        }
+        source.seal().unwrap();
+        source.check(&source.binding).unwrap();
+        source
+    }
+
+    #[test]
+    fn downgrade_receipts_obey_the_legacy_total_cap_before_target_proof() {
+        for users in [MAX_RECEIPTS - 1, MAX_RECEIPTS] {
+            let source = heavy_source(users);
+            let bytes = encode(&source).unwrap();
+            let (candidate, _) = reverse(&source, std::str::from_utf8(&bytes).unwrap()).unwrap();
+            let record: Record = strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
+            assert!(record.receipts.len() <= MAX_RECEIPTS, "downgrade total receipt cap violated");
+            assert_eq!(record.receipts.len(), MAX_RECEIPTS);
+            assert_eq!(record.receipts[..users], source.receipts[..users]);
+            if users < MAX_RECEIPTS {
+                assert_eq!(record.receipts.last().unwrap().operation_id, RECEIPT);
+            }
+            let root = tempfile::tempdir().unwrap();
+            for name in [PRIMARY, BACKUP] {
+                std::fs::write(root.path().join(name), &bytes).unwrap();
+            }
+            downgrade(root.path(), &source.binding, 4, false, |stage, binding| {
+                for name in [PRIMARY, BACKUP] {
+                    let staged: Record = strict::from_str(&std::fs::read_to_string(stage.join(name))?)?;
+                    assert!(staged.receipts.len() <= MAX_RECEIPTS, "staged legacy total receipt cap violated");
+                    staged.check(binding)?;
+                    staged.effective()?;
+                }
+                Ok(())
+            }).unwrap();
+            assert_eq!(std::fs::read(root.path().join(KEPT5)).unwrap(), bytes);
+            assert_eq!(std::fs::read(root.path().join(KEPT5_PREVIOUS)).unwrap(), bytes);
+        }
+        let mut users = heavy_source(MAX_RECEIPTS).receipts[..MAX_RECEIPTS].to_vec();
+        users.push(Receipt { operation_id: "latest-user".into(), ..users[0].clone() });
+        trim_legacy_receipts(&mut users);
+        assert_eq!(users[0].operation_id, "user-1");
+        assert_eq!(users.last().unwrap().operation_id, "latest-user");
+    }
+
+    #[test]
+    fn incompatible_kept_candidate_is_refused_before_staging() {
+        let source = heavy_source(MAX_RECEIPTS);
+        let (candidate, _) = reverse(&source, "example").unwrap();
+        let mut record: Record = strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
+        record.receipts.push(Receipt { operation_id: "format-historical".into(), ..source.receipts[0].clone() });
+        record.seal().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let bytes = encode(&source).unwrap();
+        std::fs::write(root.path().join(PRIMARY), &bytes).unwrap();
+        std::fs::write(root.path().join(KEPT), encode(&record).unwrap()).unwrap();
+        let error = downgrade(root.path(), &source.binding, 4, true, |_, _| panic!("must not stage target proof"))
+            .unwrap_err().to_string();
+        assert!(error.contains("before staging") && error.contains("total receipt limit"), "{error}");
+        assert!(!root.path().join(STAGE).exists());
+        assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
+    }
 }

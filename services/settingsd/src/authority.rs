@@ -186,14 +186,14 @@ impl Authority {
         Ok(canonical(next))
     }
     pub fn validate(&self, request: &ApplyRequest) -> Result<Value, Value> {
+        self.target(&request.binding)?;
+        self.writable()?;
+        self.fence(request)?;
         if !valid_operation_id(&request.operation_id)
             || crate::store::internal_operation(&request.operation_id)
         {
             return Err(json!({"status":"validation_failed","path":"operation_id"}));
         }
-        self.target(&request.binding)?;
-        self.writable()?;
-        self.fence(request)?;
         let mut candidate = self.accepted.clone();
         candidate.values = self.patched(request)?;
         let effective = resolve::values::resolve(&candidate.values, &candidate.embedded_source)

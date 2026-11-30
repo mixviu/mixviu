@@ -20,6 +20,7 @@ fn plan_with(
 }
 /// Store open/recovery already verified the original seal before deciding
 /// whether corruption permits recovery. Do not hash that input a second time.
+/// Precondition: `record` must already have passed its content check.
 pub(crate) fn plan_after_content(
     record: Accepted,
     text: &str,
@@ -421,13 +422,13 @@ mod tests {
         std::fs::write(dir.path().join(PRIMARY), encode(&changed).unwrap()).unwrap();
         std::fs::write(dir.path().join(BACKUP), encode(&record).unwrap()).unwrap();
         let before = std::fs::read(dir.path().join(PRIMARY)).unwrap();
-        assert!(
-            Store::open(dir.path(), &record.binding)
+        let error = Store::open(dir.path(), &record.binding)
                 .err()
                 .unwrap()
-                .to_string()
-                .contains("interpretation revision 2")
-        );
+                .to_string();
+        assert!(error.contains("interpretation revision 2") && error.contains("newer than supported"));
+        assert!(!error.contains("migration required"));
+        assert!(!dir.path().join(crate::store::LOCK).exists());
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
         for error in [
             changed.check(&record.binding).unwrap_err(),

@@ -21,6 +21,7 @@ if contains(args(),"--lint-only") then
 end
 if contains(args(),"--negative-only") then
   checked(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"])
+  checked(["cargo","test","--locked","-p","settingsd","--lib","downgrade::tests","--","--nocapture"])
 end
 if contains(args(),"--focused") or contains(args(),"--negative-only") then
   if not contains(args(),"--negative-only") then
@@ -45,6 +46,16 @@ if contains(args(),"--focused") or contains(args(),"--negative-only") then
   write_file($path,$original)
   if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"migration receipt bound violated") then exit(1) end
   print("RECEIPT_BOUND_NEGATIVE_CONTROL_RC=0")
+  $path="services/settingsd/src/downgrade.rs"
+  $original=read_file($path)
+  $mutation=replace($original,"    trim_legacy_receipts(&mut receipts);","")
+  if $mutation == $original then exit(1) end
+  write_file($path,$mutation)
+  $negative=run_argv(["cargo","test","--locked","-p","settingsd","--lib","downgrade_receipts_obey_the_legacy_total_cap_before_target_proof","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_downgrade_cap:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"downgrade total receipt cap violated") then exit(1) end
+  print("DOWNGRADE_CAP_NEGATIVE_CONTROL_RC=0")
 else
   $argv=[realpath("target/debug/mix"),"tools/settings_defaults_check.mix"]
   for $argument in args() push($argv,$argument) end

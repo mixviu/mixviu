@@ -516,6 +516,12 @@ fn design_transition_migration_receipts_are_bounded_without_losing_user_history(
         outcome: Outcome::Changed,
     };
     let mut receipts = vec![user.clone()];
+    for prefix in ["design-", "registry-", "format-"] {
+        let mut historical_user = user.clone();
+        historical_user.operation_id = format!("{prefix}historical-user");
+        assert!(store::internal_operation(&historical_user.operation_id));
+        receipts.push(historical_user);
+    }
     for id in ["migrate-v2", "downgrade-4"] {
         let mut legacy = user.clone();
         legacy.operation_id = id.into();

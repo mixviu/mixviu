@@ -164,10 +164,17 @@ preserves any historical user receipt named `migrate-v2`.
 The two ambiguous legacy ids `migrate-v2` and `downgrade-4` are conservatively
 exempt from eviction too; this does not reserve those old ids for new requests.
 New migration receipts have a separate limit of 32, retaining the newest across
-design, registry and format operations. Upgrade/downgrade cycles trim only these
+design, registry and format operations. Current-format writes trim only these
 reserved IDs, never ordinary user receipts or the two ambiguous legacy IDs.
 Older migration evidence remains in immutable kept stores and sidecars. This
 bounds snapshot overhead while keeping recent operation replay evidence.
+
+Downgrade to format 4 instead enforces the target binary's total receipt cap
+(`MAX_RECEIPTS`). It drops migration receipts first, oldest first (including
+the two legacy IDs), then the oldest user receipts if necessary. Kept evidence
+retains the full source history. Both reverse and byte-preserving `--from-kept`
+candidates are checked against that total cap, seal and effective interpretation
+before staging; an incompatible kept candidate is refused unchanged.
 
 If identical input bytes encounter a different report during a retry, the new
 report uses `<stem>.report-<report_digest>.migration.mx`. The original report and
