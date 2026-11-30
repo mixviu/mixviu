@@ -58,8 +58,8 @@ mod tests {
         let step = Transition { from: 1, operations: vec![] };
         assert!(chain(1, 2, &[]).unwrap_err().contains("1 -> 2"));
         assert!(chain(1, 2, &[step.clone(), step.clone()]).is_err());
-        assert!(chain(1, 1, &[step.clone()]).is_err());
-        assert!(chain(1, 3, &[step.clone()]).unwrap_err().contains("2 -> 3"));
+        assert!(chain(1, 1, std::slice::from_ref(&step)).is_err());
+        assert!(chain(1, 3, std::slice::from_ref(&step)).unwrap_err().contains("2 -> 3"));
         assert!(chain(1, 2, &[step]).is_ok());
     }
 }

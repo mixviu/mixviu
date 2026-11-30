@@ -83,7 +83,7 @@ fn plan_with(
             "identity":source_identity,"resolution_changed":resolution_changed}});
     record.receipts.push(Receipt {
         operation_id,
-        request_digest: settings::digest(&report)?,
+        request_digest: report_digest(&report)?,
         incarnation: record.incarnation.clone(),
         revision: record.revision,
         outcome: Outcome::Changed,
@@ -94,6 +94,10 @@ fn plan_with(
     Ok((record, report))
 }
 pub(crate) fn on_open(store: &Store, record: Accepted, text: &str) -> anyhow::Result<Accepted> {
+    on_open_with(store, record, text, |_| Ok(()))
+}
+pub(crate) fn on_open_with(store: &Store, record: Accepted, text: &str,
+    mut cut: impl FnMut(u8) -> anyhow::Result<()>) -> anyhow::Result<Accepted> {
     let from = record.registry_version;
     let format = record.format;
     let interpretation = record.interpretation_revision;
@@ -102,8 +106,12 @@ pub(crate) fn on_open(store: &Store, record: Accepted, text: &str) -> anyhow::Re
         format!("desktop.format{format}.registry{from}.design{interpretation}-{}", accepted.interpretation_revision)
     } else { format!("desktop.format{format}.registry{from}") };
     store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
+    cut(1)?;
     store.keep(&format!("{stem}.migration.mx"), &encode(&report)?)?;
+    cut(2)?;
+    cut(3)?; // Before the atomic primary replacement.
     store.replace(PRIMARY, &encode(&accepted)?)?;
+    cut(4)?; // After rename/sync: an ambiguous acknowledgement must reopen.
     Ok(accepted)
 }
 pub(crate) fn preflight(record: &Accepted) -> anyhow::Result<()> {
@@ -111,6 +119,9 @@ pub(crate) fn preflight(record: &Accepted) -> anyhow::Result<()> {
     encode(record)?;
     crate::authority::snapshot(record, record.effective()?)?;
     Ok(())
+}
+pub(crate) fn report_digest(report: &impl serde::Serialize) -> anyhow::Result<String> {
+    Ok(settings::source_digest(std::str::from_utf8(&encode(report)?)?))
 }
 
 #[cfg(test)]

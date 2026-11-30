@@ -141,7 +141,7 @@ fn a_format4_profile_migrates_on_open_with_its_record_kept() {
     let record: MigrationRecord = strict::from_str(&read(dir.path(), RECORD)).unwrap();
     assert_eq!(record.source_digest, source_digest(&primary));
     assert_eq!(record.old_content_digest, old.content_digest);
-    assert_eq!(settings::digest(&record).unwrap(), receipt.request_digest);
+    assert_eq!(source_digest(&read(dir.path(), "migration.mx")), receipt.request_digest);
     assert_eq!((record.from_format, record.to_format), (4, 6));
     assert!(record.report["dropped"].is_array());
     // The backup migrated too; both serve.

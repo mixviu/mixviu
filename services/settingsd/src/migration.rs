@@ -112,7 +112,7 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
         revision,
         report: serde_json::to_value(&migrated.report)?,
     };
-    receipt.request_digest = settings::digest(&record)?;
+    receipt.request_digest = crate::registry_migration::report_digest(&record)?;
     accepted.receipts.last_mut().unwrap().request_digest = receipt.request_digest.clone();
     accepted.seal()?;
     crate::registry_migration::preflight(&accepted)?;

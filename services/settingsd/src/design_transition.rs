@@ -5,6 +5,10 @@ use serde_json::{Value, json};
 use settings::Effective;
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+#[path = "design_transition_tests.rs"]
+mod tests;
+
 pub(crate) fn compare(before: &BTreeMap<String, Effective>, after: &BTreeMap<String, Effective>,
     steps: &[&Transition], source: &str) -> anyhow::Result<Vec<Value>> {
     for context in before.keys().chain(after.keys()) {
