@@ -1,7 +1,7 @@
 -- Real loader fence with hand-written snapshots of the shared contract.
 $loader = require("../scripts/lib/scenes.mix")
 $root = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-snapshot-test.XXXXXXXX"]))
-$control = {reads:0, failures:0, snapshot:nil, after_command:nil, selectors:[]}
+$control = {reads:0, failures:0, snapshot:nil, after_command:nil, selectors:[],output_loss:false}
 
 fn check($ok, $why)
   if not $ok then raise("PANEL_SNAPSHOT_TEST", $why) end
@@ -23,7 +23,8 @@ fn rpc($host, $command, $args)
     $control.selectors = push($control.selectors, $args.output)
     if $control.failures > 0 then
       $control.failures = $control.failures - 1
-      raise("SCENES_TRANSPORT", "host restarted or output removed", {})
+      if $control.output_loss then raise("OUTPUT_NOT_READY", "output removed", {}) end
+      raise("SCENES_TRANSPORT", "temporary transport failure", {})
     end
     return $control.snapshot
   end
@@ -61,6 +62,7 @@ try
   $reads = $control.reads
   $s = $loader.panel_snapshot($s)
   check($control.reads == $reads + 3, "failed read retries without another notice")
+  check($control.selectors[len($control.selectors)-1] == "o_test", "transport error must retain the output pin")
   $control.failures = 10
   $reads = $control.reads
   $caught = nil
@@ -70,6 +72,7 @@ try
     $caught = $error.code
   end
   check($caught == "SCENES_TRANSPORT" and $control.reads == $reads + 3, "retry budget is bounded")
+  $control.output_loss = true
   $control.failures = 1
   $control.snapshot = snapshot("B", 3, "o_other")
   $s.open = "editor"
@@ -77,6 +80,15 @@ try
   $s = $loader.panel_snapshot($s)
   check($s.panel_output == "o_other" and $s.open == nil and len(keys($s.desired.recovery)) == 0, "removed output discards the old pin and its recovery")
 
+  $broken = $s
+  $broken.io.panel_contract_spec = {snapshot:{generation:{type:nil}}}
+  $caught = nil
+  try
+    $ignored = $loader.panel_read($broken, "shell.props.get", {})
+  catch $message, $error
+    $caught = $error.code
+  end
+  check($caught == "SCENES_SNAPSHOT", "corrupt contract is a snapshot diagnostic, not transport")
   for $case in ["list", "revision", "output", "page", "dialog"]
     $control.snapshot = snapshot("B", 4, "o_other")
     if $case == "list" then $control.snapshot.panels = [] end
