@@ -20553,7 +20553,8 @@ mod local_task_tests {
                 end
                 fn init()
                   task_start("idle", "{}")
-                  global $n = $n + 1
+                  global $n
+                  $n = $n + 1
                 end
                 init()
                 if $n != 2 then raise("TEST", "wrong global frame") end
