@@ -26,6 +26,7 @@ if contains(args(),"--lint-only") then
   exit(0)
 end
 if contains(args(),"--negative-only") then
+  checked(["cargo","test","--locked","-p","settingsd","--test","format5","mixed_binary_format4_report_resume_is_write_once","--","--nocapture"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","downgrade::tests","--","--nocapture"])
 end
