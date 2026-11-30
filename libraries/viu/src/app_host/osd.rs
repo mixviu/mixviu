@@ -145,7 +145,9 @@ impl LayerProgram for Program {
             let before = host.model.clone();
             let before_look = host.session.as_ref().map(|s| s.snapshot.clone());
             host.pump(&self.logic);
-            if host.model != before || host.session.as_ref().map(|s| s.snapshot.clone()) != before_look {
+            if host.model != before
+                || host.session.as_ref().map(|s| s.snapshot.clone()) != before_look
+            {
                 for ctx in &self.surfaces {
                     ctx.request_repaint();
                 }
@@ -215,7 +217,11 @@ impl LayerProgram for Program {
             let key = egui::Id::unique("viu-osd-look-revision");
             if ui.ctx().data(|d| d.get_temp::<Value>(key)).as_ref() != Some(&stamp)
                 && let Ok(common) = crate::appearance::install_session(
-                    ui.ctx(), &session.snapshot, &host.app, &host.file_theme, &host.last_ui,
+                    ui.ctx(),
+                    &session.snapshot,
+                    &host.app,
+                    &host.file_theme,
+                    &host.last_ui,
                 )
             {
                 host.last_ui = common;
@@ -297,7 +303,8 @@ impl LayerProgram for Program {
                 ui.new_child(egui::UiBuilder::new().max_rect(draw_rect).layer_id(layer));
             child.set_clip_rect(draw_rect);
             child.set_opacity(values.get(motion::Property::Opacity) as f32);
-            child.visuals_mut().override_text_color = Some(toolkit::chrome::Chrome::of(child.ctx()).palette.text);
+            child.visuals_mut().override_text_color =
+                Some(toolkit::chrome::Chrome::of(child.ctx()).palette.text);
             if snapshot["backing"] != "none" {
                 child.painter().rect_filled(
                     draw_rect,
