@@ -1,6 +1,5 @@
 {
   "contract": "shell.panel.snapshot.v1",
-  "status": "implementation pending live acceptance",
   "scope": "One resolved output, panels keyed by left/right/top/bottom. All sizes are logical pixels, including width_px on horizontal edges (edge thickness, not output width).",
   "selection": "An explicit output accepts a compositor stable id or Wayland name. Without a selector use the compositor row marked default; if none is marked, use the lexically smallest stable output id. Never select by context enumeration. No outputs or an absent explicit output returns OUTPUT_NOT_READY. Commands and reads use the same resolver. The loader pins the resolved stable id through open and restore; output removal invalidates the pin and requires reconciliation before another command.",
   "versioning": "generation is a unique random host-incarnation token, never a pid or counter. revision is one nonnegative safe integer (0..9007199254740991) across all outputs and edges in that generation. Increment on state mutation, never publication. Generations have no numeric ordering. A notice is only a hint to reread; adopt the version actually read. Ignore same-generation notices at or below that watermark. A different generation always requires a read. Serial reads cannot overlap; any future concurrent reads must discard obsolete completions.",
@@ -21,7 +20,7 @@
     "mapped": {"type": "boolean", "meaning": "Panel state machine mapping request; includes entry/exit animation"},
     "visible": {"type": "boolean", "meaning": "mapped AND an effective renderable selected page exists; does not wait for animation completion or prove a native commit"},
     "fraction": {"type": "number", "meaning": "Animation exposure in [0,1]; passive readback, not a revision trigger"},
-    "pages": {"type": "list", "meaning": "Unique resident page ids in effective fallback selection order (acceptance order, then scene name); strings"},
+    "pages": {"type": "list", "meaning": "Unique resident page ids in the renderer's fallback order: stored mount acceptance token, then scene name; strings"},
     "page": {"type": "string|null", "meaning": "Effective selected page, always in pages; null exactly when pages is empty"},
     "declared": {"type": "list", "meaning": "Configured page id order, strings; empty while this host has no declaration source; not a copy of resident pages"},
     "settings_owner": {"type": "string|null", "meaning": "Enabled global panel preference record id owning this edge, or null"},
