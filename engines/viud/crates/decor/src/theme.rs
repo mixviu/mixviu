@@ -393,6 +393,30 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mixos_window_border_uses_soft_role_in_every_tint_and_mode() {
+        for name in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+            for mode in [design::Mode::Dark, design::Mode::Light] {
+                let theme = theme::theme::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::from_name(name).unwrap(),
+                    mode,
+                    ..Default::default()
+                });
+                let dictionary = theme.dictionary();
+                let mut deco = super::ChromeTheme::from_source(super::ChromeStyle::Mixos, None).deco;
+                super::apply_dictionary(&mut deco, dictionary);
+                assert_eq!(
+                    super::rgba8(deco.colors.border_focused),
+                    dictionary.colours.non_text["window_border"].value.to_srgba8()
+                );
+                assert_eq!(
+                    super::rgba8(deco.colors.border_unfocused),
+                    dictionary.colours.non_text["border"].value.to_srgba8()
+                );
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
