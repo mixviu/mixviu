@@ -64,6 +64,10 @@ fn search_view($s,$query)
         $text=translated("row-"..$p.id.."-"..$r.id).."\n"..translated("row-"..$p.id.."-"..$r.id.."-desc")
         if $sec.title!=nil then $text=$text.."\n"..$sec.title end
         if $r.control.control=="choice" then
+          for $o in $r.control.options ?? []
+            $text=$text.."\n"..translated($o.label)
+            if $o.description!=nil then $text=$text.."\n"..translated($o.description) end
+          end
           for $meta in filter($s.catalog ?? [],fn($k)=$k.path==$r.key)
             for $value in $meta.variants ?? $meta.known_values ?? []
               $id=$meta.label.."-"..replace($value,"_","-")
