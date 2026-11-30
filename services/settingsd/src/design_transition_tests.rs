@@ -9,6 +9,23 @@ use settings::{registry::Values, *};
 fn old() -> Accepted {
     crate::test_design::fixture()
 }
+fn contents(root: &tempfile::TempDir, name: &str) -> String {
+    String::from_utf8(bytes(root, name)).unwrap()
+}
+fn bytes(root: &tempfile::TempDir, name: &str) -> Vec<u8> {
+    std::fs::read(root.path().join(name)).unwrap()
+}
+fn request(record: &Accepted, id: &str) -> ApplyRequest {
+    ApplyRequest {
+        binding: record.binding.clone(),
+        expected_incarnation: record.incarnation.clone(),
+        expected_revision: record.revision,
+        operation_id: id.into(),
+        changes: Values::new(),
+        reset: vec![],
+        request_digest: None,
+    }
+}
 fn install(record: &Accepted) -> (tempfile::TempDir, String) {
     let root = tempfile::tempdir().unwrap();
     let text = String::from_utf8(encode(record).unwrap()).unwrap();
@@ -24,7 +41,7 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         let preview = crate::migration::dry_run(root.path(), &record.binding, None).unwrap();
         assert_eq!(preview["status"], "would_migrate");
         assert_eq!(
-            std::fs::read_to_string(root.path().join(PRIMARY)).unwrap(),
+            contents(&root, PRIMARY),
             text
         );
         let (writer, next) = Store::open(root.path(), &record.binding).unwrap();
@@ -37,14 +54,10 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         assert_eq!(next.effective_map, next.effective().unwrap());
         let kept = "desktop.format6.registry3.design1-2.conf.mix";
         assert_eq!(
-            std::fs::read(root.path().join(kept)).unwrap(),
+            bytes(&root, kept),
             text.as_bytes()
         );
-        let report_bytes = std::fs::read_to_string(
-            root.path()
-                .join("desktop.format6.registry3.design1-2.migration.mx"),
-        )
-        .unwrap();
+        let report_bytes = contents(&root, "desktop.format6.registry3.design1-2.migration.mx");
         let report: Value = strict::from_str(&report_bytes).unwrap();
         assert_eq!(
             next.receipts.last().unwrap().request_digest,
@@ -165,7 +178,7 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
                 "{error}"
             );
             assert_eq!(
-                std::fs::read_to_string(root.path().join(PRIMARY)).unwrap(),
+                contents(&root, PRIMARY),
                 text
             );
             assert!(
@@ -226,7 +239,7 @@ fn design_transition_crash_cuts_resume_idempotently() {
             drop(store);
             if cut < 4 {
                 assert_eq!(
-                    std::fs::read_to_string(root.path().join(PRIMARY)).unwrap(),
+                    contents(&root, PRIMARY),
                     text
                 );
             }
@@ -234,12 +247,8 @@ fn design_transition_crash_cuts_resume_idempotently() {
             assert_eq!(accepted.interpretation_revision, 2);
             assert_eq!(accepted.receipts.len(), record.receipts.len() + 1);
             assert_eq!(
-                std::fs::read_to_string(
-                    root.path()
-                        .join("desktop.format6.registry3.design1-2.conf.mix")
-                )
-                .unwrap(),
-                text
+                bytes(&root,"desktop.format6.registry3.design1-2.conf.mix"),
+                text.as_bytes()
             );
         });
     }
@@ -268,15 +277,7 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
         let writer = Store::lock(root.path(), false).unwrap();
         let mut authority = crate::authority::Authority::new(writer, next.clone()).unwrap();
         for id in ["design-1-2-9", "registry-2-3-9", "format-4-6"] {
-            let request = ApplyRequest {
-                binding: next.binding.clone(),
-                expected_incarnation: next.incarnation.clone(),
-                expected_revision: next.revision,
-                operation_id: id.into(),
-                changes: Values::new(),
-                reset: vec![],
-                request_digest: None,
-            };
+            let request = request(&next, id);
             assert_eq!(
                 authority.validate(&request).unwrap_err()["path"],
                 "operation_id"
@@ -288,15 +289,7 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
         }
         let internal = next.receipts.last().unwrap().clone();
         authority
-            .apply(ApplyRequest {
-                binding: next.binding.clone(),
-                expected_incarnation: next.incarnation.clone(),
-                expected_revision: next.revision,
-                operation_id: "user-next".into(),
-                changes: Values::new(),
-                reset: vec![],
-                request_digest: None,
-            })
+            .apply(request(&next,"user-next"))
             .unwrap();
         assert!(authority.accepted.receipts.contains(&internal));
         assert_eq!(authority.accepted.receipts.len(), MAX_RECEIPTS + 1);
@@ -349,7 +342,7 @@ fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
             .to_string();
         assert!(error.contains("limit"), "{error}");
         assert_eq!(
-            std::fs::read_to_string(root.path().join(PRIMARY)).unwrap(),
+            contents(&root, PRIMARY),
             text
         );
         assert!(
@@ -374,7 +367,7 @@ fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
         assert_eq!(identity.revision.0, record.revision.0 + 1);
         let (_, next) = Store::open(root.path(), &target).unwrap();
         assert_eq!(next.interpretation_revision, 2);
-        let backup = Stored::parse(&std::fs::read_to_string(root.path().join(BACKUP)).unwrap())
+        let backup = Stored::parse(&contents(&root, BACKUP))
             .unwrap()
             .servable("backup")
             .unwrap();
@@ -419,11 +412,11 @@ fn design_transition_legacy_fences_before_lock_restore_or_downgrade() {
             assert!(Stored::parse(text).is_err());
             assert!(!root.path().join(store::LOCK).exists());
             assert_eq!(
-                std::fs::read_to_string(root.path().join(PRIMARY)).unwrap(),
+                contents(&root, PRIMARY),
                 text
             );
             assert_eq!(
-                std::fs::read_to_string(root.path().join(BACKUP)).unwrap(),
+                contents(&root, BACKUP),
                 text
             );
         }
