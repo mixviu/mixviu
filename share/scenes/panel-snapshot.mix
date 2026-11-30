@@ -1,0 +1,45 @@
+$contract = {
+  "contract": "shell.panel.snapshot.v1",
+  "scope": "One resolved output, panels keyed by left/right/top/bottom. All sizes are logical pixels, including width_px on horizontal edges (edge thickness, not output width).",
+  "selection": "An explicit output accepts a compositor stable id or Wayland name. Without a selector use the compositor lexically smallest stable id among rows marked default; if none is marked, use the lexically smallest stable output id. Never select by context enumeration. No outputs or an absent explicit output returns OUTPUT_NOT_READY. Commands and reads use the same resolver. The loader pins the resolved stable id through open and restore; output removal invalidates the pin and requires reconciliation before another command.",
+  "versioning": "generation is a unique random host-incarnation token, never a pid or counter. revision is one nonnegative safe integer (0..9007199254740991) across all outputs and edges in that generation. Increment on state mutation, never publication. Generations have no numeric ordering. A notice is only a hint to reread; adopt the version actually read. Ignore same-generation notices at or below that watermark. A different generation always requires a read. Serial reads cannot overlap; any future concurrent reads must discard obsolete completions.",
+  "snapshot": {
+    "generation": {"type": "string", "meaning": "Nonempty incarnation token"},
+    "revision": {"type": "integer", "meaning": "Global state revision within generation"},
+    "output": {"type": "string", "meaning": "Resolved compositor stable output id; every edge row has this same id"},
+    "panels": {"type": "map", "meaning": "Exactly four edge rows described by panel"},
+    "dialog": {"type": "map", "meaning": "Seat described by dialog_seat. This native host always reports occupied=false and claims no scene or presenter"}
+  },
+  "dialog_seat": {
+    "occupied": {"type": "boolean", "meaning": "Whether the seat has a holder. Always false in this native host; legacy presenting hosts may report true with their existing scene/visible fields"}
+  },
+  "panel": {
+    "output": {"type": "string", "meaning": "Same resolved id as snapshot"},
+    "edge": {"type": "string", "meaning": "Containing edge key"},
+    "mode": {"type": "string", "meaning": "hidden, pinned or docked; persistent mode"},
+    "mapped": {"type": "boolean", "meaning": "Panel state machine mapping request; includes entry/exit animation"},
+    "visible": {"type": "boolean", "meaning": "mapped AND an effective renderable selected page exists; does not wait for animation completion or prove a native commit"},
+    "fraction": {"type": "number", "meaning": "Animation exposure in [0,1]; passive readback, not a revision trigger"},
+    "pages": {"type": "list", "meaning": "Unique resident page ids in the renderer's fallback order: stored mount acceptance token, then scene name; strings"},
+    "page": {"type": "string|null", "meaning": "Effective selected page, always in pages; null exactly when pages is empty"},
+    "declared": {"type": "list", "meaning": "Configured page id order, strings; empty while this host has no declaration source; not a copy of resident pages"},
+    "settings_owner": {"type": "string|null", "meaning": "Enabled global panel preference record id owning this edge, or null"},
+    "width_px": {"type": "number", "meaning": "Settled edge thickness, preserved legacy meaning"},
+    "requested_px": {"type": "number|null", "meaning": "Owning preference thickness, or null without a preference owner"},
+    "fitted_px": {"type": "null", "meaning": "Unavailable: this host does not enforce per-output budget fitting"},
+    "presented_px": {"type": "number", "meaning": "Current panel model thickness used for layer presentation; not a native presentation acknowledgement"},
+    "reserved_px": {"type": "number", "meaning": "Current model exclusive-zone thickness"},
+    "max_thickness_px": {"type": "null", "meaning": "Unavailable: no enforced output-budget limit"}
+  },
+  "panel_state": "shell.panel.state returns the full output-scoped snapshot, including panels keyed by edge, plus the requested edge row's fields at the top level for existing row readers. The shared output, generation and revision agree with the corresponding full snapshot. Both reads are authoritative and advance the loader fence.",
+  "path": "shell.props.get accepts a dot-separated path into the scoped snapshot; omitted/empty path returns the whole snapshot. Missing paths return null. Path selection does not change output resolution.",
+  "notice": "shell.panel.changed on <service>.panel.changed carries generation, revision and panels (edge map), and output when scoped to the resolved default output. With no available output panels may be empty and output absent; all payloads are advisory hints. Re-read, never apply payload. Coalesce pending hints, retaining the final revision; publication does not increment revision. Triggers: mode, mapped (including animation completion), effective page selection/load/unload, size/limits, dialog seat, settings owner, output add/remove, preferences. Fraction-only animation ticks do not trigger.",
+  "retry": "Failed authoritative reads retry at most three times with a bounded delay; pending open/restore also has bounded read retries so a lost final hint cannot strand it. Exhaustion retains a diagnostic and durable recovery record for explicit retry.",
+  "compatibility": "Old settings, settings_cache and tooltip fields are dropped: they described the old embedded host's settings cache and tooltip presenter. This contract exposes settings_owner and known size inputs only; it does not claim those presenters. corner_events, corner_phases and window_previews remain separate existing diagnostic fields.",
+  "validation": [
+    "All specified fields are present and have the stated types; integer revisions are safe and nonnegative.",
+    "Every panel output equals the snapshot output and its edge equals the containing key.",
+    "Page ids are unique strings; selected page belongs to pages, or is null for empty pages.",
+    "visible equals mapped and page is not null; fraction is finite and within [0,1]."
+  ]
+}
