@@ -13,6 +13,8 @@ pub fn absolute<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionAbsoluteEvent,
     _loop: &mut Loop,
 ) {
+    // Absolute devices bypass confinement; discard any relative edge claim.
+    world::comp::fullscreen::reveal::absolute(_loop);
     // Compute the physical screen position (`raw_pos`) and the normalized world
     // point BEFORE the bus so the motion systems receive precisely what the rim
     // computed (the pan delta uses the physical screen, transforms +
@@ -321,6 +323,14 @@ pub fn relative<I: InputBackend>(
     // tablets and winit testing; otherwise redundant.
     let (constrained_world, was_constrained) =
         apply_pointer_constraint(_loop, previous_world, candidate_world);
+    if _loop.state.seat.fullscreen_edge && !was_constrained {
+        // Edge recovery clamps overshoot to the last output pixel, as corners
+        // do. Carry that point back to the physical accumulator before extent.
+        let transform: Transform = (constrained_world, ctx).into();
+        let point: Point<f64, Physical> = transform.into();
+        _loop.inner.pointer_mut().motion.x = point.x;
+        _loop.inner.pointer_mut().motion.y = point.y;
+    }
 
     // Reconcile final world position and update the physical accumulator
     // so future deltas accumulate from the right place.

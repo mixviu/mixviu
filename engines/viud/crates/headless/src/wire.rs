@@ -453,7 +453,8 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         })
         .unwrap()
         .clone();
-    if request["activate"] == true
+    if request["observe"] == true
+        || request["activate"] == true
         || request["client_fullscreen"] == true
         || request["effects"] == true
     {
@@ -520,6 +521,7 @@ fn fixture_fullscreen_gap(state: &mut Loop) {
         std::fs::write(
             path.with_extension("ack"),
             serde_json::to_vec(&serde_json::json!({"target_focused":target_focused,
+                "fullscreen_edge": state.state.seat.fullscreen_edge,
                 "cover_allowed": protocols::window::ident::surface(&window)
                     .is_some_and(|surface| protocols::window::ident::fullscreen_cover_allowed(&surface)),
                 "stack_unchanged": before == state.inner.space_state().state.elements().map(|w| w.uuid()).collect::<Vec<_>>() })).unwrap(),

@@ -164,6 +164,7 @@ pub fn fullscreen_unset_focused(_loop: &mut Loop) -> bool {
         return false;
     }
     fullscreen_set(_loop, window, false);
+    _loop.state.seat.fullscreen_edge = false;
     true
 }
 
@@ -175,6 +176,14 @@ fn focused_window(_loop: &Loop) -> Option<Window> {
         .seat
         .get_keyboard()
         .and_then(|kb| kb.current_focus())?;
+    // A popup keyboard grab belongs to its toplevel, as in the focus stamp.
+    let focus = _loop
+        .state
+        .popup
+        .state
+        .find_popup(&focus)
+        .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
+        .unwrap_or(focus);
 
     _loop
         .inner

@@ -46,6 +46,10 @@ use wayland_protocols::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
         },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+            zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+        },
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     xdg::decoration::zv1::client::{
@@ -89,6 +93,7 @@ pub struct State {
     pub pointer_focus: Option<WlSurface>,
     popup_configured: bool,
     pub locked: bool,
+    pub confined: bool,
     pub presented: u64,
     pub discarded: u64,
     pub clock: Option<u32>,
@@ -139,6 +144,38 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    pub fn minimize(&mut self) {
+        self._top.set_minimized();
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    pub fn confine(&mut self) -> ZwpConfinedPointerV1 {
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "zwp_pointer_constraints_v1")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: ZwpPointerConstraintsV1 = self.registry.bind(name, 1, &qh, ());
+        let region = self.compositor.create_region(&qh, ());
+        region.add(0, 0, 1280, 680);
+        let (_, pointer) = self.state.last_enter.clone().expect("pointer entered app");
+        let confined = manager.confine_pointer(
+            &self.surface,
+            &pointer,
+            Some(&region),
+            Lifetime::Persistent,
+            &qh,
+            (),
+        );
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        region.destroy();
+        manager.destroy();
+        confined
+    }
     /// Observe a child separately: its events must not resize the toplevel.
     pub fn observe_child_scale(&mut self, surface: &WlSurface, label: &str) -> WpFractionalScaleV1 {
         let name = self
@@ -973,6 +1010,25 @@ impl Dispatch<WpPresentationFeedback, (u64, i32, i32, u32)> for State {
     }
 }
 delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore wayland_client::protocol::wl_region::WlRegion);
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+impl Dispatch<ZwpConfinedPointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_confined_pointer_v1::Event;
+        match event {
+            Event::Confined => state.confined = true,
+            Event::Unconfined => state.confined = false,
+            _ => {}
+        }
+    }
+}
 delegate_noop!(State: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);
 delegate_noop!(State: ignore wayland_client::protocol::wl_subsurface::WlSubsurface);
 delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);

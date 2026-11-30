@@ -707,6 +707,9 @@ fn restore_from(
 }
 
 fn minimized(lp: &mut Loop, id: u64, generation: u64, minimized: bool) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     match policy::window::set_minimized(&mut lp.inner.comp.registry, id, generation, minimized) {
         Ok((reply, effects)) => {
             execute(lp, effects);
@@ -1576,6 +1579,8 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
                     | Effect::Restore(_)
                     | Effect::Minimize(_)
                     | Effect::Settle { .. }
+                    // Fullscreen can raise; deny geometry effects under lock too.
+                    | Effect::RequestWindowState { .. }
             )
         })
     {

@@ -1848,9 +1848,9 @@ mod handler_impls {
             if self.seat.constraints_suspended {
                 return;
             }
-            // A constraint created while a hot corner is engaged stays pending
-            // until the cursor leaves every corner (comp::corners re-activates it).
-            if self.seat.corner_engaged {
+            // A constraint created at a hot corner or fullscreen panel edge
+            // stays pending until departure (comp::corners re-activates it).
+            if self.seat.corner_engaged || self.seat.fullscreen_edge {
                 self.seat.constraint_deferred = true;
                 return;
             }
