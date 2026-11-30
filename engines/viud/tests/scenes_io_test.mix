@@ -22,6 +22,10 @@ $repo = dirname(dirname(dirname(dirname(realpath($0)))))
 $pb = require("../../../tests/lib/private_bus.mix")
 -- This test's own interpreter, the same reference the loader now uses.
 $SELF = "/proc/" .. to_string(pid()) .. "/exe"
+-- --serve belongs to the service engine. Copy that interpreter, rather than
+-- a shell-profile launcher that would need an adjacent mixd or PATH handoff.
+$service_engine = dirname(realpath($SELF)) .. "/mixd"
+if not is_file($service_engine) then $service_engine = $SELF end
 $noded = env("MIX_TEST_NODED_EXE", "")
 if $noded == "" then $noded = (mix_path("prefix") .. "/bin/noded") end
 
@@ -137,7 +141,7 @@ try
   write_file($tmp .. "/prefix/share/scenes/panel-snapshot.json", read_file($repo .. "/share/scenes/panel-snapshot.json"))
   $installed = require($tmp .. "/prefix/share/viud/scripts/lib/scenes_io.mix")
   check($installed.panel_contract($tmp .. "/prefix/share/viud/scripts/scenes.mix") == $tmp .. "/prefix/share/scenes/panel-snapshot.json", "installed contract resolution")
-  run_argv_must(["cp", $SELF, $tmp .. "/bin/mix"])
+  run_argv_must(["cp", $service_engine, $tmp .. "/bin/mix"])
   write_fixtures($tmp)
   write_file($tmp .. "/inner.mix", inner_source($tmp))
   $bus = $pb.start({dir: $tmp .. "/bus", name: "scenes-io-test", noded: $noded})
