@@ -102,7 +102,8 @@ impl State {
             snapshot["default"] = self.outputs[&id]["default"].clone();
             all.insert(id, snapshot);
         }
-        let signature = json!({"outputs":all,"preferences":format!("{:?}",self.preferences)});
+        let signature = json!({"outputs":all,"preferences":format!("{:?}",self.preferences),
+            "preference_values":self.panel_preferences});
         if signature != self.panel_signature {
             self.panel_signature = signature;
             self.panel_revision = self
@@ -292,6 +293,19 @@ mod tests {
         assert_eq!(props["generation"], preference["generation"]);
         assert_eq!(props["panels"]["top"]["settings_owner"], "top");
         assert!(props["panels"]["bottom"]["settings_owner"].is_null());
+        // Theme-only preferences still invalidate consumers, without inventing
+        // a panel size/mode change or advancing on a mere publication.
+        revision = preference["revision"].as_u64().unwrap();
+        update.revision = settings::Revision(3);
+        update.values.insert("appearance.mode".into(), json!("light"));
+        update.effective = settings::resolve::values::resolve(
+            &update.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        settings_service.publish(&settings::topics::snapshot_topic(&update.binding.profile),
+            serde_json::to_value(settings::compact::encode_values(&update, &update.values).unwrap()).unwrap()).await;
+        let appearance = notice(&mut hints, revision).await;
+        let themed = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
+        assert_eq!(themed["revision"], appearance["revision"]);
+        assert_eq!(themed["panels"], props["panels"]);
         // No dialog presenter exists in this PR: the idle seat is stable,
         // rather than a fictional dialog transition/publication oracle.
         assert_eq!(props["dialog"], json!({"occupied":false}));
@@ -300,7 +314,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            again["revision"], props["revision"],
+            again["revision"], themed["revision"],
             "a passive read must not revise state"
         );
         worker.abort();

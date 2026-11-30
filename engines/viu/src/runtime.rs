@@ -37,6 +37,7 @@ struct State {
     panel_generation: String,
     panel_revision: u64,
     panel_signature: Value,
+    panel_preferences: Value,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -67,6 +68,7 @@ impl State {
                 .to_owned(),
             panel_revision: 0,
             panel_signature: Value::Null,
+            panel_preferences: Value::Null,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -932,10 +934,12 @@ async fn worker_connected(
                         }
                     }
                     shared.preferences = preferences;
-                    shared.observe_panels();
                 }
                 shared.look = Some(Arc::new(look));
                 shared.look_revision += 1;
+                shared.panel_preferences = serde_json::to_value(&update.snapshot().values)
+                    .expect("accepted preference values");
+                shared.observe_panels();
                 shared.wake();
                 consumer.acknowledge(&update);
             }
