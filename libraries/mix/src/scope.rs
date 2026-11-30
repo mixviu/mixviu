@@ -345,41 +345,6 @@ impl Default for Scope {
     }
 }
 
-#[cfg(test)]
-mod promotion_tests {
-    use super::*;
-
-    #[test]
-    fn root_ownership_bindings_and_declaration_validation() {
-        let mut script = Scope::new();
-        script.set("same".into(), Value::Number(1.0));
-        script.enter_handler_frame();
-        script.set("local".into(), Value::Number(2.0));
-        assert_eq!(script.validate_global("local"), Err("GLOBAL_AFTER_LOCAL"));
-        let globals = script.shared_globals_handle();
-        let functions = script.shared_functions_handle();
-        assert_eq!(script.validate_global("local"), Err("GLOBAL_AFTER_LOCAL"));
-        script.leave_handler_frame();
-        script.set("set".into(), Value::Number(3.0));
-        script.set_in_current("current".into(), Value::Number(4.0));
-        script.update_or_set("update", Value::Number(5.0));
-        assert_eq!(script.current_frame_entries().len(), 4);
-        let mut invocation = Scope::with_shared(globals.clone(), functions);
-        invocation.set("same".into(), Value::Number(10.0));
-        invocation.set_in_current("result".into(), Value::Nil);
-        invocation.update_or_set("private", Value::Bool(true));
-        assert_eq!(script.get_global_only("same"), Some(Value::Number(1.0)));
-        assert!(!globals.borrow().contains_key("private"));
-        assert!(!globals.borrow().contains_key("result"));
-        assert!(script.variable_names().contains(&"update".into()));
-        assert!(
-            script
-                .snapshot_frame_vars(&HashSet::from(["current".into()]))
-                .contains_key("current")
-        );
-    }
-}
-
 impl Scope {
     #[inline]
     pub fn is_declared_global(&self, name: &str) -> bool {
@@ -1596,5 +1561,40 @@ mod gamma_tests {
         // but shared mode flips the predicate per its updated doc
         // contract.
         assert!(!s.is_top_level());
+    }
+}
+
+#[cfg(test)]
+mod promotion_tests {
+    use super::*;
+
+    #[test]
+    fn root_ownership_bindings_and_declaration_validation() {
+        let mut script = Scope::new();
+        script.set("same".into(), Value::Number(1.0));
+        script.enter_handler_frame();
+        script.set("local".into(), Value::Number(2.0));
+        assert_eq!(script.validate_global("local"), Err("GLOBAL_AFTER_LOCAL"));
+        let globals = script.shared_globals_handle();
+        let functions = script.shared_functions_handle();
+        assert_eq!(script.validate_global("local"), Err("GLOBAL_AFTER_LOCAL"));
+        script.leave_handler_frame();
+        script.set("set".into(), Value::Number(3.0));
+        script.set_in_current("current".into(), Value::Number(4.0));
+        script.update_or_set("update", Value::Number(5.0));
+        assert_eq!(script.current_frame_entries().len(), 4);
+        let mut invocation = Scope::with_shared(globals.clone(), functions);
+        invocation.set("same".into(), Value::Number(10.0));
+        invocation.set_in_current("result".into(), Value::Nil);
+        invocation.update_or_set("private", Value::Bool(true));
+        assert_eq!(script.get_global_only("same"), Some(Value::Number(1.0)));
+        assert!(!globals.borrow().contains_key("private"));
+        assert!(!globals.borrow().contains_key("result"));
+        assert!(script.variable_names().contains(&"update".into()));
+        assert!(
+            script
+                .snapshot_frame_vars(&HashSet::from(["current".into()]))
+                .contains_key("current")
+        );
     }
 }
