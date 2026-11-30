@@ -1,0 +1,37 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Optional scheme/style persistence. Absent keys use the caller's defaults;
+-- null records an explicit return to the live desktop, overriding defaults.
+$mode=require("app-mode.mix")
+fn path($app)
+  return path_join(dirname($mode.path($app)),"look.json")
+end
+fn read_choice($file,$defaults)
+  $choice=$defaults
+  try
+    $saved=json_parse(read_file($file))
+    if type($saved)!="map" then return $choice end
+    for $axis in ["scheme","style"]
+      if has_key($saved,$axis) and ($saved[$axis]==nil or type($saved[$axis])=="string") then $choice[$axis]=$saved[$axis] end
+    end
+  catch $unreadable
+    return $choice
+  end
+  return $choice
+end
+fn write_choice($file,$choice,$axis)
+  if not contains(["scheme","style"],$axis) then raise("APP_LOOK","unknown look axis") end
+  $saved=read_choice($file,{})
+  $saved[$axis]=$choice[$axis]
+  mkdir(dirname($file))
+  write_atomic($file,json_encode($saved).."\n")
+end
+fn restore($app,$defaults,$headless=false)
+  if $headless or not $mode.mode_enabled() then return {} end
+  return read_choice(path($app),$defaults)
+end
+fn save($app,$choice,$id,$headless=false)
+  if $headless or not $mode.mode_enabled() then return end
+  if starts_with($id,"view.theme.") then write_choice(path($app),$choice,"scheme")
+  elif starts_with($id,"view.style.") then write_choice(path($app),$choice,"style") end
+end

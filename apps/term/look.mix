@@ -1,0 +1,3 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Term's only default scheme declaration. Mode and corners remain independent.
+fn defaults() return {scheme:"breeze"} end

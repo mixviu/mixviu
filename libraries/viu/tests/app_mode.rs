@@ -254,7 +254,10 @@ fn app_mode_child() {
         if app != "workshop" {
             std::fs::write(app_home.join("mode.json"), "{\"mode\":").unwrap();
         }
-        for (restart, expected) in [(false, None), (true, Some("light"))] {
+        let rounds = if app == "term" { 3 } else { 2 };
+        for round in 0..rounds {
+            let restart = round > 0;
+            let expected = if restart { Some("light") } else { None };
             let arguments = if app == "email" {
                 vec!["--fixture".into()]
             } else if app == "screenshot" {
@@ -297,6 +300,25 @@ fn app_mode_child() {
             );
             runtime.load(bundle.program).unwrap();
             let initial = next(&runtime, &wakes, app).model.unwrap();
+            if app == "term" {
+                let scheme = [Some("breeze"), Some("ocean"), None][round];
+                assert_eq!(initial["theme_choice"]["scheme"].as_str(), scheme);
+                if restart {
+                    assert_eq!(initial["theme_choice"]["style"], "breeze");
+                    let ctx = egui::Context::default();
+                    for desktop in ["studio", "ocean"] {
+                        viu::appearance::install_session_choice(
+                            &ctx,
+                            &json!({"state":{"lost":false,"values":{"appearance.scheme":desktop,"appearance.mode":"dark"}}}),
+                            app,
+                            &toolkit::Theme::embedded(),
+                            &Default::default(),
+                            &initial["theme_choice"],
+                        ).unwrap();
+                        assert_eq!(viu::appearance::session_theme(&ctx).scheme().name(), scheme.unwrap_or(desktop));
+                    }
+                }
+            }
             if !restart && app != "workshop" {
                 assert_eq!(
                     std::fs::read_to_string(app_home.join("mode.json")).unwrap(),
@@ -473,6 +495,15 @@ fn app_mode_child() {
                     next(&runtime, &wakes, app).model.unwrap()["window_close"],
                     true
                 );
+            }
+            if app == "term" {
+                for id in ["view.style.breeze", if round == 0 { "view.theme.ocean" } else { "view.theme.session" }, "view.mode.light"] {
+                    runtime.event("term.execute".into(), json!({"id":id})).unwrap();
+                    let done = next(&runtime, &wakes, app);
+                    assert_eq!(done.reply.unwrap().rc, 0);
+                }
+                // Legacy mode-only files still coexist with remembered look.
+                std::fs::write(app_home.join("mode.json"), "{\"mode\":\"light\"}").unwrap();
             }
         }
     }

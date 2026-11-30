@@ -1,6 +1,8 @@
 term — Terminal, the MixOS terminal: tabs, split panes, a GPU-drawn grid
 Usage: term [--headless] [--print-config]
 Settings: the desktop profile's terminal.* (settingsd; Prefs), defaults without it
+Look: Breeze colours by default; View remembers theme and style choices.
+      Follow the desktop clears that local override, including after restart.
 Font: TERM_SPIKE_FONT=/path/to/font.ttf, TERM_FONT_PX=<6..48> until settingsd answers
 Keys: Ctrl+Shift+T/W new/close tab, Ctrl+PageUp/PageDown change tab,
       Ctrl+Shift+E/O split side by side/stacked, Ctrl+Shift+X close pane,

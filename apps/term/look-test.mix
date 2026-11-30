@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$look=require("../../libraries/viu/mix/app-look.mix")
+$mode=require("../../libraries/viu/mix/app-mode.mix")
+$term=require("look.mix")
+$root=trim(run_argv_must(["mktemp","-d","-t","term-look.XXXXXX"]))
+$file=path_join($root,"look.json")
+fn check($ok,$why) if not $ok then raise("TEST",$why) end end
+try
+  check($look.read_choice($file,$term.defaults()).scheme=="breeze","fresh Term defaults to Breeze")
+  $look.write_choice($file,{scheme:"ocean"},"scheme")
+  check($look.read_choice($file,$term.defaults()).scheme=="ocean","restart restores ocean")
+  $look.write_choice($file,{style:"breeze"},"style")
+  check(deep_eq($look.read_choice($file,$term.defaults()),{scheme:"ocean",style:"breeze"}),"style saves without changing scheme")
+  $look.write_choice($file,{scheme:nil},"scheme")
+  check($look.read_choice($file,$term.defaults()).scheme==nil,"session survives restart rather than reverting to default")
+  $look.write_choice($file,{style:nil},"style")
+  check($look.read_choice($file,$term.defaults()).style==nil,"style follows desktop after restart")
+  $old=path_join($root,"mode.json");write_file($old,'{"mode":"light"}')
+  check($mode.read_mode($old)=="light","legacy mode-only file still loads")
+  write_file($file,"broken")
+  check($look.read_choice($file,$term.defaults()).scheme=="breeze","unreadable look falls back")
+  check(read_file($file)=="broken","load preserves malformed evidence")
+  print("term look: default, ocean restart, session, style and legacy mode passed")
+finally
+  print(run_argv_must(["rm","-r",$root]))
+end
