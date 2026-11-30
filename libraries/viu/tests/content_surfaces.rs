@@ -77,3 +77,20 @@ fn document_adapter_swatches_equal_previous_field_in_every_context() {
     }
     assert!(failures.is_empty(), "content differs from previous field: {failures:?}");
 }
+
+#[test]
+fn custom_source_keeps_its_field_pair_for_content() {
+    for mode in [design::Mode::Dark, design::Mode::Light] {
+        let theme = toolkit::Theme::from_source_in(
+            "custom-content", design::EMBEDDED_DEFAULT_SOURCE,
+            design::DesignContext { scheme: design::Scheme::Breeze, mode, ..Default::default() },
+        ).unwrap();
+        let p = toolkit::chrome::Chrome::for_theme(&theme).palette;
+        let pair = &theme.dictionary().colours.pairs["content"];
+        assert_eq!(colour(pair.surface), p.field);
+        assert_eq!(colour(pair.foreground), p.text);
+        let light = toolkit::content::light_theme(&theme);
+        assert_eq!(editor::Palette::from_theme(&light).background,
+            toolkit::chrome::Chrome::for_theme(&light).palette.field);
+    }
+}
