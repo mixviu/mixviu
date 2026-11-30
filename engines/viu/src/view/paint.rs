@@ -12,6 +12,7 @@ use egui::{
     Align2, Color32, FontFamily, FontId, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use scene::Node;
+use serde_json::{Value, json};
 
 use super::flex::{Placed, Source};
 use super::{
@@ -144,6 +145,29 @@ pub(super) fn elide_end(ui: &Ui, text: &str, font: &FontId, width: f32) -> Strin
     }
 }
 
+fn routed(
+    scene: &SceneUi,
+    item: &Placed,
+    node: &Node,
+    port: &str,
+    kind: &str,
+    pointer: bool,
+) -> Option<SceneMessage> {
+    let route = route_of(scene, item, node);
+    let command = if port == "on_click" {
+        route.click.clone()?
+    } else {
+        node.ports.get(port)?.as_str()?.to_owned()
+    };
+    let mut body = json!({"scene":route.scene,"node":route.node,"kind":kind});
+    if let Some(item) = &route.item {
+        body["item"] = item.clone();
+    }
+    if pointer {
+        body["activation"] = json!("pointer");
+    }
+    Some(SceneMessage::Event(route.citizen.clone(), command, body))
+}
 /// Paint the whole scene and collect its interactions.
 pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessage>) {
     let mut motion = std::mem::take(&mut scene.motion);
@@ -246,16 +270,30 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             node.ports.get("transition"),
             motion_enabled,
         );
-        let default_fade = serde_json::json!("fade");
+        let inherited_motion = scene
+            .content
+            .tree
+            .nodes
+            .get("root") // Conventional scene root id.
+            .and_then(|n| n.ports.get("enter"))
+            .filter(|v| {
+                v.as_str()
+                    .or_else(|| v.get("preset").and_then(Value::as_str))
+                    == Some(toolkit::scene_motion::MENU_PRESET)
+            })
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!("fade"));
         let mut capture = motion.capture(
             &base,
             &item.key,
             item.parent.as_deref(),
-            node.ports
-                .get("enter")
-                .or(if item.cell { Some(&default_fade) } else { None }),
+            node.ports.get("enter").or(if item.cell {
+                Some(&inherited_motion)
+            } else {
+                None
+            }),
             node.ports.get("exit").or(if item.cell {
-                Some(&default_fade)
+                Some(&inherited_motion)
             } else if item.parent.as_ref().is_some_and(|p| layers.contains_key(p))
                 || node.ports.contains_key("offset")
             {
@@ -304,6 +342,8 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
                     let radius = number(&node, "radius").unwrap_or(0.0);
                     let clickable = node.ports.contains_key("on_click")
+                        || node.ports.contains_key("on_hover")
+                        || node.ports.contains_key("on_leave")
                         || node.ports.contains_key("on_context")
                         || item.source != Source::Tree;
                     let tip = node
@@ -320,8 +360,37 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                                 Sense::hover()
                             },
                         );
-                        if clickable && response.clicked() {
+                        let on_press =
+                            node.ports.get("activate_on_press") == Some(&Value::Bool(true));
+                        let press_key = id.with("press-emitted");
+                        let released =
+                            ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
+                        let suppress = ui.ctx().data_mut(|d| {
+                            released && d.remove_temp::<bool>(press_key).unwrap_or(false)
+                        });
+                        if on_press
+                            && response.hovered()
+                            && ui.input(|i| i.pointer.primary_pressed())
+                            && let Some(event) =
+                                routed(scene, item, &node, "on_click", "click", true)
+                        {
+                            emit.push(event);
+                            ui.ctx().data_mut(|d| d.insert_temp(press_key, true));
+                        } else if clickable && response.clicked() && !suppress {
                             emit.push(SceneMessage::Click(route_of(scene, item, &node)));
+                        }
+                        let was = ui.ctx().data_mut(|d| {
+                            let key = id.with("hover-enter");
+                            let was = d.get_temp::<bool>(key).unwrap_or(false);
+                            d.insert_temp(key, response.hovered());
+                            was
+                        });
+                        // Drag-over is remembered; release alone is not a new visit.
+                        if response.hovered() && !was && !ui.input(|i| i.pointer.any_down()) {
+                            emit.extend(routed(scene, item, &node, "on_hover", "hover", false));
+                        }
+                        if was && !response.hovered() {
+                            emit.extend(routed(scene, item, &node, "on_leave", "leave", false));
                         }
                         // In a list row the route (and its on_context) is the list's.
                         if clickable && response.secondary_clicked() {

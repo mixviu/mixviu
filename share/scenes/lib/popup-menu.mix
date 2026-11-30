@@ -1,0 +1,14 @@
+-- Shared menu-bar hover policy; the loader owns popup state and transitions.
+fn hover($call, $loader, $names, $target, $inventory=nil)
+  -- One inventory read per hover-enter, even when closed: the loader owns
+  -- truth; caching it here could miss another opener or a close.
+  if $inventory==nil then $inventory = $call($loader, "scenes.list", {}) end
+  if not $inventory.ok then return $inventory end
+  for $row in $inventory.value.scenes
+    if $row.open == true and contains($names, $row.name) and $row.name != $target then
+      -- An Escape/close racing this read must not resurrect a popup.
+      return $call($loader, "scenes.open", {name:$target, expected_open:$row.name})
+    end
+  end
+  return {ok:true, rc:0, value:{skipped:true}}
+end
