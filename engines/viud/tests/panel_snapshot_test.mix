@@ -88,6 +88,14 @@ try
     end
     check($caught == "SCENES_SNAPSHOT", "malformed " .. $case .. " snapshot is refused")
   end
+  $s.open = "one"
+  $s.scenes.one = {pending:false}
+  $s.desired.recovery.left = {name:"one",phase:"pinning"}
+  check(not $loader.panel_pending($s), "settled open recovery must not consume retry timers")
+  $s.scenes.one.pending = true
+  check($loader.panel_pending($s), "an unfinished open needs bounded retry")
+  $s.open = nil
+  check($loader.panel_pending($s), "an unfinished restore needs bounded retry")
   print("PASS panel snapshot fence: read versions, restart, stale notices, output loss, bounded retry, malformed map")
 finally
   remove_dir($root)

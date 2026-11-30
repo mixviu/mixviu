@@ -2002,7 +2002,9 @@ end
 fn panel_pending($s)
   if $s.panel_retry_needed == true then return true end
   if $s.open != nil and ($s.scenes[$s.open] ?? {}).pending == true then return true end
-  return any(values($s.desired.recovery), fn($r) = $r.phase != "failed")
+  -- An open popup retains its restore record until close. That record is
+  -- settled while its owner is open, and must not keep the retry timer alive.
+  return any(values($s.desired.recovery), fn($r) = $r.phase != "failed" and $r.name != $s.open)
 end
 
 fn panel_snapshot($s)
