@@ -371,7 +371,8 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         if on_press
                             && response.hovered()
                             && ui.input(|i| i.pointer.primary_pressed())
-                            && let Some(event) = routed(scene, item, &node, "on_click", "click", true)
+                            && let Some(event) =
+                                routed(scene, item, &node, "on_click", "click", true)
                         {
                             emit.push(event);
                             ui.ctx().data_mut(|d| d.insert_temp(press_key, true));
