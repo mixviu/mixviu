@@ -20476,6 +20476,86 @@ mod event_args_tests {
 mod local_task_tests {
     use super::*;
 
+    #[test]
+    fn promotion_probe_new_global() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(r#"
+                $seen = []
+                on read async
+                  push($seen, $g)
+                end
+                fn init()
+                  task_start("read", "{}")
+                end
+                init()
+                $g = 42
+            "#).await.unwrap();
+            assert_eq!(eval.scope.get_value("g").unwrap().into_value(), Value::Number(42.0));
+            assert!(eval.scope.all_variables().iter().any(|(k, _)| k == "g"));
+            settle(&eval).await;
+            eval.execute_script_source("task_start(\"read\", \"{}\")").await.unwrap();
+            settle(&eval).await;
+            eval.execute_script_source("if $seen != [42,42] then raise(\"TEST\", json_encode($seen)) end").await.unwrap();
+        });
+    }
+
+    #[test]
+    fn promotion_probe_global_declaration() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(r#"
+                $n = 1
+                on idle async
+                end
+                fn init()
+                  global $n
+                  task_start("idle", "{}")
+                  $n = $n + 1
+                end
+                init()
+                if $n != 2 then raise("TEST", "wrong global frame") end
+            "#).await.unwrap();
+            settle(&eval).await;
+        });
+    }
+
+    #[test]
+    fn promotion_probe_raw_slot_shapes() {
+        run(async {
+            for source in [
+                "for $i = 1 to 3\n $x = task_start(\"idle\", \"{}\")\nend",
+                "$xs = [0,0,0]\nfor $i = 0 to 2\n $xs[$i] = task_start(\"idle\", \"{}\")\nend",
+                "for each $i in [1,2,3]\n $x = task_start(\"idle\", \"{}\")\nend",
+            ] {
+                let mut eval = Evaluator::new();
+                eval.execute_script_source("on idle async\nend").await.unwrap();
+                eval.execute_script_source(source).await.unwrap();
+                settle(&eval).await;
+            }
+        });
+    }
+
+    #[test]
+    fn promotion_probe_late_function() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(r#"
+                $seen = 0
+                on read async
+                  $seen = late()
+                end
+                fn init()
+                  task_start("read", "{}")
+                end
+                init()
+            "#).await.unwrap();
+            eval.execute_script_source("fn late()\n return 42\nend").await.unwrap();
+            settle(&eval).await;
+            eval.execute_script_source("if $seen != 42 then raise(\"TEST\", \"late function missing\") end").await.unwrap();
+        });
+    }
+
     fn run(test: impl std::future::Future<Output = ()>) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
