@@ -137,7 +137,7 @@ pub(crate) fn on_open(
 ) -> anyhow::Result<Accepted> {
     let planned = plan(record, text)?;
     store.keep(KEPT, text.as_bytes())?;
-    store.keep(RECORD, &encode(&planned.record)?)?;
+    keep_report(store, &encode(&planned.record)?)?;
     store.migrate_backup(binding)?;
     store.replace(PRIMARY, &encode(&planned.accepted)?)?;
     eprintln!(
@@ -145,6 +145,20 @@ pub(crate) fn on_open(
         planned.record.from_format, planned.accepted.revision.0
     );
     Ok(planned.accepted)
+}
+
+/// Old schema-1 reports included a final seal. Keep them as opaque history.
+fn keep_report(store: &Store, bytes: &[u8]) -> anyhow::Result<()> {
+    let name = if store.exists(RECORD)? && store.read(RECORD)? != bytes {
+        format!("migration.report-{}.mx", source_digest(std::str::from_utf8(bytes)?))
+    } else {
+        RECORD.into()
+    };
+    anyhow::ensure!(
+        !store.exists(&name)? || store.read(&name)? == bytes,
+        "kept migration evidence differs: {name}"
+    );
+    store.keep(&name, bytes)
 }
 
 /// `settingsd migrate --dry-run`: the migration's table result and receipt,

@@ -76,6 +76,33 @@ fn format4_seed(stage: &Path, binding: &Binding) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn mixed_binary_format4_report_resume_is_write_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (primary, backup) = format4_profile(dir.path());
+    let original: Record = strict::from_str(&primary).unwrap();
+    let planned = settingsd::migration::plan(original, &primary).unwrap();
+    let expected = strict::to_string_pretty(&planned.record).unwrap().into_bytes();
+    let mut legacy = serde_json::to_value(&planned.record).unwrap();
+    legacy["new_content_digest"] = planned.accepted.content_digest.clone().into();
+    let legacy = strict::to_string_pretty(&legacy).unwrap().into_bytes();
+    std::fs::write(dir.path().join(KEPT), primary.as_bytes()).unwrap();
+    std::fs::write(dir.path().join(RECORD), &legacy).unwrap();
+    let alternate = format!("migration.report-{}.mx", source_digest(std::str::from_utf8(&expected).unwrap()));
+    for _ in 0..2 {
+        let (store, accepted) = Store::open(dir.path(), &binding()).unwrap();
+        assert_eq!(std::fs::read(dir.path().join(RECORD)).unwrap(), legacy);
+        assert_eq!(std::fs::read(dir.path().join(&alternate)).unwrap(), expected);
+        assert_eq!(std::fs::read(dir.path().join(KEPT)).unwrap(), primary.as_bytes());
+        assert_eq!(accepted.receipts.last().unwrap().request_digest, source_digest(std::str::from_utf8(&expected).unwrap()));
+        accepted.effective().unwrap();
+        drop(store);
+        // Retry the interrupted old input with both immutable reports present.
+        std::fs::write(dir.path().join(PRIMARY), &primary).unwrap();
+        std::fs::write(dir.path().join(BACKUP), &backup).unwrap();
+    }
+}
+
 fn read(root: &Path, name: &str) -> String {
     std::fs::read_to_string(root.join(name)).unwrap()
 }

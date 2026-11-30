@@ -89,7 +89,11 @@ pub fn downgrade(
     from_kept: bool,
     prove: impl Fn(&Path, &Binding) -> anyhow::Result<()>,
 ) -> anyhow::Result<Value> {
-    crate::store::legacy_fence(to)?;
+    anyhow::ensure!(
+        to > 5 || crate::design_transition::revision() <= 1,
+        "downgrade to format {to} is unavailable at interpretation revision {}; restore the gold snapshot with its matching binary (bridge release {})",
+        crate::design_transition::revision(), store::BRIDGE_RELEASE
+    );
     anyhow::ensure!(
         to == format4::FORMAT,
         "settingsd downgrades only to format 4"
@@ -390,6 +394,8 @@ mod tests {
             );
             if users + 2 < MAX_RECEIPTS {
                 assert_eq!(record.receipts.last().unwrap().operation_id, RECEIPT);
+            } else {
+                assert!(!record.receipts.iter().any(|r| r.operation_id == RECEIPT));
             }
             let root = tempfile::tempdir().unwrap();
             for name in [PRIMARY, BACKUP] {

@@ -296,6 +296,8 @@ pub(crate) fn check_lineage(
         revision.0 > 0 && design_revision.0 > 0 && design_revision <= revision,
         "invalid accepted revision"
     );
+    // Internal receipts are deliberately unbounded on read, apart from file size.
+    // Producers trim history; reads must tolerate older evidence.
     anyhow::ensure!(
         receipts
             .iter()
@@ -702,7 +704,9 @@ impl Store {
         store.check_root()?;
         // Loss/unmount of an established primary must be visible even when an
         // old backup exists. Corrupt present documents have the recovery path.
-        let primary = open_in(&store.directory, PRIMARY, libc::O_RDONLY)?;
+        let primary = open_in(&store.directory, PRIMARY, libc::O_RDONLY).map_err(|e| {
+            anyhow::anyhow!("accepted primary unavailable (lost or unreadable); explicit recovery required: {e}")
+        })?;
         let bytes = read_bytes(primary)?;
         let text = std::str::from_utf8(&bytes);
         #[derive(Deserialize)]
@@ -1050,7 +1054,17 @@ impl Store {
     }
     fn prelock_fence(root: &Path) -> anyhow::Result<()> {
         let directory = open_directory(root)?;
-        let bytes = read_bytes(open_in(&directory, PRIMARY, libc::O_RDONLY)?)?;
+        let bytes = match open_in(&directory, PRIMARY, libc::O_RDONLY).and_then(read_bytes) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                if e.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                    matches!(io.raw_os_error(), Some(libc::ENOENT) | Some(libc::EACCES))
+                }) {
+                    return Ok(()); // Unavailable headers are handled by open.
+                }
+                return Err(e);
+            }
+        };
         #[derive(Deserialize)]
         struct Header {
             #[serde(default = "format_one")]
