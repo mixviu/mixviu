@@ -44,6 +44,43 @@ pub(crate) fn set_title(ctx: &egui::Context, title: &str) {
 #[cfg(test)]
 mod title_tests {
     #[test]
+    fn frame_report_uses_the_window_resolution_for_each_session() {
+        use design::{ActionsPlace, RequestedDecorations, decorations::*};
+        for (wayland, desktop, protocol, actions) in [
+            (true, "MixOS", Some(true), ActionsPlace::Row),
+            (true, "KDE", Some(true), ActionsPlace::Row),
+            (true, "KDE", Some(false), ActionsPlace::Row),
+            (false, "KDE", None, ActionsPlace::Row),
+            (true, "KDE", Some(true), ActionsPlace::Titlebar),
+        ] {
+            let resolver = std::sync::Arc::new(Resolver::new(
+                move || SessionFacts {
+                    wayland, desktops: desktop.into(), decoration_global: protocol,
+                },
+                || None,
+                |_| {},
+            ));
+            with_resolver(resolver.clone(), || {
+                let expected = resolver.resolve_with_actions(None, RequestedDecorations::Auto, actions);
+                let ctx = egui::Context::default();
+                let mut frame = super::WindowFrame::default();
+                ctx.run_ui(Default::default(), |ui| {
+                    frame.show_scene_frame(ui, "Prefs", &serde_json::json!({
+                        "window.decorations":"auto", "window.actions_place":actions.name()
+                    }));
+                }).drop_without_applying_deltas();
+                let report = frame.changed_outcome().unwrap();
+                assert_eq!(report["decorations"], expected.mode.name());
+                assert_eq!(report["decorations_reason"], expected.reason);
+                assert_eq!(report["backend"], if wayland {"wayland"} else {"x11"});
+                assert_eq!(report["desktop"], desktop);
+                assert_eq!(report["decoration_protocol"], serde_json::json!(protocol));
+                assert_eq!(report["actions_place"], actions.name());
+                assert!(frame.changed_outcome().is_none());
+            });
+        }
+    }
+    #[test]
     fn root_close_keeps_native_readback_and_named_viewports_keep_drive_ownership() {
         let ctx = egui::Context::default();
         let output = ctx.run_ui(Default::default(), |ui| {

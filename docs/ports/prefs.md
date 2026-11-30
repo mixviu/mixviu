@@ -1,5 +1,14 @@
 # Preferences gold parity inventory and acceptance
 
+Prefs reads defaults and enum/known-value options from `settings.describe`,
+cached for the current binding and settingsd incarnation. A missing service
+keeps the existing unavailable state; there is no private default catalogue.
+Option translations use the described key's `label` id plus the value name
+in `strings.ftl`; values without a translation show their raw name.
+The scheme's own style remains a null choice. Actual decoration mode, reason,
+backend, desktop, protocol and action placement arrive in
+`viu.decorations.changed`, from the window frame's shared resolver result.
+
 **ACCEPTED — 2026-11-07.** All gold features are ported. The final release
 passes 42/42 baseline pages, the 40/40 functional/refusal matrix, the complete
 55-command Bus catalogue, native menus and callbacks, daemon-backed workflows
