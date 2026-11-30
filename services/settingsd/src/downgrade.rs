@@ -336,7 +336,10 @@ mod tests {
     #[test]
     fn kept_legacy_candidate_uses_the_targets_upgrade_before_effective_check() {
         let bytes = include_bytes!("../tests/fixtures/before-axes/desktop.conf.mix");
-        let binding = Binding { instance: "fixture".into(), profile: "default".into() };
+        let binding = Binding {
+            instance: "fixture".into(),
+            profile: "default".into(),
+        };
         check_candidate(bytes, &binding).unwrap();
     }
 
