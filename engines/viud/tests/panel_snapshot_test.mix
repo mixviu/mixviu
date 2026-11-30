@@ -36,10 +36,10 @@ try
   $s = $loader.initial($root, realpath(dirname(script_path()) .. "/../../../share/scenes"), "shell", "snapshot-test", $io)
   $control.snapshot = snapshot("A", 14)
   $s = $loader.panel_changed($s, {generation:"A",revision:10,panels:{}})
-  check($s.panel_generation == "A" and $s.panel_revision == 14, "record the read version, not the notice version")
   $reads = $control.reads
   $s = $loader.panel_changed($s, {generation:"A",revision:12,panels:{}})
   check($control.reads == $reads, "notice older than last read must be ignored")
+  check($s.panel_generation == "A" and $s.panel_revision == 14, "record the read version, not the notice version")
 
   $control.snapshot = snapshot("A", 20)
   $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})
