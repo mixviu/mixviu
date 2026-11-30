@@ -33,3 +33,4 @@ end
 check(["cargo","clippy","--locked","-p","design","-p","lib-viu","--all-targets"],{})
 check(["mix","tools/foreign_gate.mix"],{})
 check(["cargo","test","--locked","-p","design","-p","lib-viu","--all-targets"],{})
+check(["cargo","test","--locked","-p","theme","-p","toolkit","-p","settings","-p","settingsd","-p","editor","-p","portald","-p","comp-model","-p","testkit","-p","decor","-p","viu","-p","viu-gallery","--all-targets"],{})

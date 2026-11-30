@@ -85,6 +85,8 @@ fn backend_reason($backend)
 end
 fn row_view($s,$p,$r)
   $view={id:$r.id,title:$r.title,control:$r.control,key:$r.key,value:if $r.key!=nil then stored($s,$r.key) else nil end,shown:$n.shown($s,$p,$r),blocked:row_blocked($s,$p,$r)}
+  $choices=described_choices($s,$r.key)
+  if len($choices)>0 then $view.control.options=map($choices,fn($o)=merge($o,{listed:true})) end
   if $r.control.control=="ordered" then
     $options=[]
     for $source in $r.control.sources $options=concat($options,$s.live.options[$source] ?? []) end
@@ -160,7 +162,7 @@ fn browser_row($s,$p,$r)
   end
   $v.reason=if $p.backend!=nil then nil else $v.blocked end
   $v.kind="info";$v.choices=nil
-  $v.resolved_dark=(stored($s,"appearance.mode") ?? "dark")=="dark" or (stored($s,"appearance.mode")=="auto" and (stored($s,"state.appearance.mode") ?? "dark")=="dark")
+  $v.resolved_dark=if stored($s,"appearance.mode")=="auto" then ($s.theme_effective ?? {}).mode=="dark" else stored($s,"appearance.mode")=="dark" end
   if contains(["toggle","flag","auto_mode","hint_accent","live"],$kind) then
     $v.kind="toggle"
     if $kind=="flag" then $v.value=deep_eq($v.value,$c.on)

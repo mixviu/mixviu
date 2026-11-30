@@ -92,7 +92,7 @@ fn action_list($s)
         if $value==nil and contains(["decorations","captions"],$parts[1]) then $value="auto" end
         $a.checked=if $parts[2]=="session" then $value==nil else $value==$parts[2] end
       end
-    elif $a.id=="view.mode" then $a.checked=($s.ui.theme_mode ?? $s.values["appearance.mode"] ?? "dark")=="light" end
+    elif $a.id=="view.mode" then $a.checked=theme_view($s).effective.mode=="light" end
     push($out,$a)
   end
   return {actions:$out}
