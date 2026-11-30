@@ -32,7 +32,12 @@ fn probe_rpc($target, $command, $args)
     $probe.failures = $probe.failures - 1
     raise("SCENES_TRANSPORT", "controlled reload read failure")
   end
-  return $real_rpc($target, $command, $args)
+  $value = $real_rpc($target, $command, $args)
+  if contains(["shell.props.get","shell.panel.state"], $command) and $probe.generation != nil then
+    $value.generation = $probe.generation
+    $value.revision = 1
+  end
+  return $value
 end
 $io.rpc = fn($a,$b,$c) = probe_rpc($a,$b,$c)')
   $entry = replace($entry, "$state = $loader.initial($ROOT, $TEMPLATES, $HOST, $ME, $io)", '$state = $loader.initial($ROOT, $TEMPLATES, $HOST, $ME, $io)
@@ -52,6 +57,14 @@ on fixture.arm
 end
 on fixture.snapshot
   reply(0, {epoch:$probe.epoch,reads:$state.panel_retry_reads ?? 0,sync:$state.sync_needed})
+end
+on fixture.generation
+  global $probe
+  $probe.generation = uuid()
+  $state = $loader.panel_changed($state, {generation:$probe.generation,revision:1,panels:{}})
+  $state = panel_progress($state)
+  reply(0, {sync:$state.sync_needed,pending:$loader.panel_pending($state),reads:$state.panel_retry_reads,
+    idle:$state.open == nil and not $state.panel_retry_needed and len(keys($state.desired.recovery)) == 0})
 end
 '
   write_file($tmp .. "/entry.mix", $entry)
@@ -78,7 +91,18 @@ end
     sleep(0.025)
   end
   check($advanced, "new evaluator failed to tick after pending reload: " .. json_encode($now) .. read_file($tmp .. "/loader.log"))
+  $idle = call("fixture.generation")
+  check($idle.idle and $idle.sync and $idle.pending, "generation change alone must schedule progress on an idle loader")
+  $until = monotonic() + 10
+  $resynced = false
+  while monotonic() < $until
+    $now = call("fixture.snapshot")
+    if $now.reads > $idle.reads and not $now.sync then $resynced = true; break end
+    sleep(0.025)
+  end
+  check($resynced, "idle generation change did not resync services on its timer")
   print("PASS real pending timer fires after reload")
+  print("PASS idle host incarnation change resyncs services")
 finally
   for $child in $children if process_alive($child) then kill($child, 9) end end
   $pb.stop($bus)
