@@ -63,7 +63,6 @@ mod state;
 #[cfg(feature = "test-design")]
 pub mod test_design;
 pub mod title_band;
-pub mod transitions;
 #[cfg(test)]
 mod trial;
 mod tunable;
@@ -139,5 +138,6 @@ pub use state::{InteractionState, StyleStateKey};
 pub use typography::{
     TypographyGeneric, TypographyRole, active_typography, default_typography, family_font_weight,
 };
+
 
 pub mod transitions;

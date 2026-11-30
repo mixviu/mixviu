@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+include "ci/lint_context.mix"
 fn checked($argv)
   $r=run_argv($argv,{timeout:3600,max_output:16000000})
   print({argv:$argv,result:$r})
@@ -11,9 +12,22 @@ print("FORMAT_DIFF_END")
 checked(["git","checkout","-q","--","."])
 checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+$lint=report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_fixture_check.mix"])
+print($lint)
+if length($lint.diagnostics) > 0 then exit(1) end
 if contains(args(),"--focused") then
   checked(["cargo","test","--locked","--all-targets","-p","settingsd","-p","toolkit","design_transition","--","--nocapture"])
   checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design"])
+  $path="services/settingsd/src/store.rs"
+  $original=read_file($path)
+  $needle="|| record.interpretation_revision != crate::design_transition::revision()"
+  if not contains($original,$needle) then exit(1) end
+  write_file($path,replace($original,$needle,""))
+  $negative=run_argv(["cargo","test","--locked","-p","settingsd","--lib","design_transition_mixed_registry_custom_source_and_backup_recovery","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_backup:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"backup design step must persist") then exit(1) end
+  print("BACKUP_NEGATIVE_CONTROL_RC=0")
 else
   $argv=["/opt/mix/bin/mix","tools/settings_defaults_check.mix"]
   for $argument in args() push($argv,$argument) end
