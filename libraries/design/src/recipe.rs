@@ -52,7 +52,9 @@ pub struct RecipeSubstitutionDomainConstraint {
 pub enum PairRefExclusion {
     /// Document colours are not control interaction overrides.
     DocumentArea,
-    OutsideRecipeDomain { required: RecipePairDomain },
+    OutsideRecipeDomain {
+        required: RecipePairDomain,
+    },
 }
 
 /// The compile-time disposition of one closed-vocabulary pair reference.
