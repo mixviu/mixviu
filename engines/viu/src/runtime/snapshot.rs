@@ -342,24 +342,37 @@ mod tests {
         );
         // The Bus oracle is independent of a loader or its retry timer.
         revision = again["revision"].as_u64().unwrap();
-        state.lock().unwrap().input("a", "left", PanelInput::SetMode(PanelMode::Pinned));
+        state
+            .lock()
+            .unwrap()
+            .input("a", "left", PanelInput::SetMode(PanelMode::Pinned));
         let pinned = notice(&mut hints, revision).await;
         let at = state.lock().unwrap().started.elapsed() + Duration::from_secs(2);
         {
             let mut state = state.lock().unwrap();
             state.panel("a", "left").tick(at).unwrap();
-            state.panel("a", "left").apply(at, PanelInput::SetMode(PanelMode::Hidden)).unwrap();
+            state
+                .panel("a", "left")
+                .apply(at, PanelInput::SetMode(PanelMode::Hidden))
+                .unwrap();
             state.observe_panels();
         }
         let hiding = notice(&mut hints, pinned["revision"].as_u64().unwrap()).await;
         {
             let mut state = state.lock().unwrap();
-            state.panel("a", "left").tick(at + Duration::from_secs(1)).unwrap();
+            state
+                .panel("a", "left")
+                .tick(at + Duration::from_secs(1))
+                .unwrap();
             state.observe_panels();
         }
         let unmapped = notice(&mut hints, hiding["revision"].as_u64().unwrap()).await;
         assert_eq!(unmapped["generation"], initial["generation"]);
-        assert!(!state.lock().unwrap().panel_snapshot("o_a")["panels"]["left"]["mapped"].as_bool().unwrap());
+        assert!(
+            !state.lock().unwrap().panel_snapshot("o_a")["panels"]["left"]["mapped"]
+                .as_bool()
+                .unwrap()
+        );
         worker.abort();
         forward.abort();
         observer_forward.abort();
