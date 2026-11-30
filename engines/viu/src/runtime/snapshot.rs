@@ -177,6 +177,76 @@ pub(super) fn valid(value: &Value) -> bool {
 mod tests {
     use super::*;
 
+    async fn notice(
+        incoming: &mut tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
+        after: u64,
+    ) -> Value {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let event = incoming.recv().await.expect("publication observer closed");
+                if event.topic() != Some("shell.panel.changed") { continue; }
+                let hint: Value = serde_json::from_str(&event.body).unwrap();
+                assert!(hint["generation"].as_str().is_some_and(|s| !s.is_empty()));
+                let revision = hint["revision"].as_u64().expect("integral hint revision");
+                if revision > after { return hint; }
+            }
+        }).await.expect("host mutation did not publish on the private Bus")
+    }
+
+    #[tokio::test]
+    async fn output_preferences_and_owner_changes_publish_on_private_bus() {
+        use crate::runtime::idle_bus;
+        let broker = test_broker::Broker::start();
+        let settings_service = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        let _scenes = idle_bus::Service::start(&broker, "scenes").await;
+        let (observer, mut hints, observer_forward) = idle_bus::native(&broker, "panel-observer").await;
+        observer.subscribe_topic("shell.panel.changed").await.unwrap();
+        let (client, incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let (_send, receive) = tokio::sync::mpsc::unbounded_channel();
+        let state = Arc::new(Mutex::new(State::new()));
+        let worker = tokio::spawn(worker_connected(client, "shell".into(), "comp".into(), state, receive, incoming));
+        comp.checkpoint("shell").await;
+        let initial = notice(&mut hints, 0).await;
+        let mut revision = initial["revision"].as_u64().unwrap();
+        let outputs = json!({"o_a":{"name":"a","default":false},"o_z":{"name":"z","default":true}});
+        comp.publish("comp.props.changed", json!({"path":"outputs","new":outputs})).await;
+        let added = notice(&mut hints, revision).await;
+        revision = added["revision"].as_u64().unwrap();
+        let props = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
+        assert_eq!(props["output"], "o_z");
+        assert_eq!(props["generation"], added["generation"]);
+        assert_eq!(props["revision"], added["revision"]);
+
+        comp.publish("comp.props.changed", json!({"path":"outputs","new":{"o_a":{"name":"a","default":true}}})).await;
+        let removed = notice(&mut hints, revision).await;
+        revision = removed["revision"].as_u64().unwrap();
+        assert_eq!(removed["generation"], initial["generation"]);
+        assert!(observer.call("shell", "shell.props.get", json!({"output":"o_z"})).await.unwrap_err().to_string().contains("OUTPUT_NOT_READY"));
+        let props = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
+        assert_eq!(props["output"], "o_a");
+
+        let mut update = idle_bus::snapshot(2, "first");
+        update.values.insert("shell.panels.top.enabled".into(), json!(true));
+        update.values.insert("shell.panels.bottom.enabled".into(), json!(false));
+        update.effective = settings::resolve::values::resolve(&update.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        settings_service.publish(&settings::topics::snapshot_topic(&update.binding.profile),
+            serde_json::to_value(settings::compact::encode_values(&update, &update.values).unwrap()).unwrap()).await;
+        let preference = notice(&mut hints, revision).await;
+        let props = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
+        assert_eq!(props["generation"], preference["generation"]);
+        assert_eq!(props["panels"]["top"]["settings_owner"], "top");
+        assert!(props["panels"]["bottom"]["settings_owner"].is_null());
+        // No dialog presenter exists in this PR: the idle seat is stable,
+        // rather than a fictional dialog transition/publication oracle.
+        assert_eq!(props["dialog"], json!({"occupied":false}));
+        let again = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
+        assert_eq!(again["revision"], props["revision"], "a passive read must not revise state");
+        worker.abort();
+        forward.abort();
+        observer_forward.abort();
+    }
+
     fn state() -> State {
         let mut state = State::new();
         state.outputs =
