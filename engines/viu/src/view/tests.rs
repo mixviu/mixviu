@@ -48,7 +48,14 @@ fn list_row_press_routes_once_in_both_renderers() {
                 }
             })
             .drop_without_applying_deltas();
-            if frame < 2 { pos = if library { view.geometry["one#item"] } else { native.layout.instances["list"]["one"] }.center(); }
+            if frame < 2 {
+                pos = if library {
+                    view.geometry["one#item"]
+                } else {
+                    native.layout.instances["list"]["one"]
+                }
+                .center();
+            }
             assert_eq!(events.len(), usize::from(frame == 2), "library={library}");
             if frame == 2 {
                 assert_eq!(events[0].0, "choose");

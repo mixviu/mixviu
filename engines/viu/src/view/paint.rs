@@ -366,11 +366,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         let press_key = id.with("press-emitted");
                         let released =
                             ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
-                        let suppress = released
-                            && ui
-                                .ctx()
-                                .data_mut(|d| d.remove_temp::<bool>(press_key))
-                                .unwrap_or(false);
+                        let suppress = ui.ctx().data_mut(|d| {
+                            released && d.remove_temp::<bool>(press_key).unwrap_or(false)
+                        });
                         if on_press
                             && response.hovered()
                             && ui.input(|i| i.pointer.primary_pressed())
