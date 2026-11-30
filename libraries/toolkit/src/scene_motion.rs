@@ -921,7 +921,7 @@ mod tests {
             let mut opaque = None;
             for frame in 0..=65 {
                 let t = f64::from(frame) / 60.;
-                ctx.run_ui(raw(t), |ui| {
+                let output = ctx.run_ui(raw(t), |ui| {
                     crate::menu::anchored(
                         ui,
                         egui::Id::unique("timing-menu"),
@@ -938,19 +938,28 @@ mod tests {
                         },
                         &[],
                     );
-                })
-                .drop_without_applying_deltas();
+                });
                 let key = egui::Id::unique(("scene-surfaces", ctx.viewport_id()));
                 let shared = ctx
                     .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key))
                     .unwrap();
                 let state = shared.lock().unwrap();
-                let opacity = state
-                    .nodes
-                    .values()
-                    .next()
-                    .unwrap_or_else(|| panic!("menu node missing: frame={frame} reduced={reduced}"))
-                    .opacity;
+                let opacity = if reduced {
+                    // Reduced motion deliberately creates no animation node.
+                    // Require real menu paint instead of assuming opacity.
+                    fn painted(shape: &egui::Shape) -> bool {
+                        match shape {
+                            egui::Shape::Vec(shapes) => shapes.iter().any(painted),
+                            egui::Shape::Text(text) => text.galley.text() == "Timing item",
+                            _ => false,
+                        }
+                    }
+                    assert!(output.shapes.iter().any(|s| painted(&s.shape)), "reduced menu paints in frame {frame}");
+                    1.
+                } else {
+                    state.nodes.values().next().unwrap_or_else(|| panic!("menu node missing: frame={frame}")).opacity
+                };
+                output.drop_without_applying_deltas();
                 if opacity > 0. {
                     first_visible.get_or_insert(t);
                 }
