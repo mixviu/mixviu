@@ -379,11 +379,6 @@ fn compile_flat_source_at(
         }
     };
 
-    crate::colour::resolve_content(
-        &mut colours.value,
-        chrome.as_ref(),
-        style.as_ref().is_some_and(|s| s.widgets == crate::family::style::Widgets::Chrome),
-    );
     let terminal_name = format!("{}.{}", context.scheme.name(), context.mode.name());
     let mut defaulted = crate::family::style::default_provenance(source, crate::compat::table());
     for (name, (version, _)) in &palette_origins {
@@ -428,6 +423,11 @@ fn compile_flat_source_at(
             }
         };
 
+    crate::colour::resolve_content(
+        &mut colours.value,
+        chrome.as_ref(),
+        style.as_ref().is_some_and(|s| s.widgets == crate::family::style::Widgets::Chrome),
+    );
     let mut provenance = dictionary_provenance(&colours.value, &mapping.value, origins);
     for (name, (_, rule)) in palette_origins {
         provenance.insert(
