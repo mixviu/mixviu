@@ -46,11 +46,11 @@ fn plan_with(
     let (effective, _) = record.resolve()?;
     if old != effective {
         record.design_revision = Revision(
-        record
-            .design_revision
-            .0
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("design revision exhausted"))?,
+            record
+                .design_revision
+                .0
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("design revision exhausted"))?,
         );
     }
     record.effective_digest = settings::digest(&effective)?;
@@ -296,11 +296,27 @@ mod tests {
         let mut cache = crate::mirror::Cache::of(&record, "example").unwrap();
         cache.format = 5;
         // Exact format-5 mirror content tuple and fields, as shipped.
-        cache.content_digest = settings::digest(&((cache.schema, &cache.binding, &cache.authority,
-            &cache.incarnation, cache.revision, cache.design_revision, &cache.values,
-            &cache.embedded_source, &cache.effective_digest), 5_u32)).unwrap();
+        cache.content_digest = settings::digest(&(
+            (
+                cache.schema,
+                &cache.binding,
+                &cache.authority,
+                &cache.incarnation,
+                cache.revision,
+                cache.design_revision,
+                &cache.values,
+                &cache.embedded_source,
+                &cache.effective_digest,
+            ),
+            5_u32,
+        ))
+        .unwrap();
         let mut legacy = serde_json::to_value(&cache).unwrap();
-        for field in ["registry_version", "interpretation_revision", "effective_map"] {
+        for field in [
+            "registry_version",
+            "interpretation_revision",
+            "effective_map",
+        ] {
             legacy.as_object_mut().unwrap().remove(field);
         }
         let bytes = encode(&legacy).unwrap();
@@ -308,23 +324,39 @@ mod tests {
         std::fs::write(dir.path().join(crate::mirror::CACHE), &bytes).unwrap();
         let current = Accepted::initial(record.binding.clone(), registry::Values::new()).unwrap();
         let fresh = crate::mirror::Cache::of(&current, "example").unwrap();
-        let (rebuilt, origin) = crate::mirror::open(dir.path(), &record.binding, "example", || Ok(fresh.clone())).unwrap();
+        let (rebuilt, origin) =
+            crate::mirror::open(dir.path(), &record.binding, "example", || Ok(fresh.clone()))
+                .unwrap();
         assert_eq!(rebuilt, fresh);
-        let crate::mirror::Origin::Rebuilt { refused: Some(kept) } = origin else { panic!("cache miss") };
+        let crate::mirror::Origin::Rebuilt {
+            refused: Some(kept),
+        } = origin
+        else {
+            panic!("cache miss")
+        };
         assert_eq!(std::fs::read(dir.path().join(kept)).unwrap(), bytes);
-        let (_, origin) = crate::mirror::open(dir.path(), &record.binding, "example", || panic!("fresh cache must open")).unwrap();
+        let (_, origin) = crate::mirror::open(dir.path(), &record.binding, "example", || {
+            panic!("fresh cache must open")
+        })
+        .unwrap();
         assert_eq!(origin, crate::mirror::Origin::Cached);
     }
     #[test]
     fn explicit_csd_is_verified_then_sparsified() {
-        let record = old(registry::Values::from([("window.decorations".into(), "csd".into())]));
+        let record = old(registry::Values::from([(
+            "window.decorations".into(),
+            "csd".into(),
+        )]));
         record.check(&record.binding).unwrap();
         record.effective().unwrap();
         let (next, report) = plan(record.clone(), &text(&record)).unwrap();
         assert!(!next.values.contains_key("window.decorations"));
         assert_eq!(next.effective().unwrap(), record.effective().unwrap());
         assert_eq!(next.design_revision, record.design_revision);
-        assert_eq!(report["entries"], json!([{"from":2,"to":3,"code":"sparsified","key":"window.decorations","old":"csd","new":null}]));
+        assert_eq!(
+            report["entries"],
+            json!([{"from":2,"to":3,"code":"sparsified","key":"window.decorations","old":"csd","new":null}])
+        );
     }
     #[test]
     fn a_user_receipt_cannot_collide_with_the_migration_receipt() {
@@ -432,7 +464,10 @@ mod tests {
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
-        assert_eq!(std::fs::read_to_string(dir.path().join(BACKUP)).unwrap(), backup_text);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(BACKUP)).unwrap(),
+            backup_text
+        );
     }
     #[test]
     fn two_steps_remap_retire_and_sources_untouched() {
