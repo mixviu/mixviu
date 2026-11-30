@@ -2125,7 +2125,7 @@ fn show_level(
         area
     };
     let area = area.show(ctx, |ui| {
-        if nav.just_opened[level] {
+        if nav.just_opened.get(level) == Some(&true) {
             ui.ctx().request_discard("initial menu layout");
             nav.just_opened[level] = false;
         }

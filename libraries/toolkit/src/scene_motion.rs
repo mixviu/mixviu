@@ -914,6 +914,9 @@ mod tests {
             if reduced {
                 ctx.global_style_mut(|s| s.animation_time = 0.);
             }
+            // Open a menu in an established host, as the app-menu probe does.
+            ctx.run_ui(raw(-1. / 60.), |_| {})
+                .drop_without_applying_deltas();
             let mut first_visible = None;
             let mut opaque = None;
             for frame in 0..=65 {
@@ -946,7 +949,7 @@ mod tests {
                     .nodes
                     .values()
                     .next()
-                    .expect("menu node exists in its opening frame")
+                    .unwrap_or_else(|| panic!("menu node missing: frame={frame} reduced={reduced}"))
                     .opacity;
                 if opacity > 0. {
                     first_visible.get_or_insert(t);
