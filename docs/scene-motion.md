@@ -43,7 +43,14 @@ those same curves. Native and Mix app menus use the shared `menu` entrance:
 20% opacity in the opening frame, 80 ms ease-out to full opacity and 80 ms
 ease-in to transparent on exit, with no open or hover-switch delay. Reduced
 motion shows them immediately at full
-opacity. General floating popups retain the standard fade on open/close;
+opacity. Desktop launcher, calendar, notifications and network popup roots
+declare the same `menu` entrance and exit; their inserted list rows inherit it.
+Top-bar popup buttons activate on pointer press and switch on hover while a
+popup is open. Keyboard activation uses the click route. App launch and power
+buttons remain click-only. The loader still restores the previous panel's
+page and mode, confirming applied state after each command, before selecting
+and pinning the next popup; transport and loader work precede its first paint.
+General floating popups retain the standard fade on open/close;
 list rows fade on insertion/removal; tab content fades on switches. Default app
 toggles use the shared switch.
 Primary and secondary app buttons use the shared push button's own travel;

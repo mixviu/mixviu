@@ -2974,6 +2974,17 @@ fn request($s, $command, $args)
     if $command == "promote" then return promote($s, $args) end
     if $command == "move" then return move($s, $args) end
     if contains(["install", "remove", "enable", "disable", "reset", "open", "close", "toggle"], $command) then require_state($s) end
+    if $command == "open" and has_key($args, "expected_open") then
+      if type($args.name) != "string" then fail("SCENES_ARGUMENT", "open requires a string name", {}) end
+      known($s, $args.name)
+      -- Guard only stale hover switches. A press/toggle after Escape is a new
+      -- user action and deliberately opens the popup again.
+      if type($args.expected_open) != "string" then fail("SCENES_ARGUMENT", "expected_open must name the previously open popup", {}) end
+      if $s.open != $args.expected_open then
+        $s.response = {name:$args.name, skipped:true}
+        return $s
+      end
+    end
     if $command == "install" then
       $name = $args.name ?? authored_name($s, $args.template)
       if not valid_name($name) then fail("SCENES_NAME", "invalid installation name", {}) end
@@ -3079,6 +3090,11 @@ fn request($s, $command, $args)
       $s = drive_popups($s)
     elif contains(["open", "close", "toggle"], $command) then
       if not $e.enabled then fail("SCENES_DISABLED", "scene is disabled", {name:$name}) end
+      -- Confirming an already desired popup must not restart its page/mode lifecycle.
+      if $command == "open" and $s.open == $name then
+        $s.response = {name:$name, open:true, pending:$e.pending}
+        return $s
+      end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
       -- Snapshot before saving the page/mode we will later restore.
       $snapshot = $s.io.rpc($s.host, "shell.props.get", {})
