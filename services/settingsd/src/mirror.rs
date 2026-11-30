@@ -83,7 +83,8 @@ impl Cache {
                 &self.embedded_source,
                 &self.effective_digest,
             ),
-            self.format, self.registry_version,
+            self.format,
+            self.registry_version,
         ))?)
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
@@ -115,7 +116,10 @@ impl Cache {
     /// authority, including the interpretation.
     pub fn check(&self, binding: &Binding, authority: &str) -> anyhow::Result<()> {
         anyhow::ensure!(self.schema == SCHEMA, "unsupported cache schema");
-        anyhow::ensure!(self.registry_version == settings::registry::REGISTRY_VERSION, "cache registry version differs from this binary");
+        anyhow::ensure!(
+            self.registry_version == settings::registry::REGISTRY_VERSION,
+            "cache registry version differs from this binary"
+        );
         anyhow::ensure!(
             self.format == FORMAT,
             "cache format {} is not {FORMAT}",

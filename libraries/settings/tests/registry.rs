@@ -11,7 +11,12 @@ const GOLDEN: &str = include_str!("registry_describe.golden");
 fn decorations_defaults_follow_registry() {
     let value = settings::registry::effective(&Default::default(), "window.decorations").unwrap();
     assert_eq!(value, design::RequestedDecorations::default().name());
-    assert!(include_str!("../../../apps/prefs/look.mix").contains(&format!("decorations:\"{}\",caption_side:", value.as_str().unwrap())));
+    assert!(
+        include_str!("../../../apps/prefs/look.mix").contains(&format!(
+            "decorations:\"{}\",caption_side:",
+            value.as_str().unwrap()
+        ))
+    );
     assert!(include_str!("../../../apps/prefs/actions.mix").contains("$look.defaults.decorations"));
 }
 
