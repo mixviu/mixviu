@@ -20479,13 +20479,25 @@ mod local_task_tests {
     #[test]
     fn promotion_probe_module_top_level_dispatch() {
         run(async {
-            let path = std::env::temp_dir().join(format!("promotion-module-{}.mix", std::process::id()));
-            std::fs::write(&path, "$module_value = 42\ntask_start(\"idle\", \"{}\")\nfn exported() return 42 end\n").unwrap();
+            let path =
+                std::env::temp_dir().join(format!("promotion-module-{}.mix", std::process::id()));
+            std::fs::write(
+                &path,
+                "$module_value = 42\ntask_start(\"idle\", \"{}\")\nfn exported() return 42 end\n",
+            )
+            .unwrap();
             let mut eval = Evaluator::new();
-            eval.execute_script_source("$caller = 7\non idle async\nend").await.unwrap();
-            let source = format!("$m = require({})", serde_json::to_string(path.to_str().unwrap()).unwrap());
+            eval.execute_script_source("$caller = 7\non idle async\nend")
+                .await
+                .unwrap();
+            let source = format!(
+                "$m = require({})",
+                serde_json::to_string(path.to_str().unwrap()).unwrap()
+            );
             // Clean up even if the existing promotion/harvest assertion panics.
-            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source)).catch_unwind().await;
+            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source))
+                .catch_unwind()
+                .await;
             std::fs::remove_file(path).unwrap();
             result.unwrap().unwrap();
             settle(&eval).await;
@@ -20497,7 +20509,8 @@ mod local_task_tests {
     fn promotion_probe_new_global() {
         run(async {
             let mut eval = Evaluator::new();
-            eval.execute_script_source(r#"
+            eval.execute_script_source(
+                r#"
                 $seen = []
                 on read async
                   push($seen, $g)
@@ -20507,13 +20520,25 @@ mod local_task_tests {
                 end
                 init()
                 $g = 42
-            "#).await.unwrap();
-            assert_eq!(eval.scope.get_value("g").unwrap().into_value(), Value::Number(42.0));
+            "#,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                eval.scope.get_value("g").unwrap().into_value(),
+                Value::Number(42.0)
+            );
             assert!(eval.scope.all_variables().iter().any(|(k, _)| k == "g"));
             settle(&eval).await;
-            eval.execute_script_source("task_start(\"read\", \"{}\")").await.unwrap();
+            eval.execute_script_source("task_start(\"read\", \"{}\")")
+                .await
+                .unwrap();
             settle(&eval).await;
-            eval.execute_script_source("if $seen != [42,42] then raise(\"TEST\", json_encode($seen)) end").await.unwrap();
+            eval.execute_script_source(
+                "if $seen != [42,42] then raise(\"TEST\", json_encode($seen)) end",
+            )
+            .await
+            .unwrap();
         });
     }
 
@@ -20521,7 +20546,8 @@ mod local_task_tests {
     fn promotion_probe_global_declaration() {
         run(async {
             let mut eval = Evaluator::new();
-            eval.execute_script_source(r#"
+            eval.execute_script_source(
+                r#"
                 $n = 1
                 on idle async
                 end
@@ -20531,9 +20557,17 @@ mod local_task_tests {
                 end
                 init()
                 if $n != 2 then raise("TEST", "wrong global frame") end
-            "#).await.unwrap();
+            "#,
+            )
+            .await
+            .unwrap();
             assert!(eval.scope.variable_names().iter().any(|k| k == "n"));
-            assert!(eval.scope.all_variables().iter().any(|(k, v)| k == "n" && *v == Value::Number(2.0)));
+            assert!(
+                eval.scope
+                    .all_variables()
+                    .iter()
+                    .any(|(k, v)| k == "n" && *v == Value::Number(2.0))
+            );
             settle(&eval).await;
         });
     }
@@ -20547,7 +20581,9 @@ mod local_task_tests {
                 "for each $i in [1,2,3]\n $x = task_start(\"idle\", \"{}\")\nend",
             ] {
                 let mut eval = Evaluator::new();
-                eval.execute_script_source("on idle async\nend").await.unwrap();
+                eval.execute_script_source("on idle async\nend")
+                    .await
+                    .unwrap();
                 eval.execute_script_source(source).await.unwrap();
                 settle(&eval).await;
             }
@@ -20558,7 +20594,8 @@ mod local_task_tests {
     fn promotion_probe_late_function() {
         run(async {
             let mut eval = Evaluator::new();
-            eval.execute_script_source(r#"
+            eval.execute_script_source(
+                r#"
                 $seen = 0
                 on read async
                   $seen = late()
@@ -20567,10 +20604,19 @@ mod local_task_tests {
                   task_start("read", "{}")
                 end
                 init()
-            "#).await.unwrap();
-            eval.execute_script_source("fn late()\n return 42\nend").await.unwrap();
+            "#,
+            )
+            .await
+            .unwrap();
+            eval.execute_script_source("fn late()\n return 42\nend")
+                .await
+                .unwrap();
             settle(&eval).await;
-            eval.execute_script_source("if $seen != 42 then raise(\"TEST\", \"late function missing\") end").await.unwrap();
+            eval.execute_script_source(
+                "if $seen != 42 then raise(\"TEST\", \"late function missing\") end",
+            )
+            .await
+            .unwrap();
         });
     }
 
