@@ -880,6 +880,48 @@ mod tests {
         ctx.global_style_mut(|style| style.animation_time = 0.2);
         ctx
     }
+
+    #[test]
+    fn menu_surface_timing_probe() {
+        for reduced in [false, true] {
+            let ctx = motion_context();
+            install(&ctx);
+            if reduced {
+                ctx.global_style_mut(|s| s.animation_time = 0.);
+            }
+            let mut first_visible = None;
+            let mut opaque = None;
+            for frame in 0..=65 {
+                let t = f64::from(frame) / 60.;
+                ctx.run_ui(raw(t), |ui| {
+                    crate::menu::anchored(
+                        ui,
+                        egui::Id::unique("timing-menu"),
+                        Rect::from_min_size(egui::pos2(20., 20.), egui::vec2(30., 20.)),
+                        &mut true,
+                        crate::menu::Menu {
+                            title: "Timing".into(),
+                            entries: vec![crate::menu::Entry::Row(crate::menu::Row::command(
+                                "timing", "Timing item", None, true,
+                            ))],
+                        },
+                        &[],
+                    );
+                }).drop_without_applying_deltas();
+                let key = egui::Id::unique(("scene-surfaces", ctx.viewport_id()));
+                let shared = ctx.data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key)).unwrap();
+                let state = shared.lock().unwrap();
+                let opacity = state.nodes.values().next().map_or(1., |n| n.opacity);
+                if opacity > 0. { first_visible.get_or_insert(t); }
+                if opacity >= 1. { opaque.get_or_insert(t); }
+                if [0, 1, 5, 60].contains(&frame) {
+                    println!("MENU_SAMPLE reduced={reduced} t_ms={} opacity={opacity}", t*1000.);
+                }
+            }
+            println!("MENU_TIMING reduced={reduced} first_visible_ms={:?} opaque_ms={:?}", first_visible.map(|t| t*1000.), opaque.map(|t| t*1000.));
+            assert!(opaque.is_some());
+        }
+    }
     #[test]
     fn a_child_without_retained_exit_shapes_does_not_claim_parent_paint() {
         let ctx = motion_context();
