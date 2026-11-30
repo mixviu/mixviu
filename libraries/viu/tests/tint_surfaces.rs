@@ -119,6 +119,11 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             );
             assert_eq!([toast, notes], [p.card; 2]);
             assert_eq!(topbar, p.dock.gamma_multiply(242. / 255.));
+            let mut bar_model = json!({"clock":{"time":"12:00","tip":{"title":"Clock"}}});
+            for key in ["apps","term","files","shot","settings","notes","network","restart","poweroff"] {
+                bar_model[key] = json!({"label":key,"icon":"icon:settings","has_icon":false,
+                    "show_label":true,"background":null,"tip":{"title":key}});
+            }
             for (source, model, expected) in [
                 (
                     include_str!("../../../share/scenes/toast/scene.mix"),
@@ -127,7 +132,7 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
                 ),
                 (
                     include_str!("../../../share/scenes/topbar/scene.mix"),
-                    json!({}),
+                    bar_model,
                     topbar,
                 ),
                 (
@@ -140,7 +145,8 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
                     viu::view::SceneView::new(source)
                 } else {
                     viu::view::SceneView::with_model(source, model)
-                }.unwrap();
+                }
+                .unwrap();
                 let theme = theme.clone();
                 let mut installed = false;
                 let mut harness = egui_kittest::Harness::builder()
