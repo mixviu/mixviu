@@ -62,10 +62,20 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             let inactive = colour(colours.non_text["border"].value);
             let title = colour(colours.pairs["card"].rendered_surface);
             let ring = colour(colours.non_text["ring"].value);
-            let text_min = [look.window, look.sidebar, look.card, look.field, look.card_hover, look.sidebar_selected]
-                .into_iter().flat_map(|s| [contrast(look.text, s), contrast(look.value, s)])
-                .fold(f64::INFINITY, f64::min);
-            let ring_min = colours.non_text["ring"].adjacent.iter()
+            let text_min = [
+                look.window,
+                look.sidebar,
+                look.card,
+                look.field,
+                look.card_hover,
+                look.sidebar_selected,
+            ]
+            .into_iter()
+            .flat_map(|s| [contrast(look.text, s), contrast(look.value, s)])
+            .fold(f64::INFINITY, f64::min);
+            let ring_min = colours.non_text["ring"]
+                .adjacent
+                .iter()
                 .map(|s| contrast(ring, colour(colours.pairs[s].rendered_surface)))
                 .fold(f64::INFINITY, f64::min);
             println!("CONTRAST {name} {mode:?} text_min={text_min:.3} ring_min={ring_min:.3}");
@@ -106,6 +116,27 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             );
             assert_eq!([toast, notes], [p.card; 2]);
             assert_eq!(topbar, p.dock.gamma_multiply(242. / 255.));
+            for (source, model, expected) in [
+                (include_str!("../../../share/scenes/toast/scene.mix"), json!({}), toast),
+                (include_str!("../../../share/scenes/topbar/scene.mix"), json!({}), topbar),
+                (include_str!("../../../share/scenes/notes/scene.mix"),
+                    json!({"empty":false,"count":1,"rows":[{"id":"one","cells":["App","Summary","Body"]}]}), notes),
+            ] {
+                let mut view = viu::view::SceneView::with_model(source, model).unwrap();
+                let theme = theme.clone();
+                let mut harness = egui_kittest::Harness::builder()
+                    .with_size(egui::vec2(900., 200.)).wgpu().build_ui(move |ui| {
+                        viu::appearance::install_theme(ui.ctx(), &theme).unwrap();
+                        ui.painter().rect_filled(ui.max_rect(), 0., Color32::BLACK);
+                        let _ = view.show(ui);
+                    });
+                harness.run();
+                let image = harness.render().unwrap();
+                let hits = image.pixels().filter(|pixel| pixel.0[..3].iter()
+                    .zip([expected.r(), expected.g(), expected.b()])
+                    .all(|(a,b)| a.abs_diff(b) <= 1)).count();
+                assert!(hits >= 100, "{name} {mode:?}: scene never paints {expected:?}");
+            }
             let samples = [
                 active,
                 inactive,
