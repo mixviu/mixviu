@@ -12,6 +12,8 @@ print("FORMAT_DIFF_END")
 checked(["git","checkout","-q","--","."])
 checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+-- Headless tests locate this separate test binary; CI's workspace tests build it.
+checked(["cargo","build","--locked","-p","noded","--bin","noded"])
 $lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_stack_check.mix"])
 print($lint)
 if length($lint.diagnostics) > 0 then exit(1) end
