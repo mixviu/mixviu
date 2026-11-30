@@ -48,9 +48,10 @@ if is_file($ROOT .. "/.timer-reload") then
   $state.panel_retry_armed = true
   $state.panel_retry_timer = -1
   $state.panel_retry_count = 3
-end
-$probe.initial_reads = $state.panel_retry_reads ?? 0')
+end')
   $entry = $entry .. '
+-- Capture after all entry preparation, before the evaluator pumps any event.
+$probe.initial_reads = $state.panel_retry_reads ?? 0
 on fixture.arm
   write_file($ROOT .. "/.timer-reload", "armed")
   $state.panel_retry_needed = true
