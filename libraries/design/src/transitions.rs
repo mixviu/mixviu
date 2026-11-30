@@ -15,8 +15,18 @@ pub struct Transition {
 pub fn declared() -> Vec<Transition> {
     vec![]
 }
+/// Constructed only by `chain`; references keep the validated table immutable.
+#[derive(Debug)]
+pub struct ValidatedChain<'a> {
+    steps: Vec<&'a Transition>,
+}
+impl ValidatedChain<'_> {
+    pub fn iter(&self) -> impl Iterator<Item = &Transition> {
+        self.steps.iter().copied()
+    }
+}
 /// Validate the complete table, including steps outside the requested interval.
-pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<Vec<&Transition>, String> {
+pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<ValidatedChain<'_>, String> {
     if from == 0 || from > to {
         return Err(format!(
             "interpretation revision {from} cannot open under {to}"
@@ -50,9 +60,9 @@ pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<Vec<&Transition
             ));
         }
     }
-    Ok((from..to)
+    Ok(ValidatedChain { steps: (from..to)
         .map(|revision| table.iter().find(|step| step.from == revision).unwrap())
-        .collect())
+        .collect() })
 }
 
 #[cfg(test)]
@@ -77,5 +87,14 @@ mod tests {
                 .contains("2 -> 3")
         );
         assert!(chain(1, 2, &[step]).is_ok());
+    }
+    #[test]
+    fn invalid_maps_repeated_paths_and_max_revision_refuse() {
+        let add = |map| Operation::Add { map, role: "window_border" };
+        for operations in [vec![add("invalid")], vec![add("pairs"), add("pairs")]] {
+            assert!(chain(1, 2, &[Transition { from: 1, operations }]).is_err());
+        }
+        assert!(chain(1, u32::MAX, &[Transition { from: u32::MAX, operations: vec![] }]).is_err());
+        assert!(chain(1, u32::MAX, &[]).is_err());
     }
 }
