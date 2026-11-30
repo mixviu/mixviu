@@ -1946,7 +1946,9 @@ fn panel_fields($value, $spec)
 end
 
 fn validate_panel_snapshot($s, $snapshot)
-  $spec = json_parse(read_file($s.io.panel_contract ?? ($s.templates .. "/panel-snapshot.json")))
+  $spec = $s.io.panel_contract
+  if type($spec) == "string" then $spec = require($spec).contract end
+  if $spec == nil then $spec = require("../../../../share/scenes/panel-snapshot.mix").contract end
   if not panel_fields($snapshot, $spec.snapshot) or $snapshot.generation == "" or len(keys($snapshot.panels)) != 4 or not panel_fields($snapshot.dialog, $spec.dialog_seat) then
     fail("SCENES_SNAPSHOT", "missing or malformed panel snapshot", {})
   end

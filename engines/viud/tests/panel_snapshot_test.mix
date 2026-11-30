@@ -32,7 +32,7 @@ fn rpc($host, $command, $args)
 end
 
 try
-  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.json")}
+  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix")}
   $s = $loader.initial($root, realpath(dirname(script_path()) .. "/../../../share/scenes"), "shell", "snapshot-test", $io)
   $control.snapshot = snapshot("A", 14)
   $s = $loader.panel_changed($s, {generation:"A",revision:10,panels:{}})
