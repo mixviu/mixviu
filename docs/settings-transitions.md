@@ -128,6 +128,8 @@ and validation reject these prefixes. Historical colliding ids are preserved;
 new internal ids gain a suffix on collision. Migration receipts are exempt from
 the user receipt cap, including during later user writes. Format-4 migration
 preserves any historical user receipt named `migrate-v2`.
+The two ambiguous legacy ids `migrate-v2` and `downgrade-4` are conservatively
+exempt from eviction too; this does not reserve those old ids for new requests.
 
 ## Serialisation and historical evidence
 

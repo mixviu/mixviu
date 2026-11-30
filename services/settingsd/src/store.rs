@@ -263,7 +263,7 @@ pub(crate) fn check_lineage(
     anyhow::ensure!(
         receipts
             .iter()
-            .filter(|r| !internal_operation(&r.operation_id))
+            .filter(|r| !protected_receipt(&r.operation_id))
             .count()
             <= MAX_RECEIPTS,
         "receipt limit exceeded"
@@ -301,6 +301,11 @@ pub fn valid_operation_id(id: &str) -> bool {
 pub(crate) fn internal_operation(id: &str) -> bool {
     id.starts_with("design-") || id.starts_with("registry-") || id.starts_with("format-")
 }
+fn protected_receipt(id: &str) -> bool {
+    // Legacy ids have no kind tag and may belong to users. Retain either
+    // interpretation; only two ambiguous ids gain this conservative exemption.
+    internal_operation(id) || matches!(id, "migrate-v2" | "downgrade-4")
+}
 pub(crate) fn receipt_id(prefix: &str, receipts: &[Receipt]) -> String {
     (0..=receipts.len())
         .map(|n| {
@@ -316,13 +321,13 @@ pub(crate) fn receipt_id(prefix: &str, receipts: &[Receipt]) -> String {
 pub(crate) fn trim_receipts(receipts: &mut Vec<Receipt>) {
     while receipts
         .iter()
-        .filter(|r| !internal_operation(&r.operation_id))
+        .filter(|r| !protected_receipt(&r.operation_id))
         .count()
         > MAX_RECEIPTS
     {
         let index = receipts
             .iter()
-            .position(|r| !internal_operation(&r.operation_id))
+            .position(|r| !protected_receipt(&r.operation_id))
             .unwrap();
         receipts.remove(index);
     }

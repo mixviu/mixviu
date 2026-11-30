@@ -244,7 +244,6 @@ fn design_transition_crash_cuts_resume_idempotently() {
 #[test]
 fn design_transition_reserved_namespace_retention_and_legacy_collision() {
     let mut record = old();
-    record.receipts.clear();
     for n in 0..MAX_RECEIPTS {
         record.receipts.push(Receipt {
             operation_id: format!("user-{n}"),
@@ -255,12 +254,13 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
         });
     }
     record.seal().unwrap();
+    let history = record.receipts.len();
     revision_two(|| {
         let text = String::from_utf8(encode(&record).unwrap()).unwrap();
         let (mut next, _) = migration::plan(record.clone(), &text).unwrap();
-        assert_eq!(&next.receipts[..MAX_RECEIPTS], &record.receipts);
+        assert_eq!(&next.receipts[..history], &record.receipts);
         store::trim_receipts(&mut next.receipts);
-        assert_eq!(next.receipts.len(), MAX_RECEIPTS + 1);
+        assert_eq!(next.receipts.len(), history + 1);
         let root = tempfile::tempdir().unwrap();
         let writer = Store::lock(root.path(), false).unwrap();
         let mut authority = crate::authority::Authority::new(writer, next.clone()).unwrap();
@@ -278,7 +278,8 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
         let internal = next.receipts.last().unwrap().clone();
         authority.apply(request(&next, "user-next")).unwrap();
         assert!(authority.accepted.receipts.contains(&internal));
-        assert_eq!(authority.accepted.receipts.len(), MAX_RECEIPTS + 1);
+        assert_eq!(authority.accepted.receipts.len(), history + 1);
+        assert!(authority.accepted.receipts.iter().any(|r| r.operation_id == "migrate-v2"));
     });
     let mut legacy: crate::format4::Record = strict::from_str(include_str!(
         "../../../libraries/design/tests/fixtures/sealed-profile.conf.mix"
