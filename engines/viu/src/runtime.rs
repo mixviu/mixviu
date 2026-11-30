@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
-mod toast;
 mod snapshot;
+mod toast;
 use crate::{
     appearance,
     command::SceneCommand,
@@ -62,7 +62,9 @@ impl State {
         use settings::view::View;
         Self {
             panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
-                .expect("random host incarnation token").trim().to_owned(),
+                .expect("random host incarnation token")
+                .trim()
+                .to_owned(),
             panel_revision: 0,
             panel_signature: Value::Null,
             panel_pending: false,
@@ -151,10 +153,7 @@ impl State {
                     return None;
                 }
                 let page = mount::page_id(tree);
-                if effective
-                    .as_ref()
-                    .is_some_and(|selected| selected != &page)
-                {
+                if effective.as_ref().is_some_and(|selected| selected != &page) {
                     return None;
                 }
                 let seat = self.store.pages().seat(&page)?;
@@ -849,15 +848,21 @@ async fn worker_connected(
             let mut shared = state.lock().unwrap();
             shared.observe_panels();
             if std::mem::take(&mut shared.panel_pending) {
-                Some(json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}}))
-            } else { None }
+                Some(
+                    json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}}),
+                )
+            } else {
+                None
+            }
         };
         if let Some(notice) = notice {
             let mut headers = BTreeMap::new();
             headers.insert("name".into(), format!("{service}.panel.changed"));
             headers.insert("retain".into(), "false".into());
             let wire = format!("---\ncommand: shell.panel.changed\n---\n{notice}");
-            let _ = client.call_with_headers_raw("noded", "topic.publish", &headers, &wire).await;
+            let _ = client
+                .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
+                .await;
         }
         // This samples the Bus epoch coherently, not settingsd availability.
         // Compositor work below is gated directly on the live Bus connection.
@@ -1233,19 +1238,25 @@ fn dispatch_inner(
             .store
             .list(&comp_model::snapshot::output_key(&output)),
         SceneCommand::PropsGet => {
-            let Some(id) = resolved else { return (10, json!({"error_code":"OUTPUT_NOT_READY"})); };
+            let Some(id) = resolved else {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            };
             shared.observe_panels();
             let mut snapshot = shared.panel_snapshot(&id);
             snapshot["corner_events"] = json!(shared.corner_events);
             snapshot["corner_phases"] = json!(shared.corner_phases);
             snapshot["window_previews"] = json!(false);
             if let Some(path) = args["path"].as_str().filter(|path| !path.is_empty()) {
-                for part in path.split('.') { snapshot = snapshot.get(part).cloned().unwrap_or(Value::Null); }
+                for part in path.split('.') {
+                    snapshot = snapshot.get(part).cloned().unwrap_or(Value::Null);
+                }
             }
             snapshot
         }
         SceneCommand::PanelState => {
-            let Some(id) = resolved else { return (10, json!({"error_code":"OUTPUT_NOT_READY"})); };
+            let Some(id) = resolved else {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            };
             shared.observe_panels();
             let mut snapshot = shared.panel_snapshot(&id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
@@ -1253,7 +1264,9 @@ fn dispatch_inner(
             snapshot
         }
         SceneCommand::PanelPageSet => {
-            if output.is_empty() { return (10, json!({"error_code":"OUTPUT_NOT_READY"})); }
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
@@ -1271,7 +1284,9 @@ fn dispatch_inner(
             json!({"accepted":true,"applied":true,"page":id})
         }
         SceneCommand::PanelResize => {
-            if output.is_empty() { return (10, json!({"error_code":"OUTPUT_NOT_READY"})); }
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
             let Some(px) = args["thickness_px"].as_f64().filter(|v| v.is_finite()) else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
@@ -1289,7 +1304,9 @@ fn dispatch_inner(
             json!({"accepted":true,"applied":true})
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
-            if output.is_empty() { return (10, json!({"error_code":"OUTPUT_NOT_READY"})); }
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),

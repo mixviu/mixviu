@@ -13,30 +13,42 @@ impl State {
                 id.as_str() == selector || row["name"].as_str() == Some(selector)
             })?
         } else {
-            rows.iter().find(|(_, row)| row["default"] == true)
+            rows.iter()
+                .find(|(_, row)| row["default"] == true)
                 .or_else(|| rows.iter().min_by_key(|(id, _)| *id))?
         };
         row["name"].as_str().map(|_| id.clone())
     }
 
     fn page_order(&self, output: &str, edge: &str) -> Vec<String> {
-        let mut pages: Vec<_> = self.store.scenes().filter_map(|(name, entry)| {
-            let tree = entry.tree();
-            if mount::is_dialog(tree) || mount::is_toast(tree)
-                || mount::scene_edge(tree).as_str() != edge { return None; }
-            let page = mount::page_id(tree);
-            let seat = self.store.pages().seat(&page)?;
-            (seat.output == output || seat.output == comp_model::snapshot::output_key(output))
-                .then(|| (seat.accepted_at, name.to_owned(), page))
-        }).collect();
+        let mut pages: Vec<_> = self
+            .store
+            .scenes()
+            .filter_map(|(name, entry)| {
+                let tree = entry.tree();
+                if mount::is_dialog(tree)
+                    || mount::is_toast(tree)
+                    || mount::scene_edge(tree).as_str() != edge
+                {
+                    return None;
+                }
+                let page = mount::page_id(tree);
+                let seat = self.store.pages().seat(&page)?;
+                (seat.output == output || seat.output == comp_model::snapshot::output_key(output))
+                    .then(|| (seat.accepted_at, name.to_owned(), page))
+            })
+            .collect();
         pages.sort();
         pages.into_iter().map(|(_, _, page)| page).collect()
     }
 
     pub(super) fn effective_page(&self, output: &str, edge: &str) -> Option<String> {
         let pages = self.page_order(output, edge);
-        self.selected.get(&(output.into(), edge.into()))
-            .filter(|page| pages.contains(page)).cloned().or_else(|| pages.first().cloned())
+        self.selected
+            .get(&(output.into(), edge.into()))
+            .filter(|page| pages.contains(page))
+            .cloned()
+            .or_else(|| pages.first().cloned())
     }
 
     fn panel_row(&mut self, id: &str, edge: &str) -> Value {
@@ -56,8 +68,10 @@ impl State {
     }
 
     pub(super) fn panel_snapshot(&mut self, output: &str) -> Value {
-        let panels: serde_json::Map<_, _> = EDGES.into_iter()
-            .map(|edge| (edge.into(), self.panel_row(output, edge))).collect();
+        let panels: serde_json::Map<_, _> = EDGES
+            .into_iter()
+            .map(|edge| (edge.into(), self.panel_row(output, edge)))
+            .collect();
         let snapshot = json!({"generation":self.panel_generation,"revision":self.panel_revision,
             "output":output,"panels":panels,"dialog":{"occupied":false}});
         assert!(valid(&snapshot), "host violated embedded panel contract");
@@ -68,10 +82,17 @@ impl State {
     // Fraction is intentionally excluded. Presentation calls this after tick,
     // so the final mapped transition wakes an otherwise idle Bus worker.
     pub(super) fn observe_panels(&mut self) {
-        let ids: Vec<_> = self.outputs.as_object().into_iter().flat_map(|rows| rows.keys().cloned()).collect();
+        let ids: Vec<_> = self
+            .outputs
+            .as_object()
+            .into_iter()
+            .flat_map(|rows| rows.keys().cloned())
+            .collect();
         let mut all = serde_json::Map::new();
         for id in ids {
-            if self.outputs[&id]["name"].as_str().is_none() { continue; }
+            if self.outputs[&id]["name"].as_str().is_none() {
+                continue;
+            }
             let mut snapshot = self.panel_snapshot(&id);
             snapshot.as_object_mut().unwrap().remove("generation");
             snapshot.as_object_mut().unwrap().remove("revision");
@@ -84,7 +105,10 @@ impl State {
         let signature = json!({"outputs":all,"preferences":format!("{:?}",self.preferences)});
         if signature != self.panel_signature {
             self.panel_signature = signature;
-            self.panel_revision = self.panel_revision.checked_add(1).expect("panel revision exhausted");
+            self.panel_revision = self
+                .panel_revision
+                .checked_add(1)
+                .expect("panel revision exhausted");
             assert!(self.panel_revision <= 9_007_199_254_740_991);
             self.panel_pending = true;
             self.bus_wake.notify_one();
@@ -93,15 +117,27 @@ impl State {
 }
 
 fn fields(value: &Value, spec: &Value) -> bool {
-    spec.as_object().is_some_and(|spec| spec.iter().all(|(name, field)| {
-        let Some(value) = value.get(name) else { return false; };
-        field["type"].as_str().unwrap().split('|').any(|kind| match kind {
-            "string" => value.is_string(), "number" => value.is_number(),
-            "integer" => value.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
-            "boolean" => value.is_boolean(), "list" => value.is_array(),
-            "map" => value.is_object(), "null" => value.is_null(), _ => false,
+    spec.as_object().is_some_and(|spec| {
+        spec.iter().all(|(name, field)| {
+            let Some(value) = value.get(name) else {
+                return false;
+            };
+            field["type"]
+                .as_str()
+                .unwrap()
+                .split('|')
+                .any(|kind| match kind {
+                    "string" => value.is_string(),
+                    "number" => value.is_number(),
+                    "integer" => value.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
+                    "boolean" => value.is_boolean(),
+                    "list" => value.is_array(),
+                    "map" => value.is_object(),
+                    "null" => value.is_null(),
+                    _ => false,
+                })
         })
-    }))
+    })
 }
 
 pub(super) fn valid(value: &Value) -> bool {
@@ -111,15 +147,28 @@ pub(super) fn valid(value: &Value) -> bool {
         && value["panels"].as_object().is_some_and(|p| p.len() == 4)
         && EDGES.into_iter().all(|edge| {
             let row = &value["panels"][edge];
-            fields(row, &spec["panel"]) && row["output"] == value["output"] && row["edge"] == edge
+            fields(row, &spec["panel"])
+                && row["output"] == value["output"]
+                && row["edge"] == edge
                 && row["pages"].as_array().is_some_and(|pages| {
                     pages.iter().all(Value::is_string)
-                        && pages.iter().enumerate().all(|(i, p)| !pages[..i].contains(p))
-                        && if pages.is_empty() { row["page"].is_null() } else { pages.contains(&row["page"]) }
+                        && pages
+                            .iter()
+                            .enumerate()
+                            .all(|(i, p)| !pages[..i].contains(p))
+                        && if pages.is_empty() {
+                            row["page"].is_null()
+                        } else {
+                            pages.contains(&row["page"])
+                        }
                 })
-                && row["declared"].as_array().is_some_and(|pages| pages.iter().all(Value::is_string))
+                && row["declared"]
+                    .as_array()
+                    .is_some_and(|pages| pages.iter().all(Value::is_string))
                 && row["visible"] == (row["mapped"] == true && !row["page"].is_null())
-                && row["fraction"].as_f64().is_some_and(|f| (0.0..=1.0).contains(&f))
+                && row["fraction"]
+                    .as_f64()
+                    .is_some_and(|f| (0.0..=1.0).contains(&f))
         })
         && value["dialog"]["occupied"] == false
 }
@@ -130,8 +179,11 @@ mod tests {
 
     fn state() -> State {
         let mut state = State::new();
-        state.outputs = json!({"o_a":{"name":"a","default":false},"o_z":{"name":"z","default":true}});
-        state.contexts.insert(("a".into(), "bottom".into()), egui::Context::default());
+        state.outputs =
+            json!({"o_a":{"name":"a","default":false},"o_z":{"name":"z","default":true}});
+        state
+            .contexts
+            .insert(("a".into(), "bottom".into()), egui::Context::default());
         state
     }
 
@@ -139,7 +191,10 @@ mod tests {
     fn default_precedes_first_context_and_removed_output_is_refused() {
         let mut state = state();
         assert_eq!(state.resolve_output(None).as_deref(), Some("o_z"));
-        assert_eq!(state.resolve_output(Some("z")), state.resolve_output(Some("o_z")));
+        assert_eq!(
+            state.resolve_output(Some("z")),
+            state.resolve_output(Some("o_z"))
+        );
         state.outputs.as_object_mut().unwrap().remove("o_z");
         assert!(state.resolve_output(Some("o_z")).is_none());
         assert_eq!(state.resolve_output(None).as_deref(), Some("o_a"));
@@ -151,8 +206,12 @@ mod tests {
         state.observe_panels();
         let snapshot = state.panel_snapshot("o_z");
         assert!(valid(&snapshot));
-        for (pointer, bad) in [("/panels", json!([])), ("/revision", json!(1.5)),
-            ("/panels/left/output", json!("o_a")), ("/panels/left/page", json!("missing"))] {
+        for (pointer, bad) in [
+            ("/panels", json!([])),
+            ("/revision", json!(1.5)),
+            ("/panels/left/output", json!("o_a")),
+            ("/panels/left/page", json!("missing")),
+        ] {
             let mut changed = snapshot.clone();
             *changed.pointer_mut(pointer).unwrap() = bad;
             assert!(!valid(&changed), "{pointer}");
@@ -167,18 +226,34 @@ mod tests {
         state.input("z", "left", PanelInput::SetMode(PanelMode::Pinned));
         let pinned = state.panel_revision;
         assert!(pinned > original);
-        state.panel("z", "left").tick(Duration::from_millis(50)).unwrap();
+        state
+            .panel("z", "left")
+            .tick(Duration::from_millis(50))
+            .unwrap();
         state.observe_panels();
         let entering = state.panel_revision;
         state.panel_pending = false;
-        state.panel("z", "left").tick(Duration::from_millis(100)).unwrap();
+        state
+            .panel("z", "left")
+            .tick(Duration::from_millis(100))
+            .unwrap();
         state.observe_panels();
         assert_eq!(state.panel_revision, entering);
         assert!(!state.panel_pending);
-        state.input("z", "left", PanelInput::SetMode(PanelMode::Hidden));
+        state
+            .panel("z", "left")
+            .apply(
+                Duration::from_millis(100),
+                PanelInput::SetMode(PanelMode::Hidden),
+            )
+            .unwrap();
+        state.observe_panels();
         let hiding = state.panel_revision;
         state.panel_pending = false;
-        state.panel("z", "left").tick(Duration::from_secs(2)).unwrap();
+        state
+            .panel("z", "left")
+            .tick(Duration::from_secs(2))
+            .unwrap();
         state.observe_panels();
         assert!(state.panel_revision > hiding);
         assert!(state.panel_pending, "final mapped transition must publish");
