@@ -426,7 +426,9 @@ fn compile_flat_source_at(
     crate::colour::resolve_content(
         &mut colours.value,
         chrome.as_ref(),
-        style.as_ref().is_some_and(|s| s.widgets == crate::family::style::Widgets::Chrome),
+        style
+            .as_ref()
+            .is_some_and(|s| s.widgets == crate::family::style::Widgets::Chrome),
     );
     let mut provenance = dictionary_provenance(&colours.value, &mapping.value, origins);
     for (name, (_, rule)) in palette_origins {
@@ -1406,7 +1408,15 @@ fn dictionary_provenance(
         if name == "content" {
             provenance.insert(
                 DesignValueId::ColourPair(name.clone()),
-                authored("compiler.content".into(), vec!["dictionary.chrome.field".into(), "dictionary.chrome.text".into(), "dictionary.colours.pairs.muted".into(), "dictionary.colours.pairs.base".into()]),
+                authored(
+                    "compiler.content".into(),
+                    vec![
+                        "dictionary.chrome.field".into(),
+                        "dictionary.chrome.text".into(),
+                        "dictionary.colours.pairs.muted".into(),
+                        "dictionary.colours.pairs.base".into(),
+                    ],
+                ),
             );
             continue;
         }

@@ -23,7 +23,9 @@ fn document_adapter_swatches_equal_previous_field_in_every_context() {
     for scheme in design::Scheme::ALL {
         for mode in [design::Mode::Dark, design::Mode::Light] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
-                scheme, mode, ..Default::default()
+                scheme,
+                mode,
+                ..Default::default()
             });
             let old = toolkit::chrome::Chrome::for_theme(&theme).palette;
             let pair = &theme.dictionary().colours.pairs["content"];
@@ -37,7 +39,10 @@ fn document_adapter_swatches_equal_previous_field_in_every_context() {
             let light = toolkit::content::light_theme(&theme);
             assert_eq!(light.context().scheme, scheme);
             let paper = editor::Palette::from_theme(&light).background;
-            assert_eq!(paper, colour(light.dictionary().colours.pairs["content"].surface));
+            assert_eq!(
+                paper,
+                colour(light.dictionary().colours.pairs["content"].surface)
+            );
             let samples = [
                 ("Ced document", palette.background),
                 ("Markdown preview", palette.background),
@@ -53,8 +58,12 @@ fn document_adapter_swatches_equal_previous_field_in_every_context() {
                 .build_ui(move |ui| {
                     for (i, (_, c)) in samples.iter().enumerate() {
                         ui.painter().rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(i as f32 * 100., 0.), egui::vec2(100., 100.)),
-                            0., *c,
+                            egui::Rect::from_min_size(
+                                egui::pos2(i as f32 * 100., 0.),
+                                egui::vec2(100., 100.),
+                            ),
+                            0.,
+                            *c,
                         );
                     }
                 });
@@ -75,22 +84,33 @@ fn document_adapter_swatches_equal_previous_field_in_every_context() {
             }
         }
     }
-    assert!(failures.is_empty(), "content differs from previous field: {failures:?}");
+    assert!(
+        failures.is_empty(),
+        "content differs from previous field: {failures:?}"
+    );
 }
 
 #[test]
 fn custom_source_keeps_its_field_pair_for_content() {
     for mode in [design::Mode::Dark, design::Mode::Light] {
         let theme = toolkit::Theme::from_source_in(
-            "custom-content", design::EMBEDDED_DEFAULT_SOURCE,
-            design::DesignContext { scheme: design::Scheme::Breeze, mode, ..Default::default() },
-        ).unwrap();
+            "custom-content",
+            design::EMBEDDED_DEFAULT_SOURCE,
+            design::DesignContext {
+                scheme: design::Scheme::Breeze,
+                mode,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let p = toolkit::chrome::Chrome::for_theme(&theme).palette;
         let pair = &theme.dictionary().colours.pairs["content"];
         assert_eq!(colour(pair.surface), p.field);
         assert_eq!(colour(pair.foreground), p.text);
         let light = toolkit::content::light_theme(&theme);
-        assert_eq!(editor::Palette::from_theme(&light).background,
-            toolkit::chrome::Chrome::for_theme(&light).palette.field);
+        assert_eq!(
+            editor::Palette::from_theme(&light).background,
+            toolkit::chrome::Chrome::for_theme(&light).palette.field
+        );
     }
 }
