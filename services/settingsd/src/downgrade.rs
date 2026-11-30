@@ -263,7 +263,6 @@ fn check_candidate(bytes: &[u8], binding: &Binding) -> anyhow::Result<()> {
     let Stored::Format4(record) = Stored::parse(std::str::from_utf8(bytes)?)? else {
         anyhow::bail!("target requires format 4");
     };
-    anyhow::ensure!(record.format == format4::FORMAT, "target requires format 4");
     anyhow::ensure!(
         record.receipts.len() <= MAX_RECEIPTS,
         "target's total receipt limit {MAX_RECEIPTS} exceeded"
