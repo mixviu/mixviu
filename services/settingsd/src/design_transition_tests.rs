@@ -216,7 +216,9 @@ fn design_transition_legacy_fences_before_lock_restore_or_downgrade() {
     format5.interpretation_revision=0; format5.effective_map.clear(); format5.seal().unwrap();
     let five = String::from_utf8(encode(&format5).unwrap()).unwrap();
     revision_two(|| {
-        for (format,text) in [(4,legacy),(5,five.as_str())] {
+        for (format,text) in [(4,legacy),(5,five.as_str()),
+            (3,include_str!("../tests/fixtures/embedded-v0.1.2/desktop.conf.mix")),
+            (1,include_str!("../tests/fixtures/before-axes/desktop.conf.mix"))] {
             let root=tempfile::tempdir().unwrap();
             std::fs::write(root.path().join(PRIMARY),text).unwrap();
             std::fs::write(root.path().join(BACKUP),text).unwrap();

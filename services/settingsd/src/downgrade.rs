@@ -25,6 +25,19 @@
 use crate::format4::{self, Record};
 use crate::migration::KEPT;
 use crate::store::{self, Accepted, BACKUP, PRIMARY, Store, Stored, encode};
+
+#[cfg(test)]
+#[test]
+fn revision_two_fences_downgrade_before_lock_or_target_proof() {
+    let root = tempfile::tempdir().unwrap();
+    let binding = Binding { profile: "default".into(), instance: "example".into() };
+    crate::test_design::revision_two(|| {
+        let error = downgrade(root.path(), &binding, 4, false, |_,_| panic!("target proof must not run"))
+            .unwrap_err().to_string();
+        assert!(error.contains("format 4") && error.contains(store::BRIDGE_RELEASE));
+        assert!(!root.path().join(store::LOCK).exists());
+    });
+}
 use serde_json::{Value, json};
 use settings::*;
 use std::os::unix::fs::DirBuilderExt;

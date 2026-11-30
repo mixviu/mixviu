@@ -32,6 +32,7 @@ pub(crate) fn legacy_fence(format: u32) -> anyhow::Result<()> {
 fn registry_two() -> u32 {
     2
 }
+fn format_one() -> u32 { 1 }
 
 pub(crate) const PRIMARY: &str = "desktop.conf.mix";
 pub(crate) const BACKUP: &str = "desktop.previous.conf.mix";
@@ -899,7 +900,7 @@ impl Store {
         let bytes = read_bytes(open_in(&directory, PRIMARY, libc::O_RDONLY)?)?;
         #[derive(Deserialize)]
         struct Header {
-            #[serde(default)] format: u32,
+            #[serde(default = "format_one")] format: u32,
             #[serde(default = "registry_two")] registry_version: u32,
             #[serde(default)] interpretation_revision: u32,
         }
