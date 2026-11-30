@@ -11,9 +11,10 @@ backend, desktop, protocol and action placement arrive in
 Automatic mode lives in the registry-driven previews row; the duplicate auto
 toggle is removed. Dark and light have authored preview colours; other modes
 use a neutral swatch. Accent words come from describe's colour_or.words.
-Only the existing per-window light/dark mode control works offline, through
-the shared app-mode validator. Other axes report that the catalogue is
-unavailable until settings.describe succeeds. Each command description builds
+Named per-window light/dark choices remain available offline through the
+shared app-mode validator. Other named choices report that the catalogue is
+unavailable until settings.describe succeeds; null can still clear a local
+override to follow the session. Each command description builds
 fresh argument metadata, so an empty catalogue cannot retain old options.
 
 **ACCEPTED — 2026-11-07.** All gold features are ported. The final release
