@@ -355,7 +355,9 @@ pub enum Stored {
 impl Stored {
     fn needs_migration(&self) -> bool {
         match self {
-            Self::Current(record) => record.format != FORMAT || record.registry_version != registry::REGISTRY_VERSION,
+            Self::Current(record) => {
+                record.format != FORMAT || record.registry_version != registry::REGISTRY_VERSION
+            }
             Self::Format4(_) => true,
         }
     }
@@ -954,10 +956,13 @@ impl Store {
             !self.recovering,
             "store outcome unknown; restart/readback recovery required"
         );
-        anyhow::ensure!(current.format == FORMAT && next.format == FORMAT
-            && current.registry_version == registry::REGISTRY_VERSION
-            && next.registry_version == registry::REGISTRY_VERSION,
-            "store writes require migrated format {FORMAT} and current registry");
+        anyhow::ensure!(
+            current.format == FORMAT
+                && next.format == FORMAT
+                && current.registry_version == registry::REGISTRY_VERSION
+                && next.registry_version == registry::REGISTRY_VERSION,
+            "store writes require migrated format {FORMAT} and current registry"
+        );
         if let Err(error) = self.check_root() {
             self.recovering = true;
             return Err(error);

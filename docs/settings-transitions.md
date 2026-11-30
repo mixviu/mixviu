@@ -67,6 +67,30 @@ keep the migrated primary separately, and copy
 directory. Start the old binary: it reads the original format-5 seal. Do not
 start the new binary for rollback; it will migrate the restored copy again.
 
+### Backup migration and repeated rollback copies
+
+Registry migration verifies and migrates an intact older backup before replacing
+the primary, just as format-4 import does. Recovery also migrates an older backup
+before serving it; writes accept only the current format and registry. Legacy
+format-5 serialization always omits format-6 evidence fields, including on rebind.
+
+The first primary input keeps `desktop.format5.registry2.conf.mix` permanently.
+If a later migration has different input bytes, its copy is named
+`desktop.format5.registry2.to3.<source_digest>.conf.mix`, with the same stem for
+its `.migration.mx` report. This is deterministic from the registry interval and
+input byte digest. The first backup input uses the separate name
+`desktop.previous.format5.registry2.conf.mix`; different later backup inputs use
+`desktop.previous.format5.registry2.to3.<source_digest>.conf.mix`. Backup migration
+and recovery cannot replace the primary's rollback copy.
+
+For the original rollback, use the fixed primary name above. To undo a later
+migration, select its report by source_digest and restore the matching digest-named
+copy (or the fixed name when that migration reused the identical first input).
+For recovery from a legacy backup, use the matching `desktop.previous` copy.
+Always stop settingsd, preserve the current primary separately, copy the selected
+kept file to `desktop.conf.mix`, and start the old binary. Kept store bytes are
+never overwritten; an interrupted migration reuses its identical input copy.
+
 ## Format 6 interpretation evidence
 
 Format 6 seals `registry_version`, `interpretation_revision` and the full
