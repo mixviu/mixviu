@@ -112,6 +112,9 @@ fn described_surface($s,$surface)
         if $look.paths[$axis]==nil then continue end
         $meta=$look.definition($s.catalog,$axis)
         $command.args[$axis].registry=if $meta.kind==nil then nil else $meta end
+        if $meta.known_values!=nil then
+          $command.args[$axis]=merge($command.args[$axis],{type:"string",known_values:$meta.known_values,unknown:$meta.unknown})
+        end
       end
       $surface.commands[$i]=$command
     end
