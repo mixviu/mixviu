@@ -57,6 +57,8 @@ as `old`, with `new: null`. Explicit untouched choices produce no entries.
 `sources` records `embedded_rewritten: false`, `appearance_rewritten: false`
 and `resolution_changed`. The accepted receipt's operation id names the
 registry interval and revision; its request digest identifies the kept bytes.
+`resolution_changed` compares the entire effective map, including framing
+requests; it is not limited to source compilation or source-text changes.
 
 New binaries refuse a newer registry before considering backup restoration,
 naming both stored and supported registry versions. Already shipped format-5
@@ -66,6 +68,33 @@ keep the migrated primary separately, and copy
 `desktop.format5.registry2.conf.mix` to `desktop.conf.mix` in the profile
 directory. Start the old binary: it reads the original format-5 seal. Do not
 start the new binary for rollback; it will migrate the restored copy again.
+
+### Backup migration and repeated rollback copies
+
+Registry migration verifies and migrates an intact older backup before replacing
+the primary, just as format-4 import does. Recovery also migrates an older backup
+before serving it; writes accept only the current format and registry. Legacy
+format-5 serialization always omits format-6 evidence fields, including on rebind.
+
+The first primary input keeps `desktop.format5.registry2.conf.mix` permanently.
+If a later migration has different input bytes, its copy is named
+`desktop.format5.registry2.to3.<source_digest>.conf.mix`, with the same stem for
+its `.migration.mx` report. This is deterministic from the registry interval and
+input byte digest. The first backup input uses the separate name
+`desktop.previous.format5.registry2.conf.mix`; different later backup inputs use
+`desktop.previous.format5.registry2.to3.<source_digest>.conf.mix`. Backup migration
+and recovery cannot replace the primary's rollback copy.
+An older typed backup is likewise kept as `desktop.previous.format4.conf.mix`
+(or its actual older format number), with different later inputs named
+`desktop.previous.format4.to6.<source_digest>.conf.mix` before conversion.
+
+For the original rollback, use the fixed primary name above. To undo a later
+migration, select its report by source_digest and restore the matching digest-named
+copy (or the fixed name when that migration reused the identical first input).
+For recovery from a legacy backup, use the matching `desktop.previous` copy.
+Always stop settingsd, preserve the current primary separately, copy the selected
+kept file to `desktop.conf.mix`, and start the old binary. Kept store bytes are
+never overwritten; an interrupted migration reuses its identical input copy.
 
 ## Format 6 interpretation evidence
 
@@ -77,6 +106,8 @@ when compiler semantics change. Fresh records and migrations write the current
 compiler's map after verifying the old seal. Authority and mirror readers check
 the stored map's digest as well as the content seal and re-derived interpretation.
 A different interpretation revision refuses with both revision numbers.
+Format 5 never stored an interpretation revision: a diagnostic showing stored
+revision 0 for that legacy format means unknown metadata, not a compiler release.
 Design transitions and historical design recomputation follow separately.
 Compiled `DesignProvenance` is in-memory evidence without serde support; no
 older compiled-provenance artifact is deserialised. Persisted design read

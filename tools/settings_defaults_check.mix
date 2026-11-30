@@ -34,4 +34,5 @@ for $file in glob("apps/prefs/*-test.mix")
   print({script:$file,argv:$argv,result:$r})
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
+if contains(args(),"--core-only") then exit(0) end
 checked(["cargo","test","--locked","-p","lib-viu","-p","viu","-p","portald","-p","theme","-p","toolkit","-p","editor","-p","decor","-p","comp-model","-p","testkit","-p","comp-service","-p","mixd","--all-targets"])

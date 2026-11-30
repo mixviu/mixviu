@@ -156,6 +156,8 @@ pub fn resolve(
 /// Validation-free internal migration primitive, public only for settingsd's
 /// cross-crate historical seal check. Never use for normal reads or writes:
 /// callers must first authenticate content and then verify the effective digest.
+/// NEVER call this before content-seal verification, even for a dry run or
+/// recovery: historical defaults do not authenticate the authored input.
 #[doc(hidden)]
 pub fn resolve_interpreted(
     values: &Values,
