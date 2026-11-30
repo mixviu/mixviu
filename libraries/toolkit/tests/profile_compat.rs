@@ -40,6 +40,13 @@ mod publication;
 #[path = "../../../services/settingsd/src/contract.rs"]
 mod contract;
 
+#[allow(
+    dead_code,
+    reason = "revision-2 support used by the following authority PR"
+)]
+#[path = "../../../services/settingsd/src/test_design.rs"]
+mod test_design;
+
 #[test]
 fn a_copied_sealed_profile_keeps_its_format_and_digests() {
     let source = include_str!("../../design/tests/fixtures/sealed-profile.conf.mix");
