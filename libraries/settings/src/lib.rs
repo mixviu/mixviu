@@ -42,3 +42,5 @@ pub fn digest<T: serde::Serialize>(value: &T) -> Result<String, serde_json::Erro
 pub fn source_digest(source: &str) -> String {
     blake3::hash(source.as_bytes()).to_hex().to_string()
 }
+
+pub mod design_transition;
