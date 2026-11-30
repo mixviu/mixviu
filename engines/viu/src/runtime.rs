@@ -1513,7 +1513,14 @@ mod idle_tests {
         .unwrap();
         assert!(state.lock().unwrap().look.is_none());
         release.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async {
+        // The fake authority answers serially, so every retry queued behind
+        // the held first read misses its one-second deadline and the backoff
+        // (settings::follow::RETRY_FIRST, doubling) keeps growing until the
+        // release. How many doublings that is depends on wall-clock time, so
+        // under a loaded test pool the next retry can be more than 3 s away
+        // (gated #350 candidate, 2026-11-30). Allow for 4 s of backoff plus a
+        // 1 s read, with margin; the assertions below are unchanged.
+        tokio::time::timeout(Duration::from_secs(12), async {
             while state.lock().unwrap().look.is_none() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
