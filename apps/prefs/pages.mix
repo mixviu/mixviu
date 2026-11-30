@@ -4,8 +4,10 @@
 $n=require("navigation.mix")
 $custom=require("custom.mix")
 $gallery=require("gallery.mix")
+$panel=require("panel.mix")
 fn described_choices($s,$key)
   $meta=filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}
+  if $panel.supports($key) then $meta=merge($panel.definition($key),{label:"settings-shell-panels-top-"..split($key,".")[3]}) end
   $choices=map($meta.variants ?? $meta.known_values ?? [],fn($v)={value:$v,label:$n.labels[$meta.label.."-"..replace(to_string($v),"_","-")] ?? to_string($v)})
   if $key=="appearance.style" and $meta.kind!=nil then $choices=concat([{value:nil,label:$n.text_for("look-style-own")}],$choices) end
   return $choices

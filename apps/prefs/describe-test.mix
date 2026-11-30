@@ -13,6 +13,8 @@ for $axis in keys($look.paths)
   if not deep_eq($look.options($catalog,$axis),$expected) then raise("OPTIONS",$axis.." differs from describe") end
 end
 if not contains($look.options($catalog,"mode"),"auto") then raise("MODE","Automatic mode missing") end
+$panel=require("panel.mix")
+if not deep_eq(map($pages.described_choices({catalog:$catalog},"shell.panels.top.edge"),fn($c)=$c.value),$panel.definition("shell.panels.top.edge").variants) then raise("SCENE","Scene-owned Panel options must keep their owner schema") end
 -- Simulate a future registry entry without a translation or app change.
 for $i=0 to len($catalog)-1
   if $catalog[$i].path=="appearance.mode" then $catalog[$i].variants=concat($catalog[$i].variants,["future-mode"]) end
