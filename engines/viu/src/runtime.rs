@@ -863,9 +863,14 @@ async fn worker_connected(
             headers.insert("name".into(), format!("{service}.panel.changed"));
             headers.insert("retain".into(), "false".into());
             let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
-            if let Err(error) = client
+            let failure = match client
                 .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
                 .await {
+                Ok((0, _, _)) => None,
+                Ok((rc, body, _)) => Some(format!("rc={rc}: {body}")),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(error) = failure {
                 eprintln!("{service}: panel notice publish failed: {error}");
                 // Preserve any newer mutation too; rebuild the hint next tick.
                 state.lock().unwrap().panel_pending = true;
