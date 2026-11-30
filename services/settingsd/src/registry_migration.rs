@@ -145,15 +145,6 @@ pub(crate) fn report_digest(report: &impl serde::Serialize) -> anyhow::Result<St
         report,
     )?)?))
 }
-pub(crate) fn preserve(
-    store: &Store,
-    record: &Accepted,
-    text: &str,
-    report: &Value,
-    name: &str,
-) -> anyhow::Result<()> {
-    preserve_with(store, record, text, report, name, &mut || Ok(()))
-}
 pub(crate) fn preserve_with(
     store: &Store,
     record: &Accepted,

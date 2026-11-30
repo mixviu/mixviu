@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Total structural comparison, after the stored content and map seals verify.
-use design::transitions::{Operation, Transition};
+#[cfg(test)]
+use design::transitions::Operation;
+use design::transitions::Transition;
 use serde_json::Value;
 use settings::Effective;
 use std::collections::BTreeMap;
