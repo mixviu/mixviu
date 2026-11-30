@@ -18,12 +18,15 @@ on job.run
     send "settingsd" "settings.apply" body=$a.request timeout=8
     reply(if $rc==0 then 0 elif $rc<0 then 20 else 10 end,json_encode({op:"write",peer_rc:$rc,answer:$reply ?? {message:to_string($result)}}))
   else
-    send "settingsd" "settings.describe" body={} timeout=5
-    if $rc!=0 then reply(10,json_encode({op:"read",stage:"describe",peer_rc:$rc,answer:$reply ?? {message:to_string($result)}}));return end
-    $catalog=$reply
     send "settingsd" "settings.get" body={binding:$a.binding,view:"values"} timeout=5
     if $rc!=0 then reply(10,json_encode({op:"read",stage:"get",peer_rc:$rc,answer:$reply ?? {message:to_string($result)}}));return end
     $read=$reply
+    $catalog={keys:$a.catalog ?? []}
+    if len($catalog.keys)==0 or $a.incarnation!=$read.incarnation then
+      send "settingsd" "settings.describe" body={} timeout=5
+      if $rc!=0 then reply(10,json_encode({op:"read",stage:"describe",peer_rc:$rc,answer:$reply ?? {message:to_string($result)}}));return end
+      $catalog=$reply
+    end
     send "settingsd" "settings.status" body={binding:$a.binding} timeout=5
     if $rc!=0 then reply(10,json_encode({op:"read",stage:"status",peer_rc:$rc,answer:$reply ?? {message:to_string($result)}}));return end
     reply(0,json_encode({op:"read",catalog:$catalog,read:$read,status:$reply}))
