@@ -8,13 +8,13 @@ mod fullscreen_security;
 mod osd;
 #[path = "support/owned_bus.rs"]
 mod owned_bus;
+#[cfg(feature = "compositor-fixtures")]
+#[path = "support/panel_snapshot.rs"]
+mod panel_snapshot;
 #[path = "support/pattern.rs"]
 mod pattern;
 #[path = "support/process.rs"]
 mod process;
-#[cfg(feature = "compositor-fixtures")]
-#[path = "support/panel_snapshot.rs"]
-mod panel_snapshot;
 #[path = "support/window_motion.rs"]
 mod window_motion;
 #[path = "support/window_motion_retention.rs"]

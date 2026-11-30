@@ -19,9 +19,14 @@ if $config.bus == nil then
   $bus = $pb.start({dir:$root .. "/bus",name:"panel-snapshot",noded:$noded})
   write_file($root .. "/bus.json", json_encode($bus))
   $config.bus = $bus
+  $local_env = $pb.client_env($bus)
+  -- shell is a node-local authority; the helper's legacy TCP URL cannot
+  -- register it. Use the Unix endpoint already created by private_bus.mix.
+  $local_env.MIX_NODED_URL = "unix://" .. $bus.dir .. "/run/noded/bus.sock"
+  $local_env.QUOIN_SNAPSHOT_TEST = json_encode($config)
   try
     $r = run_argv([$mix,"--serve",script_path(),"--name","panel-snapshot-gate"],
-      {timeout:100,stdout:"inherit",stderr:"inherit",env:{QUOIN_SNAPSHOT_TEST:json_encode($config)}})
+      {timeout:100,stdout:"inherit",stderr:"inherit",env:$local_env})
     print("MANAGED_HARNESS_CHILD_RC=" .. $r.exit_code)
   finally
     $pb.stop($bus)
@@ -31,8 +36,9 @@ end
 $bus = $config.bus
 $children = {}
 $notices = []
+$outcome = {value:nil}
 $closing = false
-$vars = merge($pb.client_env($bus), {HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
+$vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
   WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
   SCENES_TEMPLATES:$repo .. "/share/scenes",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0"})
@@ -49,19 +55,21 @@ fn start_child($name, $argv)
 end
 fn rpc($target, $command, $body = {})
   send $target $command body=json_encode($body) timeout=3
-  if $rc != 0 then raise("PANEL_LIVE_RPC", $target .. " " .. $command .. " rc=" .. to_string($rc) .. " " .. to_string($result)) end
+  if $rc != 0 then raise("PANEL_LIVE_RPC", $target .. " " .. $command .. " rc=" .. to_string($rc) .. " " .. to_string($result), {target:$target,command:$command,rc:$rc,reply:$result}) end
   return type($result) == "string" ? json_parse($result) : $result
 end
 fn ready($target, $command)
   $until = monotonic() + 15
+  $last = nil
   while monotonic() < $until
     try
       return rpc($target, $command)
-    catch $ignored
+    catch $why
+      $last = $why
       sleep(0.05)
     end
   end
-  raise("PANEL_LIVE", "readiness deadline: " .. $target)
+  raise("PANEL_LIVE", "readiness deadline: " .. $target .. "; last reply: " .. to_string($last))
 end
 fn wait_notice($snapshot, $trigger)
   $until = monotonic() + 5
@@ -202,14 +210,14 @@ on snapshot.run async
     check(len(keys(load_data($root .. "/config/mix/scenes/state.conf.mix").recovery)) == 0, "close retained recovery state")
     rpc("scenes", "scenes.open", {name:"launcher"})
     wait_popup("launcher", "left", true, "pinned")
-    return {ok:true}
+    $outcome.value = {ok:true}
   catch $message, $error
-    return {ok:false,message:$message,error:$error}
+    $outcome.value = {ok:false,message:$message,error:$error}
   end
 end
 on snapshot.run
-  print("LIVE_RESULT " .. json_encode($event.args))
-  finish($event.args.ok == true ? 0 : 1)
+  print("LIVE_RESULT " .. json_encode($outcome.value))
+  finish(($outcome.value ?? {}).ok == true ? 0 : 1)
 end
 subscribe("shell.panel.changed")
 task_start("snapshot.run", "{}")
