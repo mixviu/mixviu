@@ -46,6 +46,7 @@ fn menu_alpha(ctx: &egui::Context) -> u8 {
 
 #[test]
 fn native_and_mix_menu_press_fade_and_hover_timing() {
+    let mut timing_ok = true;
     for mix in [false, true] {
         for reduced in [false, true] {
             let ctx = egui::Context::default();
@@ -111,10 +112,10 @@ fn native_and_mix_menu_press_fade_and_hover_timing() {
             println!(
                 "MENU_PATH mix={mix} reduced={reduced} visible_frame={first:?} opaque_frame={opaque:?} hover_frames=0"
             );
-            assert_eq!(first, Some(0));
-            assert!(opaque.unwrap() <= if reduced { 0 } else { 5 });
+            timing_ok &= first == Some(0) && opaque.unwrap() <= if reduced { 0 } else { 5 };
         }
     }
+    assert!(timing_ok, "menus must paint on press and finish by 80 ms (immediately with reduced motion)");
 }
 
 #[test]
