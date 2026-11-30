@@ -1947,7 +1947,7 @@ end
 
 fn validate_panel_snapshot($s, $snapshot)
   $spec = json_parse(read_file($s.io.panel_contract ?? ($s.templates .. "/panel-snapshot.json")))
-  if not panel_fields($snapshot, $spec.snapshot) or $snapshot.generation == "" or len(keys($snapshot.panels)) != 4 then
+  if not panel_fields($snapshot, $spec.snapshot) or $snapshot.generation == "" or len(keys($snapshot.panels)) != 4 or $snapshot.dialog.occupied != false then
     fail("SCENES_SNAPSHOT", "missing or malformed panel snapshot", {})
   end
   for $edge in $EDGES

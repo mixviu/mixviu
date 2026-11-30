@@ -73,14 +73,21 @@ try
   $s = $loader.panel_snapshot($s)
   check($s.panel_output == "o_other" and $s.open == nil and len(keys($s.desired.recovery)) == 0, "removed output discards the old pin and its recovery")
 
-  $control.snapshot.panels = []
-  $caught = nil
-  try
-    $ignored = $loader.panel_snapshot($s)
-  catch $message, $error
-    $caught = $error.code
+  for $case in ["list", "revision", "output", "page", "dialog"]
+    $control.snapshot = snapshot("B", 4, "o_other")
+    if $case == "list" then $control.snapshot.panels = [] end
+    if $case == "revision" then $control.snapshot.revision = 4.5 end
+    if $case == "output" then $control.snapshot.panels.left.output = "another" end
+    if $case == "page" then $control.snapshot.panels.left.page = "absent" end
+    if $case == "dialog" then $control.snapshot.dialog = {} end
+    $caught = nil
+    try
+      $ignored = $loader.panel_snapshot($s)
+    catch $message, $error
+      $caught = $error.code
+    end
+    check($caught == "SCENES_SNAPSHOT", "malformed " .. $case .. " snapshot is refused")
   end
-  check($caught == "SCENES_SNAPSHOT", "original panels-list regression is refused")
   print("PASS panel snapshot fence: read versions, restart, stale notices, output loss, bounded retry, malformed map")
 finally
   remove_dir($root)
