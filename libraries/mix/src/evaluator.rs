@@ -20526,13 +20526,14 @@ mod local_task_tests {
                 on idle async
                 end
                 fn init()
-                  global $n
                   task_start("idle", "{}")
-                  $n = $n + 1
+                  global $n = $n + 1
                 end
                 init()
                 if $n != 2 then raise("TEST", "wrong global frame") end
             "#).await.unwrap();
+            assert!(eval.scope.variable_names().iter().any(|k| k == "n"));
+            assert!(eval.scope.all_variables().iter().any(|(k, v)| k == "n" && *v == Value::Number(2.0)));
             settle(&eval).await;
         });
     }
