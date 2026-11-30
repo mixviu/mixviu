@@ -12,6 +12,10 @@ if contains(args(),"--fmt") then
   print(run_argv(["git","checkout","-q","--","."]))
   exit(0)
 end
+if contains(args(),"--headless") then
+  check(["cargo","test","--locked","-p","headless","--all-targets"],{})
+  exit(0)
+end
 check(["cargo","test","--locked","-p","lib-viu","--test","app_mode","--","--nocapture"],{})
 check(["cargo","test","--locked","-p","lib-viu","--test","prefs_parity","--","--nocapture"],{})
 for $path in glob("apps/prefs/*-test.mix")
@@ -34,4 +38,5 @@ end
 check(["cargo","clippy","--locked","-p","design","-p","lib-viu","--all-targets"],{})
 check(["mix","tools/foreign_gate.mix"],{})
 check(["cargo","test","--locked","-p","design","-p","lib-viu","--all-targets"],{})
+check(["cargo","test","--locked","-p","headless","--all-targets"],{})
 check(["cargo","test","--locked","-p","theme","-p","toolkit","-p","settings","-p","settingsd","-p","editor","-p","portald","-p","comp-model","-p","testkit","-p","decor","-p","viu","-p","viu-gallery","--all-targets"],{})
