@@ -60,9 +60,11 @@ pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<ValidatedChain<
             ));
         }
     }
-    Ok(ValidatedChain { steps: (from..to)
-        .map(|revision| table.iter().find(|step| step.from == revision).unwrap())
-        .collect() })
+    Ok(ValidatedChain {
+        steps: (from..to)
+            .map(|revision| table.iter().find(|step| step.from == revision).unwrap())
+            .collect(),
+    })
 }
 
 #[cfg(test)]
@@ -90,11 +92,34 @@ mod tests {
     }
     #[test]
     fn invalid_maps_repeated_paths_and_max_revision_refuse() {
-        let add = |map| Operation::Add { map, role: "window_border" };
+        let add = |map| Operation::Add {
+            map,
+            role: "window_border",
+        };
         for operations in [vec![add("invalid")], vec![add("pairs"), add("pairs")]] {
-            assert!(chain(1, 2, &[Transition { from: 1, operations }]).is_err());
+            assert!(
+                chain(
+                    1,
+                    2,
+                    &[Transition {
+                        from: 1,
+                        operations
+                    }]
+                )
+                .is_err()
+            );
         }
-        assert!(chain(1, u32::MAX, &[Transition { from: u32::MAX, operations: vec![] }]).is_err());
+        assert!(
+            chain(
+                1,
+                u32::MAX,
+                &[Transition {
+                    from: u32::MAX,
+                    operations: vec![]
+                }]
+            )
+            .is_err()
+        );
         assert!(chain(1, u32::MAX, &[]).is_err());
     }
 }
