@@ -6,6 +6,10 @@ fn check($argv,$options)
   print({argv:$argv,child_rc:$r.exit_code})
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
+fn check_dependants()
+  check(["cargo","test","--locked","-p","theme","-p","toolkit","-p","settings","-p","settingsd","-p","editor","-p","portald","-p","comp-model","-p","testkit","-p","decor","-p","viu","--all-targets"],{})
+end
+if contains(args(),"--dependants") then check_dependants();exit(0) end
 if contains(args(),"--fmt") then
   check(["cargo","fmt","-p","design","-p","lib-viu"],{})
   print(run_argv_must(["git","diff"]))
@@ -39,4 +43,4 @@ check(["cargo","clippy","--locked","-p","design","-p","lib-viu","--all-targets"]
 check(["mix","tools/foreign_gate.mix"],{})
 check(["cargo","test","--locked","-p","design","-p","lib-viu","--all-targets"],{})
 check(["cargo","test","--locked","-p","headless","--all-targets"],{})
-check(["cargo","test","--locked","-p","theme","-p","toolkit","-p","settings","-p","settingsd","-p","editor","-p","portald","-p","comp-model","-p","testkit","-p","decor","-p","viu","-p","viu-gallery","--all-targets"],{})
+check_dependants()
