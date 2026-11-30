@@ -20477,6 +20477,23 @@ mod local_task_tests {
     use super::*;
 
     #[test]
+    fn module_sleep_defers_queued_event_until_caller_resumes() {
+        run(async {
+            tokio::time::pause();
+            let path = std::env::temp_dir().join(format!("promotion-sleep-{}.mix", std::process::id()));
+            std::fs::write(&path, "sleep(0.01)\nreturn 42\n").unwrap();
+            let mut eval = Evaluator::new();
+            eval.execute_script_source("$hits = 0\non proc.exited\n global $hits\n $hits = $hits + 1\nend").await.unwrap();
+            eval.globals.borrow().native_events.queue.child(serde_json::json!({"pid": 42}));
+            let source = format!("$m = require({})", serde_json::to_string(path.to_str().unwrap()).unwrap());
+            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source)).catch_unwind().await;
+            std::fs::remove_file(path).unwrap();
+            result.unwrap().unwrap();
+            eval.execute_script_source("if $m != 42 or $hits != 0 then raise(\"TEST\", \"module pumped event\") end\nsleep(0.01)\nif $hits != 1 then raise(\"TEST\", \"queued event lost\") end").await.unwrap();
+        });
+    }
+
+    #[test]
     fn promotion_probe_module_top_level_dispatch() {
         run(async {
             let path =
