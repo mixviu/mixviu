@@ -3696,11 +3696,11 @@ fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
 }
 
 #[cfg(test)]
-#[path = "view_motion_identity_tests.rs"]
-mod motion_identity_tests;
-#[cfg(test)]
 #[path = "view_menu_timing_tests.rs"]
 mod menu_timing_tests;
+#[cfg(test)]
+#[path = "view_motion_identity_tests.rs"]
+mod motion_identity_tests;
 
 #[cfg(test)]
 #[path = "view_binding_tests.rs"]

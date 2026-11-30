@@ -72,8 +72,14 @@ fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
         !data.values.contains_key("appearance.mode"),
         "dark is the default"
     );
-    assert_eq!(data.values["appearance.style"], "own", "legacy null keeps the scheme's style");
-    assert_eq!(data.values["window.decorations"], "auto", "legacy auto remains explicit");
+    assert_eq!(
+        data.values["appearance.style"], "own",
+        "legacy null keeps the scheme's style"
+    );
+    assert_eq!(
+        data.values["window.decorations"], "auto",
+        "legacy auto remains explicit"
+    );
     assert_eq!(data.values["appearance.roundness"], "square", "plain (F2)");
     assert_eq!(data.format, FORMAT);
     assert!(!data.values.contains_key("window.style"));

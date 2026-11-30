@@ -962,7 +962,13 @@ fn v2_only_values_block_the_reverse_conversion() {
     // A fresh v2 profile draws the derived scheme, which format 4 cannot.
     let fresh = reverse(&Values::new());
     // Format 4 cannot express mixos or Breeze with independent round radii.
-    assert_eq!(fresh.blocking, vec!["appearance.roundness".to_owned(), "appearance.scheme".to_owned()]);
+    assert_eq!(
+        fresh.blocking,
+        vec![
+            "appearance.roundness".to_owned(),
+            "appearance.scheme".to_owned()
+        ]
+    );
     assert_eq!(fresh.desktop.appearance.scheme, "mixos");
     // Auto projects to the mode it resolves to.
     let auto = registry::apply(
