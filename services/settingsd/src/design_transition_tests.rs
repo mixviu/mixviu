@@ -40,10 +40,7 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
     revision_two(|| {
         let preview = crate::migration::dry_run(root.path(), &record.binding, None).unwrap();
         assert_eq!(preview["status"], "would_migrate");
-        assert_eq!(
-            contents(&root, PRIMARY),
-            text
-        );
+        assert_eq!(contents(&root, PRIMARY), text);
         let (writer, next) = Store::open(root.path(), &record.binding).unwrap();
         assert!(writer.migrated);
         assert_eq!(next.interpretation_revision, 2);
@@ -53,10 +50,7 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         assert_eq!(next.embedded_source, record.embedded_source);
         assert_eq!(next.effective_map, next.effective().unwrap());
         let kept = "desktop.format6.registry3.design1-2.conf.mix";
-        assert_eq!(
-            bytes(&root, kept),
-            text.as_bytes()
-        );
+        assert_eq!(bytes(&root, kept), text.as_bytes());
         let report_bytes = contents(&root, "desktop.format6.registry3.design1-2.migration.mx");
         let report: Value = strict::from_str(&report_bytes).unwrap();
         assert_eq!(
@@ -177,10 +171,7 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
                 }),
                 "{error}"
             );
-            assert_eq!(
-                contents(&root, PRIMARY),
-                text
-            );
+            assert_eq!(contents(&root, PRIMARY), text);
             assert!(
                 !root
                     .path()
@@ -238,16 +229,13 @@ fn design_transition_crash_cuts_resume_idempotently() {
             );
             drop(store);
             if cut < 4 {
-                assert_eq!(
-                    contents(&root, PRIMARY),
-                    text
-                );
+                assert_eq!(contents(&root, PRIMARY), text);
             }
             let (_, accepted) = Store::open(root.path(), &record.binding).unwrap();
             assert_eq!(accepted.interpretation_revision, 2);
             assert_eq!(accepted.receipts.len(), record.receipts.len() + 1);
             assert_eq!(
-                bytes(&root,"desktop.format6.registry3.design1-2.conf.mix"),
+                bytes(&root, "desktop.format6.registry3.design1-2.conf.mix"),
                 text.as_bytes()
             );
         });
@@ -288,9 +276,7 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
             );
         }
         let internal = next.receipts.last().unwrap().clone();
-        authority
-            .apply(request(&next,"user-next"))
-            .unwrap();
+        authority.apply(request(&next, "user-next")).unwrap();
         assert!(authority.accepted.receipts.contains(&internal));
         assert_eq!(authority.accepted.receipts.len(), MAX_RECEIPTS + 1);
     });
@@ -341,10 +327,7 @@ fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
             .unwrap()
             .to_string();
         assert!(error.contains("limit"), "{error}");
-        assert_eq!(
-            contents(&root, PRIMARY),
-            text
-        );
+        assert_eq!(contents(&root, PRIMARY), text);
         assert!(
             !root
                 .path()
@@ -410,17 +393,16 @@ fn design_transition_legacy_fences_before_lock_restore_or_downgrade() {
                 "{error}"
             );
             assert!(Stored::parse(text).is_err());
-            assert!(Store::seed(root.path(), format5.binding.clone(), true)
-                .err().unwrap().to_string().contains(store::BRIDGE_RELEASE));
+            assert!(
+                Store::seed(root.path(), format5.binding.clone(), true)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains(store::BRIDGE_RELEASE)
+            );
             assert!(!root.path().join(store::LOCK).exists());
-            assert_eq!(
-                contents(&root, PRIMARY),
-                text
-            );
-            assert_eq!(
-                contents(&root, BACKUP),
-                text
-            );
+            assert_eq!(contents(&root, PRIMARY), text);
+            assert_eq!(contents(&root, BACKUP), text);
         }
     });
 }
