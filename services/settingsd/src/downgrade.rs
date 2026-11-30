@@ -92,7 +92,8 @@ pub fn downgrade(
     anyhow::ensure!(
         to > 5 || crate::design_transition::revision() <= 1,
         "downgrade to format {to} is unavailable at interpretation revision {}; restore the gold snapshot with its matching binary (bridge release {})",
-        crate::design_transition::revision(), store::BRIDGE_RELEASE
+        crate::design_transition::revision(),
+        store::BRIDGE_RELEASE
     );
     anyhow::ensure!(
         to == format4::FORMAT,

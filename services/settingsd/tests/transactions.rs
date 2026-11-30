@@ -418,8 +418,15 @@ fn missing_primary_with_backup_requires_visible_recovery() {
     drop(state);
     let path = dir.path().join("desktop.conf.mix");
     std::fs::remove_file(&path).unwrap();
-    let error = Store::open(dir.path(), &binding()).err().unwrap().to_string();
-    assert!(error.contains("accepted primary unavailable") && error.contains("explicit recovery required"), "lost-primary diagnostic: {error}");
+    let error = Store::open(dir.path(), &binding())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("accepted primary unavailable")
+            && error.contains("explicit recovery required"),
+        "lost-primary diagnostic: {error}"
+    );
     assert!(!path.exists());
     assert!(dir.path().join("desktop.previous.conf.mix").exists());
 }

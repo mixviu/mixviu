@@ -705,7 +705,9 @@ impl Store {
         // Loss/unmount of an established primary must be visible even when an
         // old backup exists. Corrupt present documents have the recovery path.
         let primary = open_in(&store.directory, PRIMARY, libc::O_RDONLY).map_err(|e| {
-            anyhow::anyhow!("accepted primary unavailable (lost or unreadable); explicit recovery required: {e}")
+            anyhow::anyhow!(
+                "accepted primary unavailable (lost or unreadable); explicit recovery required: {e}"
+            )
         })?;
         let bytes = read_bytes(primary)?;
         let text = std::str::from_utf8(&bytes);

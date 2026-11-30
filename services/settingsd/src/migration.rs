@@ -150,7 +150,10 @@ pub(crate) fn on_open(
 /// Old schema-1 reports included a final seal. Keep them as opaque history.
 fn keep_report(store: &Store, bytes: &[u8]) -> anyhow::Result<()> {
     let name = if store.exists(RECORD)? && store.read(RECORD)? != bytes {
-        format!("migration.report-{}.mx", source_digest(std::str::from_utf8(bytes)?))
+        format!(
+            "migration.report-{}.mx",
+            source_digest(std::str::from_utf8(bytes)?)
+        )
     } else {
         RECORD.into()
     };
