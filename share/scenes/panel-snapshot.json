@@ -9,7 +9,10 @@
     "revision": {"type": "integer", "meaning": "Global state revision within generation"},
     "output": {"type": "string", "meaning": "Resolved compositor stable output id; every edge row has this same id"},
     "panels": {"type": "map", "meaning": "Exactly four edge rows described by panel"},
-    "dialog": {"type": "map", "meaning": "Truthful idle seat: occupied=false; no scene or presenter claimed"}
+    "dialog": {"type": "map", "meaning": "Seat described by dialog_seat. This native host always reports occupied=false and claims no scene or presenter"}
+  },
+  "dialog_seat": {
+    "occupied": {"type": "boolean", "meaning": "Whether the seat has a holder. Always false in this native host; legacy presenting hosts may report true with their existing scene/visible fields"}
   },
   "panel": {
     "output": {"type": "string", "meaning": "Same resolved id as snapshot"},

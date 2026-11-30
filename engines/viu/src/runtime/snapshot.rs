@@ -170,6 +170,7 @@ pub(super) fn valid(value: &Value) -> bool {
                     .as_f64()
                     .is_some_and(|f| (0.0..=1.0).contains(&f))
         })
+        && fields(&value["dialog"], &spec["dialog_seat"])
         && value["dialog"]["occupied"] == false
 }
 

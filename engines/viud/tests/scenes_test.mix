@@ -40,7 +40,7 @@ fn fixture_snapshot()
     $panels[$edge] = $row
   end
   return {output:"o_test_1",generation:to_string($host_state.generation ?? 99),revision:$host_state.rev,
-    panels:$panels,dialog:$host_state.dialog ?? {occupied:false}}
+    panels:$panels,dialog:$host_state.dialog == nil ? {occupied:false} : merge($host_state.dialog,{occupied:true})}
 end
 fn rpc($host, $command, $body)
   record($command, $body)

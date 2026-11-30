@@ -34,7 +34,7 @@ fn snapshot()
     $panels[$edge].fraction = $panels[$edge].visible ? 1 : 0
     $panels[$edge].presented_px = $panels[$edge].width_px
   end
-  return {output:"FAKE-1",generation:$st.generation, revision:$st.revision, dialog:$st.dialog ?? {occupied:false}, panels:$panels}
+  return {output:"FAKE-1",generation:$st.generation, revision:$st.revision, dialog:$st.dialog == nil ? {occupied:false} : merge($st.dialog,{occupied:true}), panels:$panels}
 end
 
 fn changed()
