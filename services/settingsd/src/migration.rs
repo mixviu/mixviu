@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Format 4 to 5 (design §4.2): the store's half of the migration whose
+//! Format 4 to the current format: the store's half of the migration whose
 //! table is [`settings::migrate`]. On open, after the seal verifies, the
 //! format-4 primary is kept byte for byte as [`KEPT`], `migration.mx`
 //! records what the table did, and the backup then the primary are
-//! rewritten as format 5. Every step is idempotent on its output, so an
+//! rewritten at the current format. Every step is idempotent on its output, so an
 //! interrupted migration finishes on the next open. Also the
 //! `settingsd migrate` command: the dry run and the one-time backdrop
 //! import.
@@ -95,6 +95,9 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     let mut accepted = Accepted {
         schema: SCHEMA,
         format: FORMAT,
+        registry_version: registry::REGISTRY_VERSION,
+        interpretation_revision: design::INTERPRETATION_REVISION,
+        effective_map: Default::default(),
         binding: record.binding,
         incarnation: record.incarnation,
         revision,
@@ -107,6 +110,7 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     };
     let (effective, _) = accepted.resolve()?;
     accepted.effective_digest = settings::digest(&effective)?;
+    accepted.effective_map = effective;
     accepted.seal()?;
     accepted.check(&accepted.binding)?;
     let record = MigrationRecord {
@@ -162,8 +166,11 @@ pub fn dry_run(root: &Path, binding: &Binding, backdrop: Option<&Path>) -> anyho
     stored.check(binding)?;
     let mut result = match stored {
         Stored::Current(accepted) => {
-            accepted.effective()?;
-            json!({"status":"current","format":FORMAT,"revision":accepted.revision,"values":accepted.values})
+            let from_format = accepted.format;
+            let (accepted, report) = crate::registry_migration::plan(accepted, &text)?;
+            json!({"status":if report.is_null() {"current"} else {"would_migrate"},
+                "from_format":from_format,"format":FORMAT,"revision":accepted.revision,
+                "values":accepted.values,"report":report})
         }
         Stored::Format4(record) => {
             let from_format = record.format;

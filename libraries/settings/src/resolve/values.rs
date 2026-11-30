@@ -147,6 +147,22 @@ pub fn resolve(
     embedded_source: &str,
 ) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     registry::validate(values)?;
+    resolve_interpreted(values, embedded_source)
+}
+
+/// Historical seal verification only: values already authenticated by the
+/// content seal, with historical defaults filled by the transition table.
+/// Unlike normal resolution these may explicitly equal today's defaults.
+/// Validation-free internal migration primitive, public only for settingsd's
+/// cross-crate historical seal check. Never use for normal reads or writes:
+/// callers must first authenticate content and then verify the effective digest.
+/// NEVER call this before content-seal verification, even for a dry run or
+/// recovery: historical defaults do not authenticate the authored input.
+#[doc(hidden)]
+pub fn resolve_interpreted(
+    values: &Values,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     let look = Look::of(values);
     let appearance = &look.appearance;
     let (mode, mode_from) = effective_mode(&appearance.mode, &look.state).map_err(|e| vec![e])?;

@@ -8,6 +8,7 @@ pub mod migration;
 pub mod mirror;
 pub mod mirroring;
 pub mod publication;
+pub mod registry_migration;
 pub mod service;
 pub mod store;
 

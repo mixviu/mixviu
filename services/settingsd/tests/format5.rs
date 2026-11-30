@@ -142,7 +142,7 @@ fn a_format4_profile_migrates_on_open_with_its_record_kept() {
     assert_eq!(record.source_digest, source_digest(&primary));
     assert_eq!(record.old_content_digest, old.content_digest);
     assert_eq!(record.new_content_digest, accepted.content_digest);
-    assert_eq!((record.from_format, record.to_format), (4, 5));
+    assert_eq!((record.from_format, record.to_format), (4, 6));
     assert!(record.report["dropped"].is_array());
     // The backup migrated too; both serve.
     let Stored::Current(backup) = Stored::parse(&read(dir.path(), BACKUP)).unwrap() else {
@@ -296,8 +296,16 @@ fn an_interrupted_migration_resumes_to_the_same_record() {
     let (primary, backup) = format4_profile(whole.path());
     drop(Store::open(whole.path(), &binding()).unwrap());
     let done = files(whole.path());
-    // Cut after each write in turn: kept; evidence; backup.
-    for written in [&[KEPT][..], &[KEPT, RECORD], &[KEPT, RECORD, BACKUP]] {
+    // Cut after each write, including preservation of the older backup.
+    const BACKUP_KEPT: &str = "desktop.previous.format4.conf.mix";
+    const BACKUP_RECORD: &str = "desktop.previous.format4.migration.mx";
+    for written in [
+        &[KEPT][..],
+        &[KEPT, RECORD],
+        &[KEPT, RECORD, BACKUP_KEPT],
+        &[KEPT, RECORD, BACKUP_KEPT, BACKUP_RECORD],
+        &[KEPT, RECORD, BACKUP_KEPT, BACKUP_RECORD, BACKUP],
+    ] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PRIMARY), &primary).unwrap();
         std::fs::write(dir.path().join(BACKUP), &backup).unwrap();

@@ -313,6 +313,7 @@ impl Authority {
         let next_snapshot = snapshot(&next, effective).map_err(snapshot_error)?;
         next.effective_digest = settings::digest(&next_snapshot.effective)
             .map_err(|e| json!({"status":"validation_failed","message":e.to_string()}))?;
+        next.effective_map = next_snapshot.effective.clone();
         let receipt = Receipt {
             operation_id: request.operation_id,
             request_digest: digest,

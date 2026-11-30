@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Append-only registry data migrations. Historical resolver support must be
+//! retained for removed names until their sealed interpretations can be checked.
+use super::Values;
+use serde::Serialize;
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Policy {
+    Adopt,
+    Pin,
+}
+#[derive(Clone, Debug)]
+pub struct DefaultChange {
+    pub key: &'static str,
+    pub old: Value,
+    pub new: Value,
+    pub policy: Policy,
+}
+#[derive(Clone, Debug)]
+pub struct Remap {
+    /// Remaps use exact serde_json::Value equality (including number representation).
+    pub key: &'static str,
+    pub old: Value,
+    pub new: Value,
+}
+#[derive(Clone, Debug)]
+pub struct Transition {
+    pub from: u32,
+    pub defaults: Vec<DefaultChange>,
+    pub remaps: Vec<Remap>,
+    pub retired: Vec<&'static str>,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Entry {
+    pub from: u32,
+    pub to: u32,
+    pub code: &'static str,
+    pub key: String,
+    pub old: Value,
+    pub new: Value,
+}
+pub fn declared() -> Vec<Transition> {
+    vec![Transition {
+        from: 2,
+        defaults: vec![DefaultChange {
+            key: "window.decorations",
+            old: "auto".into(),
+            new: "csd".into(),
+            policy: Policy::Adopt,
+        }],
+        remaps: vec![],
+        retired: vec![],
+    }]
+}
+/// Require every intervening version, exactly once and in order.
+pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<Vec<&Transition>, String> {
+    if from < 2 || from > to {
+        return Err(format!("registry {from} cannot open under registry {to}"));
+    }
+    (from..to)
+        .map(|v| {
+            let matches: Vec<_> = table.iter().filter(|t| t.from == v).collect();
+            if matches.len() == 1 {
+                Ok(matches[0])
+            } else {
+                Err(format!(
+                    "registry transition {v} -> {} missing or duplicated",
+                    v + 1
+                ))
+            }
+        })
+        .collect()
+}
+/// Fill old defaults only where the stored map was absent. Reverse order
+/// handles multiple changes to the same key across skipped versions.
+pub fn historical(values: &Values, steps: &[&Transition]) -> Values {
+    let mut result = values.clone();
+    for step in steps.iter().rev() {
+        for change in &step.defaults {
+            if !values.contains_key(change.key) {
+                result.insert(change.key.into(), change.old.clone());
+            }
+        }
+    }
+    result
+}
+pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
+    let mut report = Vec::new();
+    let mut defaults = Values::new();
+    for step in steps {
+        for change in &step.defaults {
+            defaults
+                .entry(change.key.into())
+                .or_insert_with(|| change.old.clone());
+        }
+    }
+    for step in steps {
+        let mut record = |code, key: &str, old, new| {
+            report.push(Entry {
+                from: step.from,
+                to: step.from + 1,
+                code,
+                key: key.into(),
+                old,
+                new,
+            })
+        };
+        for change in &step.defaults {
+            // Sources are immutable inputs, never migration destinations.
+            debug_assert_ne!(change.old, change.new, "no-op default transition");
+            if change.key == "appearance.source" {
+                continue;
+            }
+            defaults.insert(change.key.into(), change.new.clone());
+            if !values.contains_key(change.key) {
+                if change.policy == Policy::Pin {
+                    values.insert(change.key.into(), change.old.clone());
+                }
+                record(
+                    if change.policy == Policy::Pin {
+                        "pinned"
+                    } else {
+                        "adopted"
+                    },
+                    change.key,
+                    change.old.clone(),
+                    change.new.clone(),
+                );
+            }
+        }
+        for remap in &step.remaps {
+            if remap.key != "appearance.source" && values.get(remap.key) == Some(&remap.old) {
+                values.insert(remap.key.into(), remap.new.clone());
+                record(
+                    crate::migrate::REPLACED,
+                    remap.key,
+                    remap.old.clone(),
+                    remap.new.clone(),
+                );
+            }
+        }
+        for key in &step.retired {
+            if *key != "appearance.source"
+                && let Some(old) = values.remove(*key)
+            {
+                record(crate::migrate::RETIRED, key, old, Value::Null);
+            }
+        }
+        values.retain(|key, value| {
+            let default = defaults
+                .get(key)
+                .cloned()
+                .or_else(|| super::lookup(key).ok()?.default_value());
+            if key != "appearance.source" && default.as_ref() == Some(value) {
+                record("sparsified", key, value.clone(), Value::Null);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pin_same_default_then_pin_and_source_exemption() {
+        let make = |from, old: &str, new: &str, policy| Transition {
+            from,
+            defaults: vec![DefaultChange {
+                key: "window.decorations",
+                old: old.into(),
+                new: new.into(),
+                policy,
+            }],
+            remaps: vec![],
+            retired: vec![],
+        };
+        let table = [
+            make(2, "auto", "csd", Policy::Pin),
+            make(3, "csd", "auto", Policy::Adopt),
+            make(4, "auto", "ssd", Policy::Pin),
+        ];
+        let mut values = Values::from([("appearance.source".into(), Value::Null)]);
+        let mut reports = Vec::new();
+        for (step, code) in table.iter().zip(["pinned", "sparsified", "pinned"]) {
+            let report = apply(&mut values, &[step]);
+            assert_eq!(report.len(), 1);
+            assert_eq!(report[0].code, code);
+            assert_eq!((report[0].from, report[0].to), (step.from, step.from + 1));
+            assert_eq!(
+                values
+                    .get("window.decorations")
+                    .unwrap_or(&step.defaults[0].new),
+                "auto"
+            );
+            assert_eq!(values.get("appearance.source"), Some(&Value::Null));
+            reports.extend(report);
+        }
+        let mut skipped = Values::from([("appearance.source".into(), Value::Null)]);
+        let report = apply(&mut skipped, &table.iter().collect::<Vec<_>>());
+        assert_eq!(skipped, values);
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            serde_json::to_value(reports).unwrap()
+        );
+    }
+}
