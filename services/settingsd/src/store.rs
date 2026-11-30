@@ -427,9 +427,6 @@ impl Stored {
     fn rebound(self, to: &Binding) -> anyhow::Result<Vec<u8>> {
         match self {
             Self::Current(mut record) => {
-                if record.format == FORMAT && record.interpretation_revision < crate::design_transition::revision() {
-                    record = crate::registry_migration::plan(record, "rebind preflight")?.0;
-                }
                 record.binding = to.clone();
                 record.seal()?;
                 record.check(to)?;
@@ -762,15 +759,23 @@ impl Store {
         let store = Self::lock(root, false)?;
         store.check_root()?;
         // Some(record) when it needs re-sealing; None when already under `to`.
-        let pending = |name: &str, text: &str| -> anyhow::Result<Option<Stored>> {
+        let pending = |name: &str, text: &str| -> anyhow::Result<Option<(Vec<u8>, Option<Value>)>> {
             let record = Stored::parse(text).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-            if record.check(&to).is_ok() {
+            let old_design = matches!(&record, Stored::Current(r) if r.format == FORMAT
+                && r.interpretation_revision < crate::design_transition::revision());
+            if record.check(&to).is_ok() && !old_design {
                 return Ok(None);
             }
-            record
-                .check(from)
+            record.check(&to).or_else(|_| record.check(from))
                 .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-            Ok(Some(record))
+            if old_design {
+                let Stored::Current(record) = record else { unreachable!() };
+                let (record,report) = crate::registry_migration::plan(record,text)?;
+                Ok(Some((Stored::Current(record).rebound(&to)?,Some(report))))
+            } else {
+                Stored::parse(text)?.servable(text)?;
+                Ok(Some((record.rebound(&to)?,None)))
+            }
         };
         let primary = store
             .read_text(PRIMARY)
@@ -780,8 +785,8 @@ impl Store {
             .and_then(|record| record.servable(&primary))
             .map_err(|e| anyhow::anyhow!("{PRIMARY}: {e}"))?;
         let primary_pending = pending(PRIMARY, &primary)?;
-        let backup_pending = match store.read_text(BACKUP) {
-            Ok(text) => pending(BACKUP, &text)?,
+        let backup_text = match store.read_text(BACKUP) {
+            Ok(text) => Some(text),
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
@@ -790,15 +795,27 @@ impl Store {
             }
             Err(e) => return Err(anyhow::anyhow!("{BACKUP}: {e}")),
         };
+        let backup_pending = backup_text.as_deref().map(|text| pending(BACKUP,text)).transpose()?.flatten();
         let changed = primary_pending.is_some() || backup_pending.is_some();
-        if let Some(backup) = backup_pending {
-            store.replace(BACKUP, &backup.rebound(&to)?)?;
+        // Both outputs and reports have preflighted before the first write.
+        for (name,text,prepared) in [(PRIMARY,primary.as_str(),&primary_pending),
+            (BACKUP,backup_text.as_deref().unwrap_or(""),&backup_pending)] {
+            if let Some((_,Some(report))) = prepared {
+                let stem = format!("{name}.design{}-{}.{}",report["from_interpretation"],
+                    report["to_interpretation"],settings::source_digest(text));
+                let bytes=encode(report)?;
+                store.keep(&format!("{stem}.conf.mix"),text.as_bytes())?;
+                store.keep(&format!("{stem}.migration.mx"),&bytes)?;
+            }
         }
-        if let Some(record) = primary_pending {
-            store.replace(PRIMARY, &record.rebound(&to)?)?;
+        if let Some((bytes,_)) = backup_pending {
+            store.replace(BACKUP, &bytes)?;
+        }
+        if let Some((bytes,_)) = primary_pending {
+            store.replace(PRIMARY, &bytes)?;
         }
         store.check_root()?;
-        let mut identity = Stored::parse(&primary)?.identity();
+        let mut identity = Stored::parse(&store.read_text(PRIMARY)?)?.identity();
         identity.binding = to;
         Ok((identity, changed))
     }

@@ -4,9 +4,9 @@ use crate::{registry_migration as migration, store::{self, Accepted, Store, Stor
 use settings::{registry::Values, *};
 
 fn old() -> Accepted {
-    Accepted::initial(Binding { profile:"default".into(), instance:"example".into() },
-        Values::from([("appearance.scheme".into(), "crimson".into()),
-            ("appearance.density".into(), "spacious".into())])).unwrap()
+    let Stored::Current(record) = Stored::parse(include_str!("../../../libraries/design/tests/fixtures/format6-revision1.conf.mix")).unwrap() else { panic!("format 6") };
+    record.check(&record.binding).unwrap();
+    record
 }
 fn install(record: &Accepted) -> (tempfile::TempDir, String) {
     let root = tempfile::tempdir().unwrap();
@@ -100,6 +100,7 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
 fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
     let mut record = old();
     record.registry_version = 2;
+    record.values.remove("window.decorations");
     record.values.insert("appearance.source".into(), record.embedded_source.clone().into());
     record.effective_map = record.resolve().unwrap().0;
     record.effective_digest = digest(&record.effective_map).unwrap(); record.seal().unwrap();
@@ -138,6 +139,7 @@ fn design_transition_crash_cuts_resume_idempotently() {
 #[test]
 fn design_transition_reserved_namespace_retention_and_legacy_collision() {
     let mut record = old();
+    record.receipts.clear();
     for n in 0..MAX_RECEIPTS {
         record.receipts.push(Receipt { operation_id:format!("user-{n}"), request_digest:"a".repeat(64),
             incarnation:record.incarnation.clone(),revision:record.revision,outcome:Outcome::Changed });
@@ -165,6 +167,41 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
     legacy.seal().unwrap();
     let planned = crate::migration::plan(legacy.clone(),"legacy history").unwrap();
     assert!(planned.accepted.receipts.iter().any(|r| r.operation_id == "migrate-v2"));
+}
+#[test]
+fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
+    let mut record = old();
+    let before = strict::to_string_pretty(&record).unwrap().len();
+    let receipt = |n| Receipt { operation_id:format!("registry-test-{n:05}"), request_digest:"a".repeat(64),
+        incarnation:record.incarnation.clone(),revision:record.revision,outcome:Outcome::Changed };
+    record.receipts.push(receipt(0));
+    let per_receipt = strict::to_string_pretty(&record).unwrap().len()-before;
+    let total = (2*1024*1024-before)/per_receipt;
+    for n in 1..total { record.receipts.push(receipt(n)); }
+    record.seal().unwrap();
+    record.check(&record.binding).unwrap();
+    let (root,text) = install(&record);
+    revision_two(|| {
+        let error = Store::open(root.path(), &record.binding).err().unwrap().to_string();
+        assert!(error.contains("limit"),"{error}");
+        assert_eq!(std::fs::read_to_string(root.path().join(PRIMARY)).unwrap(),text);
+        assert!(!root.path().join("desktop.format6.registry3.design1-2.conf.mix").exists());
+    });
+}
+#[test]
+fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
+    let record = old();
+    let (root,text) = install(&record);
+    std::fs::write(root.path().join(BACKUP),&text).unwrap();
+    let mut target=record.binding.clone(); target.instance="renamed".into();
+    revision_two(|| {
+        let (identity,changed) = Store::rebind(root.path(), &record.binding,target.clone()).unwrap();
+        assert!(changed); assert_eq!(identity.revision.0,record.revision.0+1);
+        let (_,next) = Store::open(root.path(),&target).unwrap();
+        assert_eq!(next.interpretation_revision,2);
+        let backup=Stored::parse(&std::fs::read_to_string(root.path().join(BACKUP)).unwrap()).unwrap().servable("backup").unwrap();
+        assert_eq!(backup.effective_map,next.effective_map);
+    });
 }
 #[test]
 fn design_transition_legacy_fences_before_lock_restore_or_downgrade() {

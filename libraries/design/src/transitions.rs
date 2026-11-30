@@ -22,7 +22,8 @@ pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<Vec<&Transition
         }
         for Operation::Add { map, role } in &step.operations {
             if !matches!(*map, "non_text" | "pairs") || role.is_empty()
-                || role.contains('.') || !paths.insert((*map, *role)) {
+                || !role.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                || !paths.insert((*map, *role)) {
                 return Err(format!("invalid or repeated Add design.{map}.{role}"));
             }
         }

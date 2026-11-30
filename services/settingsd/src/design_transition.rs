@@ -37,7 +37,7 @@ pub(crate) fn compare(before: &BTreeMap<String, Effective>, after: &BTreeMap<Str
     Ok(entries)
 }
 fn difference(before: &Value, after: &Value, path: &str) -> Option<String> {
-    if before == after { return None; }
+    if serde_json::to_vec(before).ok() == serde_json::to_vec(after).ok() { return None; }
     if let (Some(a), Some(b)) = (before.as_object(), after.as_object()) {
         for key in a.keys().chain(b.keys()) {
             let next = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
@@ -45,6 +45,12 @@ fn difference(before: &Value, after: &Value, path: &str) -> Option<String> {
                 (Some(a), Some(b)) => if let Some(path) = difference(a, b, &next) { return Some(path); },
                 _ => return Some(next),
             }
+        }
+    }
+    if let (Some(a), Some(b)) = (before.as_array(), after.as_array()) {
+        if a.len() != b.len() { return Some(path.into()); }
+        for (index,(a,b)) in a.iter().zip(b).enumerate() {
+            if let Some(path) = difference(a,b,&format!("{path}[{index}]")) { return Some(path); }
         }
     }
     Some(path.into())
