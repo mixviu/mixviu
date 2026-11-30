@@ -24,6 +24,10 @@ mod format4;
 #[path = "../../../services/settingsd/src/migration.rs"]
 mod migration;
 
+#[allow(dead_code, reason = "the owning store migrates registry versions")]
+#[path = "../../../services/settingsd/src/registry_migration.rs"]
+mod registry_migration;
+
 #[allow(dead_code, reason = "the owning store keeps the mirror's cache aside")]
 #[path = "../../../services/settingsd/src/mirror.rs"]
 mod mirror;
