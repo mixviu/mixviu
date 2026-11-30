@@ -6099,8 +6099,14 @@ impl Evaluator {
     /// cached pointer can survive a dispatch. Keep both cache checks in all
     /// builds as a backstop against classifier changes.
     pub(crate) fn for_invocation(&mut self) -> Evaluator {
-        assert!(self.ctx.require_stack.is_empty(), "cannot dispatch while a module is loading");
-        assert!(self.ctx.var_slot_cache.is_empty() && self.ctx.var_slot_cache_f64.is_empty(), "cannot dispatch inside a raw-slot window");
+        assert!(
+            self.ctx.require_stack.is_empty(),
+            "cannot dispatch while a module is loading"
+        );
+        assert!(
+            self.ctx.var_slot_cache.is_empty() && self.ctx.var_slot_cache_f64.is_empty(),
+            "cannot dispatch inside a raw-slot window"
+        );
         let globals = Rc::clone(&self.globals);
         let shared_globals = self.scope.shared_globals_handle();
         let shared_functions = self.scope.shared_functions_handle();
@@ -14275,7 +14281,9 @@ impl Evaluator {
                         if let Some(path) = self.ctx.require_stack.last() {
                             return Err(crate::native_events::refusal(
                                 "TASK_MODULE_INIT",
-                                format!("task_start cannot run while a module is loading (require: {path}); call it from a module function after require() returns"),
+                                format!(
+                                    "task_start cannot run while a module is loading (require: {path}); call it from a module function after require() returns"
+                                ),
                             ));
                         }
                         self.dispatch_event(IncomingEvent {
@@ -20495,7 +20503,8 @@ mod local_task_tests {
     fn promotion_error_and_task_cancellation_leave_roots_intact() {
         run(async {
             let mut eval = Evaluator::new();
-            eval.execute_script_source(r#"
+            eval.execute_script_source(
+                r#"
                 $state = {entered:false}
                 on idle async
                 end
@@ -20513,20 +20522,27 @@ mod local_task_tests {
                   sleep(3600)
                 end
                 task_start("blocked", "{}")
-            "#).await.unwrap();
+            "#,
+            )
+            .await
+            .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 while !eval.scope.with_value("state", |v| matches!(v, Value::Map(m) if m.get("entered") == Some(&Value::Bool(true)))).unwrap() {
                     tokio::task::yield_now().await;
                 }
             }).await.unwrap();
-            eval.drain_class_c_for_shutdown(std::time::Duration::ZERO, false).await;
+            eval.drain_class_c_for_shutdown(std::time::Duration::ZERO, false)
+                .await;
             assert_eq!(eval.class_c_task_count(), 0);
             assert_eq!(eval.scope.frame_count(), 1);
             assert_eq!(eval.ctx.function_depth, 0);
             assert!(eval.scope.get_value("local").is_none());
             eval.execute_script_source("$after = 42").await.unwrap();
             let child = eval.for_invocation();
-            assert_eq!(child.scope.get_global_only("after"), Some(Value::Number(42.0)));
+            assert_eq!(
+                child.scope.get_global_only("after"),
+                Some(Value::Number(42.0))
+            );
         });
     }
 
@@ -20575,13 +20591,27 @@ mod local_task_tests {
     fn module_sleep_defers_queued_event_until_caller_resumes() {
         run(async {
             tokio::time::pause();
-            let path = std::env::temp_dir().join(format!("promotion-sleep-{}.mix", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("promotion-sleep-{}.mix", std::process::id()));
             std::fs::write(&path, "sleep(0.01)\nreturn 42\n").unwrap();
             let mut eval = Evaluator::new();
-            eval.execute_script_source("$hits = 0\non proc.exited\n global $hits\n $hits = $hits + 1\nend").await.unwrap();
-            eval.globals.borrow().native_events.queue.child(serde_json::json!({"pid": 42}));
-            let source = format!("$m = require({})", serde_json::to_string(path.to_str().unwrap()).unwrap());
-            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source)).catch_unwind().await;
+            eval.execute_script_source(
+                "$hits = 0\non proc.exited\n global $hits\n $hits = $hits + 1\nend",
+            )
+            .await
+            .unwrap();
+            eval.globals
+                .borrow()
+                .native_events
+                .queue
+                .child(serde_json::json!({"pid": 42}));
+            let source = format!(
+                "$m = require({})",
+                serde_json::to_string(path.to_str().unwrap()).unwrap()
+            );
+            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source))
+                .catch_unwind()
+                .await;
             std::fs::remove_file(path).unwrap();
             result.unwrap().unwrap();
             eval.execute_script_source("if $m != 42 or $hits != 0 then raise(\"TEST\", \"module pumped event\") end\nsleep(0.01)\nif $hits != 1 then raise(\"TEST\", \"queued event lost\") end").await.unwrap();
@@ -20595,21 +20625,39 @@ mod local_task_tests {
                 std::env::temp_dir().join(format!("promotion-module-{}.mix", std::process::id()));
             let quoted = serde_json::to_string(path.to_str().unwrap()).unwrap();
             for promoted in [false, true] {
-                for body in ["task_start(\"idle\", \"{}\")", "fn init() task_start(\"idle\", \"{}\") end\ninit()"] {
+                for body in [
+                    "task_start(\"idle\", \"{}\")",
+                    "fn init() task_start(\"idle\", \"{}\") end\ninit()",
+                ] {
                     std::fs::write(&path, body).unwrap();
                     let mut eval = Evaluator::new();
                     eval.execute_script_source("$caller = 7\n$code = nil\n$state = {runs:0}\non idle async\n $state.runs = $state.runs + 1\nend").await.unwrap();
                     if promoted {
-                        eval.execute_script_source("task_start(\"idle\", \"{}\")").await.unwrap();
+                        eval.execute_script_source("task_start(\"idle\", \"{}\")")
+                            .await
+                            .unwrap();
                         settle(&eval).await;
                     }
-                    let error = eval.execute_script_source(&format!("require({quoted})")).await.unwrap_err();
-                    assert!(matches!(error, MixError::Structured(ref info) if info.code == "TASK_MODULE_INIT"), "{error:?}");
+                    let error = eval
+                        .execute_script_source(&format!("require({quoted})"))
+                        .await
+                        .unwrap_err();
+                    assert!(
+                        matches!(error, MixError::Structured(ref info) if info.code == "TASK_MODULE_INIT"),
+                        "{error:?}"
+                    );
                     assert!(eval.ctx.require_stack.is_empty());
                     assert!(eval.globals.borrow().module_cache.is_empty());
                     assert_eq!(eval.scope.uses_shared_globals(), promoted);
                     eval.execute_script_source(&format!("on load\n global $code\n try require({quoted}) catch $msg, $err\n $code = $err.code\n end\nend")).await.unwrap();
-                    eval.dispatch_event(IncomingEvent {generation:0, command:"load".into(), headers:BTreeMap::new(), body:"{}".into()}).await.unwrap();
+                    eval.dispatch_event(IncomingEvent {
+                        generation: 0,
+                        command: "load".into(),
+                        headers: BTreeMap::new(),
+                        body: "{}".into(),
+                    })
+                    .await
+                    .unwrap();
                     eval.execute_script_source("if $caller != 7 or $code != \"TASK_MODULE_INIT\" then raise(\"TEST\", \"caller restoration\") end").await.unwrap();
                     // A failed require did not cache: the same path now loads,
                     // auto-exports, resolves a private sibling and dispatches.
@@ -20627,12 +20675,28 @@ mod local_task_tests {
     fn module_nested_export_cannot_dispatch_during_loading() {
         run(async {
             let mut eval = Evaluator::new();
-            eval.execute_script_source("on idle async\nend").await.unwrap();
-            let inner = std::env::temp_dir().join(format!("promotion-inner-{}.mix", std::process::id()));
+            eval.execute_script_source("on idle async\nend")
+                .await
+                .unwrap();
+            let inner =
+                std::env::temp_dir().join(format!("promotion-inner-{}.mix", std::process::id()));
             let outer = inner.with_extension("outer.mix");
             std::fs::write(&inner, "fn start() task_start(\"idle\", \"{}\") end").unwrap();
-            std::fs::write(&outer, format!("$inner = require({})\n$inner.start()", serde_json::to_string(inner.to_str().unwrap()).unwrap())).unwrap();
-            let error = eval.execute_script_source(&format!("require({})", serde_json::to_string(outer.to_str().unwrap()).unwrap())).await.unwrap_err();
+            std::fs::write(
+                &outer,
+                format!(
+                    "$inner = require({})\n$inner.start()",
+                    serde_json::to_string(inner.to_str().unwrap()).unwrap()
+                ),
+            )
+            .unwrap();
+            let error = eval
+                .execute_script_source(&format!(
+                    "require({})",
+                    serde_json::to_string(outer.to_str().unwrap()).unwrap()
+                ))
+                .await
+                .unwrap_err();
             std::fs::remove_file(inner).unwrap();
             std::fs::remove_file(outer).unwrap();
             assert!(matches!(error, MixError::Structured(info) if info.code == "TASK_MODULE_INIT"));
@@ -20710,7 +20774,10 @@ mod local_task_tests {
 
     #[test]
     fn promotion_probe_raw_slot_shapes() {
-        let spawn = Expr::FunctionCall { name: "task_start".into(), args: Vec::new() };
+        let spawn = Expr::FunctionCall {
+            name: "task_start".into(),
+            args: Vec::new(),
+        };
         assert!(!Evaluator::is_expr_sync(&spawn));
         assert!(!Evaluator::is_expr_sync_self(&spawn, "helper", 0));
         run(async {

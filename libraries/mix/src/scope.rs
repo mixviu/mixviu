@@ -372,7 +372,11 @@ mod promotion_tests {
         assert!(!globals.borrow().contains_key("private"));
         assert!(!globals.borrow().contains_key("result"));
         assert!(script.variable_names().contains(&"update".into()));
-        assert!(script.snapshot_frame_vars(&HashSet::from(["current".into()])).contains_key("current"));
+        assert!(
+            script
+                .snapshot_frame_vars(&HashSet::from(["current".into()]))
+                .contains_key("current")
+        );
     }
 }
 
@@ -1143,7 +1147,9 @@ impl Scope {
     }
 
     fn with_current_frame<R>(&self, f: impl FnOnce(&FxHashMap<String, Value>) -> R) -> R {
-        if self.at_global_root() && let Some(shared) = &self.shared_globals {
+        if self.at_global_root()
+            && let Some(shared) = &self.shared_globals
+        {
             return f(&shared.borrow());
         }
         f(self.frames.last().expect("scope always has a root"))
