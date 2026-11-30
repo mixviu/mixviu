@@ -120,7 +120,10 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             assert_eq!([toast, notes], [p.card; 2]);
             assert_eq!(topbar, p.dock.gamma_multiply(242. / 255.));
             let mut bar_model = json!({"clock":{"time":"12:00","tip":{"title":"Clock"}}});
-            for key in ["apps","term","files","shot","settings","notes","network","restart","poweroff"] {
+            for key in [
+                "apps", "term", "files", "shot", "settings", "notes", "network", "restart",
+                "poweroff",
+            ] {
                 bar_model[key] = json!({"label":key,"icon":"icon:settings","has_icon":false,
                     "show_label":true,"background":null,"tip":{"title":key}});
             }
