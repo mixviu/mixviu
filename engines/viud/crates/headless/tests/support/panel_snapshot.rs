@@ -43,13 +43,12 @@ fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     fs::write(&settings, serde_json::to_vec(&model::environment::config::base::default_settings()).unwrap()).unwrap();
     let log = root.path().join("harness.log");
     let file = fs::File::create(&log).unwrap();
-    let child = Command::new(&mix).arg("--serve").arg(&script)
-        .args(["--name", "panel-snapshot-gate"])
+    let child = Command::new(&mix).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
             "viud":viud,"viu":viu,"noded":noded,"settings":settings,"node":super::process::render_node()}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let mut harness = Harness { child, root, mix, script };
-    let until = Instant::now() + Duration::from_secs(120);
+    let until = Instant::now() + Duration::from_secs(150);
     let status = loop {
         if let Some(status) = harness.child.try_wait().unwrap() { break status; }
         assert!(Instant::now() < until, "harness timeout: {}", fs::read_to_string(&log).unwrap());

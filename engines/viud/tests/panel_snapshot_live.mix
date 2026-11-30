@@ -14,8 +14,21 @@ $noded = $config.noded
 $settings = $config.settings
 $node = $config.node
 $repo = realpath(dirname(script_path()) .. "/../../..")
-$bus = $pb.start({dir:$root .. "/bus",name:"panel-snapshot",noded:$noded})
-write_file($root .. "/bus.json", json_encode($bus))
+if $config.bus == nil then
+  -- Bind the private broker before constructing the managed serve citizen.
+  $bus = $pb.start({dir:$root .. "/bus",name:"panel-snapshot",noded:$noded})
+  write_file($root .. "/bus.json", json_encode($bus))
+  $config.bus = $bus
+  try
+    $r = run_argv([$mix,"--serve",script_path(),"--name","panel-snapshot-gate"],
+      {timeout:100,stdout:"inherit",stderr:"inherit",env:{QUOIN_SNAPSHOT_TEST:json_encode($config)}})
+    print("MANAGED_HARNESS_CHILD_RC=" .. $r.exit_code)
+  finally
+    $pb.stop($bus)
+  end
+  exit($r.exit_code ?? 1)
+end
+$bus = $config.bus
 $children = {}
 $notices = []
 $closing = false
