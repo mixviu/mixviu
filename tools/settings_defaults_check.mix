@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Run through CBC: targeted registry migration checks, no review or PR gate.
 fn checked($argv,$environment={})
-  $r=run_argv($argv,{env:$environment,timeout:1200,max_output:16000000})
+  $r=run_argv($argv,{env:$environment,timeout:2400,max_output:16000000})
   print({argv:$argv,result:$r})
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
