@@ -41,7 +41,10 @@ fn supported_interpretation(revision: u32) -> anyhow::Result<()> {
         revision <= current,
         "accepted interpretation revision {revision} is newer than supported current interpretation revision {current}"
     );
-    anyhow::ensure!(revision > 0, "accepted interpretation revision 0 is missing or invalid");
+    anyhow::ensure!(
+        revision > 0,
+        "accepted interpretation revision 0 is missing or invalid"
+    );
     Ok(())
 }
 fn format_one() -> u32 {

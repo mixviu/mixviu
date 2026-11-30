@@ -379,8 +379,13 @@ fn validate_fences_before_rejecting_reserved_operation_ids() {
     assert_eq!(state.validate(&edit).unwrap_err()["status"], "conflict");
     edit.expected_revision = state.accepted.revision;
     assert_eq!(state.validate(&edit).unwrap_err()["path"], "operation_id");
-    state.role = settingsd::authority::Role::Mirror { node: "example".into() };
-    assert_eq!(state.validate(&edit).unwrap_err()["status"], "authority_unreachable");
+    state.role = settingsd::authority::Role::Mirror {
+        node: "example".into(),
+    };
+    assert_eq!(
+        state.validate(&edit).unwrap_err()["status"],
+        "authority_unreachable"
+    );
 }
 #[test]
 fn pinned_source_and_snapshot_survive_restart_and_valid_tampering_fails_closed() {

@@ -423,10 +423,12 @@ mod tests {
         std::fs::write(dir.path().join(BACKUP), encode(&record).unwrap()).unwrap();
         let before = std::fs::read(dir.path().join(PRIMARY)).unwrap();
         let error = Store::open(dir.path(), &record.binding)
-                .err()
-                .unwrap()
-                .to_string();
-        assert!(error.contains("interpretation revision 2") && error.contains("newer than supported"));
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("interpretation revision 2") && error.contains("newer than supported")
+        );
         assert!(!error.contains("migration required"));
         assert!(!dir.path().join(crate::store::LOCK).exists());
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);

@@ -252,7 +252,10 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
 fn trim_legacy_receipts(receipts: &mut Vec<Receipt>) {
     while receipts.len() > MAX_RECEIPTS {
         // Legacy aliases can be user IDs; only reserved prefixes prove ownership.
-        let index = receipts.iter().position(|r| store::internal_operation(&r.operation_id)).unwrap_or(0);
+        let index = receipts
+            .iter()
+            .position(|r| store::internal_operation(&r.operation_id))
+            .unwrap_or(0);
         receipts.remove(index);
     }
 }
@@ -331,16 +334,23 @@ mod tests {
 
     fn heavy_source(users: usize) -> Accepted {
         let mut source = Accepted::initial(
-            Binding { instance: "example".into(), profile: "default".into() },
+            Binding {
+                instance: "example".into(),
+                profile: "default".into(),
+            },
             registry::Values::from([("appearance.scheme".into(), "studio".into())]),
-        ).unwrap();
-        for id in (0..users).map(|n| format!("user-{n}"))
+        )
+        .unwrap();
+        for id in (0..users)
+            .map(|n| format!("user-{n}"))
             .chain(["migrate-v2".into(), "downgrade-4".into()])
             .chain((0..store::MAX_MIGRATION_RECEIPTS).map(|n| format!("design-1-2-{n}")))
         {
             source.receipts.push(Receipt {
-                operation_id: id, request_digest: "a".repeat(64),
-                incarnation: source.incarnation.clone(), revision: source.revision,
+                operation_id: id,
+                request_digest: "a".repeat(64),
+                incarnation: source.incarnation.clone(),
+                revision: source.revision,
                 outcome: Outcome::Changed,
             });
         }
@@ -355,11 +365,18 @@ mod tests {
             let source = heavy_source(users);
             let bytes = encode(&source).unwrap();
             let (candidate, _) = reverse(&source, std::str::from_utf8(&bytes).unwrap()).unwrap();
-            let record: Record = strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
-            assert!(record.receipts.len() <= MAX_RECEIPTS, "downgrade total receipt cap violated");
+            let record: Record =
+                strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
+            assert!(
+                record.receipts.len() <= MAX_RECEIPTS,
+                "downgrade total receipt cap violated"
+            );
             assert_eq!(record.receipts.len(), MAX_RECEIPTS);
             let dropped_users = (users + 2).saturating_sub(MAX_RECEIPTS);
-            assert_eq!(record.receipts[..users + 2 - dropped_users], source.receipts[dropped_users..users + 2]);
+            assert_eq!(
+                record.receipts[..users + 2 - dropped_users],
+                source.receipts[dropped_users..users + 2]
+            );
             if users + 2 < MAX_RECEIPTS {
                 assert_eq!(record.receipts.last().unwrap().operation_id, RECEIPT);
             }
@@ -369,18 +386,29 @@ mod tests {
             }
             downgrade(root.path(), &source.binding, 4, false, |stage, binding| {
                 for name in [PRIMARY, BACKUP] {
-                    let staged: Record = strict::from_str(&std::fs::read_to_string(stage.join(name))?)?;
-                    assert!(staged.receipts.len() <= MAX_RECEIPTS, "staged legacy total receipt cap violated");
+                    let staged: Record =
+                        strict::from_str(&std::fs::read_to_string(stage.join(name))?)?;
+                    assert!(
+                        staged.receipts.len() <= MAX_RECEIPTS,
+                        "staged legacy total receipt cap violated"
+                    );
                     staged.check(binding)?;
                     staged.effective()?;
                 }
                 Ok(())
-            }).unwrap();
+            })
+            .unwrap();
             assert_eq!(std::fs::read(root.path().join(KEPT5)).unwrap(), bytes);
-            assert_eq!(std::fs::read(root.path().join(KEPT5_PREVIOUS)).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read(root.path().join(KEPT5_PREVIOUS)).unwrap(),
+                bytes
+            );
         }
         let mut users = heavy_source(MAX_RECEIPTS).receipts[..MAX_RECEIPTS].to_vec();
-        users.push(Receipt { operation_id: "latest-user".into(), ..users[0].clone() });
+        users.push(Receipt {
+            operation_id: "latest-user".into(),
+            ..users[0].clone()
+        });
         trim_legacy_receipts(&mut users);
         assert_eq!(users[0].operation_id, "user-1");
         assert_eq!(users.last().unwrap().operation_id, "latest-user");
@@ -390,16 +418,26 @@ mod tests {
     fn incompatible_kept_candidate_is_refused_before_staging() {
         let source = heavy_source(MAX_RECEIPTS);
         let (candidate, _) = reverse(&source, "example").unwrap();
-        let mut record: Record = strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
-        record.receipts.push(Receipt { operation_id: "format-historical".into(), ..source.receipts[0].clone() });
+        let mut record: Record =
+            strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
+        record.receipts.push(Receipt {
+            operation_id: "format-historical".into(),
+            ..source.receipts[0].clone()
+        });
         record.seal().unwrap();
         let root = tempfile::tempdir().unwrap();
         let bytes = encode(&source).unwrap();
         std::fs::write(root.path().join(PRIMARY), &bytes).unwrap();
         std::fs::write(root.path().join(KEPT), encode(&record).unwrap()).unwrap();
-        let error = downgrade(root.path(), &source.binding, 4, true, |_, _| panic!("must not stage target proof"))
-            .unwrap_err().to_string();
-        assert!(error.contains("before staging") && error.contains("total receipt limit"), "{error}");
+        let error = downgrade(root.path(), &source.binding, 4, true, |_, _| {
+            panic!("must not stage target proof")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("before staging") && error.contains("total receipt limit"),
+            "{error}"
+        );
         assert!(!root.path().join(STAGE).exists());
         assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
     }
