@@ -193,6 +193,12 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
     record.effective_map = record.resolve().unwrap().0;
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
+    let mut backup_record = record.clone();
+    backup_record.registry_version = 3;
+    backup_record.effective_map = backup_record.resolve().unwrap().0;
+    backup_record.effective_digest = digest(&backup_record.effective_map).unwrap();
+    backup_record.seal().unwrap();
+    let backup_text = String::from_utf8(encode(&backup_record).unwrap()).unwrap();
     let (root, _) = install(&record);
     revision_two(|| {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
@@ -206,8 +212,6 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         );
         assert_eq!(next.effective_map["desktop"].decorations, "csd");
         assert_eq!(record.effective_map["desktop"].decorations, "auto");
-        let backup_record = old();
-        let backup_text = String::from_utf8(encode(&backup_record).unwrap()).unwrap();
         std::fs::write(root.path().join(BACKUP), &backup_text).unwrap();
         std::fs::write(root.path().join(PRIMARY), "{ broken").unwrap();
         let (store, recovered) = Store::open(root.path(), &record.binding).unwrap();
