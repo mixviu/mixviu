@@ -20675,7 +20675,7 @@ mod local_task_tests {
     fn module_nested_export_cannot_dispatch_during_loading() {
         run(async {
             let mut eval = Evaluator::new();
-            eval.execute_script_source("on idle async\nend")
+            eval.execute_script_source("$runs = 0\non idle async\n global $runs\n $runs = $runs + 1\nend")
                 .await
                 .unwrap();
             let inner =
@@ -20705,10 +20705,15 @@ mod local_task_tests {
             )
             .unwrap();
             eval.execute_script_source(&format!("$caught = require({})\nif $caught != \"TASK_MODULE_INIT\" then raise(\"TEST\", \"module catch\") end", serde_json::to_string(outer.to_str().unwrap()).unwrap())).await.unwrap();
+            assert!(!eval.scope.uses_shared_globals());
+            // First promotion inside an exported module function must use
+            // the restored caller root, not the injected module environment.
+            eval.execute_script_source(&format!("$loaded = require({})\n$loaded.start()", serde_json::to_string(inner.to_str().unwrap()).unwrap())).await.unwrap();
             std::fs::remove_file(inner).unwrap();
             std::fs::remove_file(outer).unwrap();
             assert!(matches!(error, MixError::Structured(info) if info.code == "TASK_MODULE_INIT"));
             settle(&eval).await;
+            assert_eq!(eval.scope.get_global_only("runs"), Some(Value::Number(1.0)));
         });
     }
 
