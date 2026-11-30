@@ -40,8 +40,9 @@ code or event route. Those references are released when the exit completes.
 Current default changes: shared switch knobs slide over 160 ms; shared push
 buttons travel one scene unit over 90 ms; furniture toggles and buttons use
 those same curves. Native and Mix app menus use the shared `menu` entrance:
-20% opacity in the opening frame, 80 ms ease-out to full opacity and 80 ms ease-in to transparent on exit, with no
-open or hover-switch delay. Reduced motion shows them immediately at full
+20% opacity in the opening frame, 80 ms ease-out to full opacity and 80 ms
+ease-in to transparent on exit, with no open or hover-switch delay. Reduced
+motion shows them immediately at full
 opacity. General floating popups retain the standard fade on open/close;
 list rows fade on insertion/removal; tab content fades on switches. Default app
 toggles use the shared switch.

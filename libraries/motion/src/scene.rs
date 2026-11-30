@@ -112,7 +112,9 @@ impl Entrance {
                 }
                 // Reversed EaseOut is EaseIn on exit, ending fully transparent.
                 // Entrances paint something even at elapsed zero.
-                if let Some(first) = track.keyframes.first_mut() {
+                if track.property == crate::Property::Opacity
+                    && let Some(first) = track.keyframes.first_mut()
+                {
                     first.value = if exit { 0.0 } else { 0.2 };
                 }
             }

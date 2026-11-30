@@ -942,25 +942,14 @@ mod tests {
                     .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key))
                     .unwrap();
                 let state = shared.lock().unwrap();
-                let opacity = state.nodes.values().next().map_or(1., |n| n.opacity);
+                let opacity = state.nodes.values().next().expect("menu node exists in its opening frame").opacity;
                 if opacity > 0. {
                     first_visible.get_or_insert(t);
                 }
                 if opacity >= 1. {
                     opaque.get_or_insert(t);
                 }
-                if [0, 1, 5, 60].contains(&frame) {
-                    println!(
-                        "MENU_SAMPLE reduced={reduced} t_ms={} opacity={opacity}",
-                        t * 1000.
-                    );
-                }
             }
-            println!(
-                "MENU_TIMING reduced={reduced} first_visible_ms={:?} opaque_ms={:?}",
-                first_visible.map(|t| t * 1000.),
-                opaque.map(|t| t * 1000.)
-            );
             assert_eq!(
                 first_visible,
                 Some(0.),
