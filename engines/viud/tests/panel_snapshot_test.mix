@@ -32,11 +32,12 @@ fn rpc($host, $command, $args)
 end
 
 try
-  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix")}
+  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract_spec:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix")}
   $s = $loader.initial($root, realpath(dirname(script_path()) .. "/../../../share/scenes"), "shell", "snapshot-test", $io)
   $control.snapshot = snapshot("A", 14)
   $s = $loader.panel_changed($s, {generation:"A",revision:10,panels:{}})
   $reads = $control.reads
+  check($reads > 0, "notice test must first perform a real read")
   $s = $loader.panel_changed($s, {generation:"A",revision:12,panels:{}})
   check($control.reads == $reads, "notice older than last read must be ignored")
   check($s.panel_generation == "A" and $s.panel_revision == 14, "record the read version, not the notice version")
@@ -47,6 +48,8 @@ try
   $control.after_command = snapshot("B", 1)
   $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})
   check($s.panel_generation == "B" and $s.panel_revision == 1 and $s.panels.left.mode == "hidden", "restart between command and read accepts lower revision and no stale pinned state")
+  check($s.sync_needed and $loader.panel_pending($s), "idle restart must schedule service resync")
+  $s.sync_needed = false
   $control.after_command = nil
   $control.snapshot = snapshot("B", 2)
   $s = $loader.panel_changed($s, {generation:"A",revision:99,panels:{left:{mode:"pinned"}}})
@@ -89,6 +92,12 @@ try
     end
     check($caught == "SCENES_SNAPSHOT", "malformed " .. $case .. " snapshot is refused")
   end
+  $s.sync_needed = false
+  $s.panel_retry_armed = true
+  $s.panel_retry_timer = 123
+  $s.panel_retry_count = 3
+  $s = $loader.panel_retry_reset($s)
+  check(not $s.panel_retry_armed and $s.panel_retry_timer == nil and $s.panel_retry_count == 0, "reload resets stale retry timer identity and budget")
   $s.open = "one"
   $s.scenes.one = {pending:false}
   $s.desired.recovery.left = {name:"one",phase:"pinning"}

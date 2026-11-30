@@ -102,38 +102,39 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
-        let pref = shell_edge(edge)
-            .and_then(|edge| self.preferences.record(edge))
-            .map(|r| r.preference);
         self.panels
             .entry((output.into(), edge.into()))
-            .or_insert_with(|| {
-                let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
-                    if edge == "left" || edge == "right" {
-                        440.0
-                    } else {
-                        40.0
-                    }
-                });
-                let mut model = PanelStateMachine::new(
-                    PanelConfig::new(
-                        thickness,
-                        Duration::from_millis(800),
-                        Duration::from_millis(200),
-                    )
-                    .unwrap(),
-                    Duration::ZERO,
-                )
-                .unwrap();
-                model.set_holder_plane(true, Duration::ZERO).unwrap();
-                model
-                    .apply(
-                        Duration::ZERO,
-                        PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
-                    )
-                    .unwrap();
-                model
-            })
+            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge))
+    }
+    fn fresh_panel(preferences: &crate::preferences::Preferences, edge: &str) -> PanelStateMachine {
+        let pref = shell_edge(edge)
+            .and_then(|edge| preferences.record(edge))
+            .map(|r| r.preference);
+        let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
+            if edge == "left" || edge == "right" {
+                440.0
+            } else {
+                40.0
+            }
+        });
+        let mut model = PanelStateMachine::new(
+            PanelConfig::new(
+                thickness,
+                Duration::from_millis(800),
+                Duration::from_millis(200),
+            )
+            .unwrap(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        model.set_holder_plane(true, Duration::ZERO).unwrap();
+        model
+            .apply(
+                Duration::ZERO,
+                PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
+            )
+            .unwrap();
+        model
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         let now = self.started.elapsed();
@@ -849,9 +850,7 @@ async fn worker_connected(
         let notice = {
             let mut shared = state.lock().unwrap();
             if std::mem::take(&mut shared.panel_pending) {
-                Some(
-                    json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}}),
-                )
+                Some(shared.resolve_output(None).map(|id| shared.panel_snapshot(&id)).unwrap_or_else(|| json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}})))
             } else {
                 None
             }
@@ -860,7 +859,7 @@ async fn worker_connected(
             let mut headers = BTreeMap::new();
             headers.insert("name".into(), format!("{service}.panel.changed"));
             headers.insert("retain".into(), "false".into());
-            let wire = format!("---\ncommand: shell.panel.changed\n---\n{notice}");
+            let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
             let _ = client
                 .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
                 .await;
@@ -1154,18 +1153,6 @@ fn dispatch(
     command: &bus::IncomingCommand,
     args: &Value,
 ) -> (u8, Value) {
-    let result = dispatch_inner(state, service, command, args);
-    if SceneCommand::parse(service, &command.command).is_some_and(SceneCommand::mutates) {
-        state.lock().unwrap().observe_panels();
-    }
-    result
-}
-fn dispatch_inner(
-    state: &Shared,
-    service: &str,
-    command: &bus::IncomingCommand,
-    args: &Value,
-) -> (u8, Value) {
     if matches!(command.command.as_str(), "HELP" | "app.describe") {
         return (0, json!({"commands":SceneCommand::manifest(service)}));
     }
@@ -1201,6 +1188,18 @@ fn dispatch_inner(
         );
     }
     let mut shared = state.lock().unwrap();
+    let result = dispatch_inner(&mut shared, service, command, args);
+    if SceneCommand::parse(service, &command.command).is_some_and(SceneCommand::mutates) {
+        shared.observe_panels();
+    }
+    result
+}
+fn dispatch_inner(
+    shared: &mut State,
+    service: &str,
+    command: &bus::IncomingCommand,
+    args: &Value,
+) -> (u8, Value) {
     let Some(kind) = SceneCommand::parse(service, &command.command) else {
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };
@@ -1230,7 +1229,7 @@ fn dispatch_inner(
     } else {
         args["edge"].as_str().unwrap_or("bottom")
     };
-    if shell_edge(edge).is_none() {
+    if args.get("edge").is_some_and(|value| !value.is_string()) || shell_edge(edge).is_none() {
         return (
             10,
             json!({"error_code":"BAD_ARGUMENT","message":"unknown edge"}),
