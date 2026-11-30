@@ -1,6 +1,7 @@
 -- Real loader, installed scene share, native host and owned headless seat.
 -- Invoked by the headless capture target, which CI supplies exact binaries.
 $pb = require("../../../tests/lib/private_bus.mix")
+$loader = require("../scripts/lib/scenes.mix")
 if args()[0] == "--cleanup" then
   if is_file(args()[1] .. "/bus.json") then $pb.stop(json_parse(read_file(args()[1] .. "/bus.json"))) end
   exit(0)
@@ -38,6 +39,7 @@ $children = {}
 $notices = []
 $outcome = {value:nil}
 $closing = false
+$restart_control = {armed:false,expected_exit:nil,reads:0}
 $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
   WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
@@ -174,6 +176,47 @@ fn lost_final()
   end
   raise("PANEL_LIVE", "lost final notice stayed pending " .. json_encode($list))
 end
+fn restart_rpc($target, $command, $args)
+  global $restart_control
+  if contains(["shell.props.get","shell.panel.state"], $command) then $restart_control.reads = $restart_control.reads + 1 end
+  $receipt = rpc($target, $command, $args)
+  if $restart_control.armed and $command == "shell.panel.mode" then
+    $restart_control.armed = false
+    $restart_control.expected_exit = $children.host
+    kill($children.host, 9)
+    $until = monotonic() + 5
+    while process_alive($children.host) and monotonic() < $until sleep(0.01) end
+    check(not process_alive($children.host), "old native host did not exit")
+    start_child("host", [$viu,"--host"])
+    ready("shell", "shell.props.get")
+  end
+  return $receipt
+end
+fn native_restart()
+  global $restart_control
+  -- Put the old incarnation well above the fresh host's initial watermark.
+  for $i = 1 to 12
+    rpc("shell", "shell.panel.resize", {edge:"left",thickness_px:440})
+    rpc("shell", "shell.panel.resize", {edge:"left",thickness_px:460})
+  end
+  mkdir($root .. "/restart-loader")
+  $s = $loader.initial($root .. "/restart-loader", $repo .. "/share/scenes", "shell", "panel-snapshot-gate",
+    {rpc:fn($a,$b,$c) = restart_rpc($a,$b,$c),panel_contract:$repo .. "/share/scenes/panel-snapshot.json"})
+  $s = $loader.panel_snapshot($s)
+  $old = {generation:$s.panel_generation,revision:$s.panel_revision}
+  $s.sync_needed = false
+  $restart_control.armed = true
+  $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})
+  check($s.panel_generation != $old.generation and $s.panel_revision < $old.revision, "native restart did not accept a lower revision in a new generation")
+  check($s.panels.left.mode == "hidden" and $s.sync_needed, "native restart retained stale pinned state or skipped reconciliation")
+  $generation = $s.panel_generation
+  $s = $loader.panel_changed($s, {generation:$old.generation,revision:$old.revision+50,panels:{left:{mode:"pinned"}}})
+  check($s.panel_generation == $generation and $s.panels.left.mode == "hidden", "old-generation notice revived stale native state")
+  $reads = $restart_control.reads
+  $s = $loader.panel_changed($s, {generation:$generation,revision:0,panels:{}})
+  check($reads == $restart_control.reads, "older native notice triggered a redundant read")
+  print("NATIVE_RESTART_RECOVERED " .. json_encode({before:$old,after:{generation:$s.panel_generation,revision:$s.panel_revision},mode:$s.panels.left.mode}))
+end
 fn finish($code)
   global $closing
   $closing = true
@@ -187,6 +230,7 @@ end
 
 on proc.exited
   print("CHILD_STATUS " .. json_encode($event.args))
+  if $event.args.pid == $restart_control.expected_exit then return end
   if not $closing then finish($event.args.exit_code == 0 ? 1 : ($event.args.exit_code ?? 1)) end
 end
 on "shell.panel.changed"
@@ -214,6 +258,12 @@ on snapshot.run async
     ready("comp-headless", "comp.ping")
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
+    if $config.case == "restart" then
+      ready("shell", "shell.props.get")
+      native_restart()
+      $outcome.value = {ok:true}
+      return
+    end
     -- Independent host oracle runs before the loader and cannot be satisfied
     -- by loader retries. Every mutation must have a revisioned Bus hint.
     if $config.case == "publication" then

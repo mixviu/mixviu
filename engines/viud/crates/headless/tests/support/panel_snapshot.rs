@@ -68,6 +68,11 @@ fn loader_recovers_a_lost_final_notice_with_bounded_retry() {
     run_case("lost-final");
 }
 
+#[test]
+fn loader_reads_a_new_incarnation_after_native_host_restart() {
+    run_case("restart");
+}
+
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
     let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
