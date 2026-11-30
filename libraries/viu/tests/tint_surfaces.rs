@@ -120,25 +120,51 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             assert_eq!([toast, notes], [p.card; 2]);
             assert_eq!(topbar, p.dock.gamma_multiply(242. / 255.));
             for (source, model, expected) in [
-                (include_str!("../../../share/scenes/toast/scene.mix"), json!({}), toast),
-                (include_str!("../../../share/scenes/topbar/scene.mix"), json!({}), topbar),
-                (include_str!("../../../share/scenes/notes/scene.mix"),
-                    json!({"empty":false,"count":1,"rows":[{"id":"one","cells":["App","Summary","Body"]}]}), notes),
+                (
+                    include_str!("../../../share/scenes/toast/scene.mix"),
+                    json!({}),
+                    toast,
+                ),
+                (
+                    include_str!("../../../share/scenes/topbar/scene.mix"),
+                    json!({}),
+                    topbar,
+                ),
+                (
+                    include_str!("../../../share/scenes/notes/scene.mix"),
+                    json!({"empty":false,"count":1,"rows":[{"id":"one","cells":["App","Summary","Body"]}]}),
+                    notes,
+                ),
             ] {
                 let mut view = viu::view::SceneView::with_model(source, model).unwrap();
                 let theme = theme.clone();
+                let mut installed = false;
                 let mut harness = egui_kittest::Harness::builder()
-                    .with_size(egui::vec2(900., 200.)).wgpu().build_ui(move |ui| {
-                        viu::appearance::install_theme(ui.ctx(), &theme).unwrap();
+                    .with_size(egui::vec2(900., 200.))
+                    .wgpu()
+                    .build_ui(move |ui| {
+                        if !installed {
+                            viu::appearance::install_theme(ui.ctx(), &theme).unwrap();
+                            installed = true;
+                        }
                         ui.painter().rect_filled(ui.max_rect(), 0., Color32::BLACK);
                         let _ = view.show(ui);
                     });
                 harness.run();
                 let image = harness.render().unwrap();
-                let hits = image.pixels().filter(|pixel| pixel.0[..3].iter()
-                    .zip([expected.r(), expected.g(), expected.b()])
-                    .all(|(a,b)| a.abs_diff(b) <= 1)).count();
-                assert!(hits >= 100, "{name} {mode:?}: scene never paints {expected:?}");
+                let hits = image
+                    .pixels()
+                    .filter(|pixel| {
+                        pixel.0[..3]
+                            .iter()
+                            .zip([expected.r(), expected.g(), expected.b()])
+                            .all(|(a, b)| a.abs_diff(b) <= 1)
+                    })
+                    .count();
+                assert!(
+                    hits >= 100,
+                    "{name} {mode:?}: scene never paints {expected:?}"
+                );
             }
             let samples = [
                 active,
@@ -183,15 +209,22 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             let hex = |c: Color32| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
             let old = design::seeds::derived_theme(theme.context());
             let old_hex = |c: design::SrgbColour| {
-                let [r,g,b,_] = c.to_srgba8();
+                let [r, g, b, _] = c.to_srgba8();
                 format!("#{r:02X}{g:02X}{b:02X}")
             };
-            let old_paper = editor::Palette::from_theme(&toolkit::Theme::for_context(
-                design::DesignContext { mode: design::Mode::Light, ..Default::default() }
-            )).background;
-            println!("BEFORE {name} {mode:?} Prefs {}/{}/{} paper {}",
-                old_hex(old.background.base),old_hex(old.primary.base),
-                old_hex(old.background.component.base),hex(old_paper));
+            let old_paper =
+                editor::Palette::from_theme(&toolkit::Theme::for_context(design::DesignContext {
+                    mode: design::Mode::Light,
+                    ..Default::default()
+                }))
+                .background;
+            println!(
+                "BEFORE {name} {mode:?} Prefs {}/{}/{} paper {}",
+                old_hex(old.background.base),
+                old_hex(old.primary.base),
+                old_hex(old.background.component.base),
+                hex(old_paper)
+            );
             println!(
                 "TINT {name} {mode:?} | ring {} -> {} | Prefs body/sidebar/card {}/{}/{} | toast/notes {} | topbar {} | paper {} | border/inactive {:.3} | border/title {:.3}",
                 hex(ring),
