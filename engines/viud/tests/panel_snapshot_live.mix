@@ -111,8 +111,8 @@ fn wait_mapping($mapped, $minimum_revision = 0)
   end
   raise("PANEL_PUBLICATION", "mapping transition did not settle")
 end
-fn scene_row($name)
-  $list = rpc("scenes", "scenes.list")
+fn scene_row($name, $list = nil)
+  if $list == nil then $list = rpc("scenes", "scenes.list") end
   check(not contains(json_encode($list), "SCENES_SNAPSHOT"), "loader rejected native snapshot: " .. json_encode($list))
   $rows = filter($list.scenes, fn($r) = $r.name == $name)
   return $rows[0]
@@ -165,7 +165,7 @@ fn lost_final()
   $before_final = nil
   while monotonic() < $until
     $list = rpc("scenes", "scenes.list")
-    $row = scene_row("retry")
+    $row = scene_row("retry", $list)
     if $row.pending and $list.panel_retry_reads > 0 then
       $before_final = $list.panel_retry_reads
       check($before_final < 3, "retry budget exhausted before final mapping")
@@ -178,7 +178,7 @@ fn lost_final()
   $until = monotonic() + 8
   while monotonic() < $until
     $list = rpc("scenes", "scenes.list")
-    $row = scene_row("retry")
+    $row = scene_row("retry", $list)
     if not $row.pending and rpc("retry-host", "shell.props.get").panels.left.visible then
       $loss = rpc("retry-host", "fake.loss")
       check($list.panel_retry_reads > $before_final and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
