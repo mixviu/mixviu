@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
-$session=require("../../libraries/viu/mix/session.mix")
 $look=require("look.mix")
+$app_mode=require("../../libraries/viu/mix/app-mode.mix")
+$session=require("../../libraries/viu/mix/session.mix")
 $n=require("navigation.mix")
 $email=require("email.mix")
 $registry=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
@@ -10,25 +11,34 @@ fn theme_choice($s)
   return {scheme:$s.ui.theme_scheme,mode:$s.ui.theme_mode,style:$s.ui.theme_style,decorations:$s.ui.theme_decorations,caption_side:$s.ui.theme_captions}
 end
 fn choose_theme($s,$args)
-  $allowed={scheme:["mixos","ocean","crimson","stone","forest","sunset","mono","pro","studio","classic","breeze","adwaita"],mode:["light","dark"],style:["own","plain","pro","studio","classic","breeze","adwaita"],decorations:["auto","csd","ssd"],caption_side:["auto","left","center","right"]}
+  $allowed={}
+  for $axis in ["scheme","mode","style","decorations","caption_side"] $allowed[$axis]=$look.options($s.catalog,$axis) end
   for $axis in keys($allowed)
+    if $axis=="mode" and len($s.catalog)==0 and $app_mode.valid($args[$axis]) then continue end
+    if len($s.catalog)==0 and contains(keys($args),$axis) and $args[$axis]!=nil then raise("NOT_READY","The option catalogue is unavailable until settings.describe succeeds") end
     if contains(keys($args),$axis) and $args[$axis]!=nil and not contains($allowed[$axis],$args[$axis]) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($args[$axis])) end
   end
   for $axis in keys($allowed)
-    if contains(keys($args),$axis) then $s.ui[if $axis=="caption_side" then "theme_captions" else "theme_"..$axis end]=$args[$axis] end
+    if contains(keys($args),$axis) then
+      $value=$args[$axis]
+      if $axis=="mode" and $value=="auto" then $value=nil end
+      $s.ui[if $axis=="caption_side" then "theme_captions" else "theme_"..$axis end]=$value
+    end
   end
   return $s
 end
 fn theme_view($s)
   $choice=theme_choice($s)
-  $decorations=$choice.decorations ?? $s.values["window.decorations"] ?? $look.defaults.decorations
   $session_mode=$session.session_appearance($s.values,"prefs").mode
   $native_mode=($s.theme_effective ?? {}).mode
   $mode=$choice.mode
   if $mode==nil then
     if has_key($s.values,"appearance.mode") then $mode=$session_mode ?? $native_mode else $mode=$native_mode ?? $session_mode end
   end
-  return merge($choice,{effective:{scheme:$choice.scheme ?? $s.values["appearance.scheme"] ?? "mixos",mode:$mode ?? "dark",decorations:if $decorations=="auto" then "csd" else $decorations end,decorations_reason:if $decorations=="auto" then "no_server_protocol" else "choice" end}})
+  $effective=merge($s.theme_effective ?? {},$s.decoration_outcome ?? {})
+  $effective.mode=$mode
+  $effective.scheme=$choice.scheme ?? $s.values["appearance.scheme"] ?? $look.definition($s.catalog,"scheme").default
+  return merge($choice,{effective:$effective})
 end
 fn selected($s)
   return filter($n.apps_view($s).visible,fn($r)=$r.app==$s.ui.selected)[0]
@@ -89,12 +99,32 @@ fn action_list($s)
         if $value==nil and contains(["decorations","captions"],$parts[1]) then $value="auto" end
         $a.checked=if $parts[2]=="session" then $value==nil else $value==$parts[2] end
       end
-    elif $a.id=="view.mode" then $a.checked=($s.ui.theme_mode ?? $s.values["appearance.mode"] ?? "dark")=="light" end
+    elif $a.id=="view.mode" then $a.checked=theme_view($s).effective.mode=="light" end
     push($out,$a)
   end
   return {actions:$out}
 end
 fn binding_defaults() return $registry end
+fn described_surface($s,$surface)
+  $commands=[]
+  for $command in $surface.commands
+    if contains(["prefs.appearance.set","prefs.theme"],$command.name) then
+      $args={}
+      for $axis in keys($command.args)
+        if $look.paths[$axis]==nil then $args[$axis]=$command.args[$axis];continue end
+        $meta=$look.definition($s.catalog,$axis)
+        $arg={settings_key:$look.paths[$axis],description:$command.args[$axis].description,registry:if $meta.kind==nil then nil else $meta end}
+        if $meta.known_values!=nil then
+          $arg=merge($arg,{type:"string",known_values:$meta.known_values,unknown:$meta.unknown})
+        end
+        $args[$axis]=$arg
+      end
+      push($commands,merge($command,{args:$args}))
+    else push($commands,$command)
+    end
+  end
+  return merge($surface,{commands:$commands})
+end
 fn shortcuts($s)
   $out=[]
   for $a in action_list($s).actions

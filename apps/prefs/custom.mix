@@ -7,6 +7,7 @@ $n=require("navigation.mix")
 $actions=require("actions.mix")
 $email=require("email.mix")
 $seat=require("agent-seat.mix")
+$catalog=require("catalog.mix")
 fn agent_seat($s)
   $l=$s.agent_seat ?? $seat.initial();$v=$seat.shown($l)
   $blocked=if $v==nil or not $s.connected or $s.ui.dialog!=nil or $s.quitting then $n.text_for("busy") else nil end
@@ -27,14 +28,18 @@ fn agent_seat($s)
   return [section("agent-seat",nil,$rows)]
 end
 fn value_of($s,$key)
-  $value=$s.values[$key] ?? viu_settings("default",$key)
-  if contains(keys($s.queue_changes ?? {}),$key) then $value=$s.queue_changes[$key] ?? viu_settings("default",$key)
-  elif contains(keys($s.inflight_changes ?? {}),$key) then $value=$s.inflight_changes[$key] ?? viu_settings("default",$key) end
-  if $value==nil and ends_with($key,".font.size") then return 14.667 end
+  $default=$catalog.definition($s,$key).default
+  $value=$s.values[$key] ?? $default
+  if contains(keys($s.queue_changes ?? {}),$key) then $value=$s.queue_changes[$key] ?? $default
+  elif contains(keys($s.inflight_changes ?? {}),$key) then $value=$s.inflight_changes[$key] ?? $default end
+
   return $value
 end
 fn row($s,$key,$title,$kind,$options)
-  $meta=filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}
+  $meta=$catalog.definition($s,$key)
+  if $meta.variants!=nil or $meta.known_values!=nil or ($meta.domain ?? {}).enum!=nil or ($meta.domain ?? {}).names!=nil then
+    $options.choices=$n.described_choices($s,$key)
+  end
   return merge({id:$key,key:$key,title:$n.text_for($title),kind:$kind,inline:true,shown:true,value:value_of($s,$key),blocked:if $s.revision==nil or not $s.connected or $s.busy or $s.ui.dialog!=nil or $s.quitting then $n.text_for("busy") else nil end,min:$meta.min ?? ($meta.domain ?? {}).minimum,max:$meta.max ?? ($meta.domain ?? {}).maximum,step:1},$options)
 end
 fn choices($values,$labels)
@@ -67,13 +72,13 @@ fn terminal($s)
     section("term-behaviour","term-behaviour",[
       row($s,"terminal.scrollback.lines","terminal-scrollback","number",{}),
       row($s,"terminal.scroll.speed","terminal-scroll-speed","number",{slider:true}),
-      row($s,"terminal.cursor.shape","terminal-cursor-shape","choice",{choices:choices(["block","underline","bar"],["terminal-cursor-block","terminal-cursor-underline","terminal-cursor-bar"])}),
+      row($s,"terminal.cursor.shape","terminal-cursor-shape","choice",{}),
       row($s,"terminal.cursor.blink","terminal-cursor-blink","toggle",{}),
       row($s,"terminal.mouse.copy_on_select","terminal-copy-on-select","toggle",{}),
       row($s,"terminal.clipboard.osc52_read","terminal-osc52-read","toggle",{})]),
     section("term-advanced","term-advanced",[
       row($s,"terminal.border.width","terminal-border","choice",{choices:choices([1,2,3,4],[])}),
-      row($s,"terminal.focus.ring","terminal-focus-ring","choice",{choices:choices(["neutral","accent"],["terminal-focus-neutral","terminal-focus-accent"])}),
+      row($s,"terminal.focus.ring","terminal-focus-ring","choice",{}),
       merge(row($s,"terminal.focus.strength","terminal-focus-strength","number",{slider:true,places:2}),{shown:value_of($s,"terminal.focus.ring")=="accent"}),
       row($s,"terminal.env.term","terminal-term","text",{hint:"xterm-256color",commit:true,description:$n.text_for("terminal-term-note")})])]
 end
@@ -161,7 +166,7 @@ fn email_sections($s)
     if $s.email.form.id==nil then $rows[1].new_label=$n.text_for("email-new-account") end
   end
   $reset=buttons($s,"email-reset",["email.reset"]);$reset.trailing_text=$n.text_for("email-note")
-  $mail=[row($s,"email.mail.page_size","email-page-size","number",{slider:true}),row($s,"email.mail.mark_read_on_open","email-mark-read","toggle",{}),row($s,"email.mail.confirm_delete","email-confirm-delete","toggle",{}),row($s,"email.mail.quote_on_reply","email-quote-on-reply","toggle",{}),row($s,"email.mail.reply_position","email-reply-position","choice",{presentation:"radio",choices:choices(["above","below"],["email-reply-above","email-reply-below"])})]
+  $mail=[row($s,"email.mail.page_size","email-page-size","number",{slider:true}),row($s,"email.mail.mark_read_on_open","email-mark-read","toggle",{}),row($s,"email.mail.confirm_delete","email-confirm-delete","toggle",{}),row($s,"email.mail.quote_on_reply","email-quote-on-reply","toggle",{}),row($s,"email.mail.reply_position","email-reply-position","choice",{presentation:"radio"})]
   return [section("email-accounts",nil,$rows),section("email-mail","email-mail",$mail),text_controls($s,"email.reader","text-reader"),text_controls($s,"email.composer","text-composer"),section("email-reset",nil,[$reset])]
 end
 fn sections($s,$page)

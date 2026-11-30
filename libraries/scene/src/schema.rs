@@ -155,7 +155,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
     ];
-    static ROW: [Port; 12] = [
+    static ROW: [Port; 15] = [
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
         pnd("gap", "0", None),
@@ -174,6 +174,9 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("background", "string", false, None),
         p("hover", "string", false, None),
         p("on_click", "string", false, None),
+        p("activate_on_press", "bool", false, Some("false")),
+        p("on_hover", "string", false, None),
+        p("on_leave", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
     ];

@@ -206,6 +206,15 @@ pub fn is_wayland() -> bool {
         .is_some_and(|r| r.facts().wayland)
 }
 
+/// Cached facts used by the installed window resolver, for runtime reports.
+pub fn session_facts() -> Option<SessionFacts> {
+    let injected = INJECTED.with(|slot| slot.borrow().clone());
+    injected
+        .as_ref()
+        .or_else(|| PROCESS.get())
+        .map(|r| r.facts().clone())
+}
+
 pub fn resolve_with_actions(
     choice: Option<RequestedDecorations>,
     session: RequestedDecorations,
