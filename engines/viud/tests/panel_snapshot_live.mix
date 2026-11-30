@@ -158,18 +158,32 @@ fn lost_final()
   rpc("scenes", "scenes.install", {template:"retry",enable:true})
   wait_scene_ready("retry")
   rpc("retry-host", "fake.lose.final")
-  -- The applied command loses its notice and all three immediate readbacks.
-  send "scenes" "scenes.open" body=json_encode({name:"retry"}) timeout=25
-  check($rc == 0, "lost-final open command failed " .. to_string($result))
+  rpc("scenes", "scenes.open", {name:"retry"})
+  -- Let command/file reconciliation drain while mapping is held. Release
+  -- the final transition only after the pending-work timer has read once.
+  $until = monotonic() + 8
+  $before_final = nil
+  while monotonic() < $until
+    $list = rpc("scenes", "scenes.list")
+    $row = scene_row("retry")
+    if $row.pending and $list.panel_retry_reads > 0 then
+      $before_final = $list.panel_retry_reads
+      check($before_final < 3, "retry budget exhausted before final mapping")
+      rpc("retry-host", "fake.finish.final")
+      break
+    end
+    sleep(0.025)
+  end
+  check($before_final != nil, "held mapping did not request a bounded retry")
   $until = monotonic() + 8
   while monotonic() < $until
     $list = rpc("scenes", "scenes.list")
     $row = scene_row("retry")
     if not $row.pending and rpc("retry-host", "shell.props.get").panels.left.visible then
       $loss = rpc("retry-host", "fake.loss")
-      check($list.panel_retry_reads > 0 and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
+      check($list.panel_retry_reads > $before_final and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
       check($list.diagnostic == nil, "successful retry retained the failed-read diagnostic")
-      check($loss.remaining == 0 and $loss.dropped > 0, "lost-final fault did not execute")
+      check($row.open and $loss.final_mapped and $loss.dropped >= 2, "lost-final fault did not execute")
       print("LOST_FINAL_RECOVERED " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
       return
     end

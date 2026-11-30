@@ -18,7 +18,7 @@ $ME = serve_name() ?? "fakeshell"
 if $ME == "shell" then raise("FAKE_SHELL", "serve this fake under another name; shell.props.get is reserved for a citizen named shell") end
 $EDGES = ["left", "right", "top", "bottom"]
 $st = {generation:uuid(), revision:1, counter:0, published:"", scenes:{}, dialog:nil, panels:{}, refuse_writes:false, read_validations:0, write_validations:0}
-$loss = {remaining:0,drop:false,dropped:0}
+$loss = {hold:false,drop:false,dropped:0,edge:nil,final_mapped:false}
 for each $edge in $EDGES
   $st.panels[$edge] = {edge:$edge,mapped:false,fraction:0,settings_owner:nil,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
 end
@@ -176,23 +176,24 @@ on shell.props.get
   reply(0, json_encode(snapshot()))
 end
 
--- A controlled lost-final-notice case: the command applies, its readbacks
--- time out, and no later publication is available to wake the real loader.
+-- Hold mapping until the test releases it, then drop that final notice.
 on fake.lose.final
-  $loss.remaining = 3
+  $loss.hold = true
   $loss.drop = true
   reply(0, {armed:true})
+end
+on fake.finish.final
+  if not $loss.hold or $loss.edge == nil then refuse("FAKE_LOSS", "no pending mapping transition"); return end
+  $st.panels[$loss.edge].visible = true
+  $loss.hold = false
+  $loss.final_mapped = true
+  changed()
+  reply(0, {mapped:true})
 end
 on fake.loss
   reply(0, $loss)
 end
 on shell.panel.state
-  if $loss.remaining > 0 then
-    $loss.remaining = $loss.remaining - 1
-    -- Exceed the loader's five-second deadline, then release the late call
-    -- before it can consume the harness's next status-read deadline.
-    sleep(5.5)
-  end
   note("shell.panel.state")
   $p = $st.panels[req().edge]
   if $p == nil then
@@ -216,7 +217,8 @@ on shell.panel.mode
   note("shell.panel.mode")
   $a = req()
   $st.panels[$a.edge].mode = $a.mode
-  $st.panels[$a.edge].visible = $a.mode != "hidden"
+  $st.panels[$a.edge].visible = $a.mode != "hidden" and not ($loss.hold and $a.mode == "pinned")
+  if $loss.hold and $a.mode == "pinned" then $loss.edge = $a.edge end
   $st.panels[$a.edge].pinned = $a.mode == "pinned"
   reply(0, json_encode({accepted:true, applied:true}))
   changed()
