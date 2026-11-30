@@ -26,6 +26,8 @@ pub struct Cache {
     pub schema: u32,
     pub format: u32,
     pub registry_version: u32,
+    pub interpretation_revision: u32,
+    pub effective_map: std::collections::BTreeMap<String, Effective>,
     /// The binding the mirror answers for: the authority's.
     pub binding: Binding,
     /// The node whose settingsd is the authority.
@@ -57,6 +59,8 @@ impl Cache {
             schema: SCHEMA,
             format: FORMAT,
             registry_version: accepted.registry_version,
+            interpretation_revision: accepted.interpretation_revision,
+            effective_map: accepted.effective_map.clone(),
             binding: accepted.binding.clone(),
             authority: authority.into(),
             incarnation: accepted.incarnation.clone(),
@@ -85,6 +89,8 @@ impl Cache {
             ),
             self.format,
             self.registry_version,
+            self.interpretation_revision,
+            &self.effective_map,
         ))?)
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
@@ -98,6 +104,8 @@ impl Cache {
             schema: self.schema,
             format: self.format,
             registry_version: self.registry_version,
+            interpretation_revision: self.interpretation_revision,
+            effective_map: self.effective_map.clone(),
             binding: self.binding.clone(),
             incarnation: self.incarnation.clone(),
             revision: self.revision,

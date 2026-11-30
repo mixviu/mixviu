@@ -50,3 +50,14 @@ keep the migrated primary separately, and copy
 `desktop.format5.registry2.conf.mix` to `desktop.conf.mix` in the profile
 directory. Start the old binary: it reads the original format-5 seal. Do not
 start the new binary for rollback; it will migrate the restored copy again.
+# Format 6 interpretation evidence
+
+Format 6 seals `registry_version`, `interpretation_revision` and the full
+`effective_map` alongside the authored values. The interpretation revision is
+owned by `design::INTERPRETATION_REVISION` and recorded in compiled provenance;
+it is independent of the profile's applied `design_revision` counter. Bump it
+when compiler semantics change. Fresh records and migrations write the current
+compiler's map after verifying the old seal. Authority and mirror readers check
+the stored map's digest as well as the content seal and re-derived interpretation.
+A different interpretation revision refuses with both revision numbers.
+Design transitions and historical design recomputation follow separately.

@@ -100,6 +100,7 @@ pub use design_model::{
     AuthoredMetric, DesignApplyDecision, DesignApplyTransition, DesignCompileFailure,
     DesignCompileOutcome, DesignCompileResult, DesignCompileStatus, DesignCompileSuccess,
     DesignProvenance, DesignRevision, DesignValueId, PairOverrideDisposition, PairOverrideRoute,
+    INTERPRETATION_REVISION,
     ResolvedDesign, ResolvedDictionary, ResolvedMetric, ResolvedMetricKind, ResolvedTables,
     ResolvedTypography, ResolvedTypographyRef, SourceIdentity, UnstampedResolvedDesign,
     ValueProvenance, apply_compiled_design,

@@ -96,6 +96,8 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
         schema: SCHEMA,
         format: FORMAT,
         registry_version: registry::REGISTRY_VERSION,
+        interpretation_revision: design::INTERPRETATION_REVISION,
+        effective_map: Default::default(),
         binding: record.binding,
         incarnation: record.incarnation,
         revision,
@@ -108,6 +110,7 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     };
     let (effective, _) = accepted.resolve()?;
     accepted.effective_digest = settings::digest(&effective)?;
+    accepted.effective_map = effective;
     accepted.seal()?;
     accepted.check(&accepted.binding)?;
     let record = MigrationRecord {

@@ -517,6 +517,8 @@ mod tests {
             schema: 1,
             format: crate::store::FORMAT,
             registry_version: settings::registry::REGISTRY_VERSION,
+            interpretation_revision: design::INTERPRETATION_REVISION,
+            effective_map: Default::default(),
             binding: Binding {
                 instance: "alpha".into(),
                 profile: "default".into(),

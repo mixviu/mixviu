@@ -39,6 +39,10 @@ pub struct Accepted {
     pub format: u32,
     #[serde(default = "registry_two")]
     pub registry_version: u32,
+    #[serde(default)]
+    pub interpretation_revision: u32,
+    #[serde(default)]
+    pub effective_map: std::collections::BTreeMap<String, Effective>,
     pub binding: Binding,
     pub incarnation: String,
     pub revision: Revision,
@@ -57,6 +61,8 @@ impl Accepted {
             schema: SCHEMA,
             format: FORMAT,
             registry_version: registry::REGISTRY_VERSION,
+            interpretation_revision: design::INTERPRETATION_REVISION,
+            effective_map: Default::default(),
             binding,
             incarnation: uuid::Uuid::now_v7().to_string(),
             revision: Revision(1),
@@ -69,6 +75,7 @@ impl Accepted {
         };
         let (effective, _) = accepted.resolve()?;
         accepted.effective_digest = settings::digest(&effective)?;
+        accepted.effective_map = effective;
         accepted.seal()?;
         Ok(accepted)
     }
@@ -90,7 +97,7 @@ impl Accepted {
         Ok(if self.format == 5 {
             settings::digest(&legacy)?
         } else {
-            settings::digest(&(legacy, self.registry_version))?
+            settings::digest(&(legacy, self.registry_version, self.interpretation_revision, &self.effective_map))?
         })
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
@@ -129,12 +136,24 @@ impl Accepted {
     pub fn interpretation(
         &self,
     ) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
+        self.check_interpretation_fields()?;
         let (effective, accents) = self.resolve()?;
         anyhow::ensure!(
             self.effective_digest == settings::digest(&effective)?,
-            "accepted interpretation changed; explicit migration required"
+            "accepted interpretation changed (stored interpretation revision {}, current {}); explicit migration required",
+            self.interpretation_revision, design::INTERPRETATION_REVISION
         );
         Ok((effective, accents))
+    }
+    fn check_interpretation_fields(&self) -> anyhow::Result<()> {
+        if self.format >= 6 {
+            anyhow::ensure!(self.effective_digest == settings::digest(&self.effective_map)?,
+                "accepted stored effective map digest mismatch");
+            anyhow::ensure!(self.interpretation_revision == design::INTERPRETATION_REVISION,
+                "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
+                self.interpretation_revision, design::INTERPRETATION_REVISION);
+        }
+        Ok(())
     }
     pub fn check(&self, binding: &Binding) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -162,6 +181,7 @@ impl Accepted {
             self.content_digest == self.digest()?,
             "accepted content digest mismatch"
         );
+        self.check_interpretation_fields()?;
         check_lineage(
             binding,
             &self.incarnation,
@@ -360,10 +380,9 @@ impl Stored {
                 record.check(to)?;
                 if record.format == 5 {
                     let mut value = serde_json::to_value(&record)?;
-                    value
-                        .as_object_mut()
-                        .expect("accepted object")
-                        .remove("registry_version");
+                    for field in ["registry_version", "interpretation_revision", "effective_map"] {
+                        value.as_object_mut().expect("accepted object").remove(field);
+                    }
                     encode(&value)
                 } else {
                     encode(&record)
@@ -949,7 +968,8 @@ mod tests {
         next.revision = Revision(2);
         next.values
             .insert("appearance.density".into(), json!("spacious"));
-        next.effective_digest = settings::digest(&next.resolve().unwrap().0).unwrap();
+        next.effective_map = next.resolve().unwrap().0;
+        next.effective_digest = settings::digest(&next.effective_map).unwrap();
         next.seal().unwrap();
         next
     }
