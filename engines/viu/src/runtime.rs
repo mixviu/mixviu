@@ -102,37 +102,39 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
-        self.panels.entry((output.into(), edge.into())).or_insert_with(|| Self::fresh_panel(&self.preferences, edge))
+        self.panels
+            .entry((output.into(), edge.into()))
+            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge))
     }
     fn fresh_panel(preferences: &crate::preferences::Preferences, edge: &str) -> PanelStateMachine {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
-                let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
-                    if edge == "left" || edge == "right" {
-                        440.0
-                    } else {
-                        40.0
-                    }
-                });
-                let mut model = PanelStateMachine::new(
-                    PanelConfig::new(
-                        thickness,
-                        Duration::from_millis(800),
-                        Duration::from_millis(200),
-                    )
-                    .unwrap(),
-                    Duration::ZERO,
-                )
-                .unwrap();
-                model.set_holder_plane(true, Duration::ZERO).unwrap();
-                model
-                    .apply(
-                        Duration::ZERO,
-                        PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
-                    )
-                    .unwrap();
-                model
+        let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
+            if edge == "left" || edge == "right" {
+                440.0
+            } else {
+                40.0
+            }
+        });
+        let mut model = PanelStateMachine::new(
+            PanelConfig::new(
+                thickness,
+                Duration::from_millis(800),
+                Duration::from_millis(200),
+            )
+            .unwrap(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        model.set_holder_plane(true, Duration::ZERO).unwrap();
+        model
+            .apply(
+                Duration::ZERO,
+                PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
+            )
+            .unwrap();
+        model
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         let now = self.started.elapsed();
@@ -1187,10 +1189,17 @@ fn dispatch(
     }
     let mut shared = state.lock().unwrap();
     let result = dispatch_inner(&mut shared, service, command, args);
-    if SceneCommand::parse(service, &command.command).is_some_and(SceneCommand::mutates) { shared.observe_panels(); }
+    if SceneCommand::parse(service, &command.command).is_some_and(SceneCommand::mutates) {
+        shared.observe_panels();
+    }
     result
 }
-fn dispatch_inner(shared: &mut State, service: &str, command: &bus::IncomingCommand, args: &Value) -> (u8, Value) {
+fn dispatch_inner(
+    shared: &mut State,
+    service: &str,
+    command: &bus::IncomingCommand,
+    args: &Value,
+) -> (u8, Value) {
     let Some(kind) = SceneCommand::parse(service, &command.command) else {
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };

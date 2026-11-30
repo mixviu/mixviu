@@ -14,7 +14,8 @@ impl State {
             })?
         } else {
             rows.iter()
-                .filter(|(_, row)| row["default"] == true).min_by_key(|(id, _)| *id)
+                .filter(|(_, row)| row["default"] == true)
+                .min_by_key(|(id, _)| *id)
                 .or_else(|| rows.iter().min_by_key(|(id, _)| *id))?
         };
         row["name"].as_str().map(|_| id.clone())
@@ -52,10 +53,17 @@ impl State {
     }
 
     fn panel_row(&self, id: &str, edge: &str) -> Value {
-        let output = self.outputs[id]["name"].as_str().unwrap_or_default().to_owned();
+        let output = self.outputs[id]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let pages = self.page_order(&output, edge);
         let page = self.effective_page(&output, edge);
-        let p = self.panels.get(&(output.clone(), edge.into())).map(|panel| panel.snapshot()).unwrap_or_else(|| Self::fresh_panel(&self.preferences, edge).snapshot());
+        let p = self
+            .panels
+            .get(&(output.clone(), edge.into()))
+            .map(|panel| panel.snapshot())
+            .unwrap_or_else(|| Self::fresh_panel(&self.preferences, edge).snapshot());
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
             "visible":p.mapped && page.is_some(),"fraction":p.visible_fraction.clamp(0.0, 1.0),
@@ -143,12 +151,14 @@ fn fields(value: &Value, spec: &Value) -> bool {
 
 pub(super) fn valid(value: &Value) -> bool {
     static SPEC: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    let spec = SPEC.get_or_init(|| serde_json::from_str(
-        CONTRACT
-            .strip_prefix("$contract = ")
-            .expect("contract data assignment"),
-    )
-    .expect("embedded panel contract"));
+    let spec = SPEC.get_or_init(|| {
+        serde_json::from_str(
+            CONTRACT
+                .strip_prefix("$contract = ")
+                .expect("contract data assignment"),
+        )
+        .expect("embedded panel contract")
+    });
     fields(value, &spec["snapshot"])
         && value["generation"].as_str().is_some_and(|s| !s.is_empty())
         && value["panels"].as_object().is_some_and(|p| p.len() == 4)
@@ -260,13 +270,26 @@ mod tests {
         assert_eq!(props["generation"], added["generation"]);
         assert_eq!(props["revision"], added["revision"]);
         for edge in [json!("diagonal"), json!(7), Value::Null] {
-            let error = observer.call("shell", "shell.panel.state", json!({"edge":edge})).await.unwrap_err();
+            let error = observer
+                .call("shell", "shell.panel.state", json!({"edge":edge}))
+                .await
+                .unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
         let before = state.lock().unwrap().panel_revision;
-        observer.call("shell", "shell.scene.load", json!({"source":include_str!("../../../../share/scenes/launcher/scene.mix")})).await.unwrap();
+        observer
+            .call(
+                "shell",
+                "shell.scene.load",
+                json!({"source":include_str!("../../../../share/scenes/launcher/scene.mix")}),
+            )
+            .await
+            .unwrap();
         let loaded = notice(&mut hints, before).await;
-        observer.call("shell", "shell.scene.unload", json!({"scene":"launcher"})).await.unwrap();
+        observer
+            .call("shell", "shell.scene.unload", json!({"scene":"launcher"}))
+            .await
+            .unwrap();
         let unloaded = notice(&mut hints, loaded["revision"].as_u64().unwrap()).await;
         revision = unloaded["revision"].as_u64().unwrap();
 
