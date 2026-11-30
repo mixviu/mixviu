@@ -153,6 +153,10 @@ pub fn resolve(
 /// Historical seal verification only: values already authenticated by the
 /// content seal, with historical defaults filled by the transition table.
 /// Unlike normal resolution these may explicitly equal today's defaults.
+/// Validation-free internal migration primitive, public only for settingsd's
+/// cross-crate historical seal check. Never use for normal reads or writes:
+/// callers must first authenticate content and then verify the effective digest.
+#[doc(hidden)]
 pub fn resolve_interpreted(
     values: &Values,
     embedded_source: &str,

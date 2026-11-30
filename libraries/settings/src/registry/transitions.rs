@@ -19,6 +19,7 @@ pub struct DefaultChange {
 }
 #[derive(Clone, Debug)]
 pub struct Remap {
+    /// Remaps use exact serde_json::Value equality (including number representation).
     pub key: &'static str,
     pub old: Value,
     pub new: Value,
@@ -86,6 +87,12 @@ pub fn historical(values: &Values, steps: &[&Transition]) -> Values {
 }
 pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
     let mut report = Vec::new();
+    let mut defaults = Values::new();
+    for step in steps {
+        for change in &step.defaults {
+            defaults.entry(change.key.into()).or_insert_with(|| change.old.clone());
+        }
+    }
     for step in steps {
         let mut record = |code, key: &str, old, new| {
             report.push(Entry {
@@ -102,6 +109,7 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
             if change.key == "appearance.source" {
                 continue;
             }
+            defaults.insert(change.key.into(), change.new.clone());
             if !values.contains_key(change.key) {
                 if change.policy == Policy::Pin {
                     values.insert(change.key.into(), change.old.clone());
@@ -136,6 +144,43 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
                 record(crate::migrate::RETIRED, key, old, Value::Null);
             }
         }
+        values.retain(|key, value| {
+            let default = defaults.get(key).cloned().or_else(|| super::lookup(key).ok()?.default_value());
+            if key != "appearance.source" && default.as_ref() == Some(value) {
+                record("sparsified", key, value.clone(), Value::Null);
+                false
+            } else {
+                true
+            }
+        });
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pin_same_default_then_pin_and_source_exemption() {
+        let make = |from, old: &str, new: &str, policy| Transition {
+            from, defaults: vec![DefaultChange { key: "window.decorations", old: old.into(), new: new.into(), policy }],
+            remaps: vec![], retired: vec![],
+        };
+        let table = [make(2, "auto", "csd", Policy::Pin), make(3, "csd", "auto", Policy::Adopt), make(4, "auto", "ssd", Policy::Pin)];
+        let mut values = Values::from([("appearance.source".into(), Value::Null)]);
+        let mut reports = Vec::new();
+        for (step, code) in table.iter().zip(["pinned", "sparsified", "pinned"]) {
+            let report = apply(&mut values, &[step]);
+            assert_eq!(report.len(), 1);
+            assert_eq!(report[0].code, code);
+            assert_eq!((report[0].from, report[0].to), (step.from, step.from + 1));
+            assert_eq!(values.get("window.decorations").unwrap_or(&step.defaults[0].new), "auto");
+            assert_eq!(values.get("appearance.source"), Some(&Value::Null));
+            reports.extend(report);
+        }
+        let mut skipped = Values::from([("appearance.source".into(), Value::Null)]);
+        let report = apply(&mut skipped, &table.iter().collect::<Vec<_>>());
+        assert_eq!(skipped, values);
+        assert_eq!(serde_json::to_value(report).unwrap(), serde_json::to_value(reports).unwrap());
+    }
 }

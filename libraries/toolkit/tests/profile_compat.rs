@@ -87,4 +87,8 @@ fn a_copied_sealed_profile_keeps_its_format_and_digests() {
         design::INTERPRETATION_REVISION
     );
     assert!(!theme.dictionary().defaulted.is_empty());
+    // Compiled provenance is ephemeral, not an older persisted artifact to decode.
+    let projected = serde_json::to_value(theme.design().read_projection()).unwrap();
+    assert!(projected.get("provenance").is_none());
+    assert!(projected.get("interpretation_revision").is_none());
 }

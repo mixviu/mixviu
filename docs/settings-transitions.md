@@ -14,6 +14,22 @@ and missing transitions. Do not rewrite `appearance.source` or embedded source
 text. A pinned source can resolve differently when registry inputs change;
 the receipt reports that change.
 
+A Pin holds until a later step's default equals the pinned value; from then
+on later steps' policies decide. Pin preserves the look at its step, not an
+indefinite explicit preference: sparse stores cannot represent an explicit
+value equal to its default. Each step drops such values before the next step,
+without changing the look, and records `sparsified` with the key, dropped value
+as `old`, and `new: null`. This applies to any explicit value, including remap
+outputs. `appearance.source` is always exempt from this drop. For example,
+auto→csd Pin, csd→auto Adopt, auto→ssd Pin records pinned, sparsified, pinned
+and keeps the look auto throughout. A subsequent Adopt could change that look.
+Only an effective-map change advances the applied `design_revision` counter;
+every migration still advances the store revision and writes its receipt.
+
+Remaps use exact `serde_json::Value` equality, including number representation
+(`1` differs from `1.0`). Before adding a numeric remap, account for canonical
+registry number forms explicitly; no numeric remaps are declared today.
+
 Format 6 seals the registry version along with the original content fields.
 Format 5 retains its original digest calculation and means registry 2.
 Opening an older store verifies its content seal, reconstructs its old defaults
@@ -62,3 +78,7 @@ compiler's map after verifying the old seal. Authority and mirror readers check
 the stored map's digest as well as the content seal and re-derived interpretation.
 A different interpretation revision refuses with both revision numbers.
 Design transitions and historical design recomputation follow separately.
+Compiled `DesignProvenance` is in-memory evidence without serde support; no
+older compiled-provenance artifact is deserialised. Persisted design read
+projections omit it. Format-5 mirror caches lack the new fields: they are kept
+as refused cache evidence and rebuilt from the authority, not served or migrated.

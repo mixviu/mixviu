@@ -249,6 +249,8 @@ pub struct ValueProvenance {
 pub const INTERPRETATION_REVISION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq)]
+/// In-memory compiler evidence, never serialised or deserialised. Persisted
+/// read projections omit provenance; stores seal the compiler revision separately.
 pub struct DesignProvenance {
     pub interpretation_revision: u32,
     values: BTreeMap<DesignValueId, ValueProvenance>,

@@ -34,11 +34,6 @@ fn plan_with(
     let from = record.registry_version;
     let old_seal = record.content_digest.clone();
     let entries = t::apply(&mut record.values, &steps);
-    // Migration outputs obey the current sparse-value rule, even when a
-    // replacement equals the new default. The receipt retains the replacement.
-    record.values.retain(|key, value| {
-        !registry::lookup(key).is_ok_and(|m| m.default_value().as_ref() == Some(value))
-    });
     record.format = FORMAT;
     record.registry_version = target;
     record.revision = Revision(
@@ -48,14 +43,16 @@ fn plan_with(
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("revision exhausted"))?,
     );
-    record.design_revision = Revision(
+    let (effective, _) = record.resolve()?;
+    if old != effective {
+        record.design_revision = Revision(
         record
             .design_revision
             .0
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("design revision exhausted"))?,
-    );
-    let (effective, _) = record.resolve()?;
+        );
+    }
     record.effective_digest = settings::digest(&effective)?;
     record.interpretation_revision = design::INTERPRETATION_REVISION;
     record.effective_map = effective.clone();
@@ -290,6 +287,44 @@ mod tests {
         assert_eq!(next.values["window.decorations"], "auto");
         assert_eq!(report["entries"][0]["code"], "pinned");
         assert_eq!(absent.resolve().unwrap().0, next.resolve().unwrap().0);
+        assert_eq!(absent.design_revision, next.design_revision);
+    }
+    #[test]
+    fn format5_mirror_is_kept_and_rebuilt_as_a_cache_miss() {
+        let record = old(registry::Values::new());
+        record.effective().unwrap();
+        let mut cache = crate::mirror::Cache::of(&record, "example").unwrap();
+        cache.format = 5;
+        // Exact format-5 mirror content tuple and fields, as shipped.
+        cache.content_digest = settings::digest(&((cache.schema, &cache.binding, &cache.authority,
+            &cache.incarnation, cache.revision, cache.design_revision, &cache.values,
+            &cache.embedded_source, &cache.effective_digest), 5_u32)).unwrap();
+        let mut legacy = serde_json::to_value(&cache).unwrap();
+        for field in ["registry_version", "interpretation_revision", "effective_map"] {
+            legacy.as_object_mut().unwrap().remove(field);
+        }
+        let bytes = encode(&legacy).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(crate::mirror::CACHE), &bytes).unwrap();
+        let current = Accepted::initial(record.binding.clone(), registry::Values::new()).unwrap();
+        let fresh = crate::mirror::Cache::of(&current, "example").unwrap();
+        let (rebuilt, origin) = crate::mirror::open(dir.path(), &record.binding, "example", || Ok(fresh.clone())).unwrap();
+        assert_eq!(rebuilt, fresh);
+        let crate::mirror::Origin::Rebuilt { refused: Some(kept) } = origin else { panic!("cache miss") };
+        assert_eq!(std::fs::read(dir.path().join(kept)).unwrap(), bytes);
+        let (_, origin) = crate::mirror::open(dir.path(), &record.binding, "example", || panic!("fresh cache must open")).unwrap();
+        assert_eq!(origin, crate::mirror::Origin::Cached);
+    }
+    #[test]
+    fn explicit_csd_is_verified_then_sparsified() {
+        let record = old(registry::Values::from([("window.decorations".into(), "csd".into())]));
+        record.check(&record.binding).unwrap();
+        record.effective().unwrap();
+        let (next, report) = plan(record.clone(), &text(&record)).unwrap();
+        assert!(!next.values.contains_key("window.decorations"));
+        assert_eq!(next.effective().unwrap(), record.effective().unwrap());
+        assert_eq!(next.design_revision, record.design_revision);
+        assert_eq!(report["entries"], json!([{"from":2,"to":3,"code":"sparsified","key":"window.decorations","old":"csd","new":null}]));
     }
     #[test]
     fn a_user_receipt_cannot_collide_with_the_migration_receipt() {
@@ -381,7 +416,13 @@ mod tests {
         .unwrap();
         record.registry_version = 4;
         record.seal().unwrap();
+        let backup = old(registry::Values::new());
+        backup.check(&record.binding).unwrap();
+        backup.effective().unwrap();
+        let backup_text = text(&backup);
+        std::fs::write(dir.path().join(BACKUP), &backup_text).unwrap();
         std::fs::write(dir.path().join(PRIMARY), encode(&record).unwrap()).unwrap();
+        let before = std::fs::read(dir.path().join(PRIMARY)).unwrap();
         let error = Store::open(dir.path(), &record.binding)
             .err()
             .unwrap()
@@ -390,6 +431,8 @@ mod tests {
             error.contains("registry 4") && error.contains("registry 3"),
             "{error}"
         );
+        assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(dir.path().join(BACKUP)).unwrap(), backup_text);
     }
     #[test]
     fn two_steps_remap_retire_and_sources_untouched() {
