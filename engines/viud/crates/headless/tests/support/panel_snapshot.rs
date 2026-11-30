@@ -169,10 +169,15 @@ fn run_case(case: &str) {
                 &fs::read(harness.root.path().join("children.json")).unwrap(),
             )
             .unwrap();
+            let managed: u64 = fs::read_to_string(harness.root.path().join("managed.pid"))
+                .unwrap().trim().parse().unwrap();
+            let mut pids: Vec<_> = children.as_object().unwrap().values()
+                .map(|pid| pid.as_u64().unwrap()).collect();
+            pids.extend([managed, u64::from(harness.child.id())]);
             drop(harness);
             let until = Instant::now() + Duration::from_secs(5);
-            for pid in children.as_object().unwrap().values() {
-                let path = format!("/proc/{}/stat", pid.as_u64().unwrap());
+            for pid in pids {
+                let path = format!("/proc/{pid}/stat");
                 while fs::read_to_string(&path)
                     .is_ok_and(|s| s.split(") ").nth(1).is_none_or(|s| !s.starts_with('Z')))
                 {
