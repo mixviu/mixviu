@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! CI's scoped compositor-fixtures pass supplies all four exact binaries.
+use std::os::unix::process::CommandExt;
 use std::{
     fs,
     path::PathBuf,
@@ -7,24 +8,33 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use std::os::unix::process::CommandExt;
 
 fn kill_group(pid: u32) {
     // Every process is owned by this fixture; Mix also gives managed children
     // separate groups and parent-death SIGKILL, so retain their group ids.
-    unsafe { libc::kill(-(pid as i32), libc::SIGKILL); }
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
 }
 
 fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::Output> {
-    command.process_group(0).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    command
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     let mut child = command.spawn()?;
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
-        if child.try_wait()?.is_some() { return child.wait_with_output(); }
+        if child.try_wait()?.is_some() {
+            return child.wait_with_output();
+        }
         if Instant::now() >= until {
             kill_group(child.id());
             let _ = child.wait();
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fixture child deadline"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "fixture child deadline",
+            ));
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -61,12 +71,20 @@ impl Drop for Harness {
     fn drop(&mut self) {
         kill_group(self.child.id());
         if let Ok(pid) = fs::read_to_string(self.root.path().join("managed.pid")) {
-            if let Ok(pid) = pid.trim().parse() { kill_group(pid); }
+            if let Ok(pid) = pid.trim().parse() {
+                kill_group(pid);
+            }
         }
         if let Ok(bytes) = fs::read(self.root.path().join("children.json")) {
             if let Ok(children) = serde_json::from_slice::<serde_json::Value>(&bytes) {
-                for pid in children.as_object().into_iter().flat_map(|map| map.values()) {
-                    if let Some(pid) = pid.as_u64() { kill_group(pid as u32); }
+                for pid in children
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|map| map.values())
+                {
+                    if let Some(pid) = pid.as_u64() {
+                        kill_group(pid as u32);
+                    }
                 }
             }
         }
@@ -74,14 +92,19 @@ impl Drop for Harness {
         // private_bus.mix owns the detached broker and verifies its recorded
         // pid/start-time/argv before signalling, including after a timeout.
         let mut command = Command::new(&self.mix);
-        command.arg(&self.script).arg("--cleanup").arg(self.root.path());
+        command
+            .arg(&self.script)
+            .arg("--cleanup")
+            .arg(self.root.path());
         let error = match bounded(command, 10) {
             Ok(output) if output.status.success() => None,
             result => Some(format!("private broker cleanup: {result:?}")),
         };
         if let Some(error) = error {
             eprintln!("{error}");
-            if !thread::panicking() { panic!("{error}"); }
+            if !thread::panicking() {
+                panic!("{error}");
+            }
         }
     }
 }
@@ -142,12 +165,17 @@ fn run_case(case: &str) {
     let until = Instant::now() + Duration::from_secs(150);
     let status = loop {
         if case == "timeout" && harness.root.path().join("timeout-ready").is_file() {
-            let children: serde_json::Value = serde_json::from_slice(&fs::read(harness.root.path().join("children.json")).unwrap()).unwrap();
+            let children: serde_json::Value = serde_json::from_slice(
+                &fs::read(harness.root.path().join("children.json")).unwrap(),
+            )
+            .unwrap();
             drop(harness);
             let until = Instant::now() + Duration::from_secs(5);
             for pid in children.as_object().unwrap().values() {
                 let path = format!("/proc/{}/stat", pid.as_u64().unwrap());
-                while fs::read_to_string(&path).is_ok_and(|s| !s.split(") ").nth(1).is_some_and(|s| s.starts_with('Z'))) {
+                while fs::read_to_string(&path)
+                    .is_ok_and(|s| !s.split(") ").nth(1).is_some_and(|s| s.starts_with('Z')))
+                {
                     assert!(Instant::now() < until, "timeout leaked {path}");
                     thread::sleep(Duration::from_millis(10));
                 }
