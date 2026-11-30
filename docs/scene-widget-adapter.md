@@ -163,3 +163,14 @@ failures may leave delivery unknown; the primitive performs no app retries.
 Protocol, endpoint, authentication, secret ownership and retry policy stay in
 Mix. This facility needs the shared worker's Tokio I/O driver; it does not
 change the embedded interpreter or enable its feature-gated HTTP builtins.
+
+Use `content` for document areas (editor bodies, terminal grids and previews),
+and `field` for controls and inputs. The resolved `content` pair currently
+uses the effective field background and text foreground, with no colour
+change. Scenes can name `design.content` and `design.content_text`;
+`editor.background` remains a compatibility adapter for `content`.
+
+Use `content` for document areas, `field` for controls. Scenes can name
+`design.content` and `design.content_text`; editor.background is the
+compatibility alias for the document surface. Lists, chrome and canvases
+keep their existing roles.

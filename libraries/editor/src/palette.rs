@@ -4,7 +4,7 @@
 //!
 //! Surfaces and text come from the toolkit's chrome roles, the same ones
 //! every chrome component draws with, so the editor sits in any scheme the
-//! way a text field does: the `field` surface, `text`, `text_dim` and
+//! way a text field does: the `content` document surface, `text`, `text_dim` and
 //! `text_faint`, the `hover` row and the scheme's selection.
 //!
 //! The design has no `syntax.*` tokens yet, so highlight classes map onto
@@ -86,13 +86,13 @@ impl Palette {
         let get = |role| theme.editor_colour(role);
         // The hue schemes read their roles back from egui's visuals, where
         // dim text can equal text; the design's muted foreground then serves.
-        let dim = if get("text_dim") == get("text") {
+        let dim = if get("text_dim") == get("content_text") {
             get("palette.foreground.muted")
         } else {
             get("text_dim")
         };
         let roles = Roles {
-            text: get("text"),
+            text: get("content_text"),
             dim,
             accent: get("accent"),
             accent_hover: get("palette.accent.hover"),
@@ -100,18 +100,18 @@ impl Palette {
             warning: get("warning"),
             danger: get("danger"),
         };
-        let background = get("field");
-        let mut highlight = [get("text"); HL_CLASSES];
+        let background = get("content");
+        let mut highlight = [get("content_text"); HL_CLASSES];
         for (slot, class) in highlight.iter_mut().zip(ALL_CLASSES) {
-            *slot = legible(class_role(&roles, class), get("text"), background);
+            *slot = legible(class_role(&roles, class), get("content_text"), background);
         }
         Self {
             background,
-            text: get("text"),
-            gutter_text: legible(get("text_faint"), get("text"), background),
+            text: get("content_text"),
+            gutter_text: legible(get("text_faint"), get("content_text"), background),
             current_line: background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
             selection: selection(get("selection"), get("accent")),
-            caret: get("text"),
+            caret: get("content_text"),
             separator: get("separator"),
             human_other: get("accent"),
             agent: get("warning"),

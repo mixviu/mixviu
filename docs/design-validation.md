@@ -78,3 +78,9 @@ the failing snapshot supplies its own digest, never the last accepted theme.
 File parsing, compilation and fallback attribution share one read. A path or a context name alone never
 identifies a cached validation result. Call and owner-stall deadlines are
 unchanged by this policy.
+
+Use `content` for document areas (editor bodies, terminal grids and previews),
+and `field` for controls and inputs. The resolved `content` pair currently
+uses the effective field background and text foreground, with no colour
+change. Scenes can name `design.content` and `design.content_text`;
+`editor.background` remains a compatibility adapter for `content`.

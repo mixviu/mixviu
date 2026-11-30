@@ -100,7 +100,7 @@ fn assert_oklch(actual: crate::OklchSource, expected: [f64; 3]) {
 fn embedded_default_source_compiles_to_revision_one() {
     let artifact = compile_trial();
     assert_eq!(artifact.revision(), crate::EMBEDDED_DEFAULT_REVISION);
-    assert_eq!(artifact.dictionary().colours.pairs.len(), 9);
+    assert_eq!(artifact.dictionary().colours.pairs.len(), 10);
     assert_eq!(artifact.dictionary().colours.non_text.len(), 3);
     assert_eq!(artifact.tables().button.len(), crate::BUTTON_CELL_COUNT);
     assert_eq!(

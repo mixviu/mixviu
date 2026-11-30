@@ -536,7 +536,10 @@ pub fn draw(
                     if value["body"] == "canvas" {
                         toolkit::chrome::Chrome::of(ui.ctx()).palette.canvas
                     } else if value["light"] == true {
-                        editor::Palette::from_theme(toolkit::content::light_theme()).background
+                        editor::Palette::from_theme(&toolkit::content::light_theme(
+                            &crate::appearance::session_theme(ui.ctx()),
+                        ))
+                        .background
                     } else {
                         ui.ctx()
                             .data(|d| {

@@ -313,6 +313,35 @@ pub(crate) fn compile_colour_tokens_with_registry(
 /// explicitly on `base` is the same invisible-menu fault.
 const SURFACE_DISTINCTION_CONTRAST: f64 = 1.25;
 
+/// Document areas have their own semantic pair. For now its two halves are
+/// exactly the effective field/text roles, including pair-style themes.
+/// Future per-scheme content numbers belong here, never in an adapter.
+pub(crate) fn resolve_content(
+    colours: &mut ResolvedColours,
+    chrome: Option<&crate::ResolvedChrome>,
+    chrome_widgets: bool,
+) {
+    let mut pair = colours.pairs["muted"].clone();
+    pair.foreground = colours.pairs["base"].foreground;
+    pair.rendered_foreground = colours.pairs["base"].rendered_foreground;
+    pair.foreground_name = colours.pairs["base"].foreground_name.clone();
+    if chrome_widgets && let Some(chrome) = chrome {
+        if let Some(surface) = chrome.get("field") {
+            pair.surface = surface;
+            pair.rendered_surface = surface;
+            pair.surface_name = "derive:chrome.field".into();
+        }
+        if let Some(text) = chrome.get("text") {
+            pair.foreground = text;
+            pair.rendered_foreground = text;
+            pair.foreground_name = "derive:chrome.text".into();
+        }
+    }
+    pair.recipe = None;
+    pair.contrast_ratio = contrast_ratio(pair.rendered_foreground, pair.rendered_surface);
+    colours.pairs.insert("content".into(), pair);
+}
+
 fn enforce_surface_distinction_from_base(
     pairs: &BTreeMap<String, ResolvedPair>,
     alias_donors: &BTreeMap<String, String>,

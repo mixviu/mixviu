@@ -150,7 +150,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
-        editor::Palette::from_theme(toolkit::content::light_theme()).background,
+        editor::Palette::from_theme(&toolkit::content::light_theme(&theme)).background,
     );
     let m = chrome.metrics;
     ctx.data_mut(|d| {
@@ -222,7 +222,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),
-        editor::Palette::from_theme(toolkit::content::light_theme()).background,
+        editor::Palette::from_theme(&toolkit::content::light_theme(&theme)).background,
     );
     ctx.data_mut(|d| {
         d.insert_temp(key, value.clone());

@@ -332,7 +332,7 @@ fn compile_flat_source_at(
     );
     let source = &completed_source;
     let origins = &flattened.origins;
-    let colours = match compile_colour_tokens(source, context.clone()) {
+    let mut colours = match compile_colour_tokens(source, context.clone()) {
         Ok(success) => success,
         Err(failure) => {
             return DesignCompileResult::Fatal(DesignCompileFailure {
@@ -379,6 +379,11 @@ fn compile_flat_source_at(
         }
     };
 
+    crate::colour::resolve_content(
+        &mut colours.value,
+        chrome.as_ref(),
+        style.as_ref().is_some_and(|s| s.widgets == crate::family::style::Widgets::Chrome),
+    );
     let terminal_name = format!("{}.{}", context.scheme.name(), context.mode.name());
     let mut defaulted = crate::family::style::default_provenance(source, crate::compat::table());
     for (name, (version, _)) in &palette_origins {
@@ -1398,6 +1403,13 @@ fn dictionary_provenance(
         );
     }
     for (name, pair) in &colours.pairs {
+        if name == "content" {
+            provenance.insert(
+                DesignValueId::ColourPair(name.clone()),
+                authored("compiler.content".into(), vec!["dictionary.chrome.field".into(), "dictionary.chrome.text".into(), "dictionary.colours.pairs.muted".into(), "dictionary.colours.pairs.base".into()]),
+            );
+            continue;
+        }
         let rule = origins.rule_path(&format!("design.v1.semantics.pairs.{name}"));
         let token_path = pair.recipe.as_ref().map_or_else(
             || {

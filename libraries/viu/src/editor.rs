@@ -28,7 +28,7 @@ impl editor::palette::Theme for Theme<'_> {
         crate::appearance::colour(self.0.ctx(), role).unwrap_or_else(|| {
             let v = self.0.visuals();
             match role {
-                "field" => v.extreme_bg_color,
+                "content" => v.extreme_bg_color,
                 "text_dim" | "text_faint" | "palette.foreground.muted" => v.weak_text_color(),
                 "accent" | "palette.accent.hover" => v.selection.bg_fill,
                 "selection" => v.selection.bg_fill,
@@ -254,7 +254,9 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
 
 pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
     if widget.properties["light"] == true {
-        return editor::Palette::from_theme(toolkit::content::light_theme());
+        return editor::Palette::from_theme(&toolkit::content::light_theme(
+            &crate::appearance::session_theme(ui.ctx()),
+        ));
     }
     if let Some(palette) = ui
         .ctx()
@@ -263,25 +265,5 @@ pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
         return palette;
     }
 
-    let palette = if widget.properties["light"] == true {
-        static LIGHT: std::sync::OnceLock<editor::Palette> = std::sync::OnceLock::new();
-        LIGHT
-            .get_or_init(|| {
-                let resolved = crate::appearance::resolve(
-                    &serde_json::json!({"scheme":"mixos","mode":"light"}),
-                )
-                .expect("embedded light design");
-                struct Light(std::collections::BTreeMap<String, Color32>);
-                impl editor::palette::Theme for Light {
-                    fn editor_colour(&self, role: &str) -> Color32 {
-                        self.0.get(role).copied().unwrap_or(Color32::BLACK)
-                    }
-                }
-                editor::Palette::from_theme(&Light(resolved.colours))
-            })
-            .clone()
-    } else {
-        editor::Palette::from_theme(&Theme(ui))
-    };
-    palette
+    editor::Palette::from_theme(&Theme(ui))
 }
