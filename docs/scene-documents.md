@@ -205,7 +205,7 @@ widgets today. The ordinary app renderer has a separate implementation.
 |---|---|---|
 | window | kind:s! (edge/dialog/toast), edge:s=right, title:s?, w:n?, h:n?, chrome:b=true; header-only `panel:s?` on edge windows (see above) | `libraries/scene/src/schema.rs:94`, `libraries/scene/src/lib.rs:300` |
 | column | children:l!, gap:n=0, padding:n=0, fill:b=false, align:s=stretch, height:n?, radius:n?, background:s?, scroll:b=false | `libraries/scene/src/schema.rs:109` |
-| row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
+| row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, activate_on_press:b=false, on_hover:s?, on_leave:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
 | section | children:l!, titles:l!, frame:s=plain (plain/dock), on_change:s?, actions:l?, on_action:s?, focused:b? | `libraries/scene/src/schema.rs:122` |
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
@@ -544,3 +544,19 @@ library with the deck's cubic count-up easing. The track begins when the
 node is first shown, restarts when its specification changes, and is removed
 when the node leaves. Disabled/reduced motion snaps to the target. Finished
 tracks request no further repaint. The compound stat and caption stay in Mix.
+
+Rows accept `activate_on_press: true` to activate `on_click` on pointer press;
+keyboard activation still uses the click route. Optional `on_hover` emits a
+command on pointer entry, suppressed during a drag; release after drag-over
+requires leaving and re-entering. Columns do not accept these two ports.
+A root `enter: "menu"` or `enter: {preset:"menu"}` opts list-row entrances
+and exits into the shared menu token. Set root `exit: "menu"` for the root
+exit too. The token uses 80 ms EaseOut entrance and 80 ms EaseIn exit; reduced
+motion is instant. See [scene motion](scene-motion.md).
+
+Rows may also declare `on_leave`, emitted when the pointer leaves. Pointer
+activation of a press-enabled row carries `activation: "pointer"`; keyboard
+clicks omit it. Topbar Mix behaviour records each button visit before hover
+RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
+repeated presses and keyboard activation toggle. Ordinary handlers serialize
+visit updates across RPCs; guarded hover-open cannot close a pressed popup.

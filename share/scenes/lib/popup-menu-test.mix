@@ -1,0 +1,60 @@
+fn check($ok)
+ if not $ok then raise("POPUP_TEST","visit policy failed") end
+end
+$root=dirname(dirname(dirname(dirname(realpath($0)))))
+$tmp=trim(run_argv_must(["mktemp","-d","/tmp/popup-behaviour-test.XXXXXXXX"]))
+$cases='$path=script_path()..".state"
+fn check($ok)
+ if not $ok then raise("POPUP_TEST","visit policy failed") end
+end
+fn visit_rpc($t,$c,$a)
+ $live=json_parse(read_file($path))
+ if $c=="scenes.list" then return {ok:true,value:{scenes:[{name:$live.open,open:true}]}} end
+ if $c=="scenes.open" then
+  if $live.early then $live.pending=$a; $live.early=false
+  elif $a.expected_open==nil or $a.expected_open==$live.open then $live.open=$a.name end
+ elif $c=="scenes.toggle" then $live.open=$live.open==$a.name ? nil : $a.name end
+ write_file($path,json_encode($live))
+ return {ok:true,rc:0,value:{open:$live.open==$a.name}}
+end
+$pointer={node:"apps_btn",activation:"pointer"}
+$rpc=fn($t,$c,$a)=visit_rpc($t,$c,$a)
+for $early in [false,true]
+ $left=leave_popup("apps_btn")
+ write_file($path,json_encode({open:"calendar",early:$early}))
+ $hover=hover_popup("apps_btn",$rpc)
+ $press=press_popup("launcher",$pointer,$rpc)
+ $live=json_parse(read_file($path))
+ if $live.pending!=nil and $live.pending.expected_open==$live.open then $live.open=$live.pending.name end
+ check($live.open=="launcher")
+end
+$left=leave_popup("apps_btn")
+write_file($path,json_encode({open:nil,early:false}))
+$hover=hover_popup("apps_btn",$rpc)
+$press=press_popup("launcher",$pointer,$rpc)
+check(json_parse(read_file($path)).open=="launcher")
+$press=press_popup("launcher",$pointer,$rpc)
+check(json_parse(read_file($path)).open==nil)
+for $expected in ["launcher",nil]
+ $key=press_popup("launcher",{},$rpc)
+ check(json_parse(read_file($path)).open==$expected)
+end
+write_file($path,json_encode({open:"launcher",early:false}))
+$left=leave_popup("apps_btn")
+$hover=hover_popup("apps_btn",$rpc)
+$press=press_popup("launcher",$pointer,$rpc)
+check(json_parse(read_file($path)).open==nil)
+print("PASS hover/press both orderings, click-repeat, leave and keyboard toggle")
+'
+try
+ $source=read_file($root.."/share/scenes/topbar/behaviour.mix")
+ $body=split_once(split_once($source,"-- Popup table:")[1],"-- Launch buttons:")[0]
+ $prefix="$menus=require("..json_encode($root.."/share/scenes/lib/popup-menu.mix")..")\n$r=require("..json_encode($root.."/share/scenes/lib/runtime.mix")..")\n$ctx={loader:\"scenes\"}\n-- Popup table:"
+
+ write_file($tmp.."/behaviour.mix",$prefix..$body..$cases)
+ $result=run_argv(["mix",$tmp.."/behaviour.mix"],{timeout:30})
+ print($result.stdout..$result.stderr)
+ check($result.ok)
+finally
+ run_argv_must(["rm","-r",$tmp])
+end

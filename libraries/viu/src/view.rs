@@ -872,16 +872,29 @@ impl SceneView {
             node.ports.get("transition"),
             enabled,
         );
-        let default_fade = json!("fade");
+        let inherited_motion = self
+            .tree
+            .nodes
+            .get("root")
+            .and_then(|n| n.ports.get("enter"))
+            .filter(|v| {
+                v.as_str()
+                    .or_else(|| v.get("preset").and_then(Value::as_str))
+                    == Some(toolkit::scene_motion::MENU_PRESET)
+            })
+            .cloned()
+            .unwrap_or_else(|| json!("fade"));
         let mut capture = self.motion.capture(
             ui,
             &key,
             self.motion_parent.as_deref(),
-            node.ports
-                .get("enter")
-                .or(if list_row { Some(&default_fade) } else { None }),
+            node.ports.get("enter").or(if list_row {
+                Some(&inherited_motion)
+            } else {
+                None
+            }),
             node.ports.get("exit").or(if list_row {
-                Some(&default_fade)
+                Some(&inherited_motion)
             } else {
                 Some(&Value::Null)
             }),
@@ -1733,12 +1746,34 @@ impl SceneView {
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
                         if route.is_some_and(|(_, list, _)| text(list, "row") == id)
                             || node.ports.contains_key("on_click")
+                            || node.ports.contains_key("on_hover")
+                            || node.ports.contains_key("on_leave")
                         {
-                            if ui
-                                .interact(response.rect, response.id.with("click"), Sense::click())
-                                .clicked()
-                            {
+                            let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
+                            let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
+                            if (on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed()))
+                                || (hit.clicked() && (!on_press || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)))) {
+                                let start = events.len();
                                 route_event(&self.tree.name, id, node, route, events);
+                                if on_press && ui.input(|i| i.pointer.primary_pressed()) {
+                                    for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
+                                }
+                            }
+                            let hover_id = hit.id.with("hover-enter");
+                            // Remember drag-over: releasing on a title must not
+                            // switch menus until the pointer leaves and re-enters.
+                            // This is per-pass state: a future host discarding a
+                            // hover pass must preserve its events or replay entry.
+                            let was = ui.ctx().data_mut(|d| {
+                                let was = d.get_temp::<bool>(hover_id).unwrap_or(false);
+                                d.insert_temp(hover_id, hit.hovered());
+                                was
+                            });
+                            if was && !hit.hovered() && let Some(command) = node.ports.get("on_leave").and_then(Value::as_str) {
+                                events.push(Event { command: command.into(), body: json!({"scene":self.tree.name,"node":id,"kind":"leave"}) });
+                            }
+                            if hit.hovered() && !was && !ui.input(|i| i.pointer.any_down()) && let Some(command) = node.ports.get("on_hover").and_then(Value::as_str) {
+                                events.push(Event { command: command.into(), body: json!({"scene":self.tree.name,"node":id,"kind":"hover"}) });
                             }
                         }
                     }

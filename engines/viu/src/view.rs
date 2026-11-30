@@ -121,6 +121,7 @@ pub enum SceneMessage {
     /// Restyle with the session's look, keeping local edits and focus.
     Appearance(Arc<Look>),
     Click(Arc<Route>),
+    Event(String, String, Value),
     /// A secondary (right) click on a node with `on_context`.
     Context(Arc<Route>),
     Toggle(Arc<Route>, String, bool),
@@ -512,7 +513,8 @@ impl SceneUi {
             SceneMessage::Toggle(_, key, on) => {
                 self.toggles.insert(key, on);
             }
-            SceneMessage::Click(_)
+            SceneMessage::Event(..)
+            | SceneMessage::Click(_)
             | SceneMessage::Context(_)
             | SceneMessage::Submit(..)
             | SceneMessage::Close
@@ -528,6 +530,7 @@ impl SceneUi {
 /// `(citizen, handler, body)`.
 pub fn event_of(message: &SceneMessage) -> Option<(&str, &str, Value)> {
     match message {
+        SceneMessage::Event(citizen, command, body) => Some((citizen, command, body.clone())),
         SceneMessage::Click(route) => route.event("click", None),
         SceneMessage::Context(route) => route.event("context", None),
         SceneMessage::Toggle(route, _, on) => route.event("change", Some(json!(on))),

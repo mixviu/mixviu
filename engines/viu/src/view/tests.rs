@@ -1219,3 +1219,69 @@ fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar
     assert!(rect_of(&rt, "root").top() >= TITLEBAR);
     let _ = PreparedLists::new();
 }
+
+#[test]
+fn native_topbar_press_hover_leave_and_visit_policy() {
+    let mut rt = runtime(
+        include_str!("../../../../share/scenes/topbar/scene.mix"),
+        (1920, 36),
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    rt.set_message_handler(move |message: &SceneMessage| {
+        if let Some((_, command, body)) = event_of(message) {
+            sink.lock().unwrap().push((command.to_owned(), body));
+        }
+    });
+    let apps = rect_of(&rt, "apps_btn").center();
+    let clock = rect_of(&rt, "clock").center();
+    for (at, pressed) in [
+        (apps, None),
+        (apps, Some(true)),
+        (apps, Some(false)),
+        (clock, None),
+    ] {
+        rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
+        if let Some(pressed) = pressed {
+            rt.queue_input(Input::Button {
+                code: 0x110,
+                pressed,
+            });
+        }
+        rt.tick();
+        if pressed == Some(true) {
+            assert!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(c, b)| c == "apps" && b["activation"] == "pointer")
+            );
+        }
+    }
+    let events = seen.lock().unwrap();
+    assert_eq!(events.iter().filter(|(c, _)| c == "apps").count(), 1);
+    for (command, node) in [
+        ("popup_hover", "apps_btn"),
+        ("popup_hover", "clock"),
+        ("popup_leave", "apps_btn"),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|(c, b)| c == command && b["node"] == node),
+            "{events:?}"
+        );
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../share/scenes/lib/popup-menu-test.mix");
+    let out = std::process::Command::new("mix")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

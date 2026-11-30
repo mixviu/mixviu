@@ -128,3 +128,168 @@ fn native_and_mix_menu_press_fade_and_hover_timing() {
         "menus must paint on press and finish by 80 ms (immediately with reduced motion)"
     );
 }
+
+#[test]
+fn topbar_input_timing_probe() {
+    let source = include_str!("../../../share/scenes/topbar/scene.mix");
+    let mut model = scene::parse(source).unwrap().model.unwrap();
+    for item in model.as_object_mut().unwrap().values_mut() {
+        if item.get("icon").is_some() {
+            item["icon"] = json!("icon:menu");
+        }
+    }
+    let mut view = SceneView::with_model(source, model).unwrap();
+    let ctx = egui::Context::default();
+    for t in [0., 0.1] {
+        ctx.run_ui(input(t, None), |ui| {
+            view.show(ui);
+        })
+        .drop_without_applying_deltas();
+    }
+    let at = view.geometry["apps_btn"].center();
+    for (t, pressed) in [(1., true), (1.1, false)] {
+        let mut events = Vec::new();
+        ctx.run_ui(input(t, Some((at, Some(pressed)))), |ui| {
+            events = view.show(ui);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| e.command == "apps" && e.body["activation"] == "pointer"),
+            pressed
+        );
+    }
+    let at = view.geometry["clock"].center();
+    let mut events = Vec::new();
+    ctx.run_ui(input(1.2, Some((at, None))), |ui| {
+        events = view.show(ui);
+    })
+    .drop_without_applying_deltas();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.command == "popup_hover" && e.body["node"] == "clock")
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.command == "popup_leave" && e.body["node"] == "apps_btn")
+    );
+    ctx.run_ui(input(1.3, Some((at, None))), |ui| {
+        events = view.show(ui);
+    })
+    .drop_without_applying_deltas();
+    assert!(
+        !events.iter().any(|e| e.command == "popup_hover"),
+        "one hover-enter, no repeated requests"
+    );
+    let at = view.geometry["term_btn"].center();
+    for (t, pressed) in [(1.4, true), (1.5, false)] {
+        ctx.run_ui(input(t, Some((at, Some(pressed)))), |ui| {
+            events = view.show(ui);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(
+            events.iter().any(|e| e.command == "term"),
+            !pressed,
+            "launch buttons remain click-only"
+        );
+    }
+    for (t, key) in [(1.6, egui::Key::Tab), (1.7, egui::Key::Space)] {
+        let mut raw = input(t, None);
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        ctx.run_ui(raw, |ui| {
+            events = view.show(ui);
+        })
+        .drop_without_applying_deltas();
+        if key == egui::Key::Space {
+            assert!(
+                !events.is_empty(),
+                "keyboard activation retains the click path"
+            );
+        }
+    }
+}
+
+#[test]
+fn popup_scenes_share_menu_entrance_and_reduced_motion() {
+    for source in [
+        include_str!("../../../share/scenes/launcher/scene.mix"),
+        include_str!("../../../share/scenes/calendar/scene.mix"),
+        include_str!("../../../share/scenes/notes/scene.mix"),
+        include_str!("../../../share/scenes/network/scene.mix"),
+    ] {
+        let doc = scene::parse(source).unwrap();
+        let tree = scene::resolve(&doc).unwrap();
+        for port in ["enter", "exit"] {
+            assert_eq!(
+                tree.nodes["root"].ports[port],
+                toolkit::scene_motion::MENU_PRESET
+            );
+        }
+    }
+    for reduced in [false, true] {
+        let source = "---\nscene: 1\nname: popup\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",enter:\"menu\",exit:\"menu\",background:\"#ff0000\",children:[\"text\"]}\ntext:{widget:\"text\",text:\"Popup\"}\n```\n";
+        let mut view = SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        if reduced {
+            ctx.global_style_mut(|s| s.animation_time = 0.);
+        }
+        for t in [0., 0.08] {
+            let mut out = ctx.run_ui(input(t, None), |ui| {
+                view.show(ui);
+            });
+            let alpha = menu_alpha(&out.shapes, -1.);
+            println!(
+                "POPUP_PAINT reduced={reduced} t_ms={} alpha={alpha}",
+                t * 1000.
+            );
+            assert!(alpha > 0, "first visible popup frame");
+            assert_eq!(alpha == 255, reduced || t == 0.08);
+            out.textures_delta.clear();
+        }
+        for t in [1., 1.04, 1.081] {
+            let mut out = ctx.run_ui(input(t, None), |ui| {
+                view.motion.begin(ui);
+                view.motion.end(ui);
+            });
+            let alpha = menu_alpha(&out.shapes, -1.);
+            assert_eq!(alpha > 0, !reduced && t < 1.08, "root exit paint");
+            out.textures_delta.clear();
+        }
+    }
+}
+
+#[test]
+fn object_menu_root_inherits_to_list_rows() {
+    let source = "---\nscene: 1\nname: popup\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",enter:\"menu\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"one\"]}],row:\"item\",row_height:28}\nitem:{widget:\"row\",background:\"#ff0000\",children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
+    let mut alphas = Vec::new();
+    for source in [
+        source.to_owned(),
+        source.replace("enter:\"menu\"", "enter:{preset:\"menu\"}"),
+    ] {
+        let ctx = egui::Context::default();
+        let mut view = SceneView::new(&source).unwrap();
+        for t in [0., 0.04] {
+            let mut out = ctx.run_ui(input(t, None), |ui| {
+                view.show(ui);
+            });
+            if t > 0. {
+                alphas.push(menu_alpha(&out.shapes, -1.));
+            }
+            out.textures_delta.clear();
+        }
+    }
+    assert!(alphas[0] > 20);
+    assert_eq!(
+        alphas[0], alphas[1],
+        "object and string roots give rows the same entrance"
+    );
+}

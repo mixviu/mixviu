@@ -555,7 +555,11 @@ try
   $s.panels.left = {pages:["scene-second", "native"], page:"native", mode:"hidden", visible:false}
   $host_state.panels = $s.panels
   $selected = len(calls("shell.panel.page.set"))
-  $s = $l.request($s, "open", {name:"second"})
+  $bad = $l.request($s, "open", {expected_open:"closed"})
+  check($bad.rc != 0 and $bad.response.error_code == "SCENES_ARGUMENT", "malformed hover open is never skipped")
+  $stale = $l.request($s, "open", {name:"second", expected_open:"closed"})
+  check($stale.response.skipped and $stale.open == "example", "stale hover cannot change popup")
+  $s = $l.request($s, "open", {name:"second", expected_open:"example"})
   check($s.open == "second" and $s.scenes.second.pending and $s.desired.recovery.right.phase == "restoring", "second popup waits for first release")
   check(len(calls("shell.panel.page.set")) == $selected + 1, "only previous selection restored while release is pending")
   $s = panel_notice($s, {generation:1, revision:3, panels:{right:{pages:["scene-example", "other"], page:"other", mode:"hidden", visible:false},left:$s.panels.left}})
@@ -573,6 +577,8 @@ try
   check(len(calls("shell.panel.mode")) == $n, "duplicate applied event suppressed")
   $s = $l.request($s, "toggle", {name:"example"})
   check($s.open == nil, "toggle closes")
+  $stale = $l.request($s, "open", {name:"example", expected_open:"example"})
+  check($stale.response.skipped and $stale.open == nil, "hover racing close cannot reopen")
   $s = panel_notice($s, {generation:1, revision:6, panels:{right:{pages:["scene-example", "other"], page:"other", mode:"hidden", visible:false}}})
   check(len(keys($s.desired.recovery)) == 0, "applied restore clears recovery")
   $s = $l.request($s, "close", {name:"example"})
