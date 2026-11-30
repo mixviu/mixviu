@@ -23,6 +23,10 @@ end
 fn choice_definition($s,$key)
   $meta=filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}
   if type($key)=="string" and starts_with($key,"shell.panels.") then
+    if $meta.kind==nil then
+      $template="shell.panels.<panel>."..join(slice(split($key,"."),3),".")
+      $meta=filter($s.catalog_all ?? $s.catalog ?? [],fn($k)=$k.path==$template)[0] ?? {}
+    end
     $panel=require("panel.mix")
     if $panel.supports($key) then $meta=$panel.definition($key) end
     $meta.label="settings-"..replace(replace($key,".","-"),"_","-")

@@ -25,16 +25,17 @@ for $sec in $n.row_sections($n.page("appearance")) $mode_rows=concat($mode_rows,
 if len($mode_rows)!=1 or $mode_rows[0].control.control!="mode" then raise("PREVIEWS","Automatic mode must have exactly one control") end
 $accent=$n.choice_definition($state,"appearance.accent")
 if $accent.kind!="colour_or" or not deep_eq(map($pages.accent_choices($state,"appearance.accent"),fn($c)=$c.value),$accent.words) then raise("ACCENT","Accent membership must come from colour_or.words") end
-$bottom={path:"shell.panels.bottom.edge",kind:"enum",variants:["left"],label:"template-label"}
-$state.catalog=concat($catalog,[$bottom])
+$bottom="shell.panels.bottom.edge"
+$state.catalog_all=$catalog
 $bottom_checked=false
 for $p in $n.pages
   for $sec in $n.row_sections($p)
     for $r in $sec.rows
-      if $r.key==$bottom.path then
+      if $r.key==$bottom then
         $bottom_checked=true
         $row=$pages.browser_row($state,$p,$r)
-        if $row.choices[0].label_id!="settings-shell-panels-bottom-edge-left" or $row.choices[0].label!=$n.text_for("settings-shell-panels-bottom-edge-left") then raise("PANEL_LABEL","Bottom panel must resolve its own label id") end
+        $left=filter($row.choices,fn($c)=$c.value=="left")[0] ?? {}
+        if $left.label_id!="settings-shell-panels-bottom-edge-left" or $left.label!=$n.text_for("settings-shell-panels-bottom-edge-left") then raise("PANEL_LABEL","Bottom panel must resolve its own label id from the captured registry schema") end
       end
     end
   end
