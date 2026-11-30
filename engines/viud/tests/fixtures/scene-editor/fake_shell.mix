@@ -189,7 +189,9 @@ end
 on shell.panel.state
   if $loss.remaining > 0 then
     $loss.remaining = $loss.remaining - 1
-    sleep(6)
+    -- Exceed the loader's five-second deadline, then release the late call
+    -- before it can consume the harness's next status-read deadline.
+    sleep(5.5)
   end
   note("shell.panel.state")
   $p = $st.panels[req().edge]
