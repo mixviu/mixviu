@@ -37,7 +37,7 @@ if contains(args(),"--focused") or contains(args(),"--negative-only") then
   write_file($path,$original)
   if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"backup design step must persist") then exit(1) end
   print("BACKUP_NEGATIVE_CONTROL_RC=0")
-  $bound=replace($original,"MAX_MIGRATION_RECEIPTS: usize = 32","MAX_MIGRATION_RECEIPTS: usize = 1_000_000")
+  $bound=replace($original,"> MAX_MIGRATION_RECEIPTS","> usize::MAX")
   if $bound == $original then exit(1) end
   write_file($path,$bound)
   $negative=run_argv(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"],{timeout:1200,max_output:16000000})
