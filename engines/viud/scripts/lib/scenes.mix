@@ -366,6 +366,7 @@ fn inventory($s)
       problems:scene_problems($s, $name, $e, $diagnostic, $diagnostics)})
   end
   return {needs_setup:needs_setup($s), root:$s.root, templates_root:$s.templates, state_ok:$s.state_ok,
+    panel_retry_reads:$s.panel_retry_reads ?? 0,
     editor:editor_record($s), scenes:$rows, diagnostic:$s.diagnostic, recovery_prune_error:$s.recovery_prune_error,
     review_usage:review_usage($s, nil)}
 end
@@ -1792,6 +1793,11 @@ fn drive_popups($s)
     $s.state_digest = ""
     $s = load_state($s)
     $diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+    if $error.code == "SCENES_TRANSPORT" or ($error.code == "SCENES_UPSTREAM" and (($error.details ?? {}).rc ?? 0) < 0) or ($error.code != "SCENES_SNAPSHOT" and contains(["shell.props.get","shell.panel.state"], ($error.details ?? {}).command)) then
+      $s.panel_retry_needed = true
+      $s.diagnostic = $diagnostic
+      return $s
+    end
     for each $edge in keys($s.desired.recovery)
       $name = $s.desired.recovery[$edge].name
       $s.desired.recovery[$edge].phase = "failed"
@@ -1880,13 +1886,12 @@ fn drive_popups_inner($s)
 end
 
 fn panel_command($s, $edge, $command, $args)
+  $args.output = $s.panel_output
   $r = $s.io.rpc($s.host, $command, $args)
   if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing panel command receipt", {command:$command}) end
   if $r.accepted == false or $r.applied == false then fail("SCENES_UPSTREAM", "panel command refused", {command:$command, upstream:$r}) end
-  $p = $s.io.rpc($s.host, "shell.panel.state", {edge:$edge})
-  if type($p) != "map" or type($p.pages) != "list" then fail("SCENES_SNAPSHOT", "missing applied panel state", {edge:$edge}) end
-  $s.panels[$edge] = $p
-  return $s
+  $snapshot = panel_read($s, "shell.panel.state", {edge:$edge, output:$s.panel_output})
+  return accept_panel_snapshot($s, $snapshot)
 end
 
 -- The dialog's visibility is Quoin's state (× and Escape hide it there); the
@@ -1918,13 +1923,95 @@ fn editor_observe($s)
   return $s
 end
 
-fn panel_snapshot($s)
-  $snapshot = $s.io.rpc($s.host, "shell.props.get", {})
-  if type(($snapshot ?? {}).panels) != "map" then fail("SCENES_SNAPSHOT", "missing panel snapshot", {}) end
+fn panel_fields($value, $spec)
+  if type($value) != "map" then return false end
+  for $name in keys($spec)
+    if not has_key($value, $name) then return false end
+    $v = $value[$name]
+    $ok = false
+    for $kind in split($spec[$name].type, "|")
+      if $kind == "integer" then
+        if type($v) == "number" and $v >= 0 and $v <= 9007199254740991 and floor($v) == $v then $ok = true end
+      elif $kind == "null" then
+        if $v == nil then $ok = true end
+      elif $kind == "boolean" then
+        if type($v) == "bool" then $ok = true end
+      elif type($v) == $kind then
+        $ok = true
+      end
+    end
+    if not $ok then return false end
+  end
+  return true
+end
+
+fn validate_panel_snapshot($s, $snapshot)
+  $spec = json_parse(read_file($s.io.panel_contract ?? ($s.templates .. "/panel-snapshot.json")))
+  if not panel_fields($snapshot, $spec.snapshot) or $snapshot.generation == "" or len(keys($snapshot.panels)) != 4 or not panel_fields($snapshot.dialog, $spec.dialog_seat) then
+    fail("SCENES_SNAPSHOT", "missing or malformed panel snapshot", {})
+  end
+  for $edge in $EDGES
+    $p = $snapshot.panels[$edge]
+    if not panel_fields($p, $spec.panel) then fail("SCENES_SNAPSHOT", "missing panel fields", {edge:$edge}) end
+    if $p.output != $snapshot.output or $p.edge != $edge or not all($p.pages, fn($id) = type($id) == "string") or len(unique($p.pages)) != len($p.pages) or not all($p.declared, fn($id) = type($id) == "string") then
+      fail("SCENES_SNAPSHOT", "inconsistent panel identity", {edge:$edge})
+    end
+    if (len($p.pages) == 0 and $p.page != nil) or (len($p.pages) > 0 and not contains($p.pages, $p.page)) or $p.visible != ($p.mapped and $p.page != nil) or $p.fraction < 0 or $p.fraction > 1 then
+      fail("SCENES_SNAPSHOT", "inconsistent panel selection or visibility", {edge:$edge})
+    end
+  end
+end
+
+-- Reads are serial: plain loader handlers hold the writer permit across RPC.
+-- Retry transport failure here; schema failures remain explicit diagnostics.
+fn panel_read($s, $command, $args)
+  for $attempt = 1 to 3
+    try
+      $snapshot = $s.io.rpc($s.host, $command, $args)
+      if $snapshot == nil then fail("SCENES_TRANSPORT", "panel read returned no snapshot", {}) end
+      validate_panel_snapshot($s, $snapshot)
+      return $snapshot
+    catch $message, $error
+      if $error.code == "SCENES_SNAPSHOT" or $attempt == 3 then raise($error.code, $message, merge($error.details ?? {}, {command:$command})) end
+      -- A restart or output loss invalidates an old pin. Re-resolve on retry.
+      $args = delete($args, "output")
+      sleep(0.05)
+    end
+  end
+end
+
+fn accept_panel_snapshot($s, $snapshot)
+  if $snapshot.generation == $s.panel_generation and $snapshot.revision < $s.panel_revision then return $s end
+  if $s.panel_output != nil and $s.panel_output != $snapshot.output then
+    -- The pinned output disappeared. Its recovery must never alter a new seat.
+    $s.open = nil
+    $s.desired.recovery = {}
+    for $name in keys($s.scenes) $s.scenes[$name].pending = false end
+    $s = persist($s)
+  end
+  if $s.panel_generation != nil and $s.panel_generation != $snapshot.generation then $s.sync_needed = true end
   $s.panels = $snapshot.panels
   $s.dialog = $snapshot.dialog
-  $s.panel_generation = nil
-  $s.panel_revision = 0
+  $s.panel_generation = $snapshot.generation
+  $s.panel_revision = $snapshot.revision
+  $s.panel_output = $snapshot.output
+  if contains(["shell.props.get","shell.panel.state"], (($s.diagnostic ?? {}).context ?? {}).command) then $s.diagnostic = nil end
+  $s.panel_retry_needed = false
+  return $s
+end
+
+fn panel_pending($s)
+  if $s.panel_retry_needed == true then return true end
+  if $s.open != nil and ($s.scenes[$s.open] ?? {}).pending == true then return true end
+  -- An open popup retains its restore record until close. That record is
+  -- settled while its owner is open, and must not keep the retry timer alive.
+  return any(values($s.desired.recovery), fn($r) = $r.phase != "failed" and $r.name != $s.open)
+end
+
+fn panel_snapshot($s)
+  $args = $s.panel_output == nil ? {} : {output:$s.panel_output}
+  $snapshot = panel_read($s, "shell.props.get", $args)
+  $s = accept_panel_snapshot($s, $snapshot)
   $s = editor_observe($s)
   return drive_popups($s)
 end
@@ -1935,8 +2022,6 @@ fn panel_changed($s, $event)
   -- A delayed notice may predate our command's read. Read current state
   -- instead of overwriting a newer applied snapshot with the event payload.
   $s = panel_snapshot($s)
-  $s.panel_generation = $event.generation
-  $s.panel_revision = $event.revision
   -- The host releasing the legacy citizen's pages shows up here; retry an
   -- owed handover that the seat rule refused.
   return legacy_handover($s)
@@ -2327,9 +2412,8 @@ fn editor_open($s, $args)
       $s.scenes.editor.pending = not ($s.scenes.editor.visible == true)
     else
       -- D3 fallback: the popup path selects and pins the page.
-      $snapshot = $s.io.rpc($s.host, "shell.props.get", {})
-      if type(($snapshot ?? {}).panels) != "map" then fail("SCENES_SNAPSHOT", "missing panel snapshot", {}) end
-      $s.panels = $snapshot.panels
+      $snapshot = panel_read($s, "shell.props.get", $s.panel_output == nil ? {} : {output:$s.panel_output})
+      $s = accept_panel_snapshot($s, $snapshot)
       for each $edge in keys($s.desired.recovery)
         if $s.desired.recovery[$edge].phase == "failed" then $s.desired.recovery[$edge].phase = "recover" end
       end
@@ -3097,9 +3181,8 @@ fn request($s, $command, $args)
       end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
       -- Snapshot before saving the page/mode we will later restore.
-      $snapshot = $s.io.rpc($s.host, "shell.props.get", {})
-      if type(($snapshot ?? {}).panels) != "map" then fail("SCENES_SNAPSHOT", "missing panel snapshot", {}) end
-      $s.panels = $snapshot.panels
+      $snapshot = panel_read($s, "shell.props.get", $s.panel_output == nil ? {} : {output:$s.panel_output})
+      $s = accept_panel_snapshot($s, $snapshot)
       -- Only an explicit command retries a settled failed popup attempt.
       for each $edge in keys($s.desired.recovery)
         if $s.desired.recovery[$edge].phase == "failed" then $s.desired.recovery[$edge].phase = "recover" end

@@ -128,6 +128,15 @@ $bus = nil
 try
   mkdir($tmp .. "/bin")
   mkdir($tmp .. "/home")
+  -- An installed loader must resolve its contract without a checkout, HOME,
+  -- a template override, or an interpreter name on PATH.
+  mkdir($tmp .. "/prefix/share/viud/scripts/lib", {parents:true})
+  mkdir($tmp .. "/prefix/share/scenes", {parents:true})
+  write_file($tmp .. "/prefix/share/viud/scripts/scenes.mix", "-- installed loader location\n")
+  write_file($tmp .. "/prefix/share/viud/scripts/lib/scenes_io.mix", read_file($repo .. "/engines/viud/scripts/lib/scenes_io.mix"))
+  write_file($tmp .. "/prefix/share/scenes/panel-snapshot.json", read_file($repo .. "/share/scenes/panel-snapshot.json"))
+  $installed = require($tmp .. "/prefix/share/viud/scripts/lib/scenes_io.mix")
+  check($installed.panel_contract($tmp .. "/prefix/share/viud/scripts/scenes.mix") == $tmp .. "/prefix/share/scenes/panel-snapshot.json", "installed contract resolution")
   run_argv_must(["cp", $SELF, $tmp .. "/bin/mix"])
   write_fixtures($tmp)
   write_file($tmp .. "/inner.mix", inner_source($tmp))
@@ -137,7 +146,7 @@ try
   $env = merge($pb.client_env($bus), {PATH: "/usr/bin:/bin", HOME: $tmp .. "/home", MIX_STATS: "off"})
   $r = run_argv([$tmp .. "/bin/mix", "--serve", $tmp .. "/inner.mix", "--name", "scenes-io-loader"],
     {env: $env, timeout: 180})
-  if not $r.ok then print($r.stdout ?? "") end
+  if not $r.ok then print(($r.stdout ?? "") .. ($r.stderr ?? "")) end
   check($r.ok, "the loader stand-in failed (exit " .. to_string($r.exit_code) .. ")")
   check(contains($r.stdout, "INNER-LOADER-OK"), "the stand-in did not finish its checks")
   -- The scenario must be real: the executable path now holds /bin/true, so
