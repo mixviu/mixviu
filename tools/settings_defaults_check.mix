@@ -12,8 +12,13 @@ print("FORMAT_DIFF_END")
 checked(["git","checkout","-q","--","."])
 if not contains(args(),"--remaining") then checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","design","--all-targets"]) end
 if not contains(args(),"--after-clippy") then checked(["cargo","clippy","--locked","-p","settings","-p","settingsd","-p","design","-p","lib-viu","-p","viu","-p","toolkit","--all-targets"]) end
-for $file in glob("apps/prefs/*-test.mix")
-  checked(["/opt/mix/bin/mix",$file])
-end
 checked(["/opt/mix/bin/mix","tools/foreign_gate.mix"])
+for $file in glob("apps/prefs/*-test.mix")
+  $test_env={}
+  $test_env["MIX_TEST_VIU_APP_SCRIPT"]=realpath($file)
+  $argv=["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"]
+  $r=run_argv($argv,{env:$test_env,timeout:1200,max_output:16000000})
+  print({script:$file,argv:$argv,result:$r})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
 checked(["cargo","test","--locked","-p","lib-viu","-p","viu","-p","portald","-p","theme","-p","toolkit","-p","editor","-p","decor","-p","comp-model","-p","testkit","-p","comp-service","-p","mixd","--all-targets"])
