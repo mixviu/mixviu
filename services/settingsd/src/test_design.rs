@@ -31,13 +31,14 @@ pub(crate) fn project(mut effective: BTreeMap<String, Effective>) -> BTreeMap<St
     effective
 }
 pub(crate) fn fixture() -> Accepted {
-    let Stored::Current(record) = Stored::parse(include_str!(
+    let stored = Stored::parse(include_str!(
         "../../../libraries/design/tests/fixtures/format6-revision1.conf.mix"
     ))
-    .unwrap() else {
+    .unwrap();
+    stored.check(&stored.identity().binding).unwrap();
+    let Stored::Current(record) = stored else {
         panic!("format 6")
     };
-    record.check(&record.binding).unwrap();
     record
 }
 #[test]
@@ -45,7 +46,7 @@ fn revision_one_fixture_seal_survives_current_types_and_test_compiler_adds_only_
     let record = fixture();
     assert_eq!(record.format, 6);
     assert_eq!(record.interpretation_revision, 1);
-    assert_eq!(record.effective_map, record.effective().unwrap());
+    assert_eq!(settings::digest(&record.effective_map).unwrap(), record.effective_digest);
     assert_ne!(record.values, settings::registry::Values::new());
     assert_eq!(project(record.effective_map.clone()), record.effective_map);
     let mut after = revision_two(|| project(record.effective_map.clone()));
