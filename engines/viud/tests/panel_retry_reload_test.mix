@@ -24,12 +24,13 @@ try
   $entry = read_file($repo .. "/engines/viud/scripts/scenes.mix")
   $entry = replace($entry, 'require("lib/', 'require("' .. $repo .. '/engines/viud/scripts/lib/')
   $entry = replace($entry, "$io.panel_contract_spec = $io.panel_contract()", '$io.panel_contract_spec = $io.panel_contract()
-$probe = {failures:3,epoch:uuid()}
+$probe = {epoch:uuid()}
 $real_rpc = $io.rpc
 fn probe_rpc($target, $command, $args)
   global $probe
-  if is_file($ROOT .. "/.timer-reload") and contains(["shell.props.get","shell.panel.state"], $command) and $probe.failures > 0 then
-    $probe.failures = $probe.failures - 1
+  -- Service notices can cause extra reads during handover. Keep the fault
+  -- active until this evaluator actually enters its native retry timer.
+  if is_file($ROOT .. "/.timer-reload") and contains(["shell.props.get","shell.panel.state"], $command) and ($state.panel_retry_reads ?? 0) == 0 then
     raise("SCENES_TRANSPORT", "controlled reload read failure")
   end
   $value = $real_rpc($target, $command, $args)
