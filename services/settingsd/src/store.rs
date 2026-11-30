@@ -564,6 +564,8 @@ impl Store {
             format: Option<u32>,
             #[serde(default = "registry_two")]
             registry_version: u32,
+            #[serde(default)]
+            interpretation_revision: u32,
         }
         if let Ok(text) = text
             && let Ok(header) = strict::from_str::<Header>(text)
@@ -582,6 +584,11 @@ impl Store {
                 && format > FORMAT
             {
                 anyhow::bail!("accepted format {format} is newer than {FORMAT}");
+            }
+            if header.format == Some(FORMAT) {
+                anyhow::ensure!(header.interpretation_revision == design::INTERPRETATION_REVISION,
+                    "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
+                    header.interpretation_revision, design::INTERPRETATION_REVISION);
             }
         }
         // Header and full record use the exact same bounded bytes. A second

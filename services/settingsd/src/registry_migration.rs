@@ -212,6 +212,12 @@ mod tests {
         changed.interpretation_revision += 1;
         assert!(changed.check(&record.binding).unwrap_err().to_string().contains("content digest"));
         changed.seal().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PRIMARY), encode(&changed).unwrap()).unwrap();
+        std::fs::write(dir.path().join(BACKUP), encode(&record).unwrap()).unwrap();
+        let before = std::fs::read(dir.path().join(PRIMARY)).unwrap();
+        assert!(Store::open(dir.path(), &record.binding).err().unwrap().to_string().contains("interpretation revision 2"));
+        assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
         for error in [changed.check(&record.binding).unwrap_err(), changed.effective().unwrap_err()] {
             let message = error.to_string();
             assert!(message.contains("interpretation revision 2") && message.contains("current interpretation revision 1"), "{message}");
