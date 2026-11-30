@@ -16,7 +16,11 @@ fn choose_theme($s,$args)
     if contains(keys($args),$axis) and $args[$axis]!=nil and not contains($allowed[$axis],$args[$axis]) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($args[$axis])) end
   end
   for $axis in keys($allowed)
-    if contains(keys($args),$axis) then $s.ui[if $axis=="caption_side" then "theme_captions" else "theme_"..$axis end]=$args[$axis] end
+    if contains(keys($args),$axis) then
+      $value=$args[$axis]
+      if $axis=="mode" and $value=="auto" then $value=nil end
+      $s.ui[if $axis=="caption_side" then "theme_captions" else "theme_"..$axis end]=$value
+    end
   end
   return $s
 end
