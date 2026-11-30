@@ -343,12 +343,13 @@ on snapshot.run async
     -- Enable only these two real shipped behaviours; no optional panel services.
     $before = rpc("shell", "shell.props.get")
     rpc("scenes", "scenes.open", {name:"launcher"})
-    wait_popup("launcher", "left", true, "pinned")
+    $launcher_props = wait_popup("launcher", "left", true, "pinned")
+    check($launcher_props.panels.left.page == "scene-launcher", "native mapping must describe the launcher page")
     $until = monotonic() + 5
     $mapped = false
     while monotonic() < $until and not $mapped
       $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
-      $mapped = any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped == true and $r.width == 440 and $r.app_id == "viu-panel-left" and $r.output == $before.output)
+      $mapped = any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped == true and $r.width == 440 and $r.output == $launcher_props.output and $r.x == 0 and $r.height == 720)
       if not $mapped then sleep(0.05) end
     end
     check($mapped, "launcher Bus state agreed but native layer did not map")
