@@ -22,6 +22,9 @@ pub const SCHEMES: &[&str] = &[
     "breeze", "adwaita",
 ];
 pub const STYLES: &[&str] = &["plain", "pro", "studio", "classic", "breeze", "adwaita"];
+const STYLE_CHOICES: &[&str] = &[
+    "own", STYLES[0], STYLES[1], STYLES[2], STYLES[3], STYLES[4], STYLES[5],
+];
 /// `auto` and COSMIC's nine accent swatches; each swatch resolves per mode
 /// in `libs/design`.
 pub(super) const ACCENT_WORDS: &[&str] = &[
@@ -48,9 +51,7 @@ pub(super) const KEYS: &[K] = &[
     // `own` is a settings choice, never a drawable design style.
     k(
         "appearance.style",
-        Enum(&[
-            "own", STYLES[0], STYLES[1], STYLES[2], STYLES[3], STYLES[4], STYLES[5],
-        ]),
+        Enum(STYLE_CHOICES),
         D::Text("breeze"),
         LOOK,
     )
