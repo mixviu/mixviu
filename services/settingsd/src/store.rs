@@ -185,7 +185,9 @@ impl Accepted {
         self.check_content(&self.binding)?;
         self.interpretation_after_content()
     }
-    pub(crate) fn interpretation_after_content(&self) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
+    pub(crate) fn interpretation_after_content(
+        &self,
+    ) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
         self.check_interpretation_fields()?;
         let (effective, accents) = self.resolve()?;
         anyhow::ensure!(
@@ -349,8 +351,16 @@ pub(crate) fn receipt_id(prefix: &str, receipts: &[Receipt]) -> String {
 /// Migration history is recent evidence; immutable sidecars retain older cycles.
 pub(crate) const MAX_MIGRATION_RECEIPTS: usize = 32;
 pub(crate) fn trim_receipts(receipts: &mut Vec<Receipt>) {
-    while receipts.iter().filter(|r| internal_operation(&r.operation_id)).count() > MAX_MIGRATION_RECEIPTS {
-        let index = receipts.iter().position(|r| internal_operation(&r.operation_id)).unwrap();
+    while receipts
+        .iter()
+        .filter(|r| internal_operation(&r.operation_id))
+        .count()
+        > MAX_MIGRATION_RECEIPTS
+    {
+        let index = receipts
+            .iter()
+            .position(|r| internal_operation(&r.operation_id))
+            .unwrap();
         receipts.remove(index);
     }
     while receipts
@@ -890,8 +900,17 @@ impl Store {
             ),
         ] {
             if let Some((_, Some(report))) = prepared {
-                let Stored::Current(original) = Stored::parse(text)? else { unreachable!() };
-                crate::registry_migration::preserve_with(&store, &original, text, report, name, &mut || Ok(()))?;
+                let Stored::Current(original) = Stored::parse(text)? else {
+                    unreachable!()
+                };
+                crate::registry_migration::preserve_with(
+                    &store,
+                    &original,
+                    text,
+                    report,
+                    name,
+                    &mut || Ok(()),
+                )?;
             }
         }
         if let Some((bytes, _)) = backup_pending {
@@ -989,12 +1008,15 @@ impl Store {
         cut: &mut impl FnMut() -> anyhow::Result<()>,
     ) -> anyhow::Result<Accepted> {
         if !previous.needs_migration() {
-            let Stored::Current(record) = previous else { unreachable!() };
+            let Stored::Current(record) = previous else {
+                unreachable!()
+            };
             return Ok(crate::registry_migration::plan_after_content(record, text)?.0);
         }
         let previous = match previous {
             Stored::Current(record) => {
-                let (accepted, report) = crate::registry_migration::plan_after_content(record.clone(), text)?;
+                let (accepted, report) =
+                    crate::registry_migration::plan_after_content(record.clone(), text)?;
                 crate::registry_migration::preserve_with(
                     self, &record, text, &report, BACKUP, cut,
                 )?;

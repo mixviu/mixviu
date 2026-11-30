@@ -11,14 +11,26 @@ pub fn plan(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
     plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())
 }
 fn plan_with(
-    record: Accepted, text: &str, target: u32, table: &[t::Transition],
+    record: Accepted,
+    text: &str,
+    target: u32,
+    table: &[t::Transition],
 ) -> anyhow::Result<(Accepted, Value)> {
     plan_with_content(record, text, target, table, false)
 }
 /// Store open/recovery already verified the original seal before deciding
 /// whether corruption permits recovery. Do not hash that input a second time.
-pub(crate) fn plan_after_content(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
-    plan_with_content(record, text, registry::REGISTRY_VERSION, &t::declared(), true)
+pub(crate) fn plan_after_content(
+    record: Accepted,
+    text: &str,
+) -> anyhow::Result<(Accepted, Value)> {
+    plan_with_content(
+        record,
+        text,
+        registry::REGISTRY_VERSION,
+        &t::declared(),
+        true,
+    )
 }
 fn plan_with_content(
     mut record: Accepted,
@@ -27,8 +39,11 @@ fn plan_with_content(
     table: &[t::Transition],
     content_verified: bool,
 ) -> anyhow::Result<(Accepted, Value)> {
-    if content_verified { record.check_stored_fields()?; }
-    else { record.check_stored(&record.binding)?; }
+    if content_verified {
+        record.check_stored_fields()?;
+    } else {
+        record.check_stored(&record.binding)?;
+    }
     let design_table = crate::design_transition::declared();
     let revision = crate::design_transition::revision();
     let interpretation = if record.format == FORMAT {
@@ -137,8 +152,13 @@ pub(crate) fn on_open_with(
     let planned = plan(record.clone(), text)?;
     persist_plan(store, record, text, planned, cut)
 }
-fn persist_plan(store: &Store, record: Accepted, text: &str,
-    (accepted, report): (Accepted, Value), mut cut: impl FnMut(u8) -> anyhow::Result<()>) -> anyhow::Result<Accepted> {
+fn persist_plan(
+    store: &Store,
+    record: Accepted,
+    text: &str,
+    (accepted, report): (Accepted, Value),
+    mut cut: impl FnMut(u8) -> anyhow::Result<()>,
+) -> anyhow::Result<Accepted> {
     let mut stage = 0;
     let mut written = || {
         stage += 1;
@@ -230,7 +250,10 @@ fn preserve_interval_with(
     let report_bytes = encode(report)?;
     let mut report_name = format!("{stem}.migration.mx");
     if store.exists(&report_name)? && store.read(&report_name)? != report_bytes {
-        report_name = format!("{stem}.report-{}.migration.mx", settings::source_digest(std::str::from_utf8(&report_bytes)?));
+        report_name = format!(
+            "{stem}.report-{}.migration.mx",
+            settings::source_digest(std::str::from_utf8(&report_bytes)?)
+        );
     }
     for (name, bytes) in [
         (format!("{stem}.conf.mix"), text.as_bytes().to_vec()),
