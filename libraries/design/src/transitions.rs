@@ -36,17 +36,6 @@ pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<Vec<&Transition
     Ok((from..to).map(|revision| table.iter().find(|step| step.from == revision).unwrap()).collect())
 }
 
-/// Test compiler specimen copied from #356's derivation; never changes normal
-/// compilation or the shipped interpretation revision.
-#[cfg(feature = "test-design")]
-pub fn test_window_border(ring: [f64;4], title: [f64;4]) -> [f64;4] {
-    use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
-    let rgba = |v: [f64;4]| crate::LinearRgba { red:v[0], green:v[1], blue:v[2], alpha:v[3] };
-    let (l,c,h) = linear_srgb_to_oklch(rgba(ring));
-    let (title_l,_,_) = linear_srgb_to_oklch(rgba(title));
-    let v = oklch_to_linear_srgb(l*0.8+title_l*0.2,c*0.5,h,1.0).unwrap();
-    [v.red,v.green,v.blue,v.alpha]
-}
 #[cfg(test)]
 mod tests {
     use super::*;

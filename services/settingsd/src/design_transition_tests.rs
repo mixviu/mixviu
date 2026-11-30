@@ -1,13 +1,10 @@
-fn old() -> Accepted { crate::test_design::fixture() }
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 use crate::{registry_migration as migration, store::{self, Accepted, Store, Stored, PRIMARY, BACKUP, encode}};
 use settings::{registry::Values, *};
 
 fn old() -> Accepted {
-    let Stored::Current(record) = Stored::parse(include_str!("../../../libraries/design/tests/fixtures/format6-revision1.conf.mix")).unwrap() else { panic!("format 6") };
-    record.check(&record.binding).unwrap();
-    record
+    crate::test_design::fixture()
 }
 fn install(record: &Accepted) -> (tempfile::TempDir, String) {
     let root = tempfile::tempdir().unwrap();

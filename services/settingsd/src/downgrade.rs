@@ -28,7 +28,7 @@ use crate::store::{self, Accepted, BACKUP, PRIMARY, Store, Stored, encode};
 
 #[cfg(test)]
 #[test]
-fn revision_two_fences_downgrade_before_lock_or_target_proof() {
+fn design_transition_revision_two_fences_downgrade_before_lock_or_target_proof() {
     let root = tempfile::tempdir().unwrap();
     let binding = Binding { profile: "default".into(), instance: "example".into() };
     crate::test_design::revision_two(|| {
