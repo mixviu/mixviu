@@ -186,13 +186,11 @@ end
 on fake.loss
   reply(0, $loss)
 end
-on shell.panel.state async
+on shell.panel.state
   if $loss.remaining > 0 then
     $loss.remaining = $loss.remaining - 1
     sleep(6)
   end
-end
-on shell.panel.state
   note("shell.panel.state")
   $p = $st.panels[req().edge]
   if $p == nil then

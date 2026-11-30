@@ -83,11 +83,7 @@ fn run_case(case: &str) {
     let settings = root.path().join("settings.json");
     let mut config = model::environment::config::base::default_settings();
     config.log_level = "warn,error".into();
-    fs::write(
-        &settings,
-        serde_json::to_vec(&config).unwrap(),
-    )
-    .unwrap();
+    fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
     let log = root.path().join("harness.log");
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).arg(&script)

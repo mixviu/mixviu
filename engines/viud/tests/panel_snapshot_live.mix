@@ -57,7 +57,14 @@ end
 fn rpc($target, $command, $body = {})
   send $target $command body=json_encode($body) timeout=3
   if $rc != 0 then raise("PANEL_LIVE_RPC", $target .. " " .. $command .. " rc=" .. to_string($rc) .. " " .. to_string($result), {target:$target,command:$command,rc:$rc,reply:$result}) end
-  return type($result) == "string" ? json_parse($result) : $result
+  if type($result) == "string" then
+    try
+      return json_parse($result)
+    catch $scalar
+      return $result
+    end
+  end
+  return $result
 end
 fn ready($target, $command)
   $until = monotonic() + 15
@@ -157,8 +164,8 @@ fn lost_final()
     $list = rpc("scenes", "scenes.list")
     $row = scene_row("retry")
     if not $row.pending and rpc("retry-host", "shell.props.get").panels.left.visible then
-      check($list.panel_retry_reads > 0 and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound")
       $loss = rpc("retry-host", "fake.loss")
+      check($list.panel_retry_reads > 0 and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
       check($loss.remaining == 0 and $loss.dropped > 0, "lost-final fault did not execute")
       print("LOST_FINAL_RECOVERED " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
       return
@@ -213,7 +220,9 @@ on snapshot.run async
     $source = "---\nscene: 1\nname: publication-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Publication probe'}\n```\n"
     host_trigger("shell.scene.load", {source:$source}, "page load")
     host_trigger("shell.scene.load", {source:replace($source,"publication-probe","publication-other")}, "second page load")
-    host_trigger("shell.panel.page.set", {edge:"left",id:"scene-publication-other"}, "page selection")
+    $first = rpc("shell", "shell.props.get").panels.left.page == "scene-publication-probe" ? "scene-publication-other" : "scene-publication-probe"
+    host_trigger("shell.panel.page.set", {edge:"left",id:$first}, "page selection")
+    if $first != "scene-publication-other" then host_trigger("shell.panel.page.set", {edge:"left",id:"scene-publication-other"}, "selected page before unload") end
     host_trigger("shell.panel.mode", {edge:"left",mode:"pinned"}, "mode")
     wait_mapping(true)
     -- Finish the entry before concealing; the final unmap must publish.
