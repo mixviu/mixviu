@@ -170,6 +170,7 @@ fn browser_row($s,$p,$r)
     $v.kind="previews";$v.choices=described_choices($s,$r.key)
   elif $kind=="choice" then
     $v.kind="choice";$v.presentation=$c.style;$v.choices=described_choices($s,$r.key)
+    if len($v.choices)==0 and $c.options!=nil then $v.choices=map(filter($c.options,fn($o)=$o.listed),fn($o)={value:$o.value,label:$n.text_for($o.label)}) end
   elif $kind=="scheme" then
     $v.kind="choice";$v.presentation="schemes";$v.choices=described_choices($s,$r.key)
   elif $kind=="accent" then

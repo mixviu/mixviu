@@ -209,7 +209,10 @@ pub fn is_wayland() -> bool {
 /// Cached facts used by the installed window resolver, for runtime reports.
 pub fn session_facts() -> Option<SessionFacts> {
     let injected = INJECTED.with(|slot| slot.borrow().clone());
-    injected.as_ref().or_else(|| PROCESS.get()).map(|r| r.facts().clone())
+    injected
+        .as_ref()
+        .or_else(|| PROCESS.get())
+        .map(|r| r.facts().clone())
 }
 
 pub fn resolve_with_actions(

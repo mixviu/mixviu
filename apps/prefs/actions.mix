@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
-$look=require("look.mix")\n$session=require("../../libraries/viu/mix/session.mix")
+$look=require("look.mix")
+$session=require("../../libraries/viu/mix/session.mix")
 $n=require("navigation.mix")
 $email=require("email.mix")
 $registry=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
@@ -9,7 +10,9 @@ fn theme_choice($s)
   return {scheme:$s.ui.theme_scheme,mode:$s.ui.theme_mode,style:$s.ui.theme_style,decorations:$s.ui.theme_decorations,caption_side:$s.ui.theme_captions}
 end
 fn choose_theme($s,$args)
-  ={}\n  for  in ["scheme","mode","style","decorations","caption_side"] []=.options(.catalog,) end\n  for $axis in keys($allowed)
+  $allowed={}
+  for $axis in ["scheme","mode","style","decorations","caption_side"] $allowed[$axis]=$look.options($s.catalog,$axis) end
+  for $axis in keys($allowed)
     if contains(keys($args),$axis) and $args[$axis]!=nil and not contains($allowed[$axis],$args[$axis]) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($args[$axis])) end
   end
   for $axis in keys($allowed)
