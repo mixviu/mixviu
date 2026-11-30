@@ -340,17 +340,26 @@ fn an_interrupted_migration_resumes_to_the_same_record() {
     std::fs::write(whole.path().join(BACKUP), &backup).unwrap();
     drop(Store::open(whole.path(), &binding()).unwrap());
     let done = files(whole.path());
-    let sequence = ["desktop.format6.registry2.conf.mix", "desktop.format6.registry2.migration.mx",
-        "desktop.previous.format6.registry2.conf.mix", "desktop.previous.format6.registry2.migration.mx", BACKUP, PRIMARY];
+    let sequence = [
+        "desktop.format6.registry2.conf.mix",
+        "desktop.format6.registry2.migration.mx",
+        "desktop.previous.format6.registry2.conf.mix",
+        "desktop.previous.format6.registry2.migration.mx",
+        BACKUP,
+        PRIMARY,
+    ];
     for cut in 0..=sequence.len() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PRIMARY), &primary).unwrap();
         std::fs::write(dir.path().join(BACKUP), &backup).unwrap();
-        for name in &sequence[..cut] { std::fs::write(dir.path().join(name), &done[*name]).unwrap(); }
+        for name in &sequence[..cut] {
+            std::fs::write(dir.path().join(name), &done[*name]).unwrap();
+        }
         drop(Store::open(dir.path(), &binding()).unwrap());
         let mut resumed = files(dir.path());
         resumed.remove("writer.lock");
-        let mut expected = done.clone(); expected.remove("writer.lock");
+        let mut expected = done.clone();
+        expected.remove("writer.lock");
         assert_eq!(resumed, expected, "registry cut {cut}");
     }
 }

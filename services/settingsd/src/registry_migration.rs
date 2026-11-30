@@ -123,7 +123,10 @@ pub(crate) fn on_open_with(
 ) -> anyhow::Result<Accepted> {
     let (accepted, report) = plan(record.clone(), text)?;
     let mut stage = 0;
-    let mut written = || { stage += 1; cut(stage) };
+    let mut written = || {
+        stage += 1;
+        cut(stage)
+    };
     preserve_with(store, &record, text, &report, PRIMARY, &mut written)?;
     store.migrate_backup_with(&record.binding, &mut written)?;
     written()?; // Before primary rename.
@@ -138,34 +141,77 @@ pub(crate) fn preflight(record: &Accepted) -> anyhow::Result<()> {
     Ok(())
 }
 pub(crate) fn report_digest(report: &impl serde::Serialize) -> anyhow::Result<String> {
-    Ok(settings::source_digest(std::str::from_utf8(&encode(report)?)?))
+    Ok(settings::source_digest(std::str::from_utf8(&encode(
+        report,
+    )?)?))
 }
 pub(crate) fn preserve(
-    store: &Store, record: &Accepted, text: &str, report: &Value, name: &str,
+    store: &Store,
+    record: &Accepted,
+    text: &str,
+    report: &Value,
+    name: &str,
 ) -> anyhow::Result<()> {
     preserve_with(store, record, text, report, name, &mut || Ok(()))
 }
 pub(crate) fn preserve_with(
-    store: &Store, record: &Accepted, text: &str, report: &Value, name: &str,
+    store: &Store,
+    record: &Accepted,
+    text: &str,
+    report: &Value,
+    name: &str,
     cut: &mut impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let prefix = name.strip_suffix(".conf.mix").expect("profile document");
     // Keep round-6 registry evidence, and independently own the design interval.
     if record.format != FORMAT || record.registry_version != registry::REGISTRY_VERSION {
-        preserve_interval_with(store, format!("{prefix}.format{}.registry{}", record.format, record.registry_version), registry::REGISTRY_VERSION, text, report, cut)?;
+        preserve_interval_with(
+            store,
+            format!(
+                "{prefix}.format{}.registry{}",
+                record.format, record.registry_version
+            ),
+            registry::REGISTRY_VERSION,
+            text,
+            report,
+            cut,
+        )?;
     }
-    if record.format == FORMAT && record.interpretation_revision != crate::design_transition::revision() {
-        preserve_interval_with(store, format!("{prefix}.format{}.registry{}.design{}-{}", record.format, record.registry_version, record.interpretation_revision, crate::design_transition::revision()), crate::design_transition::revision(), text, report, cut)?;
+    if record.format == FORMAT
+        && record.interpretation_revision != crate::design_transition::revision()
+    {
+        preserve_interval_with(
+            store,
+            format!(
+                "{prefix}.format{}.registry{}.design{}-{}",
+                record.format,
+                record.registry_version,
+                record.interpretation_revision,
+                crate::design_transition::revision()
+            ),
+            crate::design_transition::revision(),
+            text,
+            report,
+            cut,
+        )?;
     }
     Ok(())
 }
 pub(crate) fn preserve_interval(
-    store: &Store, stem: String, target: u32, text: &str, report: &Value,
+    store: &Store,
+    stem: String,
+    target: u32,
+    text: &str,
+    report: &Value,
 ) -> anyhow::Result<()> {
     preserve_interval_with(store, stem, target, text, report, &mut || Ok(()))
 }
 fn preserve_interval_with(
-    store: &Store, mut stem: String, target: u32, text: &str, report: &Value,
+    store: &Store,
+    mut stem: String,
+    target: u32,
+    text: &str,
+    report: &Value,
     cut: &mut impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     if store.exists(&format!("{stem}.conf.mix"))?
@@ -173,10 +219,14 @@ fn preserve_interval_with(
     {
         stem = format!("{stem}.to{}.{}", target, settings::source_digest(text));
     }
-    for (name, bytes) in [(format!("{stem}.conf.mix"), text.as_bytes().to_vec()),
-        (format!("{stem}.migration.mx"), encode(report)?)] {
-        anyhow::ensure!(!store.exists(&name)? || store.read(&name)? == bytes,
-            "kept migration evidence differs: {name}");
+    for (name, bytes) in [
+        (format!("{stem}.conf.mix"), text.as_bytes().to_vec()),
+        (format!("{stem}.migration.mx"), encode(report)?),
+    ] {
+        anyhow::ensure!(
+            !store.exists(&name)? || store.read(&name)? == bytes,
+            "kept migration evidence differs: {name}"
+        );
         store.keep(&name, &bytes)?;
         cut()?;
     }
@@ -261,11 +311,8 @@ mod tests {
             before
         );
         let report: Value = strict::from_str(
-            &std::fs::read_to_string(
-                dir.path()
-                    .join("desktop.format5.registry2.migration.mx"),
-            )
-            .unwrap(),
+            &std::fs::read_to_string(dir.path().join("desktop.format5.registry2.migration.mx"))
+                .unwrap(),
         )
         .unwrap();
         assert_eq!(report["entries"][0]["code"], "adopted");

@@ -217,11 +217,29 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         let (store, recovered) = Store::open(root.path(), &record.binding).unwrap();
         assert!(store.restored);
         assert_eq!(recovered.effective_map, next.effective_map);
-        let Stored::Current(backup) = Stored::parse(&contents(&root, BACKUP)).unwrap() else { panic!("backup") };
-        assert_eq!(backup.interpretation_revision, 2, "backup design step must persist before recovery");
+        let Stored::Current(backup) = Stored::parse(&contents(&root, BACKUP)).unwrap() else {
+            panic!("backup")
+        };
+        assert_eq!(
+            backup.interpretation_revision, 2,
+            "backup design step must persist before recovery"
+        );
         assert_eq!(backup.effective_map, recovered.effective_map);
-        assert!(backup.receipts.last().unwrap().operation_id.starts_with("design-1-2-"));
-        assert_eq!(bytes(&root, "desktop.previous.format6.registry3.design1-2.conf.mix"), backup_text.as_bytes());
+        assert!(
+            backup
+                .receipts
+                .last()
+                .unwrap()
+                .operation_id
+                .starts_with("design-1-2-")
+        );
+        assert_eq!(
+            bytes(
+                &root,
+                "desktop.previous.format6.registry3.design1-2.conf.mix"
+            ),
+            backup_text.as_bytes()
+        );
     });
 }
 #[test]
@@ -272,15 +290,29 @@ fn design_transition_combined_backup_crash_cuts_and_write_once_evidence() {
         std::fs::write(root.path().join(BACKUP), &backup_text).unwrap();
         revision_two(|| {
             let writer = Store::lock(root.path(), false).unwrap();
-            assert!(migration::on_open_with(&writer, record.clone(), &text, |stage| {
-                anyhow::ensure!(stage != cut, "combined crash {cut}"); Ok(())
-            }).is_err(), "cut {cut}");
+            assert!(
+                migration::on_open_with(&writer, record.clone(), &text, |stage| {
+                    anyhow::ensure!(stage != cut, "combined crash {cut}");
+                    Ok(())
+                })
+                .is_err(),
+                "cut {cut}"
+            );
             drop(writer);
             let (writer, accepted) = Store::open(root.path(), &record.binding).unwrap();
             assert_eq!(accepted.interpretation_revision, 2);
-            let Stored::Current(previous) = Stored::parse(&contents(&root, BACKUP)).unwrap() else { panic!("backup") };
+            let Stored::Current(previous) = Stored::parse(&contents(&root, BACKUP)).unwrap() else {
+                panic!("backup")
+            };
             assert_eq!(previous.interpretation_revision, 2);
-            assert!(previous.receipts.last().unwrap().operation_id.starts_with("design-1-2-"));
+            assert!(
+                previous
+                    .receipts
+                    .last()
+                    .unwrap()
+                    .operation_id
+                    .starts_with("design-1-2-")
+            );
             let mut evidence = Vec::new();
             for (prefix, original) in [("desktop", &text), ("desktop.previous", &backup_text)] {
                 for interval in ["registry2", "registry2.design1-2"] {
@@ -299,7 +331,9 @@ fn design_transition_combined_backup_crash_cuts_and_write_once_evidence() {
             std::fs::write(root.path().join(PRIMARY), encode(&later).unwrap()).unwrap();
             std::fs::write(root.path().join(BACKUP), encode(&later).unwrap()).unwrap();
             drop(Store::open(root.path(), &record.binding).unwrap());
-            for (name, original) in evidence { assert_eq!(bytes(&root, &name), original); }
+            for (name, original) in evidence {
+                assert_eq!(bytes(&root, &name), original);
+            }
             std::fs::write(root.path().join(PRIMARY), "{ corrupt").unwrap();
             let (_, recovered) = Store::open(root.path(), &record.binding).unwrap();
             assert_eq!(recovered.effective_map, accepted.effective_map);

@@ -432,7 +432,8 @@ impl Stored {
     fn needs_migration(&self) -> bool {
         match self {
             Self::Current(record) => {
-                record.format != FORMAT || record.registry_version != registry::REGISTRY_VERSION
+                record.format != FORMAT
+                    || record.registry_version != registry::REGISTRY_VERSION
                     || record.interpretation_revision != crate::design_transition::revision()
             }
             Self::Format4(_) => true,
@@ -958,7 +959,11 @@ impl Store {
     pub(crate) fn migrate_backup(&self, binding: &Binding) -> anyhow::Result<()> {
         self.migrate_backup_with(binding, &mut || Ok(()))
     }
-    pub(crate) fn migrate_backup_with(&self, binding: &Binding, cut: &mut impl FnMut() -> anyhow::Result<()>) -> anyhow::Result<()> {
+    pub(crate) fn migrate_backup_with(
+        &self,
+        binding: &Binding,
+        cut: &mut impl FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let Ok(text) = self.read_text(BACKUP) else {
             return Ok(());
         };
@@ -975,14 +980,21 @@ impl Store {
     fn prepare_backup(&self, previous: Stored, text: &str) -> anyhow::Result<Accepted> {
         self.prepare_backup_with(previous, text, &mut || Ok(()))
     }
-    fn prepare_backup_with(&self, previous: Stored, text: &str, cut: &mut impl FnMut() -> anyhow::Result<()>) -> anyhow::Result<Accepted> {
+    fn prepare_backup_with(
+        &self,
+        previous: Stored,
+        text: &str,
+        cut: &mut impl FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Accepted> {
         if !previous.needs_migration() {
             return previous.servable(text);
         }
         let previous = match previous {
             Stored::Current(record) => {
                 let (accepted, report) = crate::registry_migration::plan(record.clone(), text)?;
-                crate::registry_migration::preserve_with(self, &record, text, &report, BACKUP, cut)?;
+                crate::registry_migration::preserve_with(
+                    self, &record, text, &report, BACKUP, cut,
+                )?;
                 accepted
             }
             Stored::Format4(record) => {

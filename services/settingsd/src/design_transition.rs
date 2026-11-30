@@ -9,7 +9,12 @@ use std::collections::BTreeMap;
 #[path = "design_transition_tests.rs"]
 mod tests;
 
-pub(crate) fn compare(before: &BTreeMap<String, Effective>, after: &BTreeMap<String, Effective>, steps: &[&Transition], source: &str) -> anyhow::Result<Vec<Value>> {
+pub(crate) fn compare(
+    before: &BTreeMap<String, Effective>,
+    after: &BTreeMap<String, Effective>,
+    steps: &[&Transition],
+    source: &str,
+) -> anyhow::Result<Vec<Value>> {
     settings::design_transition::compare(before, after, steps, source).map_err(anyhow::Error::msg)
 }
 pub(crate) fn revision() -> u32 {
