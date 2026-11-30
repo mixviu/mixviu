@@ -5788,6 +5788,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "bus",
+ "curve25519-dalek",
  "datetime",
  "ed25519-dalek",
  "hex",
