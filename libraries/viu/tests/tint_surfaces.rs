@@ -136,7 +136,11 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
                     notes,
                 ),
             ] {
-                let mut view = viu::view::SceneView::with_model(source, model).unwrap();
+                let mut view = if model == json!({}) {
+                    viu::view::SceneView::new(source)
+                } else {
+                    viu::view::SceneView::with_model(source, model)
+                }.unwrap();
                 let theme = theme.clone();
                 let mut installed = false;
                 let mut harness = egui_kittest::Harness::builder()
