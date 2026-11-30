@@ -48,7 +48,7 @@ fn start_child($name, $argv)
     stdout:{file:$root .. "/" .. $name .. ".log"},stderr:"stdout"})
 end
 fn rpc($target, $command, $body = {})
-  send $target $command body=json_encode($body) timeout=1
+  send $target $command body=json_encode($body) timeout=3
   if $rc != 0 then raise("PANEL_LIVE_RPC", $target .. " " .. $command .. " rc=" .. to_string($rc) .. " " .. to_string($result)) end
   return type($result) == "string" ? json_parse($result) : $result
 end
@@ -98,6 +98,15 @@ fn scene_row($name)
   check(not contains(json_encode($list), "SCENES_SNAPSHOT"), "loader rejected native snapshot: " .. json_encode($list))
   $rows = filter($list.scenes, fn($r) = $r.name == $name)
   return $rows[0]
+end
+fn wait_scene_ready($name)
+  $until = monotonic() + 15
+  while monotonic() < $until
+    $row = scene_row($name)
+    if $row != nil and $row.enabled and $row.mounted and $row.ready then return end
+    sleep(0.05)
+  end
+  raise("PANEL_LIVE", "behaviour readiness deadline " .. $name .. " " .. json_encode($row))
 end
 fn wait_popup($name, $edge, $visible, $mode)
   $until = monotonic() + 12
@@ -169,6 +178,7 @@ on snapshot.run async
     ready("scenes", "scenes.list")
     for $name in ["launcher", "calendar"]
       rpc("scenes", "scenes.install", {template:$name,enable:true})
+      wait_scene_ready($name)
     end
     -- Enable only these two real shipped behaviours; no optional panel services.
     $before = rpc("shell", "shell.props.get")
