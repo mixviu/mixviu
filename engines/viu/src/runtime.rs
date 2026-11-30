@@ -846,7 +846,6 @@ async fn worker_connected(
     loop {
         let notice = {
             let mut shared = state.lock().unwrap();
-            shared.observe_panels();
             if std::mem::take(&mut shared.panel_pending) {
                 Some(
                     json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}}),
@@ -888,6 +887,7 @@ async fn worker_connected(
                     .await?;
                 let mut shared = state.lock().unwrap();
                 shared.outputs = outputs;
+                shared.observe_panels();
                 Ok::<_, bus::SupervisedError>(())
             };
             comp_dirty = !matches!(
@@ -932,6 +932,7 @@ async fn worker_connected(
                         }
                     }
                     shared.preferences = preferences;
+                    shared.observe_panels();
                 }
                 shared.look = Some(Arc::new(look));
                 shared.look_revision += 1;
@@ -1083,6 +1084,7 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
     if topic == format!("{comp}.props.changed") {
         if body["path"] == "outputs" {
             shared.outputs = body["new"].clone();
+            shared.observe_panels();
         }
         return;
     }
@@ -1149,7 +1151,9 @@ fn dispatch(
     args: &Value,
 ) -> (u8, Value) {
     let result = dispatch_inner(state, service, command, args);
-    state.lock().unwrap().observe_panels();
+    if SceneCommand::parse(service, &command.command).is_some_and(SceneCommand::mutates) {
+        state.lock().unwrap().observe_panels();
+    }
     result
 }
 fn dispatch_inner(
@@ -1241,7 +1245,6 @@ fn dispatch_inner(
             let Some(id) = resolved else {
                 return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
             };
-            shared.observe_panels();
             let mut snapshot = shared.panel_snapshot(&id);
             snapshot["corner_events"] = json!(shared.corner_events);
             snapshot["corner_phases"] = json!(shared.corner_phases);
@@ -1257,7 +1260,6 @@ fn dispatch_inner(
             let Some(id) = resolved else {
                 return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
             };
-            shared.observe_panels();
             let mut snapshot = shared.panel_snapshot(&id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
             snapshot.as_object_mut().unwrap().extend(row);
