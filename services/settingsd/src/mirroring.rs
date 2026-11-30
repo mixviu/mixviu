@@ -515,7 +515,8 @@ mod tests {
     fn a_push_is_taken_only_when_the_authority_holds_exactly_that_record() {
         let cache = crate::mirror::Cache {
             schema: 1,
-            format: 5,
+            format: crate::store::FORMAT,
+            registry_version: settings::registry::REGISTRY_VERSION,
             binding: Binding {
                 instance: "alpha".into(),
                 profile: "default".into(),
