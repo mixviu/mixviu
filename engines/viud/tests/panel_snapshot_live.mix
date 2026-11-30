@@ -146,7 +146,7 @@ fn lost_final()
   global $vars
   $templates = $root .. "/templates"
   mkdir($templates .. "/retry", {parents:true})
-  write_file($templates .. "/panel-snapshot.json", read_file($repo .. "/share/scenes/panel-snapshot.json"))
+  write_file($templates .. "/panel-snapshot.mix", read_file($repo .. "/share/scenes/panel-snapshot.mix"))
   write_file($templates .. "/retry/template.conf.mix", "schema: 1\nname: retry\ntitle: Retry\nrequires: []\n")
   write_file($templates .. "/retry/scene.mix", "---\nscene: 1\nname: retry\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":400}\n---\n```mix\nroot: {widget: text, text: 'Retry probe'}\n```\n")
   $vars.SCENES_TEMPLATES = $templates
@@ -217,7 +217,7 @@ fn native_restart()
   end
   mkdir($root .. "/restart-loader")
   $s = $loader.initial($root .. "/restart-loader", $repo .. "/share/scenes", "shell", "panel-snapshot-gate",
-    {rpc:fn($a,$b,$c) = restart_rpc($a,$b,$c),panel_contract:$repo .. "/share/scenes/panel-snapshot.json"})
+    {rpc:fn($a,$b,$c) = restart_rpc($a,$b,$c),panel_contract:$repo .. "/share/scenes/panel-snapshot.mix"})
   $s = $loader.panel_snapshot($s)
   $old = {generation:$s.panel_generation,revision:$s.panel_revision,page:$s.panels.left.page}
   check($old.page == "scene-restart-probe", "native restart setup did not select its resident page")
