@@ -1978,6 +1978,9 @@ impl Host {
                 crate::rich::configure_menu(ui.ctx(), &settings, None);
                 self.window_frame
                     .show_scene_frame(ui, &self.title, &settings);
+                if let Some(outcome) = self.window_frame.changed_outcome() {
+                    let _ = self.runtime.notify("viu.decorations.changed".into(), outcome);
+                }
                 let slots = self
                     .window_frame
                     .geometry

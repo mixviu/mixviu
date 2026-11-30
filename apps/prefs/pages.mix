@@ -4,6 +4,10 @@
 $n=require("navigation.mix")
 $custom=require("custom.mix")
 $gallery=require("gallery.mix")
+fn described_choices($s,$key)
+  $meta=filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}
+  return map($meta.variants ?? $meta.known_values ?? [],fn($v)={value:$v,label:$n.labels[$meta.label.."-"..replace(to_string($v),"_","-")] ?? to_string($v)})
+end
 fn check_params($params,$allowed,$required)
   if type($params)!="map" then raise("ARGUMENT","parameters must be an object") end
   for $key in keys($params)
@@ -37,8 +41,8 @@ end
 fn stored($s,$key)
   if $key=="shell.panels.top.enabled" then return ($s.panel ?? {}).enabled end
   if $key=="shell.panels.top.edge" then return ($s.panel ?? {}).edge end
-  if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? viu_settings("default",$key) end
-  if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? viu_settings("default",$key) end
+  if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? (filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}).default end
+  if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? (filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}).default end
   if contains(keys($s.values),$key) and $s.values[$key]!=nil then return $s.values[$key] end
   $found=filter($s.catalog,fn($k)=$k.path==$key)
   return if len($found)==1 then $found[0].default else nil end
@@ -149,6 +153,9 @@ end
 fn browser_row($s,$p,$r)
   $v=row_view($s,$p,$r);$c=$r.control;$kind=$c.control
   $v.description=$n.translated("row-"..$p.id.."-"..$r.id.."-desc")
+  if $r.key=="window.decorations" and ($s.decoration_outcome ?? nil)!=nil then
+    $v.description=$n.text_for("look-titlebar-resolved-"..$s.decoration_outcome.decorations)
+  end
   $v.reason=if $p.backend!=nil then nil else $v.blocked end
   $v.kind="info";$v.choices=nil
   $v.resolved_dark=(stored($s,"appearance.mode") ?? "dark")=="dark" or (stored($s,"appearance.mode")=="auto" and (stored($s,"state.appearance.mode") ?? "dark")=="dark")
@@ -158,11 +165,11 @@ fn browser_row($s,$p,$r)
     elif $kind=="auto_mode" then $v.value=$v.value=="auto"
     elif $kind=="hint_accent" then $v.value=$v.value=="accent" end
   elif $kind=="mode" then
-    $v.kind="previews";$v.choices=[{value:"dark",label:"Dark",colour:"#262626"},{value:"light",label:"Light",colour:"#dddddd"}]
+    $v.kind="previews";$v.choices=described_choices($s,$r.key)
   elif $kind=="choice" then
-    $v.kind="choice";$v.presentation=$c.style;$v.choices=map(filter($c.options,fn($o)=$o.listed),fn($o)={value:$o.value,label:$n.text_for($o.label),description:if $o.description!=nil then $n.text_for($o.description) else nil end})
+    $v.kind="choice";$v.presentation=$c.style;$v.choices=described_choices($s,$r.key)
   elif $kind=="scheme" then
-    $v.kind="choice";$v.presentation="schemes";$v.choices=map(["mixos","ocean","crimson","stone","forest","sunset","mono","pro","studio","classic","breeze","adwaita"],fn($x)={value:$x,label:$n.text_for("scheme-"..$x)})
+    $v.kind="choice";$v.presentation="schemes";$v.choices=described_choices($s,$r.key)
   elif $kind=="accent" then
     $v.kind="swatches";$v.custom_label=$n.text_for("accent-custom");$v.choices=map(["blue","indigo","purple","pink","red","orange","yellow","green","warm_grey"],fn($x)={value:$x,label:$n.text_for("accent-"..replace($x,"_","-")),palette:$x})
     if $v.value=="auto" then $v.value="blue" end

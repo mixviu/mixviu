@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$look=require("look.mix")
+$pages=require("pages.mix")
+$catalog=viu_settings("describe").keys
+$current=$look.current_of({},$catalog)
+for $axis in keys($look.paths)
+  $meta=$look.definition($catalog,$axis)
+  $expected=$meta.default
+  if $axis=="density" and type($expected)=="string" then $expected=if $expected=="compact" then 0.85 elif $expected=="spacious" then 1.2 else 1 end end
+  if not deep_eq($current[$axis],$expected) then raise("DEFAULT",$axis.." differs from describe") end
+  $expected=$meta.variants ?? $meta.known_values ?? []
+  if $axis=="style" then $expected=concat(["own"],$expected) end
+  if not deep_eq($look.options($catalog,$axis),$expected) then raise("OPTIONS",$axis.." differs from describe") end
+end
+if not contains($look.options($catalog,"mode"),"auto") then raise("MODE","Automatic mode missing") end
+-- Simulate a future registry entry without a translation or app change.
+for $i=0 to len($catalog)-1
+  if $catalog[$i].path=="appearance.mode" then $catalog[$i].variants=concat($catalog[$i].variants,["future-mode"]) end
+end
+$choices=$pages.described_choices({catalog:$catalog},"appearance.mode")
+if not any($choices,fn($c)=$c.value=="future-mode" and $c.label=="future-mode") then raise("LABEL","Unknown value must retain its raw name") end
+$l=$look.initial();$l.catalog=$catalog
+$l=$look.observe($l,{values:{},incarnation:"inc",revision:"1"})
+$l=$look.edit($l,{mode:"future-mode",style:"own"})
+if $l.edited.mode!="future-mode" or $l.edited.style!=nil then raise("CHOOSE","Registry value or scheme style lost") end
+print("prefs describe: defaults, options, auto, unknown label and choice pass")

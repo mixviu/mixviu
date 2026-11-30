@@ -237,6 +237,8 @@ impl Metrics {
 
 #[derive(Default)]
 pub struct WindowFrame {
+    outcome: Value,
+    reported: Value,
     caption_alignment: design::title_band::Alignment,
     server: Option<bool>,
     client: bool,
@@ -246,6 +248,14 @@ pub struct WindowFrame {
     pub close_requested: bool,
 }
 impl WindowFrame {
+    /// Return each actual frame outcome once, without resolving it again.
+    pub fn changed_outcome(&mut self) -> Option<Value> {
+        if self.outcome == self.reported {
+            return None;
+        }
+        self.reported = self.outcome.clone();
+        Some(self.outcome.clone())
+    }
     /// A scene-authored header reserves and draws its own caption group. Keep
     /// the full band available so its title centres on the window, and avoid
     /// inheriting the parent Ui's inter-widget gap before application content.
@@ -312,6 +322,14 @@ impl WindowFrame {
             actions,
         );
         self.client = resolved.mode == design::Decorations::Client;
+        let facts = design::decorations::session_facts();
+        self.outcome = json!({
+            "decorations": resolved.mode.name(), "decorations_reason": resolved.reason,
+            "backend": facts.as_ref().map(|f| if f.wayland {"wayland"} else {"x11"}),
+            "desktop": facts.as_ref().map(|f| &f.desktops),
+            "decoration_protocol": facts.as_ref().and_then(|f| f.decoration_global),
+            "actions_place": actions.name()
+        });
         let server = !self.client;
         if self.server != Some(server) {
             ui.ctx().send_viewport_cmd(Command::Decorations(server));
