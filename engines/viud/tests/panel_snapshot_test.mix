@@ -32,8 +32,8 @@ fn rpc($host, $command, $args)
 end
 
 try
-  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract:realpath("share/scenes/panel-snapshot.json")}
-  $s = $loader.initial($root, realpath("share/scenes"), "shell", "snapshot-test", $io)
+  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.json")}
+  $s = $loader.initial($root, realpath(dirname(script_path()) .. "/../../../share/scenes"), "shell", "snapshot-test", $io)
   $control.snapshot = snapshot("A", 14)
   $s = $loader.panel_changed($s, {generation:"A",revision:10,panels:{}})
   check($s.panel_generation == "A" and $s.panel_revision == 14, "record the read version, not the notice version")

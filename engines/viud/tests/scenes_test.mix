@@ -358,7 +358,7 @@ try
   end
   mkdir($tmp .. "/scenes")
   mkdir($tmp .. "/templates")
-  $io = {panel_contract:realpath("share/scenes/panel-snapshot.json"), rpc:fn($a,$b,$c) = rpc($a,$b,$c), check:fn($a,$b) = check_behaviour($a,$b),
+  $io = {panel_contract:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.json"), rpc:fn($a,$b,$c) = rpc($a,$b,$c), check:fn($a,$b) = check_behaviour($a,$b),
     launch:fn($a,$b,$c,$d,$e) = launch($a,$b,$c,$d,$e),
     stop:fn($a,$b) = stop($a,$b), notify:fn($a) = notify($a), upgrade_guard:fn($a) = upgrade_guard($a),
     upgrade_swapped:fn($a) = upgrade_swapped($a), upgrade_verified:fn($a) = upgrade_verified($a)}
