@@ -462,7 +462,6 @@ impl Scope {
     /// global reads/writes and function lookups route through the
     /// shared handles. Used by `Evaluator::for_invocation` (C.7d
     /// wires the actual spawn).
-    #[allow(dead_code)] // wired by C.7d's Class C spawn path
     pub(crate) fn with_shared(globals: SharedGlobals, functions: SharedFunctions) -> Self {
         Scope {
             root_is_global: false,
@@ -508,7 +507,6 @@ impl Scope {
     /// live across promotion. The evaluator excludes dispatch from raw-slot
     /// windows, including non-yielding builtins.
     /// Function floors remain valid: only frame zero changes storage.
-    #[allow(dead_code)] // wired by C.7d's Class C spawn path
     pub(crate) fn shared_globals_handle(&mut self) -> SharedGlobals {
         if let Some(h) = &self.shared_globals {
             return Rc::clone(h);
@@ -524,7 +522,6 @@ impl Scope {
     /// Same shape as `shared_globals_handle`; the local `functions`
     /// map is moved into a fresh `Rc<RefCell<_>>` and replaced with
     /// an empty map.
-    #[allow(dead_code)] // wired by C.7d's Class C spawn path
     pub(crate) fn shared_functions_handle(&mut self) -> SharedFunctions {
         if let Some(h) = &self.shared_functions {
             return Rc::clone(h);
@@ -1570,6 +1567,7 @@ mod promotion_tests {
 
     #[test]
     fn root_ownership_bindings_and_declaration_validation() {
+        assert!(Scope::default().root_is_global);
         let mut script = Scope::new();
         script.set("same".into(), Value::Number(1.0));
         script.enter_handler_frame();

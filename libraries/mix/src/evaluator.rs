@@ -14262,6 +14262,14 @@ impl Evaluator {
                                 "task_start expects command and body strings",
                             ));
                         };
+                        if let Some(path) = self.ctx.require_stack.last() {
+                            return Err(crate::native_events::refusal(
+                                "TASK_MODULE_INIT",
+                                format!(
+                                    "task_start cannot run while a module is loading (require: {path}); call it from a module function after require() returns"
+                                ),
+                            ));
+                        }
                         // Only Class C chains can be started from inside a
                         // dispatch: a synchronous chain would reacquire the
                         // writer lock held by its caller. Plain entries in a
@@ -14276,14 +14284,6 @@ impl Evaluator {
                             return Err(crate::native_events::refusal(
                                 "TASK_HANDLER",
                                 "task_start requires a registered async handler",
-                            ));
-                        }
-                        if let Some(path) = self.ctx.require_stack.last() {
-                            return Err(crate::native_events::refusal(
-                                "TASK_MODULE_INIT",
-                                format!(
-                                    "task_start cannot run while a module is loading (require: {path}); call it from a module function after require() returns"
-                                ),
                             ));
                         }
                         self.dispatch_event(IncomingEvent {
@@ -20498,6 +20498,36 @@ mod event_args_tests {
 #[cfg(all(test, feature = "tokio-sleep", feature = "json"))]
 mod local_task_tests {
     use super::*;
+
+    #[test]
+    fn module_dispatch_without_any_handler_is_module_refusal() {
+        run(async {
+            let path = std::env::temp_dir()
+                .join(format!("promotion-no-handler-{}.mix", std::process::id()));
+            std::fs::write(&path, "task_start(\"absent\", \"{}\")").unwrap();
+            let mut eval = Evaluator::new();
+            let result = eval.execute_script_source(&format!(
+                "require({})",
+                serde_json::to_string(path.to_str().unwrap()).unwrap()
+            )).await;
+            std::fs::remove_file(path).unwrap();
+            assert!(matches!(result, Err(MixError::Structured(info)) if info.code == "TASK_MODULE_INIT"));
+        });
+    }
+
+    #[test]
+    fn handler_defined_function_uses_shared_registry_preexisting() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(
+                "on register async\n fn handler_defined() return 42 end\nend\ntask_start(\"register\", \"{}\")"
+            ).await.unwrap();
+            settle(&eval).await;
+            eval.execute_script_source(
+                "if handler_defined() != 42 then raise(\"TEST\", \"shared function registry\") end"
+            ).await.unwrap();
+        });
+    }
 
     #[test]
     fn promotion_error_and_task_cancellation_leave_roots_intact() {

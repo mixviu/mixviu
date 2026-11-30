@@ -709,7 +709,7 @@ without sending a Bus message. `command` and `body` are strings; the body is
 decoded into `$event.args` just as for other handler invocations. The event
 has empty headers and no reply correlation. The chain must contain an `async`
 handler (`TASK_HANDLER` otherwise). During `require()` evaluation it raises
-catchable `TASK_MODULE_INIT`; call it after the module has finished loading.
+catchable `TASK_MODULE_INIT` before checking for a handler; call it after the module has finished loading.
 It uses the existing Class C task registry,
 shutdown drain and runner LocalSet; embedders must provide that LocalSet.
 The builtin requires Process capability and is refused in expression mode.
