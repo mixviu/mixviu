@@ -39,22 +39,23 @@ $state.editor_activation_seq = 0
 fn panel_progress($s)
   if not $loader.panel_pending($s) then
     $s.panel_retry_count = 0
+    if $s.panel_retry_timer != nil then cancel_timer($s.panel_retry_timer) end
+    $s.panel_retry_timer = nil
+    $s.panel_retry_armed = false
   elif $s.panel_retry_armed != true and ($s.panel_retry_count ?? 0) < 3 then
     $s.panel_retry_armed = true
-    task_start("scenes.panel.retry", "{}")
+    $s.panel_retry_timer = timer_once(0.25, "panel-read")
   end
   return $loader.changed($s)
 end
 
-on scenes.panel.retry async
-  sleep(0.25)
-  return {}
-end
-
-on scenes.panel.retry
+on timer.tick
+  if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
+  $state.panel_retry_timer = nil
   $state.panel_retry_armed = false
-  $state.panel_retry_count = ($state.panel_retry_count ?? 0) + 1
   if not $loader.panel_pending($state) then return end
+  $state.panel_retry_count = ($state.panel_retry_count ?? 0) + 1
+  $state.panel_retry_reads = ($state.panel_retry_reads ?? 0) + 1
   try
     if $state.sync_needed then
       $state = refresh_services($state, true)

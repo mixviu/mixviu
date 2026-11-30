@@ -12,6 +12,9 @@ mod owned_bus;
 mod pattern;
 #[path = "support/process.rs"]
 mod process;
+#[cfg(feature = "compositor-fixtures")]
+#[path = "support/panel_snapshot.rs"]
+mod panel_snapshot;
 #[path = "support/window_motion.rs"]
 mod window_motion;
 #[path = "support/window_motion_retention.rs"]

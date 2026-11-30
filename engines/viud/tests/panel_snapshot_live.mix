@@ -1,5 +1,10 @@
 -- Real loader, installed scene share, native host and owned headless seat.
 -- Invoked by the headless capture target, which CI supplies exact binaries.
+$pb = require("../../../tests/lib/private_bus.mix")
+if args()[0] == "--cleanup" then
+  if is_file(args()[1] .. "/bus.json") then $pb.stop(json_parse(read_file(args()[1] .. "/bus.json"))) end
+  exit(0)
+end
 $root = args()[0]
 $mix = args()[1]
 $viud = args()[2]
@@ -8,9 +13,10 @@ $noded = args()[4]
 $settings = args()[5]
 $node = args()[6]
 $repo = realpath(dirname(script_path()) .. "/../../..")
-$pb = require("../../../tests/lib/private_bus.mix")
 $bus = $pb.start({dir:$root .. "/bus",name:"panel-snapshot",noded:$noded})
+write_file($root .. "/bus.json", json_encode($bus))
 $children = {}
+$notices = []
 $closing = false
 $vars = merge($pb.client_env($bus), {HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
@@ -43,6 +49,36 @@ fn ready($target, $command)
   end
   raise("PANEL_LIVE", "readiness deadline: " .. $target)
 end
+fn wait_notice($snapshot, $trigger)
+  $until = monotonic() + 5
+  while monotonic() < $until
+    if any($notices, fn($n) = $n.generation == $snapshot.generation and $n.revision >= $snapshot.revision) then
+      print("PANEL_PUBLICATION " .. $trigger .. " revision=" .. to_string($snapshot.revision))
+      return
+    end
+    sleep(0.025)
+  end
+  raise("PANEL_PUBLICATION", "missing revisioned notice for " .. $trigger)
+end
+fn host_trigger($command, $args, $trigger)
+  $before = rpc("shell", "shell.props.get")
+  rpc("shell", $command, $args)
+  $after = rpc("shell", "shell.props.get")
+  check($after.generation == $before.generation and $after.revision > $before.revision, "trigger did not revise " .. $trigger)
+  wait_notice($after, $trigger)
+end
+fn wait_mapping($mapped)
+  $until = monotonic() + 5
+  while monotonic() < $until
+    $snapshot = rpc("shell", "shell.props.get")
+    if $snapshot.panels.left.mapped == $mapped then
+      wait_notice($snapshot, "animation mapped=" .. to_string($mapped))
+      return
+    end
+    sleep(0.025)
+  end
+  raise("PANEL_PUBLICATION", "mapping transition did not settle")
+end
 fn scene_row($name)
   $list = rpc("scenes", "scenes.list")
   check(not contains(json_encode($list), "SCENES_SNAPSHOT"), "loader rejected native snapshot: " .. json_encode($list))
@@ -53,6 +89,7 @@ fn wait_popup($name, $edge, $visible, $mode)
   $until = monotonic() + 12
   while monotonic() < $until
     $row = scene_row($name)
+    check(rpc("scenes", "scenes.list").panel_retry_reads == 0, "normal path needed the retry timer")
     $props = rpc("shell", "shell.props.get")
     $panel = $props.panels[$edge]
     if $row != nil and not $row.pending and $panel.mode == $mode and $panel.visible == $visible and (not $visible or $panel.page == $row.page) then
@@ -78,6 +115,12 @@ on proc.exited
   print("CHILD_STATUS " .. json_encode($event.args))
   if not $closing then finish($event.args.exit_code == 0 ? 1 : ($event.args.exit_code ?? 1)) end
 end
+on "shell.panel.changed"
+  if $event.headers.topic != "shell.panel.changed" then return end
+  $n = $event.args
+  check(type($n.generation) == "string" and type($n.revision) == "number" and floor($n.revision) == $n.revision, "malformed revisioned notice")
+  $notices = push($notices, $n)
+end
 on timer.tick
   if $event.args.tag == "deadline" then
     print("PANEL_LIVE deadline")
@@ -90,6 +133,18 @@ on snapshot.run async
     ready("comp-headless", "comp.ping")
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
+    -- Independent host oracle runs before the loader and cannot be satisfied
+    -- by loader retries. Every mutation must have a revisioned Bus hint.
+    $source = "---\nscene: 1\nname: publication-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Publication probe'}\n```\n"
+    host_trigger("shell.scene.load", {source:$source}, "page load")
+    host_trigger("shell.panel.mode", {edge:"left",mode:"pinned"}, "mode")
+    wait_mapping(true)
+    -- Finish the entry before concealing; the final unmap must publish.
+    sleep(0.3)
+    host_trigger("shell.panel.mode", {edge:"left",mode:"hidden"}, "mode hidden")
+    wait_mapping(false)
+    host_trigger("shell.panel.resize", {edge:"left",thickness_px:460}, "size")
+    host_trigger("shell.scene.unload", {scene:"publication-probe"}, "selected page unload")
     start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
     ready("scenes", "scenes.list")
     for $name in ["launcher", "calendar"]
@@ -125,4 +180,5 @@ on snapshot.run
   print("LIVE_RESULT " .. json_encode($event.args))
   finish($event.args.ok == true ? 0 : 1)
 end
+subscribe("shell.panel.changed")
 task_start("snapshot.run", "{}")

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! CI's scoped compositor-fixtures pass supplies all four exact binaries.
+use std::{fs, path::PathBuf, process::{Child, Command}, thread, time::{Duration, Instant}};
+
+struct Harness {
+    child: Child,
+    root: tempfile::TempDir,
+    mix: PathBuf,
+    script: PathBuf,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        // private_bus.mix owns the detached broker and verifies its recorded
+        // pid/start-time/argv before signalling, including after a timeout.
+        let cleanup = Command::new(&self.mix).arg(&self.script).arg("--cleanup")
+            .arg(self.root.path()).output().expect("private broker cleanup");
+        assert!(cleanup.status.success(), "cleanup: {}", String::from_utf8_lossy(&cleanup.stderr));
+    }
+}
+
+#[test]
+fn real_loader_and_host_restore_panel_snapshots_without_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
+    let viud = PathBuf::from(std::env::var_os("MIX_TEST_VIUD_EXE").expect("CI supplies native viud"));
+    let viu = PathBuf::from(std::env::var_os("MIX_TEST_VIU_EXE").expect("CI supplies built viu"));
+    let noded = super::binary("noded");
+    for path in [&mix, &viud, &viu, &noded] { assert!(path.is_file(), "missing {}", path.display()); }
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_live.mix");
+    let settings = root.path().join("settings.json");
+    fs::write(&settings, serde_json::to_vec(&model::environment::config::base::default_settings()).unwrap()).unwrap();
+    let log = root.path().join("harness.log");
+    let file = fs::File::create(&log).unwrap();
+    let child = Command::new(&mix).arg("--serve").arg(&script)
+        .args(["--name", "panel-snapshot-gate"])
+        .arg(root.path()).arg(&mix).arg(&viud).arg(&viu).arg(noded).arg(settings)
+        .arg(super::process::render_node())
+        .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
+    let mut harness = Harness { child, root, mix, script };
+    let until = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        if let Some(status) = harness.child.try_wait().unwrap() { break status; }
+        assert!(Instant::now() < until, "harness timeout: {}", fs::read_to_string(&log).unwrap());
+        thread::sleep(Duration::from_millis(25));
+    };
+    let output = fs::read_to_string(&log).unwrap();
+    println!("PANEL_SNAPSHOT_CHILD_STATUS={status}\n{output}");
+    assert!(status.success(), "live harness failed: {output}");
+    assert!(output.contains("NATIVE_LAUNCHER_MAPPED"));
+    assert!(output.contains("LIVE_RESULT {\"ok\":true}"));
+}
