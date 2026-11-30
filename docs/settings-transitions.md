@@ -57,6 +57,8 @@ as `old`, with `new: null`. Explicit untouched choices produce no entries.
 `sources` records `embedded_rewritten: false`, `appearance_rewritten: false`
 and `resolution_changed`. The accepted receipt's operation id names the
 registry interval and revision; its request digest identifies the kept bytes.
+`resolution_changed` compares the entire effective map, including framing
+requests; it is not limited to source compilation or source-text changes.
 
 New binaries refuse a newer registry before considering backup restoration,
 naming both stored and supported registry versions. Already shipped format-5
@@ -101,6 +103,8 @@ when compiler semantics change. Fresh records and migrations write the current
 compiler's map after verifying the old seal. Authority and mirror readers check
 the stored map's digest as well as the content seal and re-derived interpretation.
 A different interpretation revision refuses with both revision numbers.
+Format 5 never stored an interpretation revision: a diagnostic showing stored
+revision 0 for that legacy format means unknown metadata, not a compiler release.
 Design transitions and historical design recomputation follow separately.
 Compiled `DesignProvenance` is in-memory evidence without serde support; no
 older compiled-provenance artifact is deserialised. Persisted design read
