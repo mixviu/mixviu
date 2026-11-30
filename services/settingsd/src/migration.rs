@@ -36,7 +36,7 @@ pub struct MigrationRecord {
     pub to_format: u32,
     /// The digest of the kept record's bytes, which the receipt carries.
     pub source_digest: String,
-    /// The format-4 record's seal and the format-5 record's.
+    /// The format-4 record's seal before migration.
     pub old_content_digest: String,
     pub revision: Revision,
     /// [`settings::migrate::MigrationReport`]: what was dropped or changed,
