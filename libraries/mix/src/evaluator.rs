@@ -20506,12 +20506,16 @@ mod local_task_tests {
                 .join(format!("promotion-no-handler-{}.mix", std::process::id()));
             std::fs::write(&path, "task_start(\"absent\", \"{}\")").unwrap();
             let mut eval = Evaluator::new();
-            let result = eval.execute_script_source(&format!(
-                "require({})",
-                serde_json::to_string(path.to_str().unwrap()).unwrap()
-            )).await;
+            let result = eval
+                .execute_script_source(&format!(
+                    "require({})",
+                    serde_json::to_string(path.to_str().unwrap()).unwrap()
+                ))
+                .await;
             std::fs::remove_file(path).unwrap();
-            assert!(matches!(result, Err(MixError::Structured(info)) if info.code == "TASK_MODULE_INIT"));
+            assert!(
+                matches!(result, Err(MixError::Structured(info)) if info.code == "TASK_MODULE_INIT")
+            );
         });
     }
 
@@ -20524,8 +20528,10 @@ mod local_task_tests {
             ).await.unwrap();
             settle(&eval).await;
             eval.execute_script_source(
-                "if handler_defined() != 42 then raise(\"TEST\", \"shared function registry\") end"
-            ).await.unwrap();
+                "if handler_defined() != 42 then raise(\"TEST\", \"shared function registry\") end",
+            )
+            .await
+            .unwrap();
         });
     }
 
