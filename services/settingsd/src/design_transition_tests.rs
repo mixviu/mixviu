@@ -206,7 +206,9 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         );
         assert_eq!(next.effective_map["desktop"].decorations, "csd");
         assert_eq!(record.effective_map["desktop"].decorations, "auto");
-        std::fs::write(root.path().join(BACKUP), &text).unwrap();
+        let backup_record = old();
+        let backup_text = String::from_utf8(encode(&backup_record).unwrap()).unwrap();
+        std::fs::write(root.path().join(BACKUP), &backup_text).unwrap();
         std::fs::write(root.path().join(PRIMARY), "{ broken").unwrap();
         let (store, recovered) = Store::open(root.path(), &record.binding).unwrap();
         assert!(store.restored);
@@ -215,7 +217,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         assert_eq!(backup.interpretation_revision, 2, "backup design step must persist before recovery");
         assert_eq!(backup.effective_map, recovered.effective_map);
         assert!(backup.receipts.last().unwrap().operation_id.starts_with("design-1-2-"));
-        assert_eq!(bytes(&root, "desktop.previous.format6.registry2.design1-2.conf.mix"), text.as_bytes());
+        assert_eq!(bytes(&root, "desktop.previous.format6.registry3.design1-2.conf.mix"), backup_text.as_bytes());
     });
 }
 #[test]
