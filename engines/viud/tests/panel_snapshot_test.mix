@@ -1,0 +1,131 @@
+-- Real loader fence with hand-written snapshots of the shared contract.
+$loader = require("../scripts/lib/scenes.mix")
+$root = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-snapshot-test.XXXXXXXX"]))
+$control = {reads:0, failures:0, snapshot:nil, after_command:nil, selectors:[],output_loss:false}
+
+fn check($ok, $why)
+  if not $ok then raise("PANEL_SNAPSHOT_TEST", $why) end
+end
+
+fn snapshot($generation, $revision, $output = "o_test")
+  $panels = {}
+  for $edge in ["left", "right", "top", "bottom"]
+    $panels[$edge] = {output:$output,edge:$edge,mode:"hidden",mapped:false,visible:false,fraction:0,
+      pages:["one","two"],page:"one",declared:[],settings_owner:nil,width_px:40,
+      requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
+  end
+  return {generation:$generation,revision:$revision,output:$output,panels:$panels,dialog:{occupied:false}}
+end
+
+fn rpc($host, $command, $args)
+  if contains(["shell.props.get", "shell.panel.state"], $command) then
+    $control.reads = $control.reads + 1
+    $control.selectors = push($control.selectors, $args.output)
+    if $control.failures > 0 then
+      $control.failures = $control.failures - 1
+      if $control.output_loss then raise("OUTPUT_NOT_READY", "output removed", {}) end
+      raise("SCENES_TRANSPORT", "temporary transport failure", {})
+    end
+    return $control.snapshot
+  end
+  if $control.after_command != nil then $control.snapshot = $control.after_command end
+  return {accepted:true,applied:true}
+end
+
+try
+  check(not $loader.panel_transient({code:"SCENES_SNAPSHOT",details:{command:"shell.props.get"}}), "schema errors are not transient retry work")
+  check($loader.panel_transient({code:"SCENES_TRANSPORT"}), "transport errors need retry work")
+  $exhausted = $loader.panel_retry_exhaust({})
+  check($exhausted.diagnostic.error_code == "SCENES_RECOVERY_EXHAUSTED", "exhaustion transition sets a diagnostic")
+  $exhausted.diagnostic = {error_code:"UNRELATED_NEWER"}
+  $exhausted = $loader.panel_retry_exhaust($exhausted)
+  check($exhausted.diagnostic.error_code == "UNRELATED_NEWER", "repeated exhausted events preserve a newer diagnostic")
+  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract_spec:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix")}
+  $s = $loader.initial($root, realpath(dirname(script_path()) .. "/../../../share/scenes"), "shell", "snapshot-test", $io)
+  $control.snapshot = snapshot("A", 14)
+  $s = $loader.panel_changed($s, {generation:"A",revision:10,panels:{}})
+  $reads = $control.reads
+  check($reads > 0, "notice test must first perform a real read")
+  $s = $loader.panel_changed($s, {generation:"A",revision:12,panels:{}})
+  check($control.reads == $reads, "notice older than last read must be ignored")
+  check($s.panel_generation == "A" and $s.panel_revision == 14, "record the read version, not the notice version")
+
+  $control.snapshot = snapshot("A", 20)
+  $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})
+  check($s.panel_revision == 20 and $control.selectors[len($control.selectors)-1] == "o_test", "command read advances fence and pins resolved output")
+  $control.after_command = snapshot("B", 1)
+  $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})
+  check($s.panel_generation == "B" and $s.panel_revision == 1 and $s.panels.left.mode == "hidden", "restart between command and read accepts lower revision and no stale pinned state")
+  check($s.sync_needed and $loader.panel_pending($s), "idle restart must schedule service resync")
+  $s.sync_needed = false
+  $control.after_command = nil
+  $control.snapshot = snapshot("B", 2)
+  $s = $loader.panel_changed($s, {generation:"A",revision:99,panels:{left:{mode:"pinned"}}})
+  check($s.panel_generation == "B" and $s.panel_revision == 2 and $s.panels.left.mode == "hidden", "old-generation notice rereads current host without adopting old identity")
+  $s = $loader.accept_panel_snapshot($s, snapshot("B", 1))
+  check($s.panel_revision == 2, "an obsolete completion cannot regress the accepted fence")
+
+  $control.failures = 2
+  $reads = $control.reads
+  $s = $loader.panel_snapshot($s)
+  check($control.reads == $reads + 3, "failed read retries without another notice")
+  check($control.selectors[len($control.selectors)-1] == "o_test", "transport error must retain the output pin")
+  $control.failures = 10
+  $reads = $control.reads
+  $caught = nil
+  try
+    $ignored = $loader.panel_snapshot($s)
+  catch $message, $error
+    $caught = $error.code
+  end
+  check($caught == "SCENES_TRANSPORT" and $control.reads == $reads + 3, "retry budget is bounded")
+  $control.output_loss = true
+  $control.failures = 1
+  $control.snapshot = snapshot("B", 3, "o_other")
+  $s.open = "editor"
+  $s.desired.recovery.left = {name:"editor",page:"one",previous:"two",mode:"hidden",phase:"pinning"}
+  $s = $loader.panel_snapshot($s)
+  check($s.panel_output == "o_other" and $s.open == nil and len(keys($s.desired.recovery)) == 0, "removed output discards the old pin and its recovery")
+
+  $broken = $s
+  $broken.io.panel_contract_spec = {snapshot:{generation:{type:nil}}}
+  $caught = nil
+  try
+    $ignored = $loader.panel_read($broken, "shell.props.get", {})
+  catch $message, $error
+    $caught = $error.code
+  end
+  check($caught == "SCENES_SNAPSHOT", "corrupt contract is a snapshot diagnostic, not transport")
+  for $case in ["list", "revision", "output", "page", "dialog"]
+    $control.snapshot = snapshot("B", 4, "o_other")
+    if $case == "list" then $control.snapshot.panels = [] end
+    if $case == "revision" then $control.snapshot.revision = 4.5 end
+    if $case == "output" then $control.snapshot.panels.left.output = "another" end
+    if $case == "page" then $control.snapshot.panels.left.page = "absent" end
+    if $case == "dialog" then $control.snapshot.dialog = {} end
+    $caught = nil
+    try
+      $ignored = $loader.panel_snapshot($s)
+    catch $message, $error
+      $caught = $error.code
+    end
+    check($caught == "SCENES_SNAPSHOT", "malformed " .. $case .. " snapshot is refused")
+  end
+  $s.sync_needed = false
+  $s.panel_retry_armed = true
+  $s.panel_retry_timer = 123
+  $s.panel_retry_count = 3
+  $s = $loader.panel_retry_reset($s)
+  check(not $s.panel_retry_armed and $s.panel_retry_timer == nil and $s.panel_retry_count == 0, "reload resets stale retry timer identity and budget")
+  $s.open = "one"
+  $s.scenes.one = {pending:false}
+  $s.desired.recovery.left = {name:"one",phase:"pinning"}
+  check(not $loader.panel_pending($s), "settled open recovery must not consume retry timers")
+  $s.scenes.one.pending = true
+  check($loader.panel_pending($s), "an unfinished open needs bounded retry")
+  $s.open = nil
+  check($loader.panel_pending($s), "an unfinished restore needs bounded retry")
+  print("PASS panel snapshot fence: read versions, restart, stale notices, output loss, bounded retry, malformed map")
+finally
+  remove_dir($root)
+end
