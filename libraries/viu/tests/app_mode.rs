@@ -315,7 +315,10 @@ fn app_mode_child() {
                             &Default::default(),
                             &initial["theme_choice"],
                         ).unwrap();
-                        assert_eq!(viu::appearance::session_theme(&ctx).scheme().name(), scheme.unwrap_or(desktop));
+                        assert_eq!(
+                            viu::appearance::session_theme(&ctx).scheme().name(),
+                            scheme.unwrap_or(desktop)
+                        );
                     }
                 }
             }
@@ -497,8 +500,18 @@ fn app_mode_child() {
                 );
             }
             if app == "term" {
-                for id in ["view.style.breeze", if round == 0 { "view.theme.ocean" } else { "view.theme.session" }, "view.mode.light"] {
-                    runtime.event("term.execute".into(), json!({"id":id})).unwrap();
+                for id in [
+                    "view.style.breeze",
+                    if round == 0 {
+                        "view.theme.ocean"
+                    } else {
+                        "view.theme.session"
+                    },
+                    "view.mode.light",
+                ] {
+                    runtime
+                        .event("term.execute".into(), json!({"id":id}))
+                        .unwrap();
                     let done = next(&runtime, &wakes, app);
                     assert_eq!(done.reply.unwrap().rc, 0);
                 }
