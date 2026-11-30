@@ -60,9 +60,9 @@ mod recipe_compiler;
 pub mod seeds;
 mod source;
 mod state;
-pub mod title_band;
 #[cfg(feature = "test-design")]
 pub mod test_design;
+pub mod title_band;
 #[cfg(test)]
 mod trial;
 mod tunable;

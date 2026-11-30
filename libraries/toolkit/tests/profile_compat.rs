@@ -40,7 +40,10 @@ mod publication;
 #[path = "../../../services/settingsd/src/contract.rs"]
 mod contract;
 
-#[allow(dead_code, reason = "revision-2 support used by the following authority PR")]
+#[allow(
+    dead_code,
+    reason = "revision-2 support used by the following authority PR"
+)]
 #[path = "../../../services/settingsd/src/test_design.rs"]
 mod test_design;
 
