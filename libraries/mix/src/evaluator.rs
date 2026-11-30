@@ -20697,6 +20697,10 @@ mod local_task_tests {
                 ))
                 .await
                 .unwrap_err();
+            // The outer module failed and was not cached. It can also catch
+            // the refusal itself and finish loading without sharing its scope.
+            std::fs::write(&outer, "try task_start(\"idle\", \"{}\") catch $m, $e\n return $e.code\nend").unwrap();
+            eval.execute_script_source(&format!("$caught = require({})\nif $caught != \"TASK_MODULE_INIT\" then raise(\"TEST\", \"module catch\") end", serde_json::to_string(outer.to_str().unwrap()).unwrap())).await.unwrap();
             std::fs::remove_file(inner).unwrap();
             std::fs::remove_file(outer).unwrap();
             assert!(matches!(error, MixError::Structured(info) if info.code == "TASK_MODULE_INIT"));
