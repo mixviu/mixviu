@@ -142,7 +142,12 @@ fn fields(value: &Value, spec: &Value) -> bool {
 }
 
 pub(super) fn valid(value: &Value) -> bool {
-    let spec: Value = serde_json::from_str(CONTRACT.strip_prefix("$contract = ").expect("contract data assignment")).expect("embedded panel contract");
+    let spec: Value = serde_json::from_str(
+        CONTRACT
+            .strip_prefix("$contract = ")
+            .expect("contract data assignment"),
+    )
+    .expect("embedded panel contract");
     fields(value, &spec["snapshot"])
         && value["generation"].as_str().is_some_and(|s| !s.is_empty())
         && value["panels"].as_object().is_some_and(|p| p.len() == 4)
