@@ -112,10 +112,14 @@ fn native_and_mix_menu_press_fade_and_hover_timing() {
             // Close through the shared command path, then inspect just one
             // frame beyond the menu exit deadline on each app-menu path.
             toolkit::menu::close(&ctx);
-            ctx.run_ui(input(3.1, None), draw).drop_without_applying_deltas();
+            ctx.run_ui(input(3.1, None), draw)
+                .drop_without_applying_deltas();
             let output = ctx.run_ui(input(3.181, None), draw);
-            assert_eq!(menu_alpha(&output.shapes, file.y), 0,
-                "menu exit must finish in 80 ms: mix={mix} reduced={reduced}");
+            assert_eq!(
+                menu_alpha(&output.shapes, file.y),
+                0,
+                "menu exit must finish in 80 ms: mix={mix} reduced={reduced}"
+            );
             output.drop_without_applying_deltas();
         }
     }

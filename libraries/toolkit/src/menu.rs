@@ -346,7 +346,7 @@ impl Nav {
             }
             if level + 1 < self.highlight.len() && lit != Some((true, true)) {
                 self.highlight.truncate(level + 1);
-        self.just_opened.truncate(level + 1);
+                self.just_opened.truncate(level + 1);
                 break;
             }
         }
@@ -406,7 +406,7 @@ impl Nav {
                 let from = self.highlight.get(self.depth).copied().flatten();
                 let next = step(entries, from, key == NavKey::Down);
                 self.highlight.truncate(self.depth + 1);
-        self.just_opened.truncate(self.depth + 1);
+                self.just_opened.truncate(self.depth + 1);
                 self.highlight[self.depth] = next;
             }
             NavKey::Right => {
@@ -422,7 +422,7 @@ impl Nav {
             NavKey::Left => {
                 if self.depth > 0 {
                     self.highlight.truncate(self.depth);
-        self.just_opened.truncate(self.depth);
+                    self.just_opened.truncate(self.depth);
                     self.depth -= 1;
                 } else {
                     self.open((open + count - 1) % count);
@@ -452,11 +452,12 @@ impl Nav {
     /// Open the highlighted row's submenu (or move into it, when hovering
     /// already opened it) and highlight its first enabled row.
     fn enter(&mut self, menus: &[Menu]) {
+        let just_opened = self.just_opened.get(self.depth + 1).copied().unwrap_or(true);
         self.highlight.truncate(self.depth + 1);
         self.just_opened.truncate(self.depth + 1);
         self.depth += 1;
         self.highlight.push(None);
-        self.just_opened.push(true);
+        self.just_opened.push(just_opened);
         let first = self
             .level(menus, self.depth)
             .and_then(|entries| step(entries, None, true));
@@ -486,7 +487,7 @@ impl Nav {
                 self.highlight[level] = Some(index);
                 if self.submenu(row, level) {
                     self.highlight.push(None);
-        self.just_opened.push(true);
+                    self.just_opened.push(true);
                 }
             }
             _ => self.highlight[level] = None,
@@ -2427,28 +2428,66 @@ mod tests {
             let passes = std::cell::Cell::new(0);
             let draw = |ui: &mut Ui| {
                 passes.set(passes.get() + 1);
-                anchored(ui, Id::unique("lifecycle"), Rect::NOTHING, &mut true,
-                    Menu { title: "Test".into(), entries: vec![Entry::Row(Row::command("test", "Test", None, true))] }, &[]);
+                anchored(
+                    ui,
+                    Id::unique("lifecycle"),
+                    Rect::NOTHING,
+                    &mut true,
+                    Menu {
+                        title: "Test".into(),
+                        entries: vec![Entry::Row(Row::command("test", "Test", None, true))],
+                    },
+                    &[],
+                );
             };
-            ctx.run_ui(Default::default(), draw).drop_without_applying_deltas();
-            assert_eq!(passes.replace(0), max_passes.min(2), "one discard on opening");
+            ctx.run_ui(Default::default(), draw)
+                .drop_without_applying_deltas();
+            assert_eq!(
+                passes.replace(0),
+                max_passes.min(2),
+                "one discard on opening"
+            );
             // No menu is drawn for several frames, but it remains open.
             for _ in 0..3 {
-                ctx.run_ui(Default::default(), |_| {}).drop_without_applying_deltas();
+                ctx.run_ui(Default::default(), |_| {})
+                    .drop_without_applying_deltas();
             }
             let other = egui::ViewportId::from_hash_of("other");
-            let mut input = egui::RawInput { viewport_id: other, ..Default::default() };
+            let mut input = egui::RawInput {
+                viewport_id: other,
+                ..Default::default()
+            };
             input.viewports.insert(other, Default::default());
             ctx.run_ui(input, |_| {}).drop_without_applying_deltas();
-            ctx.run_ui(Default::default(), draw).drop_without_applying_deltas();
-            assert_eq!(passes.replace(0), 1, "skips and other viewports do not reopen a menu");
+            ctx.run_ui(Default::default(), draw)
+                .drop_without_applying_deltas();
+            assert_eq!(
+                passes.replace(0),
+                1,
+                "skips and other viewports do not reopen a menu"
+            );
             ctx.run_ui(Default::default(), |ui| {
-                anchored(ui, Id::unique("lifecycle"), Rect::NOTHING, &mut false,
-                    Menu { title: "Test".into(), entries: vec![] }, &[]);
-            }).drop_without_applying_deltas();
+                anchored(
+                    ui,
+                    Id::unique("lifecycle"),
+                    Rect::NOTHING,
+                    &mut false,
+                    Menu {
+                        title: "Test".into(),
+                        entries: vec![],
+                    },
+                    &[],
+                );
+            })
+            .drop_without_applying_deltas();
             ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(3).unwrap());
-            ctx.run_ui(Default::default(), draw).drop_without_applying_deltas();
-            assert_eq!(passes.get(), 2, "consecutive close/reopen gets one new discard");
+            ctx.run_ui(Default::default(), draw)
+                .drop_without_applying_deltas();
+            assert_eq!(
+                passes.get(),
+                2,
+                "consecutive close/reopen gets one new discard"
+            );
         }
     }
 

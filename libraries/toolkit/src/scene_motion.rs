@@ -942,7 +942,12 @@ mod tests {
                     .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key))
                     .unwrap();
                 let state = shared.lock().unwrap();
-                let opacity = state.nodes.values().next().expect("menu node exists in its opening frame").opacity;
+                let opacity = state
+                    .nodes
+                    .values()
+                    .next()
+                    .expect("menu node exists in its opening frame")
+                    .opacity;
                 if opacity > 0. {
                     first_visible.get_or_insert(t);
                 }
