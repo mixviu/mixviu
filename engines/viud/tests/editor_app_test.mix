@@ -10,19 +10,10 @@ mkdir($tmp)
 fn check($condition,$message)
   if not $condition then raise("EDITOR_APP_TEST",$message) end
 end
-fn editor_host_snapshot()
-  $panels={}
-  for $edge in ["left","right","top","bottom"]
-    $panels[$edge]={output:"test-output",edge:$edge,mode:$edge=="bottom" ? "docked" : "hidden",
-      mapped:false,visible:false,fraction:0,pages:[],page:nil,declared:[],settings_owner:nil,
-      width_px:40,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
-  end
-  return {generation:"editor-fixture-incarnation",revision:0,output:"test-output",panels:$panels,dialog:{occupied:false}}
-end
 fn rpc($target,$command,$args)
   if $target=="scenes" then raise("SELF_RPC","recursive loader RPC") end
   if $command=="shell.scenes.list" then return [] end
-  if $command=="shell.props.get" then return editor_host_snapshot() end
+  if $command=="shell.props.get" then return {panels:{bottom:{mode:"docked",width_px:40,pages:[],declared:[]}}} end
   if $command=="shell.scene.validate" then
     if type($args)=="map" and $args.write==true then raise("EDITOR_WRITE","editor validation must be read-only") end
     $source=type($args)=="map" ? $args.source : $args
