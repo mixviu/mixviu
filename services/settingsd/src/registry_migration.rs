@@ -8,7 +8,9 @@ use settings::{
 };
 
 pub fn plan(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
-    plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())
+    let planned = plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())?;
+    planned.0.check(&planned.0.binding)?;
+    Ok(planned)
 }
 fn plan_with(
     mut record: Accepted,
@@ -56,8 +58,13 @@ fn plan_with(
     let (effective, _) = record.resolve()?;
     record.effective_digest = settings::digest(&effective)?;
     let source_digest = settings::source_digest(text);
+    let prefix = format!("registry-{from}-{target}-{}", record.revision.0);
+    let operation_id = (0..=record.receipts.len())
+        .map(|n| if n == 0 { prefix.clone() } else { format!("{prefix}-{n}") })
+        .find(|id| !record.receipts.iter().any(|r| r.operation_id == *id))
+        .expect("more candidate ids than existing receipts");
     record.receipts.push(Receipt {
-        operation_id: format!("registry-{from}-{target}-{}", record.revision.0),
+        operation_id,
         request_digest: source_digest.clone(),
         incarnation: record.incarnation.clone(),
         revision: record.revision,
@@ -186,6 +193,21 @@ mod tests {
         assert_eq!(next.values["window.decorations"], "auto");
         assert_eq!(report["entries"][0]["code"], "pinned");
         assert_eq!(absent.resolve().unwrap().0, next.resolve().unwrap().0);
+    }
+    #[test]
+    fn a_user_receipt_cannot_collide_with_the_migration_receipt() {
+        let mut record = old(registry::Values::new());
+        record.receipts.push(Receipt {
+            operation_id: "registry-2-3-2".into(), request_digest: "a".repeat(64),
+            incarnation: record.incarnation.clone(), revision: record.revision,
+            outcome: Outcome::Changed,
+        });
+        record.seal().unwrap();
+        let (next, _) = plan(record.clone(), &text(&record)).unwrap();
+        assert_eq!(next.receipts.len(), 2);
+        assert_eq!(next.receipts[0].operation_id, "registry-2-3-2");
+        assert_eq!(next.receipts[1].operation_id, "registry-2-3-2-1");
+        next.check(&record.binding).unwrap();
     }
     #[test]
     fn rebinding_format5_preserves_its_original_shape_and_seal() {
