@@ -8,30 +8,85 @@ use settings::{
 };
 
 pub fn plan(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
-    let planned = plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())?;
-    planned.0.check(&planned.0.binding)?;
-    Ok(planned)
+    plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())
 }
 fn plan_with(
-    mut record: Accepted,
+    record: Accepted,
     text: &str,
     target: u32,
     table: &[t::Transition],
 ) -> anyhow::Result<(Accepted, Value)> {
-    record.check(&record.binding)?;
+    plan_with_content(record, text, target, table, false)
+}
+/// Store open/recovery already verified the original seal before deciding
+/// whether corruption permits recovery. Do not hash that input a second time.
+/// Precondition: `record` must already have passed its content check.
+pub(crate) fn plan_after_content(
+    record: Accepted,
+    text: &str,
+) -> anyhow::Result<(Accepted, Value)> {
+    plan_with_content(
+        record,
+        text,
+        registry::REGISTRY_VERSION,
+        &t::declared(),
+        true,
+    )
+}
+fn plan_with_content(
+    mut record: Accepted,
+    text: &str,
+    target: u32,
+    table: &[t::Transition],
+    content_verified: bool,
+) -> anyhow::Result<(Accepted, Value)> {
+    if content_verified {
+        record.check_stored_fields()?;
+    } else {
+        record.check_stored(&record.binding)?;
+    }
+    let design_table = crate::design_transition::declared();
+    let revision = crate::design_transition::revision();
+    let interpretation = if record.format == FORMAT {
+        record.interpretation_revision
+    } else {
+        1
+    };
+    let design_steps = design::transitions::chain(interpretation, revision, &design_table)
+        .map_err(anyhow::Error::msg)?;
     let steps = t::chain(record.registry_version, target, table).map_err(anyhow::Error::msg)?;
     let historical = t::historical(&record.values, &steps);
-    let old = resolve::values::resolve_interpreted(&historical, &record.embedded_source)
-        .map_err(|e| anyhow::anyhow!("old registry interpretation unsupported: {e:?}"))?;
-    anyhow::ensure!(
-        record.effective_digest == settings::digest(&old)?,
-        "accepted interpretation changed; declared transitions do not explain it"
-    );
-    if record.format == FORMAT && record.registry_version == target {
-        record.effective()?;
+    let old = crate::design_transition::compile(&historical, &record.embedded_source)?;
+    let source = record
+        .values
+        .get("appearance.source")
+        .and_then(Value::as_str)
+        .unwrap_or(&record.embedded_source);
+    let source_identity = settings::source_digest(source);
+    let design_entries = if record.format == FORMAT {
+        crate::design_transition::compare(
+            &record.effective_map,
+            &old,
+            &design_steps,
+            &source_identity,
+        )?
+    } else {
+        anyhow::ensure!(
+            record.effective_digest == settings::digest(&old)?,
+            "accepted interpretation changed; declared transitions do not explain it"
+        );
+        vec![]
+    };
+    if record.format == FORMAT && record.registry_version == target && interpretation == revision {
+        record.interpretation_after_content()?;
         return Ok((record, Value::Null));
     }
     let from = record.registry_version;
+    let previous = if record.format == FORMAT {
+        record.effective_map.clone()
+    } else {
+        old.clone()
+    };
     let old_seal = record.content_digest.clone();
     let entries = t::apply(&mut record.values, &steps);
     record.format = FORMAT;
@@ -44,7 +99,7 @@ fn plan_with(
             .ok_or_else(|| anyhow::anyhow!("revision exhausted"))?,
     );
     let (effective, _) = record.resolve()?;
-    if old != effective {
+    if previous != effective {
         record.design_revision = Revision(
             record
                 .design_revision
@@ -54,82 +109,164 @@ fn plan_with(
         );
     }
     record.effective_digest = settings::digest(&effective)?;
-    record.interpretation_revision = design::INTERPRETATION_REVISION;
+    let resolution_changed = previous != effective;
+    record.interpretation_revision = revision;
     record.effective_map = effective.clone();
     let source_digest = settings::source_digest(text);
-    let prefix = format!("registry-{from}-{target}-{}", record.revision.0);
-    let operation_id = (0..=record.receipts.len())
-        .map(|n| {
-            if n == 0 {
-                prefix.clone()
-            } else {
-                format!("{prefix}-{n}")
-            }
-        })
-        .find(|id| !record.receipts.iter().any(|r| r.operation_id == *id))
-        .expect("more candidate ids than existing receipts");
+    let prefix = if interpretation != revision {
+        format!("design-{interpretation}-{revision}-{}", record.revision.0)
+    } else {
+        format!("registry-{from}-{target}-{}", record.revision.0)
+    };
+    let operation_id = crate::store::receipt_id(&prefix, &record.receipts);
+    // No new-content seal here: it would create a cycle through request_digest.
+    let report = json!({"schema":2,"from_registry":from,"to_registry":target,
+        "from_interpretation":interpretation,"to_interpretation":revision,
+        "source_digest":source_digest,"old_content_digest":old_seal,
+        "entries":entries,"design_entries":design_entries,
+        "sources":{"embedded_rewritten":false,"appearance_rewritten":false,
+            "identity":source_identity,"resolution_changed":resolution_changed}});
     record.receipts.push(Receipt {
         operation_id,
-        request_digest: source_digest.clone(),
+        request_digest: report_digest(&report)?,
         incarnation: record.incarnation.clone(),
         revision: record.revision,
         outcome: Outcome::Changed,
     });
-    if record.receipts.len() > MAX_RECEIPTS {
-        record.receipts.remove(0);
-    }
+    crate::store::trim_receipts(&mut record.receipts);
     record.seal()?;
-    // Pinning the source does not pin its registry inputs. Record a resolution
-    // change without rewriting either source, including the embedded source.
-    let report = json!({"schema":1,"from_registry":from,"to_registry":target,
-        "source_digest":source_digest,"old_content_digest":old_seal,
-        "new_content_digest":record.content_digest,"entries":entries,
-        "sources":{"embedded_rewritten":false,"appearance_rewritten":false,
-            "resolution_changed":old != effective}});
+    preflight(&record)?;
+    encode(&report)?;
     Ok((record, report))
 }
 pub(crate) fn on_open(store: &Store, record: Accepted, text: &str) -> anyhow::Result<Accepted> {
-    let (accepted, report) = plan(record.clone(), text)?;
-    preserve(store, &record, text, &report, PRIMARY)?;
-    store.migrate_backup(&record.binding)?;
+    let planned = plan_after_content(record.clone(), text)?;
+    persist_plan(store, record, text, planned, |_| Ok(()))
+}
+#[cfg(test)]
+pub(crate) fn on_open_with(
+    store: &Store,
+    record: Accepted,
+    text: &str,
+    cut: impl FnMut(u8) -> anyhow::Result<()>,
+) -> anyhow::Result<Accepted> {
+    let planned = plan(record.clone(), text)?;
+    persist_plan(store, record, text, planned, cut)
+}
+fn persist_plan(
+    store: &Store,
+    record: Accepted,
+    text: &str,
+    (accepted, report): (Accepted, Value),
+    mut cut: impl FnMut(u8) -> anyhow::Result<()>,
+) -> anyhow::Result<Accepted> {
+    let mut stage = 0;
+    let mut written = || {
+        stage += 1;
+        cut(stage)
+    };
+    preserve_with(store, &record, text, &report, PRIMARY, &mut written)?;
+    store.migrate_backup_with(&record.binding, &mut written)?;
+    written()?; // Before primary rename.
     store.replace(PRIMARY, &encode(&accepted)?)?;
+    written()?; // After rename/sync, including ambiguous acknowledgement.
     Ok(accepted)
 }
-/// The first input keeps the traditional rollback name. Different later
-/// inputs use their interval and byte digest; neither can replace the first.
-pub(crate) fn preserve(
+pub(crate) fn preflight(record: &Accepted) -> anyhow::Result<()> {
+    record.check(&record.binding)?;
+    encode(record)?;
+    crate::authority::snapshot(record, record.interpretation_after_content()?.0)?;
+    Ok(())
+}
+pub(crate) fn report_digest(report: &impl serde::Serialize) -> anyhow::Result<String> {
+    Ok(settings::source_digest(std::str::from_utf8(&encode(
+        report,
+    )?)?))
+}
+pub(crate) fn preserve_with(
     store: &Store,
     record: &Accepted,
     text: &str,
     report: &Value,
     name: &str,
+    cut: &mut impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let prefix = name.strip_suffix(".conf.mix").expect("profile document");
-    let stem = format!(
-        "{prefix}.format{}.registry{}",
-        record.format, record.registry_version
-    );
-    preserve_interval(store, stem, registry::REGISTRY_VERSION, text, report)
+    // Keep round-6 registry evidence, and independently own the design interval.
+    if record.format != FORMAT || record.registry_version != registry::REGISTRY_VERSION {
+        preserve_interval_with(
+            store,
+            format!(
+                "{prefix}.format{}.registry{}",
+                record.format, record.registry_version
+            ),
+            registry::REGISTRY_VERSION,
+            text,
+            report,
+            cut,
+        )?;
+    }
+    if record.format == FORMAT
+        && record.interpretation_revision != crate::design_transition::revision()
+    {
+        preserve_interval_with(
+            store,
+            format!(
+                "{prefix}.format{}.registry{}.design{}-{}",
+                record.format,
+                record.registry_version,
+                record.interpretation_revision,
+                crate::design_transition::revision()
+            ),
+            crate::design_transition::revision(),
+            text,
+            report,
+            cut,
+        )?;
+    }
+    Ok(())
 }
 pub(crate) fn preserve_interval(
+    store: &Store,
+    stem: String,
+    target: u32,
+    text: &str,
+    report: &Value,
+) -> anyhow::Result<()> {
+    preserve_interval_with(store, stem, target, text, report, &mut || Ok(()))
+}
+fn preserve_interval_with(
     store: &Store,
     mut stem: String,
     target: u32,
     text: &str,
     report: &Value,
+    cut: &mut impl FnMut() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     if store.exists(&format!("{stem}.conf.mix"))?
         && store.read(&format!("{stem}.conf.mix"))? != text.as_bytes()
     {
         stem = format!("{stem}.to{}.{}", target, settings::source_digest(text));
     }
-    let kept = format!("{stem}.conf.mix");
-    anyhow::ensure!(
-        !store.exists(&kept)? || store.read(&kept)? == text.as_bytes(),
-        "kept migration input differs"
-    );
-    store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
-    store.keep(&format!("{stem}.migration.mx"), &encode(&report)?)?;
+    let report_bytes = encode(report)?;
+    let mut report_name = format!("{stem}.migration.mx");
+    if store.exists(&report_name)? && store.read(&report_name)? != report_bytes {
+        report_name = format!(
+            "{stem}.report-{}.migration.mx",
+            settings::source_digest(std::str::from_utf8(&report_bytes)?)
+        );
+    }
+    for (name, bytes) in [
+        (format!("{stem}.conf.mix"), text.as_bytes().to_vec()),
+        (report_name, report_bytes),
+    ] {
+        anyhow::ensure!(
+            !store.exists(&name)? || store.read(&name)? == bytes,
+            "kept migration evidence differs: {name}"
+        );
+        store.keep(&name, &bytes)?;
+        cut()?;
+    }
     Ok(())
 }
 
@@ -285,13 +422,15 @@ mod tests {
         std::fs::write(dir.path().join(PRIMARY), encode(&changed).unwrap()).unwrap();
         std::fs::write(dir.path().join(BACKUP), encode(&record).unwrap()).unwrap();
         let before = std::fs::read(dir.path().join(PRIMARY)).unwrap();
+        let error = Store::open(dir.path(), &record.binding)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(
-            Store::open(dir.path(), &record.binding)
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("interpretation revision 2")
+            error.contains("interpretation revision 2") && error.contains("newer than supported")
         );
+        assert!(!error.contains("migration required"));
+        assert!(!dir.path().join(crate::store::LOCK).exists());
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
         for error in [
             changed.check(&record.binding).unwrap_err(),
@@ -682,15 +821,18 @@ mod tests {
             ("window.decorations".into(), "auto".into()),
             ("apps.example.scheme".into(), "breeze".into()),
         ]));
-        let (next, report) = plan_with(record.clone(), &text(&record), 4, &table).unwrap();
-        assert_eq!(next.registry_version, 4);
-        assert_eq!(next.values["window.decorations"], "ssd");
-        assert!(!next.values.contains_key("apps.example.scheme"));
-        assert_eq!(report["entries"][0]["code"], settings::migrate::REPLACED);
-        assert_eq!(report["entries"][1]["code"], settings::migrate::RETIRED);
-        assert_eq!(next.embedded_source, record.embedded_source);
+        // A future registry cannot pass publication preflight. Exercise its
+        // data steps independently rather than pretending this binary serves it.
+        assert!(plan_with(record.clone(), &text(&record), 4, &table).is_err());
+        let steps = t::chain(2, 4, &table).unwrap();
+        let mut values = record.values.clone();
+        let entries = t::apply(&mut values, &steps);
+        assert_eq!(values["window.decorations"], "ssd");
+        assert!(!values.contains_key("apps.example.scheme"));
+        assert_eq!(entries[0].code, settings::migrate::REPLACED);
+        assert_eq!(entries[1].code, settings::migrate::RETIRED);
         assert_eq!(
-            next.values.get("appearance.source"),
+            values.get("appearance.source"),
             record.values.get("appearance.source")
         );
     }

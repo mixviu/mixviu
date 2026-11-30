@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$context=require("ci/lint_context.mix")
+fn checked($argv)
+  $r=run_argv($argv,{timeout:3600,max_output:16000000})
+  print({argv:$argv,result:$r})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+checked(["cargo","fmt","-p","design","-p","settingsd","-p","toolkit"])
+print("FORMAT_DIFF_BEGIN")
+print(run_argv_must(["git","diff"]))
+print("FORMAT_DIFF_END")
+checked(["git","checkout","-q","--","."])
+checked(["cargo","build","--locked","-p","mixd"])
+checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+-- Headless tests locate this separate test binary; CI's workspace tests build it.
+checked(["cargo","build","--locked","-p","noded","--bin","noded"])
+if contains(args(),"--compositor") then
+  -- OSD and protocol tests execute these binaries by their sibling paths.
+  checked(["cargo","build","--locked","--bins","-p","viu","-p","viud","-p","testkit"])
+end
+$lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_stack_check.mix"])
+print($lint)
+if length($lint.diagnostics) > 0 then exit(1) end
+if contains(args(),"--lint-only") then
+  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design","-p","settings","-p","lib-viu","-p","viu"])
+  exit(0)
+end
+if contains(args(),"--negative-only") then
+  checked(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"])
+  checked(["cargo","test","--locked","-p","settingsd","--lib","downgrade::tests","--","--nocapture"])
+end
+if contains(args(),"--focused") or contains(args(),"--negative-only") then
+  if not contains(args(),"--negative-only") then
+    checked(["cargo","test","--locked","--all-targets","-p","settingsd","-p","toolkit","design_transition","--","--nocapture"])
+    checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design"])
+  end
+  $path="services/settingsd/src/store.rs"
+  $original=read_file($path)
+  $needle="|| record.interpretation_revision != crate::design_transition::revision()"
+  if not contains($original,$needle) then exit(1) end
+  write_file($path,replace($original,$needle,""))
+  $negative=run_argv(["cargo","test","--locked","-p","settingsd","--lib","design_transition_mixed_registry_custom_source_and_backup_recovery","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_backup:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"backup design step must persist") then exit(1) end
+  print("BACKUP_NEGATIVE_CONTROL_RC=0")
+  $bound=replace($original,"> MAX_MIGRATION_RECEIPTS","> usize::MAX")
+  if $bound == $original then exit(1) end
+  write_file($path,$bound)
+  $negative=run_argv(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_receipt_bound:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"migration receipt bound violated") then exit(1) end
+  print("RECEIPT_BOUND_NEGATIVE_CONTROL_RC=0")
+  $path="services/settingsd/src/downgrade.rs"
+  $original=read_file($path)
+  $mutation=replace($original,"    trim_legacy_receipts(&mut receipts);","")
+  if $mutation == $original then exit(1) end
+  write_file($path,$mutation)
+  $negative=run_argv(["cargo","test","--locked","-p","settingsd","--lib","downgrade_receipts_obey_the_legacy_total_cap_before_target_proof","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_downgrade_cap:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"downgrade total receipt cap violated") then exit(1) end
+  print("DOWNGRADE_CAP_NEGATIVE_CONTROL_RC=0")
+else
+  $argv=[realpath("target/debug/mix"),"tools/settings_defaults_check.mix"]
+  for $argument in args() push($argv,$argument) end
+  checked($argv)
+end

@@ -22,8 +22,33 @@ use std::path::{Path, PathBuf};
 /// an older format is verified against its own seal, then migrated on open
 /// ([`crate::migration`]), with the old record kept beside it.
 pub const FORMAT: u32 = 6;
+/// PR A's shipped gold SHA must replace this marker before revision 2 ships.
+pub const BRIDGE_RELEASE: &str =
+    "PR #361 revision-1 bridge (gold SHA pending; docs/settings-transitions.md)";
+pub(crate) fn legacy_fence(format: u32) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        format > 5 || crate::design_transition::revision() <= 1,
+        "store format {format} requires bridge release {BRIDGE_RELEASE}; open it there before upgrading"
+    );
+    Ok(())
+}
 fn registry_two() -> u32 {
     2
+}
+fn supported_interpretation(revision: u32) -> anyhow::Result<()> {
+    let current = crate::design_transition::revision();
+    anyhow::ensure!(
+        revision <= current,
+        "accepted interpretation revision {revision} is newer than supported current interpretation revision {current}"
+    );
+    anyhow::ensure!(
+        revision > 0,
+        "accepted interpretation revision 0 is missing or invalid"
+    );
+    Ok(())
+}
+fn format_one() -> u32 {
+    1
 }
 
 pub(crate) const PRIMARY: &str = "desktop.conf.mix";
@@ -63,7 +88,7 @@ impl Serialize for Accepted {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("schema", &self.schema)?;
         map.serialize_entry("format", &self.format)?;
-        if self.format != 5 {
+        if self.format >= FORMAT {
             map.serialize_entry("registry_version", &self.registry_version)?;
             map.serialize_entry("interpretation_revision", &self.interpretation_revision)?;
             map.serialize_entry("effective_map", &self.effective_map)?;
@@ -87,7 +112,7 @@ impl Accepted {
             schema: SCHEMA,
             format: FORMAT,
             registry_version: registry::REGISTRY_VERSION,
-            interpretation_revision: design::INTERPRETATION_REVISION,
+            interpretation_revision: crate::design_transition::revision(),
             effective_map: Default::default(),
             binding,
             incarnation: uuid::Uuid::now_v7().to_string(),
@@ -147,12 +172,14 @@ impl Accepted {
                 &table,
             )
             .map_err(anyhow::Error::msg)?;
-            resolve::values::resolve_interpreted(
+            crate::design_transition::compile(
                 &registry::transitions::historical(&self.values, &steps),
                 &self.embedded_source,
             )
         } else {
-            resolve::values::resolve(&self.values, &self.embedded_source)
+            registry::validate(&self.values)
+                .map_err(|e| anyhow::anyhow!("invalid accepted values: {e:?}"))?;
+            crate::design_transition::compile(&self.values, &self.embedded_source)
         }
         .map_err(|e| anyhow::anyhow!("accepted interpretation unsupported: {e:?}"))?;
         let accents = resolve::accents_of(&effective);
@@ -167,27 +194,30 @@ impl Accepted {
     pub fn interpretation(
         &self,
     ) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
+        self.check_content(&self.binding)?;
+        self.interpretation_after_content()
+    }
+    pub(crate) fn interpretation_after_content(
+        &self,
+    ) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
         self.check_interpretation_fields()?;
         let (effective, accents) = self.resolve()?;
         anyhow::ensure!(
             self.effective_digest == settings::digest(&effective)?,
             "accepted interpretation changed (stored interpretation revision {}, current {}); explicit migration required",
             self.interpretation_revision,
-            design::INTERPRETATION_REVISION
+            crate::design_transition::revision()
         );
         Ok((effective, accents))
     }
     fn check_interpretation_fields(&self) -> anyhow::Result<()> {
+        self.check_stored_fields()?;
         if self.format >= 6 {
             anyhow::ensure!(
-                self.effective_digest == settings::digest(&self.effective_map)?,
-                "accepted stored effective map digest mismatch"
-            );
-            anyhow::ensure!(
-                self.interpretation_revision == design::INTERPRETATION_REVISION,
+                self.interpretation_revision == crate::design_transition::revision(),
                 "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
                 self.interpretation_revision,
-                design::INTERPRETATION_REVISION
+                crate::design_transition::revision()
             );
         }
         Ok(())
@@ -195,6 +225,22 @@ impl Accepted {
     pub fn check(&self, binding: &Binding) -> anyhow::Result<()> {
         self.check_content(binding)?;
         self.check_interpretation_fields()
+    }
+    /// Verify the old sealed output without recompiling it under a new design.
+    pub(crate) fn check_stored(&self, binding: &Binding) -> anyhow::Result<()> {
+        self.check_content(binding)?;
+        self.check_stored_fields()
+    }
+    pub(crate) fn check_stored_fields(&self) -> anyhow::Result<()> {
+        legacy_fence(self.format)?;
+        if self.format == FORMAT {
+            supported_interpretation(self.interpretation_revision)?;
+            anyhow::ensure!(
+                self.effective_digest == settings::digest(&self.effective_map)?,
+                "accepted stored effective map digest mismatch"
+            );
+        }
+        Ok(())
     }
     fn check_content(&self, binding: &Binding) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -250,7 +296,14 @@ pub(crate) fn check_lineage(
         revision.0 > 0 && design_revision.0 > 0 && design_revision <= revision,
         "invalid accepted revision"
     );
-    anyhow::ensure!(receipts.len() <= MAX_RECEIPTS, "receipt limit exceeded");
+    anyhow::ensure!(
+        receipts
+            .iter()
+            .filter(|r| !protected_receipt(&r.operation_id))
+            .count()
+            <= MAX_RECEIPTS,
+        "receipt limit exceeded"
+    );
     let mut ids = std::collections::BTreeSet::new();
     for receipt in receipts {
         anyhow::ensure!(
@@ -280,6 +333,54 @@ pub fn valid_operation_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+pub(crate) fn internal_operation(id: &str) -> bool {
+    id.starts_with("design-") || id.starts_with("registry-") || id.starts_with("format-")
+}
+fn protected_receipt(id: &str) -> bool {
+    // Legacy ids have no kind tag and may belong to users. Retain either
+    // interpretation; only two ambiguous ids gain this conservative exemption.
+    internal_operation(id) || matches!(id, "migrate-v2" | "downgrade-4")
+}
+pub(crate) fn receipt_id(prefix: &str, receipts: &[Receipt]) -> String {
+    (0..=receipts.len())
+        .map(|n| {
+            if n == 0 {
+                prefix.into()
+            } else {
+                format!("{prefix}-{n}")
+            }
+        })
+        .find(|id| !receipts.iter().any(|r| r.operation_id == *id))
+        .unwrap()
+}
+/// Migration history is recent evidence; immutable sidecars retain older cycles.
+pub(crate) const MAX_MIGRATION_RECEIPTS: usize = 32;
+pub(crate) fn trim_receipts(receipts: &mut Vec<Receipt>) {
+    while receipts
+        .iter()
+        .filter(|r| internal_operation(&r.operation_id))
+        .count()
+        > MAX_MIGRATION_RECEIPTS
+    {
+        let index = receipts
+            .iter()
+            .position(|r| internal_operation(&r.operation_id))
+            .unwrap();
+        receipts.remove(index);
+    }
+    while receipts
+        .iter()
+        .filter(|r| !protected_receipt(&r.operation_id))
+        .count()
+        > MAX_RECEIPTS
+    {
+        let index = receipts
+            .iter()
+            .position(|r| !protected_receipt(&r.operation_id))
+            .unwrap();
+        receipts.remove(index);
+    }
 }
 
 /// Values in the one form the seal covers. Strict data has a single number
@@ -356,7 +457,9 @@ impl Stored {
     fn needs_migration(&self) -> bool {
         match self {
             Self::Current(record) => {
-                record.format != FORMAT || record.registry_version != registry::REGISTRY_VERSION
+                record.format != FORMAT
+                    || record.registry_version != registry::REGISTRY_VERSION
+                    || record.interpretation_revision != crate::design_transition::revision()
             }
             Self::Format4(_) => true,
         }
@@ -373,6 +476,7 @@ impl Stored {
             1
         }
         let header: Header = strict::from_str(text)?;
+        legacy_fence(header.format)?;
         anyhow::ensure!(
             header.format <= FORMAT,
             "accepted format {} is newer than {FORMAT}",
@@ -386,7 +490,7 @@ impl Stored {
     }
     pub fn check(&self, binding: &Binding) -> anyhow::Result<()> {
         match self {
-            Self::Current(record) => record.check(binding),
+            Self::Current(record) => record.check_stored(binding),
             Self::Format4(record) => record.check(binding),
         }
     }
@@ -556,6 +660,9 @@ impl Store {
             return Self::open(root, &binding);
         }
         if root.try_exists()? {
+            if std::fs::symlink_metadata(root.join(PRIMARY)).is_ok() {
+                Self::prelock_fence(root)?;
+            }
             // An empty directory pre-provisioned for the account is allowed.
             // Once writer.lock exists, only explicit init can recover an
             // interrupted first creation; normal seed cannot erase history.
@@ -589,6 +696,8 @@ impl Store {
         Ok((store, accepted))
     }
     pub fn open(root: &Path, binding: &Binding) -> anyhow::Result<(Self, Accepted)> {
+        // Refuse known unsupported headers before even creating writer.lock.
+        Self::prelock_fence(root)?;
         let mut store = Self::lock(root, false)?;
         store.check_root()?;
         // Loss/unmount of an established primary must be visible even when an
@@ -610,6 +719,7 @@ impl Store {
         if let Ok(text) = text
             && let Ok(header) = strict::from_str::<Header>(text)
         {
+            legacy_fence(header.format.unwrap_or(1))?;
             if header.schema != SCHEMA || &header.binding != binding {
                 anyhow::bail!("unsupported schema or wrong stored binding");
             }
@@ -626,12 +736,7 @@ impl Store {
                 anyhow::bail!("accepted format {format} is newer than {FORMAT}");
             }
             if header.format == Some(FORMAT) {
-                anyhow::ensure!(
-                    header.interpretation_revision == design::INTERPRETATION_REVISION,
-                    "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
-                    header.interpretation_revision,
-                    design::INTERPRETATION_REVISION
-                );
+                supported_interpretation(header.interpretation_revision)?;
             }
         }
         // Header and full record use the exact same bounded bytes. A second
@@ -649,8 +754,9 @@ impl Store {
             Ok(Stored::Current(data)) => {
                 // An intact accepted document may require a newer compiler or
                 // migration. Semantic refusal must preserve it, not roll back.
-                let old =
-                    data.format != FORMAT || data.registry_version != registry::REGISTRY_VERSION;
+                let old = data.format != FORMAT
+                    || data.registry_version != registry::REGISTRY_VERSION
+                    || data.interpretation_revision != crate::design_transition::revision();
                 let data = if old {
                     let data = crate::registry_migration::on_open(
                         &store,
@@ -660,7 +766,7 @@ impl Store {
                     store.migrated = true;
                     data
                 } else {
-                    data.effective()?;
+                    data.interpretation_after_content()?;
                     store.migrate_backup(binding)?;
                     data
                 };
@@ -712,6 +818,7 @@ impl Store {
                 previous.incarnation = uuid::Uuid::now_v7().to_string();
                 previous.receipts.clear();
                 previous.seal()?;
+                crate::registry_migration::preflight(&previous)?;
                 store.replace(PRIMARY, &encode(&previous)?)?;
                 store.restored = true;
                 Ok((store, previous))
@@ -730,21 +837,35 @@ impl Store {
     /// `from`) is finished by running it again. The primary must also be one
     /// this build serves. Returns the stored primary's identity, as written.
     pub fn rebind(root: &Path, from: &Binding, to: Binding) -> anyhow::Result<(Identity, bool)> {
+        Self::prelock_fence(root)?;
         to.validate().map_err(|e| anyhow::anyhow!(e.message))?;
         anyhow::ensure!(from != &to, "rebind needs a different binding");
         let store = Self::lock(root, false)?;
         store.check_root()?;
         // Some(record) when it needs re-sealing; None when already under `to`.
-        let pending = |name: &str, text: &str| -> anyhow::Result<Option<Stored>> {
-            let record = Stored::parse(text).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-            if record.check(&to).is_ok() {
-                return Ok(None);
-            }
-            record
-                .check(from)
-                .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
-            Ok(Some(record))
-        };
+        let pending =
+            |name: &str, text: &str| -> anyhow::Result<Option<(Vec<u8>, Option<Value>)>> {
+                let record = Stored::parse(text).map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+                let old_design = matches!(&record, Stored::Current(r) if r.format == FORMAT
+                && r.interpretation_revision < crate::design_transition::revision());
+                if record.check(&to).is_ok() && !old_design {
+                    return Ok(None);
+                }
+                record
+                    .check(&to)
+                    .or_else(|_| record.check(from))
+                    .map_err(|e| anyhow::anyhow!("{name}: {e}"))?;
+                if old_design {
+                    let Stored::Current(record) = record else {
+                        unreachable!()
+                    };
+                    let (record, report) = crate::registry_migration::plan(record, text)?;
+                    Ok(Some((Stored::Current(record).rebound(&to)?, Some(report))))
+                } else {
+                    Stored::parse(text)?.servable(text)?;
+                    Ok(Some((record.rebound(&to)?, None)))
+                }
+            };
         let primary = store
             .read_text(PRIMARY)
             .map_err(|e| anyhow::anyhow!("{PRIMARY}: {e}"))?;
@@ -753,8 +874,8 @@ impl Store {
             .and_then(|record| record.servable(&primary))
             .map_err(|e| anyhow::anyhow!("{PRIMARY}: {e}"))?;
         let primary_pending = pending(PRIMARY, &primary)?;
-        let backup_pending = match store.read_text(BACKUP) {
-            Ok(text) => pending(BACKUP, &text)?,
+        let backup_text = match store.read_text(BACKUP) {
+            Ok(text) => Some(text),
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
                     .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
@@ -763,15 +884,43 @@ impl Store {
             }
             Err(e) => return Err(anyhow::anyhow!("{BACKUP}: {e}")),
         };
+        let backup_pending = backup_text
+            .as_deref()
+            .map(|text| pending(BACKUP, text))
+            .transpose()?
+            .flatten();
         let changed = primary_pending.is_some() || backup_pending.is_some();
-        if let Some(backup) = backup_pending {
-            store.replace(BACKUP, &backup.rebound(&to)?)?;
+        // Both outputs and reports have preflighted before the first write.
+        for (name, text, prepared) in [
+            (PRIMARY, primary.as_str(), &primary_pending),
+            (
+                BACKUP,
+                backup_text.as_deref().unwrap_or(""),
+                &backup_pending,
+            ),
+        ] {
+            if let Some((_, Some(report))) = prepared {
+                let Stored::Current(original) = Stored::parse(text)? else {
+                    unreachable!()
+                };
+                crate::registry_migration::preserve_with(
+                    &store,
+                    &original,
+                    text,
+                    report,
+                    name,
+                    &mut || Ok(()),
+                )?;
+            }
         }
-        if let Some(record) = primary_pending {
-            store.replace(PRIMARY, &record.rebound(&to)?)?;
+        if let Some((bytes, _)) = backup_pending {
+            store.replace(BACKUP, &bytes)?;
+        }
+        if let Some((bytes, _)) = primary_pending {
+            store.replace(PRIMARY, &bytes)?;
         }
         store.check_root()?;
-        let mut identity = Stored::parse(&primary)?.identity();
+        let mut identity = Stored::parse(&store.read_text(PRIMARY)?)?.identity();
         identity.binding = to;
         Ok((identity, changed))
     }
@@ -829,6 +978,13 @@ impl Store {
     /// seal verified as stored); leave a current, absent or unreadable one
     /// for the next commit to replace.
     pub(crate) fn migrate_backup(&self, binding: &Binding) -> anyhow::Result<()> {
+        self.migrate_backup_with(binding, &mut || Ok(()))
+    }
+    pub(crate) fn migrate_backup_with(
+        &self,
+        binding: &Binding,
+        cut: &mut impl FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let Ok(text) = self.read_text(BACKUP) else {
             return Ok(());
         };
@@ -838,18 +994,32 @@ impl Store {
         if !previous.needs_migration() || previous.check(binding).is_err() {
             return Ok(());
         }
-        self.prepare_backup(previous, &text)?;
+        self.prepare_backup_with(previous, &text, cut)?;
         Ok(())
     }
     // Work from the verified bytes already read, including during recovery.
     fn prepare_backup(&self, previous: Stored, text: &str) -> anyhow::Result<Accepted> {
+        self.prepare_backup_with(previous, text, &mut || Ok(()))
+    }
+    fn prepare_backup_with(
+        &self,
+        previous: Stored,
+        text: &str,
+        cut: &mut impl FnMut() -> anyhow::Result<()>,
+    ) -> anyhow::Result<Accepted> {
         if !previous.needs_migration() {
-            return previous.servable(text);
+            let Stored::Current(record) = previous else {
+                unreachable!()
+            };
+            return Ok(crate::registry_migration::plan_after_content(record, text)?.0);
         }
         let previous = match previous {
             Stored::Current(record) => {
-                let (accepted, report) = crate::registry_migration::plan(record.clone(), text)?;
-                crate::registry_migration::preserve(self, &record, text, &report, BACKUP)?;
+                let (accepted, report) =
+                    crate::registry_migration::plan_after_content(record.clone(), text)?;
+                crate::registry_migration::preserve_with(
+                    self, &record, text, &report, BACKUP, cut,
+                )?;
                 accepted
             }
             Stored::Format4(record) => {
@@ -864,7 +1034,9 @@ impl Store {
                 planned.accepted
             }
         };
+        cut()?;
         self.replace(BACKUP, &encode(&previous)?)?;
+        cut()?;
         Ok(previous)
     }
     fn path(&self) -> PathBuf {
@@ -875,6 +1047,39 @@ impl Store {
     }
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+    fn prelock_fence(root: &Path) -> anyhow::Result<()> {
+        let directory = open_directory(root)?;
+        let bytes = read_bytes(open_in(&directory, PRIMARY, libc::O_RDONLY)?)?;
+        #[derive(Deserialize)]
+        struct Header {
+            #[serde(default = "format_one")]
+            format: u32,
+            #[serde(default = "registry_two")]
+            registry_version: u32,
+            #[serde(default)]
+            interpretation_revision: u32,
+        }
+        if let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(h) = strict::from_str::<Header>(text)
+        {
+            legacy_fence(h.format)?;
+            anyhow::ensure!(
+                h.format <= FORMAT,
+                "accepted format {} is newer than {FORMAT}",
+                h.format
+            );
+            anyhow::ensure!(
+                h.registry_version <= registry::REGISTRY_VERSION,
+                "accepted registry {} is newer than supported registry {}",
+                h.registry_version,
+                registry::REGISTRY_VERSION
+            );
+            if h.format == FORMAT {
+                supported_interpretation(h.interpretation_revision)?;
+            }
+        }
+        Ok(())
     }
     pub(crate) fn exists(&self, name: &str) -> anyhow::Result<bool> {
         match open_in(&self.directory, name, libc::O_RDONLY) {
@@ -977,8 +1182,10 @@ impl Store {
             current.format == FORMAT
                 && next.format == FORMAT
                 && current.registry_version == registry::REGISTRY_VERSION
-                && next.registry_version == registry::REGISTRY_VERSION,
-            "store writes require migrated format {FORMAT} and current registry"
+                && next.registry_version == registry::REGISTRY_VERSION
+                && current.interpretation_revision == crate::design_transition::revision()
+                && next.interpretation_revision == crate::design_transition::revision(),
+            "store writes require migrated format {FORMAT}, current registry and interpretation"
         );
         if let Err(error) = self.check_root() {
             self.recovering = true;

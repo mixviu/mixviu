@@ -23,7 +23,7 @@ pub const KEPT: &str = "desktop.format4.conf.mix";
 /// What the last migration did.
 pub const RECORD: &str = "migration.mx";
 /// The receipt the migration leaves in the record.
-pub const RECEIPT: &str = "migrate-v2";
+pub const RECEIPT: &str = "format-4-6";
 /// The operation id of the backdrop import, followed by its digest.
 const IMPORT: &str = "import-backdrop";
 
@@ -36,9 +36,8 @@ pub struct MigrationRecord {
     pub to_format: u32,
     /// The digest of the kept record's bytes, which the receipt carries.
     pub source_digest: String,
-    /// The format-4 record's seal and the format-5 record's.
+    /// The format-4 record's seal before migration.
     pub old_content_digest: String,
-    pub new_content_digest: String,
     pub revision: Revision,
     /// [`settings::migrate::MigrationReport`]: what was dropped or changed,
     /// each entry with its stable code.
@@ -57,6 +56,7 @@ pub struct Planned {
 /// incarnation and receipts are kept; revision and design revision advance
 /// by one and a [`RECEIPT`] receipt records the step.
 pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
+    store::legacy_fence(record.format)?;
     let from_format = record.format;
     let (record, _) = record.upgrade()?;
     record.effective()?;
@@ -75,28 +75,20 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     };
     let revision = next(record.revision)?;
     let source_digest = settings::source_digest(text);
-    let receipt = Receipt {
-        operation_id: RECEIPT.into(),
+    let mut receipt = Receipt {
+        operation_id: store::receipt_id(RECEIPT, &record.receipts),
         request_digest: source_digest.clone(),
         incarnation: record.incarnation.clone(),
         revision,
         outcome: Outcome::Changed,
     };
-    // A profile migrated before (and downgraded since) carries the old one.
-    let mut receipts: Vec<Receipt> = record
-        .receipts
-        .into_iter()
-        .filter(|r| r.operation_id != RECEIPT)
-        .collect();
+    let mut receipts = record.receipts;
     receipts.push(receipt.clone());
-    if receipts.len() > MAX_RECEIPTS {
-        receipts.remove(0);
-    }
     let mut accepted = Accepted {
         schema: SCHEMA,
         format: FORMAT,
         registry_version: registry::REGISTRY_VERSION,
-        interpretation_revision: design::INTERPRETATION_REVISION,
+        interpretation_revision: crate::design_transition::revision(),
         effective_map: Default::default(),
         binding: record.binding,
         incarnation: record.incarnation,
@@ -111,18 +103,21 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     let (effective, _) = accepted.resolve()?;
     accepted.effective_digest = settings::digest(&effective)?;
     accepted.effective_map = effective;
-    accepted.seal()?;
-    accepted.check(&accepted.binding)?;
     let record = MigrationRecord {
         schema: 1,
         from_format,
         to_format: FORMAT,
         source_digest,
         old_content_digest: record.content_digest,
-        new_content_digest: accepted.content_digest.clone(),
         revision,
         report: serde_json::to_value(&migrated.report)?,
     };
+    receipt.request_digest = crate::registry_migration::report_digest(&record)?;
+    accepted.receipts.last_mut().unwrap().request_digest = receipt.request_digest.clone();
+    store::trim_receipts(&mut accepted.receipts);
+    accepted.seal()?;
+    crate::registry_migration::preflight(&accepted)?;
+    encode(&record)?;
     Ok(Planned {
         accepted,
         record,

@@ -40,6 +40,8 @@ mod publication;
 #[path = "../../../services/settingsd/src/contract.rs"]
 mod contract;
 
+#[path = "../../../services/settingsd/src/design_transition.rs"]
+mod design_transition;
 #[allow(
     dead_code,
     reason = "revision-2 support used by the following authority PR"

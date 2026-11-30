@@ -126,8 +126,8 @@ fn a_format4_profile_migrates_on_open_with_its_record_kept() {
     assert_eq!(accepted.revision, Revision(246));
     assert_eq!(accepted.design_revision, Revision(245));
     let receipt = accepted.receipts.last().unwrap();
-    assert_eq!(receipt.operation_id, "migrate-v2");
-    assert_eq!(receipt.request_digest, source_digest(&primary));
+    assert_eq!(receipt.operation_id, "format-4-6");
+    assert_ne!(receipt.request_digest, source_digest(&primary)); // links the report
     assert_eq!(accepted.receipts[0].operation_id, "font-size");
     // The table's result (§4.1, F2).
     assert_eq!(accepted.values["appearance.scheme"], "forest");
@@ -141,7 +141,10 @@ fn a_format4_profile_migrates_on_open_with_its_record_kept() {
     let record: MigrationRecord = strict::from_str(&read(dir.path(), RECORD)).unwrap();
     assert_eq!(record.source_digest, source_digest(&primary));
     assert_eq!(record.old_content_digest, old.content_digest);
-    assert_eq!(record.new_content_digest, accepted.content_digest);
+    assert_eq!(
+        source_digest(&read(dir.path(), "migration.mx")),
+        receipt.request_digest
+    );
     assert_eq!((record.from_format, record.to_format), (4, 6));
     assert!(record.report["dropped"].is_array());
     // The backup migrated too; both serve.
@@ -193,7 +196,7 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
     assert_eq!(record.desktop.terminal.font.size, 15.0);
     assert_eq!(record.incarnation, served.incarnation);
     assert_eq!(record.revision, Revision(served.revision.0 + 1));
-    assert_eq!(record.receipts.last().unwrap().operation_id, "downgrade-4");
+    assert_eq!(record.receipts.last().unwrap().operation_id, "format-6-4");
     // The format-5 files are kept.
     assert_eq!(read(dir.path(), "desktop.format5.conf.mix"), five);
     assert!(
@@ -320,6 +323,44 @@ fn an_interrupted_migration_resumes_to_the_same_record() {
         let mut expected = done.clone();
         expected.remove("writer.lock");
         assert_eq!(resumed, expected, "after {written:?}");
+    }
+    // The same cuts cover registry migration of an already-format-6 pair.
+    // Revision-2 design cuts use this ordering in the owning test compiler suite.
+    let whole = tempfile::tempdir().unwrap();
+    let mut record = Accepted::initial(binding(), Default::default()).unwrap();
+    record.registry_version = 2;
+    record.effective_map = record.resolve().unwrap().0;
+    record.effective_digest = digest(&record.effective_map).unwrap();
+    record.seal().unwrap();
+    let backup = strict::to_string_pretty(&record).unwrap();
+    record.revision.0 += 1;
+    record.seal().unwrap();
+    let primary = strict::to_string_pretty(&record).unwrap();
+    std::fs::write(whole.path().join(PRIMARY), &primary).unwrap();
+    std::fs::write(whole.path().join(BACKUP), &backup).unwrap();
+    drop(Store::open(whole.path(), &binding()).unwrap());
+    let done = files(whole.path());
+    let sequence = [
+        "desktop.format6.registry2.conf.mix",
+        "desktop.format6.registry2.migration.mx",
+        "desktop.previous.format6.registry2.conf.mix",
+        "desktop.previous.format6.registry2.migration.mx",
+        BACKUP,
+        PRIMARY,
+    ];
+    for cut in 0..=sequence.len() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PRIMARY), &primary).unwrap();
+        std::fs::write(dir.path().join(BACKUP), &backup).unwrap();
+        for name in &sequence[..cut] {
+            std::fs::write(dir.path().join(name), &done[*name]).unwrap();
+        }
+        drop(Store::open(dir.path(), &binding()).unwrap());
+        let mut resumed = files(dir.path());
+        resumed.remove("writer.lock");
+        let mut expected = done.clone();
+        expected.remove("writer.lock");
+        assert_eq!(resumed, expected, "registry cut {cut}");
     }
 }
 
@@ -466,7 +507,7 @@ fn check_backdrop_import() {
     let before = files(dir.path());
     let dry = settingsd::migration::dry_run(dir.path(), &binding(), Some(&backdrop)).unwrap();
     assert_eq!(dry["status"], "would_migrate", "{dry}");
-    assert_eq!(dry["receipt"]["operation_id"], "migrate-v2");
+    assert_eq!(dry["receipt"]["operation_id"], "format-4-6");
     assert_eq!(dry["revision"], "246");
     assert_eq!(dry["backdrop"]["status"], "would_import", "{dry}");
     assert_eq!(
