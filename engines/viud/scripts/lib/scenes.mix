@@ -1886,7 +1886,7 @@ fn drive_popups_inner($s)
 end
 
 fn panel_command($s, $edge, $command, $args)
-  if $s.panel_output != nil then $args.output = $s.panel_output end
+  if $s.panel_output != nil then $args.output = $s.panel_output else $args = delete($args, "output") end
   $r = $s.io.rpc($s.host, $command, $args)
   if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing panel command receipt", {command:$command}) end
   if $r.accepted == false or $r.applied == false then fail("SCENES_UPSTREAM", "panel command refused", {command:$command, upstream:$r}) end
