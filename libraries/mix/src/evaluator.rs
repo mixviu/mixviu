@@ -20477,6 +20477,23 @@ mod local_task_tests {
     use super::*;
 
     #[test]
+    fn promotion_probe_module_top_level_dispatch() {
+        run(async {
+            let path = std::env::temp_dir().join(format!("promotion-module-{}.mix", std::process::id()));
+            std::fs::write(&path, "$module_value = 42\ntask_start(\"idle\", \"{}\")\nfn exported() return 42 end\n").unwrap();
+            let mut eval = Evaluator::new();
+            eval.execute_script_source("$caller = 7\non idle async\nend").await.unwrap();
+            let source = format!("$m = require({})", serde_json::to_string(path.to_str().unwrap()).unwrap());
+            // Clean up even if the existing promotion/harvest assertion panics.
+            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source)).catch_unwind().await;
+            std::fs::remove_file(path).unwrap();
+            result.unwrap().unwrap();
+            settle(&eval).await;
+            eval.execute_script_source("if $caller != 7 or $m.module_value != 42 then raise(\"TEST\", \"module exports or caller lost\") end").await.unwrap();
+        });
+    }
+
+    #[test]
     fn promotion_probe_new_global() {
         run(async {
             let mut eval = Evaluator::new();
