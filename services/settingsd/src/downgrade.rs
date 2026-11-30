@@ -251,10 +251,8 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
 /// Old binaries cap the total, without separate allowances for migrations.
 fn trim_legacy_receipts(receipts: &mut Vec<Receipt>) {
     while receipts.len() > MAX_RECEIPTS {
-        let index = receipts.iter().position(|r| {
-            store::internal_operation(&r.operation_id)
-                || matches!(r.operation_id.as_str(), "migrate-v2" | "downgrade-4")
-        }).unwrap_or(0);
+        // Legacy aliases can be user IDs; only reserved prefixes prove ownership.
+        let index = receipts.iter().position(|r| store::internal_operation(&r.operation_id)).unwrap_or(0);
         receipts.remove(index);
     }
 }
@@ -353,15 +351,16 @@ mod tests {
 
     #[test]
     fn downgrade_receipts_obey_the_legacy_total_cap_before_target_proof() {
-        for users in [MAX_RECEIPTS - 1, MAX_RECEIPTS] {
+        for users in [MAX_RECEIPTS - 3, MAX_RECEIPTS - 2, MAX_RECEIPTS] {
             let source = heavy_source(users);
             let bytes = encode(&source).unwrap();
             let (candidate, _) = reverse(&source, std::str::from_utf8(&bytes).unwrap()).unwrap();
             let record: Record = strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
             assert!(record.receipts.len() <= MAX_RECEIPTS, "downgrade total receipt cap violated");
             assert_eq!(record.receipts.len(), MAX_RECEIPTS);
-            assert_eq!(record.receipts[..users], source.receipts[..users]);
-            if users < MAX_RECEIPTS {
+            let dropped_users = (users + 2).saturating_sub(MAX_RECEIPTS);
+            assert_eq!(record.receipts[..users + 2 - dropped_users], source.receipts[dropped_users..users + 2]);
+            if users + 2 < MAX_RECEIPTS {
                 assert_eq!(record.receipts.last().unwrap().operation_id, RECEIPT);
             }
             let root = tempfile::tempdir().unwrap();

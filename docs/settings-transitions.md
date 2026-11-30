@@ -170,8 +170,9 @@ Older migration evidence remains in immutable kept stores and sidecars. This
 bounds snapshot overhead while keeping recent operation replay evidence.
 
 Downgrade to format 4 instead enforces the target binary's total receipt cap
-(`MAX_RECEIPTS`). It drops migration receipts first, oldest first (including
-the two legacy IDs), then the oldest user receipts if necessary. Kept evidence
+(`MAX_RECEIPTS`). It drops reserved-prefix migration receipts first, oldest first,
+then the oldest remaining receipts if necessary. The two ambiguous legacy IDs
+follow that latter rule because they may belong to historical users. Kept evidence
 retains the full source history. Both reverse and byte-preserving `--from-kept`
 candidates are checked against that total cap, seal and effective interpretation
 before staging; an incompatible kept candidate is refused unchanged.
