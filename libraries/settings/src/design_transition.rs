@@ -83,7 +83,7 @@ fn difference(before: &Value, after: &Value, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use design::transitions::{chain, Transition};
+    use design::transitions::{Transition, chain};
     #[test]
     fn total_add_comparison_names_offenders_and_records_inert() {
         let old = crate::resolve::values::resolve_interpreted(
