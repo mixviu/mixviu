@@ -7,13 +7,37 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use std::os::unix::process::CommandExt;
+
+fn kill_group(pid: u32) {
+    // Every process is owned by this fixture; Mix also gives managed children
+    // separate groups and parent-death SIGKILL, so retain their group ids.
+    unsafe { libc::kill(-(pid as i32), libc::SIGKILL); }
+}
+
+fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::Output> {
+    command.process_group(0).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    let until = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if child.try_wait()?.is_some() { return child.wait_with_output(); }
+        if Instant::now() >= until {
+            kill_group(child.id());
+            let _ = child.wait();
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fixture child deadline"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 
 #[test]
 fn loader_panel_snapshot_read_fence_survives_restart_and_failed_reads() {
     let mix = std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix");
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_test.mix");
-    let output = Command::new(mix).arg(script).output().unwrap();
+    let mut command = Command::new(mix);
+    command.arg(script);
+    let output = bounded(command, 30).expect("bounded fence runner");
     println!(
         "PANEL_FENCE_CHILD_STATUS={}\n{}",
         output.status,
@@ -35,21 +59,30 @@ struct Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        kill_group(self.child.id());
+        if let Ok(pid) = fs::read_to_string(self.root.path().join("managed.pid")) {
+            if let Ok(pid) = pid.trim().parse() { kill_group(pid); }
+        }
+        if let Ok(bytes) = fs::read(self.root.path().join("children.json")) {
+            if let Ok(children) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                for pid in children.as_object().into_iter().flat_map(|map| map.values()) {
+                    if let Some(pid) = pid.as_u64() { kill_group(pid as u32); }
+                }
+            }
+        }
         let _ = self.child.wait();
         // private_bus.mix owns the detached broker and verifies its recorded
         // pid/start-time/argv before signalling, including after a timeout.
-        let cleanup = Command::new(&self.mix)
-            .arg(&self.script)
-            .arg("--cleanup")
-            .arg(self.root.path())
-            .output()
-            .expect("private broker cleanup");
-        assert!(
-            cleanup.status.success(),
-            "cleanup: {}",
-            String::from_utf8_lossy(&cleanup.stderr)
-        );
+        let mut command = Command::new(&self.mix);
+        command.arg(&self.script).arg("--cleanup").arg(self.root.path());
+        let error = match bounded(command, 10) {
+            Ok(output) if output.status.success() => None,
+            result => Some(format!("private broker cleanup: {result:?}")),
+        };
+        if let Some(error) = error {
+            eprintln!("{error}");
+            if !thread::panicking() { panic!("{error}"); }
+        }
     }
 }
 
@@ -73,6 +106,11 @@ fn loader_reads_a_new_incarnation_after_native_host_restart() {
     run_case("restart");
 }
 
+#[test]
+fn forced_timeout_reaps_managed_harness_and_native_descendants() {
+    run_case("timeout");
+}
+
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
     let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
@@ -91,7 +129,7 @@ fn run_case(case: &str) {
     fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
     let log = root.path().join("harness.log");
     let file = fs::File::create(&log).unwrap();
-    let child = Command::new(&mix).arg(&script)
+    let child = Command::new(&mix).process_group(0).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
             "viud":viud,"viu":viu,"noded":noded,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
@@ -103,6 +141,19 @@ fn run_case(case: &str) {
     };
     let until = Instant::now() + Duration::from_secs(150);
     let status = loop {
+        if case == "timeout" && harness.root.path().join("timeout-ready").is_file() {
+            let children: serde_json::Value = serde_json::from_slice(&fs::read(harness.root.path().join("children.json")).unwrap()).unwrap();
+            drop(harness);
+            let until = Instant::now() + Duration::from_secs(5);
+            for pid in children.as_object().unwrap().values() {
+                let path = format!("/proc/{}/stat", pid.as_u64().unwrap());
+                while fs::read_to_string(&path).is_ok_and(|s| !s.split(") ").nth(1).is_some_and(|s| s.starts_with('Z'))) {
+                    assert!(Instant::now() < until, "timeout leaked {path}");
+                    thread::sleep(Duration::from_millis(10));
+                }
+            }
+            return;
+        }
         if let Some(status) = harness.child.try_wait().unwrap() {
             break status;
         }

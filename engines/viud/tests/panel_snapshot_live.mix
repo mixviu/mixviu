@@ -1,11 +1,11 @@
 -- Real loader, installed scene share, native host and owned headless seat.
 -- Invoked by the headless capture target, which CI supplies exact binaries.
 $pb = require("../../../tests/lib/private_bus.mix")
-$loader = require("../scripts/lib/scenes.mix")
 if args()[0] == "--cleanup" then
   if is_file(args()[1] .. "/bus.json") then $pb.stop(json_parse(read_file(args()[1] .. "/bus.json"))) end
   exit(0)
 end
+$loader = require("../scripts/lib/scenes.mix")
 $config = json_parse(env("QUOIN_SNAPSHOT_TEST"))
 $root = $config.root
 $mix = $config.mix
@@ -36,6 +36,7 @@ if $config.bus == nil then
 end
 $bus = $config.bus
 $children = {}
+write_file($root .. "/managed.pid", to_string(pid()))
 $notices = []
 $outcome = {value:nil}
 $closing = false
@@ -55,6 +56,7 @@ fn start_child($name, $argv)
   global $children
   $children[$name] = spawn($argv, {exit_event:true,die_with_parent:true,tag:$name,clear_env:true,env:$vars,
     stdout:{file:$root .. "/" .. $name .. ".log"},stderr:"stdout"})
+  write_file($root .. "/children.json", json_encode($children))
 end
 fn rpc($target, $command, $body = {})
   send $target $command body=json_encode($body) timeout=3
@@ -84,7 +86,7 @@ end
 fn wait_notice($snapshot, $trigger)
   $until = monotonic() + 5
   while monotonic() < $until
-    if any($notices, fn($n) = $n.generation == $snapshot.generation and $n.revision >= $snapshot.revision) then
+    if any($notices, fn($n) = $n.generation == $snapshot.generation and $n.revision >= $snapshot.revision and $n.output == $snapshot.output and $n.panels.left.mapped == $snapshot.panels.left.mapped) then
       print("PANEL_PUBLICATION " .. $trigger .. " revision=" .. to_string($snapshot.revision))
       return
     end
@@ -129,8 +131,9 @@ end
 fn wait_popup($name, $edge, $visible, $mode)
   $until = monotonic() + 12
   while monotonic() < $until
-    $row = scene_row($name)
-    check(rpc("scenes", "scenes.list").panel_retry_reads == 0, "normal path needed the retry timer")
+    $list = rpc("scenes", "scenes.list")
+    $row = scene_row($name, $list)
+    check($list.panel_retry_reads == 0, "normal path needed the retry timer")
     $props = rpc("shell", "shell.props.get")
     $panel = $props.panels[$edge]
     if $row != nil and not $row.pending and $panel.mode == $mode and $panel.visible == $visible and (not $visible or $panel.page == $row.page) then
@@ -159,6 +162,8 @@ fn lost_final()
   wait_scene_ready("retry")
   rpc("retry-host", "fake.lose.final")
   rpc("scenes", "scenes.open", {name:"retry"})
+  -- Reload while the pending timer is armed; the new evaluator must get a live tick.
+  rpc("scenes", "RELOAD")
   -- Let command/file reconciliation drain while mapping is held. Release
   -- the final transition only after the pending-work timer has read once.
   $until = monotonic() + 8
@@ -203,6 +208,7 @@ fn restart_rpc($target, $command, $args)
     while process_alive($children.host) and monotonic() < $until sleep(0.01) end
     check(not process_alive($children.host), "old native host did not exit")
     start_child("host", [$viu,"--host"])
+    -- Readiness bypasses restart_rpc so it cannot satisfy read-count assertions.
     ready("shell", "shell.props.get")
   end
   return $receipt
@@ -217,14 +223,14 @@ fn native_restart()
   end
   mkdir($root .. "/restart-loader")
   $s = $loader.initial($root .. "/restart-loader", $repo .. "/share/scenes", "shell", "panel-snapshot-gate",
-    {rpc:fn($a,$b,$c) = restart_rpc($a,$b,$c),panel_contract:$repo .. "/share/scenes/panel-snapshot.mix"})
+    {rpc:fn($a,$b,$c) = restart_rpc($a,$b,$c),panel_contract_spec:$repo .. "/share/scenes/panel-snapshot.mix"})
   $s = $loader.panel_snapshot($s)
   $old = {generation:$s.panel_generation,revision:$s.panel_revision,page:$s.panels.left.page}
   check($old.page == "scene-restart-probe", "native restart setup did not select its resident page")
   $s.sync_needed = false
   $restart_control.armed = true
   $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})
-  check($s.panel_generation != $old.generation and $s.panel_revision < $old.revision, "native restart did not accept a lower revision in a new generation")
+  check($s.panel_generation != $old.generation and $old.revision == 25 and $s.panel_revision == 1, "native restart did not accept a lower revision in a new generation")
   check($s.panels.left.mode == "hidden" and $s.sync_needed, "native restart retained stale pinned state or skipped reconciliation")
   check($s.panels.left.page == nil and len($s.panels.left.pages) == 0, "native restart retained stale page selection")
   $generation = $s.panel_generation
@@ -296,7 +302,11 @@ on snapshot.run async
     host_trigger("shell.panel.mode", {edge:"left",mode:"pinned"}, "mode")
     wait_mapping(true)
     -- Finish the entry before concealing; the final unmap must publish.
-    sleep(0.3)
+    $settle = monotonic() + 5
+    while rpc("shell", "shell.props.get").panels.left.fraction < 1
+      check(monotonic() < $settle, "entry did not settle")
+      sleep(0.025)
+    end
     $hide_base = rpc("shell", "shell.props.get")
     host_trigger("shell.panel.mode", {edge:"left",mode:"hidden"}, "mode hidden")
     -- Mode and final unmap are two state changes even if hints coalesce.
@@ -311,6 +321,11 @@ on snapshot.run async
     end
     start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
     ready("scenes", "scenes.list")
+    if $config.case == "timeout" then
+      write_file($root .. "/timeout-ready", "ready")
+      sleep(80)
+      raise("PANEL_LIVE", "forced timeout failed to terminate")
+    end
     for $name in ["launcher", "calendar"]
       rpc("scenes", "scenes.install", {template:$name,enable:true})
       wait_scene_ready($name)
@@ -323,7 +338,7 @@ on snapshot.run async
     $mapped = false
     while monotonic() < $until and not $mapped
       $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
-      $mapped = any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped == true and $r.width == 440)
+      $mapped = any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped == true and $r.width == 440 and $r.app_id == "viu-panel-left" and $r.output == $before.output)
       if not $mapped then sleep(0.05) end
     end
     check($mapped, "launcher Bus state agreed but native layer did not map")
@@ -333,7 +348,11 @@ on snapshot.run async
     wait_popup("calendar", "right", true, "pinned")
     rpc("scenes", "scenes.close", {name:"calendar"})
     wait_popup("calendar", "right", false, $before.panels.right.mode)
-    check(len(keys(load_data($root .. "/config/mix/scenes/state.conf.mix").recovery)) == 0, "close retained recovery state")
+    $settle = monotonic() + 5
+    while len(keys(load_data($root .. "/config/mix/scenes/state.conf.mix").recovery)) != 0
+      check(monotonic() < $settle, "close retained recovery state")
+      sleep(0.025)
+    end
     rpc("scenes", "scenes.open", {name:"launcher"})
     wait_popup("launcher", "left", true, "pinned")
     $outcome.value = {ok:true}
@@ -341,6 +360,7 @@ on snapshot.run async
     $outcome.value = {ok:false,message:$message,error:$error}
   end
 end
+-- The synchronous completion handler runs after the async phase commits outcome.
 on snapshot.run
   print("LIVE_RESULT " .. json_encode($outcome.value))
   finish(($outcome.value ?? {}).ok == true ? 0 : 1)
