@@ -83,10 +83,13 @@ fn ready($target, $command)
   end
   raise("PANEL_LIVE", "readiness deadline: " .. $target .. "; last reply: " .. to_string($last))
 end
+fn notice_matches($n, $snapshot)
+  return $n.generation == $snapshot.generation and $n.revision >= $snapshot.revision and $n.output == $snapshot.output and $n.panels.left.mapped == $snapshot.panels.left.mapped
+end
 fn wait_notice($snapshot, $trigger)
   $until = monotonic() + 5
   while monotonic() < $until
-    if any($notices, fn($n) = $n.generation == $snapshot.generation and $n.revision >= $snapshot.revision and $n.output == $snapshot.output and $n.panels.left.mapped == $snapshot.panels.left.mapped) then
+    if any($notices, fn($n) = notice_matches($n, $snapshot)) then
       print("PANEL_PUBLICATION " .. $trigger .. " revision=" .. to_string($snapshot.revision))
       return
     end
@@ -293,6 +296,10 @@ on snapshot.run async
     -- Independent host oracle runs before the loader and cannot be satisfied
     -- by loader retries. Every mutation must have a revisioned Bus hint.
     if $config.case == "publication" then
+    $probe = rpc("shell", "shell.props.get")
+    $wrong = $probe
+    $wrong.panels.left.mapped = not $probe.panels.left.mapped
+    check(not notice_matches($wrong, $probe), "publication oracle accepted wrong mapped payload")
     $source = "---\nscene: 1\nname: publication-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Publication probe'}\n```\n"
     host_trigger("shell.scene.load", {source:$source}, "page load")
     host_trigger("shell.scene.load", {source:replace($source,"publication-probe","publication-other")}, "second page load")
