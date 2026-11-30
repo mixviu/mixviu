@@ -62,6 +62,13 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             let inactive = colour(colours.non_text["border"].value);
             let title = colour(colours.pairs["card"].rendered_surface);
             let ring = colour(colours.non_text["ring"].value);
+            let text_min = [look.window, look.sidebar, look.card, look.field, look.card_hover, look.sidebar_selected]
+                .into_iter().flat_map(|s| [contrast(look.text, s), contrast(look.value, s)])
+                .fold(f64::INFINITY, f64::min);
+            let ring_min = colours.non_text["ring"].adjacent.iter()
+                .map(|s| contrast(ring, colour(colours.pairs[s].rendered_surface)))
+                .fold(f64::INFINITY, f64::min);
+            println!("CONTRAST {name} {mode:?} text_min={text_min:.3} ring_min={ring_min:.3}");
             for adjacent in &colours.non_text["ring"].adjacent {
                 assert!(contrast(ring, colour(colours.pairs[adjacent].rendered_surface)) >= 3.0);
             }
