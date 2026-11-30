@@ -60,7 +60,13 @@ fn plan_with(
     let source_digest = settings::source_digest(text);
     let prefix = format!("registry-{from}-{target}-{}", record.revision.0);
     let operation_id = (0..=record.receipts.len())
-        .map(|n| if n == 0 { prefix.clone() } else { format!("{prefix}-{n}") })
+        .map(|n| {
+            if n == 0 {
+                prefix.clone()
+            } else {
+                format!("{prefix}-{n}")
+            }
+        })
         .find(|id| !record.receipts.iter().any(|r| r.operation_id == *id))
         .expect("more candidate ids than existing receipts");
     record.receipts.push(Receipt {
@@ -198,8 +204,10 @@ mod tests {
     fn a_user_receipt_cannot_collide_with_the_migration_receipt() {
         let mut record = old(registry::Values::new());
         record.receipts.push(Receipt {
-            operation_id: "registry-2-3-2".into(), request_digest: "a".repeat(64),
-            incarnation: record.incarnation.clone(), revision: record.revision,
+            operation_id: "registry-2-3-2".into(),
+            request_digest: "a".repeat(64),
+            incarnation: record.incarnation.clone(),
+            revision: record.revision,
             outcome: Outcome::Changed,
         });
         record.seal().unwrap();
