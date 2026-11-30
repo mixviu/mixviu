@@ -1,0 +1,128 @@
+-- Real loader, installed scene share, native host and owned headless seat.
+-- Invoked by the headless capture target, which CI supplies exact binaries.
+$root = args()[0]
+$mix = args()[1]
+$viud = args()[2]
+$viu = args()[3]
+$noded = args()[4]
+$settings = args()[5]
+$node = args()[6]
+$repo = realpath(dirname(script_path()) .. "/../../..")
+$pb = require("../../../tests/lib/private_bus.mix")
+$bus = $pb.start({dir:$root .. "/bus",name:"panel-snapshot",noded:$noded})
+$children = {}
+$closing = false
+$vars = merge($pb.client_env($bus), {HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
+  XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
+  WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
+  SCENES_TEMPLATES:$repo .. "/share/scenes",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0"})
+chmod($root, 0o700)
+write_file($root .. "/preferences.json", json_encode({scene_host:false}))
+$_deadline = timer_once(90, "deadline")
+
+fn check($ok, $why)
+  if not $ok then raise("PANEL_LIVE", $why) end
+end
+fn start_child($name, $argv)
+  $children[$name] = spawn($argv, {exit_event:true,die_with_parent:true,tag:$name,clear_env:true,env:$vars,
+    stdout:{file:$root .. "/" .. $name .. ".log"},stderr:"stdout"})
+end
+fn rpc($target, $command, $body = {})
+  send $target $command body=json_encode($body) timeout=1
+  if $rc != 0 then raise("PANEL_LIVE_RPC", $target .. " " .. $command .. " rc=" .. to_string($rc) .. " " .. to_string($result)) end
+  return type($result) == "string" ? json_parse($result) : $result
+end
+fn ready($target, $command)
+  $until = monotonic() + 15
+  while monotonic() < $until
+    try
+      return rpc($target, $command)
+    catch $ignored
+      sleep(0.05)
+    end
+  end
+  raise("PANEL_LIVE", "readiness deadline: " .. $target)
+end
+fn scene_row($name)
+  $list = rpc("scenes", "scenes.list")
+  check(not contains(json_encode($list), "SCENES_SNAPSHOT"), "loader rejected native snapshot: " .. json_encode($list))
+  $rows = filter($list.scenes, fn($r) = $r.name == $name)
+  return $rows[0]
+end
+fn wait_popup($name, $edge, $visible, $mode)
+  $until = monotonic() + 12
+  while monotonic() < $until
+    $row = scene_row($name)
+    $props = rpc("shell", "shell.props.get")
+    $panel = $props.panels[$edge]
+    if $row != nil and not $row.pending and $panel.mode == $mode and $panel.visible == $visible and (not $visible or $panel.page == $row.page) then
+      -- Check path projection against the full output-scoped readback.
+      check(rpc("shell", "shell.props.get", {output:$props.output,path:"panels." .. $edge .. ".page"}) == $panel.page, "path selection disagrees")
+      return $props
+    end
+    sleep(0.05)
+  end
+  raise("PANEL_LIVE", "popup deadline " .. $name .. " " .. json_encode({row:$row,props:$props}))
+end
+fn finish($code)
+  $closing = true
+  for $name in keys($children)
+    if is_file($root .. "/" .. $name .. ".log") then print($name .. " LOG\n" .. read_file($root .. "/" .. $name .. ".log")) end
+    if process_alive($children[$name]) then kill($children[$name], 15) end
+  end
+  $pb.stop($bus)
+  exit($code)
+end
+
+on proc.exited
+  print("CHILD_STATUS " .. json_encode($event.args))
+  if not $closing then finish($event.args.exit_code == 0 ? 1 : ($event.args.exit_code ?? 1)) end
+end
+on timer.tick
+  if $event.args.tag == "deadline" then
+    print("PANEL_LIVE deadline")
+    finish(1)
+  end
+end
+on snapshot.run async
+  try
+    start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
+    ready("comp-headless", "comp.ping")
+    start_child("host", [$viu,"--host"])
+    ready("shell", "shell.ping")
+    start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
+    ready("scenes", "scenes.list")
+    for $name in ["launcher", "calendar"]
+      rpc("scenes", "scenes.install", {template:$name,enable:true})
+    end
+    -- Enable only these two real shipped behaviours; no optional panel services.
+    $before = rpc("shell", "shell.props.get")
+    rpc("scenes", "scenes.open", {name:"launcher"})
+    wait_popup("launcher", "left", true, "pinned")
+    $until = monotonic() + 5
+    $mapped = false
+    while monotonic() < $until and not $mapped
+      $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+      $mapped = any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped == true and $r.width == 440)
+      if not $mapped then sleep(0.05) end
+    end
+    check($mapped, "launcher Bus state agreed but native layer did not map")
+    print("NATIVE_LAUNCHER_MAPPED")
+    rpc("scenes", "scenes.open", {name:"calendar"})
+    wait_popup("launcher", "left", false, $before.panels.left.mode)
+    wait_popup("calendar", "right", true, "pinned")
+    rpc("scenes", "scenes.close", {name:"calendar"})
+    wait_popup("calendar", "right", false, $before.panels.right.mode)
+    check(len(keys(load_data($root .. "/config/mix/scenes/state.conf.mix").recovery)) == 0, "close retained recovery state")
+    rpc("scenes", "scenes.open", {name:"launcher"})
+    wait_popup("launcher", "left", true, "pinned")
+    return {ok:true}
+  catch $message, $error
+    return {ok:false,message:$message,error:$error}
+  end
+end
+on snapshot.run
+  print("LIVE_RESULT " .. json_encode($event.args))
+  finish($event.args.ok == true ? 0 : 1)
+end
+task_start("snapshot.run", "{}")

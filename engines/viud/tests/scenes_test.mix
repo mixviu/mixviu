@@ -27,6 +27,21 @@ end
 fn record($command, $body)
   append_file($log, json_encode({command:$command, body:$body}) .. "\n")
 end
+fn fixture_snapshot()
+  $panels = {}
+  for $edge in ["left", "right", "top", "bottom"]
+    $raw = $host_state.panels[$edge] ?? {}
+    $row = {output:"o_test_1",edge:$edge,mode:"hidden",mapped:false,visible:false,fraction:0,
+      pages:[],page:nil,declared:[],settings_owner:nil,width_px:40,requested_px:nil,
+      fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
+    for $key in keys($raw) $row[$key] = $raw[$key] end
+    $row.mapped = $row.visible
+    $row.fraction = $row.visible ? 1 : 0
+    $panels[$edge] = $row
+  end
+  return {output:"o_test_1",generation:to_string($host_state.generation ?? 99),revision:$host_state.rev,
+    panels:$panels,dialog:$host_state.dialog ?? {occupied:false}}
+end
 fn rpc($host, $command, $body)
   record($command, $body)
   if $command == $host_state.nil_command then return nil end
@@ -84,8 +99,12 @@ fn rpc($host, $command, $body)
     if $body.value.refuse == true then raise("SCENES_UPSTREAM", "refused model", {rc:10, upstream:{error_code:"DOCUMENT_TOO_LARGE", message:"large"}}) end
     return {revision:100 + len(calls("shell.scene.patch"))}
   end
-  if $command == "shell.props.get" then return {panels:$host_state.panels, dialog:$host_state.dialog} end
-  if $command == "shell.panel.state" then return $host_state.panels[$body.edge] end
+  if $command == "shell.props.get" then return fixture_snapshot() end
+  if $command == "shell.panel.state" then
+    $snapshot = fixture_snapshot()
+    for $key in keys($snapshot.panels[$body.edge]) $snapshot[$key] = $snapshot.panels[$body.edge][$key] end
+    return $snapshot
+  end
   if $host_state.apply and $command == "shell.panel.page.set" then $host_state.panels[$body.edge].page = $body.id end
   if $host_state.apply and $command == "shell.panel.mode" then
     $host_state.panels[$body.edge].mode = $body.mode
@@ -108,6 +127,9 @@ fn rpc($host, $command, $body)
 end
 fn panel_notice($s, $notice)
   $host_state.panels = $notice.panels
+  $host_state.generation = to_string($notice.generation)
+  $host_state.rev = $notice.revision
+  $notice.generation = to_string($notice.generation)
   return $l.panel_changed($s, $notice)
 end
 fn deadline($s, $name, $generation)
@@ -266,8 +288,9 @@ fn se_fresh($label, $templates)
   return $l.services($x, ["test-shell"], false)
 end
 fn notice($s)
+  $host_state.generation = "99"
   $host_state.rev = $host_state.rev + 1
-  return $l.panel_changed($s, {generation:99, revision:$host_state.rev, panels:$host_state.panels})
+  return $l.panel_changed($s, {generation:"99", revision:$host_state.rev, panels:$host_state.panels})
 end
 fn tpl_fixture($dir, $name, $meta, $behaviour, $window)
   mkdir($dir .. "/" .. $name)
@@ -335,7 +358,7 @@ try
   end
   mkdir($tmp .. "/scenes")
   mkdir($tmp .. "/templates")
-  $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), check:fn($a,$b) = check_behaviour($a,$b),
+  $io = {panel_contract:realpath("share/scenes/panel-snapshot.json"), rpc:fn($a,$b,$c) = rpc($a,$b,$c), check:fn($a,$b) = check_behaviour($a,$b),
     launch:fn($a,$b,$c,$d,$e) = launch($a,$b,$c,$d,$e),
     stop:fn($a,$b) = stop($a,$b), notify:fn($a) = notify($a), upgrade_guard:fn($a) = upgrade_guard($a),
     upgrade_swapped:fn($a) = upgrade_swapped($a), upgrade_verified:fn($a) = upgrade_verified($a)}
@@ -668,20 +691,20 @@ try
   check($s.rc == 0 and $s.desired.recovery.right == nil, "explicit close recovers refused release")
 
   $host_state.nil_command = "shell.props.get"
-  $_ = refused($s, "open", {name:"fast"}, "SCENES_SNAPSHOT")
+  $_ = refused($s, "open", {name:"fast"}, "SCENES_TRANSPORT")
   $host_state.nil_command = "shell.panel.page.set"
   $_ = refused($s, "open", {name:"fast"}, "SCENES_SNAPSHOT")
   $host_state.nil_command = nil
   $s = $l.request($s, "close", {name:"fast"})
   -- A stale event payload must not overwrite a newer command snapshot.
-  $before = $host_state.panels
+  $before = fixture_snapshot().panels
   $s = $l.panel_changed($s, {generation:8,revision:1,panels:{}})
   check(deep_eq($s.panels, $before), "notice is a hint; panel state read is authoritative")
   $s = $l.services($s, ["test-shell"], true)
-  check(deep_eq($s.panels, $host_state.panels), "gap/reconnect resynchronises panel state")
+  check(deep_eq($s.panels, fixture_snapshot().panels), "gap/reconnect resynchronises panel state")
   $host_state.nil_command = "shell.props.get"
   $s = $l.services($s, ["test-shell"], true)
-  check(($s.diagnostic ?? {}).error_code == "SCENES_SNAPSHOT" and $s.sync_needed, "nil reconnect snapshot leaves resynchronisation due")
+  check(($s.diagnostic ?? {}).error_code == "SCENES_TRANSPORT" and $s.sync_needed, "nil reconnect snapshot leaves resynchronisation due")
   $host_state.nil_command = nil
   $s = $l.services($s, ["test-shell"], false)
   check(not $s.sync_needed, "same service snapshot retries a previously failed resynchronisation")
@@ -1034,7 +1057,7 @@ try
   $s = notice($s)
   check($s.scenes.editor.visible, "E6: shown")
   $m = log_mark()
-  $s = $l.panel_changed($s, {generation:99, revision:$host_state.rev, panels:$host_state.panels})
+  $s = $l.panel_changed($s, {generation:"99", revision:$host_state.rev, panels:$host_state.panels})
   check(len(since($m, "shell.props.get")) == 0, "E6: a stale revision is dropped")
   $host_state.dialog.visible = false
   $s = notice($s)

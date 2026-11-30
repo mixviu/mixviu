@@ -17,9 +17,9 @@ $OWNER = env("FAKE_SHELL_OWNER", "scenes")
 $ME = serve_name() ?? "fakeshell"
 if $ME == "shell" then raise("FAKE_SHELL", "serve this fake under another name; shell.props.get is reserved for a citizen named shell") end
 $EDGES = ["left", "right", "top", "bottom"]
-$st = {generation:1, revision:1, counter:0, published:"", scenes:{}, dialog:nil, panels:{}, refuse_writes:false, read_validations:0, write_validations:0}
+$st = {generation:uuid(), revision:1, counter:0, published:"", scenes:{}, dialog:nil, panels:{}, refuse_writes:false, read_validations:0, write_validations:0}
 for each $edge in $EDGES
-  $st.panels[$edge] = {visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
+  $st.panels[$edge] = {edge:$edge,mapped:false,fraction:0,settings_owner:nil,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
 end
 
 fn note($command)
@@ -27,7 +27,13 @@ fn note($command)
 end
 
 fn snapshot()
-  return {generation:$st.generation, revision:$st.revision, dialog:$st.dialog, panels:$st.panels}
+  $panels = $st.panels
+  for $edge in $EDGES
+    $panels[$edge].mapped = $panels[$edge].visible
+    $panels[$edge].fraction = $panels[$edge].visible ? 1 : 0
+    $panels[$edge].presented_px = $panels[$edge].width_px
+  end
+  return {output:"FAKE-1",generation:$st.generation, revision:$st.revision, dialog:$st.dialog ?? {occupied:false}, panels:$panels}
 end
 
 fn changed()
@@ -175,7 +181,9 @@ on shell.panel.state
     refuse("INVALID_ARGUMENT", "unknown edge")
     return
   end
-  reply(0, json_encode($p))
+  $snapshot = snapshot()
+  for $key in keys($snapshot.panels[req().edge]) $snapshot[$key] = $snapshot.panels[req().edge][$key] end
+  reply(0, json_encode($snapshot))
 end
 
 on shell.panel.page.set
