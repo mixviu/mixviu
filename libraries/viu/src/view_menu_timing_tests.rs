@@ -23,25 +23,15 @@ fn input(t: f64, at: Option<(egui::Pos2, Option<bool>)>) -> egui::RawInput {
     input
 }
 
-fn menu_alpha(ctx: &egui::Context) -> u8 {
-    let layers = ctx.memory(|m| {
-        m.layer_ids()
-            .filter(|l| l.order == egui::Order::Foreground)
-            .collect::<Vec<_>>()
-    });
-    ctx.graphics_mut(|g| {
-        let mut alpha = 0;
-        for layer in layers {
-            if let Some(list) = g.get(layer) {
-                for shape in list.all_entries() {
-                    if let egui::Shape::Rect(rect) = &shape.shape {
-                        alpha = alpha.max(rect.fill.a());
-                    }
-                }
-            }
+fn menu_alpha(shapes: &[egui::epaint::ClippedShape], below: f32) -> u8 {
+    fn alpha(shape: &egui::Shape, below: f32) -> u8 {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().map(|s| alpha(s, below)).max().unwrap_or(0),
+            egui::Shape::Rect(rect) if rect.rect.min.y > below => rect.fill.a(),
+            _ => 0,
         }
-        alpha
-    })
+    }
+    shapes.iter().map(|s| alpha(&s.shape, below)).max().unwrap_or(0)
 }
 
 #[test]
@@ -91,10 +81,10 @@ fn native_and_mix_menu_press_fade_and_hover_timing() {
             for frame in 0..=65 {
                 let t = 1. + f64::from(frame) / 60.;
                 let at = (frame == 0).then_some((file, Some(true)));
-                ctx.run_ui(input(t, at), draw)
-                    .drop_without_applying_deltas();
+                let mut output = ctx.run_ui(input(t, at), draw);
+                let alpha = menu_alpha(&output.shapes, file.y);
+                output.textures_delta.clear();
                 assert_eq!(toolkit::menu::current(&ctx).unwrap().menu, "File");
-                let alpha = menu_alpha(&ctx);
                 if alpha > 0 {
                     first.get_or_insert(frame);
                 }
@@ -120,7 +110,12 @@ fn native_and_mix_menu_press_fade_and_hover_timing() {
 
 #[test]
 fn topbar_input_timing_probe() {
-    let mut view = SceneView::new(include_str!("../../../share/scenes/topbar/scene.mix")).unwrap();
+    let source = include_str!("../../../share/scenes/topbar/scene.mix");
+    let mut model = scene::parse(source).unwrap().model.unwrap();
+    for item in model.as_object_mut().unwrap().values_mut() {
+        if item.get("icon").is_some() { item["icon"] = json!("icon:menu"); }
+    }
+    let mut view = SceneView::with_model(source, model).unwrap();
     let ctx = egui::Context::default();
     for t in [0., 0.1] {
         ctx.run_ui(input(t, None), |ui| {
