@@ -261,7 +261,6 @@ mod tests {
         )
         .await;
         let added = notice(&mut hints, revision).await;
-        revision = added["revision"].as_u64().unwrap();
         let props = observer
             .call("shell", "shell.props.get", json!({}))
             .await
