@@ -872,11 +872,10 @@ impl SceneView {
             node.ports.get("transition"),
             enabled,
         );
-        // Scene documents use the conventional root node id.
         let inherited_motion = self
             .tree
             .nodes
-            .get("root")
+            .get("root") // Conventional scene root id.
             .and_then(|n| n.ports.get("enter"))
             .filter(|v| {
                 v.as_str()

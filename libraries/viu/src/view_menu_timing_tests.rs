@@ -213,8 +213,7 @@ fn popup_scenes_share_menu_entrance_and_reduced_motion() {
         let doc = scene::parse(source).unwrap();
         let tree = scene::resolve(&doc).unwrap();
         for port in ["enter", "exit"] {
-            let menu = toolkit::scene_motion::MENU_PRESET;
-            assert_eq!(tree.nodes["root"].ports[port], menu);
+            assert_eq!(tree.nodes["root"].ports[port], "menu");
         }
     }
     for reduced in [false, true] {

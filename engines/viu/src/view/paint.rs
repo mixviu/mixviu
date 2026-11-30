@@ -270,12 +270,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             node.ports.get("transition"),
             motion_enabled,
         );
-        // Scene documents use the conventional root node id.
         let inherited_motion = scene
             .content
             .tree
             .nodes
-            .get("root")
+            .get("root") // Conventional scene root id.
             .and_then(|n| n.ports.get("enter"))
             .filter(|v| {
                 v.as_str()
@@ -372,13 +371,10 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         if on_press
                             && response.hovered()
                             && ui.input(|i| i.pointer.primary_pressed())
+                            && let Some(event) = routed(scene, item, &node, "on_click", "click", true)
                         {
-                            if let Some(event) =
-                                routed(scene, item, &node, "on_click", "click", true)
-                            {
-                                emit.push(event);
-                                ui.ctx().data_mut(|d| d.insert_temp(press_key, true));
-                            }
+                            emit.push(event);
+                            ui.ctx().data_mut(|d| d.insert_temp(press_key, true));
                         } else if clickable && response.clicked() && !suppress {
                             emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                         }
