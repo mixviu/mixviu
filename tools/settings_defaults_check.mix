@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run through CBC: targeted registry migration checks, no review or PR gate.
+fn checked($argv)
+  $r=run_argv($argv,{timeout:1200,max_output:16000000})
+  print({argv:$argv,result:$r})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+checked(["cargo","fmt","-p","settings","-p","settingsd","-p","design","-p","lib-viu","-p","viu"])
+print("FORMAT_DIFF_BEGIN")
+print(run_argv_must(["git","diff"]))
+print("FORMAT_DIFF_END")
+checked(["git","checkout","-q","--","."])
+checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","design","--all-targets"])
+checked(["cargo","test","--locked","-p","lib-viu","-p","viu","-p","portald","-p","theme","-p","toolkit","-p","editor","-p","decor","-p","comp-model","-p","testkit","--all-targets"])
+checked(["cargo","clippy","--locked","-p","settings","-p","settingsd","-p","design","-p","lib-viu","-p","viu","--all-targets"])
+for $file in split(trim(run_argv_must(["rg","--files","apps/prefs"])),"\n")
+  if ends_with($file,"-test.mix") then checked(["/opt/mix/bin/mix",$file]) end
+end
+checked(["/opt/mix/bin/mix","tools/foreign_gate.mix"])
