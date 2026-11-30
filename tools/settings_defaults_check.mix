@@ -1,13 +1,16 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Run through CBC: targeted registry migration checks, no review or PR gate.
-fn checked($argv)
-  $r=run_argv($argv,{timeout:1200,max_output:16000000})
+fn checked($argv,$environment={})
+  $r=run_argv($argv,{env:$environment,timeout:1200,max_output:16000000})
   print({argv:$argv,result:$r})
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
 if contains(args(),"--compositor") then
   checked(["cargo","build","--locked","-p","mixd"])
-  checked(["cargo","test","--locked","--all-targets","-p","dispatcher","-p","policy","-p","frames","-p","recorder","-p","ui-surface","-p","world","-p","scenegraph","-p","seat","-p","screencopy","-p","policy-host","-p","headless","-p","outputs","-p","kms","-p","native","-p","nested","-p","ui","-p","viud"])
+  checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+  $test_env={}
+  for $key in ["MIX_TEST_MIX_EXE","MIX_TEST_E2E_EXE"] $test_env[$key]=realpath("target/debug/mix") end
+  checked(["cargo","test","--locked","--all-targets","-p","dispatcher","-p","policy","-p","frames","-p","recorder","-p","ui-surface","-p","world","-p","scenegraph","-p","seat","-p","screencopy","-p","policy-host","-p","headless","-p","outputs","-p","kms","-p","native","-p","nested","-p","ui","-p","viud"],$test_env)
   exit(0)
 end
 checked(["cargo","fmt","-p","settings","-p","settingsd","-p","design","-p","lib-viu","-p","viu","-p","toolkit"])
