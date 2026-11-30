@@ -67,11 +67,11 @@ fn host_trigger($command, $args, $trigger)
   check($after.generation == $before.generation and $after.revision > $before.revision, "trigger did not revise " .. $trigger)
   wait_notice($after, $trigger)
 end
-fn wait_mapping($mapped)
+fn wait_mapping($mapped, $minimum_revision = 0)
   $until = monotonic() + 5
   while monotonic() < $until
     $snapshot = rpc("shell", "shell.props.get")
-    if $snapshot.panels.left.mapped == $mapped then
+    if $snapshot.panels.left.mapped == $mapped and $snapshot.revision >= $minimum_revision then
       wait_notice($snapshot, "animation mapped=" .. to_string($mapped))
       return
     end
@@ -141,8 +141,10 @@ on snapshot.run async
     wait_mapping(true)
     -- Finish the entry before concealing; the final unmap must publish.
     sleep(0.3)
+    $hide_base = rpc("shell", "shell.props.get")
     host_trigger("shell.panel.mode", {edge:"left",mode:"hidden"}, "mode hidden")
-    wait_mapping(false)
+    -- Mode and final unmap are two state changes even if hints coalesce.
+    wait_mapping(false, $hide_base.revision + 2)
     host_trigger("shell.panel.resize", {edge:"left",thickness_px:460}, "size")
     host_trigger("shell.scene.unload", {scene:"publication-probe"}, "selected page unload")
     start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
