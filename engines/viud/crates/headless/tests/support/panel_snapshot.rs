@@ -2,6 +2,15 @@
 //! CI's scoped compositor-fixtures pass supplies all four exact binaries.
 use std::{fs, path::PathBuf, process::{Child, Command}, thread, time::{Duration, Instant}};
 
+#[test]
+fn loader_panel_snapshot_read_fence_survives_restart_and_failed_reads() {
+    let mix = std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix");
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_test.mix");
+    let output = Command::new(mix).arg(script).output().unwrap();
+    println!("PANEL_FENCE_CHILD_STATUS={}\n{}", output.status, String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
 struct Harness {
     child: Child,
     root: tempfile::TempDir,
