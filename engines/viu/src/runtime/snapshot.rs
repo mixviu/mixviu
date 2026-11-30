@@ -244,10 +244,18 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("SUBPANEL_COLLISION"));
+        state.store.set_mounted(
+            "duplicate-one",
+            Some(Mounted {
+                handle: 1,
+                revision: 1,
+            }),
+        );
         state.store.arm_frame("duplicate-one", "loader").unwrap();
-        let _ = state
+        let frame = state
             .store
             .frame_event("duplicate-one", true, 1.0, 1.0 / 60.0);
+        assert!(frame.is_some(), "accepted page must still produce frames");
         state.observe_panels();
         let snapshot = state.panel_snapshot("o_z");
         assert_eq!(snapshot["panels"]["left"]["pages"], json!(["shared"]));
