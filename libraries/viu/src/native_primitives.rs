@@ -781,6 +781,9 @@ pub(crate) fn settings_values() -> mix::evaluator::ExtFn {
             span: None,
         };
         match args.as_slice() {
+            [Value::String(op)] if op == "describe" => {
+                crate::runtime::from_json(settings::registry::describe(None))
+            }
             [Value::String(op), account] if op == "email-fields" => {
                 let account = crate::runtime::to_json(account)?;
                 if !account.is_object() {

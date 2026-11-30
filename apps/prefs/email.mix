@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 $n=require("navigation.mix")
+$catalog=require("catalog.mix")
 $fields=["name","url","email","ca_path","signature","enabled"]
 fn initial()
   return {form:nil,dirty:false,service:"unknown",passwords:{},task:nil,outcome:nil,serial:0,accounts_owner:nil,added:nil,identities:nil}
@@ -130,8 +131,8 @@ fn observed($s)
   end
   return $s
 end
-fn value_or($s,$path,$fallback)
-  return $s.values[$path] ?? $fallback
+fn value_or($s,$path)
+  return $s.values[$path] ?? $catalog.definition($s,$path).default
 end
 fn view($s)
   $form=$s.email.form
@@ -142,7 +143,7 @@ fn view($s)
     if $a.identities!=nil then $a.identities=normal_identities($a.identities) end
     push($rows,$a)
   end
-  return {settings:$s.look.settings,revision:$s.revision,read:$s.revision!=nil,accounts:$rows,default_account:$s.values["email.default_account"],mail:if $s.revision==nil then nil else {page_size:value_or($s,"email.mail.page_size",100),mark_read_on_open:value_or($s,"email.mail.mark_read_on_open",true),confirm_delete:value_or($s,"email.mail.confirm_delete",true),quote_on_reply:value_or($s,"email.mail.quote_on_reply",true),reply_position:value_or($s,"email.mail.reply_position","above")} end,email_service:$s.email.service,selected:$s.ui.email_account,form:$form,password_typed:($s.email.password ?? "")!="",task:$s.email.task,outcome:$s.email.outcome,can_edit:$s.revision!=nil and $s.connected and not $s.busy and not $s.quitting and $s.ui.dialog==nil}
+  return {settings:$s.look.settings,revision:$s.revision,read:$s.revision!=nil,accounts:$rows,default_account:$s.values["email.default_account"],mail:if $s.revision==nil then nil else {page_size:value_or($s,"email.mail.page_size"),mark_read_on_open:value_or($s,"email.mail.mark_read_on_open"),confirm_delete:value_or($s,"email.mail.confirm_delete"),quote_on_reply:value_or($s,"email.mail.quote_on_reply"),reply_position:value_or($s,"email.mail.reply_position")} end,email_service:$s.email.service,selected:$s.ui.email_account,form:$form,password_typed:($s.email.password ?? "")!="",task:$s.email.task,outcome:$s.email.outcome,can_edit:$s.revision!=nil and $s.connected and not $s.busy and not $s.quitting and $s.ui.dialog==nil}
 end
 fn patch_account($base,$args)
   for $key in keys($args)
@@ -205,7 +206,7 @@ fn plan($s,$args)
   if not $checked.ok then raise("ARGUMENT",join(map($checked.diagnostics,fn($d)=$d.path..": "..$d.message),"; ")) end
   $different={}
   for $key in keys($changes)
-    if not deep_eq($s.values[$key] ?? viu_settings("default",$key),$changes[$key]) then $different[$key]=$changes[$key] end
+    if not deep_eq(value_or($s,$key),$changes[$key]) then $different[$key]=$changes[$key] end
   end
   return {changes:$different,added:$added}
 end

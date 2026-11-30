@@ -74,7 +74,7 @@ fn start_prefs($s,$payload)
 end
 fn refresh_prefs($s)
   $s.needs_read=false
-  return start_prefs($s,{op:"read",binding:$s.binding})
+  return start_prefs($s,{op:"read",binding:$s.binding,catalog:$s.catalog_all ?? $s.catalog,incarnation:$s.incarnation})
 end
 fn queued_prefs($s)
   $s=$writes.prune($s)
@@ -308,7 +308,7 @@ on HELP
   reply(0,json_encode($bus_surface.commands))
 end
 on app.describe
-  reply(0,json_encode($bus_surface))
+  reply(0,json_encode($actions.described_surface($state,$bus_surface)))
 end
 on prefs.actions
   reply(0,json_encode($actions.action_list($state)))
@@ -341,6 +341,9 @@ on prefs.quit
 end
 on viu.theme.changed
   $state.theme_effective=$event.args;publish_prefs($state)
+end
+on viu.decorations.changed
+  $state.decoration_outcome=$event.args;publish_prefs($state)
 end
 on prefs.theme
   try
@@ -569,6 +572,7 @@ on viu.job.completed
       $state.catalog=filter($b.catalog.keys,fn($k)=not contains($k.path,"<"))
       $state.catalog_all=$b.catalog.keys
       $state.values=$b.read.values;$state.revision=$b.read.revision;$state.incarnation=$b.read.incarnation
+      $state.look.catalog=$state.catalog
       $state.look=$look.observe($state.look,$b.read)
       $state.agent_seat=$seat.observe($state.agent_seat,$b.read)
       $state=$email.observed($state)
@@ -588,7 +592,7 @@ on viu.job.completed
     elif $d.rc==0 then
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values";$state=refresh_prefs($state)
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
-      $state.binding=$answer.binding;$state.retargeted=true;$state=refresh_prefs($state)
+      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
     else
       $state.status="Settings failed: "..json_encode($d.body)
       if $state.pending.op=="read" then

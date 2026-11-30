@@ -2,6 +2,7 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Adapted from pinned preferences::{navigation,nav,pages}; see provenance.md.
 $pages=json_parse(read_file(path_join(dirname(script_path()),"pages.json")))
+$catalog=require("catalog.mix")
 $labels={}
 $last=nil
 for $line in split(read_file(path_join(dirname(script_path()),"strings.ftl")),"\n")
@@ -19,6 +20,24 @@ fn text_for($key)
 end
 fn translated($key)
   return $labels[$key] ?? ""
+end
+fn choice_definition($s,$key)
+  $meta=$catalog.definition($s,$key)
+  if type($key)=="string" and starts_with($key,"shell.panels.") then
+    $panel=require("panel.mix")
+    if $panel.supports($key) then $meta=$panel.definition($key) end
+    $meta.label="settings-"..replace(replace($key,".","-"),"_","-")
+  end
+  return $meta
+end
+fn described_choices($s,$key)
+  $meta=choice_definition($s,$key);$out=[]
+  for $value in $meta.variants ?? $meta.known_values ?? $meta.words ?? ($meta.domain ?? {}).enum ?? ($meta.domain ?? {}).names ?? []
+    $id=$meta.label.."-"..replace(to_string($value),"_","-")
+    push($out,{value:$value,label_id:$id,label:$labels[$id] ?? to_string($value),description:$labels[$id.."-desc"]})
+  end
+  if $key=="appearance.style" and $meta.kind!=nil then $out=concat([{value:nil,label:text_for("look-style-own")}],$out) end
+  return $out
 end
 fn initial_ui()
   return {macros_open:false,section:"appearance",software_group:"creative",search:"",search_focus:false,selected:nil,email_account:nil,dialog:nil,theme_scheme:nil,theme_mode:nil,theme_style:nil,theme_decorations:nil,theme_captions:nil}
@@ -63,10 +82,13 @@ fn search_view($s,$query)
       for $r in $sec.rows
         $text=translated("row-"..$p.id.."-"..$r.id).."\n"..translated("row-"..$p.id.."-"..$r.id.."-desc")
         if $sec.title!=nil then $text=$text.."\n"..$sec.title end
-        if $r.control.control=="choice" then
-          for $o in $r.control.options
+        if contains(["choice","mode","scheme","accent"],$r.control.control) then
+          for $o in $r.control.options ?? []
             $text=$text.."\n"..translated($o.label)
             if $o.description!=nil then $text=$text.."\n"..translated($o.description) end
+          end
+          for $option in described_choices($s,$r.key)
+            $text=$text.."\n"..$option.label.."\n"..($option.description ?? "")
           end
         end
         if contains(lower($text),$q) and shown($s,$p,$r) then push($rows,{page:$p.id,section:$sec.id,row:$r.id,item:nil,title:$r.title}) end
