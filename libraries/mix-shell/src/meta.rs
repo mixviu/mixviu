@@ -1332,7 +1332,7 @@ fn cmd_vars(eval: &Evaluator) {
     let mut names = eval.scope().variable_names();
     names.sort();
     for name in &names {
-        if let Some(val) = eval.scope().get(name) {
+        if let Some(val) = eval.scope().get_value(name) {
             let display = val.to_mix_string();
             if display.len() > 60 {
                 println!("${} = {}...", name, &display[..60]);
@@ -1403,7 +1403,7 @@ fn cmd_type(name: &str, eval: &Evaluator) {
     }
 
     // Variable
-    if eval.scope().get(name).is_some() {
+    if eval.scope().get_value(name).is_some() {
         println!("{} is a variable", name);
         return;
     }

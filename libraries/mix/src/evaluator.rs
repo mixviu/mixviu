@@ -6093,10 +6093,14 @@ impl Evaluator {
     /// `Scope::shared_globals_handle` / `shared_functions_handle`
     /// mutates the parent Scope on first call (hoisting owned
     /// `frames[0]` / `functions` into `Rc<RefCell<_>>`). Promotion
-    /// happens at dispatch setup before the handler body runs,
-    /// outside any raw-slot live window (the existing fast-path AST
-    /// classifiers make that window structurally non-yielding).
+    /// may happen during a function call. Raw-slot loop classifiers reject
+    /// all calls, not merely yielding calls; sync recursive functions cannot
+    /// dispatch either. Thus neither a raw pointer in a Rust local nor a
+    /// cached pointer can survive a dispatch. Keep both cache checks in all
+    /// builds as a backstop against classifier changes.
     pub(crate) fn for_invocation(&mut self) -> Evaluator {
+        assert!(self.ctx.require_stack.is_empty(), "cannot dispatch while a module is loading");
+        assert!(self.ctx.var_slot_cache.is_empty() && self.ctx.var_slot_cache_f64.is_empty(), "cannot dispatch inside a raw-slot window");
         let globals = Rc::clone(&self.globals);
         let shared_globals = self.scope.shared_globals_handle();
         let shared_functions = self.scope.shared_functions_handle();
@@ -14268,6 +14272,12 @@ impl Evaluator {
                                 "task_start requires a registered async handler",
                             ));
                         }
+                        if let Some(path) = self.ctx.require_stack.last() {
+                            return Err(crate::native_events::refusal(
+                                "TASK_MODULE_INIT",
+                                format!("task_start cannot run while a module is loading (require: {path}); call it from a module function after require() returns"),
+                            ));
+                        }
                         self.dispatch_event(IncomingEvent {
                             generation: 0,
                             command: command.clone(),
@@ -20477,6 +20487,86 @@ mod local_task_tests {
     use super::*;
 
     #[test]
+    fn promotion_error_and_task_cancellation_leave_roots_intact() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(r#"
+                $state = {entered:false}
+                on idle async
+                end
+                fn fail_after_spawn()
+                  $local = 1
+                  task_start("idle", "{}")
+                  raise("EXPECTED", "unwind")
+                end
+                try fail_after_spawn() catch $m, $e
+                  if $e.code != "EXPECTED" then raise("TEST", "wrong error") end
+                end
+                on blocked async
+                  $local = 2
+                  $state.entered = true
+                  sleep(3600)
+                end
+                task_start("blocked", "{}")
+            "#).await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !eval.scope.with_value("state", |v| matches!(v, Value::Map(m) if m.get("entered") == Some(&Value::Bool(true)))).unwrap() {
+                    tokio::task::yield_now().await;
+                }
+            }).await.unwrap();
+            eval.drain_class_c_for_shutdown(std::time::Duration::ZERO, false).await;
+            assert_eq!(eval.class_c_task_count(), 0);
+            assert_eq!(eval.scope.frame_count(), 1);
+            assert_eq!(eval.ctx.function_depth, 0);
+            assert!(eval.scope.get_value("local").is_none());
+            eval.execute_script_source("$after = 42").await.unwrap();
+            let child = eval.for_invocation();
+            assert_eq!(child.scope.get_global_only("after"), Some(Value::Number(42.0)));
+        });
+    }
+
+    #[test]
+    fn promotion_keeps_function_locals_and_nested_mutations() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source(r#"
+                $same = "global"
+                $state = {nested:{xs:[1]}, calls:0}
+                on idle async
+                  $handler_local = "private"
+                  $state.calls = $state.calls + 1
+                end
+                fn check($p)
+                  $local = 1
+                  try global $local catch $m, $e
+                    if $e.code != "GLOBAL_AFTER_LOCAL" then raise("TEST", "local validation") end
+                  end
+                  try global $p catch $m, $e
+                    if $e.code != "GLOBAL_PARAM" then raise("TEST", "param validation") end
+                  end
+                end
+                fn init($same)
+                  $local = "function"
+                  task_start("idle", "{}")
+                  $state.nested.xs[0] = 2
+                  $state.nested.xs = push($state.nested.xs, 3)
+                  global $created
+                  $created = 99
+                  return $same .. ":" .. $local
+                end
+                check(0)
+                $answer = init("param")
+                check(0)
+                if $answer != "param:function" or $same != "global" or $created != 99 then raise("TEST", "local/global collision") end
+                if not deep_eq($state.nested.xs, [2,3]) then raise("TEST", "nested write") end
+            "#).await.unwrap();
+            settle(&eval).await;
+            assert!(eval.scope.get_value("handler_local").is_none());
+            assert!(eval.scope.get_value("local").is_none());
+        });
+    }
+
+    #[test]
     fn module_sleep_defers_queued_event_until_caller_resumes() {
         run(async {
             tokio::time::pause();
@@ -20494,31 +20584,54 @@ mod local_task_tests {
     }
 
     #[test]
-    fn promotion_probe_module_top_level_dispatch() {
+    fn module_dispatch_refusal_restores_caller_and_does_not_cache() {
         run(async {
             let path =
                 std::env::temp_dir().join(format!("promotion-module-{}.mix", std::process::id()));
-            std::fs::write(
-                &path,
-                "$module_value = 42\ntask_start(\"idle\", \"{}\")\nfn exported() return 42 end\n",
-            )
-            .unwrap();
-            let mut eval = Evaluator::new();
-            eval.execute_script_source("$caller = 7\non idle async\nend")
-                .await
-                .unwrap();
-            let source = format!(
-                "$m = require({})",
-                serde_json::to_string(path.to_str().unwrap()).unwrap()
-            );
-            // Clean up even if the existing promotion/harvest assertion panics.
-            let result = std::panic::AssertUnwindSafe(eval.execute_script_source(&source))
-                .catch_unwind()
-                .await;
+            let quoted = serde_json::to_string(path.to_str().unwrap()).unwrap();
+            for promoted in [false, true] {
+                for body in ["task_start(\"idle\", \"{}\")", "fn init() task_start(\"idle\", \"{}\") end\ninit()"] {
+                    std::fs::write(&path, body).unwrap();
+                    let mut eval = Evaluator::new();
+                    eval.execute_script_source("$caller = 7\n$code = nil\n$state = {runs:0}\non idle async\n $state.runs = $state.runs + 1\nend").await.unwrap();
+                    if promoted {
+                        eval.execute_script_source("task_start(\"idle\", \"{}\")").await.unwrap();
+                        settle(&eval).await;
+                    }
+                    let error = eval.execute_script_source(&format!("require({quoted})")).await.unwrap_err();
+                    assert!(matches!(error, MixError::Structured(ref info) if info.code == "TASK_MODULE_INIT"), "{error:?}");
+                    assert!(eval.ctx.require_stack.is_empty());
+                    assert!(eval.globals.borrow().module_cache.is_empty());
+                    assert_eq!(eval.scope.uses_shared_globals(), promoted);
+                    eval.execute_script_source(&format!("on load\n global $code\n try require({quoted}) catch $msg, $err\n $code = $err.code\n end\nend")).await.unwrap();
+                    eval.dispatch_event(IncomingEvent {generation:0, command:"load".into(), headers:BTreeMap::new(), body:"{}".into()}).await.unwrap();
+                    eval.execute_script_source("if $caller != 7 or $code != \"TASK_MODULE_INIT\" then raise(\"TEST\", \"caller restoration\") end").await.unwrap();
+                    // A failed require did not cache: the same path now loads,
+                    // auto-exports, resolves a private sibling and dispatches.
+                    std::fs::write(&path, "$value = 42\nfn _private() return $value end\nfn start() task_start(\"idle\", \"{}\"); return _private() end\n").unwrap();
+                    eval.execute_script_source(&format!("$module = require({quoted})\nif $module.start() != 42 then raise(\"TEST\", \"module environment\") end")).await.unwrap();
+                    settle(&eval).await;
+                    assert!(!eval.scope.has_function("_private"));
+                }
+            }
             std::fs::remove_file(path).unwrap();
-            result.unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn module_nested_export_cannot_dispatch_during_loading() {
+        run(async {
+            let mut eval = Evaluator::new();
+            eval.execute_script_source("on idle async\nend").await.unwrap();
+            let inner = std::env::temp_dir().join(format!("promotion-inner-{}.mix", std::process::id()));
+            let outer = inner.with_extension("outer.mix");
+            std::fs::write(&inner, "fn start() task_start(\"idle\", \"{}\") end").unwrap();
+            std::fs::write(&outer, format!("$inner = require({})\n$inner.start()", serde_json::to_string(inner.to_str().unwrap()).unwrap())).unwrap();
+            let error = eval.execute_script_source(&format!("require({})", serde_json::to_string(outer.to_str().unwrap()).unwrap())).await.unwrap_err();
+            std::fs::remove_file(inner).unwrap();
+            std::fs::remove_file(outer).unwrap();
+            assert!(matches!(error, MixError::Structured(info) if info.code == "TASK_MODULE_INIT"));
             settle(&eval).await;
-            eval.execute_script_source("if $caller != 7 or $m.module_value != 42 then raise(\"TEST\", \"module exports or caller lost\") end").await.unwrap();
         });
     }
 
@@ -20721,13 +20834,9 @@ mod local_task_tests {
         });
     }
 
-    /// A top-level helper that starts a task: the first dispatch comes
-    /// from inside a function. The global scope must already be shared
-    /// (promoted when `on` registered), so the dispatch neither promotes
-    /// with the helper's frames live nor loses the helper's view of
-    /// globals afterwards. The scene editor's behaviour does exactly this.
+    /// The first dispatch promotes inside a function without losing its
+    /// locals or globals. Scene behaviours start tasks from init this way.
     #[test]
-    #[ignore = "debug builds panic in Scope::shared_globals_handle: the first dispatch promotes the global scope with this function's frames live (the scene editor behaviour's startup); promoting earlier changes where new top-level globals land, so the fix needs a scope design decision"]
     fn task_start_from_a_function_shares_globals_with_its_caller() {
         run(async {
             let mut eval = Evaluator::new();
