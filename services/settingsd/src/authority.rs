@@ -186,6 +186,9 @@ impl Authority {
         Ok(canonical(next))
     }
     pub fn validate(&self, request: &ApplyRequest) -> Result<Value, Value> {
+        if !valid_operation_id(&request.operation_id) || crate::store::internal_operation(&request.operation_id) {
+            return Err(json!({"status":"validation_failed","path":"operation_id"}));
+        }
         self.target(&request.binding)?;
         self.writable()?;
         self.fence(request)?;
@@ -253,7 +256,7 @@ impl Authority {
                 json!({"status":"conflict","incarnation":self.accepted.incarnation,"revision":self.accepted.revision}),
             );
         }
-        if !valid_operation_id(&request.operation_id) {
+        if !valid_operation_id(&request.operation_id) || crate::store::internal_operation(&request.operation_id) {
             return Err(json!({"status":"validation_failed","path":"operation_id"}));
         }
         let digest = request
@@ -326,9 +329,7 @@ impl Authority {
             },
         };
         next.receipts.push(receipt.clone());
-        if next.receipts.len() > MAX_RECEIPTS {
-            next.receipts.remove(0);
-        }
+        crate::store::trim_receipts(&mut next.receipts);
         next.seal()
             .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
         let Role::Authority(store) = &mut self.role else {

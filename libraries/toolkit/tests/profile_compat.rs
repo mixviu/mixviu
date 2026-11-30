@@ -40,6 +40,9 @@ mod publication;
 #[path = "../../../services/settingsd/src/contract.rs"]
 mod contract;
 
+#[path = "../../../services/settingsd/src/design_transition.rs"]
+mod design_transition;
+
 #[test]
 fn a_copied_sealed_profile_keeps_its_format_and_digests() {
     let source = include_str!("../../design/tests/fixtures/sealed-profile.conf.mix");

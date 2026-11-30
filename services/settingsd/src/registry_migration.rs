@@ -18,20 +18,32 @@ fn plan_with(
     target: u32,
     table: &[t::Transition],
 ) -> anyhow::Result<(Accepted, Value)> {
-    record.check(&record.binding)?;
+    record.check_stored(&record.binding)?;
+    let design_table = crate::design_transition::declared();
+    let revision = crate::design_transition::revision();
+    let interpretation = if record.format == FORMAT { record.interpretation_revision } else { 1 };
+    let design_steps = design::transitions::chain(interpretation, revision, &design_table)
+        .map_err(anyhow::Error::msg)?;
     let steps = t::chain(record.registry_version, target, table).map_err(anyhow::Error::msg)?;
     let historical = t::historical(&record.values, &steps);
-    let old = resolve::values::resolve_interpreted(&historical, &record.embedded_source)
-        .map_err(|e| anyhow::anyhow!("old registry interpretation unsupported: {e:?}"))?;
-    anyhow::ensure!(
-        record.effective_digest == settings::digest(&old)?,
-        "accepted interpretation changed; declared transitions do not explain it"
-    );
-    if record.format == FORMAT && record.registry_version == target {
+    let old = crate::design_transition::compile(&historical, &record.embedded_source)?;
+    let source = record.values.get("appearance.source").and_then(Value::as_str)
+        .unwrap_or(&record.embedded_source);
+    let source_identity = settings::source_digest(source);
+    let design_entries = if record.format == FORMAT {
+        crate::design_transition::compare(&record.effective_map, &old, &design_steps,
+            &source_identity)?
+    } else {
+        anyhow::ensure!(record.effective_digest == settings::digest(&old)?,
+            "accepted interpretation changed; declared transitions do not explain it");
+        vec![]
+    };
+    if record.format == FORMAT && record.registry_version == target && interpretation == revision {
         record.effective()?;
         return Ok((record, Value::Null));
     }
     let from = record.registry_version;
+    let previous = if record.format == FORMAT { record.effective_map.clone() } else { old.clone() };
     let old_seal = record.content_digest.clone();
     let entries = t::apply(&mut record.values, &steps);
     record.format = FORMAT;
@@ -44,7 +56,7 @@ fn plan_with(
             .ok_or_else(|| anyhow::anyhow!("revision exhausted"))?,
     );
     let (effective, _) = record.resolve()?;
-    if old != effective {
+    if previous != effective {
         record.design_revision = Revision(
             record
                 .design_revision
@@ -54,49 +66,51 @@ fn plan_with(
         );
     }
     record.effective_digest = settings::digest(&effective)?;
-    record.interpretation_revision = design::INTERPRETATION_REVISION;
+    let resolution_changed = previous != effective;
+    record.interpretation_revision = revision;
     record.effective_map = effective.clone();
     let source_digest = settings::source_digest(text);
-    let prefix = format!("registry-{from}-{target}-{}", record.revision.0);
-    let operation_id = (0..=record.receipts.len())
-        .map(|n| {
-            if n == 0 {
-                prefix.clone()
-            } else {
-                format!("{prefix}-{n}")
-            }
-        })
-        .find(|id| !record.receipts.iter().any(|r| r.operation_id == *id))
-        .expect("more candidate ids than existing receipts");
+    let prefix = if interpretation != revision {
+        format!("design-{interpretation}-{revision}-{}", record.revision.0)
+    } else { format!("registry-{from}-{target}-{}", record.revision.0) };
+    let operation_id = crate::store::receipt_id(&prefix, &record.receipts);
+    // No new-content seal here: it would create a cycle through request_digest.
+    let report = json!({"schema":2,"from_registry":from,"to_registry":target,
+        "from_interpretation":interpretation,"to_interpretation":revision,
+        "source_digest":source_digest,"old_content_digest":old_seal,
+        "entries":entries,"design_entries":design_entries,
+        "sources":{"embedded_rewritten":false,"appearance_rewritten":false,
+            "identity":source_identity,"resolution_changed":resolution_changed}});
     record.receipts.push(Receipt {
         operation_id,
-        request_digest: source_digest.clone(),
+        request_digest: settings::digest(&report)?,
         incarnation: record.incarnation.clone(),
         revision: record.revision,
         outcome: Outcome::Changed,
     });
-    if record.receipts.len() > MAX_RECEIPTS {
-        record.receipts.remove(0);
-    }
     record.seal()?;
-    // Pinning the source does not pin its registry inputs. Record a resolution
-    // change without rewriting either source, including the embedded source.
-    let report = json!({"schema":1,"from_registry":from,"to_registry":target,
-        "source_digest":source_digest,"old_content_digest":old_seal,
-        "new_content_digest":record.content_digest,"entries":entries,
-        "sources":{"embedded_rewritten":false,"appearance_rewritten":false,
-            "resolution_changed":old != effective}});
+    preflight(&record)?;
+    encode(&report)?;
     Ok((record, report))
 }
 pub(crate) fn on_open(store: &Store, record: Accepted, text: &str) -> anyhow::Result<Accepted> {
     let from = record.registry_version;
     let format = record.format;
+    let interpretation = record.interpretation_revision;
     let (accepted, report) = plan(record, text)?;
-    let stem = format!("desktop.format{format}.registry{from}");
+    let stem = if interpretation != accepted.interpretation_revision {
+        format!("desktop.format{format}.registry{from}.design{interpretation}-{}", accepted.interpretation_revision)
+    } else { format!("desktop.format{format}.registry{from}") };
     store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
     store.keep(&format!("{stem}.migration.mx"), &encode(&report)?)?;
     store.replace(PRIMARY, &encode(&accepted)?)?;
     Ok(accepted)
+}
+pub(crate) fn preflight(record: &Accepted) -> anyhow::Result<()> {
+    record.check(&record.binding)?;
+    encode(record)?;
+    crate::authority::snapshot(record, record.effective()?)?;
+    Ok(())
 }
 
 #[cfg(test)]

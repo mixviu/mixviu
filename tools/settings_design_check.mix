@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn checked($argv)
+  $r=run_argv($argv,{timeout:3600,max_output:16000000})
+  print({argv:$argv,result:$r})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+checked(["cargo","fmt","-p","design","-p","settingsd","-p","toolkit"])
+print("FORMAT_DIFF_BEGIN")
+print(run_argv_must(["git","diff"]))
+print("FORMAT_DIFF_END")
+checked(["git","checkout","-q","--","."])
+checked(["cargo","build","--locked","-p","mixd"])
+checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+if contains(args(),"--focused") then
+  checked(["cargo","test","--locked","--all-targets","-p","settingsd","-p","toolkit","design_transition","--","--nocapture"])
+  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design"])
+else
+  $argv=["/opt/mix/bin/mix","tools/settings_defaults_check.mix"]
+  for $argument in args() push($argv,$argument) end
+  checked($argv)
+end

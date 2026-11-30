@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 pub mod authority;
 pub mod contract;
+mod design_transition;
 pub mod downgrade;
 pub mod format4;
 pub mod migration;

@@ -70,6 +70,7 @@ pub fn downgrade(
     from_kept: bool,
     prove: impl Fn(&Path, &Binding) -> anyhow::Result<()>,
 ) -> anyhow::Result<Value> {
+    crate::store::legacy_fence(to)?;
     anyhow::ensure!(
         to == format4::FORMAT,
         "settingsd downgrades only to format 4"
@@ -204,9 +205,7 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
         revision,
         outcome: Outcome::Changed,
     });
-    if receipts.len() > MAX_RECEIPTS {
-        receipts.remove(0);
-    }
+    store::trim_receipts(&mut receipts);
     let effective = v1::resolve_with_embedded(&reversed.desktop, &source.embedded_source)
         .map_err(|e| anyhow::anyhow!("the format-4 record does not resolve: {e:?}"))?;
     let mut record = Record {

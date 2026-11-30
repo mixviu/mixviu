@@ -126,8 +126,8 @@ fn a_format4_profile_migrates_on_open_with_its_record_kept() {
     assert_eq!(accepted.revision, Revision(246));
     assert_eq!(accepted.design_revision, Revision(245));
     let receipt = accepted.receipts.last().unwrap();
-    assert_eq!(receipt.operation_id, "migrate-v2");
-    assert_eq!(receipt.request_digest, source_digest(&primary));
+    assert_eq!(receipt.operation_id, "format-4-6");
+    assert_ne!(receipt.request_digest, source_digest(&primary)); // links the report
     assert_eq!(accepted.receipts[0].operation_id, "font-size");
     // The table's result (§4.1, F2).
     assert_eq!(accepted.values["appearance.scheme"], "forest");
@@ -141,7 +141,7 @@ fn a_format4_profile_migrates_on_open_with_its_record_kept() {
     let record: MigrationRecord = strict::from_str(&read(dir.path(), RECORD)).unwrap();
     assert_eq!(record.source_digest, source_digest(&primary));
     assert_eq!(record.old_content_digest, old.content_digest);
-    assert_eq!(record.new_content_digest, accepted.content_digest);
+    assert_eq!(settings::digest(&record).unwrap(), receipt.request_digest);
     assert_eq!((record.from_format, record.to_format), (4, 6));
     assert!(record.report["dropped"].is_array());
     // The backup migrated too; both serve.
@@ -458,7 +458,7 @@ fn check_backdrop_import() {
     let before = files(dir.path());
     let dry = settingsd::migration::dry_run(dir.path(), &binding(), Some(&backdrop)).unwrap();
     assert_eq!(dry["status"], "would_migrate", "{dry}");
-    assert_eq!(dry["receipt"]["operation_id"], "migrate-v2");
+    assert_eq!(dry["receipt"]["operation_id"], "format-4-6");
     assert_eq!(dry["revision"], "246");
     assert_eq!(dry["backdrop"]["status"], "would_import", "{dry}");
     assert_eq!(
