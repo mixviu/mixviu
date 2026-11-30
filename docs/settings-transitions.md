@@ -84,6 +84,9 @@ input byte digest. The first backup input uses the separate name
 `desktop.previous.format5.registry2.conf.mix`; different later backup inputs use
 `desktop.previous.format5.registry2.to3.<source_digest>.conf.mix`. Backup migration
 and recovery cannot replace the primary's rollback copy.
+An older typed backup is likewise kept as `desktop.previous.format4.conf.mix`
+(or its actual older format number), with different later inputs named
+`desktop.previous.format4.to6.<source_digest>.conf.mix` before conversion.
 
 For the original rollback, use the fixed primary name above. To undo a later
 migration, select its report by source_digest and restore the matching digest-named

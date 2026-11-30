@@ -700,9 +700,7 @@ impl Store {
                 })?;
                 previous.check(binding)?;
                 let migrated = previous.needs_migration();
-                let mut previous = previous.servable(&backup)?;
-                // Persist the same migration before recovery can serve or write.
-                store.migrate_backup(binding)?;
+                let mut previous = store.prepare_backup(previous, &backup)?;
                 store.migrated = migrated;
                 // Preserve user/corrupt evidence before replacing anything.
                 store.check_root()?;
@@ -840,15 +838,30 @@ impl Store {
         if !previous.needs_migration() || previous.check(binding).is_err() {
             return Ok(());
         }
+        self.prepare_backup(previous, &text)?;
+        Ok(())
+    }
+    // Work from the verified bytes already read, including during recovery.
+    fn prepare_backup(&self, previous: Stored, text: &str) -> anyhow::Result<Accepted> {
+        if !previous.needs_migration() {
+            return previous.servable(text);
+        }
         let previous = match previous {
             Stored::Current(record) => {
-                let (accepted, report) = crate::registry_migration::plan(record.clone(), &text)?;
-                crate::registry_migration::preserve(self, &record, &text, &report, BACKUP)?;
+                let (accepted, report) = crate::registry_migration::plan(record.clone(), text)?;
+                crate::registry_migration::preserve(self, &record, text, &report, BACKUP)?;
                 accepted
             }
-            legacy => legacy.servable(&text)?,
+            Stored::Format4(record) => {
+                let planned = crate::migration::plan(*record, text)?;
+                crate::registry_migration::preserve_interval(self,
+                    format!("desktop.previous.format{}", planned.record.from_format), FORMAT,
+                    text, &serde_json::to_value(&planned.record)?)?;
+                planned.accepted
+            }
         };
-        self.replace(BACKUP, &encode(&previous)?)
+        self.replace(BACKUP, &encode(&previous)?)?;
+        Ok(previous)
     }
     fn path(&self) -> PathBuf {
         self.root.join(PRIMARY)

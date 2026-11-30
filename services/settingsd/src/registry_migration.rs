@@ -105,16 +105,19 @@ pub(crate) fn preserve(
     name: &str,
 ) -> anyhow::Result<()> {
     let prefix = name.strip_suffix(".conf.mix").expect("profile document");
-    let mut stem = format!(
+    let stem = format!(
         "{prefix}.format{}.registry{}",
         record.format, record.registry_version
     );
+    preserve_interval(store, stem, registry::REGISTRY_VERSION, text, report)
+}
+pub(crate) fn preserve_interval(store: &Store, mut stem: String, target: u32, text: &str, report: &Value) -> anyhow::Result<()> {
     if store.exists(&format!("{stem}.conf.mix"))?
         && store.read(&format!("{stem}.conf.mix"))? != text.as_bytes()
     {
         stem = format!(
             "{stem}.to{}.{}",
-            registry::REGISTRY_VERSION,
+            target,
             settings::source_digest(text)
         );
     }
@@ -481,6 +484,24 @@ mod tests {
             later_text
         );
         assert_ne!(accepted.content_digest, reopened.content_digest);
+    }
+    #[test]
+    fn recovery_keeps_the_verified_format4_backup_before_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let binding = old(registry::Values::new()).binding;
+        let record = crate::format4::Record::initial(binding.clone(), Desktop::default()).unwrap();
+        let before = encode(&record).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), "{").unwrap();
+        std::fs::write(dir.path().join(BACKUP), &before).unwrap();
+        let (store, accepted) = Store::open(dir.path(), &binding).unwrap();
+        assert!(store.restored && store.migrated);
+        assert_eq!(accepted.format, FORMAT);
+        accepted.check(&binding).unwrap();
+        accepted.effective().unwrap();
+        assert_eq!(std::fs::read(dir.path().join("desktop.previous.format4.conf.mix")).unwrap(), before);
+        let backup = Stored::parse(&std::fs::read_to_string(dir.path().join(BACKUP)).unwrap()).unwrap();
+        assert_eq!(backup.format(), FORMAT);
+        backup.check(&binding).unwrap();
     }
     #[test]
     fn legacy_serialization_and_write_boundary_cannot_emit_hybrid_records() {
