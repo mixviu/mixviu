@@ -5,6 +5,20 @@ use super::*;
 const CONTRACT: &str = include_str!("../../../../share/scenes/panel-snapshot.mix");
 const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
 
+fn ordered_page_ids(mut pages: Vec<(u64, String, String)>) -> Vec<String> {
+    pages.sort();
+    let mut seen = std::collections::BTreeSet::new();
+    pages.into_iter().map(|(_, _, page)| page)
+        .filter(|page| seen.insert(page.clone())).collect()
+}
+
+fn parse_contract(source: &str) -> Value {
+    let data = source.trim().strip_prefix("$contract")
+        .and_then(|rest| rest.trim_start().strip_prefix('='))
+        .expect("contract data assignment");
+    serde_json::from_str(data.trim()).expect("embedded panel contract")
+}
+
 impl State {
     pub(super) fn resolve_output(&self, selector: Option<&str>) -> Option<String> {
         let rows = self.outputs.as_object()?;
@@ -22,7 +36,7 @@ impl State {
     }
 
     fn page_order(&self, output: &str, edge: &str) -> Vec<String> {
-        let mut pages: Vec<_> = self
+        let pages: Vec<_> = self
             .store
             .scenes()
             .filter_map(|(name, entry)| {
@@ -39,8 +53,8 @@ impl State {
                     .then(|| (seat.accepted_at, name.to_owned(), page))
             })
             .collect();
-        pages.sort();
-        pages.into_iter().map(|(_, _, page)| page).collect()
+        // Store admission refuses collisions; dedupe also protects legacy state.
+        ordered_page_ids(pages)
     }
 
     pub(super) fn effective_page(&self, output: &str, edge: &str) -> Option<String> {
@@ -151,14 +165,7 @@ fn fields(value: &Value, spec: &Value) -> bool {
 
 pub(super) fn valid(value: &Value) -> bool {
     static SPEC: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-    let spec = SPEC.get_or_init(|| {
-        serde_json::from_str(
-            CONTRACT
-                .strip_prefix("$contract = ")
-                .expect("contract data assignment"),
-        )
-        .expect("embedded panel contract")
-    });
+    let spec = SPEC.get_or_init(|| parse_contract(CONTRACT));
     fields(value, &spec["snapshot"])
         && value["generation"].as_str().is_some_and(|s| !s.is_empty())
         && value["panels"].as_object().is_some_and(|p| p.len() == 4)
@@ -194,6 +201,36 @@ pub(super) fn valid(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_page_ids_keep_first_order_and_load_refuses_collision() {
+        assert_eq!(ordered_page_ids(vec![
+            (2, "z".into(), "shared".into()),
+            (1, "b".into(), "other".into()),
+            (1, "a".into(), "shared".into()),
+        ]), vec!["shared", "other"], "duplicate page ids must keep first ordered occurrence");
+        let mut state = state();
+        let mount = SceneMount { output: "z", owner: "loader", accepted_at: 1 };
+        let source = "---\nscene: 1\nname: duplicate-one\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"panel\":\"shared\"}\n---\n```mix\nroot: {widget: text, text: hello}\n```\n";
+        state.store.request_mounted(SceneCommand::Load, "", &json!({"source":source}), Some(&mount)).unwrap();
+        let error = state.store.request_mounted(SceneCommand::Load, "", &json!({"source":source.replace("duplicate-one", "duplicate-two")}), Some(&mount)).unwrap_err();
+        assert!(error.to_string().contains("SUBPANEL_COLLISION"));
+        state.store.arm_frame("duplicate-one", "loader").unwrap();
+        let _ = state.store.frame_event("duplicate-one", true, 1.0, 1.0 / 60.0);
+        state.observe_panels();
+        let snapshot = state.panel_snapshot("o_z");
+        assert_eq!(snapshot["panels"]["left"]["pages"], json!(["shared"]));
+        assert_eq!(snapshot["panels"]["left"]["page"], "shared");
+        assert!(valid(&snapshot));
+    }
+
+    #[test]
+    fn contract_assignment_accepts_whitespace_only_around_tokens() {
+        assert_eq!(parse_contract(" \n$contract\t=\n {} \n"), json!({}));
+        for source in ["$other = {}", "$contract_extra = {}", "$contract {}", "$contract = {} trailing"] {
+            assert!(std::panic::catch_unwind(|| parse_contract(source)).is_err());
+        }
+    }
 
     async fn notice(
         incoming: &mut tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
@@ -273,6 +310,10 @@ mod tests {
                 .call("shell", "shell.panel.state", json!({"edge":edge}))
                 .await
                 .unwrap_err();
+            assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
+        }
+        for output in [json!(7), Value::Null, json!([])] {
+            let error = observer.call("shell", "shell.props.get", json!({"output":output})).await.unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
         let before = state.lock().unwrap().panel_revision;

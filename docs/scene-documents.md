@@ -198,8 +198,8 @@ field, toggle, image and spacer. Window is metadata and draws nothing; other
 families fall through without an element. Thus section/content/panes/sides/
 control/grid/dock/band/split are grammar entries, not working shell-host
 widgets today. The ordinary app renderer has a separate implementation.
-(`engines/viu/src/view.rs`, `engines/viu/src/view/flex.rs:515`,
-`libraries/viu/src/view.rs:521`.)
+(`engines/viu/src/view.rs`, `engines/viu/src/view/flex.rs`, `element`,
+`libraries/viu/src/view.rs`, `bind_fonts`.)
 
 | Family | Ports | Evidence |
 |---|---|---|
