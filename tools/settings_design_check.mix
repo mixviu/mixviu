@@ -15,6 +15,10 @@ checked(["cargo","build","--locked","-p","mix","--bin","mix"])
 $lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_fixture_check.mix"])
 print($lint)
 if length($lint.diagnostics) > 0 then exit(1) end
+if contains(args(),"--lint-only") then
+  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design","-p","settings","-p","lib-viu","-p","viu"])
+  exit(0)
+end
 if contains(args(),"--focused") then
   checked(["cargo","test","--locked","--all-targets","-p","settingsd","-p","toolkit","design_transition","--","--nocapture"])
   checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design"])
