@@ -100,11 +100,9 @@ pub(crate) fn on_open_with(store: &Store, record: Accepted, text: &str,
     mut cut: impl FnMut(u8) -> anyhow::Result<()>) -> anyhow::Result<Accepted> {
     let from = record.registry_version;
     let format = record.format;
-    let interpretation = record.interpretation_revision;
+    let interpretation = if format == FORMAT { record.interpretation_revision } else { 1 };
     let (accepted, report) = plan(record, text)?;
-    let stem = if interpretation != accepted.interpretation_revision {
-        format!("desktop.format{format}.registry{from}.design{interpretation}-{}", accepted.interpretation_revision)
-    } else { format!("desktop.format{format}.registry{from}") };
+    let stem = format!("desktop.format{format}.registry{from}.design{interpretation}-{}", accepted.interpretation_revision);
     store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
     cut(1)?;
     store.keep(&format!("{stem}.migration.mx"), &encode(&report)?)?;
@@ -196,13 +194,13 @@ mod tests {
         );
         next.check(&record.binding).unwrap();
         next.effective().unwrap();
-        let kept = "desktop.format5.registry2.conf.mix";
+        let kept = "desktop.format5.registry2.design1-1.conf.mix";
         assert_eq!(
             std::fs::read_to_string(dir.path().join(kept)).unwrap(),
             before
         );
         let report: Value = strict::from_str(
-            &std::fs::read_to_string(dir.path().join("desktop.format5.registry2.migration.mx"))
+            &std::fs::read_to_string(dir.path().join("desktop.format5.registry2.design1-1.migration.mx"))
                 .unwrap(),
         )
         .unwrap();
@@ -511,16 +509,16 @@ mod tests {
             ("window.decorations".into(), "auto".into()),
             ("apps.example.scheme".into(), "breeze".into()),
         ]));
-        let (next, report) = plan_with(record.clone(), &text(&record), 4, &table).unwrap();
-        assert_eq!(next.registry_version, 4);
-        assert_eq!(next.values["window.decorations"], "ssd");
-        assert!(!next.values.contains_key("apps.example.scheme"));
-        assert_eq!(report["entries"][0]["code"], settings::migrate::REPLACED);
-        assert_eq!(report["entries"][1]["code"], settings::migrate::RETIRED);
-        assert_eq!(next.embedded_source, record.embedded_source);
-        assert_eq!(
-            next.values.get("appearance.source"),
-            record.values.get("appearance.source")
-        );
+        // A future registry cannot pass publication preflight. Exercise its
+        // data steps independently rather than pretending this binary serves it.
+        assert!(plan_with(record.clone(), &text(&record), 4, &table).is_err());
+        let steps = t::chain(2,4,&table).unwrap();
+        let mut values = record.values.clone();
+        let entries = t::apply(&mut values,&steps);
+        assert_eq!(values["window.decorations"],"ssd");
+        assert!(!values.contains_key("apps.example.scheme"));
+        assert_eq!(entries[0].code,settings::migrate::REPLACED);
+        assert_eq!(entries[1].code,settings::migrate::RETIRED);
+        assert_eq!(values.get("appearance.source"),record.values.get("appearance.source"));
     }
 }

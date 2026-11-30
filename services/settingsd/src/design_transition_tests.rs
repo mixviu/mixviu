@@ -160,6 +160,11 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
             assert_eq!(authority.validate(&request).unwrap_err()["path"],"operation_id");
             assert_eq!(authority.apply(request).unwrap_err()["path"],"operation_id");
         }
+        let internal = next.receipts.last().unwrap().clone();
+        authority.apply(ApplyRequest { binding:next.binding.clone(),expected_incarnation:next.incarnation.clone(),
+            expected_revision:next.revision,operation_id:"user-next".into(),changes:Values::new(),reset:vec![],request_digest:None }).unwrap();
+        assert!(authority.accepted.receipts.contains(&internal));
+        assert_eq!(authority.accepted.receipts.len(),MAX_RECEIPTS+1);
     });
     let mut legacy: crate::format4::Record = strict::from_str(include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")).unwrap();
     legacy.receipts.push(Receipt { operation_id:"migrate-v2".into(),request_digest:"a".repeat(64),

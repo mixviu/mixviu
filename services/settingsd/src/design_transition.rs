@@ -77,8 +77,9 @@ pub(crate) fn revision_two<T>(body: impl FnOnce() -> T) -> T {
     body()
 }
 pub(crate) fn compile(values: &settings::registry::Values, source: &str) -> anyhow::Result<BTreeMap<String, Effective>> {
+    let identity = values.get("appearance.source").and_then(Value::as_str).unwrap_or(source);
     let effective = settings::resolve::values::resolve_interpreted(values, source)
-        .map_err(|e| anyhow::anyhow!("source {}: compilation refused: {e:?}", settings::source_digest(source)))?;
+        .map_err(|e| anyhow::anyhow!("source {}: compilation refused: {e:?}", settings::source_digest(identity)))?;
     #[cfg(test)]
     let mut effective = effective;
     #[cfg(test)]

@@ -42,8 +42,8 @@ Format-4 import still verifies its own seal and migrates directly to the
 current format and registry, retaining its existing evidence files.
 
 For format 5 / registry 2, evidence files are
-`desktop.format5.registry2.conf.mix` and
-`desktop.format5.registry2.migration.mx`, beside `desktop.conf.mix`.
+`desktop.format5.registry2.design1-1.conf.mix` and
+`desktop.format5.registry2.design1-1.migration.mx`, beside `desktop.conf.mix`.
 The report has schema, from/to registry and interpretation versions, source byte
 digest, old content digest, entries and sources. An entry is, for example:
 
@@ -65,7 +65,7 @@ naming both stored and supported registry versions. Already shipped format-5
 binaries report “accepted format 6 is newer than 5”. There is no automatic
 registry downgrade. For rollback without a system snapshot, stop settingsd,
 keep the migrated primary separately, and copy
-`desktop.format5.registry2.conf.mix` to `desktop.conf.mix` in the profile
+`desktop.format5.registry2.design1-1.conf.mix` to `desktop.conf.mix` in the profile
 directory. Start the old binary: it reads the original format-5 seal. Do not
 start the new binary for rollback; it will migrate the restored copy again.
 
