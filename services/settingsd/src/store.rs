@@ -32,7 +32,7 @@ pub(crate) const LOCK: &str = "writer.lock";
 
 const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Accepted {
     pub schema: u32,
@@ -54,6 +54,31 @@ pub struct Accepted {
     pub effective_digest: String,
     pub receipts: Vec<Receipt>,
     pub content_digest: String,
+}
+// Legacy records can be rebound or exported, but must retain their shipped
+// wire shape. No serializer may leak format-6 evidence into format 5.
+impl Serialize for Accepted {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("schema", &self.schema)?;
+        map.serialize_entry("format", &self.format)?;
+        if self.format != 5 {
+            map.serialize_entry("registry_version", &self.registry_version)?;
+            map.serialize_entry("interpretation_revision", &self.interpretation_revision)?;
+            map.serialize_entry("effective_map", &self.effective_map)?;
+        }
+        map.serialize_entry("binding", &self.binding)?;
+        map.serialize_entry("incarnation", &self.incarnation)?;
+        map.serialize_entry("revision", &self.revision)?;
+        map.serialize_entry("design_revision", &self.design_revision)?;
+        map.serialize_entry("values", &self.values)?;
+        map.serialize_entry("embedded_source", &self.embedded_source)?;
+        map.serialize_entry("effective_digest", &self.effective_digest)?;
+        map.serialize_entry("receipts", &self.receipts)?;
+        map.serialize_entry("content_digest", &self.content_digest)?;
+        map.end()
+    }
 }
 impl Accepted {
     /// A first record: revision 1, no receipts, the shipped default source.
@@ -328,6 +353,12 @@ pub enum Stored {
     Format4(Box<Record>),
 }
 impl Stored {
+    fn needs_migration(&self) -> bool {
+        match self {
+            Self::Current(record) => record.format != FORMAT || record.registry_version != registry::REGISTRY_VERSION,
+            Self::Format4(_) => true,
+        }
+    }
     /// The record in `text`, by the format its header names. Nothing is
     /// verified.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
@@ -393,22 +424,7 @@ impl Stored {
                 record.binding = to.clone();
                 record.seal()?;
                 record.check(to)?;
-                if record.format == 5 {
-                    let mut value = serde_json::to_value(&record)?;
-                    for field in [
-                        "registry_version",
-                        "interpretation_revision",
-                        "effective_map",
-                    ] {
-                        value
-                            .as_object_mut()
-                            .expect("accepted object")
-                            .remove(field);
-                    }
-                    encode(&value)
-                } else {
-                    encode(&record)
-                }
+                encode(&record)
             }
             Self::Format4(mut record) => {
                 record.binding = to.clone();
@@ -643,6 +659,7 @@ impl Store {
                     data
                 } else {
                     data.effective()?;
+                    store.migrate_backup(binding)?;
                     data
                 };
                 Ok((store, data))
@@ -680,9 +697,11 @@ impl Store {
                     )
                 })?;
                 previous.check(binding)?;
-                // An older backup is migrated in memory; its record is not
-                // kept, since the primary it would precede is the corrupt one.
+                let migrated = previous.needs_migration();
                 let mut previous = previous.servable(&backup)?;
+                // Persist the same migration before recovery can serve or write.
+                store.migrate_backup(binding)?;
+                store.migrated = migrated;
                 // Preserve user/corrupt evidence before replacing anything.
                 store.check_root()?;
                 let corrupt = format!("corrupt-{}.conf.mix", uuid::Uuid::now_v7());
@@ -813,13 +832,20 @@ impl Store {
         let Ok(text) = self.read_text(BACKUP) else {
             return Ok(());
         };
-        let Ok(previous @ Stored::Format4(_)) = Stored::parse(&text) else {
+        let Ok(previous) = Stored::parse(&text) else {
             return Ok(());
         };
-        if previous.check(binding).is_err() {
+        if !previous.needs_migration() || previous.check(binding).is_err() {
             return Ok(());
         }
-        let previous = previous.servable(&text)?;
+        let previous = match previous {
+            Stored::Current(record) => {
+                let (accepted, report) = crate::registry_migration::plan(record.clone(), &text)?;
+                crate::registry_migration::preserve(self, &record, &text, &report, BACKUP)?;
+                accepted
+            }
+            legacy => legacy.servable(&text)?,
+        };
         self.replace(BACKUP, &encode(&previous)?)
     }
     fn path(&self) -> PathBuf {
@@ -928,6 +954,10 @@ impl Store {
             !self.recovering,
             "store outcome unknown; restart/readback recovery required"
         );
+        anyhow::ensure!(current.format == FORMAT && next.format == FORMAT
+            && current.registry_version == registry::REGISTRY_VERSION
+            && next.registry_version == registry::REGISTRY_VERSION,
+            "store writes require migrated format {FORMAT} and current registry");
         if let Err(error) = self.check_root() {
             self.recovering = true;
             return Err(error);

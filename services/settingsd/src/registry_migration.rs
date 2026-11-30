@@ -89,14 +89,25 @@ fn plan_with(
     Ok((record, report))
 }
 pub(crate) fn on_open(store: &Store, record: Accepted, text: &str) -> anyhow::Result<Accepted> {
-    let from = record.registry_version;
-    let format = record.format;
-    let (accepted, report) = plan(record, text)?;
-    let stem = format!("desktop.format{format}.registry{from}");
-    store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
-    store.keep(&format!("{stem}.migration.mx"), &encode(&report)?)?;
+    let (accepted, report) = plan(record.clone(), text)?;
+    preserve(store, &record, text, &report, PRIMARY)?;
+    store.migrate_backup(&record.binding)?;
     store.replace(PRIMARY, &encode(&accepted)?)?;
     Ok(accepted)
+}
+/// The first input keeps the traditional rollback name. Different later
+/// inputs use their interval and byte digest; neither can replace the first.
+pub(crate) fn preserve(store: &Store, record: &Accepted, text: &str, report: &Value, name: &str) -> anyhow::Result<()> {
+    let prefix = name.strip_suffix(".conf.mix").expect("profile document");
+    let mut stem = format!("{prefix}.format{}.registry{}", record.format, record.registry_version);
+    if store.exists(&format!("{stem}.conf.mix"))? && store.read(&format!("{stem}.conf.mix"))? != text.as_bytes() {
+        stem = format!("{stem}.to{}.{}", registry::REGISTRY_VERSION, settings::source_digest(text));
+    }
+    let kept = format!("{stem}.conf.mix");
+    anyhow::ensure!(!store.exists(&kept)? || store.read(&kept)? == text.as_bytes(), "kept migration input differs");
+    store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
+    store.keep(&format!("{stem}.migration.mx"), &encode(&report)?)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -340,6 +351,92 @@ mod tests {
         })
         .unwrap();
         assert_eq!(origin, crate::mirror::Origin::Cached);
+    }
+    #[test]
+    fn explicit_csd_opens_from_disk_as_primary_or_backup() {
+        for backup in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let record = old(registry::Values::from([("window.decorations".into(), "csd".into())]));
+            let before = install(dir.path(), &record);
+            let Stored::Current(parsed) = Stored::parse(&before).unwrap() else { panic!("legacy") };
+            assert_eq!(parsed.values["window.decorations"], "csd");
+            parsed.check(&record.binding).unwrap();
+            parsed.effective().unwrap();
+            if backup {
+                std::fs::write(dir.path().join(BACKUP), &before).unwrap();
+                std::fs::write(dir.path().join(PRIMARY), "{").unwrap();
+            }
+            let (store, accepted) = Store::open(dir.path(), &record.binding).unwrap();
+            assert!(store.migrated);
+            assert_eq!(store.restored, backup);
+            assert_eq!((accepted.format, accepted.registry_version), (FORMAT, 3));
+            assert!(!accepted.values.contains_key("window.decorations"));
+            assert_eq!(accepted.effective().unwrap()["desktop"].decorations, "csd");
+            let reopened = Stored::parse(&std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap()).unwrap();
+            reopened.check(&record.binding).unwrap();
+            reopened.servable("").unwrap();
+            let prefix = if backup { "desktop.previous" } else { "desktop" };
+            assert_eq!(std::fs::read_to_string(dir.path().join(format!("{prefix}.format5.registry2.conf.mix"))).unwrap(), before);
+            let report: Value = strict::from_str(&std::fs::read_to_string(dir.path().join(format!("{prefix}.format5.registry2.migration.mx"))).unwrap()).unwrap();
+            assert_eq!(report["entries"][0]["code"], "sparsified");
+            assert_eq!(report["entries"][0]["old"], "csd");
+        }
+    }
+    #[test]
+    fn migrated_backup_recovers_and_writes_without_replacing_original_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = old(registry::Values::new());
+        let before = install(dir.path(), &record);
+        let backup = old(registry::Values::from([("window.decorations".into(), "csd".into())]));
+        std::fs::write(dir.path().join(BACKUP), text(&backup)).unwrap();
+        let (store, accepted) = Store::open(dir.path(), &record.binding).unwrap();
+        assert!(store.migrated);
+        let backup_text = std::fs::read_to_string(dir.path().join(BACKUP)).unwrap();
+        let Stored::Current(migrated) = Stored::parse(&backup_text).unwrap() else { panic!("backup") };
+        assert_eq!((migrated.format, migrated.registry_version), (FORMAT, 3));
+        migrated.check(&record.binding).unwrap();
+        migrated.effective().unwrap();
+        drop(store);
+        std::fs::write(dir.path().join(PRIMARY), "{").unwrap();
+        let (mut store, restored) = Store::open(dir.path(), &record.binding).unwrap();
+        assert!(store.restored);
+        assert_eq!(restored.format, FORMAT);
+        let mut next = restored.clone();
+        next.revision = Revision(restored.revision.0 + 1);
+        next.seal().unwrap();
+        store.commit(&restored, &next).unwrap();
+        drop(store);
+        let (store, reopened) = Store::open(dir.path(), &record.binding).unwrap();
+        assert!(!store.migrated);
+        assert_eq!(reopened.format, FORMAT);
+        assert_eq!(std::fs::read_to_string(dir.path().join("desktop.format5.registry2.conf.mix")).unwrap(), before);
+        // A different later migration input cannot replace the first rollback.
+        drop(store);
+        let later = old(registry::Values::from([("window.decorations".into(), "ssd".into())]));
+        let later_text = install(dir.path(), &later);
+        let (_store, _) = Store::open(dir.path(), &later.binding).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.path().join("desktop.format5.registry2.conf.mix")).unwrap(), before);
+        let interval = format!("desktop.format5.registry2.to3.{}.conf.mix", settings::source_digest(&later_text));
+        assert_eq!(std::fs::read_to_string(dir.path().join(interval)).unwrap(), later_text);
+        assert_ne!(accepted.content_digest, reopened.content_digest);
+    }
+    #[test]
+    fn legacy_serialization_and_write_boundary_cannot_emit_hybrid_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = old(registry::Values::new());
+        let encoded: Value = strict::from_str(&String::from_utf8(encode(&record).unwrap()).unwrap()).unwrap();
+        for field in ["registry_version", "interpretation_revision", "effective_map"] {
+            assert!(encoded.get(field).is_none());
+        }
+        let Stored::Current(parsed) = Stored::parse(&String::from_utf8(encode(&record).unwrap()).unwrap()).unwrap() else { panic!("legacy") };
+        assert_eq!(parsed.content_digest, record.content_digest);
+        parsed.check(&record.binding).unwrap();
+        let (mut store, current) = Store::create(dir.path(), record.binding.clone(), registry::Values::new()).unwrap();
+        let before = std::fs::read(dir.path().join(PRIMARY)).unwrap();
+        assert!(store.commit(&record, &current).is_err());
+        assert!(store.commit(&current, &record).is_err());
+        assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
+        assert!(!dir.path().join(BACKUP).exists());
     }
     #[test]
     fn explicit_csd_is_verified_then_sparsified() {

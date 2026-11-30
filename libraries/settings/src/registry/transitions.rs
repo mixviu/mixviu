@@ -108,6 +108,7 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
         };
         for change in &step.defaults {
             // Sources are immutable inputs, never migration destinations.
+            debug_assert_ne!(change.old, change.new, "no-op default transition");
             if change.key == "appearance.source" {
                 continue;
             }
