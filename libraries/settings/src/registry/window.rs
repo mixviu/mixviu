@@ -70,7 +70,7 @@ pub(super) const KEYS: &[K] = &[
     k(
         "window.decorations",
         Enum(&["auto", "csd", "ssd"]),
-        D::Text("auto"),
+        D::Text("csd"),
         CHROME,
     )
     .mixos(),

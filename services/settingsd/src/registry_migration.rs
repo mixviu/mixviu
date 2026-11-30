@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Registry data migration; content and old interpretation verified before writes.
+use crate::store::{Accepted, FORMAT, PRIMARY, Store, encode};
+use settings::{registry::{self, transitions as t}, *};
+use serde_json::{Value, json};
+
+pub fn plan(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
+    plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())
+}
+fn plan_with(mut record: Accepted, text: &str, target: u32, table: &[t::Transition]) -> anyhow::Result<(Accepted, Value)> {
+    record.check(&record.binding)?;
+    let steps = t::chain(record.registry_version, target, table).map_err(anyhow::Error::msg)?;
+    let historical = t::historical(&record.values, &steps);
+    let old = resolve::values::resolve_interpreted(&historical, &record.embedded_source)
+        .map_err(|e| anyhow::anyhow!("old registry interpretation unsupported: {e:?}"))?;
+    anyhow::ensure!(record.effective_digest == settings::digest(&old)?,
+        "accepted interpretation changed; declared transitions do not explain it");
+    if record.format == FORMAT && record.registry_version == target {
+        record.effective()?;
+        return Ok((record, Value::Null));
+    }
+    let from = record.registry_version;
+    let old_seal = record.content_digest.clone();
+    let entries = t::apply(&mut record.values, &steps);
+    // Migration outputs obey the current sparse-value rule, even when a
+    // replacement equals the new default. The receipt retains the replacement.
+    record.values.retain(|key, value| registry::lookup(key)
+        .is_ok_and(|m| m.default_value().as_ref() != Some(value)));
+    record.format = FORMAT;
+    record.registry_version = target;
+    record.revision = Revision(record.revision.0.checked_add(1).ok_or_else(|| anyhow::anyhow!("revision exhausted"))?);
+    record.design_revision = Revision(record.design_revision.0.checked_add(1).ok_or_else(|| anyhow::anyhow!("design revision exhausted"))?);
+    let (effective, _) = record.resolve()?;
+    record.effective_digest = settings::digest(&effective)?;
+    let source_digest = settings::source_digest(text);
+    record.receipts.push(Receipt {
+        operation_id: format!("registry-{from}-{target}-{}", record.revision.0),
+        request_digest: source_digest.clone(), incarnation: record.incarnation.clone(),
+        revision: record.revision, outcome: Outcome::Changed,
+    });
+    if record.receipts.len() > MAX_RECEIPTS { record.receipts.remove(0); }
+    record.seal()?;
+    // Pinning the source does not pin its registry inputs. Record a resolution
+    // change without rewriting either source, including the embedded source.
+    let report = json!({"schema":1,"from_registry":from,"to_registry":target,
+        "source_digest":source_digest,"old_content_digest":old_seal,
+        "new_content_digest":record.content_digest,"entries":entries,
+        "sources":{"embedded_rewritten":false,"appearance_rewritten":false,
+            "resolution_changed":old != effective}});
+    Ok((record, report))
+}
+pub(crate) fn on_open(store: &Store, record: Accepted, text: &str) -> anyhow::Result<Accepted> {
+    let from = record.registry_version;
+    let format = record.format;
+    let (accepted, report) = plan(record, text)?;
+    let stem = format!("desktop.format{format}.registry{from}");
+    store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
+    store.keep(&format!("{stem}.migration.mx"), &encode(&report)?)?;
+    store.replace(PRIMARY, &encode(&accepted)?)?;
+    Ok(accepted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::{Stored, BACKUP};
+    use std::path::Path;
+
+    fn old(values: registry::Values) -> Accepted {
+        let mut record = Accepted::initial(Binding { profile: "example".into(), instance: "example".into() }, registry::Values::new()).unwrap();
+        record.format = 5;
+        record.registry_version = 2;
+        record.values = values;
+        record.effective_digest = settings::digest(&record.resolve().unwrap().0).unwrap();
+        record.seal().unwrap();
+        record
+    }
+    fn text(record: &Accepted) -> String {
+        // Format 5 never wrote a registry_version field.
+        let mut value = serde_json::to_value(record).unwrap();
+        value.as_object_mut().unwrap().remove("registry_version");
+        String::from_utf8(encode(&value).unwrap()).unwrap()
+    }
+    fn install(root: &Path, record: &Accepted) -> String {
+        crate::store::create_directory(root).unwrap();
+        let text = text(record);
+        std::fs::write(root.join(PRIMARY), &text).unwrap();
+        text
+    }
+    #[test]
+    fn adopt_keep_reseal_and_restore_format5_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = old(registry::Values::new());
+        let before = install(dir.path(), &record);
+        let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert!(store.migrated);
+        assert_eq!((next.format, next.registry_version), (6, 3));
+        assert!(!next.values.contains_key("window.decorations"));
+        assert_eq!(registry::effective(&next.values, "window.decorations"), Some("csd".into()));
+        next.check(&record.binding).unwrap();
+        next.effective().unwrap();
+        let kept = "desktop.format5.registry2.conf.mix";
+        assert_eq!(std::fs::read_to_string(dir.path().join(kept)).unwrap(), before);
+        let report: Value = strict::from_str(&std::fs::read_to_string(dir.path().join("desktop.format5.registry2.migration.mx")).unwrap()).unwrap();
+        assert_eq!(report["entries"][0]["code"], "adopted");
+        drop(store);
+        std::fs::copy(dir.path().join(kept), dir.path().join(PRIMARY)).unwrap();
+        let Stored::Current(restored) = Stored::parse(&std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap()).unwrap() else { panic!("format 5 reader"); };
+        assert_eq!(restored.format, 5);
+        assert_eq!(restored.content_digest, record.content_digest);
+        restored.check(&record.binding).unwrap(); // original format-5 digest tuple
+        restored.effective().unwrap(); // original registry-2 interpretation
+        assert!(!dir.path().join(BACKUP).exists());
+    }
+    #[test]
+    fn explicit_auto_and_pin() {
+        let explicit = old(registry::Values::from([("window.decorations".into(), "auto".into())]));
+        let (next, report) = plan(explicit.clone(), &text(&explicit)).unwrap();
+        assert_eq!(next.values["window.decorations"], "auto");
+        assert_eq!(report["entries"], json!([]));
+        let absent = old(registry::Values::new());
+        let mut table = t::declared();
+        table[0].defaults[0].policy = t::Policy::Pin;
+        let (next, report) = plan_with(absent.clone(), &text(&absent), 3, &table).unwrap();
+        assert_eq!(next.values["window.decorations"], "auto");
+        assert_eq!(report["entries"][0]["code"], "pinned");
+        assert_eq!(absent.resolve().unwrap().0, next.resolve().unwrap().0);
+    }
+    #[test]
+    fn corruption_and_missing_transition_refused() {
+        let mut record = old(registry::Values::new());
+        assert!(plan_with(record.clone(), &text(&record), 3, &[]).is_err());
+        record.values.insert("window.decorations".into(), "ssd".into());
+        assert!(plan(record.clone(), &text(&record)).unwrap_err().to_string().contains("content digest"));
+        record.seal().unwrap(); // content-valid, unexplained effective mismatch
+        assert!(plan(record.clone(), &text(&record)).unwrap_err().to_string().contains("do not explain"));
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), &record);
+        assert!(Store::open(dir.path(), &record.binding).is_err());
+    }
+    #[test]
+    fn newer_registry_is_fenced_before_restore() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = Accepted::initial(old(registry::Values::new()).binding, registry::Values::new()).unwrap();
+        record.registry_version = 4;
+        record.seal().unwrap();
+        std::fs::write(dir.path().join(PRIMARY), encode(&record).unwrap()).unwrap();
+        let error = Store::open(dir.path(), &record.binding).err().unwrap().to_string();
+        assert!(error.contains("registry 4") && error.contains("registry 3"), "{error}");
+    }
+    #[test]
+    fn two_steps_remap_retire_and_sources_untouched() {
+        let mut table = t::declared();
+        table.push(t::Transition { from: 3, defaults: vec![], remaps: vec![t::Remap {
+            key: "window.decorations", old: "auto".into(), new: "ssd".into(),
+        }], retired: vec!["apps.example.scheme"] });
+        let record = old(registry::Values::from([
+            ("window.decorations".into(), "auto".into()),
+            ("apps.example.scheme".into(), "breeze".into()),
+        ]));
+        let (next, report) = plan_with(record.clone(), &text(&record), 4, &table).unwrap();
+        assert_eq!(next.registry_version, 4);
+        assert_eq!(next.values["window.decorations"], "ssd");
+        assert!(!next.values.contains_key("apps.example.scheme"));
+        assert_eq!(report["entries"][0]["code"], settings::migrate::REPLACED);
+        assert_eq!(report["entries"][1]["code"], settings::migrate::RETIRED);
+        assert_eq!(next.embedded_source, record.embedded_source);
+        assert_eq!(next.values.get("appearance.source"), record.values.get("appearance.source"));
+    }
+}

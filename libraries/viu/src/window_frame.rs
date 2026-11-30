@@ -114,7 +114,7 @@ pub fn is_client(settings: &Value) -> bool {
         settings["window.decorations"]
             .as_str()
             .and_then(design::RequestedDecorations::from_name),
-        design::RequestedDecorations::Auto,
+        design::RequestedDecorations::default(),
         design::ActionsPlace::resolve(settings["window.actions_place"].as_str().unwrap_or("row")),
     )
     .mode
@@ -308,7 +308,7 @@ impl WindowFrame {
         );
         let resolved = design::decorations::resolve_with_actions(
             requested,
-            design::RequestedDecorations::Auto,
+            design::RequestedDecorations::default(),
             actions,
         );
         self.client = resolved.mode == design::Decorations::Client;

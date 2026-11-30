@@ -95,6 +95,7 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     let mut accepted = Accepted {
         schema: SCHEMA,
         format: FORMAT,
+        registry_version: registry::REGISTRY_VERSION,
         binding: record.binding,
         incarnation: record.incarnation,
         revision,
@@ -113,6 +114,7 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
         schema: 1,
         from_format,
         to_format: FORMAT,
+        registry_version: registry::REGISTRY_VERSION,
         source_digest,
         old_content_digest: record.content_digest,
         new_content_digest: accepted.content_digest.clone(),

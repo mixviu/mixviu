@@ -5,6 +5,7 @@ pub mod contract;
 pub mod downgrade;
 pub mod format4;
 pub mod migration;
+pub mod registry_migration;
 pub mod mirror;
 pub mod mirroring;
 pub mod publication;

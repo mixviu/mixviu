@@ -25,6 +25,7 @@ pub const CACHE: &str = "mirror.conf.mix";
 pub struct Cache {
     pub schema: u32,
     pub format: u32,
+    pub registry_version: u32,
     /// The binding the mirror answers for: the authority's.
     pub binding: Binding,
     /// The node whose settingsd is the authority.
@@ -55,6 +56,7 @@ impl Cache {
         let mut cache = Self {
             schema: SCHEMA,
             format: FORMAT,
+            registry_version: accepted.registry_version,
             binding: accepted.binding.clone(),
             authority: authority.into(),
             incarnation: accepted.incarnation.clone(),
@@ -81,7 +83,7 @@ impl Cache {
                 &self.embedded_source,
                 &self.effective_digest,
             ),
-            self.format,
+            self.format, self.registry_version,
         ))?)
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
@@ -94,6 +96,7 @@ impl Cache {
         let mut accepted = Accepted {
             schema: self.schema,
             format: self.format,
+            registry_version: self.registry_version,
             binding: self.binding.clone(),
             incarnation: self.incarnation.clone(),
             revision: self.revision,
@@ -112,6 +115,7 @@ impl Cache {
     /// authority, including the interpretation.
     pub fn check(&self, binding: &Binding, authority: &str) -> anyhow::Result<()> {
         anyhow::ensure!(self.schema == SCHEMA, "unsupported cache schema");
+        anyhow::ensure!(self.registry_version == settings::registry::REGISTRY_VERSION, "cache registry version differs from this binary");
         anyhow::ensure!(
             self.format == FORMAT,
             "cache format {} is not {FORMAT}",

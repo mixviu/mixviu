@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 /// [`Values`], registry-validated and never at their defaults; a record of
 /// an older format is verified against its own seal, then migrated on open
 /// ([`crate::migration`]), with the old record kept beside it.
-pub const FORMAT: u32 = 5;
+pub const FORMAT: u32 = 6;
+fn registry_two() -> u32 { 2 }
 
 pub(crate) const PRIMARY: &str = "desktop.conf.mix";
 pub(crate) const BACKUP: &str = "desktop.previous.conf.mix";
@@ -34,6 +35,8 @@ pub struct Accepted {
     pub schema: u32,
     /// The sealed record's format ([`FORMAT`]).
     pub format: u32,
+    #[serde(default = "registry_two")]
+    pub registry_version: u32,
     pub binding: Binding,
     pub incarnation: String,
     pub revision: Revision,
@@ -51,6 +54,7 @@ impl Accepted {
         let mut accepted = Self {
             schema: SCHEMA,
             format: FORMAT,
+            registry_version: registry::REGISTRY_VERSION,
             binding,
             incarnation: uuid::Uuid::now_v7().to_string(),
             revision: Revision(1),
@@ -67,7 +71,7 @@ impl Accepted {
         Ok(accepted)
     }
     fn digest(&self) -> anyhow::Result<String> {
-        Ok(settings::digest(&(
+        let legacy = (
             (
                 &self.schema,
                 &self.binding,
@@ -80,7 +84,9 @@ impl Accepted {
                 &self.receipts,
             ),
             self.format,
-        ))?)
+        );
+        Ok(if self.format == 5 { settings::digest(&legacy)? }
+            else { settings::digest(&(legacy, self.registry_version))? })
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
         self.content_digest = self.digest()?;
@@ -90,7 +96,12 @@ impl Accepted {
     pub fn resolve(
         &self,
     ) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
-        let effective = resolve::values::resolve(&self.values, &self.embedded_source)
+        let effective = if self.registry_version < registry::REGISTRY_VERSION {
+            let table = registry::transitions::declared();
+            let steps = registry::transitions::chain(self.registry_version, registry::REGISTRY_VERSION, &table)
+                .map_err(anyhow::Error::msg)?;
+            resolve::values::resolve_interpreted(&registry::transitions::historical(&self.values, &steps), &self.embedded_source)
+        } else { resolve::values::resolve(&self.values, &self.embedded_source) }
             .map_err(|e| anyhow::anyhow!("accepted interpretation unsupported: {e:?}"))?;
         let accents = resolve::accents_of(&effective);
         Ok((effective, accents))
@@ -112,9 +123,13 @@ impl Accepted {
         Ok((effective, accents))
     }
     pub fn check(&self, binding: &Binding) -> anyhow::Result<()> {
+        anyhow::ensure!(self.registry_version <= registry::REGISTRY_VERSION,
+            "accepted registry {} is newer than supported registry {}", self.registry_version, registry::REGISTRY_VERSION);
+        anyhow::ensure!(self.format != 5 || self.registry_version == 2,
+            "format 5 requires registry 2");
         anyhow::ensure!(self.schema == SCHEMA, "unsupported accepted schema");
         anyhow::ensure!(
-            self.format == FORMAT,
+            self.format == 5 || self.format == FORMAT,
             "accepted format {} is not {FORMAT}",
             self.format
         );
@@ -275,7 +290,7 @@ impl Stored {
             "accepted format {} is newer than {FORMAT}",
             header.format
         );
-        Ok(if header.format == FORMAT {
+        Ok(if header.format >= 5 {
             Self::Current(strict::from_str::<Accepted>(text)?.canonical())
         } else {
             Self::Format4(Box::new(strict::from_str(text)?))
@@ -311,7 +326,7 @@ impl Stored {
     /// whose digest the migration receipt carries.
     pub fn servable(self, text: &str) -> anyhow::Result<Accepted> {
         let accepted = match self {
-            Self::Current(record) => record,
+            Self::Current(record) => crate::registry_migration::plan(record, text)?.0,
             Self::Format4(record) => crate::migration::plan(*record, text)?.accepted,
         };
         accepted.effective()?;
@@ -499,6 +514,8 @@ impl Store {
             binding: Binding,
             #[serde(default)]
             format: Option<u32>,
+            #[serde(default = "registry_two")]
+            registry_version: u32,
         }
         if let Ok(text) = text
             && let Ok(header) = strict::from_str::<Header>(text)
@@ -506,6 +523,8 @@ impl Store {
             if header.schema != SCHEMA || &header.binding != binding {
                 anyhow::bail!("unsupported schema or wrong stored binding");
             }
+            anyhow::ensure!(header.registry_version <= registry::REGISTRY_VERSION,
+                "accepted registry {} is newer than supported registry {}", header.registry_version, registry::REGISTRY_VERSION);
             // A newer record is a binary to upgrade, never a backup to restore.
             if let Some(format) = header.format
                 && format > FORMAT
@@ -525,7 +544,12 @@ impl Store {
             Ok(Stored::Current(data)) => {
                 // An intact accepted document may require a newer compiler or
                 // migration. Semantic refusal must preserve it, not roll back.
-                data.effective()?;
+                let old = data.format != FORMAT || data.registry_version != registry::REGISTRY_VERSION;
+                let data = if old {
+                    let data = crate::registry_migration::on_open(&store, data, text.expect("parsed text"))?;
+                    store.migrated = true;
+                    data
+                } else { data.effective()?; data };
                 Ok((store, data))
             }
             Ok(Stored::Format4(record)) => {

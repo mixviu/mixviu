@@ -147,6 +147,16 @@ pub fn resolve(
     embedded_source: &str,
 ) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     registry::validate(values)?;
+    resolve_interpreted(values, embedded_source)
+}
+
+/// Historical seal verification only: values already authenticated by the
+/// content seal, with historical defaults filled by the transition table.
+/// Unlike normal resolution these may explicitly equal today's defaults.
+pub fn resolve_interpreted(
+    values: &Values,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     let look = Look::of(values);
     let appearance = &look.appearance;
     let (mode, mode_from) = effective_mode(&appearance.mode, &look.state).map_err(|e| vec![e])?;
