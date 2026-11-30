@@ -70,13 +70,14 @@ struct Harness {
 impl Drop for Harness {
     fn drop(&mut self) {
         kill_group(self.child.id());
-        if let Ok(pid) = fs::read_to_string(self.root.path().join("managed.pid")) {
-            if let Ok(pid) = pid.trim().parse() {
-                kill_group(pid);
-            }
+        if let Ok(pid) = fs::read_to_string(self.root.path().join("managed.pid"))
+            && let Ok(pid) = pid.trim().parse()
+        {
+            kill_group(pid);
         }
-        if let Ok(bytes) = fs::read(self.root.path().join("children.json")) {
-            if let Ok(children) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if let Ok(bytes) = fs::read(self.root.path().join("children.json"))
+            && let Ok(children) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        {
                 for pid in children
                     .as_object()
                     .into_iter()
@@ -86,7 +87,6 @@ impl Drop for Harness {
                         kill_group(pid as u32);
                     }
                 }
-            }
         }
         let _ = self.child.wait();
         // private_bus.mix owns the detached broker and verifies its recorded
@@ -174,7 +174,7 @@ fn run_case(case: &str) {
             for pid in children.as_object().unwrap().values() {
                 let path = format!("/proc/{}/stat", pid.as_u64().unwrap());
                 while fs::read_to_string(&path)
-                    .is_ok_and(|s| !s.split(") ").nth(1).is_some_and(|s| s.starts_with('Z')))
+                    .is_ok_and(|s| s.split(") ").nth(1).is_none_or(|s| !s.starts_with('Z')))
                 {
                     assert!(Instant::now() < until, "timeout leaked {path}");
                     thread::sleep(Duration::from_millis(10));
