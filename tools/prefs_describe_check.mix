@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focused CBC verification; this is not a PR gate.
+fn check($argv,$options)
+  $r=run_argv($argv,merge({timeout:1800,max_output:16000000,stderr:"stdout"},$options))
+  print($r.stdout)
+  print({argv:$argv,child_rc:$r.exit_code})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+if contains(args(),"--fmt") then
+  check(["cargo","fmt","-p","design","-p","lib-viu"],{})
+  print(run_argv_must(["git","diff"]))
+  print(run_argv(["git","checkout","-q","--","."]))
+  exit(0)
+end
+check(["cargo","test","--locked","-p","lib-viu","--test","prefs_parity","--","--nocapture"],{})
+for $path in glob("apps/prefs/*-test.mix")
+  check(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:{MIX_TEST_VIU_APP_SCRIPT:realpath($path)}})
+end
+-- Restore the old private-default pattern and prove the defaults oracle rejects it.
+$path="apps/prefs/look.mix";$source=read_file($path)
+try
+  write_file($path,replace($source,"  return $out\nend\nfn expected",'  $defaults={scheme:"stale-private-default"}
+  $out.scheme=$defaults.scheme
+  return $out
+end
+fn expected'))
+  $r=run_argv(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{timeout:120,max_output:16000000,stderr:"stdout",env:{MIX_TEST_VIU_APP_SCRIPT:realpath("apps/prefs/describe-test.mix")}})
+  print($r.stdout);print({negative_control_child_rc:$r.exit_code})
+  if $r.exit_code==0 or not contains($r.stdout,"differs from describe") then raise("CONTROL","Stale default was not rejected by the defaults oracle") end
+finally
+  write_file($path,$source)
+end
+check(["cargo","clippy","--locked","-p","design","-p","lib-viu","--all-targets"],{})
+check(["mix","tools/foreign_gate.mix"],{})
+check(["cargo","test","--locked","-p","design","-p","lib-viu","--all-targets"],{})
