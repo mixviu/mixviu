@@ -156,6 +156,10 @@ impl Accepted {
         Ok(())
     }
     pub fn check(&self, binding: &Binding) -> anyhow::Result<()> {
+        self.check_content(binding)?;
+        self.check_interpretation_fields()
+    }
+    fn check_content(&self, binding: &Binding) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.registry_version <= registry::REGISTRY_VERSION,
             "accepted registry {} is newer than supported registry {}",
@@ -181,7 +185,6 @@ impl Accepted {
             self.content_digest == self.digest()?,
             "accepted content digest mismatch"
         );
-        self.check_interpretation_fields()?;
         check_lineage(
             binding,
             &self.incarnation,
@@ -597,7 +600,10 @@ impl Store {
             .map_err(anyhow::Error::from)
             .and_then(Stored::parse)
             .and_then(|data| {
-                data.check(binding)?;
+                match &data {
+                    Stored::Current(record) => record.check_content(binding)?,
+                    Stored::Format4(record) => record.check(binding)?,
+                }
                 Ok(data)
             }) {
             Ok(Stored::Current(data)) => {
