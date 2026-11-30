@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Total comparison of sealed effective maps against declared additions.
+use crate::Effective;
 use design::transitions::{Operation, Transition};
 use serde_json::{Value, json};
-use crate::Effective;
 use std::collections::BTreeMap;
 
 pub fn compare(
@@ -13,7 +13,9 @@ pub fn compare(
 ) -> Result<Vec<Value>, String> {
     for context in before.keys().chain(after.keys()) {
         if !before.contains_key(context) || !after.contains_key(context) {
-            return Err(format!("source {source}: context {context} role <context> changed"));
+            return Err(format!(
+                "source {source}: context {context} role <context> changed"
+            ));
         }
     }
     let mut entries = Vec::new();
@@ -24,7 +26,9 @@ pub fn compare(
             for Operation::Add { map, role } in &step.operations {
                 let path = format!("/design/{map}/{role}");
                 if old.pointer(&path).is_some() {
-                    return Err(format!("source {source}: context {context} role design.{map}.{role}: Add over existing role"));
+                    return Err(format!(
+                        "source {source}: context {context} role design.{map}.{role}: Add over existing role"
+                    ));
                 }
                 let value = new["design"][*map]
                     .as_object_mut()
@@ -35,7 +39,9 @@ pub fn compare(
             }
         }
         if let Some(path) = difference(&old, &new, "") {
-            return Err(format!("source {source}: context {context} role {path}: declared transitions do not explain difference"));
+            return Err(format!(
+                "source {source}: context {context} role {path}: declared transitions do not explain difference"
+            ));
         }
     }
     Ok(entries)
@@ -79,18 +85,55 @@ mod tests {
     use super::*;
     #[test]
     fn total_add_comparison_names_offenders_and_records_inert() {
-        let old = crate::resolve::values::resolve_interpreted(&Default::default(), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
-        let step = Transition { from: 1, operations: vec![Operation::Add { map: "non_text", role: "window_border" }] };
+        let old = crate::resolve::values::resolve_interpreted(
+            &Default::default(),
+            crate::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        let step = Transition {
+            from: 1,
+            operations: vec![Operation::Add {
+                map: "non_text",
+                role: "window_border",
+            }],
+        };
         let mut new = old.clone();
-        for value in new.values_mut() { value.design.non_text.insert("window_border".into(), [0.5;4]); }
-        assert_eq!(compare(&old, &new, &[&step], "example").unwrap().len(), old.len());
-        assert!(compare(&old, &new, &[], "example").unwrap_err().contains("window_border"));
-        assert!(compare(&new, &new, &[&step], "example").unwrap_err().contains("Add over existing"));
-        assert!(compare(&old, &old, &[&step], "example").unwrap().iter().all(|e| e["status"] == "inert"));
+        for value in new.values_mut() {
+            value
+                .design
+                .non_text
+                .insert("window_border".into(), [0.5; 4]);
+        }
+        assert_eq!(
+            compare(&old, &new, &[&step], "example").unwrap().len(),
+            old.len()
+        );
+        assert!(
+            compare(&old, &new, &[], "example")
+                .unwrap_err()
+                .contains("window_border")
+        );
+        assert!(
+            compare(&new, &new, &[&step], "example")
+                .unwrap_err()
+                .contains("Add over existing")
+        );
+        assert!(
+            compare(&old, &old, &[&step], "example")
+                .unwrap()
+                .iter()
+                .all(|e| e["status"] == "inert")
+        );
         new.get_mut("desktop").unwrap().decorations = "changed".into();
         let error = compare(&old, &new, &[&step], "example").unwrap_err();
-        assert!(error.contains("example") && error.contains("desktop") && error.contains("decorations"));
+        assert!(
+            error.contains("example") && error.contains("desktop") && error.contains("decorations")
+        );
         new.remove("desktop");
-        assert!(compare(&old, &new, &[&step], "example").unwrap_err().contains("<context>"));
+        assert!(
+            compare(&old, &new, &[&step], "example")
+                .unwrap_err()
+                .contains("<context>")
+        );
     }
 }
