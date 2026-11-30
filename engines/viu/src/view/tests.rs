@@ -14,6 +14,30 @@ use super::*;
 use crate::templates::PreparedLists;
 
 #[test]
+fn list_row_press_routes_once_in_both_renderers() {
+    let source = "---\nscene: 1\nname: press\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"One\"]}],row:\"item\",row_height:28,on_click:\"choose\"}\nitem:{widget:\"row\",activate_on_press:true,children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
+    for library in [false, true] {
+        let mut native = SceneUi::new(content(source, None, false));
+        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        native.setup(&ctx);
+        for frame in 0..3 {
+            let pos = egui::pos2(10., 10.);
+            let mut raw = egui::RawInput { time:Some(frame as f64), screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(300.,200.))), ..Default::default() };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            if frame > 0 { raw.events.push(egui::Event::PointerButton {pos, pressed:frame==1, button:egui::PointerButton::Primary,modifiers:egui::Modifiers::NONE}); }
+            let mut events = Vec::new();
+            ctx.run_ui(raw, |ui| {
+                if library { events.extend(view.show(ui).into_iter().map(|e|(e.command,e.body))); }
+                else { let mut messages=Vec::new(); native.show(ui,&mut messages); events.extend(messages.iter().filter_map(event_of).map(|(_,c,b)|(c.to_owned(),b))); }
+            }).drop_without_applying_deltas();
+            assert_eq!(events.len(), usize::from(frame==1), "library={library} frame={frame}: {events:?}");
+            if frame==1 { assert_eq!(events[0].0,"choose"); assert_eq!(events[0].1["item"]["id"],"one"); assert_eq!(events[0].1["activation"],"pointer"); }
+        }
+    }
+}
+
+#[test]
 fn furniture_static_offset_and_subtree_opacity_snap_when_disabled() {
     for reduced in [false, true] {
         let source = |offset, opacity| {
@@ -1274,7 +1298,7 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../share/scenes/lib/popup-menu-test.mix");
-    let out = std::process::Command::new("mix")
+    let out = std::process::Command::new(std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "mix".into()))
         .arg(path)
         .output()
         .unwrap();

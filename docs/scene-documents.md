@@ -546,9 +546,9 @@ when the node leaves. Disabled/reduced motion snaps to the target. Finished
 tracks request no further repaint. The compound stat and caption stay in Mix.
 
 Rows accept `activate_on_press: true` to activate `on_click` on pointer press;
-keyboard activation still uses the click route. Optional `on_hover` emits a
+keyboard activation still uses the click route. Optional `on_leave` emits on pointer exit; `on_hover` emits a
 command on pointer entry, suppressed during a drag; release after drag-over
-requires leaving and re-entering. Columns do not accept these two ports.
+requires leaving and re-entering. Columns do not accept these three ports.
 A root `enter: "menu"` or `enter: {preset:"menu"}` opts list-row entrances
 and exits into the shared menu token. Set root `exit: "menu"` for the root
 exit too. The token uses 80 ms EaseOut entrance and 80 ms EaseIn exit; reduced

@@ -872,6 +872,7 @@ impl SceneView {
             node.ports.get("transition"),
             enabled,
         );
+        // Scene documents use the conventional root node id.
         let inherited_motion = self
             .tree
             .nodes
@@ -1751,14 +1752,20 @@ impl SceneView {
                         {
                             let hit = ui.interact(response.rect, response.id.with("click"), Sense::click());
                             let on_press = node.ports.get("activate_on_press") == Some(&Value::Bool(true));
-                            if (on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed()))
+                            let pointer_press = on_press && hit.hovered() && ui.input(|i| i.pointer.primary_pressed());
+                            if pointer_press
                                 || (hit.clicked() && (!on_press || !ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)))) {
                                 let start = events.len();
                                 route_event(&self.tree.name, id, node, route, events);
-                                if on_press && ui.input(|i| i.pointer.primary_pressed()) {
+                                if pointer_press {
                                     for event in &mut events[start..] { event.body["activation"] = json!("pointer"); }
                                 }
                             }
+                            let body = |kind| {
+                                let mut body = json!({"scene":self.tree.name,"node":route.map_or(id, |(id,_,_)| id),"kind":kind});
+                                if let Some((_,_,item)) = route { body["item"] = item.clone(); }
+                                body
+                            };
                             let hover_id = hit.id.with("hover-enter");
                             // Remember drag-over: releasing on a title must not
                             // switch menus until the pointer leaves and re-enters.
@@ -1770,10 +1777,10 @@ impl SceneView {
                                 was
                             });
                             if was && !hit.hovered() && let Some(command) = node.ports.get("on_leave").and_then(Value::as_str) {
-                                events.push(Event { command: command.into(), body: json!({"scene":self.tree.name,"node":id,"kind":"leave"}) });
+                                events.push(Event { command: command.into(), body: body("leave") });
                             }
                             if hit.hovered() && !was && !ui.input(|i| i.pointer.any_down()) && let Some(command) = node.ports.get("on_hover").and_then(Value::as_str) {
-                                events.push(Event { command: command.into(), body: json!({"scene":self.tree.name,"node":id,"kind":"hover"}) });
+                                events.push(Event { command: command.into(), body: body("hover") });
                             }
                         }
                     }

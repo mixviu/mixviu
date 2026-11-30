@@ -153,8 +153,8 @@ fn routed(
     kind: &str,
     pointer: bool,
 ) -> Option<SceneMessage> {
-    let command = node.ports.get(port)?.as_str()?.to_owned();
     let route = route_of(scene, item, node);
+    let command = if port == "on_click" { route.click.clone()? } else { node.ports.get(port)?.as_str()?.to_owned() };
     let mut body = json!({"scene":route.scene,"node":route.node,"kind":kind});
     if let Some(item) = &route.item {
         body["item"] = item.clone();
@@ -266,6 +266,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
             node.ports.get("transition"),
             motion_enabled,
         );
+        // Scene documents use the conventional root node id.
         let inherited_motion = scene
             .content
             .tree
@@ -358,17 +359,20 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         );
                         let on_press =
                             node.ports.get("activate_on_press") == Some(&Value::Bool(true));
+                        let press_key = id.with("press-emitted");
+                        let released = ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
+                        let suppress = released && ui.ctx().data_mut(|d| d.remove_temp::<bool>(press_key)).unwrap_or(false);
                         if on_press
                             && response.hovered()
                             && ui.input(|i| i.pointer.primary_pressed())
                         {
-                            emit.extend(routed(scene, item, &node, "on_click", "click", true));
+                            if let Some(event) = routed(scene, item, &node, "on_click", "click", true) {
+                                emit.push(event);
+                                ui.ctx().data_mut(|d| d.insert_temp(press_key, true));
+                            }
                         } else if clickable
                             && response.clicked()
-                            && (!on_press
-                                || !ui.input(|i| {
-                                    i.pointer.button_released(egui::PointerButton::Primary)
-                                }))
+                            && !suppress
                         {
                             emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                         }

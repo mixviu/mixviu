@@ -44,15 +44,23 @@ $left=leave_popup("apps_btn")
 $hover=hover_popup("apps_btn",$rpc)
 $press=press_popup("launcher",$pointer,$rpc)
 check(json_parse(read_file($path)).open==nil)
+for $open in [nil,"calendar","launcher"]
+ write_file($path,json_encode({open:$open,early:false}))
+ $hover=hover_popup("apps_btn",$rpc)
+ $key=press_popup("launcher",{node:"apps_btn"},$rpc)
+ $press=press_popup("launcher",$pointer,$rpc)
+ check(json_parse(read_file($path)).open==($open==nil ? nil : "launcher"))
+end
 print("PASS hover/press both orderings, click-repeat, leave and keyboard toggle")
 '
 try
  $source=read_file($root.."/share/scenes/topbar/behaviour.mix")
+ if not contains($source,"-- Popup table:") or not contains($source,"-- Launch buttons:") then raise("POPUP_TEST","popup fixture markers missing") end
  $body=split_once(split_once($source,"-- Popup table:")[1],"-- Launch buttons:")[0]
  $prefix="$menus=require("..json_encode($root.."/share/scenes/lib/popup-menu.mix")..")\n$r=require("..json_encode($root.."/share/scenes/lib/runtime.mix")..")\n$ctx={loader:\"scenes\"}\n-- Popup table:"
 
  write_file($tmp.."/behaviour.mix",$prefix..$body..$cases)
- $result=run_argv(["mix",$tmp.."/behaviour.mix"],{timeout:30})
+ $result=run_argv([env("MIX_TEST_MIX_EXE","mix"),$tmp.."/behaviour.mix"],{timeout:15})
  print($result.stdout..$result.stderr)
  check($result.ok)
 finally

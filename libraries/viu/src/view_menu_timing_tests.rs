@@ -134,87 +134,33 @@ fn topbar_input_timing_probe() {
     let source = include_str!("../../../share/scenes/topbar/scene.mix");
     let mut model = scene::parse(source).unwrap().model.unwrap();
     for item in model.as_object_mut().unwrap().values_mut() {
-        if item.get("icon").is_some() {
-            item["icon"] = json!("icon:menu");
-        }
+        if item.get("icon").is_some() { item["icon"] = json!("icon:menu"); }
     }
     let mut view = SceneView::with_model(source, model).unwrap();
     let ctx = egui::Context::default();
-    for t in [0., 0.1] {
-        ctx.run_ui(input(t, None), |ui| {
-            view.show(ui);
-        })
-        .drop_without_applying_deltas();
-    }
-    let at = view.geometry["apps_btn"].center();
-    for (t, pressed) in [(1., true), (1.1, false)] {
-        let mut events = Vec::new();
-        ctx.run_ui(input(t, Some((at, Some(pressed)))), |ui| {
-            events = view.show(ui);
-        })
-        .drop_without_applying_deltas();
-        assert_eq!(
-            events
-                .iter()
-                .any(|e| e.command == "apps" && e.body["activation"] == "pointer"),
-            pressed
-        );
-    }
-    let at = view.geometry["clock"].center();
-    let mut events = Vec::new();
-    ctx.run_ui(input(1.2, Some((at, None))), |ui| {
-        events = view.show(ui);
-    })
-    .drop_without_applying_deltas();
-    assert!(
+    for t in [0., 0.1] { ctx.run_ui(input(t,None), |ui| {view.show(ui);}).drop_without_applying_deltas(); }
+    let [apps,clock,term] = ["apps_btn","clock","term_btn"].map(|id|view.geometry[id].center());
+    let mut frame = |raw| {
+        let mut events=Vec::new();
+        ctx.run_ui(raw, |ui| events=view.show(ui)).drop_without_applying_deltas();
         events
-            .iter()
-            .any(|e| e.command == "popup_hover" && e.body["node"] == "clock")
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| e.command == "popup_leave" && e.body["node"] == "apps_btn")
-    );
-    ctx.run_ui(input(1.3, Some((at, None))), |ui| {
-        events = view.show(ui);
-    })
-    .drop_without_applying_deltas();
-    assert!(
-        !events.iter().any(|e| e.command == "popup_hover"),
-        "one hover-enter, no repeated requests"
-    );
-    let at = view.geometry["term_btn"].center();
-    for (t, pressed) in [(1.4, true), (1.5, false)] {
-        ctx.run_ui(input(t, Some((at, Some(pressed)))), |ui| {
-            events = view.show(ui);
-        })
-        .drop_without_applying_deltas();
-        assert_eq!(
-            events.iter().any(|e| e.command == "term"),
-            !pressed,
-            "launch buttons remain click-only"
-        );
+    };
+    for (t,pressed) in [(1.,true),(1.1,false)] {
+        let events=frame(input(t,Some((apps,Some(pressed)))));
+        assert_eq!(events.iter().filter(|e|e.command=="apps").count(),usize::from(pressed));
+        if pressed { assert_eq!(events.iter().find(|e|e.command=="apps").unwrap().body["activation"],"pointer"); }
     }
-    for (t, key) in [(1.6, egui::Key::Tab), (1.7, egui::Key::Space)] {
-        let mut raw = input(t, None);
-        raw.events.push(egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::default(),
-        });
-        ctx.run_ui(raw, |ui| {
-            events = view.show(ui);
-        })
-        .drop_without_applying_deltas();
-        if key == egui::Key::Space {
-            assert!(
-                !events.is_empty(),
-                "keyboard activation retains the click path"
-            );
-        }
+    let events=frame(input(1.2,Some((clock,None))));
+    for (command,node) in [("popup_hover","clock"),("popup_leave","apps_btn")] { assert!(events.iter().any(|e|e.command==command && e.body["node"]==node)); }
+    assert!(!frame(input(1.3,Some((clock,None)))).iter().any(|e|e.command=="popup_hover"));
+    for (t,pressed) in [(1.4,true),(1.5,false)] {
+        assert_eq!(frame(input(t,Some((term,Some(pressed))))).iter().any(|e|e.command=="term"),!pressed);
+    }
+    for (t,key) in [(1.6,egui::Key::Tab),(1.7,egui::Key::Space)] {
+        let mut raw=input(t,None);
+        raw.events.push(egui::Event::Key {key,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::default()});
+        let events=frame(raw);
+        if key==egui::Key::Space { assert!(!events.is_empty(),"keyboard keeps click route"); }
     }
 }
 

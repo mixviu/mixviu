@@ -3090,6 +3090,11 @@ fn request($s, $command, $args)
       $s = drive_popups($s)
     elif contains(["open", "close", "toggle"], $command) then
       if not $e.enabled then fail("SCENES_DISABLED", "scene is disabled", {name:$name}) end
+      -- Confirming an already desired popup must not restart its page/mode lifecycle.
+      if $command == "open" and $s.open == $name then
+        $s.response = {name:$name, open:true, pending:$e.pending}
+        return $s
+      end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
       -- Snapshot before saving the page/mode we will later restore.
       $snapshot = $s.io.rpc($s.host, "shell.props.get", {})

@@ -548,6 +548,13 @@ try
   $s = panel_notice($s, {generation:1, revision:1, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"hidden", visible:false}}})
   $s = panel_notice($s, {generation:1, revision:2, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"pinned", visible:true}}})
   check(not $s.scenes.example.pending, "applied notification completes open")
+  $mark = log_mark()
+  $s = $l.request($s, "open", {name:"example"})
+  check($s.open == "example" and not $s.scenes.example.pending and $s.response.open, "same-name open has no pending blink")
+  check(len(since($mark, "shell.panel.page.set")) == 0 and len(since($mark, "shell.panel.mode")) == 0, "same-name open sends no page or mode commands")
+  $listed = $l.request($s, "list", {})
+  $row = filter($listed.response.scenes, fn($r) = $r.name == "example")[0]
+  check($row.name == "example" and $row.open == true and $row.pending == false, "real list rows expose visit classification fields")
   install_fixture($s.root, "second", false)
   write_file($s.root .. "/second/scene.mix", replace(fixture_source("second", "second"), "\"edge\":\"right\"", "\"edge\":\"left\""))
   $s = $l.rescan($s, false)
