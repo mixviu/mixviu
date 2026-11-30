@@ -156,7 +156,7 @@ fn lost_final()
   while monotonic() < $until
     $list = rpc("scenes", "scenes.list")
     $row = scene_row("retry")
-    if not $row.pending and $row.visible then
+    if not $row.pending and rpc("retry-host", "shell.props.get").panels.left.visible then
       check($list.panel_retry_reads > 0 and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound")
       $loss = rpc("retry-host", "fake.loss")
       check($loss.remaining == 0 and $loss.dropped > 0, "lost-final fault did not execute")
