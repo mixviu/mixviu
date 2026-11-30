@@ -24,10 +24,9 @@ fn menu_alpha(ctx: &egui::Context) -> u8 {
         for layer in layers {
             if let Some(list) = g.get(layer) {
                 for shape in list.all_entries() {
-                    let mut shape = shape.shape.clone();
-                    egui::epaint::shape_transform::adjust_colors(&mut shape, |c| {
-                        if *c != egui::Color32::PLACEHOLDER { alpha = alpha.max(c.a()); }
-                    });
+                    if let egui::Shape::Rect(rect) = &shape.shape {
+                        alpha = alpha.max(rect.fill.a());
+                    }
                 }
             }
         }

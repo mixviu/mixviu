@@ -538,13 +538,12 @@ fn email_accounts_are_one_array_leaf() {
 }
 
 #[test]
-fn an_empty_record_keeps_only_its_scheme() {
-    // The format-4 record always serialises `scheme` (model.rs), and today's
-    // default scheme is studio, not the v2 default mixos (§2.2): so the one
-    // value an empty record carries is that scheme, copied explicitly.
+fn an_empty_legacy_record_keeps_its_scheme_own_style_and_auto_decorations() {
     let m = migrated(&Desktop::default());
-    assert_eq!(m.values.len(), 1, "{:?}", m.values);
+    assert_eq!(m.values.len(), 3, "{:?}", m.values);
     assert_eq!(stored(&m, "appearance.scheme"), Some(&json!("studio")));
+    assert_eq!(stored(&m, "appearance.style"), Some(&json!("own")));
+    assert_eq!(stored(&m, "window.decorations"), Some(&json!("auto")));
     assert!(m.report.dropped.is_empty());
     assert!(m.report.changed.is_empty());
 }
@@ -962,7 +961,8 @@ fn v2_only_values_block_the_reverse_conversion() {
     }
     // A fresh v2 profile draws the derived scheme, which format 4 cannot.
     let fresh = reverse(&Values::new());
-    assert_eq!(fresh.blocking, vec!["appearance.scheme".to_owned()]);
+    // Format 4 cannot express mixos or Breeze with independent round radii.
+    assert_eq!(fresh.blocking, vec!["appearance.roundness".to_owned(), "appearance.scheme".to_owned()]);
     assert_eq!(fresh.desktop.appearance.scheme, "mixos");
     // Auto projects to the mode it resolves to.
     let auto = registry::apply(

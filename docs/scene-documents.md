@@ -1,5 +1,16 @@
 # Scene documents: P0 grammar and P1 reload
 
+A fresh v2 desktop uses the `mixos` colour scheme, dark mode, `breeze` style,
+`round` roundness and client-side decorations (`window.decorations: "csd"`).
+Roundness is an independent settings axis. `appearance.style: "own"` selects
+the scheme's own style; null resets the choice to Breeze. Explicit stored
+styles and `auto`/`ssd` decoration choices remain supported. Format-4 defaults
+stay frozen; migration carries a null style as `"own"`.
+
+Already-migrated v2 profiles that selected scheme-own style through Prefs have
+an absent style key, indistinguishable from never choosing. Those profiles now
+use Breeze. On X11, explicit CSD draws the app bar without a window menu or shadow.
+
 Design source admission and runtime context errors follow
 [Design validation timing](design-validation.md).
 

@@ -49,7 +49,7 @@ pub(super) const KEYS: &[K] = &[
     k(
         "appearance.style",
         Enum(&[
-            "own", "plain", "pro", "studio", "classic", "breeze", "adwaita",
+            "own", STYLES[0], STYLES[1], STYLES[2], STYLES[3], STYLES[4], STYLES[5],
         ]),
         D::Text("breeze"),
         LOOK,

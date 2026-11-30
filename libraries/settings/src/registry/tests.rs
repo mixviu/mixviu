@@ -385,7 +385,7 @@ fn names_and_defaults_agree_with_today_s_model_and_design() {
     assert_eq!(appearance::STYLES, styles.as_slice());
     let today = crate::model::Appearance::default();
     for (path, value) in [
-        ("window.decorations", &today.decorations),
+        ("window.decorations", &"csd".to_owned()),
         ("window.caption_side", &today.caption_side),
         ("window.style", &today.window_style),
         ("window.menu_style", &today.menu_style),
