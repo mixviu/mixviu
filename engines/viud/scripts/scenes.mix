@@ -9,7 +9,7 @@
 -- (SCENES_FIRST_RUN=0 disables it) and the unreadable-state write guard.
 $loader = require("lib/scenes.mix")
 $io = require("lib/scenes_io.mix")
-$io.panel_contract = $io.panel_contract()
+$io.panel_contract_spec = $io.panel_contract()
 $ROOT = env("SCENES_DIR", env("XDG_CONFIG_HOME", env("HOME") .. "/.config") .. "/mix/scenes")
 $TEMPLATES = $io.templates($0)
 export SCENES_LIB = env("SCENES_LIB", $TEMPLATES .. "/lib")
@@ -36,6 +36,7 @@ $state.upgrade_delays = $loader.upgrade_delays(env("MIX_VIUD_SCENES_UPGRADE_DELA
 $state.editor_diagnostics_armed = false
 $state.editor_activation_armed = false
 $state.editor_activation_seq = 0
+$state = $loader.panel_retry_reset($state)
 
 fn panel_progress($s)
   if not $loader.panel_pending($s) then
@@ -46,6 +47,8 @@ fn panel_progress($s)
   elif $s.panel_retry_armed != true and ($s.panel_retry_count ?? 0) < 3 then
     $s.panel_retry_armed = true
     $s.panel_retry_timer = timer_once(0.25, "panel-read")
+  elif ($s.panel_retry_count ?? 0) >= 3 then
+    $s.diagnostic = {error_code:"SCENES_RECOVERY_EXHAUSTED",message:"panel recovery retries exhausted",context:{command:"shell.props.get"}}
   end
   return $loader.changed($s)
 end
@@ -54,7 +57,7 @@ on timer.tick
   if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
   $state.panel_retry_timer = nil
   $state.panel_retry_armed = false
-  if not $loader.panel_pending($state) then return end
+  if not $loader.panel_pending($state) then $state = panel_progress($state); return end
   $state.panel_retry_count = ($state.panel_retry_count ?? 0) + 1
   $state.panel_retry_reads = ($state.panel_retry_reads ?? 0) + 1
   try
