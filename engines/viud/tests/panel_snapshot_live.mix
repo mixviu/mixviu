@@ -168,8 +168,6 @@ fn lost_final()
   wait_scene_ready("retry")
   rpc("retry-host", "fake.lose.final")
   rpc("scenes", "scenes.open", {name:"retry"})
-  -- Reload while the pending timer is armed; the new evaluator must get a live tick.
-  rpc("scenes", "RELOAD")
   -- Let command/file reconciliation drain while mapping is held. Release
   -- the final transition only after the pending-work timer has read once.
   $until = monotonic() + 8

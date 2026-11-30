@@ -78,15 +78,15 @@ impl Drop for Harness {
         if let Ok(bytes) = fs::read(self.root.path().join("children.json"))
             && let Ok(children) = serde_json::from_slice::<serde_json::Value>(&bytes)
         {
-                for pid in children
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|map| map.values())
-                {
-                    if let Some(pid) = pid.as_u64() {
-                        kill_group(pid as u32);
-                    }
+            for pid in children
+                .as_object()
+                .into_iter()
+                .flat_map(|map| map.values())
+            {
+                if let Some(pid) = pid.as_u64() {
+                    kill_group(pid as u32);
                 }
+            }
         }
         let _ = self.child.wait();
         // private_bus.mix owns the detached broker and verifies its recorded
@@ -170,9 +170,16 @@ fn run_case(case: &str) {
             )
             .unwrap();
             let managed: u64 = fs::read_to_string(harness.root.path().join("managed.pid"))
-                .unwrap().trim().parse().unwrap();
-            let mut pids: Vec<_> = children.as_object().unwrap().values()
-                .map(|pid| pid.as_u64().unwrap()).collect();
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut pids: Vec<_> = children
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|pid| pid.as_u64().unwrap())
+                .collect();
             pids.extend([managed, u64::from(harness.child.id())]);
             drop(harness);
             let until = Instant::now() + Duration::from_secs(5);
