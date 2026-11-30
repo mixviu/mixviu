@@ -133,6 +133,40 @@ fn wait_popup($name, $edge, $visible, $mode)
   end
   raise("PANEL_LIVE", "popup deadline " .. $name .. " " .. json_encode({row:$row,props:$props}))
 end
+fn lost_final()
+  global $vars
+  $templates = $root .. "/templates"
+  mkdir($templates .. "/retry", {parents:true})
+  write_file($templates .. "/panel-snapshot.json", read_file($repo .. "/share/scenes/panel-snapshot.json"))
+  write_file($templates .. "/retry/template.conf.mix", "schema: 1\nname: retry\ntitle: Retry\nrequires: []\n")
+  write_file($templates .. "/retry/scene.mix", "---\nscene: 1\nname: retry\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":400}\n---\n```mix\nroot: {widget: text, text: 'Retry probe'}\n```\n")
+  $vars.SCENES_TEMPLATES = $templates
+  $vars.SCENE_HOST = "retry-host"
+  start_child("retry-host", [$mix,"--serve",$repo .. "/engines/viud/tests/fixtures/scene-editor/fake_shell.mix","--name","retry-host"])
+  ready("retry-host", "shell.props.get")
+  start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes", "scenes.list")
+  rpc("scenes", "scenes.install", {template:"retry",enable:true})
+  wait_scene_ready("retry")
+  rpc("retry-host", "fake.lose.final")
+  -- The applied command loses its notice and all three immediate readbacks.
+  send "scenes" "scenes.open" body=json_encode({name:"retry"}) timeout=25
+  check($rc == 0, "lost-final open command failed " .. to_string($result))
+  $until = monotonic() + 8
+  while monotonic() < $until
+    $list = rpc("scenes", "scenes.list")
+    $row = scene_row("retry")
+    if not $row.pending and $row.visible then
+      check($list.panel_retry_reads > 0 and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound")
+      $loss = rpc("retry-host", "fake.loss")
+      check($loss.remaining == 0 and $loss.dropped > 0, "lost-final fault did not execute")
+      print("LOST_FINAL_RECOVERED " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
+      return
+    end
+    sleep(0.05)
+  end
+  raise("PANEL_LIVE", "lost final notice stayed pending " .. json_encode($list))
+end
 fn finish($code)
   global $closing
   $closing = true
@@ -164,12 +198,18 @@ end
 on snapshot.run async
   global $outcome
   try
+    if $config.case == "lost-final" then
+      lost_final()
+      $outcome.value = {ok:true}
+      return
+    end
     start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
     -- Independent host oracle runs before the loader and cannot be satisfied
     -- by loader retries. Every mutation must have a revisioned Bus hint.
+    if $config.case == "publication" then
     $source = "---\nscene: 1\nname: publication-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Publication probe'}\n```\n"
     host_trigger("shell.scene.load", {source:$source}, "page load")
     host_trigger("shell.scene.load", {source:replace($source,"publication-probe","publication-other")}, "second page load")
@@ -187,6 +227,9 @@ on snapshot.run async
     host_trigger("shell.scene.unload", {scene:"publication-other"}, "selected page unload")
     check(rpc("shell", "shell.props.get").panels.left.page == "scene-publication-probe", "unload did not select the rendered fallback")
     host_trigger("shell.scene.unload", {scene:"publication-probe"}, "last page unload")
+    $outcome.value = {ok:true}
+    return
+    end
     start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
     ready("scenes", "scenes.list")
     for $name in ["launcher", "calendar"]

@@ -55,6 +55,20 @@ impl Drop for Harness {
 
 #[test]
 fn real_loader_and_host_restore_panel_snapshots_without_retry() {
+    run_case("normal");
+}
+
+#[test]
+fn host_publishes_panel_changes_independently_of_loader_retries() {
+    run_case("publication");
+}
+
+#[test]
+fn loader_recovers_a_lost_final_notice_with_bounded_retry() {
+    run_case("lost-final");
+}
+
+fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
     let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
     let viud =
@@ -78,7 +92,7 @@ fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
-            "viud":viud,"viu":viu,"noded":noded,"settings":settings,"node":super::process::render_node()}).to_string())
+            "viud":viud,"viu":viu,"noded":noded,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let mut harness = Harness {
         child,
@@ -101,6 +115,8 @@ fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     let output = fs::read_to_string(&log).unwrap();
     println!("PANEL_SNAPSHOT_CHILD_STATUS={status}\n{output}");
     assert!(status.success(), "live harness failed: {output}");
-    assert!(output.contains("NATIVE_LAUNCHER_MAPPED"));
+    if case == "normal" {
+        assert!(output.contains("NATIVE_LAUNCHER_MAPPED"));
+    }
     assert!(output.contains("LIVE_RESULT {\"ok\":true}"));
 }

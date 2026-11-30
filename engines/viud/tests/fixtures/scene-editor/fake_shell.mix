@@ -18,6 +18,7 @@ $ME = serve_name() ?? "fakeshell"
 if $ME == "shell" then raise("FAKE_SHELL", "serve this fake under another name; shell.props.get is reserved for a citizen named shell") end
 $EDGES = ["left", "right", "top", "bottom"]
 $st = {generation:uuid(), revision:1, counter:0, published:"", scenes:{}, dialog:nil, panels:{}, refuse_writes:false, read_validations:0, write_validations:0}
+$loss = {remaining:0,drop:false,dropped:0}
 for each $edge in $EDGES
   $st.panels[$edge] = {edge:$edge,mapped:false,fraction:0,settings_owner:nil,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
 end
@@ -41,6 +42,7 @@ fn changed()
   if $view == $st.published then return end
   $st.published = $view
   $st.revision = $st.revision + 1
+  if $loss.drop then $loss.dropped = $loss.dropped + 1; return end
   publish($ME .. ".panel.changed", json_encode(snapshot()), {command:"shell.panel.changed"})
 end
 
@@ -174,6 +176,22 @@ on shell.props.get
   reply(0, json_encode(snapshot()))
 end
 
+-- A controlled lost-final-notice case: the command applies, its readbacks
+-- time out, and no later publication is available to wake the real loader.
+on fake.lose.final
+  $loss.remaining = 3
+  $loss.drop = true
+  reply(0, {armed:true})
+end
+on fake.loss
+  reply(0, $loss)
+end
+on shell.panel.state async
+  if $loss.remaining > 0 then
+    $loss.remaining = $loss.remaining - 1
+    sleep(6)
+  end
+end
 on shell.panel.state
   note("shell.panel.state")
   $p = $st.panels[req().edge]
