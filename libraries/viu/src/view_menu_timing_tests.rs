@@ -119,4 +119,3 @@ fn native_and_mix_menu_press_fade_and_hover_timing() {
         "menus must paint on press and finish by 80 ms (immediately with reduced motion)"
     );
 }
-
