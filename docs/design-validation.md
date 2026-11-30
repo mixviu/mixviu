@@ -78,3 +78,12 @@ the failing snapshot supplies its own digest, never the last accepted theme.
 File parsing, compilation and fallback attribution share one read. A path or a context name alone never
 identifies a cached validation result. Call and owner-stall deadlines are
 unchanged by this policy.
+
+Window activation uses the derived non-text role `window_border`. In OKLCH
+it keeps `ring` hue, halves chroma, and moves lightness 20% towards the
+resolved card (title bar) surface. This softens neutral tints too. It is
+opaque so the border has stable delivery; widget keyboard focus keeps
+`ring` and its existing 3:1 adjacency contract. The derivation records ring
+and card as provenance inputs. Prefs uses dock/chrome/card containers and
+text/text_dim, rather than its former seed-derived neutral page palette.
+Forced-light document surfaces resolve the selected design in light mode.

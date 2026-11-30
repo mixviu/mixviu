@@ -62,6 +62,9 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
             let inactive = colour(colours.non_text["border"].value);
             let title = colour(colours.pairs["card"].rendered_surface);
             let ring = colour(colours.non_text["ring"].value);
+            assert_ne!(active, ring);
+            assert!(contrast(active, inactive) >= 3.0);
+            assert!(contrast(active, title) >= 3.0);
             let text_min = [
                 look.window,
                 look.sidebar,
@@ -178,8 +181,19 @@ fn tint_surfaces_resolve_render_and_clear_contrast_floors() {
                 }
             }
             let hex = |c: Color32| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+            let old = design::seeds::derived_theme(theme.context());
+            let old_hex = |c: design::SrgbColour| {
+                let [r,g,b,_] = c.to_srgba8();
+                format!("#{r:02X}{g:02X}{b:02X}")
+            };
+            let old_paper = editor::Palette::from_theme(&toolkit::Theme::for_context(
+                design::DesignContext { mode: design::Mode::Light, ..Default::default() }
+            )).background;
+            println!("BEFORE {name} {mode:?} Prefs {}/{}/{} paper {}",
+                old_hex(old.background.base),old_hex(old.primary.base),
+                old_hex(old.background.component.base),hex(old_paper));
             println!(
-                "TINT {name} {mode:?} | ring {} -> {} | Prefs #1B1B1B/#272727/#2E2E2E -> {}/{}/{} | toast/notes {} | topbar {} | paper {} | border/inactive {:.3} | border/title {:.3}",
+                "TINT {name} {mode:?} | ring {} -> {} | Prefs body/sidebar/card {}/{}/{} | toast/notes {} | topbar {} | paper {} | border/inactive {:.3} | border/title {:.3}",
                 hex(ring),
                 hex(active),
                 hex(look.window),
