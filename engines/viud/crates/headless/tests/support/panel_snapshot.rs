@@ -36,8 +36,8 @@ fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).arg("--serve").arg(&script)
         .args(["--name", "panel-snapshot-gate"])
-        .arg(root.path()).arg(&mix).arg(&viud).arg(&viu).arg(noded).arg(settings)
-        .arg(super::process::render_node())
+        .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
+            "viud":viud,"viu":viu,"noded":noded,"settings":settings,"node":super::process::render_node()}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let mut harness = Harness { child, root, mix, script };
     let until = Instant::now() + Duration::from_secs(120);

@@ -5,13 +5,14 @@ if args()[0] == "--cleanup" then
   if is_file(args()[1] .. "/bus.json") then $pb.stop(json_parse(read_file(args()[1] .. "/bus.json"))) end
   exit(0)
 end
-$root = args()[0]
-$mix = args()[1]
-$viud = args()[2]
-$viu = args()[3]
-$noded = args()[4]
-$settings = args()[5]
-$node = args()[6]
+$config = json_parse(env("QUOIN_SNAPSHOT_TEST"))
+$root = $config.root
+$mix = $config.mix
+$viud = $config.viud
+$viu = $config.viu
+$noded = $config.noded
+$settings = $config.settings
+$node = $config.node
 $repo = realpath(dirname(script_path()) .. "/../../..")
 $bus = $pb.start({dir:$root .. "/bus",name:"panel-snapshot",noded:$noded})
 write_file($root .. "/bus.json", json_encode($bus))
