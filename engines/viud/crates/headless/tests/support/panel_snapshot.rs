@@ -67,9 +67,11 @@ fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_live.mix");
     let settings = root.path().join("settings.json");
+    let mut config = model::environment::config::base::default_settings();
+    config.log_level = "warn,error".into();
     fs::write(
         &settings,
-        serde_json::to_vec(&model::environment::config::base::default_settings()).unwrap(),
+        serde_json::to_vec(&config).unwrap(),
     )
     .unwrap();
     let log = root.path().join("harness.log");
