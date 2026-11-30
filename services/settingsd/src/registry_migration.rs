@@ -204,14 +204,21 @@ mod tests {
     #[test]
     fn custom_and_embedded_sources_are_pinned_and_reported() {
         let record = old(registry::Values::from([(
-            "appearance.source".into(), settings::EMBEDDED_DEFAULT_SOURCE.into(),
+            "appearance.source".into(),
+            settings::EMBEDDED_DEFAULT_SOURCE.into(),
         )]));
         let (next, report) = plan(record.clone(), &text(&record)).unwrap();
         assert_eq!(next.embedded_source, record.embedded_source);
-        assert_eq!(next.values["appearance.source"], record.values["appearance.source"]);
+        assert_eq!(
+            next.values["appearance.source"],
+            record.values["appearance.source"]
+        );
         assert_eq!(report["sources"]["embedded_rewritten"], false);
         assert_eq!(report["sources"]["appearance_rewritten"], false);
-        assert_eq!(report["sources"]["resolution_changed"], record.effective_digest != next.effective_digest);
+        assert_eq!(
+            report["sources"]["resolution_changed"],
+            record.effective_digest != next.effective_digest
+        );
         println!("REGISTRY_RECEIPT={report}");
     }
     #[test]
