@@ -48,7 +48,7 @@ try
   write_file($path,slice($source,0,$start)..slice($old,index_of($old,"fn described_surface("),index_of($old,"fn shortcuts("))..slice($source,$stop))
   $r=run_argv(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{timeout:120,max_output:16000000,stderr:"stdout",env:{MIX_TEST_VIU_APP_SCRIPT:realpath("apps/prefs/describe-test.mix")}})
   print($r.stdout);print({stale_catalogue_negative_child_rc:$r.exit_code})
-  if $r.exit_code==0 or not contains($r.stdout,"STALE_CATALOGUE") then raise("CONTROL","Shared mutation was not rejected by the stale catalogue oracle") end
+  if $r.exit_code==0 or not contains($r.stdout,"Unavailable catalogue retained option metadata or mutated the template") then raise("CONTROL","Shared mutation was not rejected by the stale catalogue oracle") end
 finally
   write_file($path,$source)
 end
