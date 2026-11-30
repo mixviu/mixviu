@@ -46,7 +46,10 @@ fn revision_one_fixture_seal_survives_current_types_and_test_compiler_adds_only_
     let record = fixture();
     assert_eq!(record.format, 6);
     assert_eq!(record.interpretation_revision, 1);
-    assert_eq!(settings::digest(&record.effective_map).unwrap(), record.effective_digest);
+    assert_eq!(
+        settings::digest(&record.effective_map).unwrap(),
+        record.effective_digest
+    );
     assert_ne!(record.values, settings::registry::Values::new());
     assert_eq!(project(record.effective_map.clone()), record.effective_map);
     let mut after = revision_two(|| project(record.effective_map.clone()));
