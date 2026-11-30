@@ -41,5 +41,14 @@ fn evaluation_dispatch_and_non_spawning_loop() {
             if sample >= 3 { samples.push(start.elapsed().as_secs_f64()*1e6/200.0); }
         }
         report("dispatch", samples);
+        if let Ok(binary) = std::env::var("PROMOTION_CLI") {
+            let mut samples = Vec::new();
+            for sample in 0..34 {
+                let start = Instant::now();
+                assert!(std::process::Command::new(&binary).args(["-c", "$n = 1 + 2"]).status().unwrap().success());
+                if sample >= 3 { samples.push(start.elapsed().as_secs_f64()*1e6); }
+            }
+            report("cli_one_liner", samples);
+        }
     });
 }
