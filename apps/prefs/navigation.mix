@@ -2,6 +2,7 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Adapted from pinned preferences::{navigation,nav,pages}; see provenance.md.
 $pages=json_parse(read_file(path_join(dirname(script_path()),"pages.json")))
+$catalog=require("catalog.mix")
 $labels={}
 $last=nil
 for $line in split(read_file(path_join(dirname(script_path()),"strings.ftl")),"\n")
@@ -21,12 +22,8 @@ fn translated($key)
   return $labels[$key] ?? ""
 end
 fn choice_definition($s,$key)
-  $meta=filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}
+  $meta=$catalog.definition($s,$key)
   if type($key)=="string" and starts_with($key,"shell.panels.") then
-    if $meta.kind==nil then
-      $template="shell.panels.<panel>."..join(slice(split($key,"."),3),".")
-      $meta=filter($s.catalog_all ?? $s.catalog ?? [],fn($k)=$k.path==$template)[0] ?? {}
-    end
     $panel=require("panel.mix")
     if $panel.supports($key) then $meta=$panel.definition($key) end
     $meta.label="settings-"..replace(replace($key,".","-"),"_","-")
@@ -35,7 +32,7 @@ fn choice_definition($s,$key)
 end
 fn described_choices($s,$key)
   $meta=choice_definition($s,$key);$out=[]
-  for $value in $meta.variants ?? $meta.known_values ?? $meta.words ?? []
+  for $value in $meta.variants ?? $meta.known_values ?? $meta.words ?? ($meta.domain ?? {}).enum ?? ($meta.domain ?? {}).names ?? []
     $id=$meta.label.."-"..replace(to_string($value),"_","-")
     push($out,{value:$value,label_id:$id,label:$labels[$id] ?? to_string($value),description:$labels[$id.."-desc"]})
   end

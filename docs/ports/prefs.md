@@ -5,6 +5,10 @@ cached for the current binding and settingsd incarnation. A missing service
 keeps the existing unavailable state; there is no private default catalogue.
 Option translations use the described key's `label` id plus the value name
 in `strings.ftl`; values without a translation show their raw name.
+The shared catalogue lookup matches concrete paths to described templates and
+selects `default_by` using the first capture, just as the registry does.
+Queued and in-flight null resets use that same default. Live top-panel scene
+aliases still read the scene inventory; legacy top-key defaults remain registry data.
 The scheme's own style remains a null choice. Actual decoration mode, reason,
 backend, desktop, protocol and action placement arrive in
 `viu.decorations.changed`, from the window frame's shared resolver result.

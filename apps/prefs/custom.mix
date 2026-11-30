@@ -7,6 +7,7 @@ $n=require("navigation.mix")
 $actions=require("actions.mix")
 $email=require("email.mix")
 $seat=require("agent-seat.mix")
+$catalog=require("catalog.mix")
 fn agent_seat($s)
   $l=$s.agent_seat ?? $seat.initial();$v=$seat.shown($l)
   $blocked=if $v==nil or not $s.connected or $s.ui.dialog!=nil or $s.quitting then $n.text_for("busy") else nil end
@@ -27,16 +28,17 @@ fn agent_seat($s)
   return [section("agent-seat",nil,$rows)]
 end
 fn value_of($s,$key)
-  $value=$s.values[$key] ?? (filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}).default
-  if contains(keys($s.queue_changes ?? {}),$key) then $value=$s.queue_changes[$key] ?? (filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}).default
-  elif contains(keys($s.inflight_changes ?? {}),$key) then $value=$s.inflight_changes[$key] ?? (filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}).default end
+  $default=$catalog.definition($s,$key).default
+  $value=$s.values[$key] ?? $default
+  if contains(keys($s.queue_changes ?? {}),$key) then $value=$s.queue_changes[$key] ?? $default
+  elif contains(keys($s.inflight_changes ?? {}),$key) then $value=$s.inflight_changes[$key] ?? $default end
 
   return $value
 end
 fn row($s,$key,$title,$kind,$options)
-  $meta=filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}
-  if $meta.variants!=nil or $meta.known_values!=nil then
-    $options.choices=map($meta.variants ?? $meta.known_values,fn($v)={value:$v,label:$n.labels[$meta.label.."-"..replace(to_string($v),"_","-")] ?? to_string($v)})
+  $meta=$catalog.definition($s,$key)
+  if $meta.variants!=nil or $meta.known_values!=nil or ($meta.domain ?? {}).enum!=nil or ($meta.domain ?? {}).names!=nil then
+    $options.choices=$n.described_choices($s,$key)
   end
   return merge({id:$key,key:$key,title:$n.text_for($title),kind:$kind,inline:true,shown:true,value:value_of($s,$key),blocked:if $s.revision==nil or not $s.connected or $s.busy or $s.ui.dialog!=nil or $s.quitting then $n.text_for("busy") else nil end,min:$meta.min ?? ($meta.domain ?? {}).minimum,max:$meta.max ?? ($meta.domain ?? {}).maximum,step:1},$options)
 end

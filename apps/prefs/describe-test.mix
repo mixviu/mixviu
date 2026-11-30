@@ -15,6 +15,39 @@ $arg=$unavailable.commands[0].args.caption_side
 if $arg.registry!=nil or any(["known_values","type","unknown"],fn($k)=contains(keys($arg),$k)) or json_encode($template)!=$before then raise("STALE_CATALOGUE","Unavailable catalogue retained option metadata or mutated the template") end
 $n=require("navigation.mix");$core=require("core.mix")
 $state=$core.initial("example");$state.catalog=$catalog
+$registry=require("catalog.mix");$custom=require("custom.mix");$gallery=require("gallery.mix")
+$captured=$state;$captured.catalog_all=$catalog
+$captured.catalog=filter($catalog,fn($k)=not contains($k.path,"<"))
+for $key in ["shell.panels.bottom.edge","shell.panels.bottom.enabled","shell.panels.bottom.thickness","shell.panels.top.thickness","appearance.mode"]
+  $expected=viu_settings("default",$key)
+  $meta=$registry.definition($captured,$key)
+  if not deep_eq($meta.default,$expected) or not deep_eq($n.choice_definition($captured,$key).default,$expected) then raise("CAPTURE_DEFAULT",$key..": captured describe default differs from registry") end
+  $test=$captured
+  if not deep_eq($pages.stored($test,$key),$expected) then raise("CAPTURE_DEFAULT",$key..": reset default differs from registry") end
+  $test.values[$key]=nil
+  if not deep_eq($pages.stored($test,$key),$expected) then raise("CAPTURE_DEFAULT",$key..": cleared value differs from registry") end
+  $test.values[$key]="stale stored override"
+  for $pending in ["queue_changes","inflight_changes"]
+    $staged=$test;$staged[$pending][$key]=nil
+    if not deep_eq($pages.stored($staged,$key),$expected) or not deep_eq($custom.value_of($staged,$key),$expected) or not deep_eq($gallery.value_of($staged,$key),$expected) then raise("CAPTURE_DEFAULT",$key..": staged nil differs from registry") end
+  end
+end
+-- Top enabled/edge are live scene aliases in stored(), but the registry lookup
+-- must still preserve their distinct legacy capture defaults for other users.
+for $key in ["shell.panels.top.edge","shell.panels.top.enabled"]
+  if not deep_eq($registry.definition($captured,$key).default,viu_settings("default",$key)) then raise("CAPTURE_DEFAULT",$key..": top capture default differs from registry") end
+end
+for $key in ["terminal.cursor.shape","terminal.focus.ring","email.mail.reply_position"]
+  $meta=$registry.definition($captured,$key)
+  $choices=$n.described_choices($captured,$key)
+  $expected=$meta.domain.enum ?? $meta.domain.names
+  if not deep_eq(map($choices,fn($c)=$c.value),$expected) then raise("DOMAIN_LABEL",$key..": domain choices missing") end
+  for $c in $choices
+    if $n.labels[$c.label_id]==nil or $c.label!=$n.labels[$c.label_id] then raise("DOMAIN_LABEL",$key..": described option needs a translated label") end
+  end
+  if not deep_eq($custom.row($captured,$key,"unused","choice",{}).choices,$choices) then raise("DOMAIN_LABEL",$key..": custom control lost described choices") end
+  if not deep_eq($pages.stored($captured,$key),viu_settings("default",$key)) then raise("DOMAIN_DEFAULT",$key..": domain default differs from registry") end
+end
 $modes=$pages.mode_choices($state,"appearance.mode")
 if not deep_eq(map($modes,fn($c)=$c.value),$look.definition($catalog,"mode").variants) then raise("PREVIEWS","Mode membership must stay with describe") end
 for $c in $modes

@@ -5,6 +5,7 @@ $n=require("navigation.mix")
 $custom=require("custom.mix")
 $gallery=require("gallery.mix")
 $panel=require("panel.mix")
+$catalog=require("catalog.mix")
 fn described_choices($s,$key)
   return $n.described_choices($s,$key)
 end
@@ -49,11 +50,11 @@ end
 fn stored($s,$key)
   if $key=="shell.panels.top.enabled" then return ($s.panel ?? {}).enabled end
   if $key=="shell.panels.top.edge" then return ($s.panel ?? {}).edge end
-  if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? (filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}).default end
-  if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? (filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}).default end
+  $default=$catalog.definition($s,$key).default
+  if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? $default end
+  if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? $default end
   if contains(keys($s.values),$key) and $s.values[$key]!=nil then return $s.values[$key] end
-  $found=filter($s.catalog,fn($k)=$k.path==$key)
-  return if len($found)==1 then $found[0].default else nil end
+  return $default
 end
 fn store_blocked($s)
   if $s.uncertain then return "authority_unreachable" end
@@ -273,7 +274,7 @@ fn browser($s)
       $r=row_for($p,$s.nav.drawer)
       if $r.control.control=="pick" then
         $pick=browser_row($s,$p,$r);$pick.id="pick:"..$r.id;$pick.kind="pick-list";$pick.search_hint=$n.text_for("search-hint")
-        $meta=filter($s.catalog,fn($k)=$k.path==$r.key)[0] ?? {}
+        $meta=$catalog.definition($s,$r.key)
         $pick.choices=filter($pick.choices,fn($o)=$o.value!=nil)
         if $meta.default==nil then $pick.choices=concat([{value:nil,label:$n.text_for("pick-default")}],$pick.choices) end
         $drawer={title:$r.title,scroll:false,sections:[{id:"pick",plain:true,shown:true,rows:[$pick]}]}
