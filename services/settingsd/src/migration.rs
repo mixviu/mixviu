@@ -163,8 +163,11 @@ pub fn dry_run(root: &Path, binding: &Binding, backdrop: Option<&Path>) -> anyho
     stored.check(binding)?;
     let mut result = match stored {
         Stored::Current(accepted) => {
-            accepted.effective()?;
-            json!({"status":"current","format":FORMAT,"revision":accepted.revision,"values":accepted.values})
+            let from_format = accepted.format;
+            let (accepted, report) = crate::registry_migration::plan(accepted, &text)?;
+            json!({"status":if report.is_null() {"current"} else {"would_migrate"},
+                "from_format":from_format,"format":FORMAT,"revision":accepted.revision,
+                "values":accepted.values,"report":report})
         }
         Stored::Format4(record) => {
             let from_format = record.format;

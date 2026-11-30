@@ -358,7 +358,11 @@ impl Stored {
                 record.binding = to.clone();
                 record.seal()?;
                 record.check(to)?;
-                encode(&record)
+                if record.format == 5 {
+                    let mut value = serde_json::to_value(&record)?;
+                    value.as_object_mut().expect("accepted object").remove("registry_version");
+                    encode(&value)
+                } else { encode(&record) }
             }
             Self::Format4(mut record) => {
                 record.binding = to.clone();

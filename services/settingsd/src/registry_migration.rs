@@ -126,6 +126,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         let before = install(dir.path(), &record);
+        let preview = crate::migration::dry_run(dir.path(), &record.binding, None).unwrap();
+        assert_eq!(preview["status"], "would_migrate");
+        assert_eq!(std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap(), before);
         let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert!(store.migrated);
         assert_eq!((next.format, next.registry_version), (6, 3));
@@ -176,6 +179,23 @@ mod tests {
         assert_eq!(next.values["window.decorations"], "auto");
         assert_eq!(report["entries"][0]["code"], "pinned");
         assert_eq!(absent.resolve().unwrap().0, next.resolve().unwrap().0);
+    }
+    #[test]
+    fn rebinding_format5_preserves_its_original_shape_and_seal() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = old(registry::Values::new());
+        install(dir.path(), &record);
+        let mut to = record.binding.clone();
+        to.instance = "renamed".into();
+        Store::rebind(dir.path(), &record.binding, to.clone()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap();
+        let value: Value = strict::from_str(&text).unwrap();
+        assert!(value.get("registry_version").is_none());
+        let restored = Stored::parse(&text).unwrap();
+        restored.check(&to).unwrap();
+        let Stored::Current(restored) = restored else { panic!("format 5") };
+        assert_eq!(restored.format, 5);
+        restored.effective().unwrap();
     }
     #[test]
     fn corruption_and_missing_transition_refused() {
