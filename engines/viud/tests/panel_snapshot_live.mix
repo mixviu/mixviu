@@ -168,6 +168,7 @@ fn lost_final()
     if not $row.pending and rpc("retry-host", "shell.props.get").panels.left.visible then
       $loss = rpc("retry-host", "fake.loss")
       check($list.panel_retry_reads > 0 and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
+      check($list.diagnostic == nil, "successful retry retained the failed-read diagnostic")
       check($loss.remaining == 0 and $loss.dropped > 0, "lost-final fault did not execute")
       print("LOST_FINAL_RECOVERED " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
       return
