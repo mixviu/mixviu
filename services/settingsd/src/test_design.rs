@@ -35,7 +35,7 @@ pub(crate) fn fixture() -> Accepted {
         "../../../libraries/design/tests/fixtures/format6-revision1.conf.mix"
     ))
     .unwrap();
-    stored.check(&stored.identity().binding).unwrap();
+    stored.check(&settings::Binding { instance: "example".into(), profile: "default".into() }).unwrap();
     let Stored::Current(record) = stored else {
         panic!("format 6")
     };

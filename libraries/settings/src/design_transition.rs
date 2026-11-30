@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Total comparison of sealed effective maps against declared additions.
 use crate::Effective;
-use design::transitions::{Operation, Transition};
+use design::transitions::{Operation, ValidatedChain};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 pub fn compare(
     before: &BTreeMap<String, Effective>,
     after: &BTreeMap<String, Effective>,
-    steps: &[&Transition],
+    steps: &ValidatedChain<'_>,
     source: &str,
 ) -> Result<Vec<Value>, String> {
     for context in before.keys().chain(after.keys()) {
@@ -22,7 +22,7 @@ pub fn compare(
     for (context, old) in before {
         let old = serde_json::to_value(old).map_err(|e| e.to_string())?;
         let mut new = serde_json::to_value(&after[context]).map_err(|e| e.to_string())?;
-        for step in steps {
+        for step in steps.iter() {
             for Operation::Add { map, role } in &step.operations {
                 let path = format!("/design/{map}/{role}");
                 if old.pointer(&path).is_some() {
@@ -83,6 +83,7 @@ fn difference(before: &Value, after: &Value, path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use design::transitions::{chain, Transition};
     #[test]
     fn total_add_comparison_names_offenders_and_records_inert() {
         let old = crate::resolve::values::resolve_interpreted(
@@ -97,6 +98,9 @@ mod tests {
                 role: "window_border",
             }],
         };
+        let table = [step];
+        let steps = chain(1, 2, &table).unwrap();
+        let empty = chain(1, 1, &[]).unwrap();
         let mut new = old.clone();
         for value in new.values_mut() {
             value
@@ -105,33 +109,33 @@ mod tests {
                 .insert("window_border".into(), [0.5; 4]);
         }
         assert_eq!(
-            compare(&old, &new, &[&step], "example").unwrap().len(),
+            compare(&old, &new, &steps, "example").unwrap().len(),
             old.len()
         );
         assert!(
-            compare(&old, &new, &[], "example")
+            compare(&old, &new, &empty, "example")
                 .unwrap_err()
                 .contains("window_border")
         );
         assert!(
-            compare(&new, &new, &[&step], "example")
+            compare(&new, &new, &steps, "example")
                 .unwrap_err()
                 .contains("Add over existing")
         );
         assert!(
-            compare(&old, &old, &[&step], "example")
+            compare(&old, &old, &steps, "example")
                 .unwrap()
                 .iter()
                 .all(|e| e["status"] == "inert")
         );
         new.get_mut("desktop").unwrap().decorations = "changed".into();
-        let error = compare(&old, &new, &[&step], "example").unwrap_err();
+        let error = compare(&old, &new, &steps, "example").unwrap_err();
         assert!(
             error.contains("example") && error.contains("desktop") && error.contains("decorations")
         );
         new.remove("desktop");
         assert!(
-            compare(&old, &new, &[&step], "example")
+            compare(&old, &new, &steps, "example")
                 .unwrap_err()
                 .contains("<context>")
         );
