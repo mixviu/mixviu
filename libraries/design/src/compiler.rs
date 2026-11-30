@@ -410,6 +410,14 @@ fn compile_flat_source_at(
         });
     let compatibility_diagnostics = crate::compat::diagnostics(&defaulted);
 
+    crate::colour::resolve_content(
+        &mut colours.value,
+        chrome.as_ref(),
+        style
+            .as_ref()
+            .is_some_and(|s| s.widgets == crate::family::style::Widgets::Chrome),
+    );
+
     let mapping =
         match crate::mapping::compile_button_mapping_artifacts(source, &colours.value, context) {
             Ok(success) => success,
@@ -423,13 +431,6 @@ fn compile_flat_source_at(
             }
         };
 
-    crate::colour::resolve_content(
-        &mut colours.value,
-        chrome.as_ref(),
-        style
-            .as_ref()
-            .is_some_and(|s| s.widgets == crate::family::style::Widgets::Chrome),
-    );
     let mut provenance = dictionary_provenance(&colours.value, &mapping.value, origins);
     for (name, (_, rule)) in palette_origins {
         provenance.insert(
@@ -1922,7 +1923,7 @@ mod tests {
                                 ))
                                 .map(|(name, _)| name)
                                 .collect::<Vec<_>>(),
-                            ["card"]
+                            ["card", "content"]
                         );
                         *actual
                             .entry((

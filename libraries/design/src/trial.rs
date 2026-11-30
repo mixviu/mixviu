@@ -1869,8 +1869,8 @@ fn focus_ring_covers_every_reachable_cell_and_pins_revision_one_walks() {
             }
         }
     }
-    assert_eq!(measured, 108);
-    assert_eq!((zero, routine, above.len()), (84, 21, 3), "{above:?}");
+    assert_eq!(measured, 120);
+    assert_eq!((zero, routine, above.len()), (96, 21, 3), "{above:?}");
     for ((scheme, mode, pair, delta), expected) in above.iter().zip([
         ("ocean", "dark", "destructive", 0.342),
         ("stone", "dark", "destructive", 0.385),

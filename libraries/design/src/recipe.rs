@@ -50,6 +50,8 @@ pub struct RecipeSubstitutionDomainConstraint {
 /// Why one pair cannot occupy a retained recipe's substitutable slot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairRefExclusion {
+    /// Document colours are not control interaction overrides.
+    DocumentArea,
     OutsideRecipeDomain { required: RecipePairDomain },
 }
 

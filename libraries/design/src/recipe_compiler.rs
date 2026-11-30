@@ -78,6 +78,9 @@ pub(crate) fn compile_pair_substitution_policy(
         .iter()
         .map(|(pair_name, pair)| {
             let decision = match constraint {
+                _ if pair_name == "content" => {
+                    PairRefDecision::Excluded(PairRefExclusion::DocumentArea)
+                }
                 Some(constraint) if !constraint.domain.admits_surface_alpha(pair.surface.alpha) => {
                     PairRefDecision::Excluded(PairRefExclusion::OutsideRecipeDomain {
                         required: constraint.domain,
