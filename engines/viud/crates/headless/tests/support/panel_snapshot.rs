@@ -119,5 +119,14 @@ fn run_case(case: &str) {
     if case == "normal" {
         assert!(output.contains("NATIVE_LAUNCHER_MAPPED"));
     }
+    if case == "restart" {
+        assert!(output.contains("NATIVE_RESTART_RECOVERED"));
+    }
+    if case == "lost-final" {
+        assert!(output.contains("LOST_FINAL_RECOVERED"));
+    }
+    if case == "publication" {
+        assert!(output.contains("PANEL_PUBLICATION animation mapped=false"));
+    }
     assert!(output.contains("LIVE_RESULT {\"ok\":true}"));
 }
