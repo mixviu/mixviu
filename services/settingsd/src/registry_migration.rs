@@ -131,6 +131,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap(), before);
         let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert!(store.migrated);
+        assert_eq!(crate::migration::dry_run(dir.path(), &record.binding, None).unwrap()["status"], "current");
         assert_eq!((next.format, next.registry_version), (6, 3));
         assert!(!next.values.contains_key("window.decorations"));
         assert_eq!(

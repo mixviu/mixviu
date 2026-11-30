@@ -10,6 +10,11 @@ print("FORMAT_DIFF_BEGIN")
 print(run_argv_must(["git","diff"]))
 print("FORMAT_DIFF_END")
 checked(["git","checkout","-q","--","."])
+if contains(args(),"--registry-only") then
+  checked(["cargo","test","--locked","-p","settingsd","-p","toolkit","--all-targets","registry_migration","--","--nocapture"])
+  checked(["cargo","clippy","--locked","-p","settingsd","-p","toolkit","--all-targets"])
+  exit(0)
+end
 if not contains(args(),"--remaining") then checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","design","--all-targets"]) end
 if not contains(args(),"--after-clippy") then checked(["cargo","clippy","--locked","-p","settings","-p","settingsd","-p","design","-p","lib-viu","-p","viu","-p","toolkit","--all-targets"]) end
 checked(["/opt/mix/bin/mix","tools/foreign_gate.mix"])
