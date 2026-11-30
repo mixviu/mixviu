@@ -2097,6 +2097,18 @@ fn show_level(
         deeper,
     } = view;
     let id = state_id(ctx).with(level);
+    // The menu layout above already measured these bounds. Seed the Area
+    // with them so egui need not spend a whole frame on invisible sizing.
+    if egui::containers::area::AreaState::load(ctx, id).is_none_or(|s| s.size.is_none()) {
+        ctx.memory_mut(|m| m.areas_mut().set_state(
+            egui::LayerId::new(Order::Foreground, id),
+            egui::containers::area::AreaState {
+                pivot_pos: Some(rect.min),
+                size: Some(rect.size()),
+                ..Default::default()
+            },
+        ));
+    }
     let area = Area::new(id)
         .kind(UiKind::Menu)
         .order(Order::Foreground)
@@ -2109,9 +2121,6 @@ fn show_level(
         area
     };
     let area = area.show(ctx, |ui| {
-        if ui.is_sizing_pass() {
-            ui.ctx().request_discard("initial menu layout");
-        }
         crate::scene_motion::menu_surface(ui);
         Frame::menu(ui.style())
             .show(ui, |ui| {
