@@ -114,6 +114,7 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     };
     receipt.request_digest = crate::registry_migration::report_digest(&record)?;
     accepted.receipts.last_mut().unwrap().request_digest = receipt.request_digest.clone();
+    store::trim_receipts(&mut accepted.receipts);
     accepted.seal()?;
     crate::registry_migration::preflight(&accepted)?;
     encode(&record)?;

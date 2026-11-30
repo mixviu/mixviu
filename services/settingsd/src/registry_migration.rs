@@ -8,17 +8,27 @@ use settings::{
 };
 
 pub fn plan(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
-    let planned = plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())?;
-    planned.0.check(&planned.0.binding)?;
-    Ok(planned)
+    plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())
 }
 fn plan_with(
+    record: Accepted, text: &str, target: u32, table: &[t::Transition],
+) -> anyhow::Result<(Accepted, Value)> {
+    plan_with_content(record, text, target, table, false)
+}
+/// Store open/recovery already verified the original seal before deciding
+/// whether corruption permits recovery. Do not hash that input a second time.
+pub(crate) fn plan_after_content(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
+    plan_with_content(record, text, registry::REGISTRY_VERSION, &t::declared(), true)
+}
+fn plan_with_content(
     mut record: Accepted,
     text: &str,
     target: u32,
     table: &[t::Transition],
+    content_verified: bool,
 ) -> anyhow::Result<(Accepted, Value)> {
-    record.check_stored(&record.binding)?;
+    if content_verified { record.check_stored_fields()?; }
+    else { record.check_stored(&record.binding)?; }
     let design_table = crate::design_transition::declared();
     let revision = crate::design_transition::revision();
     let interpretation = if record.format == FORMAT {
@@ -52,7 +62,7 @@ fn plan_with(
         vec![]
     };
     if record.format == FORMAT && record.registry_version == target && interpretation == revision {
-        record.effective()?;
+        record.interpretation_after_content()?;
         return Ok((record, Value::Null));
     }
     let from = record.registry_version;
@@ -107,21 +117,28 @@ fn plan_with(
         revision: record.revision,
         outcome: Outcome::Changed,
     });
+    crate::store::trim_receipts(&mut record.receipts);
     record.seal()?;
     preflight(&record)?;
     encode(&report)?;
     Ok((record, report))
 }
 pub(crate) fn on_open(store: &Store, record: Accepted, text: &str) -> anyhow::Result<Accepted> {
-    on_open_with(store, record, text, |_| Ok(()))
+    let planned = plan_after_content(record.clone(), text)?;
+    persist_plan(store, record, text, planned, |_| Ok(()))
 }
+#[cfg(test)]
 pub(crate) fn on_open_with(
     store: &Store,
     record: Accepted,
     text: &str,
-    mut cut: impl FnMut(u8) -> anyhow::Result<()>,
+    cut: impl FnMut(u8) -> anyhow::Result<()>,
 ) -> anyhow::Result<Accepted> {
-    let (accepted, report) = plan(record.clone(), text)?;
+    let planned = plan(record.clone(), text)?;
+    persist_plan(store, record, text, planned, cut)
+}
+fn persist_plan(store: &Store, record: Accepted, text: &str,
+    (accepted, report): (Accepted, Value), mut cut: impl FnMut(u8) -> anyhow::Result<()>) -> anyhow::Result<Accepted> {
     let mut stage = 0;
     let mut written = || {
         stage += 1;
@@ -137,7 +154,7 @@ pub(crate) fn on_open_with(
 pub(crate) fn preflight(record: &Accepted) -> anyhow::Result<()> {
     record.check(&record.binding)?;
     encode(record)?;
-    crate::authority::snapshot(record, record.effective()?)?;
+    crate::authority::snapshot(record, record.interpretation_after_content()?.0)?;
     Ok(())
 }
 pub(crate) fn report_digest(report: &impl serde::Serialize) -> anyhow::Result<String> {
@@ -210,9 +227,14 @@ fn preserve_interval_with(
     {
         stem = format!("{stem}.to{}.{}", target, settings::source_digest(text));
     }
+    let report_bytes = encode(report)?;
+    let mut report_name = format!("{stem}.migration.mx");
+    if store.exists(&report_name)? && store.read(&report_name)? != report_bytes {
+        report_name = format!("{stem}.report-{}.migration.mx", settings::source_digest(std::str::from_utf8(&report_bytes)?));
+    }
     for (name, bytes) in [
         (format!("{stem}.conf.mix"), text.as_bytes().to_vec()),
-        (format!("{stem}.migration.mx"), encode(report)?),
+        (report_name, report_bytes),
     ] {
         anyhow::ensure!(
             !store.exists(&name)? || store.read(&name)? == bytes,

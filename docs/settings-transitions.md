@@ -163,6 +163,17 @@ the user receipt cap, including during later user writes. Format-4 migration
 preserves any historical user receipt named `migrate-v2`.
 The two ambiguous legacy ids `migrate-v2` and `downgrade-4` are conservatively
 exempt from eviction too; this does not reserve those old ids for new requests.
+New migration receipts have a separate limit of 32, retaining the newest across
+design, registry and format operations. Upgrade/downgrade cycles trim only these
+reserved IDs, never ordinary user receipts or the two ambiguous legacy IDs.
+Older migration evidence remains in immutable kept stores and sidecars. This
+bounds snapshot overhead while keeping recent operation replay evidence.
+
+If identical input bytes encounter a different report during a retry, the new
+report uses `<stem>.report-<report_digest>.migration.mx`. The original report and
+input remain write-once; the receipt still hashes the exact new report bytes.
+Rebind uses the same `desktop[.previous].format.registry.design...` stems and
+keeps both registry and design copies for a combined upgrade.
 
 ## Serialisation and historical evidence
 

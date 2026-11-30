@@ -12,16 +12,21 @@ print("FORMAT_DIFF_END")
 checked(["git","checkout","-q","--","."])
 checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","build","--locked","-p","mix","--bin","mix"])
-$lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_fixture_check.mix"])
+$lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_stack_check.mix"])
 print($lint)
 if length($lint.diagnostics) > 0 then exit(1) end
 if contains(args(),"--lint-only") then
   checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design","-p","settings","-p","lib-viu","-p","viu"])
   exit(0)
 end
-if contains(args(),"--focused") then
-  checked(["cargo","test","--locked","--all-targets","-p","settingsd","-p","toolkit","design_transition","--","--nocapture"])
-  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design"])
+if contains(args(),"--negative-only") then
+  checked(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"])
+end
+if contains(args(),"--focused") or contains(args(),"--negative-only") then
+  if not contains(args(),"--negative-only") then
+    checked(["cargo","test","--locked","--all-targets","-p","settingsd","-p","toolkit","design_transition","--","--nocapture"])
+    checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design"])
+  end
   $path="services/settingsd/src/store.rs"
   $original=read_file($path)
   $needle="|| record.interpretation_revision != crate::design_transition::revision()"
@@ -32,8 +37,16 @@ if contains(args(),"--focused") then
   write_file($path,$original)
   if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"backup design step must persist") then exit(1) end
   print("BACKUP_NEGATIVE_CONTROL_RC=0")
+  $bound=replace($original,"MAX_MIGRATION_RECEIPTS: usize = 32","MAX_MIGRATION_RECEIPTS: usize = 1_000_000")
+  if $bound == $original then exit(1) end
+  write_file($path,$bound)
+  $negative=run_argv(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_receipt_bound:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"migration receipt bound violated") then exit(1) end
+  print("RECEIPT_BOUND_NEGATIVE_CONTROL_RC=0")
 else
-  $argv=["/opt/mix/bin/mix","tools/settings_defaults_check.mix"]
+  $argv=[realpath("target/debug/mix"),"tools/settings_defaults_check.mix"]
   for $argument in args() push($argv,$argument) end
   checked($argv)
 end

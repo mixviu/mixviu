@@ -182,6 +182,10 @@ impl Accepted {
     pub fn interpretation(
         &self,
     ) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
+        self.check_content(&self.binding)?;
+        self.interpretation_after_content()
+    }
+    pub(crate) fn interpretation_after_content(&self) -> anyhow::Result<(std::collections::BTreeMap<String, Effective>, Accents)> {
         self.check_interpretation_fields()?;
         let (effective, accents) = self.resolve()?;
         anyhow::ensure!(
@@ -193,12 +197,8 @@ impl Accepted {
         Ok((effective, accents))
     }
     fn check_interpretation_fields(&self) -> anyhow::Result<()> {
-        self.check_stored(&self.binding)?;
+        self.check_stored_fields()?;
         if self.format >= 6 {
-            anyhow::ensure!(
-                self.effective_digest == settings::digest(&self.effective_map)?,
-                "accepted stored effective map digest mismatch"
-            );
             anyhow::ensure!(
                 self.interpretation_revision == crate::design_transition::revision(),
                 "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
@@ -214,8 +214,11 @@ impl Accepted {
     }
     /// Verify the old sealed output without recompiling it under a new design.
     pub(crate) fn check_stored(&self, binding: &Binding) -> anyhow::Result<()> {
-        legacy_fence(self.format)?;
         self.check_content(binding)?;
+        self.check_stored_fields()
+    }
+    pub(crate) fn check_stored_fields(&self) -> anyhow::Result<()> {
+        legacy_fence(self.format)?;
         if self.format == FORMAT {
             anyhow::ensure!(
                 self.interpretation_revision > 0
@@ -343,7 +346,13 @@ pub(crate) fn receipt_id(prefix: &str, receipts: &[Receipt]) -> String {
         .find(|id| !receipts.iter().any(|r| r.operation_id == *id))
         .unwrap()
 }
+/// Migration history is recent evidence; immutable sidecars retain older cycles.
+pub(crate) const MAX_MIGRATION_RECEIPTS: usize = 32;
 pub(crate) fn trim_receipts(receipts: &mut Vec<Receipt>) {
+    while receipts.iter().filter(|r| internal_operation(&r.operation_id)).count() > MAX_MIGRATION_RECEIPTS {
+        let index = receipts.iter().position(|r| internal_operation(&r.operation_id)).unwrap();
+        receipts.remove(index);
+    }
     while receipts
         .iter()
         .filter(|r| !protected_receipt(&r.operation_id))
@@ -747,7 +756,7 @@ impl Store {
                     store.migrated = true;
                     data
                 } else {
-                    data.effective()?;
+                    data.interpretation_after_content()?;
                     store.migrate_backup(binding)?;
                     data
                 };
@@ -881,15 +890,8 @@ impl Store {
             ),
         ] {
             if let Some((_, Some(report))) = prepared {
-                let stem = format!(
-                    "{name}.design{}-{}.{}",
-                    report["from_interpretation"],
-                    report["to_interpretation"],
-                    settings::source_digest(text)
-                );
-                let bytes = encode(report)?;
-                store.keep(&format!("{stem}.conf.mix"), text.as_bytes())?;
-                store.keep(&format!("{stem}.migration.mx"), &bytes)?;
+                let Stored::Current(original) = Stored::parse(text)? else { unreachable!() };
+                crate::registry_migration::preserve_with(&store, &original, text, report, name, &mut || Ok(()))?;
             }
         }
         if let Some((bytes, _)) = backup_pending {
@@ -987,11 +989,12 @@ impl Store {
         cut: &mut impl FnMut() -> anyhow::Result<()>,
     ) -> anyhow::Result<Accepted> {
         if !previous.needs_migration() {
-            return previous.servable(text);
+            let Stored::Current(record) = previous else { unreachable!() };
+            return Ok(crate::registry_migration::plan_after_content(record, text)?.0);
         }
         let previous = match previous {
             Stored::Current(record) => {
-                let (accepted, report) = crate::registry_migration::plan(record.clone(), text)?;
+                let (accepted, report) = crate::registry_migration::plan_after_content(record.clone(), text)?;
                 crate::registry_migration::preserve_with(
                     self, &record, text, &report, BACKUP, cut,
                 )?;

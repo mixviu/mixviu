@@ -104,7 +104,7 @@ fn design_transition_total_diff_and_negative_controls() {
         let source = "custom:example.theme";
         let assert_refused = |before: &BTreeMap<String, Effective>,
                               after: &BTreeMap<String, Effective>,
-                              steps: &[&Transition],
+                              steps: &design::transitions::ValidatedChain<'_>,
                               role: &str| {
             let error = compare(before, after, steps, source)
                 .unwrap_err()
@@ -114,7 +114,7 @@ fn design_transition_total_diff_and_negative_controls() {
                 "{error}"
             );
         };
-        assert_refused(&record.effective_map, &after, &[], "window_border"); // remove declaration
+        assert_refused(&record.effective_map, &after, &design::transitions::chain(1, 1, &[]).unwrap(), "window_border"); // remove declaration
         assert_refused(&after, &after, &steps, "Add over existing");
         let mut changed = after.clone();
         let context = changed.keys().next().unwrap().clone();
@@ -410,20 +410,10 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
 #[test]
 fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
     let mut record = old();
-    let before = strict::to_string_pretty(&record).unwrap().len();
-    let receipt = |n| Receipt {
-        operation_id: format!("registry-test-{n:05}"),
-        request_digest: "a".repeat(64),
-        incarnation: record.incarnation.clone(),
-        revision: record.revision,
-        outcome: Outcome::Changed,
-    };
-    record.receipts.push(receipt(0));
-    let per_receipt = strict::to_string_pretty(&record).unwrap().len() - before;
-    let total = (2 * 1024 * 1024 - before) / per_receipt;
-    for n in 1..total {
-        record.receipts.push(receipt(n));
-    }
+    let accounts: Vec<_> = (0..8).map(|a| serde_json::json!({"id":format!("acct-{a}"),"name":"Example","url":"https://mail.example.org","email":"me@example.org","identities":(0..16).map(|i| serde_json::json!({"id":format!("identity-{i}"),"name":"Example","address":format!("sender-{i}@example.org"),"signature":"x".repeat(4096)})).collect::<Vec<_>>()})).collect();
+    record.values.insert("email.accounts".into(), accounts.into());
+    record.effective_map = record.resolve().unwrap().0;
+    record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     record.check(&record.binding).unwrap();
     let (root, text) = install(&record);
@@ -444,7 +434,12 @@ fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
 }
 #[test]
 fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
-    let record = old();
+    let mut record = old();
+    record.registry_version = 2;
+    record.values.remove("window.decorations");
+    record.effective_map = record.resolve().unwrap().0;
+    record.effective_digest = digest(&record.effective_map).unwrap();
+    record.seal().unwrap();
     let (root, text) = install(&record);
     std::fs::write(root.path().join(BACKUP), &text).unwrap();
     let mut target = record.binding.clone();
@@ -453,6 +448,13 @@ fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
         let (identity, changed) =
             Store::rebind(root.path(), &record.binding, target.clone()).unwrap();
         assert!(changed);
+        for prefix in ["desktop", "desktop.previous"] {
+            for interval in ["registry2", "registry2.design1-2"] {
+                let stem = format!("{prefix}.format6.{interval}");
+                assert_eq!(bytes(&root, &format!("{stem}.conf.mix")), text.as_bytes());
+                assert!(root.path().join(format!("{stem}.migration.mx")).exists());
+            }
+        }
         assert_eq!(identity.revision.0, record.revision.0 + 1);
         let (_, next) = Store::open(root.path(), &target).unwrap();
         assert_eq!(next.interpretation_revision, 2);
@@ -461,6 +463,73 @@ fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
             .servable("backup")
             .unwrap();
         assert_eq!(backup.effective_map, next.effective_map);
+    });
+}
+
+#[test]
+fn design_transition_report_only_retry_keeps_both_reports() {
+    let record = old();
+    let (root, text) = install(&record);
+    revision_two(|| {
+        let store = Store::lock(root.path(), false).unwrap();
+        let stem = "desktop.format6.registry3.design1-2";
+        let report_name = format!("{stem}.migration.mx");
+        let earlier = b"{ schema: 1, interrupted: true }";
+        std::fs::write(root.path().join(&report_name), earlier).unwrap();
+        let (next, report) = migration::plan(record.clone(), &text).unwrap();
+        let expected = encode(&report).unwrap();
+        migration::on_open_with(&store, record.clone(), &text, |_| Ok(())).unwrap();
+        let alternate = format!("{stem}.report-{}.migration.mx", source_digest(std::str::from_utf8(&expected).unwrap()));
+        assert_eq!(bytes(&root, &report_name), earlier);
+        assert_eq!(bytes(&root, &alternate), expected);
+        assert_eq!(next.receipts.last().unwrap().request_digest, source_digest(std::str::from_utf8(&expected).unwrap()));
+        drop(store);
+        // Retry with the original input, as after a crash before primary rename.
+        std::fs::write(root.path().join(PRIMARY), &text).unwrap();
+        drop(Store::open(root.path(), &record.binding).unwrap());
+        assert_eq!(bytes(&root, &report_name), earlier);
+        assert_eq!(bytes(&root, &alternate), expected);
+    });
+}
+
+#[test]
+fn design_transition_migration_receipts_are_bounded_without_losing_user_history() {
+    let record = old();
+    let user = Receipt { operation_id: "user-history".into(), request_digest: "a".repeat(64),
+        incarnation: record.incarnation.clone(), revision: record.revision, outcome: Outcome::Changed };
+    let mut receipts = vec![user.clone()];
+    for id in ["migrate-v2", "downgrade-4"] {
+        let mut legacy = user.clone(); legacy.operation_id = id.into(); receipts.push(legacy);
+    }
+    for cycle in 0..store::MAX_MIGRATION_RECEIPTS * 4 {
+        for direction in ["format-4-6", "format-6-4"] {
+            let mut internal = user.clone(); internal.operation_id = format!("{direction}-{cycle}");
+            receipts.push(internal.clone());
+            store::trim_receipts(&mut receipts);
+            assert!(receipts.iter().filter(|r| store::internal_operation(&r.operation_id)).count() <= store::MAX_MIGRATION_RECEIPTS,
+                "migration receipt bound violated");
+            assert!(receipts.contains(&internal));
+            assert!(receipts.contains(&user));
+        }
+    }
+    assert_eq!(receipts.len(), store::MAX_MIGRATION_RECEIPTS + 3);
+    let mut legacy: crate::format4::Record = strict::from_str(include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")).unwrap();
+    for receipt in &mut receipts { receipt.incarnation = legacy.incarnation.clone(); receipt.revision = legacy.revision; }
+    legacy.receipts = receipts.clone(); legacy.seal().unwrap();
+    let imported = crate::migration::plan(legacy, "receipt bound fixture").unwrap();
+    assert_eq!(imported.accepted.receipts.len(), store::MAX_MIGRATION_RECEIPTS + 3);
+    for receipt in receipts.iter().filter(|r| !store::internal_operation(&r.operation_id)) {
+        assert!(imported.accepted.receipts.contains(receipt));
+    }
+    let mut old_design = record;
+    old_design.receipts = imported.accepted.receipts;
+    for receipt in &mut old_design.receipts { receipt.incarnation = old_design.incarnation.clone(); receipt.revision = old_design.revision; }
+    old_design.seal().unwrap();
+    revision_two(|| {
+        let text = String::from_utf8(encode(&old_design).unwrap()).unwrap();
+        let next = migration::plan(old_design.clone(), &text).unwrap().0;
+        assert_eq!(next.receipts.len(), store::MAX_MIGRATION_RECEIPTS + 3);
+        assert!(next.receipts.last().unwrap().operation_id.starts_with("design-1-2-"));
     });
 }
 #[test]

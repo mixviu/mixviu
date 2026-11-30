@@ -14,7 +14,7 @@ mod tests;
 pub(crate) fn compare(
     before: &BTreeMap<String, Effective>,
     after: &BTreeMap<String, Effective>,
-    steps: &[&Transition],
+    steps: &design::transitions::ValidatedChain<'_>,
     source: &str,
 ) -> anyhow::Result<Vec<Value>> {
     settings::design_transition::compare(before, after, steps, source).map_err(anyhow::Error::msg)
