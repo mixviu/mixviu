@@ -196,6 +196,7 @@ pub fn open(
     let refused = match store::open_in(&dir, CACHE, libc::O_RDONLY) {
         Ok(file) => {
             let stored = store::read_bytes(file).and_then(|bytes| {
+                // Legacy shape is deliberately refused and rebuilt, never migrated.
                 let mut cache: Cache = strict::from_str(std::str::from_utf8(&bytes)?)?;
                 cache.values = canonical(std::mem::take(&mut cache.values));
                 cache.check(binding, authority)?;

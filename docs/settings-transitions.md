@@ -42,8 +42,8 @@ Format-4 import still verifies its own seal and migrates directly to the
 current format and registry, retaining its existing evidence files.
 
 For format 5 / registry 2, evidence files are
-`desktop.format5.registry2.design1-1.conf.mix` and
-`desktop.format5.registry2.design1-1.migration.mx`, beside `desktop.conf.mix`.
+`desktop.format5.registry2.conf.mix` and
+`desktop.format5.registry2.migration.mx`, beside `desktop.conf.mix`.
 The report has schema, from/to registry and interpretation versions, source byte
 digest, old content digest, entries and sources. An entry is, for example:
 
@@ -65,9 +65,36 @@ naming both stored and supported registry versions. Already shipped format-5
 binaries report “accepted format 6 is newer than 5”. There is no automatic
 registry downgrade. For rollback without a system snapshot, stop settingsd,
 keep the migrated primary separately, and copy
-`desktop.format5.registry2.design1-1.conf.mix` to `desktop.conf.mix` in the profile
+`desktop.format5.registry2.conf.mix` to `desktop.conf.mix` in the profile
 directory. Start the old binary: it reads the original format-5 seal. Do not
 start the new binary for rollback; it will migrate the restored copy again.
+
+### Backup migration and repeated rollback copies
+
+Registry migration verifies and migrates an intact older backup before replacing
+the primary, just as format-4 import does. Recovery also migrates an older backup
+before serving it; writes accept only the current format, registry and interpretation. Legacy
+format-5 serialization always omits format-6 evidence fields, including on rebind.
+
+The first primary input keeps `desktop.format5.registry2.conf.mix` permanently.
+If a later migration has different input bytes, its copy is named
+`desktop.format5.registry2.to3.<source_digest>.conf.mix`, with the same stem for
+its `.migration.mx` report. This is deterministic from the registry interval and
+input byte digest. The first backup input uses the separate name
+`desktop.previous.format5.registry2.conf.mix`; different later backup inputs use
+`desktop.previous.format5.registry2.to3.<source_digest>.conf.mix`. Backup migration
+and recovery cannot replace the primary's rollback copy.
+An older typed backup is likewise kept as `desktop.previous.format4.conf.mix`
+(or its actual older format number), with different later inputs named
+`desktop.previous.format4.to6.<source_digest>.conf.mix` before conversion.
+
+For the original rollback, use the fixed primary name above. To undo a later
+migration, select its report by source_digest and restore the matching digest-named
+copy (or the fixed name when that migration reused the identical first input).
+For recovery from a legacy backup, use the matching `desktop.previous` copy.
+Always stop settingsd, preserve the current primary separately, copy the selected
+kept file to `desktop.conf.mix`, and start the old binary. Kept store bytes are
+never overwritten; an interrupted migration reuses its identical input copy.
 
 ## Format 6 interpretation evidence
 
@@ -113,10 +140,16 @@ One planner upgrades the `(format, registry, interpretation)` tuple:
 4. Check the final record, store/report encodings, snapshot, actual compact wire
    and expanded snapshot sizes before writing evidence.
 5. Keep original bytes, keep the report, atomically replace primary, all synced.
+   An intact older backup follows the same planner and persists its own receipt
+   before the primary is replaced. Recovery persists backup migration first.
    A failed/ambiguous write stops startup; reopening establishes the outcome.
 
 Design evidence filenames include the interpretation interval, for example
 `desktop.format6.registry3.design1-2.conf.mix` and the matching `.migration.mx`.
+Backup evidence uses `desktop.previous` instead of `desktop`. A mixed registry
+and design upgrade keeps both the original registry stem and the separate design
+stem. Different later inputs append `.to<target>.<source_digest>` to each stem;
+both the kept bytes and report are write-once. Format copies use their own stems.
 Rebind keeps evidence identified by input digest and interval before resealing
 both outputs under the new binding. Backup recovery and dry-run use the same
 planner. A supported old backup can recover corrupt primary data; an unsupported
@@ -171,6 +204,17 @@ private deployment inventory (all five profiles, including the fallback) has
 been opened headlessly at format 6/revision 1 with PR A's gold, or enforce this
 through a gold_ship precheck. Installing a binary alone does not open a profile.
 Do not ship revision 2 until the separate client equality gates have landed.
+
+The bridge gold must contain an authority binary which recognises revision-2
+headers and refuses them before lock creation or backup recovery, while still
+running interpretation 1. It must also contain clients which can decode the
+revision field but refuse to apply or cache revision-2 snapshots, retaining
+their last validated revision-1 snapshot or local fallback. This means shipping
+PR A plus B1 and B2 at revision 1 before #356/#358 introduce revision 2.
+An old-gold desk then refuses a revision-2 store directionally without restoring
+an older backup; its clients retain safe local state. Shipping PR A alone does
+not establish client wire-field compatibility. These are deployment prerequisites,
+not implementation work in this PR.
 
 Kept bytes equal the pre-migration primary byte-for-byte. Real rollback uses the
 gold snapshot and old binary, losing settings changes made after that snapshot.

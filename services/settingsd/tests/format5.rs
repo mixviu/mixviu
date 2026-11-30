@@ -299,8 +299,16 @@ fn an_interrupted_migration_resumes_to_the_same_record() {
     let (primary, backup) = format4_profile(whole.path());
     drop(Store::open(whole.path(), &binding()).unwrap());
     let done = files(whole.path());
-    // Cut after each write in turn: kept; evidence; backup.
-    for written in [&[KEPT][..], &[KEPT, RECORD], &[KEPT, RECORD, BACKUP]] {
+    // Cut after each write, including preservation of the older backup.
+    const BACKUP_KEPT: &str = "desktop.previous.format4.conf.mix";
+    const BACKUP_RECORD: &str = "desktop.previous.format4.migration.mx";
+    for written in [
+        &[KEPT][..],
+        &[KEPT, RECORD],
+        &[KEPT, RECORD, BACKUP_KEPT],
+        &[KEPT, RECORD, BACKUP_KEPT, BACKUP_RECORD],
+        &[KEPT, RECORD, BACKUP_KEPT, BACKUP_RECORD, BACKUP],
+    ] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PRIMARY), &primary).unwrap();
         std::fs::write(dir.path().join(BACKUP), &backup).unwrap();

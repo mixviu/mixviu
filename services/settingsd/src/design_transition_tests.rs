@@ -211,6 +211,11 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         let (store, recovered) = Store::open(root.path(), &record.binding).unwrap();
         assert!(store.restored);
         assert_eq!(recovered.effective_map, next.effective_map);
+        let Stored::Current(backup) = Stored::parse(&contents(&root, BACKUP)).unwrap() else { panic!("backup") };
+        assert_eq!(backup.interpretation_revision, 2, "backup design step must persist before recovery");
+        assert_eq!(backup.effective_map, recovered.effective_map);
+        assert!(backup.receipts.last().unwrap().operation_id.starts_with("design-1-2-"));
+        assert_eq!(bytes(&root, "desktop.previous.format6.registry2.design1-2.conf.mix"), text.as_bytes());
     });
 }
 #[test]
@@ -238,6 +243,59 @@ fn design_transition_crash_cuts_resume_idempotently() {
                 bytes(&root, "desktop.format6.registry3.design1-2.conf.mix"),
                 text.as_bytes()
             );
+        });
+    }
+}
+#[test]
+fn design_transition_combined_backup_crash_cuts_and_write_once_evidence() {
+    let mut record = old();
+    record.registry_version = 2;
+    record.values.remove("window.decorations");
+    record.effective_map = record.resolve().unwrap().0;
+    record.effective_digest = digest(&record.effective_map).unwrap();
+    record.seal().unwrap();
+    let mut backup = record.clone();
+    backup.revision.0 -= 1;
+    backup.seal().unwrap();
+    let backup_text = String::from_utf8(encode(&backup).unwrap()).unwrap();
+    // Four primary evidence writes, four backup evidence writes, both sides
+    // of backup and primary rename. Each prefix is independently restartable.
+    for cut in 1..=12 {
+        let (root, text) = install(&record);
+        std::fs::write(root.path().join(BACKUP), &backup_text).unwrap();
+        revision_two(|| {
+            let writer = Store::lock(root.path(), false).unwrap();
+            assert!(migration::on_open_with(&writer, record.clone(), &text, |stage| {
+                anyhow::ensure!(stage != cut, "combined crash {cut}"); Ok(())
+            }).is_err(), "cut {cut}");
+            drop(writer);
+            let (writer, accepted) = Store::open(root.path(), &record.binding).unwrap();
+            assert_eq!(accepted.interpretation_revision, 2);
+            let Stored::Current(previous) = Stored::parse(&contents(&root, BACKUP)).unwrap() else { panic!("backup") };
+            assert_eq!(previous.interpretation_revision, 2);
+            assert!(previous.receipts.last().unwrap().operation_id.starts_with("design-1-2-"));
+            let mut evidence = Vec::new();
+            for (prefix, original) in [("desktop", &text), ("desktop.previous", &backup_text)] {
+                for interval in ["registry2", "registry2.design1-2"] {
+                    let name = format!("{prefix}.format6.{interval}.conf.mix");
+                    assert_eq!(contents(&root, &name), *original);
+                    evidence.push((name.clone(), bytes(&root, &name)));
+                    let report = name.replace(".conf.mix", ".migration.mx");
+                    evidence.push((report.clone(), bytes(&root, &report)));
+                }
+            }
+            drop(writer);
+            // A different, valid older input must use digest-named copies.
+            let mut later = record.clone();
+            later.revision.0 += 10;
+            later.seal().unwrap();
+            std::fs::write(root.path().join(PRIMARY), encode(&later).unwrap()).unwrap();
+            std::fs::write(root.path().join(BACKUP), encode(&later).unwrap()).unwrap();
+            drop(Store::open(root.path(), &record.binding).unwrap());
+            for (name, original) in evidence { assert_eq!(bytes(&root, &name), original); }
+            std::fs::write(root.path().join(PRIMARY), "{ corrupt").unwrap();
+            let (_, recovered) = Store::open(root.path(), &record.binding).unwrap();
+            assert_eq!(recovered.effective_map, accepted.effective_map);
         });
     }
 }
