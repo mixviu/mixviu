@@ -256,7 +256,10 @@ pub struct DesignProvenance {
 
 impl Default for DesignProvenance {
     fn default() -> Self {
-        Self { interpretation_revision: INTERPRETATION_REVISION, values: BTreeMap::new() }
+        Self {
+            interpretation_revision: INTERPRETATION_REVISION,
+            values: BTreeMap::new(),
+        }
     }
 }
 

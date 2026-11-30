@@ -97,7 +97,12 @@ impl Accepted {
         Ok(if self.format == 5 {
             settings::digest(&legacy)?
         } else {
-            settings::digest(&(legacy, self.registry_version, self.interpretation_revision, &self.effective_map))?
+            settings::digest(&(
+                legacy,
+                self.registry_version,
+                self.interpretation_revision,
+                &self.effective_map,
+            ))?
         })
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
@@ -141,17 +146,23 @@ impl Accepted {
         anyhow::ensure!(
             self.effective_digest == settings::digest(&effective)?,
             "accepted interpretation changed (stored interpretation revision {}, current {}); explicit migration required",
-            self.interpretation_revision, design::INTERPRETATION_REVISION
+            self.interpretation_revision,
+            design::INTERPRETATION_REVISION
         );
         Ok((effective, accents))
     }
     fn check_interpretation_fields(&self) -> anyhow::Result<()> {
         if self.format >= 6 {
-            anyhow::ensure!(self.effective_digest == settings::digest(&self.effective_map)?,
-                "accepted stored effective map digest mismatch");
-            anyhow::ensure!(self.interpretation_revision == design::INTERPRETATION_REVISION,
+            anyhow::ensure!(
+                self.effective_digest == settings::digest(&self.effective_map)?,
+                "accepted stored effective map digest mismatch"
+            );
+            anyhow::ensure!(
+                self.interpretation_revision == design::INTERPRETATION_REVISION,
                 "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
-                self.interpretation_revision, design::INTERPRETATION_REVISION);
+                self.interpretation_revision,
+                design::INTERPRETATION_REVISION
+            );
         }
         Ok(())
     }
@@ -383,8 +394,15 @@ impl Stored {
                 record.check(to)?;
                 if record.format == 5 {
                     let mut value = serde_json::to_value(&record)?;
-                    for field in ["registry_version", "interpretation_revision", "effective_map"] {
-                        value.as_object_mut().expect("accepted object").remove(field);
+                    for field in [
+                        "registry_version",
+                        "interpretation_revision",
+                        "effective_map",
+                    ] {
+                        value
+                            .as_object_mut()
+                            .expect("accepted object")
+                            .remove(field);
                     }
                     encode(&value)
                 } else {
@@ -589,9 +607,12 @@ impl Store {
                 anyhow::bail!("accepted format {format} is newer than {FORMAT}");
             }
             if header.format == Some(FORMAT) {
-                anyhow::ensure!(header.interpretation_revision == design::INTERPRETATION_REVISION,
+                anyhow::ensure!(
+                    header.interpretation_revision == design::INTERPRETATION_REVISION,
                     "accepted interpretation revision {} differs from current interpretation revision {}; explicit migration required",
-                    header.interpretation_revision, design::INTERPRETATION_REVISION);
+                    header.interpretation_revision,
+                    design::INTERPRETATION_REVISION
+                );
             }
         }
         // Header and full record use the exact same bounded bytes. A second

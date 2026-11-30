@@ -129,7 +129,11 @@ mod tests {
     fn text(record: &Accepted) -> String {
         // Format 5 never wrote a registry_version field.
         let mut value = serde_json::to_value(record).unwrap();
-        for field in ["registry_version", "interpretation_revision", "effective_map"] {
+        for field in [
+            "registry_version",
+            "interpretation_revision",
+            "effective_map",
+        ] {
             value.as_object_mut().unwrap().remove(field);
         }
         String::from_utf8(encode(&value).unwrap()).unwrap()
@@ -158,7 +162,10 @@ mod tests {
             "current"
         );
         assert_eq!((next.format, next.registry_version), (6, 3));
-        assert_eq!(next.interpretation_revision, design::INTERPRETATION_REVISION);
+        assert_eq!(
+            next.interpretation_revision,
+            design::INTERPRETATION_REVISION
+        );
         assert_eq!(next.effective_map, next.effective().unwrap());
         assert!(!next.values.contains_key("window.decorations"));
         assert_eq!(
@@ -193,16 +200,41 @@ mod tests {
     }
     #[test]
     fn format6_seals_map_and_interpretation_revision() {
-        let record = Accepted::initial(old(registry::Values::new()).binding, registry::Values::new()).unwrap();
-        assert_eq!(record.interpretation_revision, design::INTERPRETATION_REVISION);
+        let record = Accepted::initial(
+            old(registry::Values::new()).binding,
+            registry::Values::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            record.interpretation_revision,
+            design::INTERPRETATION_REVISION
+        );
         assert_eq!(record.effective_map, record.effective().unwrap());
-        let roundtrip = Stored::parse(&String::from_utf8(encode(&record).unwrap()).unwrap()).unwrap();
+        let roundtrip =
+            Stored::parse(&String::from_utf8(encode(&record).unwrap()).unwrap()).unwrap();
         roundtrip.check(&record.binding).unwrap();
         let mut altered = record.clone();
-        altered.effective_map.values_mut().next().unwrap().decorations = "ssd".into();
-        assert!(altered.check(&record.binding).unwrap_err().to_string().contains("content digest"));
+        altered
+            .effective_map
+            .values_mut()
+            .next()
+            .unwrap()
+            .decorations = "ssd".into();
+        assert!(
+            altered
+                .check(&record.binding)
+                .unwrap_err()
+                .to_string()
+                .contains("content digest")
+        );
         altered.seal().unwrap(); // The map also has its own effective digest.
-        assert!(altered.check(&record.binding).unwrap_err().to_string().contains("effective map digest"));
+        assert!(
+            altered
+                .check(&record.binding)
+                .unwrap_err()
+                .to_string()
+                .contains("effective map digest")
+        );
         assert!(altered.effective().is_err());
         let mut cache = crate::mirror::Cache::of(&record, "example").unwrap();
         cache.effective_map.clear();
@@ -210,17 +242,36 @@ mod tests {
         assert!(cache.check(&record.binding, "example").is_err());
         let mut changed = record.clone();
         changed.interpretation_revision += 1;
-        assert!(changed.check(&record.binding).unwrap_err().to_string().contains("content digest"));
+        assert!(
+            changed
+                .check(&record.binding)
+                .unwrap_err()
+                .to_string()
+                .contains("content digest")
+        );
         changed.seal().unwrap();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(PRIMARY), encode(&changed).unwrap()).unwrap();
         std::fs::write(dir.path().join(BACKUP), encode(&record).unwrap()).unwrap();
         let before = std::fs::read(dir.path().join(PRIMARY)).unwrap();
-        assert!(Store::open(dir.path(), &record.binding).err().unwrap().to_string().contains("interpretation revision 2"));
+        assert!(
+            Store::open(dir.path(), &record.binding)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("interpretation revision 2")
+        );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
-        for error in [changed.check(&record.binding).unwrap_err(), changed.effective().unwrap_err()] {
+        for error in [
+            changed.check(&record.binding).unwrap_err(),
+            changed.effective().unwrap_err(),
+        ] {
             let message = error.to_string();
-            assert!(message.contains("interpretation revision 2") && message.contains("current interpretation revision 1"), "{message}");
+            assert!(
+                message.contains("interpretation revision 2")
+                    && message.contains("current interpretation revision 1"),
+                "{message}"
+            );
         }
     }
     #[test]
