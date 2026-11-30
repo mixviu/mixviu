@@ -290,14 +290,18 @@ pub(crate) fn compile_colour_tokens_with_registry(
 
     if errors.is_empty() {
         // Window activation is quieter than keyboard focus. Keep the accent's
-        // OKLCH lightness and hue, but halve chroma; opaque delivery avoids the
+        // OKLCH hue, halve chroma and move lightness 20% towards the title
+        // surface (also softens Mono); opaque delivery avoids the
         // border changing with whatever happens to be behind the window.
         if let Some(ring) = non_text.get("ring") {
             let (l, c, h) = crate::colour_model::derivation::linear_srgb_to_oklch(ring.value);
             let mut window = ring.clone();
-            window.value = oklch_to_linear_srgb(l, c * 0.5, h, 1.0)
+            let (title_l, _, _) = crate::colour_model::derivation::linear_srgb_to_oklch(
+                pairs["card"].rendered_surface,
+            );
+            window.value = oklch_to_linear_srgb(l * 0.8 + title_l * 0.2, c * 0.5, h, 1.0)
                 .expect("resolved ring is a finite in-gamut colour");
-            window.value_name = "ring (half chroma)".into();
+            window.value_name = "ring (half chroma, 20% title lightness)".into();
             non_text.insert("window_border".into(), window);
         }
 
