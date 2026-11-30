@@ -52,7 +52,7 @@ use std::path::Path;
 pub const KEPT5: &str = "desktop.format5.conf.mix";
 pub const KEPT5_PREVIOUS: &str = "desktop.format5.previous.conf.mix";
 /// The receipt the reverse conversion leaves in the format-4 record.
-pub const RECEIPT: &str = "downgrade-4";
+pub const RECEIPT: &str = "format-6-4";
 const STAGE: &str = "downgrade-stage";
 
 /// The target settingsd's own check of a staged candidate: `seed --root`.
@@ -211,14 +211,10 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
             .ok_or_else(|| anyhow::anyhow!("accepted revision exhausted"))
     };
     let revision = next(source.revision)?;
-    let mut receipts: Vec<Receipt> = source
-        .receipts
-        .iter()
-        .filter(|r| r.operation_id != RECEIPT)
-        .cloned()
-        .collect();
+    let mut receipts = source.receipts.clone();
+    let operation_id = store::receipt_id(RECEIPT, &receipts);
     receipts.push(Receipt {
-        operation_id: RECEIPT.into(),
+        operation_id,
         request_digest: settings::source_digest(text),
         incarnation: source.incarnation.clone(),
         revision,

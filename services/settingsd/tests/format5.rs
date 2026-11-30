@@ -196,7 +196,7 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
     assert_eq!(record.desktop.terminal.font.size, 15.0);
     assert_eq!(record.incarnation, served.incarnation);
     assert_eq!(record.revision, Revision(served.revision.0 + 1));
-    assert_eq!(record.receipts.last().unwrap().operation_id, "downgrade-4");
+    assert_eq!(record.receipts.last().unwrap().operation_id, "format-6-4");
     // The format-5 files are kept.
     assert_eq!(read(dir.path(), "desktop.format5.conf.mix"), five);
     assert!(
