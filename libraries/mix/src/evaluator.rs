@@ -14452,7 +14452,12 @@ impl Evaluator {
                             // no-op fast path; the writer permit stays
                             // held and the sleep blocks all other
                             // dispatches as today's contract requires.
-                            if self.globals.borrow().scheduler.is_dispatching() {
+                            // require has temporarily taken the caller's scope.
+                            // Leave arrivals queued until its caller resumes;
+                            // refusing after dequeue would silently lose them.
+                            if !self.ctx.require_stack.is_empty()
+                                || self.globals.borrow().scheduler.is_dispatching()
+                            {
                                 self.await_with_class_c_yield(tokio::time::sleep(duration))
                                     .await?;
                                 return Ok(Value::Nil);
