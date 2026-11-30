@@ -22,16 +22,16 @@ fn list_row_press_routes_once_in_both_renderers() {
         let ctx = egui::Context::default();
         native.setup(&ctx);
         let mut pos = egui::Pos2::ZERO;
-        for frame in 0..3 {
+        for frame in 0..4 {
             let mut raw = egui::RawInput {
                 time: Some(frame as f64),
                 ..Default::default()
             };
             raw.events.push(egui::Event::PointerMoved(pos));
-            if frame > 0 {
+            if frame > 1 {
                 raw.events.push(egui::Event::PointerButton {
                     pos,
-                    pressed: frame == 1,
+                    pressed: frame == 2,
                     button: egui::PointerButton::Primary,
                     modifiers: egui::Modifiers::NONE,
                 });
@@ -48,9 +48,9 @@ fn list_row_press_routes_once_in_both_renderers() {
                 }
             })
             .drop_without_applying_deltas();
-            if frame == 0 { pos = if library { view.geometry["one#item"] } else { native.layout.instances["list"]["one"] }.center(); }
-            assert_eq!(events.len(), usize::from(frame == 1), "library={library}");
-            if frame == 1 {
+            if frame < 2 { pos = if library { view.geometry["one#item"] } else { native.layout.instances["list"]["one"] }.center(); }
+            assert_eq!(events.len(), usize::from(frame == 2), "library={library}");
+            if frame == 2 {
                 assert_eq!(events[0].0, "choose");
                 assert_eq!(events[0].1["item"]["id"], "one");
                 assert_eq!(events[0].1["activation"], "pointer");
