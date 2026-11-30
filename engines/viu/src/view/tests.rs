@@ -21,8 +21,8 @@ fn list_row_press_routes_once_in_both_renderers() {
         let mut view = viu::view::SceneView::new(source).unwrap();
         let ctx = egui::Context::default();
         native.setup(&ctx);
+        let mut pos = egui::Pos2::ZERO;
         for frame in 0..3 {
-            let pos = egui::pos2(10., 10.);
             let mut raw = egui::RawInput {
                 time: Some(frame as f64),
                 ..Default::default()
@@ -48,7 +48,8 @@ fn list_row_press_routes_once_in_both_renderers() {
                 }
             })
             .drop_without_applying_deltas();
-            assert_eq!(events.len(), usize::from(frame == 1));
+            if frame == 0 { pos = if library { view.geometry["one#item"] } else { native.layout.instances["list"]["one"] }.center(); }
+            assert_eq!(events.len(), usize::from(frame == 1), "library={library}");
             if frame == 1 {
                 assert_eq!(events[0].0, "choose");
                 assert_eq!(events[0].1["item"]["id"], "one");
