@@ -6,9 +6,9 @@ fn initial()
   return {category:nil,system:path_join(env("MIX_PREFIX","/opt/mix"),"share/wallpapers"),scanned:nil,scanned_at:nil,images:[],truncated:false,scanning:nil,error:nil,serial:0}
 end
 fn value_of($s,$key)
-  if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? viu_settings("default",$key) end
-  if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? viu_settings("default",$key) end
-  return $s.values[$key] ?? viu_settings("default",$key)
+  if contains(keys($s.queue_changes ?? {}),$key) then return $s.queue_changes[$key] ?? (filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}).default end
+  if contains(keys($s.inflight_changes ?? {}),$key) then return $s.inflight_changes[$key] ?? (filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}).default end
+  return $s.values[$key] ?? (filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}).default
 end
 fn category($s)
   if $s.gallery.category!=nil then return $s.gallery.category end

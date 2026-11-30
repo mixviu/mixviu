@@ -205,7 +205,7 @@ fn plan($s,$args)
   if not $checked.ok then raise("ARGUMENT",join(map($checked.diagnostics,fn($d)=$d.path..": "..$d.message),"; ")) end
   $different={}
   for $key in keys($changes)
-    if not deep_eq($s.values[$key] ?? viu_settings("default",$key),$changes[$key]) then $different[$key]=$changes[$key] end
+    if not deep_eq($s.values[$key] ?? (filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}).default,$changes[$key]) then $different[$key]=$changes[$key] end
   end
   return {changes:$different,added:$added}
 end
