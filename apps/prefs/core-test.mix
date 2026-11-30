@@ -64,6 +64,7 @@ if $model.values["gold-title"]!="Preferences" or $model.browser.kind!="settings-
 
 $actions=require("actions.mix")
 $s=$c.initial("example");$s.values={"appearance.mode":"light"};$s.theme_effective={mode:"dark"}
+$s.catalog=viu_settings("describe").keys
 $s=$actions.choose_theme($s,{mode:"dark"})
 if $actions.theme_view($s).effective.mode!="dark" then raise("MODE","explicit mode wins") end
 $s=$actions.choose_theme($s,{mode:nil})
