@@ -134,33 +134,71 @@ fn topbar_input_timing_probe() {
     let source = include_str!("../../../share/scenes/topbar/scene.mix");
     let mut model = scene::parse(source).unwrap().model.unwrap();
     for item in model.as_object_mut().unwrap().values_mut() {
-        if item.get("icon").is_some() { item["icon"] = json!("icon:menu"); }
+        if item.get("icon").is_some() {
+            item["icon"] = json!("icon:menu");
+        }
     }
     let mut view = SceneView::with_model(source, model).unwrap();
     let ctx = egui::Context::default();
-    for t in [0., 0.1] { ctx.run_ui(input(t,None), |ui| {view.show(ui);}).drop_without_applying_deltas(); }
-    let [apps,clock,term] = ["apps_btn","clock","term_btn"].map(|id|view.geometry[id].center());
+    for t in [0., 0.1] {
+        ctx.run_ui(input(t, None), |ui| drop(view.show(ui)))
+        .drop_without_applying_deltas();
+    }
+    let [apps, clock, term] =
+        ["apps_btn", "clock", "term_btn"].map(|id| view.geometry[id].center());
     let mut frame = |raw| {
-        let mut events=Vec::new();
-        ctx.run_ui(raw, |ui| events=view.show(ui)).drop_without_applying_deltas();
+        let mut events = Vec::new();
+        ctx.run_ui(raw, |ui| events = view.show(ui))
+            .drop_without_applying_deltas();
         events
     };
-    for (t,pressed) in [(1.,true),(1.1,false)] {
-        let events=frame(input(t,Some((apps,Some(pressed)))));
-        assert_eq!(events.iter().filter(|e|e.command=="apps").count(),usize::from(pressed));
-        if pressed { assert_eq!(events.iter().find(|e|e.command=="apps").unwrap().body["activation"],"pointer"); }
+    for (t, pressed) in [(1., true), (1.1, false)] {
+        let events = frame(input(t, Some((apps, Some(pressed)))));
+        assert_eq!(
+            events.iter().filter(|e| e.command == "apps").count(),
+            usize::from(pressed)
+        );
+        if pressed {
+            assert_eq!(
+                events.iter().find(|e| e.command == "apps").unwrap().body["activation"],
+                "pointer"
+            );
+        }
     }
-    let events=frame(input(1.2,Some((clock,None))));
-    for (command,node) in [("popup_hover","clock"),("popup_leave","apps_btn")] { assert!(events.iter().any(|e|e.command==command && e.body["node"]==node)); }
-    assert!(!frame(input(1.3,Some((clock,None)))).iter().any(|e|e.command=="popup_hover"));
-    for (t,pressed) in [(1.4,true),(1.5,false)] {
-        assert_eq!(frame(input(t,Some((term,Some(pressed))))).iter().any(|e|e.command=="term"),!pressed);
+    let events = frame(input(1.2, Some((clock, None))));
+    for (command, node) in [("popup_hover", "clock"), ("popup_leave", "apps_btn")] {
+        assert!(
+            events
+                .iter()
+                .any(|e| e.command == command && e.body["node"] == node)
+        );
     }
-    for (t,key) in [(1.6,egui::Key::Tab),(1.7,egui::Key::Space)] {
-        let mut raw=input(t,None);
-        raw.events.push(egui::Event::Key {key,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::default()});
-        let events=frame(raw);
-        if key==egui::Key::Space { assert!(!events.is_empty(),"keyboard keeps click route"); }
+    assert!(
+        !frame(input(1.3, Some((clock, None))))
+            .iter()
+            .any(|e| e.command == "popup_hover")
+    );
+    for (t, pressed) in [(1.4, true), (1.5, false)] {
+        assert_eq!(
+            frame(input(t, Some((term, Some(pressed)))))
+                .iter()
+                .any(|e| e.command == "term"),
+            !pressed
+        );
+    }
+    for (t, key) in [(1.6, egui::Key::Tab), (1.7, egui::Key::Space)] {
+        let mut raw = input(t, None);
+        raw.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let events = frame(raw);
+        if key == egui::Key::Space {
+            assert!(!events.is_empty(), "keyboard keeps click route");
+        }
     }
 }
 
@@ -175,10 +213,8 @@ fn popup_scenes_share_menu_entrance_and_reduced_motion() {
         let doc = scene::parse(source).unwrap();
         let tree = scene::resolve(&doc).unwrap();
         for port in ["enter", "exit"] {
-            assert_eq!(
-                tree.nodes["root"].ports[port],
-                toolkit::scene_motion::MENU_PRESET
-            );
+            let menu = toolkit::scene_motion::MENU_PRESET;
+            assert_eq!(tree.nodes["root"].ports[port], menu);
         }
     }
     for reduced in [false, true] {
@@ -189,14 +225,9 @@ fn popup_scenes_share_menu_entrance_and_reduced_motion() {
             ctx.global_style_mut(|s| s.animation_time = 0.);
         }
         for t in [0., 0.08] {
-            let mut out = ctx.run_ui(input(t, None), |ui| {
-                view.show(ui);
-            });
+            let mut out = ctx.run_ui(input(t, None), |ui| drop(view.show(ui)));
             let alpha = menu_alpha(&out.shapes, -1.);
-            println!(
-                "POPUP_PAINT reduced={reduced} t_ms={} alpha={alpha}",
-                t * 1000.
-            );
+            println!("POPUP_PAINT reduced={reduced} t_s={t} alpha={alpha}");
             assert!(alpha > 0, "first visible popup frame");
             assert_eq!(alpha == 255, reduced || t == 0.08);
             out.textures_delta.clear();
@@ -216,26 +247,18 @@ fn popup_scenes_share_menu_entrance_and_reduced_motion() {
 #[test]
 fn object_menu_root_inherits_to_list_rows() {
     let source = "---\nscene: 1\nname: popup\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",enter:\"menu\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"one\"]}],row:\"item\",row_height:28}\nitem:{widget:\"row\",background:\"#ff0000\",children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
-    let mut alphas = Vec::new();
-    for source in [
-        source.to_owned(),
-        source.replace("enter:\"menu\"", "enter:{preset:\"menu\"}"),
-    ] {
+    let paint = |source: &str| {
         let ctx = egui::Context::default();
-        let mut view = SceneView::new(&source).unwrap();
-        for t in [0., 0.04] {
-            let mut out = ctx.run_ui(input(t, None), |ui| {
-                view.show(ui);
-            });
-            if t > 0. {
-                alphas.push(menu_alpha(&out.shapes, -1.));
-            }
+        let mut view = SceneView::new(source).unwrap();
+        let mut alpha = 0;
+        for t in [0.,0.04] {
+            let mut out = ctx.run_ui(input(t,None), |ui| drop(view.show(ui)));
+            alpha=menu_alpha(&out.shapes,-1.);
             out.textures_delta.clear();
         }
-    }
-    assert!(alphas[0] > 20);
-    assert_eq!(
-        alphas[0], alphas[1],
-        "object and string roots give rows the same entrance"
-    );
+        alpha
+    };
+    let alpha=paint(source);
+    assert!(alpha>20);
+    assert_eq!(alpha,paint(&source.replace("enter:\"menu\"","enter:{preset:\"menu\"}")));
 }
