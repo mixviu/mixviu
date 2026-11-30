@@ -15,7 +15,10 @@ pub mod store;
 
 mod daemon;
 #[cfg(test)]
-#[allow(dead_code, reason = "revision-2 test support used by the following authority PR")]
+#[allow(
+    dead_code,
+    reason = "revision-2 test support used by the following authority PR"
+)]
 mod test_design;
 pub use daemon::main;
 

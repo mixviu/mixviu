@@ -4,7 +4,10 @@
 pub fn window_border(ring: [f64; 4], title: [f64; 4]) -> [f64; 4] {
     use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
     let rgba = |v: [f64; 4]| crate::LinearRgba {
-        red: v[0], green: v[1], blue: v[2], alpha: v[3],
+        red: v[0],
+        green: v[1],
+        blue: v[2],
+        alpha: v[3],
     };
     let (l, c, h) = linear_srgb_to_oklch(rgba(ring));
     let (title_l, _, _) = linear_srgb_to_oklch(rgba(title));

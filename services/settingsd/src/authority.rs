@@ -186,7 +186,9 @@ impl Authority {
         Ok(canonical(next))
     }
     pub fn validate(&self, request: &ApplyRequest) -> Result<Value, Value> {
-        if !valid_operation_id(&request.operation_id) || crate::store::internal_operation(&request.operation_id) {
+        if !valid_operation_id(&request.operation_id)
+            || crate::store::internal_operation(&request.operation_id)
+        {
             return Err(json!({"status":"validation_failed","path":"operation_id"}));
         }
         self.target(&request.binding)?;
@@ -256,7 +258,9 @@ impl Authority {
                 json!({"status":"conflict","incarnation":self.accepted.incarnation,"revision":self.accepted.revision}),
             );
         }
-        if !valid_operation_id(&request.operation_id) || crate::store::internal_operation(&request.operation_id) {
+        if !valid_operation_id(&request.operation_id)
+            || crate::store::internal_operation(&request.operation_id)
+        {
             return Err(json!({"status":"validation_failed","path":"operation_id"}));
         }
         let digest = request
