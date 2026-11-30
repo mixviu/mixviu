@@ -374,8 +374,8 @@ impl Decorations {
 /// The requested framing. `Auto` is resolved before reaching the renderer.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RequestedDecorations {
-    #[default]
     Auto,
+    #[default]
     Client,
     Server,
 }
