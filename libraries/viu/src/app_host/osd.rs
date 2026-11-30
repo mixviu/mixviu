@@ -492,6 +492,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/osd");
         let bundle = Bundle::load(&root, &[]).expect("shipped OSD bundle and Bus surface validate");
         assert_eq!(bundle.manifest.surface, "osd");
+        assert!(bundle.manifest.follow_settings);
         for (kind, title, size) in [
             ("title", "", 30),
             ("caption", "", 22),
