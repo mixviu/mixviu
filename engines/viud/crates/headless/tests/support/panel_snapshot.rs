@@ -29,15 +29,23 @@ fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(status) = child.try_wait()? {
-            return Ok(std::process::Output { status, stdout: fs::read(&stdout)?, stderr: fs::read(&stderr)? });
+            return Ok(std::process::Output {
+                status,
+                stdout: fs::read(&stdout)?,
+                stderr: fs::read(&stderr)?,
+            });
         }
         if Instant::now() >= until {
             kill_group(child.id());
             let _ = child.wait();
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                format!("fixture child deadline; logs retained at {}\nstdout:\n{}\nstderr:\n{}",
-                    logs.keep().display(), fs::read_to_string(&stdout).unwrap_or_default(), fs::read_to_string(&stderr).unwrap_or_default()),
+                format!(
+                    "fixture child deadline; logs retained at {}\nstdout:\n{}\nstderr:\n{}",
+                    logs.keep().display(),
+                    fs::read_to_string(&stdout).unwrap_or_default(),
+                    fs::read_to_string(&stderr).unwrap_or_default()
+                ),
             ));
         }
         thread::sleep(Duration::from_millis(10));
@@ -187,17 +195,30 @@ fn run_case(case: &str) {
             pids.extend([managed, u64::from(harness.child.id())]);
             // private_bus.stop owns the broker: it verifies identity and waits
             // for death; the recorded harness groups below exclude that broker.
-            let logs: String = fs::read_dir(harness.root.path()).unwrap()
-                .filter_map(Result::ok).filter(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
-                .map(|entry| format!("\n{}:\n{}", entry.path().display(), fs::read_to_string(entry.path()).unwrap_or_default())).collect();
+            let logs: String = fs::read_dir(harness.root.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
+                .map(|entry| {
+                    format!(
+                        "\n{}:\n{}",
+                        entry.path().display(),
+                        fs::read_to_string(entry.path()).unwrap_or_default()
+                    )
+                })
+                .collect();
             drop(harness);
             let until = Instant::now() + Duration::from_secs(5);
             for pid in pids {
                 let path = format!("/proc/{pid}/stat");
-                while fs::read_to_string(&path)
-                    .is_ok_and(|s| s.rsplit_once(") ").is_none_or(|(_, state)| !state.starts_with('Z')))
-                {
-                    assert!(Instant::now() < until, "timeout leaked {path}; captured harness and child logs: {logs}");
+                while fs::read_to_string(&path).is_ok_and(|s| {
+                    s.rsplit_once(") ")
+                        .is_none_or(|(_, state)| !state.starts_with('Z'))
+                }) {
+                    assert!(
+                        Instant::now() < until,
+                        "timeout leaked {path}; captured harness and child logs: {logs}"
+                    );
                     thread::sleep(Duration::from_millis(10));
                 }
             }
