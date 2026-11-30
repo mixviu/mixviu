@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::recipe::DerivationRecipe;
 
 /// The closed §2.4 semantic vocabulary. These are model facts, not compiler
-/// internals: they are the exact keys of [`ResolvedColours::pairs`] and
-/// [`ResolvedColours::non_text`], so a consumer indexing a resolved
+/// internals: these are the authored keys of [`ResolvedColours::pairs`] and
+/// [`ResolvedColours::non_text`] (which also adds the derived window_border),
+/// so a consumer indexing a resolved
 /// artifact needs them as much as the compiler that fills it does.
 pub const TEXT_PAIR_NAMES: [&str; 9] = [
     "base",

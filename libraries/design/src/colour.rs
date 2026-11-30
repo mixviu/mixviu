@@ -301,7 +301,7 @@ pub(crate) fn compile_colour_tokens_with_registry(
             );
             window.value = oklch_to_linear_srgb(l * 0.8 + title_l * 0.2, c * 0.5, h, 1.0)
                 .expect("resolved ring is a finite in-gamut colour");
-            window.value_name = "ring (half chroma, 20% title lightness)".into();
+            window.adjacent = BTreeSet::from(["card".into()]);
             non_text.insert("window_border".into(), window);
         }
 
