@@ -286,7 +286,7 @@ impl LayerProgram for Program {
                 child.painter().rect_filled(
                     draw_rect,
                     8.,
-                    egui::Color32::from_rgba_unmultiplied(20, 24, 32, 240),
+                    toolkit::chrome::Chrome::of(child.ctx()).palette.dock.gamma_multiply(240.0 / 255.0),
                 );
             }
             let content = draw_rect.shrink(12.).intersect(draw_rect);

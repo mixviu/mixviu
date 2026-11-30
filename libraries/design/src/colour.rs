@@ -227,6 +227,18 @@ pub(crate) fn compile_colour_tokens_with_registry(
         &mut errors,
     );
     enforce_surface_distinction_from_base(&pairs, &alias_donors, &mut errors);
+    // Window activation is quieter than keyboard focus. Keep the accent's
+    // OKLCH lightness and hue, but halve chroma; opaque delivery avoids the
+    // border changing with whatever happens to be behind the window.
+    if let Some(ring) = non_text.get("ring") {
+        let (l, c, h) = crate::colour_model::derivation::linear_srgb_to_oklch(ring.value);
+        let mut window = ring.clone();
+        window.value = oklch_to_linear_srgb(l, c * 0.5, h, 1.0)
+            .expect("resolved ring is a finite in-gamut colour");
+        window.value_name = "ring (half chroma)".into();
+        non_text.insert("window_border".into(), window);
+    }
+
     if errors.is_empty() {
         finalize_semantic_override_products(&primitives, &mut pairs, &mut warnings, &mut errors);
     }

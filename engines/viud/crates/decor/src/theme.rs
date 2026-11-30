@@ -338,7 +338,7 @@ fn apply_dictionary(theme: &mut DecoTheme, dictionary: &ResolvedDictionary) {
     recolour(&mut c.titlebar_divider, non_text("border"));
     recolour(&mut c.border_unfocused, non_text("border"));
     let focus_border = match theme.style {
-        ChromeStyle::Mixos => non_text("ring"),
+        ChromeStyle::Mixos => non_text("window_border"),
         _ => non_text("border"),
     };
     recolour(&mut c.border_focused, focus_border);

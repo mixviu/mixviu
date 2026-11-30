@@ -9,7 +9,6 @@ use crate::style;
 use crate::theme::Theme;
 use egui::{Color32, FontFamily, FontId, Frame, Margin, TextStyle, Ui};
 use settings::content::Content;
-use std::sync::OnceLock;
 
 /// Draw `add` inside the surface described by `content`.
 pub fn surface(ui: &mut Ui, content: &Content, add: impl FnOnce(&mut Ui)) {
@@ -33,19 +32,18 @@ fn surface_with(ui: &mut Ui, content: &Content, fill: Option<Color32>, add: impl
 
 /// The light theme a light surface draws with, for code that colours its own
 /// text (the editor's palette).
-pub fn light_theme() -> &'static Theme {
-    static LIGHT: OnceLock<Theme> = OnceLock::new();
-    LIGHT.get_or_init(|| {
-        Theme::for_context(design::DesignContext {
-            mode: design::Mode::Light,
-            ..design::DesignContext::default()
-        })
-    })
+pub fn light_theme(theme: &Theme) -> Theme {
+    theme.with_choice(&crate::theme::Choice {
+        mode: Some(design::Mode::Light),
+        ..Default::default()
+    }).expect("selected design has a light mode")
 }
 
 fn light(ui: &mut Ui, content: &Content, fill: Option<Color32>, add: impl FnOnce(&mut Ui)) {
     let ctx = ui.ctx().clone();
-    let theme = light_theme().clone().with_ui(crate::ui_scale::of(&ctx));
+    let base = ctx.data(|d| d.get_temp::<Theme>(egui::Id::unique("toolkit.content-theme")))
+        .unwrap_or_else(Theme::embedded);
+    let theme = light_theme(&base).with_ui(crate::ui_scale::of(&ctx));
     let previous = Chrome::of(&ctx);
     chrome::install(&ctx, &Chrome::for_theme(&theme));
     let light_style = style::style(&theme);
