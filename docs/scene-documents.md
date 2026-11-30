@@ -544,3 +544,9 @@ library with the deck's cubic count-up easing. The track begins when the
 node is first shown, restarts when its specification changes, and is removed
 when the node leaves. Disabled/reduced motion snaps to the target. Finished
 tracks request no further repaint. The compound stat and caption stay in Mix.
+
+Semantic paint names use `design.<role>` (for example `design.card`).
+A role may carry an 8-bit opacity suffix: `design.dock@242` keeps the
+selected dock RGB with 242/255 opacity. This attenuates the background only.
+Desktop notes/toast use card, notes hover uses hover, and topbar/OSD use dock
+(with 242/255 and 240/255 opacity). Text uses text/text_dim.

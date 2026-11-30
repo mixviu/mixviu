@@ -286,7 +286,10 @@ impl LayerProgram for Program {
                 child.painter().rect_filled(
                     draw_rect,
                     8.,
-                    toolkit::chrome::Chrome::of(child.ctx()).palette.dock.gamma_multiply(240.0 / 255.0),
+                    toolkit::chrome::Chrome::of(child.ctx())
+                        .palette
+                        .dock
+                        .gamma_multiply(240.0 / 255.0),
                 );
             }
             let content = draw_rect.shrink(12.).intersect(draw_rect);

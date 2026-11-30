@@ -46,7 +46,7 @@ facilities. Intra-app events and work stay in process.
 | All 42 pages, 11 sidebar roots, children, drawers, search and legacy sections | Complete descriptors/navigation; every baseline PNG identical; ten open drawer states identical; read-only `prefs.search` leaves the window unchanged; rendered section matches expose live controls. |
 | Registry defaults, typed validation and fenced writes | Effective readback accepted without dropping account/domain/cross-setting validation; exact mutation/refusal replies; native settingsd writes and recovery. |
 | Appearance drafts, conflict Keep/Revert and uncertain apply receipts | Mix state machine with operation receipt lookup; native embedded conflict/fence/receipt tests and private settings authority restart. |
-| Mode previews, palettes, accent, typography, composition and accessibility | Gold geometry, disabled controls and live theme response; baseline and all 17 accepted live variants. Gold's cached COSMIC palette quirk is preserved. |
+| Mode previews, palettes, accent, typography, composition and accessibility | Gold geometry, disabled controls and live theme response; baseline and all 17 accepted live variants. Prefs uses the selected scheme’s semantic roles. |
 | Wallpaper gallery, folder scan, custom folders/images, chooser, colours, slideshow and outputs | Bounded Mix jobs and coupled writes; gold thumbnail pool/cache/rounded mesh path; baseline, drawer and native chooser comparisons. |
 | Terminal and Ced settings | Typed controls, gold text defaults and layout; native passive numeric admission regression; both page pairs identical. |
 | Email accounts/default, identities, migration, password, connect, reset and mail options | Fenced full-account writes, redacted secrets, deferred reply admission; nine mutation/refusal cases, native forms and four actual private Email password/removal cases. |
@@ -168,10 +168,10 @@ several backend controls are disabled pending work; their disabled state,
 notice and refusal belong in parity. Implementing future backends would
 change the target.
 
-Gold's COSMIC page palette is retained across mode/scheme/accent changes until
-density or roundness changes, while header, typography and control swatches
-follow the live effective theme. The pinned shell and native light-mode pair
-confirm this behaviour; the browser follows the same authored refresh key.
+Prefs follows the installed scheme and mode on every draw. Its body uses
+`dock`, sidebar `chrome`, cards `card`, fields/buttons `field`, and selection
+`row_selected`. Text and secondary values use `text` and `text_dim`; hover
+uses `hover`. Density and roundness continue to own geometry only.
 
 Round-three native run `pair.TD1EvM` completed all 42 page pairs, including
 Terminal, and 11 accepted live variants per process with unchanged PIDs.

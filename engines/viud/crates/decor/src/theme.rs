@@ -403,11 +403,14 @@ mod tests {
                     ..Default::default()
                 });
                 let dictionary = theme.dictionary();
-                let mut deco = super::ChromeTheme::from_source(super::ChromeStyle::Mixos, None).deco;
+                let mut deco =
+                    super::ChromeTheme::from_source(super::ChromeStyle::Mixos, None).deco;
                 super::apply_dictionary(&mut deco, dictionary);
                 assert_eq!(
                     super::rgba8(deco.colors.border_focused),
-                    dictionary.colours.non_text["window_border"].value.to_srgba8()
+                    dictionary.colours.non_text["window_border"]
+                        .value
+                        .to_srgba8()
                 );
                 assert_eq!(
                     super::rgba8(deco.colors.border_unfocused),

@@ -33,15 +33,18 @@ fn surface_with(ui: &mut Ui, content: &Content, fill: Option<Color32>, add: impl
 /// The light theme a light surface draws with, for code that colours its own
 /// text (the editor's palette).
 pub fn light_theme(theme: &Theme) -> Theme {
-    theme.with_choice(&crate::theme::Choice {
-        mode: Some(design::Mode::Light),
-        ..Default::default()
-    }).expect("selected design has a light mode")
+    theme
+        .with_choice(&crate::theme::Choice {
+            mode: Some(design::Mode::Light),
+            ..Default::default()
+        })
+        .expect("selected design has a light mode")
 }
 
 fn light(ui: &mut Ui, content: &Content, fill: Option<Color32>, add: impl FnOnce(&mut Ui)) {
     let ctx = ui.ctx().clone();
-    let base = ctx.data(|d| d.get_temp::<Theme>(egui::Id::unique("toolkit.content-theme")))
+    let base = ctx
+        .data(|d| d.get_temp::<Theme>(egui::Id::unique("toolkit.content-theme")))
         .unwrap_or_else(Theme::embedded);
     let theme = light_theme(&base).with_ui(crate::ui_scale::of(&ctx));
     let previous = Chrome::of(&ctx);
