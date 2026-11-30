@@ -2109,6 +2109,9 @@ fn show_level(
         area
     };
     let area = area.show(ctx, |ui| {
+        if ui.is_sizing_pass() {
+            ui.ctx().request_discard("initial menu layout");
+        }
         crate::scene_motion::menu_surface(ui);
         Frame::menu(ui.style())
             .show(ui, |ui| {
