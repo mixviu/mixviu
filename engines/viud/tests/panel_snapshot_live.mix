@@ -183,7 +183,7 @@ fn restart_rpc($target, $command, $args)
   if $restart_control.armed and $command == "shell.panel.mode" then
     $restart_control.armed = false
     $restart_control.expected_exit = $children.host
-    kill($children.host, 9)
+    check(kill($children.host, 9), "could not stop the old native host")
     $until = monotonic() + 5
     while process_alive($children.host) and monotonic() < $until sleep(0.01) end
     check(not process_alive($children.host), "old native host did not exit")
