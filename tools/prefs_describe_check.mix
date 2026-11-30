@@ -53,13 +53,12 @@ finally
   write_file($path,$source)
 end
 -- Reintroduce exact-only defaults against the filtered catalogue.
-$path="apps/prefs/catalog.mix";$source=read_file($path)
+$path="apps/prefs/pages.mix";$source=read_file($path)
 try
-  write_file($path,replace($source,"  $catalog=$s.catalog ?? []",'  return filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}
-  $catalog=$s.catalog ?? []'))
+  write_file($path,replace($source,'  $default=$catalog.definition($s,$key).default','  $default=(filter($s.catalog ?? [],fn($k)=$k.path==$key)[0] ?? {}).default'))
   $r=run_argv(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{timeout:120,max_output:16000000,stderr:"stdout",env:{MIX_TEST_VIU_APP_SCRIPT:realpath("apps/prefs/describe-test.mix")}})
   print($r.stdout);print({capture_default_negative_child_rc:$r.exit_code})
-  if $r.exit_code==0 or not contains($r.stdout,"shell.panels.bottom.edge: captured describe default differs from registry") then raise("CONTROL","Filtered catalogue lookup was not rejected by the bottom default oracle") end
+  if $r.exit_code==0 or not contains($r.stdout,"shell.panels.bottom.edge: reset default differs from registry") then raise("CONTROL","Filtered catalogue lookup was not rejected by the bottom default oracle") end
 finally
   write_file($path,$source)
 end
