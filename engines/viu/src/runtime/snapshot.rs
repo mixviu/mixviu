@@ -221,12 +221,18 @@ mod tests {
             client,
             "shell".into(),
             "comp".into(),
-            state,
+            state.clone(),
             receive,
             incoming,
         ));
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while state.lock().unwrap().look_revision == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.expect("initial preferences were not applied");
         comp.checkpoint("shell").await;
-        let initial = notice(&mut hints, 0).await;
+        let initial_view = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
+        let initial = notice(&mut hints, initial_view["revision"].as_u64().unwrap().saturating_sub(1)).await;
         let mut revision = initial["revision"].as_u64().unwrap();
         let outputs = json!({"o_a":{"name":"a","default":false},"o_z":{"name":"z","default":true}});
         comp.publish(
