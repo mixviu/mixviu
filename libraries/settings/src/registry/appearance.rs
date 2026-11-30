@@ -46,7 +46,15 @@ pub(super) const KEYS: &[K] = &[
     ),
     k("appearance.scheme", Enum(SCHEMES), D::Text("mixos"), LOOK).mixos(),
     // `own` is a settings choice, never a drawable design style.
-    k("appearance.style", Enum(&["own", "plain", "pro", "studio", "classic", "breeze", "adwaita"]), D::Text("breeze"), LOOK).mixos(),
+    k(
+        "appearance.style",
+        Enum(&[
+            "own", "plain", "pro", "studio", "classic", "breeze", "adwaita",
+        ]),
+        D::Text("breeze"),
+        LOOK,
+    )
+    .mixos(),
     k(
         "appearance.accent",
         ColourOr(ACCENT_WORDS, Alpha::Opaque),

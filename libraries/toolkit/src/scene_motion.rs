@@ -734,7 +734,8 @@ pub fn install(ctx: &Context) {
         "scene surface motion policy",
         std::sync::Arc::new(|ui| {
             let menus = egui::Id::unique(("menu-motion-surfaces", ui.ctx().viewport_id()));
-            ui.ctx().data_mut(|d| d.insert_temp(menus, std::collections::HashSet::<LayerId>::new()));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(menus, std::collections::HashSet::<LayerId>::new()));
             let key = egui::Id::unique(("motion-disabled-surfaces", ui.ctx().viewport_id()));
             ui.ctx()
                 .data_mut(|d| d.insert_temp(key, std::collections::HashSet::<LayerId>::new()));
@@ -781,9 +782,14 @@ pub fn install(ctx: &Context) {
                     .data(|d| d.get_temp::<std::collections::HashSet<LayerId>>(disabled_key))
                     .is_some_and(|ids| ids.contains(&layer));
                 let menus = egui::Id::unique(("menu-motion-surfaces", viewport));
-                let menu = ctx.data(|d| d.get_temp::<std::collections::HashSet<LayerId>>(menus))
+                let menu = ctx
+                    .data(|d| d.get_temp::<std::collections::HashSet<LayerId>>(menus))
                     .is_some_and(|ids| ids.contains(&layer));
-                let entrance = serde_json::json!(if menu { motion::scene::MENU_PRESET } else { "fade" });
+                let entrance = serde_json::json!(if menu {
+                    motion::scene::MENU_PRESET
+                } else {
+                    "fade"
+                });
                 let mut capture = state.capture(
                     ui,
                     &format!("{layer:?}"),
@@ -809,7 +815,9 @@ pub fn install(ctx: &Context) {
 pub fn menu_surface(ui: &Ui) {
     let key = egui::Id::unique(("menu-motion-surfaces", ui.ctx().viewport_id()));
     ui.ctx().data_mut(|d| {
-        let mut ids = d.get_temp::<std::collections::HashSet<LayerId>>(key).unwrap_or_default();
+        let mut ids = d
+            .get_temp::<std::collections::HashSet<LayerId>>(key)
+            .unwrap_or_default();
         ids.insert(ui.layer_id());
         d.insert_temp(key, ids);
     });
@@ -918,25 +926,49 @@ mod tests {
                         crate::menu::Menu {
                             title: "Timing".into(),
                             entries: vec![crate::menu::Entry::Row(crate::menu::Row::command(
-                                "timing", "Timing item", None, true,
+                                "timing",
+                                "Timing item",
+                                None,
+                                true,
                             ))],
                         },
                         &[],
                     );
-                }).drop_without_applying_deltas();
+                })
+                .drop_without_applying_deltas();
                 let key = egui::Id::unique(("scene-surfaces", ctx.viewport_id()));
-                let shared = ctx.data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key)).unwrap();
+                let shared = ctx
+                    .data(|d| d.get_temp::<std::sync::Arc<std::sync::Mutex<SceneMotion>>>(key))
+                    .unwrap();
                 let state = shared.lock().unwrap();
                 let opacity = state.nodes.values().next().map_or(1., |n| n.opacity);
-                if opacity > 0. { first_visible.get_or_insert(t); }
-                if opacity >= 1. { opaque.get_or_insert(t); }
+                if opacity > 0. {
+                    first_visible.get_or_insert(t);
+                }
+                if opacity >= 1. {
+                    opaque.get_or_insert(t);
+                }
                 if [0, 1, 5, 60].contains(&frame) {
-                    println!("MENU_SAMPLE reduced={reduced} t_ms={} opacity={opacity}", t*1000.);
+                    println!(
+                        "MENU_SAMPLE reduced={reduced} t_ms={} opacity={opacity}",
+                        t * 1000.
+                    );
                 }
             }
-            println!("MENU_TIMING reduced={reduced} first_visible_ms={:?} opaque_ms={:?}", first_visible.map(|t| t*1000.), opaque.map(|t| t*1000.));
-            assert_eq!(first_visible, Some(0.), "menu must paint in its opening frame");
-            assert!(opaque.unwrap() <= 5. / 60., "menu must finish within 80 ms, sampled at 60 Hz");
+            println!(
+                "MENU_TIMING reduced={reduced} first_visible_ms={:?} opaque_ms={:?}",
+                first_visible.map(|t| t * 1000.),
+                opaque.map(|t| t * 1000.)
+            );
+            assert_eq!(
+                first_visible,
+                Some(0.),
+                "menu must paint in its opening frame"
+            );
+            assert!(
+                opaque.unwrap() <= 5. / 60.,
+                "menu must finish within 80 ms, sampled at 60 Hz"
+            );
         }
     }
     #[test]

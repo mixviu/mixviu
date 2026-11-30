@@ -71,7 +71,18 @@ impl Entrance {
         }
         // Only finite, representable furniture effects. Other table entries
         // require effects not yet available in the scene painter.
-        if ![MENU_PRESET, "fade", "up", "down", "left", "right", "pop", "drop"].contains(&o.preset.as_str()) {
+        if ![
+            MENU_PRESET,
+            "fade",
+            "up",
+            "down",
+            "left",
+            "right",
+            "pop",
+            "drop",
+        ]
+        .contains(&o.preset.as_str())
+        {
             return Err("unsupported scene motion preset");
         }
         Ok(())
@@ -82,7 +93,14 @@ impl Entrance {
         let mut p = TABLE
             .get_or_init(crate::presets)
             .iter()
-            .find(|p| p.name == if o.preset == MENU_PRESET { "fade" } else { &o.preset })
+            .find(|p| {
+                p.name
+                    == if o.preset == MENU_PRESET {
+                        "fade"
+                    } else {
+                        &o.preset
+                    }
+            })
             .expect("validated scene preset")
             .clone();
         if o.preset == MENU_PRESET {
