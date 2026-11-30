@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $e=require("email.mix")
 $s={values:{},ui:{email_account:nil,dialog:nil},email:$e.initial(),look:{settings:"ready"},revision:"1",connected:true,busy:false,quitting:false}

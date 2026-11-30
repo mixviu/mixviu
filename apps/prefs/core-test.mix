@@ -1,4 +1,5 @@
 -- version: 0.1.0
+-- host: viu
 $c=require("core.mix")
 $s=$c.initial("example")
 $s.catalog=[{path:"appearance.mode",kind:"enum",variants:["light","dark"],class:"stored",default:"dark"},{path:"accessibility.text_scale",kind:"number",min:0.5,max:3,class:"stored",default:1},{path:"email.accounts",kind:"list",class:"stored",default:[]}]
