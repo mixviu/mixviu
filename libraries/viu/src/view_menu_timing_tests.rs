@@ -142,7 +142,7 @@ fn topbar_input_timing_probe() {
     let ctx = egui::Context::default();
     for t in [0., 0.1] {
         ctx.run_ui(input(t, None), |ui| drop(view.show(ui)))
-        .drop_without_applying_deltas();
+            .drop_without_applying_deltas();
     }
     let [apps, clock, term] =
         ["apps_btn", "clock", "term_btn"].map(|id| view.geometry[id].center());
@@ -251,14 +251,15 @@ fn object_menu_root_inherits_to_list_rows() {
         let ctx = egui::Context::default();
         let mut view = SceneView::new(source).unwrap();
         let mut alpha = 0;
-        for t in [0.,0.04] {
-            let mut out = ctx.run_ui(input(t,None), |ui| drop(view.show(ui)));
-            alpha=menu_alpha(&out.shapes,-1.);
+        for t in [0., 0.04] {
+            let mut out = ctx.run_ui(input(t, None), |ui| drop(view.show(ui)));
+            alpha = menu_alpha(&out.shapes, -1.);
             out.textures_delta.clear();
         }
         alpha
     };
-    let alpha=paint(source);
-    assert!(alpha>20);
-    assert_eq!(alpha,paint(&source.replace("enter:\"menu\"","enter:{preset:\"menu\"}")));
+    let alpha = paint(source);
+    assert!(alpha > 20);
+    let object = source.replace("enter:\"menu\"", "enter:{preset:\"menu\"}");
+    assert_eq!(alpha, paint(&object));
 }

@@ -43,12 +43,8 @@ fn list_row_press_routes_once_in_both_renderers() {
                 } else {
                     let mut messages = Vec::new();
                     native.show(ui, &mut messages);
-                    events.extend(
-                        messages
-                            .iter()
-                            .filter_map(event_of)
-                            .map(|(_, c, b)| (c.to_owned(), b)),
-                    );
+                    let routes = messages.iter().filter_map(event_of);
+                    events.extend(routes.map(|(_, c, b)| (c.to_owned(), b)));
                 }
             })
             .drop_without_applying_deltas();
