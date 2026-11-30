@@ -119,7 +119,7 @@ on "shell.panel.changed"
   if $event.headers.topic != "shell.panel.changed" then return end
   $n = $event.args
   check(type($n.generation) == "string" and type($n.revision) == "number" and floor($n.revision) == $n.revision, "malformed revisioned notice")
-  $notices = push($notices, $n)
+  push($notices, $n)
 end
 on timer.tick
   if $event.args.tag == "deadline" then
