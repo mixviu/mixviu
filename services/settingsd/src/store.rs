@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 ///
 /// History: formats 1 to 4 held the typed [`Desktop`] record and are
 /// described in [`crate::format4`]. 5 holds key space v2's sparse
-/// [`Values`], registry-validated and never at their defaults; a record of
+/// [`Values`], registry-validated and never at their defaults. Format 6 adds
+/// sealed registry and interpretation versions and the effective map. A record of
 /// an older format is verified against its own seal, then migrated on open
 /// ([`crate::migration`]), with the old record kept beside it.
 pub const FORMAT: u32 = 6;
@@ -320,7 +321,7 @@ pub struct Identity {
     pub revision: Revision,
 }
 
-/// A sealed record as stored: format 5, or an older one still to migrate.
+/// A sealed record as stored: format 6, or an older one still to migrate.
 #[allow(clippy::large_enum_variant, reason = "one record, read once per open")]
 pub enum Stored {
     Current(Accepted),
@@ -431,7 +432,7 @@ pub struct Store {
     _lock: File,
     pub recovering: bool,
     pub restored: bool,
-    /// This open migrated an older record to format 5.
+    /// This open migrated an older record to the current format.
     pub migrated: bool,
 }
 

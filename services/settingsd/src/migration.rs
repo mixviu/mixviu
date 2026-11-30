@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Format 4 to 5 (design §4.2): the store's half of the migration whose
+//! Format 4 to the current format: the store's half of the migration whose
 //! table is [`settings::migrate`]. On open, after the seal verifies, the
 //! format-4 primary is kept byte for byte as [`KEPT`], `migration.mx`
 //! records what the table did, and the backup then the primary are
-//! rewritten as format 5. Every step is idempotent on its output, so an
+//! rewritten at the current format. Every step is idempotent on its output, so an
 //! interrupted migration finishes on the next open. Also the
 //! `settingsd migrate` command: the dry run and the one-time backdrop
 //! import.
