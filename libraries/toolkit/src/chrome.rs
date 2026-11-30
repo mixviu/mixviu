@@ -722,6 +722,9 @@ mod tests {
     fn the_palette_speaks_the_design_vocabulary() {
         let mut ours: Vec<_> = Palette::ROLES.to_vec();
         let mut theirs: Vec<_> = design::family::chrome::ROLES.to_vec();
+        // The palette also projects the two halves of the document pair;
+        // they are resolved semantics, not authored chrome palette entries.
+        theirs.extend(["content", "content_text"]);
         ours.sort_unstable();
         theirs.sort_unstable();
         assert_eq!(ours, theirs);
