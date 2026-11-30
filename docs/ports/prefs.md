@@ -8,6 +8,13 @@ in `strings.ftl`; values without a translation show their raw name.
 The scheme's own style remains a null choice. Actual decoration mode, reason,
 backend, desktop, protocol and action placement arrive in
 `viu.decorations.changed`, from the window frame's shared resolver result.
+Automatic mode lives in the registry-driven previews row; the duplicate auto
+toggle is removed. Dark and light have authored preview colours; other modes
+use a neutral swatch. Accent words come from describe's colour_or.words.
+Only the existing per-window light/dark mode control works offline, through
+the shared app-mode validator. Other axes report that the catalogue is
+unavailable until settings.describe succeeds. Each command description builds
+fresh argument metadata, so an empty catalogue cannot retain old options.
 
 **ACCEPTED — 2026-11-07.** All gold features are ported. The final release
 passes 42/42 baseline pages, the 40/40 functional/refusal matrix, the complete

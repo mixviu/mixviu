@@ -15,6 +15,7 @@ fn choose_theme($s,$args)
   for $axis in ["scheme","mode","style","decorations","caption_side"] $allowed[$axis]=$look.options($s.catalog,$axis) end
   for $axis in keys($allowed)
     if $axis=="mode" and len($s.catalog)==0 and $app_mode.valid($args[$axis]) then continue end
+    if len($s.catalog)==0 and contains(keys($args),$axis) and $args[$axis]!=nil then raise("NOT_READY","The option catalogue is unavailable until settings.describe succeeds") end
     if contains(keys($args),$axis) and $args[$axis]!=nil and not contains($allowed[$axis],$args[$axis]) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($args[$axis])) end
   end
   for $axis in keys($allowed)
@@ -105,21 +106,24 @@ fn action_list($s)
 end
 fn binding_defaults() return $registry end
 fn described_surface($s,$surface)
-  for $i=0 to len($surface.commands)-1
-    $command=$surface.commands[$i]
+  $commands=[]
+  for $command in $surface.commands
     if contains(["prefs.appearance.set","prefs.theme"],$command.name) then
+      $args={}
       for $axis in keys($command.args)
-        if $look.paths[$axis]==nil then continue end
+        if $look.paths[$axis]==nil then $args[$axis]=$command.args[$axis];continue end
         $meta=$look.definition($s.catalog,$axis)
-        $command.args[$axis].registry=if $meta.kind==nil then nil else $meta end
+        $arg={settings_key:$look.paths[$axis],description:$command.args[$axis].description,registry:if $meta.kind==nil then nil else $meta end}
         if $meta.known_values!=nil then
-          $command.args[$axis]=merge($command.args[$axis],{type:"string",known_values:$meta.known_values,unknown:$meta.unknown})
+          $arg=merge($arg,{type:"string",known_values:$meta.known_values,unknown:$meta.unknown})
         end
+        $args[$axis]=$arg
       end
-      $surface.commands[$i]=$command
+      push($commands,merge($command,{args:$args}))
+    else push($commands,$command)
     end
   end
-  return $surface
+  return merge($surface,{commands:$commands})
 end
 fn shortcuts($s)
   $out=[]

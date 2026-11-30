@@ -36,7 +36,7 @@ end
 fn row($s,$key,$title,$kind,$options)
   $meta=filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}
   if $meta.variants!=nil or $meta.known_values!=nil then
-    $options.choices=map($meta.variants ?? $meta.known_values,fn($v)={value:$v,label:$n.labels[$meta.label.."-"..replace($v,"_","-")] ?? $v})
+    $options.choices=map($meta.variants ?? $meta.known_values,fn($v)={value:$v,label:$n.labels[$meta.label.."-"..replace(to_string($v),"_","-")] ?? to_string($v)})
   end
   return merge({id:$key,key:$key,title:$n.text_for($title),kind:$kind,inline:true,shown:true,value:value_of($s,$key),blocked:if $s.revision==nil or not $s.connected or $s.busy or $s.ui.dialog!=nil or $s.quitting then $n.text_for("busy") else nil end,min:$meta.min ?? ($meta.domain ?? {}).minimum,max:$meta.max ?? ($meta.domain ?? {}).maximum,step:1},$options)
 end

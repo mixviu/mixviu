@@ -5,6 +5,47 @@ $catalog=viu_settings("describe").keys
 $actions=require("actions.mix")
 $surface=$actions.described_surface({catalog:$catalog},{commands:[{name:"prefs.appearance.set",args:{mode:{settings_key:"appearance.mode"}}}]})
 if not deep_eq($surface.commands[0].args.mode.registry.variants,$look.definition($catalog,"mode").variants) then raise("DESCRIPTOR","Command metadata must describe registry options") end
+-- Reusing a prior reply must not retain metadata after the catalogue disappears.
+$template={commands:[{name:"prefs.appearance.set",args:{caption_side:{settings_key:"window.caption_side",description:"Caption side"}}}]}
+$before=json_encode($template)
+$available=$actions.described_surface({catalog:$catalog},$template)
+if len($available.commands[0].args.caption_side.known_values)==0 then raise("DESCRIPTOR","Known-value fixture must be populated") end
+$unavailable=$actions.described_surface({catalog:[]},$available)
+$arg=$unavailable.commands[0].args.caption_side
+if $arg.registry!=nil or any(["known_values","type","unknown"],fn($k)=contains(keys($arg),$k)) or json_encode($template)!=$before then raise("STALE_CATALOGUE","Unavailable catalogue retained option metadata or mutated the template") end
+$n=require("navigation.mix");$core=require("core.mix")
+$state=$core.initial("example");$state.catalog=$catalog
+$modes=$pages.mode_choices($state,"appearance.mode")
+if not deep_eq(map($modes,fn($c)=$c.value),$look.definition($catalog,"mode").variants) then raise("PREVIEWS","Mode membership must stay with describe") end
+for $c in $modes
+  if $c.colour!=(if $c.value=="dark" then "#262626" elif $c.value=="light" then "#dddddd" else "#888888" end) then raise("PREVIEWS","Mode swatch presentation lost") end
+end
+$mode_rows=[]
+for $sec in $n.row_sections($n.page("appearance")) $mode_rows=concat($mode_rows,filter($sec.rows,fn($r)=$r.key=="appearance.mode")) end
+if len($mode_rows)!=1 or $mode_rows[0].control.control!="mode" then raise("PREVIEWS","Automatic mode must have exactly one control") end
+$accent=$n.choice_definition($state,"appearance.accent")
+if $accent.kind!="colour_or" or not deep_eq(map($pages.accent_choices($state,"appearance.accent"),fn($c)=$c.value),$accent.words) then raise("ACCENT","Accent membership must come from colour_or.words") end
+$bottom={path:"shell.panels.bottom.edge",kind:"enum",variants:["left"],label:"template-label"}
+$state.catalog=concat($catalog,[$bottom])
+$bottom_checked=false
+for $p in $n.pages
+  for $sec in $n.row_sections($p)
+    for $r in $sec.rows
+      if $r.key==$bottom.path then
+        $bottom_checked=true
+        $row=$pages.browser_row($state,$p,$r)
+        if $row.choices[0].label_id!="settings-shell-panels-bottom-edge-left" or $row.choices[0].label!=$n.text_for("settings-shell-panels-bottom-edge-left") then raise("PANEL_LABEL","Bottom panel must resolve its own label id") end
+      end
+    end
+  end
+end
+if not $bottom_checked then raise("PANEL_LABEL","Bottom panel row fixture missing") end
+if not any($n.search_view($state,"Lowest power use").hits,fn($h)=$h.page=="power" and $h.row=="profile") then raise("SEARCH","Registry option descriptions must be searchable") end
+if not any($n.search_view($state,"Left").hits,fn($h)=$h.page=="panel" and $h.row=="edge") then raise("SEARCH","Scene-owned panel labels must be searchable") end
+$offline=$core.initial("example");$refused=false
+try $actions.choose_theme($offline,{decorations:"csd"}) catch $message,$error $refused=$error.code=="NOT_READY" and contains($message,"catalogue is unavailable") end
+if not $refused then raise("OFFLINE","Missing catalogue must have an availability diagnostic") end
+if $actions.choose_theme($offline,{mode:"dark"}).ui.theme_mode!="dark" then raise("OFFLINE","Shared per-window mode contract must still work offline") end
 $current=$look.current_of({},$catalog)
 for $axis in keys($look.paths)
   $meta=$look.definition($catalog,$axis)
@@ -24,6 +65,9 @@ for $i=0 to len($catalog)-1
 end
 $choices=$pages.described_choices({catalog:$catalog},"appearance.mode")
 if not any($choices,fn($c)=$c.value=="future-mode" and $c.label=="future-mode") then raise("LABEL","Unknown value must retain its raw name") end
+if not any($pages.mode_choices({catalog:$catalog},"appearance.mode"),fn($c)=$c.value=="future-mode" and $c.colour=="#888888") then raise("PREVIEWS","Future modes need a defined neutral swatch") end
+$future_accent={path:"appearance.accent",kind:"colour_or",words:["untranslated-accent"],label:"settings-appearance-accent"}
+if $pages.accent_choices({catalog:[$future_accent]},"appearance.accent")[0].label!="untranslated-accent" then raise("ACCENT","Future accent words need raw labels") end
 $l=$look.initial();$l.catalog=$catalog
 $l=$look.observe($l,{values:{},incarnation:"inc",revision:"1"})
 $l=$look.edit($l,{mode:"future-mode",style:"own"})

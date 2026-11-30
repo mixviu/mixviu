@@ -1978,10 +1978,14 @@ impl Host {
                 crate::rich::configure_menu(ui.ctx(), &settings, None);
                 self.window_frame
                     .show_scene_frame(ui, &self.title, &settings);
-                if let Some(outcome) = self.window_frame.changed_outcome() {
-                    let _ = self
+                if let Some(outcome) = self.window_frame.changed_outcome()
+                    && self
                         .runtime
-                        .notify("viu.decorations.changed".into(), outcome);
+                        .notify("viu.decorations.changed".into(), outcome)
+                        .is_err()
+                {
+                    self.window_frame.rearm_outcome();
+                    ui.ctx().request_repaint();
                 }
                 let slots = self
                     .window_frame

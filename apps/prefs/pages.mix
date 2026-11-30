@@ -6,11 +6,15 @@ $custom=require("custom.mix")
 $gallery=require("gallery.mix")
 $panel=require("panel.mix")
 fn described_choices($s,$key)
-  $meta=filter($s.catalog,fn($k)=$k.path==$key)[0] ?? {}
-  if $panel.supports($key) then $meta=merge($panel.definition($key),{label:"settings-shell-panels-top-"..split($key,".")[3]}) end
-  $choices=map($meta.variants ?? $meta.known_values ?? [],fn($v)={value:$v,label:$n.labels[$meta.label.."-"..replace(to_string($v),"_","-")] ?? to_string($v)})
-  if $key=="appearance.style" and $meta.kind!=nil then $choices=concat([{value:nil,label:$n.text_for("look-style-own")}],$choices) end
-  return $choices
+  return $n.described_choices($s,$key)
+end
+-- Swatch appearance is presentation data; membership always comes from describe.
+$mode_swatches={dark:"#262626",light:"#dddddd"}
+fn mode_choices($s,$key)
+  return map(described_choices($s,$key),fn($c)=merge($c,{colour:$mode_swatches[$c.value] ?? "#888888"}))
+end
+fn accent_choices($s,$key)
+  return map(described_choices($s,$key),fn($c)=merge($c,{palette:$c.value,colour:"#888888"}))
 end
 fn check_params($params,$allowed,$required)
   if type($params)!="map" then raise("ARGUMENT","parameters must be an object") end
@@ -171,15 +175,14 @@ fn browser_row($s,$p,$r)
     elif $kind=="auto_mode" then $v.value=$v.value=="auto"
     elif $kind=="hint_accent" then $v.value=$v.value=="accent" end
   elif $kind=="mode" then
-    $v.kind="previews";$v.choices=described_choices($s,$r.key)
+    $v.kind="previews";$v.choices=mode_choices($s,$r.key)
   elif $kind=="choice" then
     $v.kind="choice";$v.presentation=$c.style;$v.choices=described_choices($s,$r.key)
     if len($v.choices)==0 and $c.options!=nil then $v.choices=map(filter($c.options,fn($o)=$o.listed),fn($o)={value:$o.value,label:$n.text_for($o.label)}) end
   elif $kind=="scheme" then
     $v.kind="choice";$v.presentation="schemes";$v.choices=described_choices($s,$r.key)
   elif $kind=="accent" then
-    $v.kind="swatches";$v.custom_label=$n.text_for("accent-custom");$v.choices=map(["blue","indigo","purple","pink","red","orange","yellow","green","warm_grey"],fn($x)={value:$x,label:$n.text_for("accent-"..replace($x,"_","-")),palette:$x})
-    if $v.value=="auto" then $v.value="blue" end
+    $v.kind="swatches";$v.custom_label=$n.text_for("accent-custom");$v.choices=accent_choices($s,$r.key)
   elif $kind=="colour" then
     $v.kind="colour";$v.auto_link=$c.auto_link;$v.auto_label=$n.text_for("colour-auto")
     $v.colour_role={"appearance.window_bg":"window","appearance.container_bg":"card","appearance.text_tint":"text","appearance.control_tint":"control"}[$r.key] ?? "accent"

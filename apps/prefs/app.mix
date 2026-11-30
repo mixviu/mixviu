@@ -592,7 +592,7 @@ on viu.job.completed
     elif $d.rc==0 then
       $state.inflight_changes={};$state.dirty=false;$state.status="Write accepted; reading authoritative values";$state=refresh_prefs($state)
     elif $answer.status=="wrong_target" and not $state.retargeted and ($answer.binding ?? {}).profile=="default" then
-      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
+      $state.binding=$answer.binding;$state.catalog=[];$state.catalog_all=[];$state.look.catalog=[];$state.incarnation=nil;$state.retargeted=true;$state=refresh_prefs($state)
     else
       $state.status="Settings failed: "..json_encode($d.body)
       if $state.pending.op=="read" then

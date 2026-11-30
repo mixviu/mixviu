@@ -1049,3 +1049,17 @@ settings-appearance-scheme-adwaita = Adwaita
 settings-appearance-mode-auto = Automatic
 settings-appearance-mode-dark = Dark
 settings-appearance-mode-light = Light
+
+settings-power-profile-battery-desc = Lowest power use, and silent
+settings-power-profile-balanced-desc = Quiet, with moderate power use
+settings-power-profile-performance-desc = Peak performance, at full power use
+settings-appearance-accent-blue = Blue
+settings-appearance-accent-indigo = Indigo
+settings-appearance-accent-purple = Purple
+settings-appearance-accent-pink = Pink
+settings-appearance-accent-red = Red
+settings-appearance-accent-orange = Orange
+settings-appearance-accent-yellow = Yellow
+settings-appearance-accent-green = Green
+settings-appearance-accent-warm-grey = Warm grey
+settings-appearance-accent-auto = Automatic

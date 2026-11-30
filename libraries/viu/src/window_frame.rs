@@ -85,6 +85,9 @@ mod title_tests {
                 assert_eq!(report["decoration_protocol"], serde_json::json!(protocol));
                 assert_eq!(report["actions_place"], actions.name());
                 assert!(frame.changed_outcome().is_none());
+                frame.rearm_outcome();
+                assert_eq!(frame.changed_outcome(), Some(report));
+                assert!(frame.changed_outcome().is_none());
             });
         }
     }
@@ -300,6 +303,10 @@ impl WindowFrame {
         }
         self.reported = self.outcome.clone();
         Some(self.outcome.clone())
+    }
+    /// A refused runtime delivery must be retried even when the frame is stable.
+    pub fn rearm_outcome(&mut self) {
+        self.reported = Value::Null;
     }
     /// A scene-authored header reserves and draws its own caption group. Keep
     /// the full band available so its title centres on the window, and avoid
