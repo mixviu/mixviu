@@ -34,7 +34,9 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if let Some(role) = role.strip_prefix("design.") {
         let (role, alpha) = role.split_once('@').unwrap_or((role, "255"));
         let alpha: u8 = alpha.parse().ok()?;
-        return toolkit::chrome::Chrome::for_theme(theme).palette.get(role)
+        return toolkit::chrome::Chrome::for_theme(theme)
+            .palette
+            .get(role)
             .map(|c| c.gamma_multiply(f32::from(alpha) / 255.0));
     }
     if !role.starts_with("panel.") {
@@ -75,13 +77,18 @@ fn desktop_semantic_paint_follows_each_tint_and_mode() {
     for name in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
         for mode in [design::Mode::Dark, design::Mode::Light] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::from_name(name).unwrap(), mode, ..Default::default()
+                scheme: design::Scheme::from_name(name).unwrap(),
+                mode,
+                ..Default::default()
             });
             let p = toolkit::chrome::Chrome::for_theme(&theme).palette;
             assert_eq!(scene_colour(&theme, "design.card"), Some(p.card));
             assert_eq!(scene_colour(&theme, "design.hover"), Some(p.hover));
             assert_eq!(scene_colour(&theme, "design.text_dim"), Some(p.text_dim));
-            assert_eq!(scene_colour(&theme, "design.dock@242"), Some(p.dock.gamma_multiply(242./255.)));
+            assert_eq!(
+                scene_colour(&theme, "design.dock@242"),
+                Some(p.dock.gamma_multiply(242. / 255.))
+            );
         }
     }
 }
