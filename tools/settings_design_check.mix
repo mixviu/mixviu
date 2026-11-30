@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-include "ci/lint_context.mix"
+$context=require("ci/lint_context.mix")
 fn checked($argv)
   $r=run_argv($argv,{timeout:3600,max_output:16000000})
   print({argv:$argv,result:$r})
@@ -12,7 +12,7 @@ print("FORMAT_DIFF_END")
 checked(["git","checkout","-q","--","."])
 checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","build","--locked","-p","mix","--bin","mix"])
-$lint=report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_fixture_check.mix"])
+$lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_fixture_check.mix"])
 print($lint)
 if length($lint.diagnostics) > 0 then exit(1) end
 if contains(args(),"--focused") then
