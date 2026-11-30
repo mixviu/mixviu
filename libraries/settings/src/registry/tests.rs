@@ -385,7 +385,10 @@ fn names_and_defaults_agree_with_today_s_model_and_design() {
     assert_eq!(appearance::STYLES, styles.as_slice());
     let today = crate::model::Appearance::default();
     // The format-4 model is frozen migration input; framing now follows the registry.
-    assert_eq!(effective(&Values::new(), "window.decorations"), Some(json!(design::RequestedDecorations::default().name())));
+    assert_eq!(
+        effective(&Values::new(), "window.decorations"),
+        Some(json!(design::RequestedDecorations::default().name()))
+    );
     for (path, value) in [
         ("window.caption_side", &today.caption_side),
         ("window.style", &today.window_style),
