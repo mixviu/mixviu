@@ -229,10 +229,14 @@ mod tests {
             while state.lock().unwrap().look_revision == 0 {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-        }).await.expect("initial preferences were not applied");
+        })
+        .await
+        .expect("initial preferences were not applied");
         comp.checkpoint("shell").await;
-        let initial_view = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
-        let initial = notice(&mut hints, initial_view["revision"].as_u64().unwrap().saturating_sub(1)).await;
+        // The fixture deliberately starts with no output. Fence the initial
+        // settings notice before publishing the topology, without a scoped read.
+        let initial_revision = state.lock().unwrap().panel_revision;
+        let initial = notice(&mut hints, initial_revision.saturating_sub(1)).await;
         let mut revision = initial["revision"].as_u64().unwrap();
         let outputs = json!({"o_a":{"name":"a","default":false},"o_z":{"name":"z","default":true}});
         comp.publish(
@@ -303,13 +307,26 @@ mod tests {
         // a panel size/mode change or advancing on a mere publication.
         revision = preference["revision"].as_u64().unwrap();
         update.revision = settings::Revision(3);
-        update.values.insert("appearance.mode".into(), json!("light"));
-        update.effective = settings::resolve::values::resolve(
-            &update.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
-        settings_service.publish(&settings::topics::snapshot_topic(&update.binding.profile),
-            serde_json::to_value(settings::compact::encode_values(&update, &update.values).unwrap()).unwrap()).await;
+        update
+            .values
+            .insert("appearance.mode".into(), json!("light"));
+        update.effective =
+            settings::resolve::values::resolve(&update.values, settings::EMBEDDED_DEFAULT_SOURCE)
+                .unwrap();
+        settings_service
+            .publish(
+                &settings::topics::snapshot_topic(&update.binding.profile),
+                serde_json::to_value(
+                    settings::compact::encode_values(&update, &update.values).unwrap(),
+                )
+                .unwrap(),
+            )
+            .await;
         let appearance = notice(&mut hints, revision).await;
-        let themed = observer.call("shell", "shell.props.get", json!({})).await.unwrap();
+        let themed = observer
+            .call("shell", "shell.props.get", json!({}))
+            .await
+            .unwrap();
         assert_eq!(themed["revision"], appearance["revision"]);
         assert_eq!(themed["panels"], props["panels"]);
         // No dialog presenter exists in this PR: the idle seat is stable,
