@@ -137,7 +137,7 @@ try
   $env = merge($pb.client_env($bus), {PATH: "/usr/bin:/bin", HOME: $tmp .. "/home", MIX_STATS: "off"})
   $r = run_argv([$tmp .. "/bin/mix", "--serve", $tmp .. "/inner.mix", "--name", "scenes-io-loader"],
     {env: $env, timeout: 180})
-  if not $r.ok then print($r.stdout ?? "") end
+  if not $r.ok then print(($r.stdout ?? "") .. ($r.stderr ?? "")) end
   check($r.ok, "the loader stand-in failed (exit " .. to_string($r.exit_code) .. ")")
   check(contains($r.stdout, "INNER-LOADER-OK"), "the stand-in did not finish its checks")
   -- The scenario must be real: the executable path now holds /bin/true, so
