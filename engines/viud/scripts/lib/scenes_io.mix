@@ -65,16 +65,10 @@ fn templates($script)
   raise("SCENES_TEMPLATES", "set SCENES_TEMPLATES or MIX_ROOT for this installation", {})
 end
 
--- Resolve the engine contract independently of a caller's template override.
--- Both a checkout and an installed prefix own share/scenes beside their tree.
-fn panel_contract($script)
-  $path = dirname(realpath($script))
-  while dirname($path) != $path
-    $candidate = $path .. "/share/scenes/panel-snapshot.json"
-    if is_file($candidate) then return $candidate end
-    $path = dirname($path)
-  end
-  raise("SCENES_SNAPSHOT", "panel contract missing from loader installation", {})
+-- require resolves from this module, even when a caller generates its entry
+-- elsewhere. The source and installed lib directories have the same depth.
+fn panel_contract()
+  return require("../../../../share/scenes/panel-snapshot.mix").contract
 end
 
 -- check($path, {lint:"deny"|"report"}) -> {ok, problems}. mix --check is a
