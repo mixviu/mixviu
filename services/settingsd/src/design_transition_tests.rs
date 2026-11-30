@@ -279,7 +279,13 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
         authority.apply(request(&next, "user-next")).unwrap();
         assert!(authority.accepted.receipts.contains(&internal));
         assert_eq!(authority.accepted.receipts.len(), history + 1);
-        assert!(authority.accepted.receipts.iter().any(|r| r.operation_id == "migrate-v2"));
+        assert!(
+            authority
+                .accepted
+                .receipts
+                .iter()
+                .any(|r| r.operation_id == "migrate-v2")
+        );
     });
     let mut legacy: crate::format4::Record = strict::from_str(include_str!(
         "../../../libraries/design/tests/fixtures/sealed-profile.conf.mix"
