@@ -20535,7 +20535,7 @@ mod local_task_tests {
                 .unwrap();
             settle(&eval).await;
             eval.execute_script_source(
-                "if $seen != [42,42] then raise(\"TEST\", json_encode($seen)) end",
+                "if not deep_eq($seen, [42,42]) then raise(\"TEST\", json_encode($seen)) end",
             )
             .await
             .unwrap();
