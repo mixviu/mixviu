@@ -1,4 +1,4 @@
-{
+$contract = {
   "contract": "shell.panel.snapshot.v1",
   "scope": "One resolved output, panels keyed by left/right/top/bottom. All sizes are logical pixels, including width_px on horizontal edges (edge thickness, not output width).",
   "selection": "An explicit output accepts a compositor stable id or Wayland name. Without a selector use the compositor row marked default; if none is marked, use the lexically smallest stable output id. Never select by context enumeration. No outputs or an absent explicit output returns OUTPUT_NOT_READY. Commands and reads use the same resolver. The loader pins the resolved stable id through open and restore; output removal invalidates the pin and requires reconciliation before another command.",
