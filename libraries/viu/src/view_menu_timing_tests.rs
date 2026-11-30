@@ -31,7 +31,11 @@ fn menu_alpha(shapes: &[egui::epaint::ClippedShape], below: f32) -> u8 {
             _ => 0,
         }
     }
-    shapes.iter().map(|s| alpha(&s.shape, below)).max().unwrap_or(0)
+    shapes
+        .iter()
+        .map(|s| alpha(&s.shape, below))
+        .max()
+        .unwrap_or(0)
 }
 
 #[test]
@@ -105,7 +109,10 @@ fn native_and_mix_menu_press_fade_and_hover_timing() {
             timing_ok &= first == Some(0) && opaque.unwrap() <= if reduced { 0 } else { 5 };
         }
     }
-    assert!(timing_ok, "menus must paint on press and finish by 80 ms (immediately with reduced motion)");
+    assert!(
+        timing_ok,
+        "menus must paint on press and finish by 80 ms (immediately with reduced motion)"
+    );
 }
 
 #[test]
@@ -113,7 +120,9 @@ fn topbar_input_timing_probe() {
     let source = include_str!("../../../share/scenes/topbar/scene.mix");
     let mut model = scene::parse(source).unwrap().model.unwrap();
     for item in model.as_object_mut().unwrap().values_mut() {
-        if item.get("icon").is_some() { item["icon"] = json!("icon:menu"); }
+        if item.get("icon").is_some() {
+            item["icon"] = json!("icon:menu");
+        }
     }
     let mut view = SceneView::with_model(source, model).unwrap();
     let ctx = egui::Context::default();
