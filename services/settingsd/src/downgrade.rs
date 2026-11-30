@@ -335,7 +335,7 @@ mod tests {
     fn heavy_source(users: usize) -> Accepted {
         let mut source = Accepted::initial(
             Binding { instance: "example".into(), profile: "default".into() },
-            registry::Values::new(),
+            registry::Values::from([("appearance.scheme".into(), "studio".into())]),
         ).unwrap();
         for id in (0..users).map(|n| format!("user-{n}"))
             .chain(["migrate-v2".into(), "downgrade-4".into()])
