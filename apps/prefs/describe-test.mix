@@ -2,6 +2,9 @@
 $look=require("look.mix")
 $pages=require("pages.mix")
 $catalog=viu_settings("describe").keys
+$actions=require("actions.mix")
+$surface=$actions.described_surface({catalog:$catalog},{commands:[{name:"prefs.appearance.set",args:{mode:{settings_key:"appearance.mode"}}}]})
+if not deep_eq($surface.commands[0].args.mode.registry.variants,$look.definition($catalog,"mode").variants) then raise("DESCRIPTOR","Command metadata must describe registry options") end
 $current=$look.current_of({},$catalog)
 for $axis in keys($look.paths)
   $meta=$look.definition($catalog,$axis)

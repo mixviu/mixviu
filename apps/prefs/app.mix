@@ -308,7 +308,7 @@ on HELP
   reply(0,json_encode($bus_surface.commands))
 end
 on app.describe
-  reply(0,json_encode($bus_surface))
+  reply(0,json_encode($actions.described_surface($state,$bus_surface)))
 end
 on prefs.actions
   reply(0,json_encode($actions.action_list($state)))

@@ -104,6 +104,20 @@ fn action_list($s)
   return {actions:$out}
 end
 fn binding_defaults() return $registry end
+fn described_surface($s,$surface)
+  for $i=0 to len($surface.commands)-1
+    $command=$surface.commands[$i]
+    if contains(["prefs.appearance.set","prefs.theme"],$command.name) then
+      for $axis in keys($command.args)
+        if $look.paths[$axis]==nil then continue end
+        $meta=$look.definition($s.catalog,$axis)
+        $command.args[$axis].registry=if $meta.kind==nil then nil else $meta end
+      end
+      $surface.commands[$i]=$command
+    end
+  end
+  return $surface
+end
 fn shortcuts($s)
   $out=[]
   for $a in action_list($s).actions
