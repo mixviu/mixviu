@@ -954,10 +954,18 @@ mod tests {
                             _ => false,
                         }
                     }
-                    assert!(output.shapes.iter().any(|s| painted(&s.shape)), "reduced menu paints in frame {frame}");
+                    assert!(
+                        output.shapes.iter().any(|s| painted(&s.shape)),
+                        "reduced menu paints in frame {frame}"
+                    );
                     1.
                 } else {
-                    state.nodes.values().next().unwrap_or_else(|| panic!("menu node missing: frame={frame}")).opacity
+                    state
+                        .nodes
+                        .values()
+                        .next()
+                        .unwrap_or_else(|| panic!("menu node missing: frame={frame}"))
+                        .opacity
                 };
                 output.drop_without_applying_deltas();
                 if opacity > 0. {
