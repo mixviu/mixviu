@@ -410,6 +410,8 @@ fn design_transition_legacy_fences_before_lock_restore_or_downgrade() {
                 "{error}"
             );
             assert!(Stored::parse(text).is_err());
+            assert!(Store::seed(root.path(), format5.binding.clone(), true)
+                .err().unwrap().to_string().contains(store::BRIDGE_RELEASE));
             assert!(!root.path().join(store::LOCK).exists());
             assert_eq!(
                 contents(&root, PRIMARY),

@@ -610,6 +610,9 @@ impl Store {
             return Self::open(root, &binding);
         }
         if root.try_exists()? {
+            if std::fs::symlink_metadata(root.join(PRIMARY)).is_ok() {
+                Self::prelock_fence(root)?;
+            }
             // An empty directory pre-provisioned for the account is allowed.
             // Once writer.lock exists, only explicit init can recover an
             // interrupted first creation; normal seed cannot erase history.
