@@ -50,6 +50,7 @@ fn check($ok, $why)
   if not $ok then raise("PANEL_LIVE", $why) end
 end
 fn start_child($name, $argv)
+  global $children
   $children[$name] = spawn($argv, {exit_event:true,die_with_parent:true,tag:$name,clear_env:true,env:$vars,
     stdout:{file:$root .. "/" .. $name .. ".log"},stderr:"stdout"})
 end
@@ -133,6 +134,7 @@ fn wait_popup($name, $edge, $visible, $mode)
   raise("PANEL_LIVE", "popup deadline " .. $name .. " " .. json_encode({row:$row,props:$props}))
 end
 fn finish($code)
+  global $closing
   $closing = true
   for $name in keys($children)
     if is_file($root .. "/" .. $name .. ".log") then print($name .. " LOG\n" .. read_file($root .. "/" .. $name .. ".log")) end
@@ -147,6 +149,7 @@ on proc.exited
   if not $closing then finish($event.args.exit_code == 0 ? 1 : ($event.args.exit_code ?? 1)) end
 end
 on "shell.panel.changed"
+  global $notices
   if $event.headers.topic != "shell.panel.changed" then return end
   $n = $event.args
   check(type($n.generation) == "string" and type($n.revision) == "number" and floor($n.revision) == $n.revision, "malformed revisioned notice")
@@ -159,6 +162,7 @@ on timer.tick
   end
 end
 on snapshot.run async
+  global $outcome
   try
     start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
