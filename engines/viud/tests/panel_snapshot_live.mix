@@ -210,7 +210,9 @@ fn native_restart()
   check($s.panel_generation != $old.generation and $s.panel_revision < $old.revision, "native restart did not accept a lower revision in a new generation")
   check($s.panels.left.mode == "hidden" and $s.sync_needed, "native restart retained stale pinned state or skipped reconciliation")
   $generation = $s.panel_generation
+  $old_reads = $restart_control.reads
   $s = $loader.panel_changed($s, {generation:$old.generation,revision:$old.revision+50,panels:{left:{mode:"pinned"}}})
+  check($restart_control.reads > $old_reads, "old-generation native notice did not reread the current host")
   check($s.panel_generation == $generation and $s.panels.left.mode == "hidden", "old-generation notice revived stale native state")
   $reads = $restart_control.reads
   $s = $loader.panel_changed($s, {generation:$generation,revision:0,panels:{}})
