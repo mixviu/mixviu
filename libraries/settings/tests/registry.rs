@@ -8,6 +8,15 @@
 const GOLDEN: &str = include_str!("registry_describe.golden");
 
 #[test]
+fn decorations_defaults_follow_registry() {
+    let value = settings::registry::effective(&Default::default(), "window.decorations").unwrap();
+    assert_eq!(value, design::RequestedDecorations::default().name());
+    // Prefs takes its defaults from settings.describe (#357), so the
+    // registry default above is the one Prefs shows; describe-test.mix
+    // covers that path.
+}
+
+#[test]
 fn describe_matches_the_golden() {
     let described = settings::registry::describe(None);
     let lines: Vec<String> = described["keys"]
