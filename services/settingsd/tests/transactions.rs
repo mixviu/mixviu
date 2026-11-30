@@ -943,7 +943,7 @@ fn the_design_revision_follows_the_registry_domains() {
     .enumerate()
     {
         let before = state.accepted.design_revision;
-        let mut edit = request(&state, &format!("design-{n}"), "dark");
+        let mut edit = request(&state, &format!("user-design-{n}"), "dark");
         edit.changes = BTreeMap::from([(path.into(), value)]);
         assert_eq!(state.apply(edit).unwrap()["status"], "changed", "{path}");
         let advanced = state.accepted.design_revision != before;
