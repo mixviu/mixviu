@@ -59,7 +59,12 @@ end
   $until = monotonic() + 10
   $ready = false
   while monotonic() < $until
-    try $old = call("fixture.snapshot"); $ready = true; break catch $ignored end
+    try
+      $old = call("fixture.snapshot")
+      $ready = true
+      break
+    catch $ignored
+    end
     sleep(0.025)
   end
   check($ready, "loader readiness")
