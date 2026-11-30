@@ -854,9 +854,13 @@ impl Store {
             }
             Stored::Format4(record) => {
                 let planned = crate::migration::plan(*record, text)?;
-                crate::registry_migration::preserve_interval(self,
-                    format!("desktop.previous.format{}", planned.record.from_format), FORMAT,
-                    text, &serde_json::to_value(&planned.record)?)?;
+                crate::registry_migration::preserve_interval(
+                    self,
+                    format!("desktop.previous.format{}", planned.record.from_format),
+                    FORMAT,
+                    text,
+                    &serde_json::to_value(&planned.record)?,
+                )?;
                 planned.accepted
             }
         };

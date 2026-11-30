@@ -111,15 +111,17 @@ pub(crate) fn preserve(
     );
     preserve_interval(store, stem, registry::REGISTRY_VERSION, text, report)
 }
-pub(crate) fn preserve_interval(store: &Store, mut stem: String, target: u32, text: &str, report: &Value) -> anyhow::Result<()> {
+pub(crate) fn preserve_interval(
+    store: &Store,
+    mut stem: String,
+    target: u32,
+    text: &str,
+    report: &Value,
+) -> anyhow::Result<()> {
     if store.exists(&format!("{stem}.conf.mix"))?
         && store.read(&format!("{stem}.conf.mix"))? != text.as_bytes()
     {
-        stem = format!(
-            "{stem}.to{}.{}",
-            target,
-            settings::source_digest(text)
-        );
+        stem = format!("{stem}.to{}.{}", target, settings::source_digest(text));
     }
     let kept = format!("{stem}.conf.mix");
     anyhow::ensure!(
@@ -498,8 +500,12 @@ mod tests {
         assert_eq!(accepted.format, FORMAT);
         accepted.check(&binding).unwrap();
         accepted.effective().unwrap();
-        assert_eq!(std::fs::read(dir.path().join("desktop.previous.format4.conf.mix")).unwrap(), before);
-        let backup = Stored::parse(&std::fs::read_to_string(dir.path().join(BACKUP)).unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("desktop.previous.format4.conf.mix")).unwrap(),
+            before
+        );
+        let backup =
+            Stored::parse(&std::fs::read_to_string(dir.path().join(BACKUP)).unwrap()).unwrap();
         assert_eq!(backup.format(), FORMAT);
         backup.check(&binding).unwrap();
     }
