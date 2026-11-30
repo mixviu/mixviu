@@ -128,10 +128,16 @@ mod tests {
         let before = install(dir.path(), &record);
         let preview = crate::migration::dry_run(dir.path(), &record.binding, None).unwrap();
         assert_eq!(preview["status"], "would_migrate");
-        assert_eq!(std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap(),
+            before
+        );
         let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert!(store.migrated);
-        assert_eq!(crate::migration::dry_run(dir.path(), &record.binding, None).unwrap()["status"], "current");
+        assert_eq!(
+            crate::migration::dry_run(dir.path(), &record.binding, None).unwrap()["status"],
+            "current"
+        );
         assert_eq!((next.format, next.registry_version), (6, 3));
         assert!(!next.values.contains_key("window.decorations"));
         assert_eq!(
@@ -194,7 +200,9 @@ mod tests {
         assert!(value.get("registry_version").is_none());
         let restored = Stored::parse(&text).unwrap();
         restored.check(&to).unwrap();
-        let Stored::Current(restored) = restored else { panic!("format 5") };
+        let Stored::Current(restored) = restored else {
+            panic!("format 5")
+        };
         assert_eq!(restored.format, 5);
         restored.effective().unwrap();
     }
