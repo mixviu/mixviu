@@ -41,6 +41,7 @@ $state = $loader.panel_retry_reset($state)
 fn panel_progress($s)
   if not $loader.panel_pending($s) then
     $s.panel_retry_count = 0
+    $s.panel_retry_exhausted = false
     if $s.panel_retry_timer != nil then cancel_timer($s.panel_retry_timer) end
     $s.panel_retry_timer = nil
     $s.panel_retry_armed = false
@@ -48,7 +49,7 @@ fn panel_progress($s)
     $s.panel_retry_armed = true
     $s.panel_retry_timer = timer_once(0.25, "panel-read")
   elif ($s.panel_retry_count ?? 0) >= 3 then
-    $s.diagnostic = {error_code:"SCENES_RECOVERY_EXHAUSTED",message:"panel recovery retries exhausted",context:{command:"shell.props.get"}}
+    $s = $loader.panel_retry_exhaust($s)
   end
   return $loader.changed($s)
 end
@@ -309,6 +310,7 @@ on props.changed
         $state = refresh_services($state, false)
       end
     catch $message, $error
+      $state.panel_retry_needed = $loader.panel_transient($error)
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
     $state = panel_progress($state)
@@ -325,7 +327,7 @@ on "shell.panel.changed"
         $state = schedule_handover($loader.panel_changed($state, $event.args))
       end
     catch $message, $error
-      $state.panel_retry_needed = true
+      $state.panel_retry_needed = $loader.panel_transient($error)
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
     $state = panel_progress($state)

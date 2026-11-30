@@ -48,7 +48,8 @@ if is_file($ROOT .. "/.timer-reload") then
   $state.panel_retry_armed = true
   $state.panel_retry_timer = -1
   $state.panel_retry_count = 3
-end')
+end
+$probe.initial_reads = $state.panel_retry_reads ?? 0')
   $entry = $entry .. '
 on fixture.arm
   write_file($ROOT .. "/.timer-reload", "armed")
@@ -57,7 +58,7 @@ on fixture.arm
   reply(0, {armed:$state.panel_retry_armed,epoch:$probe.epoch})
 end
 on fixture.snapshot
-  reply(0, {epoch:$probe.epoch,reads:$state.panel_retry_reads ?? 0,sync:$state.sync_needed})
+  reply(0, {epoch:$probe.epoch,initial_reads:$probe.initial_reads,reads:$state.panel_retry_reads ?? 0,sync:$state.sync_needed})
 end
 on fixture.generation
   global $probe
@@ -84,6 +85,8 @@ end
   check($ready, "loader readiness")
   check(call("fixture.arm").armed, "real pending timer did not arm")
   $_ = call("RELOAD")
+  $start = call("fixture.snapshot")
+  check($start.epoch != $old.epoch and $start.initial_reads == 0, "new evaluator must start with zero retry reads")
   $until = monotonic() + 10
   $advanced = false
   while monotonic() < $until

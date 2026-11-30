@@ -33,6 +33,13 @@ fn rpc($host, $command, $args)
 end
 
 try
+  check(not $loader.panel_transient({code:"SCENES_SNAPSHOT",details:{command:"shell.props.get"}}), "schema errors are not transient retry work")
+  check($loader.panel_transient({code:"SCENES_TRANSPORT"}), "transport errors need retry work")
+  $exhausted = $loader.panel_retry_exhaust({})
+  check($exhausted.diagnostic.error_code == "SCENES_RECOVERY_EXHAUSTED", "exhaustion transition sets a diagnostic")
+  $exhausted.diagnostic = {error_code:"UNRELATED_NEWER"}
+  $exhausted = $loader.panel_retry_exhaust($exhausted)
+  check($exhausted.diagnostic.error_code == "UNRELATED_NEWER", "repeated exhausted events preserve a newer diagnostic")
   $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract_spec:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix")}
   $s = $loader.initial($root, realpath(dirname(script_path()) .. "/../../../share/scenes"), "shell", "snapshot-test", $io)
   $control.snapshot = snapshot("A", 14)

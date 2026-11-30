@@ -117,6 +117,9 @@ impl State {
                 40.0
             }
         });
+        // Preferences are validated at admission; keep read-time fallback
+        // construction safe even if an older preference escaped that boundary.
+        let thickness = if thickness.is_finite() { thickness.clamp(1.0, 2048.0) } else { 40.0 };
         let mut model = PanelStateMachine::new(
             PanelConfig::new(
                 thickness,
@@ -860,9 +863,13 @@ async fn worker_connected(
             headers.insert("name".into(), format!("{service}.panel.changed"));
             headers.insert("retain".into(), "false".into());
             let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
-            let _ = client
+            if let Err(error) = client
                 .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
-                .await;
+                .await {
+                eprintln!("{service}: panel notice publish failed: {error}");
+                // Preserve any newer mutation too; rebuild the hint next tick.
+                state.lock().unwrap().panel_pending = true;
+            }
         }
         // This samples the Bus epoch coherently, not settingsd availability.
         // Compositor work below is gated directly on the live Bus connection.
@@ -1203,6 +1210,9 @@ fn dispatch_inner(
     let Some(kind) = SceneCommand::parse(service, &command.command) else {
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };
+    if args.get("output").is_some_and(|value| !value.is_string()) {
+        return (10, json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}));
+    }
     let resolved = shared.resolve_output(args["output"].as_str());
     let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
