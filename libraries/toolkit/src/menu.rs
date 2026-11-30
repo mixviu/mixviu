@@ -2109,6 +2109,23 @@ fn show_level(
         area
     };
     let area = area.show(ctx, |ui| {
+        let frame = ctx.cumulative_frame_nr();
+        let first = ctx.data_mut(|d| {
+            let key = id.with("first-shown-frame");
+            let first = d.get_temp::<(u64, bool)>(key).is_none_or(|(last, first)| {
+                if last == frame {
+                    first
+                } else {
+                    last + 1 < frame
+                }
+            });
+            d.insert_temp(key, (frame, first));
+            first
+        });
+        if first && ui.is_sizing_pass() {
+            ui.ctx().request_discard("initial menu layout");
+        }
+        crate::scene_motion::menu_surface(ui);
         Frame::menu(ui.style())
             .show(ui, |ui| {
                 if let Some(width) = max_width {
