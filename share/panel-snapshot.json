@@ -29,7 +29,7 @@
     "reserved_px": {"type": "number", "meaning": "Current model exclusive-zone thickness"},
     "max_thickness_px": {"type": "null", "meaning": "Unavailable: no enforced output-budget limit"}
   },
-  "panel_state": "shell.panel.state returns the selected edge row plus generation and revision; output agrees with the corresponding full snapshot. Both reads are authoritative and advance the loader fence.",
+  "panel_state": "shell.panel.state returns the full output-scoped snapshot, including panels keyed by edge, plus the requested edge row's fields at the top level for existing row readers. The shared output, generation and revision agree with the corresponding full snapshot. Both reads are authoritative and advance the loader fence.",
   "path": "shell.props.get accepts a dot-separated path into the scoped snapshot; omitted/empty path returns the whole snapshot. Missing paths return null. Path selection does not change output resolution.",
   "notice": "shell.panel.changed on <service>.panel.changed carries generation, revision and panels (edge map), and output when scoped. Re-read, never apply payload. Coalesce pending hints, retaining the final revision; publication does not increment revision. Triggers: mode, mapped (including animation completion), effective page selection/load/unload, size/limits, dialog seat, settings owner, output add/remove, preferences. Fraction-only animation ticks do not trigger.",
   "retry": "Failed authoritative reads retry at most three times with a bounded delay; pending open/restore also has bounded read retries so a lost final hint cannot strand it. Exhaustion retains a diagnostic and durable recovery record for explicit retry.",
