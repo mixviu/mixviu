@@ -452,7 +452,11 @@ impl Nav {
     /// Open the highlighted row's submenu (or move into it, when hovering
     /// already opened it) and highlight its first enabled row.
     fn enter(&mut self, menus: &[Menu]) {
-        let just_opened = self.just_opened.get(self.depth + 1).copied().unwrap_or(true);
+        let just_opened = self
+            .just_opened
+            .get(self.depth + 1)
+            .copied()
+            .unwrap_or(true);
         self.highlight.truncate(self.depth + 1);
         self.just_opened.truncate(self.depth + 1);
         self.depth += 1;
