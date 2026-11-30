@@ -89,6 +89,9 @@ end
 fn wait_notice($snapshot, $trigger)
   $until = monotonic() + 5
   while monotonic() < $until
+    -- Coalescing may include a completed animation: match the current authoritative payload.
+    $latest = rpc("shell", "shell.props.get")
+    if $latest.generation == $snapshot.generation and $latest.revision >= $snapshot.revision then $snapshot = $latest end
     if any($notices, fn($n) = notice_matches($n, $snapshot)) then
       print("PANEL_PUBLICATION " .. $trigger .. " revision=" .. to_string($snapshot.revision))
       return
