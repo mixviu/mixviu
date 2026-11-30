@@ -76,7 +76,7 @@ impl Serialize for Accepted {
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("schema", &self.schema)?;
         map.serialize_entry("format", &self.format)?;
-        if self.format != 5 {
+        if self.format >= FORMAT {
             map.serialize_entry("registry_version", &self.registry_version)?;
             map.serialize_entry("interpretation_revision", &self.interpretation_revision)?;
             map.serialize_entry("effective_map", &self.effective_map)?;

@@ -193,7 +193,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
     record.effective_map = record.resolve().unwrap().0;
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
-    let (root, text) = install(&record);
+    let (root, _) = install(&record);
     revision_two(|| {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
         assert_eq!(
@@ -255,6 +255,7 @@ fn design_transition_combined_backup_crash_cuts_and_write_once_evidence() {
     record.values.remove("window.decorations");
     record.effective_map = record.resolve().unwrap().0;
     record.effective_digest = digest(&record.effective_map).unwrap();
+    record.revision.0 += 2;
     record.seal().unwrap();
     let mut backup = record.clone();
     backup.revision.0 -= 1;

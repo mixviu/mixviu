@@ -324,6 +324,35 @@ fn an_interrupted_migration_resumes_to_the_same_record() {
         expected.remove("writer.lock");
         assert_eq!(resumed, expected, "after {written:?}");
     }
+    // The same cuts cover registry migration of an already-format-6 pair.
+    // Revision-2 design cuts use this ordering in the owning test compiler suite.
+    let whole = tempfile::tempdir().unwrap();
+    let mut record = Accepted::initial(binding(), Default::default()).unwrap();
+    record.registry_version = 2;
+    record.effective_map = record.resolve().unwrap().0;
+    record.effective_digest = digest(&record.effective_map).unwrap();
+    record.seal().unwrap();
+    let backup = strict::to_string_pretty(&record).unwrap();
+    record.revision.0 += 1;
+    record.seal().unwrap();
+    let primary = strict::to_string_pretty(&record).unwrap();
+    std::fs::write(whole.path().join(PRIMARY), &primary).unwrap();
+    std::fs::write(whole.path().join(BACKUP), &backup).unwrap();
+    drop(Store::open(whole.path(), &binding()).unwrap());
+    let done = files(whole.path());
+    let sequence = ["desktop.format6.registry2.conf.mix", "desktop.format6.registry2.migration.mx",
+        "desktop.previous.format6.registry2.conf.mix", "desktop.previous.format6.registry2.migration.mx", BACKUP, PRIMARY];
+    for cut in 0..=sequence.len() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PRIMARY), &primary).unwrap();
+        std::fs::write(dir.path().join(BACKUP), &backup).unwrap();
+        for name in &sequence[..cut] { std::fs::write(dir.path().join(name), &done[*name]).unwrap(); }
+        drop(Store::open(dir.path(), &binding()).unwrap());
+        let mut resumed = files(dir.path());
+        resumed.remove("writer.lock");
+        let mut expected = done.clone(); expected.remove("writer.lock");
+        assert_eq!(resumed, expected, "registry cut {cut}");
+    }
 }
 
 #[test]
