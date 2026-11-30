@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 2;
+pub const REGISTRY_VERSION: u32 = 3;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
 /// Changes plus resets in one batch, all or nothing.

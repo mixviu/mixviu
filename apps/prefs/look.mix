@@ -3,7 +3,7 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Appearance draft/fence/receipt state, adapted from gold appearance.rs.
 $paths={scheme:"appearance.scheme",style:"appearance.style",mode:"appearance.mode",contrast:"appearance.contrast",decorations:"window.decorations",caption_side:"window.caption_side",window_style:"window.style",menu_style:"window.menu_style",menu_side:"window.menu_side",actions_place:"window.actions_place",actions_align:"window.actions_align",title_align:"window.title_align",font_family:"appearance.font_family",mono_family:"appearance.mono_family",text_scale:"accessibility.text_scale",density:"appearance.density",reduced_motion:"accessibility.reduced_motion"}
-$defaults={scheme:"mixos",style:nil,mode:"dark",contrast:"normal",decorations:"auto",caption_side:"auto",window_style:"mac",menu_style:"bar",menu_side:"left",actions_place:"row",actions_align:"right",title_align:"auto",font_family:nil,mono_family:nil,text_scale:1,density:1,reduced_motion:false}
+$defaults={scheme:"mixos",style:"breeze",mode:"dark",contrast:"normal",decorations:"csd",caption_side:"auto",window_style:"mac",menu_style:"bar",menu_side:"left",actions_place:"row",actions_align:"right",title_align:"auto",font_family:nil,mono_family:nil,text_scale:1,density:1,reduced_motion:false}
 fn initial()
   return {current:nil,base:nil,edited:{},conflicts:[],sent:nil,uncertain:nil,confirm:false,accepted:false,hold:false,syncing:false,incarnation:nil,revision:nil,job:nil,serial:0,read:false,settings:"unknown",custom_source:false,problem:nil,problem_source:nil,tries:0}
 end
@@ -54,7 +54,6 @@ fn checked_axes($args)
     $v=$args[$axis]
     if contains(keys($enums),$axis) then
       if not contains($enums[$axis],$v) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($v)) end
-      if $axis=="style" and $v=="own" then $v=nil end
     elif contains(["font_family","mono_family"],$axis) then
       if $v!=nil and not plain_name($v,128) then raise("ARGUMENT",$axis.." must be a family name or null") end
     elif contains(["text_scale","density"],$axis) then
@@ -148,7 +147,7 @@ fn decide($l,$action)
 end
 fn effective($look)
   if $look==nil then return nil end
-  return {scheme:$look.scheme,style:$look.style ?? $look.scheme,mode:$look.mode,contrast:$look.contrast,decorations:if $look.decorations=="auto" then "csd" else $look.decorations end,decorations_reason:if $look.decorations=="auto" then "no_server_protocol" else "choice" end,caption_side:$look.caption_side,window_style:$look.window_style,menu_style:$look.menu_style,menu_side:$look.menu_side,title_align:$look.title_align,actions_align:$look.actions_align,actions_place:$look.actions_place}
+  return {scheme:$look.scheme,style:if $look.style=="own" then $look.scheme else $look.style ?? $look.scheme end,mode:$look.mode,contrast:$look.contrast,decorations:if $look.decorations=="auto" then "csd" else $look.decorations end,decorations_reason:if $look.decorations=="auto" then "no_server_protocol" else "choice" end,caption_side:$look.caption_side,window_style:$look.window_style,menu_style:$look.menu_style,menu_side:$look.menu_side,title_align:$look.title_align,actions_align:$look.actions_align,actions_place:$look.actions_place}
 end
 fn view($s)
   $l=$s.look

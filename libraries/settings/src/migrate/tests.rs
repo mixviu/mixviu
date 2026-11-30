@@ -112,8 +112,26 @@ fn roundness_from_each_style() {
             roundness.map(|r| json!(r)).as_ref(),
             "style {style}"
         );
-        assert_eq!(stored(&m, "appearance.style"), Some(&json!(style)));
+        assert_eq!(stored(&m, "appearance.style"), (style != "breeze").then(|| json!(style)).as_ref());
     }
+}
+
+#[test]
+fn own_and_absent_breeze_round_trip_without_rewriting_legacy_null() {
+    for style in [None, Some("breeze"), Some("classic")] {
+        let mut desktop = Desktop::default();
+        desktop.appearance.style = style.map(str::to_owned);
+        let forward = migrated(&desktop);
+        assert_eq!(stored(&forward, "appearance.style"),
+            match style { None => Some(json!("own")), Some("breeze") => None, Some(s) => Some(json!(s)) }.as_ref());
+        let back = reverse(&forward.values);
+        assert!(back.blocking.is_empty(), "{:?}", back.blocking);
+        assert_eq!(back.desktop.appearance.style, desktop.appearance.style);
+        assert_eq!(migrated(&back.desktop).values, forward.values);
+    }
+    let fresh = reverse(&Values::new());
+    assert_eq!(fresh.desktop.appearance.style.as_deref(), Some("breeze"));
+    assert_eq!(fresh.desktop.appearance.decorations, "csd");
 }
 
 #[test]
@@ -138,7 +156,7 @@ fn roundness_from_a_null_style_takes_the_schemes_own_style() {
             roundness.map(|r| json!(r)).as_ref(),
             "scheme {scheme}"
         );
-        assert_eq!(stored(&m, "appearance.style"), None, "scheme {scheme}");
+        assert_eq!(stored(&m, "appearance.style"), Some(&json!("own")), "scheme {scheme}");
     }
 }
 

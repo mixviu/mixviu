@@ -20,7 +20,7 @@ fn choose_theme($s,$args)
 end
 fn theme_view($s)
   $choice=theme_choice($s)
-  $decorations=$choice.decorations ?? $s.values["window.decorations"] ?? "auto"
+  $decorations=$choice.decorations ?? $s.values["window.decorations"] ?? "csd"
   $session_mode=$session.session_appearance($s.values,"prefs").mode
   $native_mode=($s.theme_effective ?? {}).mode
   $mode=$choice.mode

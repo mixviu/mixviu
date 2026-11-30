@@ -227,6 +227,7 @@ pub fn describe(prefix: Option<&str>) -> Value {
         .collect();
     let mut out = json!({
         "registry": REGISTRY_VERSION,
+        "style_choice": "appearance.style: own selects the scheme's own style; null resets to breeze",
         "keys": entries,
         "constraints": constraints,
         "placeholders": placeholders,

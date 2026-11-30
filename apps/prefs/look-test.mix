@@ -4,6 +4,10 @@ fn observed($l,$values,$revision)
   return $m.observe($l,{incarnation:"inc",revision:$revision,values:$values})
 end
 $binding={instance:"example",profile:"default"}
+$fresh=observed($m.initial(),{},"1")
+if $fresh.current.style!="breeze" or $fresh.current.decorations!="csd" then raise("DEFAULT","Breeze and CSD are the defaults") end
+$own=$m.prepare($m.edit($fresh,{style:"own"}),$binding,false)
+if $own.job.body.changes["appearance.style"]!="own" then raise("OWN","Scheme own must be sent as own, not reset") end
 $l=observed($m.initial(),{"appearance.scheme":"studio","appearance.mode":"dark"},"9007199254740993")
 $l=$m.edit($l,{mode:"light"});$l=$m.prepare($l,$binding,false)
 if $l.job.body.expected_revision!="9007199254740993" or not deep_eq($l.job.body.changes,{"appearance.mode":"light"}) then raise("FENCE","Only edited axes and exact decimal fence may be sent") end

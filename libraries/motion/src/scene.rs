@@ -4,6 +4,11 @@ use crate::{Curve, Direction, Fill, Preset, Values};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Shared menu entrance: visible immediately, opaque within five 60 Hz frames.
+/// General scene fades retain their authored timing.
+pub const MENU_PRESET: &str = "menu";
+pub const MENU_DURATION_S: f64 = 0.080;
+
 /// Paint effects supported by the externally clocked scene painter. Unlike
 /// lifecycle entrances these may require clipping or a text/vector filter.
 /// `legacy-*` is an internal deck-host namespace for frozen sting playback,
@@ -66,7 +71,7 @@ impl Entrance {
         }
         // Only finite, representable furniture effects. Other table entries
         // require effects not yet available in the scene painter.
-        if !["fade", "up", "down", "left", "right", "pop", "drop"].contains(&o.preset.as_str()) {
+        if ![MENU_PRESET, "fade", "up", "down", "left", "right", "pop", "drop"].contains(&o.preset.as_str()) {
             return Err("unsupported scene motion preset");
         }
         Ok(())
@@ -77,9 +82,20 @@ impl Entrance {
         let mut p = TABLE
             .get_or_init(crate::presets)
             .iter()
-            .find(|p| p.name == o.preset)
+            .find(|p| p.name == if o.preset == MENU_PRESET { "fade" } else { &o.preset })
             .expect("validated scene preset")
             .clone();
+        if o.preset == MENU_PRESET {
+            p.name = MENU_PRESET.into();
+            p.timing.duration = MENU_DURATION_S;
+            for track in &mut p.tracks {
+                for keyframe in &mut track.keyframes {
+                    keyframe.easing = Curve::EaseOut;
+                }
+                // Paint something in the opening frame, even at elapsed zero.
+                track.keyframes[0].value = 0.2;
+            }
+        }
         p.timing.beat_start = now;
         p.timing.delay = o.delay_ms / 1000.0;
         p.timing.stagger = o.stagger_ms / 1000.0;

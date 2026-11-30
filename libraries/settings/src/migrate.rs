@@ -191,7 +191,7 @@ pub fn migrate(desktop: &Desktop) -> Result<Migrated, Failed> {
 
 fn appearance(b: &mut Builder, appearance: &Appearance) {
     b.set("appearance.scheme", json!(appearance.scheme));
-    b.set("appearance.style", json!(appearance.style));
+    b.set("appearance.style", json!(appearance.style.as_deref().unwrap_or("own")));
     b.set("appearance.mode", json!(appearance.mode));
     b.set("appearance.contrast", json!(appearance.contrast));
     // Radii now come from roundness: a named style maps by its own name, a

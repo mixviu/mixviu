@@ -209,10 +209,13 @@ struct Selection {
 
 impl Theme {
     /// The embedded default design in the default selection: studio, dark,
-    /// normal contrast, the scheme's own style; automatic decorations with
+    /// normal contrast, Breeze style; client-side decorations with
     /// the captions at the right.
     pub fn embedded() -> Self {
-        Self::for_context(DesignContext::default())
+        Self::for_context(DesignContext {
+            style: Some(design::Style::Breeze),
+            ..DesignContext::default()
+        })
     }
 
     /// The embedded default design compiled for `context` (scheme, style,
@@ -852,6 +855,7 @@ mod tests {
         assert_eq!(theme.scheme(), Scheme::Studio);
         assert_eq!(theme.mode(), Mode::Dark);
         assert_eq!(theme.contrast(), Contrast::Normal);
+        assert_eq!(theme.style_axis(), Some(design::Style::Breeze));
         assert_eq!(theme.context().app, None);
         assert!(theme.dictionary().colours.pairs.contains_key("base"));
     }

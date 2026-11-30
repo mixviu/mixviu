@@ -38,7 +38,7 @@ impl Hosting {
             .and_then(design::RequestedDecorations::from_name);
         design::decorations::resolve_with_actions(
             requested,
-            design::RequestedDecorations::Auto,
+            design::RequestedDecorations::default(),
             design::ActionsPlace::resolve(
                 settings["window.actions_place"].as_str().unwrap_or("row"),
             ),

@@ -733,6 +733,8 @@ pub fn install(ctx: &Context) {
     ctx.on_begin_pass(
         "scene surface motion policy",
         std::sync::Arc::new(|ui| {
+            let menus = egui::Id::unique(("menu-motion-surfaces", ui.ctx().viewport_id()));
+            ui.ctx().data_mut(|d| d.insert_temp(menus, std::collections::HashSet::<LayerId>::new()));
             let key = egui::Id::unique(("motion-disabled-surfaces", ui.ctx().viewport_id()));
             ui.ctx()
                 .data_mut(|d| d.insert_temp(key, std::collections::HashSet::<LayerId>::new()));
@@ -778,11 +780,15 @@ pub fn install(ctx: &Context) {
                 let disabled = ctx
                     .data(|d| d.get_temp::<std::collections::HashSet<LayerId>>(disabled_key))
                     .is_some_and(|ids| ids.contains(&layer));
+                let menus = egui::Id::unique(("menu-motion-surfaces", viewport));
+                let menu = ctx.data(|d| d.get_temp::<std::collections::HashSet<LayerId>>(menus))
+                    .is_some_and(|ids| ids.contains(&layer));
+                let entrance = serde_json::json!(if menu { motion::scene::MENU_PRESET } else { "fade" });
                 let mut capture = state.capture(
                     ui,
                     &format!("{layer:?}"),
                     None,
-                    Some(&serde_json::json!("fade")),
+                    Some(&entrance),
                     Some(&serde_json::json!("fade")),
                     !disabled,
                 );
@@ -797,6 +803,16 @@ pub fn install(ctx: &Context) {
             state.end(ui);
         }),
     );
+}
+
+/// Identify a native or data-authored menu Area to the shared surface policy.
+pub fn menu_surface(ui: &Ui) {
+    let key = egui::Id::unique(("menu-motion-surfaces", ui.ctx().viewport_id()));
+    ui.ctx().data_mut(|d| {
+        let mut ids = d.get_temp::<std::collections::HashSet<LayerId>>(key).unwrap_or_default();
+        ids.insert(ui.layer_id());
+        d.insert_temp(key, ids);
+    });
 }
 
 pub struct SurfacePolicy {
@@ -919,7 +935,8 @@ mod tests {
                 }
             }
             println!("MENU_TIMING reduced={reduced} first_visible_ms={:?} opaque_ms={:?}", first_visible.map(|t| t*1000.), opaque.map(|t| t*1000.));
-            assert!(opaque.is_some());
+            assert_eq!(first_visible, Some(0.), "menu must paint in its opening frame");
+            assert!(opaque.unwrap() <= 5. / 60., "menu must finish within 80 ms, sampled at 60 Hz");
         }
     }
     #[test]

@@ -129,7 +129,7 @@ impl View for Appearance {
         Self {
             mode: r.text("appearance.mode"),
             scheme: r.text("appearance.scheme"),
-            style: r.opt_text("appearance.style"),
+            style: r.opt_text("appearance.style").filter(|style| style != "own"),
             accent: Accent::of(&r.text("appearance.accent")),
             window_bg: colour_or_auto(r, "appearance.window_bg"),
             container_bg: colour_or_auto(r, "appearance.container_bg"),
@@ -161,6 +161,39 @@ impl View for Appearance {
             export_desktop: r.bool("appearance.export_desktop"),
             source: r.opt_text("appearance.source"),
         }
+    }
+}
+
+#[cfg(test)]
+mod defaults_tests {
+    use super::*;
+
+    #[test]
+    fn breeze_default_and_own_are_distinct_before_design_resolution() {
+        let empty = crate::registry::Values::new();
+        let fresh = Appearance::of(&empty);
+        assert_eq!(fresh.scheme, "mixos");
+        assert_eq!(fresh.style.as_deref(), Some("breeze"));
+        assert_eq!(fresh.roundness, Roundness::Round);
+        assert_eq!(crate::registry::effective(&empty, "window.decorations").unwrap(),
+            design::RequestedDecorations::default().name());
+        for name in ["own", "plain", "pro", "studio", "classic", "breeze", "adwaita"] {
+            let values = crate::registry::apply(&empty,
+                &BTreeMap::from([("appearance.style".into(), Value::from(name))]), &[]).unwrap();
+            let look = Appearance::of(&values);
+            if name == "own" {
+                assert_eq!(look.style, None);
+            } else {
+                assert_eq!(look.style.as_deref(), Some(name));
+            }
+            // The drawable-style parser sees only mapped view values.
+            assert!(look.style.as_deref().is_none_or(|s| design::Style::from_name(s).is_some()));
+        }
+        let own = crate::registry::apply(&empty,
+            &BTreeMap::from([("appearance.style".into(), Value::from("own"))]), &[]).unwrap();
+        let reset = crate::registry::apply(&own,
+            &BTreeMap::from([("appearance.style".into(), Value::Null)]), &[]).unwrap();
+        assert_eq!(Appearance::of(&reset).style.as_deref(), Some("breeze"));
     }
 }
 

@@ -2109,6 +2109,7 @@ fn show_level(
         area
     };
     let area = area.show(ctx, |ui| {
+        crate::scene_motion::menu_surface(ui);
         Frame::menu(ui.style())
             .show(ui, |ui| {
                 if let Some(width) = max_width {

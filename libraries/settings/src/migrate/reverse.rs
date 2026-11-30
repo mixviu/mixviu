@@ -72,7 +72,7 @@ pub fn reverse(values: &Values) -> Reversed {
     if a.scheme == "mixos" {
         blocking.insert("appearance.scheme".to_owned());
     }
-    a.style = authored_text("appearance.style");
+    a.style = Some(text("appearance.style")).filter(|style| style != "own");
     a.mode = text("appearance.mode");
     if a.mode == "auto" {
         blocking.insert("appearance.mode".to_owned());

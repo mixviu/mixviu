@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn requested_names_are_closed_and_effective_names_stay_two_valued() {
-        assert_eq!(RequestedDecorations::default(), Auto);
+        assert_eq!(RequestedDecorations::default(), Client);
         for requested in RequestedDecorations::ALL {
             assert_eq!(
                 RequestedDecorations::from_name(requested.name()),
