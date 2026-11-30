@@ -82,6 +82,6 @@ fn a_copied_sealed_profile_keeps_its_format_and_digests() {
         design::DesignContext::default(),
     )
     .unwrap();
-    assert_eq!(theme.provenance().interpretation_revision, design::INTERPRETATION_REVISION);
+    assert_eq!(theme.design().provenance().interpretation_revision, design::INTERPRETATION_REVISION);
     assert!(!theme.dictionary().defaulted.is_empty());
 }
