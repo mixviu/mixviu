@@ -14,6 +14,10 @@ checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","build","--locked","-p","mix","--bin","mix"])
 -- Headless tests locate this separate test binary; CI's workspace tests build it.
 checked(["cargo","build","--locked","-p","noded","--bin","noded"])
+if contains(args(),"--compositor") then
+  -- OSD and protocol tests execute these binaries by their sibling paths.
+  checked(["cargo","build","--locked","--bins","-p","viu","-p","viud","-p","testkit"])
+end
 $lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check.mix","tools/settings_stack_check.mix"])
 print($lint)
 if length($lint.diagnostics) > 0 then exit(1) end
