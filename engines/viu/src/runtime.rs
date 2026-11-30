@@ -119,7 +119,11 @@ impl State {
         });
         // Preferences are validated at admission; keep read-time fallback
         // construction safe even if an older preference escaped that boundary.
-        let thickness = if thickness.is_finite() { thickness.clamp(1.0, 2048.0) } else { 40.0 };
+        let thickness = if thickness.is_finite() {
+            thickness.clamp(1.0, 2048.0)
+        } else {
+            40.0
+        };
         let mut model = PanelStateMachine::new(
             PanelConfig::new(
                 thickness,
@@ -865,7 +869,8 @@ async fn worker_connected(
             let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
             let failure = match client
                 .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
-                .await {
+                .await
+            {
                 Ok((0, _, _)) => None,
                 Ok((rc, body, _)) => Some(format!("rc={rc}: {body}")),
                 Err(error) => Some(error.to_string()),
@@ -1216,7 +1221,10 @@ fn dispatch_inner(
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };
     if args.get("output").is_some_and(|value| !value.is_string()) {
-        return (10, json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}));
+        return (
+            10,
+            json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}),
+        );
     }
     let resolved = shared.resolve_output(args["output"].as_str());
     let output = resolved.clone().unwrap_or_default();
