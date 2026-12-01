@@ -70,8 +70,8 @@ pub(crate) static DELIVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::co
 // local refusal even when remote delivery is disabled.
 pub(crate) fn recipient_domain(recipient: &str) -> Option<String> {
     let (_, domain) = recipient.rsplit_once('@')?;
-    super::envelope::dns_domain(domain).or_else(||
-        super::envelope::address_literal(domain).then(String::new))
+    super::envelope::dns_domain(domain)
+        .or_else(|| super::envelope::address_literal(domain).then(String::new))
 }
 
 pub async fn cancel(
@@ -275,12 +275,12 @@ async fn enqueue_entry(
 
 /// Recipients still owed this message. Terminal results are never retried.
 pub async fn pending(conn: &Arc<Mutex<Connection>>, id: i64) -> Result<Vec<String>> {
-    pending_for(conn,id,false).await
+    pending_for(conn, id, false).await
 }
-pub(crate) async fn pending_local(conn: &Arc<Mutex<Connection>>, id:i64) -> Result<Vec<String>> {
-    pending_for(conn,id,true).await
+pub(crate) async fn pending_local(conn: &Arc<Mutex<Connection>>, id: i64) -> Result<Vec<String>> {
+    pending_for(conn, id, true).await
 }
-async fn pending_for(conn: &Arc<Mutex<Connection>>, id:i64, local:bool) -> Result<Vec<String>> {
+async fn pending_for(conn: &Arc<Mutex<Connection>>, id: i64, local: bool) -> Result<Vec<String>> {
     let conn = conn.clone();
     tokio::task::spawn_blocking(move || {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
@@ -333,8 +333,11 @@ pub(crate) async fn fetch_ready_for_delivery(
              ORDER BY next_retry LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let domains = local_domains.as_ref().map(serde_json::to_string).transpose()?;
-        let rows = stmt.query_map(params![limit,domains], row_to_entry)?;
+        let domains = local_domains
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let rows = stmt.query_map(params![limit, domains], row_to_entry)?;
         let entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
     })
@@ -576,21 +579,41 @@ mod cleanup_regressions {
     async fn cleanup_batches_rotate_past_poison_backlog() -> Result<()> {
         use mds::Mds;
         let dir = tempfile::tempdir()?;
-        let db = crate::db::Db::connect(dir.path().join("mail.db").to_str().unwrap(),dir.path().to_str().unwrap()).await?;
+        let db = crate::db::Db::connect(
+            dir.path().join("mail.db").to_str().unwrap(),
+            dir.path().to_str().unwrap(),
+        )
+        .await?;
         db.migrate().await?;
-        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(dir.path().join("mds"))?)));
+        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(
+            mds::SqliteCasMds::open(dir.path().join("mds"))?,
+        )));
         for id in 1..=60 {
             let conn = db.conn.lock().unwrap();
             conn.execute("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(?1,?1,'test','cancel')",[id])?;
-            conn.execute("INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(?1,'poison')",[id])?;
+            conn.execute(
+                "INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(?1,'poison')",
+                [id],
+            )?;
         }
         let hash = store.mds().put_blob(b"after poison backlog")?;
-        let id = enqueue(&db.conn,"",&["remote@example.net".into()],hash).await?;
-        assert!(cancel(&db,&store,id,"test").await?);
-        assert_eq!(db.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM smtp_cancel_payload WHERE last_attempt>0",[],|r|r.get::<_,i64>(0))?,50,"cleanup must bound each pass");
+        let id = enqueue(&db.conn, "", &["remote@example.net".into()], hash).await?;
+        assert!(cancel(&db, &store, id, "test").await?);
+        assert_eq!(
+            db.conn.lock().unwrap().query_row(
+                "SELECT COUNT(*) FROM smtp_cancel_payload WHERE last_attempt>0",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            50,
+            "cleanup must bound each pass"
+        );
         assert!(store.mds().get_blob(&hash).is_ok());
-        cleanup_cancelled(&db,&store).await?;
-        assert!(store.mds().get_blob(&hash).is_err(),"failed intents must rotate behind unattempted cleanup");
+        cleanup_cancelled(&db, &store).await?;
+        assert!(
+            store.mds().get_blob(&hash).is_err(),
+            "failed intents must rotate behind unattempted cleanup"
+        );
         Ok(())
     }
     #[tokio::test]
@@ -636,7 +659,10 @@ mod cleanup_regressions {
                 Uuid::new_v4(),
             )
             .await?;
-            db.conn.lock().unwrap().execute("UPDATE smtp_queue SET local_account_id=1 WHERE id=?1",[id])?;
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("UPDATE smtp_queue SET local_account_id=1 WHERE id=?1", [id])?;
             db.conn.lock().unwrap().execute("UPDATE smtp_delivery SET target='fresh@example.org' WHERE queue_id=?1 AND recipient='fresh@example.org'",[id])?;
             recipient_result(&db.conn, id, "fresh@example.org", "delivered", "250 local").await?;
         }
@@ -666,7 +692,10 @@ mod cleanup_regressions {
             "UPDATE smtp_queue SET local_account_id=1 WHERE id=?1",
             [fresh],
         )?;
-        db.conn.lock().unwrap().execute("UPDATE smtp_delivery SET target='fresh@example.org' WHERE queue_id=?1",[fresh])?;
+        db.conn.lock().unwrap().execute(
+            "UPDATE smtp_delivery SET target='fresh@example.org' WHERE queue_id=?1",
+            [fresh],
+        )?;
         let ready =
             fetch_ready_for_delivery(&db.conn, 50, Some(vec!["example.org".into()])).await?;
         assert_eq!(

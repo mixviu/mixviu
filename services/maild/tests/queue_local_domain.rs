@@ -57,7 +57,10 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
             [local],
         )?;
     }
-    db.conn.lock().unwrap().execute("UPDATE smtp_delivery SET target='gone@example.org' WHERE queue_id=?1",[local])?;
+    db.conn.lock().unwrap().execute(
+        "UPDATE smtp_delivery SET target='gone@example.org' WHERE queue_id=?1",
+        [local],
+    )?;
     let _built = build_runtime(
         &cfg,
         RuntimeOpts {
@@ -194,7 +197,16 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
     let mut invalid = Vec::new();
     if !remote_delivery {
         for recipient in ["unknown@example.org.", "unparseable"] {
-            invalid.push(queue::enqueue_submission(&built.app_state.db.conn,"alice@example.org",&[recipient.into()],hash,uuid::Uuid::new_v4()).await?);
+            invalid.push(
+                queue::enqueue_submission(
+                    &built.app_state.db.conn,
+                    "alice@example.org",
+                    &[recipient.into()],
+                    hash,
+                    uuid::Uuid::new_v4(),
+                )
+                .await?,
+            );
         }
     }
     let outcome = async {
@@ -207,9 +219,19 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
                 )?;
             if result.0 == "bounced" {
                 let conn = built.app_state.db.conn.lock().unwrap();
-                let finished = invalid.iter().all(|id| conn.query_row("SELECT status='bounced' FROM smtp_delivery WHERE queue_id=?1",[id],|r|r.get::<_,bool>(0)).unwrap_or(false));
+                let finished = invalid.iter().all(|id| {
+                    conn.query_row(
+                        "SELECT status='bounced' FROM smtp_delivery WHERE queue_id=?1",
+                        [id],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .unwrap_or(false)
+                });
                 drop(conn);
-                if !finished { tokio::time::sleep(Duration::from_millis(20)).await; continue; }
+                if !finished {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    continue;
+                }
                 assert!(result.1.unwrap().contains("550 5.1.1"));
                 let ms = &built.app_state.mailstore;
                 let inbox = ms
