@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Page order is a settings transaction, never a private host file.
 use super::*;
-use settings::view::View;
 
 fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value> {
     let snapshot = shared
         .settings_snapshot
         .as_ref()
         .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY"}))?;
-    if let Some(revision) = args.get("expected_revision") {
-        if revision != &json!(snapshot.revision) {
-            return Err(
-                json!({"error_code":"conflict","status":"conflict","message":"Page order changed; refresh Arrange and try again"}),
-            );
-        }
-    }
+    let expected_revision = match args.get("expected_revision") {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| json!({"error_code":"INVALID_ARGUMENT","message":"expected_revision must be a settings revision"}))?,
+        None => snapshot.revision,
+    };
     let edges = args["edges"]
         .as_object()
         .filter(|e| !e.is_empty())
@@ -90,28 +86,13 @@ pub(super) async fn apply(
         });
         return (10, reply);
     }
-    // Adopt only the fenced commit, never a speculative local edit. The normal
-    // settings consumer subsequently confirms this same revision and publishes.
-    let mut shared = state.lock().unwrap();
-    let mut snapshot = shared.settings_snapshot.clone().unwrap();
-    snapshot.values = settings::registry::apply(&snapshot.values, &req.changes, &[]).unwrap();
-    snapshot.revision = match serde_json::from_value(reply["receipt"]["revision"].clone()) {
-        Ok(r) => r,
-        Err(_) => return (10, json!({"error_code":"INVALID_SETTINGS_REPLY"})),
-    };
-    shared.preferences =
-        crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
-            .unwrap();
-    shared.panel_preferences = json!(snapshot.values);
-    shared.settings_snapshot = Some(snapshot);
-    shared.observe_panels();
-    shared.wake();
+    // Presentation adopts only the authoritative settings snapshot through
+    // the existing consumer; the receipt is not a second snapshot source.
+    if serde_json::from_value::<settings::Revision>(reply["receipt"]["revision"].clone()).is_err() {
+        return (10, json!({"error_code":"INVALID_SETTINGS_REPLY"}));
+    }
     (
         0,
         json!({"applied":true,"revision":reply["receipt"]["revision"]}),
     )
-}    let expected_revision = match args.get("expected_revision") {
-        Some(value) => serde_json::from_value(value.clone()).map_err(|_| json!({"error_code":"INVALID_ARGUMENT","message":"expected_revision must be a settings revision"}))?,
-        None => snapshot.revision,
-    };
-
+}

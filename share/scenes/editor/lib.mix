@@ -643,7 +643,7 @@ fn plan_size($node, $ui, $data)
 end
 
 -- Swap the selected page with its neighbour in declared ∪ live order. An
--- empty declared slot moved past the end is dropped from conf.mix.
+-- empty declared slot moved past the end is dropped from the declaration.
 fn plan_order($node, $ui, $data)
   $parts = node_parts($node)
   if length($parts) != 3 or $parts[0] != "order" or not contains($EDGES, $parts[1]) or not contains(["up", "down"], $parts[2]) then

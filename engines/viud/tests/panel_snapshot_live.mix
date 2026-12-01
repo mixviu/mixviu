@@ -275,20 +275,28 @@ fn page_order_case()
   $before = rpc("shell", "shell.props.get")
   check($before.panels.left.pages == ["scene-launcher"] and $before.panels.right.pages == ["scene-calendar"], "upgrade moved default pages")
   order_refused({edges:{left:["scene-launcher"]}}, "PANEL_NOT_MANAGED")
+  $stored_before = load_data($root .. "/profile/desktop.conf.mix").values
   $first = rpc("shell", "shell.panel.order", {edges:{bottom:["scene-calendar","scene-launcher","scene-uninstalled"]}})
   $ordered = rpc("shell", "shell.props.get")
   check($ordered.panels.bottom.pages == ["scene-calendar","scene-launcher"], "order or unknown-page skipping failed")
   check($ordered.panels.top.declared == [], "single-edge write changed another owner")
+  check(load_data($root .. "/profile/desktop.conf.mix").values == merge($stored_before,{"shell.panels.bottom.pages":["scene-calendar","scene-launcher","scene-uninstalled"]}), "order wrote an unrelated record")
   wait_notice($ordered, "page order")
   order_refused({edges:{bottom:["scene-launcher"]},expected_revision:$before.panels.bottom.settings_revision}, "conflict")
   order_refused({edges:{top:["same"],bottom:["same"]}}, "INVALID_ARGUMENT")
   $too_many = []
   for $i=0 to 32 push($too_many,"page-" .. to_string($i)) end
   order_refused({edges:{bottom:$too_many}}, "INVALID_ARGUMENT")
+  $selection = {view:"arrange",page:{edge:"bottom",page:"scene-launcher"}}
+  $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+  rpc("scenes", "scenes.editor.action", {action:"order",edge:"bottom",direction:"up",selection:$selection,state_token:$editor.state_token})
+  check(rpc("shell", "shell.props.get").panels.bottom.pages == ["scene-launcher","scene-calendar"], "shared Arrange command path did not reorder")
+  $before_move = load_data($root .. "/profile/desktop.conf.mix")
   $moved = rpc("shell", "shell.panel.order", {edges:{top:["scene-calendar"],bottom:["scene-launcher"]}})
   $after = rpc("shell", "shell.props.get")
   check($after.panels.top.pages == ["scene-calendar"] and $after.panels.bottom.pages == ["scene-launcher"], "atomic cross-owner move failed")
-  check(to_number($moved.revision) == to_number($first.revision)+1, "move was not one settings commit")
+  check(to_number($moved.revision) == to_number($before_move.revision)+1, "move was not one settings commit")
+  check(load_data($root .. "/profile/desktop.conf.mix").values == merge($stored_before,{"shell.panels.top.pages":["scene-calendar"],"shell.panels.bottom.pages":["scene-launcher"]}), "move wrote keys outside the two owners")
   $restart_control.expected_exit = $children.host
   kill($children.host,9)
   $until = monotonic()+5
