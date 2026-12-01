@@ -834,12 +834,20 @@ mod baseline_tests {
                 std::future::ready(Ok((10, "busy".into())))
             })
             .await;
+        // Assert the backoff state, not wall-clock slack: the reset 1 s step
+        // was used (so the next is 2 s, not 8 s), and the deadline is at most
+        // 1 s away. A loaded worker can only shrink `remaining`.
+        assert_eq!(
+            publisher.delay,
+            Duration::from_secs(2),
+            "success must reset publish backoff"
+        );
         let remaining = publisher
             .retry
             .unwrap()
             .saturating_duration_since(Instant::now());
         assert!(
-            remaining <= Duration::from_secs(1) && remaining > Duration::from_millis(800),
+            remaining <= Duration::from_secs(1),
             "success must reset publish backoff"
         );
         let mut delay = Duration::from_secs(30);
