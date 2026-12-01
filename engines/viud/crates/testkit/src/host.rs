@@ -367,9 +367,13 @@ impl WireTrait for TestHost {
             .cloned();
         if let Some(window) = gone {
             if !self.defer_dead_window_refresh {
-                self.owning_space_mut(surface.wl_surface())
-                    .state
-                    .unmap_elem(&window);
+                // Teardown owns this exact Window even after live surface
+                // lookup stops finding its retired role.
+                if self.other_space.state.element_location(&window).is_some() {
+                    self.other_space.state.unmap_elem(&window);
+                } else {
+                    self.space.state.unmap_elem(&window);
+                }
             }
             self.enqueue_lifecycle(WindowLifecycleEvent::Destroyed(
                 window.uuid().unwrap(),

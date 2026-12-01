@@ -25,6 +25,9 @@ fn batched_successor_gets_initial_configure_before_dead_window_refresh() {
     h.roundtrip();
 
     assert!(!retired.alive());
+    assert!(world::window::lifecycle::event::WindowLifecycleEvent::DragSettled(
+        retired.toplevel().unwrap().wl_surface().clone(),
+    ).targets(&retired));
     assert!(h.wire.inner.space.state.elements().any(|w| w == &retired));
     assert!(
         h.client
