@@ -1,0 +1,120 @@
+-- A real two-output oracle; only scene content and behaviour readiness are stubs.
+$p = require("quoin_delta_stages.mix")
+$io = require("../engines/viud/scripts/lib/scenes_io.mix")
+$runtime = args()[0]
+$control = {seq:0,target:nil,fired:false,phase:nil}
+fn check($ok, $why)
+  if not $ok then raise("DELTA_LIFECYCLE",$why) end
+end
+fn topology_change($index, $present)
+  $control.seq = $control.seq + 1
+  $request = {index:$index,present:$present,seq:$control.seq}
+  write_atomic($runtime .. "/delta-topology.json",json_encode($request))
+  $until = monotonic() + 8
+  loop
+    $outputs = $io.rpc("comp-headless","comp.props.get",{path:"outputs"})
+    if is_file($runtime .. "/delta-topology.ack") and json_parse(read_file($runtime .. "/delta-topology.ack")).seq == $control.seq then break end
+    if monotonic() >= $until then raise("DELTA_TOPOLOGY","native topology hook did not acknowledge") end
+    sleep(0.03)
+  end
+  $name = "headless-" .. to_string($index)
+  $until = monotonic() + 8
+  loop
+    $rows = $io.rpc("comp-headless","comp.props.get",{path:"outputs"})
+    $found = any(values($rows),fn($r)=$r.name==$name)
+    if $found == $present then break end
+    if monotonic() >= $until then raise("DELTA_TOPOLOGY","compositor topology did not converge") end
+    sleep(0.03)
+  end
+  -- Fence the host's own output feed, not just the compositor's response.
+  $until = monotonic() + 8
+  loop
+    $found = false
+    try
+      $snapshot = $io.rpc("shell","shell.props.get",{output:$name})
+      $found = true
+    catch $message, $error
+      if (($error.details ?? {}).upstream ?? {}).error_code != "OUTPUT_NOT_READY" then raise($error.code,$message,$error.details) end
+    end
+    if $found == $present then break end
+    if monotonic() >= $until then raise("DELTA_TOPOLOGY","host topology did not converge") end
+    sleep(0.03)
+  end
+  print({topology:$request,outputs:$rows})
+end
+fn after_accept($id)
+  if $id != $control.target or $control.fired then return nil end
+  $control.fired = true
+  print({fault:$control.phase,accepted:$id,ready:false})
+  topology_change(if ends_with($id,"A") then 0 else 1 end,false)
+end
+fn watch($id, $output)
+  return $io.rpc("shell","shell.scene.watch",{scene:$id,output:$output})
+end
+fn disk($s)
+  return load_data($s.root .. "/stage-settings.conf.mix")
+end
+fn panel_identity($s, $output)
+  $s = $p.observe($s,$output)
+  $v = $s.snapshots[$output].panels.right
+  return {page:$v.page,mode:$v.mode,output:$v.output}
+end
+fn no_removed_seats($output)
+  $rows = $io.rpc("shell","shell.scenes.list",{})
+  check(not any($rows,fn($r)=ends_with($r.name,if $output=="A" then "@A" else "@B" end)),"removed stage remains in host inventory")
+end
+$hash = hash_file("engines/viu/tests/fixtures/delta-panel.scene.mix","sha256")
+$s = $p.refresh($p.initial($runtime,$io))
+$s = $p.open($s,"right@A")
+$before_a = {panel:panel_identity($s,"headless-0"),recovery:$s.recovery["right@A"],disk:disk($s).recovery["right@A"],
+  watch:watch("right@A","headless-0"),stage:$s.stages["right@A"]}
+topology_change(1,false)
+$s = $p.refresh($s)
+check(deep_eq(panel_identity($s,"headless-0"),$before_a.panel),"B unplug changed A page or pin")
+check(deep_eq($s.recovery["right@A"],$before_a.recovery) and deep_eq(disk($s).recovery["right@A"],$before_a.disk),"B unplug changed A recovery in memory or on disk")
+check(deep_eq(watch("right@A","headless-0"),$before_a.watch),"B unplug changed A revision or digest")
+no_removed_seats("B")
+print("DELTA_LIFECYCLE unplug-B survivor snapshot, pin, recovery and digest unchanged")
+topology_change(1,true)
+$s = $p.refresh($s)
+$before_b = {bottom:watch("bottom@B","headless-1"),right:watch("right@B","headless-1"),loads:$s.loads}
+$control.target = "right@A"; $control.fired = false; $control.phase = "publication-in-flight"
+$s = $p.publication($s,"headless-0",{colour:"#305060"},fn($id)=after_accept($id))
+check($control.fired,"publication was not paused at acceptance")
+no_removed_seats("A")
+check(deep_eq(watch("bottom@B","headless-1"),$before_b.bottom) and deep_eq(watch("right@B","headless-1"),$before_b.right),"A unplug changed B revision/digest")
+check($s.stages["right@A"].applied == nil and $s.stages["right@A"].error.error_code=="OUTPUT_REMOVED","removed publication did not report desired/applied error")
+check(disk($s).stages["right@A"].open,"lost durable popup intent")
+print({result:"DELTA_LIFECYCLE publication-unplug-A",stage:$s.stages["right@A"],survivor:$before_b})
+topology_change(0,true)
+$saved = disk($s)
+$s.desired = $saved.stages; $s.recovery = $saved.recovery; $s.models = $saved.models
+$s = $p.refresh($s)
+check($s.stages["right@A"].applied.cast=="popup" and panel_identity($s,"headless-0").mode=="pinned","A cast/open mode not restored from stage settings")
+check($s.snapshots["headless-0"].panels.bottom.mode==$saved.stages["bottom@A"].mode,"A saved bottom mode not restored")
+check(deep_eq(watch("right@B","headless-1"),$before_b.right),"A replug touched B")
+print("DELTA_LIFECYCLE replug-A restores durable cast/mode and leaves B unchanged")
+$survivor = {watch:watch("right@A","headless-0"),stage:$s.stages["right@A"]}
+topology_change(1,false)
+$s = $p.refresh($s)
+topology_change(1,true)
+$control.target = "right@B"; $control.fired = false; $control.phase = "first-ready-held"
+$s = $p.refresh($s,fn($id)=after_accept($id))
+check($control.fired,"first-ready fault did not fire")
+no_removed_seats("B")
+check($s.stages["right@B"].applied==nil and $s.stages["right@B"].desired!=nil and $s.stages["right@B"].error.context.phase=="accepted-before-ready","fault did not retain structured desired/applied divergence")
+check(deep_eq($s.stages["right@A"],$survivor.stage) and deep_eq(watch("right@A","headless-0"),$survivor.watch),"fault changed survivor revision/digest")
+$loads = $s.loads
+for $i = 1 to 5 $s = $p.refresh($s) end
+check(deep_eq($s.loads,$loads),"restart/load storm while output absent")
+print({result:"DELTA_LIFECYCLE accepted-before-ready fault",stage:$s.stages["right@B"],loads:$loads})
+topology_change(1,true)
+$s = $p.refresh($s)
+check($s.loads["right@B"]==$loads["right@B"]+1 and $s.loads["bottom@B"]==$loads["bottom@B"]+1,"replug did not load exactly once per cast")
+$settled = $s.loads
+for $i = 1 to 5 $s = $p.refresh($s) end
+check(deep_eq($s.loads,$settled),"settled replug duplicated loads")
+check(deep_eq(watch("right@A","headless-0"),$survivor.watch),"replug changed survivor digest")
+check(hash_file("engines/viu/tests/fixtures/delta-panel.scene.mix","sha256")==$hash,"scene file changed")
+write_file($runtime .. "/delta-lifecycle.json",json_encode({result:"pass",stages:$s.stages,settings:disk($s),loads:$s.loads,unloads:$s.unloads,source_hash:$hash,readiness:"held by shared Mix behaviour fixture"}))
+print("DELTA_LIFECYCLE PASS all deterministic native topology cases; no transport copy")

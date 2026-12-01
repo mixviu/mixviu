@@ -423,11 +423,48 @@ fn fixture_pre_drain_frame(state: &mut Loop) {
 #[inline]
 pub fn test_pre_drain_frame(_state: &mut Loop) {
     #[cfg(feature = "test-support")]
+    fixture_delta_topology(_state);
+    #[cfg(feature = "test-support")]
     fixture_fullscreen_gap(_state);
     #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_FRAME).is_some() {
         fixture_pre_drain_frame(_state);
     }
+}
+
+#[cfg(feature = "test-support")]
+fn fixture_delta_topology(state: &mut Loop) {
+    use smithay::reexports::wayland_server::backend::GlobalId;
+    let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") else { return; };
+    let root = std::path::PathBuf::from(root);
+    if !root.join("delta-identical-edid").exists() { return; }
+    let path = root.join("delta-topology.json");
+    let Ok(bytes) = std::fs::read(&path) else { return; };
+    std::fs::remove_file(&path).unwrap();
+    let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let index = request["index"].as_u64().filter(|i| *i < 2).unwrap() as usize;
+    let name = format!("headless-{index}");
+    let old = state.inner.space_state().state.outputs().find(|o| o.name() == name).cloned();
+    if request["present"] == false {
+        if let Some(output) = old {
+            state.inner.unmap_output_everywhere(&output);
+            state.state.redraw.remove(&world::state::output_key(&output));
+            if let Some(global) = output.user_data().get::<GlobalId>() {
+                state.state.output.display_handle.remove_global::<dispatcher::state::Dispatch>(global.clone());
+            }
+            let survivor = state.inner.space_state().state.outputs().next().cloned();
+            if let Some(survivor) = survivor { follow_output(survivor); }
+        }
+    } else if old.is_none() {
+        let output = virtual_output(index);
+        let mode = Mode { size: (1280,720).into(), refresh:60_000 };
+        output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(1)), Some(((index as i32)*1280,0).into()));
+        output.set_preferred(mode);
+        scenegraph::display::output::register(state, &output);
+        state.inner.map_output_everywhere(&output, ((index as i32)*1280,0).into());
+        if index == 0 { follow_output(output); }
+    }
+    std::fs::write(root.join("delta-topology.ack"), request.to_string()).unwrap();
 }
 
 /// An atomic output outage at a fullscreen request, using real Space mapping

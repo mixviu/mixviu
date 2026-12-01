@@ -14,6 +14,8 @@ use world::state::Loop;
 pub fn register(_loop: &mut Loop, output: &Output) {
     let _global =
         output.create_global::<dispatcher::state::Dispatch>(&_loop.state.output.display_handle);
+    // Delta lab: retain the real global for deterministic virtual unplug.
+    output.user_data().insert_if_missing(|| _global);
 
     // Every world's Space, not just the hosted one — a world parked when a monitor
     // appears would otherwise never learn about it (`map_output_everywhere`).

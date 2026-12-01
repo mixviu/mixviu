@@ -1,0 +1,113 @@
+-- Discovery specimen: stage policy stays in Mix; real host/load_managed below.
+$loader = require("../engines/viud/scripts/lib/scenes.mix")
+fn initial($root, $io)
+  $desired = {}
+  for $pair in [["A","headless-0"],["B","headless-1"]]
+    for $edge in ["bottom","right"]
+      $id = $edge .. "@" .. $pair[0]
+      $desired[$id] = {id:$id,output:$pair[1],edge:$edge,cast:if $edge=="right" then "popup" else "panel" end,
+        mode:if $pair[0]=="A" then "docked" else "pinned" end,open:false}
+    end
+  end
+  $s = {root:$root,io:$io,host:"shell",desired:$desired,recovery:{},models:{
+    "headless-0":{colour:"#243640"},"headless-1":{colour:"#403024"}},stages:{},snapshots:{},loads:{},unloads:{}}
+  if is_file($root .. "/stage-settings.conf.mix") then
+    $disk = load_data($root .. "/stage-settings.conf.mix")
+    $s.desired = $disk.stages; $s.recovery = $disk.recovery; $s.models = $disk.models
+  end
+  return save($s)
+end
+fn save($s)
+  write_atomic($s.root .. "/stage-settings.conf.mix",data_encode({schema:2,stages:$s.desired,recovery:$s.recovery,models:$s.models}),{durability:"full"})
+  return $s
+end
+fn topology($s)
+  $rows = $s.io.rpc("comp-headless","comp.props.get",{path:"outputs"})
+  return map(values($rows),fn($r)=$r.name)
+end
+fn observe($s, $output)
+  $snapshot = $s.io.rpc($s.host,"shell.props.get",{output:$output})
+  $loader.validate_panel_snapshot({io:$s.io},$snapshot)
+  $s.snapshots[$output] = $snapshot
+  return $s
+end
+fn command($s, $id, $verb, $args)
+  $args.output = $s.desired[$id].output
+  $s.io.rpc($s.host,$verb,$args)
+  return observe($s,$args.output)
+end
+fn retire($s, $live, $phase)
+  for $id in keys($s.stages)
+    $record = $s.stages[$id]
+    if contains($live,$s.desired[$id].output) or $record.accepted == nil then continue end
+    -- The unique handle suffices; a removed output must not veto teardown.
+    $s.io.rpc($s.host,"shell.scene.unload",{scene:$id})
+    $s.unloads[$id] = ($s.unloads[$id] ?? 0) + 1
+    $s.stages[$id].accepted = nil
+    $s.stages[$id].applied = nil
+    $s.stages[$id].error = {error_code:"OUTPUT_REMOVED",context:{stage:$id,output:$s.desired[$id].output,phase:$phase}}
+  end
+  return save($s)
+end
+fn drive($s, $id)
+  $d = $s.desired[$id]
+  $s = observe($s,$d.output)
+  $p = $s.snapshots[$d.output].panels[$d.edge]
+  if $d.open and $s.recovery[$id] == nil then
+    $s.recovery[$id] = {page:$id,previous:$p.page,mode:$p.mode,output:$d.output}
+    $s = save($s)
+  end
+  if $p.page != $id then $s = command($s,$id,"shell.panel.page.set",{edge:$d.edge,id:$id}) end
+  $mode = if $d.open then "pinned" else $d.mode end
+  if $s.snapshots[$d.output].panels[$d.edge].mode != $mode then
+    $s = command($s,$id,"shell.panel.mode",{edge:$d.edge,mode:$mode})
+  end
+  return $s
+end
+fn refresh($s, $after_accept = nil)
+  $s = retire($s,topology($s),"topology")
+  for $id in keys($s.desired)
+    $d = $s.desired[$id]
+    if not contains(topology($s),$d.output) then continue end
+    $source = read_file("engines/viu/tests/fixtures/delta-panel.scene.mix")
+    $placement = {kind:"edge",edge:$d.edge,panel:$id,h:52,w:180}
+    $model = $s.models[$d.output]
+    $fingerprint = hash_sha256(json_encode({source:$source,model:$model,placement:$placement,cast:$d.cast}))
+    $want = {cast:$d.cast,mode:$d.mode,open:$d.open,fingerprint:$fingerprint}
+    $r = $s.stages[$id] ?? {revision:0,accepted:nil,applied:nil,error:nil}
+    $r.desired = $want
+    $s.stages[$id] = $r
+    if $r.accepted == nil or $r.fingerprint != $fingerprint then
+      $accepted = $loader.load_managed({io:$s.io,host:$s.host},$source,$model,1,
+        {instance:$id,output:$d.output,placement:$placement})
+      $s.loads[$id] = ($s.loads[$id] ?? 0) + 1
+      $s.stages[$id].accepted = $accepted
+      $s.stages[$id].fingerprint = $fingerprint
+      -- Deterministic acceptance/ready boundary. The behaviour fixture holds
+      -- its first ready (or a publication completion) until this hook returns.
+      if $after_accept != nil then $after_accept($id) end
+      $s = retire($s,topology($s),"accepted-before-ready")
+      if $s.stages[$id].accepted == nil then continue end
+    end
+    $until = monotonic() + 5
+    loop
+      $watch = $s.io.rpc($s.host,"shell.scene.watch",{scene:$id,output:$d.output})
+      if $watch.applied_revision >= $s.stages[$id].accepted.revision then break end
+      if monotonic() >= $until then raise("DELTA_READY","host application did not converge") end
+      sleep(0.03)
+    end
+    if not deep_eq($s.stages[$id].applied,$want) then $s.stages[$id].revision = $s.stages[$id].revision + 1 end
+    $s.stages[$id].applied = $want
+    $s.stages[$id].error = nil
+    $s = drive($s,$id)
+  end
+  return save($s)
+end
+fn open($s, $id)
+  $s.desired[$id].open = true
+  return refresh(save($s))
+end
+fn publication($s, $output, $model, $after_accept)
+  $s.models[$output] = $model
+  return refresh(save($s),$after_accept)
+end

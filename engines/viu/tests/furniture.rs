@@ -26,7 +26,7 @@ impl Owned {
         let pid = child.id();
         let (stop, receiver) = std::sync::mpsc::channel();
         let watchdog = std::thread::spawn(move || {
-            if receiver.recv_timeout(Duration::from_secs(60)).is_err() {
+            if receiver.recv_timeout(Duration::from_secs(180)).is_err() {
                 unsafe {
                     libc::kill(pid as i32, libc::SIGKILL);
                 }
@@ -208,6 +208,16 @@ async fn delta_two_output_load_managed() {
             println!("DELTA_PIXELS output={output} matching={pixels} minimum=10000 pass={}", pixels>=10000);
         }
     }
+    let url = broker.url.clone();
+    let endpoint = broker.endpoint.clone();
+    let runtime_root = root.path().to_path_buf();
+    let lifecycle = tokio::task::spawn_blocking(move || Command::new("/opt/mix/bin/mix")
+        .arg("tools/quoin_delta_lifecycle.mix").arg(runtime_root)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .env("MIX_NODED_URL", url).env("MIX_BUS_SOCKET", endpoint)
+        .env_remove("MIX_SESSION_FD").output().unwrap()).await.unwrap();
+    println!("DELTA_LIFECYCLE_SCRIPT {}\n{}", String::from_utf8_lossy(&lifecycle.stdout),String::from_utf8_lossy(&lifecycle.stderr));
+    assert!(lifecycle.status.success());
     drop(host);
     drop(comp);
     println!("DELTA_EVIDENCE {}", root.keep().display());
