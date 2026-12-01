@@ -212,14 +212,6 @@ try
     check(contains($aliases, $name), "the live app " .. $app .. " has no alias in the manifest")
     check(hit_of($name, 32) != nil, "the live app " .. $app .. " icon does not resolve")
   end
-  -- Every desktop entry shipped by apps_bundle must resolve in the installed catalogue.
-  $shipped = require("shipped_entries.mix")
-  $desktop_files = $shipped.verify($repo, $tmp, $apps)
-  for $f in $desktop_files
-    $entry = ini_parse(read_file($repo .. "/" .. $f))["Desktop Entry"]
-    check(hit_of($entry.Icon, 48) != nil, $f .. " names an icon that does not resolve: " .. $entry.Icon)
-  end
-
   -- 4. The default theme: the bundle is selected without a desktop, and a user's
   -- own preference still wins.
   $probe = $tmp .. "/theme-probe.mix"
@@ -240,6 +232,14 @@ try
   check($mark_hit.path == $mark, "the brand mark resolved to " .. $mark_hit.path)
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $share], nil), "--verify after the brand installer")
   check(len(changed($kept)) == 0, "pre-existing files changed: " .. join(changed($kept), ", "))
+
+  -- Every desktop entry shipped by apps_bundle must resolve in the installed catalogue.
+  $shipped = require("shipped_entries.mix")
+  $desktop_files = $shipped.verify($repo, $tmp, $apps)
+  for $f in $desktop_files
+    $entry = ini_parse(read_file($repo .. "/" .. $f))["Desktop Entry"]
+    check(hit_of($entry.Icon, 48) != nil, $f .. " names an icon that does not resolve: " .. $entry.Icon)
+  end
 
   -- 6. Drift in an installed output is detected, and a plain install repairs it.
   $drifted = out_path("apps", "dev.mixos.term-symbolic")

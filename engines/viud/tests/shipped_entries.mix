@@ -25,7 +25,11 @@ fn verify($root, $tmp, $parser)
     "fn place($stage, $src, $dst)\n mkdir(dirname($stage .. \"/\" .. $dst), {parents:true})\n copy($src, $stage .. \"/\" .. $dst)\nend\n" .. $section
   $built = run_argv([realpath("/proc/self/exe"), "-"], {stdin: $source, cwd: $root, stderr: "stdout"})
   check($built.ok, "apps_bundle launchers failed: " .. $built.stdout)
-  $aliases = map(load_data($root .. "/share/icons/manifest.conf.mix").icons, fn($i) = $i.name)
+  -- The catalogue includes both Lucide aliases and the shared brand installer.
+  $share = $stage .. "/share"
+  for $installer in ["share/icons/install.mix", "share/brand/install.mix"]
+    $_install = run_argv_must([realpath("/proc/self/exe"), $root .. "/" .. $installer, "--root", $share])
+  end
   for $f in $files
     $parts = split($f, "/")
     $app = $parts[1]
@@ -34,7 +38,9 @@ fn verify($root, $tmp, $parser)
     check(contains(["dev.mixos." .. $app, "mixviu." .. $app, "dev.mix." .. $app], $id), $f .. ": id does not match app")
     $keys = ini_parse(read_file($root .. "/" .. $f))["Desktop Entry"]
     check($keys.StartupWMClass == $id, $f .. ": StartupWMClass must match filename id")
-    check(contains($aliases, $keys.Icon ?? ""), $f .. ": Icon is not a manifest alias: " .. to_string($keys.Icon))
+    $ctx = {icon_dirs: [$share .. "/icons"], pixmaps: $tmp .. "/absent-pixmaps", cache: {}}
+    $hit = $parser.resolve_icon($ctx, $keys.Icon ?? "", 48, 1, "mixos").hit
+    check($hit != nil, $f .. ": Icon does not resolve in shared catalogue: " .. to_string($keys.Icon))
     $installed = $stage .. "/share/applications/" .. basename($f)
     $entry = $parser.parse_entry($installed, $id, "", "MIXOS")
     check($entry != nil, $f .. ": shipped entry must parse")
