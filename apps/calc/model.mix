@@ -1,17 +1,12 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
-$key_ids=["clear","sign","percent","divide","7","8","9","multiply","4","5","6","subtract","1","2","3","add","0","decimal","equals"]
-$key_values={clear:"C",sign:"±",percent:"%",divide:"/",multiply:"*",subtract:"-",add:"+",decimal:".",equals:"="}
-fn key_value($id)
-  if not contains($key_ids,$id) then raise("INVALID_KEY","Unknown key id") end
-  return $key_values[$id] ?? $id
-end
+$core=require("core.mix")
 fn render($s)
   $m={display:$s.calc.display,display_size:if len($s.calc.display)>14 then 28 elif len($s.calc.display)>10 then 34 else 46 end,
     pending:if $s.calc.op==nil then "STANDARD" else to_string($s.calc.lhs).." "..({"*":"×","/":"÷","-":"−"}[$s.calc.op] ?? $s.calc.op) end,
     clear_label:if $s.calc.new_entry and ($s.calc.op==nil or $s.calc.display=="0") then "AC" else "C" end,
     keys:{},keyboard_events:true,native_header:true,window_close:$s.closed,values:{}}
-  for $id in $key_ids
+  for $id in $core.key_ids
     $operator=contains(["divide","multiply","subtract","add","equals"],$id)
     $m.keys[$id]={background:if $s.pressed==$id or $id=="equals" then "design.primary_bg" elif $operator then "design.chrome" else "design.card" end,ink:if $s.pressed==$id or $id=="equals" then "design.primary_text" else "design.text" end,focused:$s.focus==$id}
   end

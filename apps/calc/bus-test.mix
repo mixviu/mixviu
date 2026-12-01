@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $a=require("actions.mix");$c=require("core.mix")
-fn assert_equal($a,$b)
-  if not deep_eq($a,$b) then raise("TEST",json_encode({got:$a,want:$b})) end
+fn assert_equal($got,$want)
+  if not deep_eq($got,$want) then raise("TEST",json_encode({got:$got,want:$want})) end
 end
 $s=$a.execute($c.fresh(),{expression:"0.1+0.2"})
 assert_equal($s.display,"0.3")

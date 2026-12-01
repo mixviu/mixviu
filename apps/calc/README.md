@@ -5,10 +5,12 @@ It uses the native Viu host, shared CSD frame, fonts, icons and theme roles.
 The window follows the session's light/dark appearance; its header also offers
 a window-local mode toggle and Backspace.
 
-Type digits, decimal point, `+ - * /`, Enter or `=`. Escape clears all;
+Type digits, decimal point, `+ - * /`, Enter or `=` (including the numpad). Escape clears all;
 Delete or C clears the current entry. Tab and Shift+Tab move the accent focus
 ring; Space presses that key. The top-left key shows C during an operation
-and AC after a result. The header arrow removes the last typed digit.
+and AC after a result or a cleared entry. The header arrow removes the last typed digit.
+C keeps the pending left operand and clears the current entry to zero:
+`9 + 5 C × 2 =` gives `18`, and `9 + C =` gives `9`.
 
 Arithmetic is immediate, from left to right: `2+3*4` gives `20`. Repeat equals
 reuses the last operator and right operand. For addition/subtraction, `%` is
@@ -17,10 +19,14 @@ the current entry by 100. Division by zero and overflow show Error; the next
 key starts afresh.
 
 Mix numbers are binary floating point. Entries retain their typed decimal
-text, up to 12 digits. Completed results round to 12 significant decimal
-digits; `0.1+0.2` displays `0.3`. This is bounded calculator precision.
-Results above magnitude `1e99` show Error. Small results can use scientific
-notation. Long displays shrink their text and elide if necessary.
+text, up to 12 digits, counting the leading zero in `0.123…` but excluding
+the sign and decimal point. Arithmetic keeps the full binary number internally;
+only the display rounds to 12 significant decimal digits. Thus `0.1+0.2`
+displays `0.3` and `1/3*3` displays `1`. This display policy does not make
+binary floating point exact decimal arithmetic.
+Results above magnitude `1e99` show Error. Small results and large results
+past 12 significant digits can use scientific notation (for example `1e+12`).
+Long displays shrink their text and elide if necessary.
 
 `core.mix` owns pure arithmetic and entry behaviour. `scene.mix` describes
 the display and five keypad rows; the zero spans two key widths. `model.mix`
@@ -31,14 +37,15 @@ With the app running, use the Bus:
 
 ```mix
 send calc calc.actions body={}
-send calc calc.execute body={expression:"0.1+0.2"}
+send calc calc.execute body={id:"calc.expression",params:{expression:"0.1+0.2"}}
 send calc calc.execute body={id:"calc.press",params:{key:"="}}
 send calc calc.read body={}
 send calc calc.clear body={}
 ```
 
 Expression input is a restricted key sequence, never evaluated as Mix code.
-It accepts decimal numbers, a leading minus, the four operators, `%` and an
+It accepts decimal numbers, a leading minus, the four operators (`+ − × ÷`
+or `+ - * /`), `%` and an
 optional final equals. It has the same left-to-right semantics as the keys.
 An expression stops at its first arithmetic error; the next separate key or
 request can clear that error. Whitespace may separate tokens, but cannot split
@@ -51,4 +58,4 @@ The `lib-viu` integration test `calc` exercises actual handlers, native key
 names, scene lint and light/dark layout. Run Rust checks through CBC using
 `mix tools/calc_check.mix` on the worker.
 That script also enables `test-support` for the real-broker/native-input test
-and enforces the standalone core suite's five-second limit.
+and enforces both standalone suites' five-second limit and a clean worker fmt diff.

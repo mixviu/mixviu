@@ -9,50 +9,52 @@ fn publish_calc()
 end
 fn tap($id,$key)
   $state.calc=$core.press($state.calc,$key);$state.pressed=$id;$state.focus=$id
+  -- Re-arming a named timer replaces its deadline and payload atomically.
   viu_timer("key-release",120,{})
   publish_calc()
 end
 publish_calc()
 on calc.actions
-  try $actions.check_fields($event.args,[]);reply(0,json_encode({actions:$actions.rows()}))
+  try $actions.check_fields($event.args ?? {},[]);reply(0,json_encode({actions:$actions.rows()}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.execute
   try
-    $state.calc=$actions.execute($state.calc,$event.args);publish_calc()
+    $state.calc=$actions.execute($state.calc,$event.args ?? {});publish_calc()
     reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.read
-  try $actions.check_fields($event.args,[]);reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $actions.check_fields($event.args ?? {},[]);reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.clear
-  try $actions.check_fields($event.args,[]);$state.calc=$core.fresh();publish_calc();reply(0,json_encode({display:"0",error:false}))
+  try $actions.check_fields($event.args ?? {},[]);$state.calc=$core.fresh();publish_calc();reply(0,json_encode({display:"0",error:false}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.press
-  try $actions.check_fields($event.args,["key"]);$state.calc=$core.press($state.calc,$event.args.key);publish_calc();reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  try $a=$event.args ?? {};$actions.check_fields($a,["key"]);$state.calc=$core.press($state.calc,$a.key);publish_calc();reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.key
-  $id=substr($event.args.node,4);$key=$view.key_value($id)
+  $id=substr($event.args.node,4);$key=$core.key_value($id)
   if $id=="clear" then $key=$view.render($state).clear_label end
   tap($id,$key)
 end
 on viu.key
   $a=$event.args
   if $a.key=="Tab" then
-    $at=index_of($view.key_ids,$state.focus) ?? -1
-    $state.focus=$view.key_ids[($at+len($view.key_ids)+if $a.shift then -1 else 1 end)%len($view.key_ids)];publish_calc()
+    $reverse=$a.shift ?? false
+    $at=index_of($core.key_ids,$state.focus) ?? (if $reverse then 0 else -1 end)
+    $state.focus=$core.key_ids[($at+len($core.key_ids)+if $reverse then -1 else 1 end)%len($core.key_ids)];publish_calc()
   elif $a.key=="Space" and $state.focus!=nil then
-    $key=$view.key_value($state.focus)
+    $key=$core.key_value($state.focus)
     if $state.focus=="clear" then $key=$view.render($state).clear_label end
     tap($state.focus,$key)
   else
     $key=$core.keyboard($a)
     if $key!=nil then
-      $id=filter($view.key_ids,fn($v)=$view.key_value($v)==$key)[0]
+      $id=filter($core.key_ids,fn($v)=$core.key_value($v)==$key)[0]
       tap($id,$key)
     end
   end

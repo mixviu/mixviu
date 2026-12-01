@@ -6,7 +6,7 @@ fn check_fields($a,$allowed)
 end
 fn rows()
   return [
-    {id:"calc.press",label:"Press a calculator key",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["key"],properties:{key:{type:"string",enum:concat(split("0,1,2,3,4,5,6,7,8,9",","),[".","+","-","*","/","=","AC","C","±","%","Backspace"])}}}},
+    {id:"calc.press",label:"Press a calculator key",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["key"],properties:{key:{type:"string",enum:$core.keys}}}},
     {id:"calc.read",label:"Read the display",enabled:true,class:"query",schema:{type:"object",additionalProperties:false}},
     {id:"calc.clear",label:"Clear all",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false}},
     {id:"calc.expression",label:"Calculate an expression (left to right)",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["expression"],properties:{expression:{type:"string",minLength:1,maxLength:256}}}}

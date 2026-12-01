@@ -102,17 +102,15 @@ mod native_bus {
             assert_eq!(rc, 0);
             assert_eq!(reply["display"], display);
         }
-        assert_ne!(
-            call(
+        let (rc, refusal) = call(
                 &mut host,
                 &rt,
                 &client,
                 "calc.execute",
                 json!({"expression":"1+"})
-            )
-            .0,
-            0
-        );
+            );
+        assert_eq!(rc, 10);
+        assert_eq!(refusal["error_code"], "INVALID_EXPRESSION");
         assert_eq!(
             call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
             "0"
@@ -168,9 +166,29 @@ mod native_bus {
             0
         );
         settle(&mut host, |h| h.state()["model"]["display"] == "0");
+        // Native drive aliases are normalised to the same logical names as
+        // Wayland/winit input before app_host sends viu.key to Mix.
+        for (key, display) in [
+            ("Escape", "0"),
+            ("Numpad9", "9"),
+            ("NumpadDecimal", "9."),
+            ("Numpad0", "9.0"),
+            ("NumpadAdd", "9.0"),
+            ("Numpad3", "3"),
+            ("NumpadEnter", "12"),
+            ("NumpadSubtract", "12"),
+            ("Numpad4", "4"),
+            ("NumpadEnter", "8"),
+            ("NumpadDivide", "8"),
+            ("Numpad2", "2"),
+            ("NumpadEnter", "4"),
+        ] {
+            assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
         assert_eq!(
             call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
-            "0"
+            "4"
         );
         rt.block_on(client.close());
     }
@@ -199,16 +217,20 @@ fn calculator_real_handlers_scene_and_keyboard() {
     let initial = first.model.unwrap();
     let mut document = scene::parse(&source).unwrap();
     document.model = Some(initial.clone());
-    assert!(
-        scene::lint(&document).is_empty(),
-        "{:?}",
-        scene::lint(&document)
-    );
+    let diagnostics = scene::lint(&document);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let mut view = SceneView::with_model(&source, initial).unwrap();
     let mut call = |command: &str, args: Value| {
         runtime.event(command.into(), args).unwrap();
         completed(&mut runtime, &ready)
     };
+    for (shift, id) in [(true, "equals"), (false, "clear"), (true, "equals")] {
+        let model = call("viu.key", json!({"key":"Tab","shift":shift})).model.unwrap();
+        assert_eq!(model["keys"][id]["focused"], true);
+    }
+    for command in ["calc.actions", "calc.read", "calc.clear"] {
+        assert_eq!(call(command, Value::Null).reply.unwrap().rc, 0);
+    }
     let actions = call("calc.actions", json!({})).reply.unwrap();
     assert_eq!(actions.rc, 0);
     assert_eq!(actions.body["actions"].as_array().unwrap().len(), 4);
@@ -229,6 +251,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
         .reply
         .unwrap();
     assert_ne!(bad.rc, 0);
+    assert_eq!(bad.body["error_code"], "INVALID_EXPRESSION");
     assert_eq!(
         call("calc.read", json!({})).reply.unwrap().body["display"],
         "7"
@@ -248,6 +271,19 @@ fn calculator_real_handlers_scene_and_keyboard() {
         view.apply_model(done.model.unwrap()).unwrap();
     }
     assert_eq!(view.model()["display"], "5");
+    // The compositor's internal Kp vocabulary is distinct from Viu's
+    // canonical logical names; both are explicit accepted spellings.
+    for (key, expected) in [
+        ("Escape", "0"), ("Kp6", "6"), ("KpMultiply", "6"),
+        ("Kp7", "7"), ("KpEnter", "42"), ("KpDivide", "42"),
+        ("Kp2", "2"), ("KpEnter", "21"), ("KpSubtract", "21"),
+        ("Kp1", "1"), ("KpDecimal", "1."), ("Kp5", "1.5"),
+        ("KpEnter", "19.5"), ("KpAdd", "19.5"), ("Kp0", "0"),
+        ("KpEnter", "19.5"),
+    ] {
+        let model = call("viu.key", json!({"key":key})).model.unwrap();
+        assert_eq!(model["display"], expected, "{key}");
+    }
     let focused = call("viu.key", json!({"key":"Tab","shift":false}))
         .model
         .unwrap();
@@ -324,4 +360,15 @@ fn calculator_real_handlers_scene_and_keyboard() {
             "native pointer press must route to the calculator key"
         );
     }
+}
+
+#[test]
+fn named_highlight_timer_replaces_the_previous_deadline() {
+    let timers = viu::timers::Timers::default();
+    timers.arm("key-release", Some(0.), json!({"press":1})).unwrap();
+    timers.arm("key-release", Some(60_000.), json!({"press":2})).unwrap();
+    assert!(timers.poll().0.is_empty(), "the first deadline must be replaced");
+    timers.arm("key-release", Some(0.), json!({"press":3})).unwrap();
+    assert_eq!(timers.poll().0, vec![json!({"timer":"key-release","value":{"press":3}})]);
+    assert!(timers.poll().0.is_empty());
 }
