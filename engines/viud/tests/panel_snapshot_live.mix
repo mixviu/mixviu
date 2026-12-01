@@ -137,13 +137,14 @@ fn output_context_case()
   $until = monotonic() + 5
   $landed = false
   while not $landed
-    check(monotonic() < $until, "bring here did not reach second output work area")
+    check(monotonic() < $until, "bring here did not reach second output work area: " .. json_encode($windows))
     $windows = rpc("comp-headless", "comp.windows.list").windows
     for each $w in $windows
       if $w.id == $window.id then
         $row = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$second]
         $u = $row.usable
-        $landed = $w.output == $second and $w.window_x == $u.x - $row.x + floor(($u.width - $w.window_width) / 2) and $w.window_y == $u.y - $row.y + floor(($u.height - $w.window_height) / 2)
+        -- Window readback is global, unlike the output-local place request.
+        $landed = $w.output == $second and $w.window_x == $u.x + floor(($u.width - $w.window_width) / 2) and $w.window_y == $u.y + floor(($u.height - $w.window_height) / 2)
       end
     end
     sleep(0.025)
