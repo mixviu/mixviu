@@ -63,3 +63,17 @@ fn serialless_and_virtual_outputs_are_distinct() {
         assert_ne!(output_preference_key(&a), output_preference_key(&b));
     }
 }
+
+#[test]
+fn delta_connector_rename_does_not_inherit_identical_peer_settings() {
+    use std::collections::BTreeMap;
+    let a = panel("DP-1", "42");
+    let b = panel("DP-2", "42");
+    let renamed = panel("DP-3", "42");
+    let mut settings = BTreeMap::new();
+    settings.insert(output_preference_key(&a), "pinned");
+    settings.insert(output_preference_key(&b), "docked");
+    assert_eq!(settings.get(&output_preference_key(&renamed)), None);
+    assert_eq!(settings.get(&output_preference_key(&b)), Some(&"docked"));
+    println!("DELTA_IDENTITY renamed={} defaults; peer={} docked", output_key(&renamed), output_key(&b));
+}

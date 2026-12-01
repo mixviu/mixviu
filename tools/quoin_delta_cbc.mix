@@ -11,3 +11,4 @@ delta_run(["cargo","test","--locked","-p","viu","--lib","delta_stage_mounts","--
 delta_run(["cargo","test","--locked","-p","viu","--lib","page_mount_refuses","--","--nocapture"])
 delta_run(["cargo","test","--locked","-p","world","--test","output_identity","--","--nocapture"])
 delta_run(["/opt/mix/bin/mix","engines/viud/tests/panel_snapshot_test.mix"])
+delta_run(["/opt/mix/bin/mix","engines/viud/tests/quoin_delta_test.mix"])

@@ -1,0 +1,38 @@
+-- Negative transfer evidence against the real loader, not a live unplug oracle.
+$l = require("../scripts/lib/scenes.mix")
+$root = trim(run_argv_must(["mktemp","-d","/tmp/quoin-delta.XXXXXXXX"]))
+fn check($ok, $why)
+  if not $ok then raise("DELTA", $why) end
+end
+fn snapshot($output, $rev)
+  return {generation:"host",revision:$rev,output:$output,panels:{},dialog:{occupied:false}}
+end
+try
+  $s = $l.initial($root, realpath("share/scenes"), "shell", "delta", {})
+  $s = $l.accept_panel_snapshot($s, snapshot("A",10))
+  $s.open = "volume"
+  $s.scenes.volume = {pending:true}
+  $s.desired.recovery = {
+    "right@A":{name:"volume",page:"right@A",previous:"notes",mode:"hidden",phase:"pinning"},
+    "right@B":{name:"network",page:"right@B",previous:"notes",mode:"docked",phase:"pinning"}}
+  $s = $l.persist($s)
+  $before = load_data($l.state_file($s))
+  check(len(keys($before.recovery)) == 2, "capture both desired records")
+  $caught = nil
+  try
+    $fresh = $l.initial($root, realpath("share/scenes"), "shell", "delta", {})
+    $fresh = $l.read_state($fresh)
+  catch $message, $error
+    $caught = $error.code
+  end
+  check($caught == "SCENES_STATE", "today's durable schema rejects stage keys")
+  $s = $l.accept_panel_snapshot($s, snapshot("B",11))
+  $after = load_data($l.state_file($s))
+  check($s.open == nil and not $s.scenes.volume.pending, "pin switch clears all popup/model pending state")
+  check(len(keys($s.desired.recovery)) == 0 and len(keys($after.recovery)) == 0,
+    "pin switch loses both stage records, including survivor, durably")
+  print({result:"COUNTEREXAMPLE",before:$before,after:$after,error:$caught,
+    note:"synthetic snapshots at real accept/persist/read_state boundary; not a live unplug"})
+finally
+  remove_dir($root)
+end
