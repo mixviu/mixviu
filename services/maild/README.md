@@ -64,7 +64,9 @@ verdict diagnostics and automatic reply checks; it does not authenticate a
 From mailbox merely because the submission account authenticated.
 
 Authoritative sender domains can set `dmarc_policy: enforce` to refuse external
-mail without a DMARC aligned pass covering each enforcing header-From domain.
+mail without a published DMARC record and a DMARC aligned pass covering each
+enforcing header-From domain. A domain publishing no record is refused under
+enforce, even if SPF or DKIM passes.
 Multi-From claims conservatively require the exact evaluated domain. Temporary
 DMARC errors defer with 451; permanent evaluation errors count as no aligned
 pass. This gate does not honour ARC overrides, even a validated ARC chain. `monitor` (default) and

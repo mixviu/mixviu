@@ -10,11 +10,19 @@
 
 use crate::types::AuthResultsHeader;
 
-pub(crate) fn correct_dmarc_none(
+pub(crate) fn correct_dmarc_result(
     mut rendered: String,
     result: &crate::types::DmarcResult,
 ) -> String {
-    if matches!(result.outcome, crate::types::DmarcOutcome::Fail { .. }) {
+    {
+        use crate::types::DmarcOutcome;
+        let token = match result.outcome {
+            DmarcOutcome::Pass => "pass",
+            DmarcOutcome::Fail { .. } => "fail",
+            DmarcOutcome::None => "none",
+            DmarcOutcome::TempError => "temperror",
+            DmarcOutcome::PermError => "permerror",
+        };
         // Match the method section delimiter, not a token inside ARC's
         // chain commentary. mail-auth's delimiter is pinned by the wire test.
         let mut depth = 0_u32;
@@ -48,9 +56,13 @@ pub(crate) fn correct_dmarc_none(
                 depth = 1;
                 continue;
             }
-            if c == b';' && rendered[i..].starts_with(";\r\n\tdmarc=none ") {
+            if c == b';' && rendered[i..].starts_with(";\r\n\tdmarc=") {
                 let start = i + ";\r\n\tdmarc=".len();
-                rendered.replace_range(start..start + 4, "fail");
+                let end = rendered[start..].find(|c: char| c.is_ascii_whitespace() || c == ';')
+                    .map_or(rendered.len(), |n| start + n);
+                if &rendered[start..end] != token {
+                    rendered.replace_range(start..end, token);
+                }
                 break;
             }
         }
@@ -88,7 +100,7 @@ mod tests {
             "Authentication-Results: mail.example.org{arc};\r\n\tdmarc=none header.from=example.org policy.dmarc=none{arc}\r\n"
         );
         assert_eq!(
-            super::correct_dmarc_none(raw, &result),
+            super::correct_dmarc_result(raw, &result),
             format!(
                 "Authentication-Results: mail.example.org{arc};\r\n\tdmarc=fail header.from=example.org policy.dmarc=none{arc}\r\n"
             )

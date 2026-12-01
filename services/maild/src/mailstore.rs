@@ -1712,7 +1712,6 @@ impl SqliteMailStore {
     }
 
     pub fn new(mds: Arc<SqliteCasMds>, hostname: &str) -> Self {
-        assert!(!hostname.is_empty(), "mailstore requires an authserv-id");
         Self {
             mds,
             authserv_id: hostname.into(),
@@ -1736,6 +1735,7 @@ impl SqliteMailStore {
 
     /// Final boundary for every new visible message, including raw-CAS imports.
     fn delivery_blob(&self, blob: BlobHash) -> Result<BlobHash> {
+        anyhow::ensure!(!self.authserv_id.trim().is_empty(), "mailstore requires an authserv-id");
         let bytes = self.mds.get_blob(&blob)?;
         let (clean, removed) = crate::smtp::headers::strip_own_results(&bytes, &self.authserv_id);
         if let Some(results) = &self.delivery_results {

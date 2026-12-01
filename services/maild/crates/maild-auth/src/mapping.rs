@@ -170,7 +170,7 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     let policy_published = map_policy(out.policy());
     let spf_aligned = dmarc_result_passed(out.spf_result());
     let dkim_aligned = dmarc_result_passed(out.dkim_result());
-    let any_pass = spf_aligned || dkim_aligned;
+    let any_pass = out.dmarc_record().is_some() && (spf_aligned || dkim_aligned);
 
     // mail_auth's DmarcOutput does not give us the published vs.
     // evaluated split directly; we treat the policy stored on the
@@ -178,12 +178,16 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     // pick the relevant policy (sp vs p).
     let policy_evaluated = policy_published;
 
-    // RFC 7489 §6.6.2: a pass wins; a published policy with a
-    // definite mechanism failure must not be downgraded to a deferral.
+    // RFC 7489 §6.6.2: without a published policy there is no DMARC
+    // evaluation, regardless of mechanism results (including errors).
+    // With a record, hard aligned Fail outranking errors is our deliberate
+    // local policy; softfail/neutral must not outrank an error that could pass.
     let definite_fail = out.dmarc_record().is_some()
         && (matches!(out.spf_result(), MaDmarcResult::Fail(_))
             || matches!(out.dkim_result(), MaDmarcResult::Fail(_)));
-    let outcome = if any_pass {
+    let outcome = if out.dmarc_record().is_none() {
+        DmarcOutcome::None
+    } else if any_pass {
         DmarcOutcome::Pass
     } else if definite_fail {
         DmarcOutcome::Fail {
@@ -198,8 +202,6 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
         || matches!(out.dkim_result(), MaDmarcResult::PermError(_))
     {
         DmarcOutcome::PermError
-    } else if out.dmarc_record().is_none() {
-        DmarcOutcome::None
     } else {
         // Derive the alignment kind we *attempted* — relaxed by default
         // per spec convention; the verifier itself doesn't expose
@@ -348,20 +350,54 @@ mod tests {
                     DmarcOutcome::None => "none",
                 };
                 assert_eq!(actual, expected, "mixed DMARC precedence");
+                let raw = mail_auth::AuthenticationResults::new("mail.example.org").with_dmarc_result(&output).to_string();
+                let wire = crate::auth_results::correct_dmarc_result(raw, &mapped);
+                assert!(wire.contains(&format!("\tdmarc={expected} ")), "{wire}");
             }
         }
     }
 
     #[test]
+    fn no_record_is_none_even_with_errors_or_pass() {
+        for mechanism in [MaDmarcResult::TempError(MaError::ParseError), MaDmarcResult::PermError(MaError::ParseError), MaDmarcResult::Pass] {
+            for spf in [true, false] {
+                let output = DmarcOutput::new("example.org".into());
+                let output = if spf { output.with_spf_result(mechanism.clone()) } else { output.with_dkim_result(mechanism.clone()) };
+                let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
+                assert!(matches!(mapped.outcome, DmarcOutcome::None), "no record must be None: {mechanism:?}");
+                let raw = mail_auth::AuthenticationResults::new("mail.example.org").with_dmarc_result(&output).to_string();
+                assert!(crate::auth_results::correct_dmarc_result(raw, &mapped).contains("\tdmarc=none "));
+            }
+        }
+    }
+
+    #[test]
+    fn softfail_and_neutral_plus_error_stay_temporary() {
+        use mail_auth::{common::parse::TxtRecordParser, dmarc::Dmarc};
+        let record = std::sync::Arc::new(Dmarc::parse(b"v=DMARC1; p=reject").unwrap());
+        for (name, spf) in [("softfail", MaSpfResult::SoftFail), ("neutral", MaSpfResult::Neutral)] {
+            assert!(!matches!(map_spf_result(spf), SpfResult::Pass | SpfResult::Fail));
+            // mail-auth 0.11 represents these non-passing SPF outcomes as
+            // DmarcResult::None (verify_dmarc only aligns an SPF Pass).
+            let output = DmarcOutput::new("example.org".into()).with_record(record.clone())
+                .with_spf_result(MaDmarcResult::None).with_dkim_result(MaDmarcResult::TempError(MaError::ParseError));
+            let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
+            assert!(matches!(mapped.outcome, DmarcOutcome::TempError), "{name}+temperror");
+        }
+    }
+
+    #[test]
     fn dmarc_evaluation_errors_are_not_none_or_fail() {
+        use mail_auth::{common::parse::TxtRecordParser, dmarc::Dmarc};
+        let record = std::sync::Arc::new(Dmarc::parse(b"v=DMARC1; p=reject").unwrap());
         let ip = "192.0.2.1".parse().unwrap();
-        let temp = DmarcOutput::new("example.org".into())
+        let temp = DmarcOutput::new("example.org".into()).with_record(record.clone())
             .with_spf_result(MaDmarcResult::TempError(MaError::ParseError));
         assert!(matches!(
             map_dmarc(&temp, ip, "example.org".into()).outcome,
             DmarcOutcome::TempError
         ));
-        let perm = DmarcOutput::new("example.org".into())
+        let perm = DmarcOutput::new("example.org".into()).with_record(record)
             .with_dkim_result(MaDmarcResult::PermError(MaError::ParseError));
         assert!(matches!(
             map_dmarc(&perm, ip, "example.org".into()).outcome,
@@ -384,10 +420,10 @@ mod tests {
             "{}",
             AuthenticationResults::new("mail.example.org").with_dmarc_result(&output)
         );
-        // Pin mail-auth =0.11.0's rendering used by correct_dmarc_none. An
+        // Pin mail-auth =0.11.0's rendering used by correct_dmarc_result. An
         // upstream format change must fail here rather than silently no-op.
         assert!(raw.contains("\tdmarc=none header.from=example.org "));
-        let rendered = crate::auth_results::correct_dmarc_none(raw, &mapped);
+        let rendered = crate::auth_results::correct_dmarc_result(raw, &mapped);
         assert!(rendered.contains("dmarc=fail"), "{rendered}");
         assert!(!rendered.contains("\tdmarc=none "));
         assert!(rendered.contains("policy.dmarc=none"));

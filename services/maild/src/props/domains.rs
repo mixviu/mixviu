@@ -359,7 +359,7 @@ pub fn schema() -> PropertySchema {
             },
             default: Some(PropValue::String("monitor".into())),
             secret: false,
-            help: "Phase 3 inbound DMARC enforcement.".into(),
+            help: "Inbound DMARC enforcement. enforce requires a published DMARC record and an aligned pass for each own-domain From claim.".into(),
             since: None,
             until: None,
             validators: Vec::new(),

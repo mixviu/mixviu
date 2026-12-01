@@ -262,7 +262,7 @@ impl Verifier for MailAuthVerifier {
             .with_dmarc_result(&dmarc_out);
         // Render the mapped outcome, rather than mail-auth's result (which can
         // say `none` for neutral DKIM / softfail SPF despite a published policy).
-        let rendered = crate::auth_results::correct_dmarc_none(
+        let rendered = crate::auth_results::correct_dmarc_result(
             format!("Authentication-Results: {ar}\r\n"),
             &dmarc_mapped,
         );
