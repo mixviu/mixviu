@@ -1642,8 +1642,14 @@ async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) 
         let current = {
             let conn = built.app_state.db.conn.lock().unwrap();
             let mut stmt = conn.prepare("SELECT recipient,status,COALESCE(last_reply,'') FROM smtp_delivery ORDER BY queue_id,recipient")?;
-            stmt.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?
-                .collect::<std::result::Result<Vec<_>,_>>()?
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
         };
         if current != previous {
             previous = current;
