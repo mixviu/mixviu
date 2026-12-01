@@ -243,7 +243,7 @@ impl Db {
                 .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for (id,recipient) in recipients {
                 let domain = recipient.rsplit_once('@').and_then(|(_,d)|crate::smtp::envelope::dns_domain(d));
-                conn.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",params![id,domain])?;
+                conn.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",rusqlite::params![id,domain])?;
             }
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_delivery_pending_domain ON smtp_delivery(queue_id,status,recipient_domain)")?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
