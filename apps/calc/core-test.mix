@@ -49,7 +49,10 @@ for $bad in ["","1+","x","2(3)","+3","1..2","1==2","--3","1234567890123+1","1 2+
   try $s=$c.expression($bad) catch $message,$error $refused=$error.code=="INVALID_EXPRESSION" end
   assert_equal($refused,true)
 end
-assert_equal($c.keyboard({key:"Num8",shift:true}),"*")
+assert_equal($c.keyboard({key:"Num8",shift:true}),nil)
+assert_equal($c.text_key({text:"*"}),"*")
+assert_equal($c.text_key({text:"7"}),nil)
+assert_equal($c.text_key({text:"*",ctrl:true}),nil)
 assert_equal($c.keyboard({key:"Num5",shift:true}),"%")
 assert_equal($c.keyboard({key:"Num1",ctrl:true}),nil)
 assert_equal($c.keyboard({key:"NumLock"}),nil)

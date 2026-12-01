@@ -310,7 +310,9 @@ string id and string-list cells (additional fields can be read through item).
 
 A string port beginning with `=` followed by whitespace is compiled as one
 expression; `=` alone is an empty expression error. `=foo` and a leading
-space before `=` are literals. `== text` escapes the literal `= text`.
+space before `=` are literals. A bare `=` is also a literal (for an equals
+key label); `= ` still refuses as an empty expression.
+`== text` escapes the literal `= text`.
 (`libraries/scene/src/bindings.rs:151`.)
 `children`, `row`, `widget` cannot bind. Only `$model` and template-only
 `$item` roots are allowed. There is no `$src`, `$instance`, sources declaration

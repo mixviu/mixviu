@@ -5,7 +5,7 @@ fn render($s)
   $m={display:$s.calc.display,display_size:if len($s.calc.display)>14 then 28 elif len($s.calc.display)>10 then 34 else 46 end,
     pending:if $s.calc.op==nil then "STANDARD" else to_string($s.calc.lhs).." "..({"*":"×","/":"÷","-":"−"}[$s.calc.op] ?? $s.calc.op) end,
     clear_label:if $s.calc.new_entry and ($s.calc.op==nil or $s.calc.display=="0") then "AC" else "C" end,
-    keys:{},keyboard_events:true,native_header:true,window_close:$s.closed,values:{}}
+    keys:{},keyboard_events:true,text_events:true,native_header:true,window_close:$s.closed,values:{}}
   for $id in $core.key_ids
     $operator=contains(["divide","multiply","subtract","add","equals"],$id)
     $m.keys[$id]={background:if $s.pressed==$id or $id=="equals" then "design.primary_bg" elif $operator then "design.chrome" else "design.card" end,ink:if $s.pressed==$id or $id=="equals" then "design.primary_text" else "design.text" end,focused:$s.focus==$id}

@@ -320,10 +320,57 @@ pub fn key_name(key: egui::Key) -> &'static str {
     }
 }
 
+/// Opt-in owner events preserve native key/text order. Text has its own
+/// channel because not every printable character has an egui Key variant.
+pub(crate) fn owner_events(
+    events: &[egui::Event],
+    mut modifiers: egui::Modifiers,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+) -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    for event in events {
+        match event {
+            egui::Event::ModifiersChanged(value) => modifiers = *value,
+            egui::Event::Key { key, pressed: true, repeat: false, modifiers: value, .. } => {
+                modifiers = *value;
+                if keyboard {
+                    out.push(("viu.key", serde_json::json!({"key":key_name(*key),"ctrl":modifiers.ctrl||modifiers.command,"alt":modifiers.alt,"shift":modifiers.shift,"typing":typing})));
+                }
+            }
+            egui::Event::Text(value) if text => {
+                out.push(("viu.text", serde_json::json!({"text":value,"ctrl":modifiers.ctrl||modifiers.command,"alt":modifiers.alt,"shift":modifiers.shift,"typing":typing})));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn owner_text_is_opt_in_and_keeps_native_order_and_modifiers() {
+        let events = vec![
+            egui::Event::Key { key: egui::Key::Num7, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Text("7".into()),
+            egui::Event::Text("*".into()),
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            egui::Event::Text("%".into()),
+        ];
+        assert!(owner_events(&events, egui::Modifiers::NONE, false, false, false).is_empty());
+        let keys = owner_events(&events, egui::Modifiers::NONE, true, false, false);
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].0, "viu.key");
+        let both = owner_events(&events, egui::Modifiers::NONE, true, true, false);
+        assert_eq!(both.iter().map(|e| e.0).collect::<Vec<_>>(), vec!["viu.key", "viu.text", "viu.text", "viu.text"]);
+        assert_eq!(both[2].1["text"], "*");
+        assert_eq!(both[2].1["shift"], false);
+        assert_eq!(both[3].1["shift"], true);
+    }
     #[test]
     fn injected_keys_pass_through_without_app_policy_filtering() {
         let mut view = SceneView::new(

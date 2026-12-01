@@ -59,6 +59,10 @@ on viu.key
     end
   end
 end
+on viu.text
+  $key=$core.text_key($event.args)
+  if $key!=nil then tap("multiply",$key) end
+end
 on viu.timer
   if $event.args.timer=="key-release" then $state.pressed=nil;publish_calc() end
 end

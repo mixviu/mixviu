@@ -115,7 +115,10 @@ fn keyboard($a)
   if ($a.ctrl ?? false) or ($a.alt ?? false) then return nil end
   $key=$a.key
   if ($a.shift ?? false) then
-    if contains(["Num5","5"],$key) then return "%" elif contains(["Num8","8"],$key) then return "*" elif contains(["Equals","="],$key) then return "+" end
+    if contains(["Num5","5"],$key) then return "%"
+    -- Shift+8 also emits text '*'; consume only that text, once.
+    elif contains(["Num8","8"],$key) then return nil
+    elif contains(["Equals","="],$key) then return "+" end
   end
   -- Viu emits logical names (digits/punctuation/Enter). Explicit legacy Num
   -- and viud Kp names keep unsupported NumLock or NumFoo harmless.
@@ -126,4 +129,9 @@ fn keyboard($a)
     KpAdd:"+",KpSubtract:"-",KpMultiply:"*",KpDivide:"/",KpDecimal:".",KpEnter:"="}
   if contains(concat($digits,$operators,[".","%","="]),$key) then return $key end
   return $names[$key]
+end
+fn text_key($a)
+  -- Other printable characters already arrive as logical key presses.
+  if not ($a.ctrl ?? false) and not ($a.alt ?? false) and $a.text=="*" then return "*" end
+  return nil
 end

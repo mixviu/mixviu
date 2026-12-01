@@ -32,6 +32,10 @@ Long displays shrink their text and elide if necessary.
 the display and five keypad rows; the zero spans two key widths. `model.mix`
 projects state into that scene. `app.mix` handles native events and publishes
 models. `actions.mix` validates the agent interface; it shares the same core.
+Native numpad multiplication arrives as text, rather than a named key. The app
+opts into Viu's text events for `*` and ignores the accompanying Shift+8 key
+on the main keyboard, so multiplication is handled once. Other printable keys
+use the normal key channel.
 
 With the app running, use the Bus:
 

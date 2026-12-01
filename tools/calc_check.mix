@@ -6,12 +6,13 @@ fn checked($argv,$timeout=1800)
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
 fn worker_fmt()
-  checked(["cargo","fmt","-p","lib-viu"])
-  $patch=run_argv_must(["git","diff","--","libraries/viu/tests/calc.rs"])
+  $files=["libraries/viu/tests/calc.rs","libraries/viu/src/input.rs","libraries/viu/src/app_host.rs","libraries/scene/src/bindings.rs","libraries/scene/src/tests.rs"]
+  checked(["cargo","fmt","-p","lib-viu","-p","scene"])
+  $patch=run_argv_must(concat(["git","diff","--"],$files))
   print("FMT_PATCH_BEGIN")
   print($patch)
   print("FMT_PATCH_END")
-  print(run_argv_must(["git","checkout","-q","--","libraries/viu/tests/calc.rs"]))
+  print(run_argv_must(concat(["git","checkout","-q","--"],$files)))
   if $patch!="" then print("CALC_FMT_RC=1: apply the worker patch and resubmit");exit(1) end
   print("CALC_FMT_RC=0")
 end
@@ -24,5 +25,10 @@ worker_fmt()
 for $f in ["app.mix","actions.mix","model.mix","core.mix","core-test.mix","bus-test.mix","scene.mix"] checked(["/opt/mix/bin/mix","lint","apps/calc/"..$f]) end
 checked(["/opt/mix/bin/mix","apps/calc/core-test.mix"],5)
 checked(["/opt/mix/bin/mix","apps/calc/bus-test.mix"],5)
+checked(["cargo","test","--locked","-p","scene"])
+checked(["cargo","test","--locked","-p","lib-viu","--lib","input::tests::owner_text_is_opt_in_and_keeps_native_order_and_modifiers","--","--nocapture"])
 checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","--","--nocapture"])
 checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"])
+checked(["cargo","build","--locked","-p","noded","-p","settingsd"])
+$meta=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1","--locked"]))
+checked(["/opt/mix/bin/mix","tools/mix_services_test.mix","--mix","/opt/mix/bin/mix","--bin",$meta.target_directory.."/debug","--service","scenes"])

@@ -190,6 +190,24 @@ mod native_bus {
             call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
             "4"
         );
+        // Numpad multiply has no egui Key variant: the native adapter emits
+        // Text("*"). Exercise that native input path through the real broker.
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0, 0);
+        settle(&mut host, |h| h.state()["model"]["pending"] == "4 ×");
+        for (key, display) in [("Numpad3", "3"), ("NumpadEnter", "12")] {
+            assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
+        // A top-row Shift+8 has both a key event and the same text. Its key
+        // half must be ignored so the multiplication is performed once.
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"8","shift":true})).0, 0);
+        assert_eq!(call(&mut host, &rt, &client, "calc.read", json!({})).1["display"], "12");
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0, 0);
+        settle(&mut host, |h| h.state()["model"]["pending"] == "12 ×");
+        for (key, display) in [("Numpad2", "2"), ("NumpadEnter", "24")] {
+            assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
         rt.block_on(client.close());
     }
 }

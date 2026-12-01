@@ -425,7 +425,7 @@ citizen: calc
     "color": "= $model.keys[\"equals\"].ink",
     "fill": true,
     "size": 23,
-    "text": "= \"=\"",
+    "text": "=",
     "widget": "text"
   },
   "label-multiply": {
