@@ -122,6 +122,10 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
 
 /// Protocol injection is revoke-only even if drained inside synthetic cleanup.
 pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
+    // Protocol delivery can be drained after a newer motion confirmation.
+    // That non-granting confirmation must not hide this earlier revocation;
+    // genuine newer deliberate input still wins, including across wrap.
+    comp.panels.input_authority.retain(|_, (_, authority)| *authority > serial);
     note_latest(&mut comp.panels, None, serial);
 }
 
@@ -135,8 +139,19 @@ fn protocol_revocation_survives_a_cleanup_scope() {
     note_protocol_input(&mut comp, injected);
     assert_eq!(comp.panels.latest_input, Some((None, injected)));
     assert!(!newer(authority, Some(injected)), "protocol input failed to revoke");
-    assert_eq!(comp.panels.input_authority[&SurfaceId(1)].1, authority,
-        "protocol injection created authority");
+    assert!(comp.panels.input_authority.is_empty(), "protocol injection preserved old authority");
+}
+
+#[test]
+fn late_protocol_revocation_cannot_be_hidden_by_motion() {
+    let mut comp = super::CompState::default();
+    comp.panels.input_authority.insert(SurfaceId(1), (1, Serial::from(u32::MAX)));
+    comp.panels.input_authority.insert(SurfaceId(2), (1, Serial::from(2)));
+    note_routed_input(&mut comp, Serial::from(3));
+    note_protocol_input(&mut comp, Serial::from(1));
+    assert!(!comp.panels.input_authority.contains_key(&SurfaceId(1)), "late injection left stale authority");
+    assert!(comp.panels.input_authority.contains_key(&SurfaceId(2)), "late injection revoked fresh authority");
+    assert_eq!(comp.panels.latest_input.unwrap().1, Serial::from(3));
 }
 
 /// UI or grabs may consume an event before client forwarding. Treat it as
