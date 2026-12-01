@@ -9046,8 +9046,20 @@ pub(crate) mod tests {
             .build()
             .unwrap();
         let state = runtime.block_on(reload_test_state(reload_posture(1, vec![]), vec![]));
+        let limit = std::time::Duration::from_secs(5);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let delivery_fence = state.delivery_fence.clone();
+        let reloader = std::thread::spawn(move || {
+            let fence = delivery_fence.write().unwrap();
+            held_tx.send(()).unwrap();
+            // Disconnect also releases the fence if the controller panics.
+            let released = release_rx.recv_timeout(std::time::Duration::from_secs(30));
+            drop(fence);
+            assert!(!matches!(released, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+        });
+        held_rx.recv_timeout(limit).expect("reload did not take fence");
         let initial_reader = runtime.block_on(state.registry.read());
-        let fence = state.delivery_fence.write().unwrap();
         let (queued_tx, queued_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (tx, mut replies) = mpsc::channel(8);
@@ -9079,7 +9091,6 @@ pub(crate) mod tests {
                 done_tx.send(name).unwrap();
             });
         });
-        let limit = std::time::Duration::from_secs(5);
         // Queue a reader AFTER the registration's writer, before releasing
         // the initial reader. Tokio's FIFO ordering makes its acquisition
         // prove the registration acquired and then dropped the write guard.
@@ -9097,8 +9108,9 @@ pub(crate) mod tests {
         let no_reply = matches!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty));
         // Release even on a failed progress check, so a blocked worker can
         // unwind. Completion is bounded before joining the OS thread.
-        drop(fence);
+        drop(release_tx);
         let completed = done_rx.recv_timeout(limit);
+        reloader.join().unwrap();
         assert!(queued.is_ok(), "registration did not queue");
         assert!(progress.is_ok(), "waiting registration blocked registry readers");
         assert!(waiting && no_reply, "registration completed while fenced");
@@ -9109,7 +9121,7 @@ pub(crate) mod tests {
         assert_eq!(reply.get("rc"), Some("0"));
         assert!(replies.try_recv().is_err(), "registration replied more than once");
         runtime.block_on(async {
-            let registry = state.registry.read().await;
+            let registry = tokio::time::timeout(limit, state.registry.read()).await.unwrap();
             assert_eq!(registry.len(), 1);
             assert!(registry["fence-test"].same_channel(&expected_tx));
         });
