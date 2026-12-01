@@ -2792,8 +2792,12 @@ mod tests {
     fn body_values_refuse_header_newlines_and_missing_parts() {
         let mut entry = serde_json::json!({"from":[{"email":"alice@example.com"}],"textBody":[{"partId":"p"}],"bodyValues":{"p":{"value":"hello"}}});
         assert!(compose_body_values(&entry).is_ok());
-        entry["from"][0]["email"] = serde_json::json!("alice@example.com\r\nBcc: other@example.com");
-        assert!(compose_body_values(&entry).is_err(), "body-value address injection must be refused");
+        entry["from"][0]["email"] =
+            serde_json::json!("alice@example.com\r\nBcc: other@example.com");
+        assert!(
+            compose_body_values(&entry).is_err(),
+            "body-value address injection must be refused"
+        );
         entry["from"] = serde_json::json!([]);
         entry["bodyValues"] = serde_json::json!({});
         assert!(compose_body_values(&entry).is_err());
