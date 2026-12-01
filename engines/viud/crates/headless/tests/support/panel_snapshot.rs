@@ -59,12 +59,14 @@ fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
         if let Some(status) = child.child.try_wait()? {
+            // try_wait reaped the child: disarm before fallible reads, because
+            // its pid can now be reused by an unrelated process group.
+            child.active = false;
             let output = std::process::Output {
                 status,
                 stdout: fs::read(&stdout)?,
                 stderr: fs::read(&stderr)?,
             };
-            child.active = false;
             return Ok(output);
         }
         if Instant::now() >= until {
