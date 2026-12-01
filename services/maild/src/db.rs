@@ -608,9 +608,9 @@ mod queue_migration_tests {
         let db = super::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
         {
             let conn = db.conn.lock().unwrap();
-            // Main schema before #388 differs only in queue id allocation.
-            let main_schema = super::SCHEMA.replace("id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    from_addr","id              INTEGER PRIMARY KEY,\n    from_addr");
-            conn.execute_batch(&main_schema)?;
+            // SCHEMA is byte-identical to main 11231135c6e8. The audit and
+            // cleanup tables are additive migrations outside that base schema.
+            conn.execute_batch(super::SCHEMA)?;
             conn.execute_batch("INSERT INTO smtp_queue(id,from_addr,to_addrs) VALUES(42,'sender@example.org','[\"remote@example.net\"]'); PRAGMA user_version=999;")?;
         }
         db.migrate().await?;

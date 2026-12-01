@@ -198,7 +198,7 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
     };
     tokio::select! {
         _ = mx.accept() => panic!("authoritative recipient reached MX"),
-        result = tokio::time::timeout(Duration::from_secs(45), outcome) => result??,
+        result = tokio::time::timeout(Duration::from_secs(45), outcome) => result.expect("unknown authoritative recipient must receive a local NDR")?,
     }
     if let Some(held) = held {
         let rows = queue::list(&built.app_state.db.conn,100).await?;

@@ -25,9 +25,10 @@ pub async fn store(
     let conn = conn.clone();
     let hash_clone = hash;
     tokio::task::spawn_blocking(move || {
-        let conn = conn
+        let mut conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Publish under the same lock as cancellation's last-reference check.
         let sub_dir = blob_dir.join(&hash_clone[..2]).join(&hash_clone[2..4]);
         std::fs::create_dir_all(&sub_dir)?;
@@ -35,10 +36,11 @@ pub async fn store(
         if !file_path.exists() { std::fs::write(file_path, &data)?; }
         let id = Uuid::new_v4();
         let id_str = id.to_string();
-        conn.execute(
+        tx.execute(
             "INSERT INTO blobs (id, account_id, size, hash) VALUES (?1, ?2, ?3, ?4)",
             params![id_str, account_id, size, hash_clone],
         )?;
+        tx.commit()?;
         Ok(id)
     })
     .await?
