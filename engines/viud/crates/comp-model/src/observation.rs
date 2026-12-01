@@ -89,6 +89,9 @@ pub const PANEL_ARGS: &[&str] = &[
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PanelRequest {
+    /// Parsed command kind, never supplied by the caller.
+    #[serde(skip)]
+    pub keyboard: bool,
     pub output: String,
     pub edge: String,
     pub surface: String,
@@ -141,7 +144,8 @@ impl PanelRequest {
                 return Err(invalid(name));
             }
         }
-        let request: Self = serde_json::from_value(args.clone()).map_err(|_| invalid("args"))?;
+        let mut request: Self = serde_json::from_value(args.clone()).map_err(|_| invalid("args"))?;
+        request.keyboard = command_name == "comp.panel.focus";
         let hold = command_name == "comp.panel.hold";
         let bounded = |value: &str| !value.is_empty() && value.len() <= 256;
         let checks = [
@@ -162,10 +166,10 @@ impl PanelRequest {
                     request.holder.is_none()
                 },
             ),
-            ("acquire", request.acquire.is_some() == hold),
+            ("acquire", request.acquire.is_some() == (hold || request.keyboard)),
             (
                 "mode",
-                if hold {
+                if hold || request.keyboard {
                     request.mode.is_none()
                 } else {
                     matches!(

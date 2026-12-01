@@ -2313,7 +2313,7 @@ pub fn classify(command: &str, args: &Value, malformed: bool) -> Result<Request,
         };
         return parsed.map(Request::Input).map_err(ControlReply::into_wire);
     }
-    if matches!(command, "comp.panel.hold" | "comp.panel.mode") {
+    if matches!(command, "comp.panel.hold" | "comp.panel.mode" | "comp.panel.focus") {
         let parsed = if malformed {
             Err(invalid_argument(
                 "args",

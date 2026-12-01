@@ -34,6 +34,8 @@ pub type Holders = PanelHolders<ClientId, Serial>;
 pub struct Panels {
     /// Native furniture's one-shot pinned focus request, fenced by its reporter.
     pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
+    /// Focus displaced by an on-demand panel grant, keyed by live layer id.
+    pub keyboard_returns: BTreeMap<SurfaceId, Option<SurfaceId>>,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,

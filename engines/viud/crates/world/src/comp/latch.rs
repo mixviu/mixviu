@@ -72,7 +72,7 @@ pub fn blocks_window_focus(lp: &Loop) -> bool {
 
 /// The highest visible managed window on the current workspace (draw
 /// order), for the keyboard when the latch lets go.
-fn fallback(lp: &Loop) -> Option<WlSurface> {
+pub fn fallback(lp: &Loop) -> Option<WlSurface> {
     let comp = &lp.inner.comp;
     let current = comp.current_workspace();
     let order = lp.inner.drawable_order();

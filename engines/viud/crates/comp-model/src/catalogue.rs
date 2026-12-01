@@ -90,6 +90,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.display.blank"
         | "comp.region.select"
         | "comp.motion.run"
+        | "comp.panel.focus"
         | "comp.panel.hold"
         | "comp.panel.mode"
         | "comp.window.place_as"
@@ -156,6 +157,7 @@ pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.region.select",
     "comp.input.sequence",
     "comp.motion.run",
+    "comp.panel.focus",
     "comp.panel.hold",
     "comp.panel.mode",
     "comp.info",

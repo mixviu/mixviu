@@ -325,7 +325,7 @@ impl Pattern {
             .unwrap()
             .0;
         let qh = self.queue.handle();
-        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 1, &qh, ());
+        let shell: ZwlrLayerShellV1 = self.registry.bind(name, 4, &qh, ());
         let surface = self.compositor.create_surface(&qh, ());
         let role = shell.get_layer_surface(&surface, None, layer, namespace.into(), &qh, ());
         if namespace == "viu-panel-bottom" {
