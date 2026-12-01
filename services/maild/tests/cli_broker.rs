@@ -5,6 +5,8 @@ fn unreachable_broker_has_distinct_exit_status() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_maild"))
         .args(["account", "check", "alice@example.com", "--stdin"])
         .env("MIX_BUS_SOCKET", tmp.path().join("missing.sock"))
+        .env("MIX_RUN", tmp.path().join("run"))
+        .env("MIX_NODE_CONFIG", tmp.path().join("node.conf.mix"))
         .env_remove("MIX_SESSION_FD")
         .env_remove("MIX_NODED_URL")
         .stdin(std::process::Stdio::null())

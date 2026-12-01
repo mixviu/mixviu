@@ -138,12 +138,8 @@ fn record_to_jmap(r: &EmailRecord) -> serde_json::Value {
         "messageId": message_id,
         // Substrate-pending.
         "inReplyTo": serde_json::Value::Null,
-        // `from` / `to` / `cc` / `bcc` / `replyTo` are projected as
-        // bare strings / arrays of bare addr-spec strings — the RFC
-        // 8621 §4.1.2 `[EmailAddress]` object form (with separate
-        // `name` / `email` fields) remains substrate-pending.
-        // The recipient lists themselves are now substrate-backed
-        // (mds v1.3 schema).
+        // The envelope stores one sender without a display name. Project
+        // it as RFC 8621 EmailAddress[]; recipient conversion is separate.
         "from": if r.envelope.from.is_empty() { serde_json::json!([]) } else {
             serde_json::json!([{ "name": null, "email": r.envelope.from }])
         },
@@ -2323,7 +2319,7 @@ async fn create_from_blob(
         (compose_body_values(entry)?, None)
     } else if let Some(hash) = blob_id_str.and_then(crate::mailstore::parse_hash) {
         if !super::hash_owned_by_account(db, mailstore, account_id, hash).await? {
-            anyhow::bail!("blobNotFound: {blob_id_str}");
+            anyhow::bail!("blobNotFound");
         }
         let ms = mailstore.clone();
         (
