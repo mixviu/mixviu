@@ -850,23 +850,13 @@ pub fn capture_window(
     id: u64,
     generation: u64,
 ) -> Result<Window, surfaces::WindowTargetError> {
-    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
     use dispatcher::wire::trait_::wire_trait::WireTrait;
-    use smithay::utils::IsAlive;
     let record = state
         .inner
         .comp
         .registry
         .resolve_window_target(id, Some(generation))?;
-    state
-        .inner
-        .all_world_spaces()
-        .iter()
-        .flat_map(|space| space.state.elements())
-        // A current registry generation must never capture the retired Window
-        // that still shares this handle until the next Space refresh.
-        .find(|window| window.alive() && SurfaceHandle::of_window(window).as_ref() == Some(record.handle()))
-        .cloned()
+    crate::comp::window_for_handle(&state.inner.comp, state.inner.all_world_spaces(), record.handle())
         .ok_or(surfaces::WindowTargetError::NotMapped)
 }
 

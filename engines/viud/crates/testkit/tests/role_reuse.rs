@@ -44,6 +44,9 @@ fn batched_successor_gets_initial_configure_before_dead_window_refresh() {
     .unwrap();
     assert!(live.alive());
     assert_ne!(live, retired);
+    assert_eq!(world::comp::window_for_handle(
+        h.comp(), [&h.wire.inner.space, &h.wire.inner.other_space], &h.handle_of(&surface),
+    ), Some(live.clone()), "fresh Bus/capture lookup must search past the retired Window");
     assert!(
         live.toplevel().unwrap().is_initial_configure_sent(),
         "retired role's buffer history must not reset the successor's configure"

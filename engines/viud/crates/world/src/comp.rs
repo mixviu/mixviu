@@ -153,6 +153,21 @@ pub fn window_is_live(
     record.role() == SurfaceRole::Toplevel && window.toplevel().is_some()
 }
 
+/// Fresh Bus/capture resolution must search past retired Windows sharing the
+/// current registry handle, rather than letting the first dead match hide it.
+pub fn window_for_handle<'a>(
+    comp: &CompState,
+    spaces: impl IntoIterator<Item = &'a protocols::space::state::SpaceState>,
+    handle: &SurfaceHandle,
+) -> Option<smithay::desktop::Window> {
+    spaces.into_iter().find_map(|space| {
+        space.state.elements().find(|window| {
+            SurfaceHandle::of_window(window).as_ref() == Some(handle)
+                && window_is_live(comp, &space.state, window)
+        }).cloned()
+    })
+}
+
 /// Resolve the owning Space before checking lifecycle or geometry liveness.
 /// Membership in the current spawn-target Space is never a liveness test.
 pub fn live_window_space<'a>(
