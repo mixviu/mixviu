@@ -78,6 +78,7 @@ pub struct State {
     fractional_received: bool,
     globals: Vec<(u32, String, u32)>,
     configured: bool,
+    configured_surface: Option<XdgSurface>,
     pointers: Vec<WlPointer>,
     pub size: (i32, i32),
     pub callbacks: u64,
@@ -698,7 +699,9 @@ impl Pattern {
         self.surface.commit();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut roundtrips = 0;
-        while !self.state.configured {
+        // A configure already in flight for the retired role may still arrive.
+        // Only the successor's configure authorises its first buffer.
+        while self.state.configured_surface.as_ref() != Some(&self.xdg) {
             self.queue.roundtrip(&mut self.state).unwrap();
             roundtrips += 1;
             assert!(
@@ -906,6 +909,7 @@ impl Dispatch<XdgSurface, ()> for State {
             state.log_scale(ScaleEvent::Ack(serial));
             mapping_trace!("PATTERN ack_configure serial={serial}");
             state.configured = true;
+            state.configured_surface = Some(surface.clone());
         }
     }
 }
