@@ -9056,9 +9056,14 @@ pub(crate) mod tests {
             // Disconnect also releases the fence if the controller panics.
             let released = release_rx.recv_timeout(std::time::Duration::from_secs(30));
             drop(fence);
-            assert!(!matches!(released, Err(std::sync::mpsc::RecvTimeoutError::Timeout)));
+            assert!(!matches!(
+                released,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
         });
-        held_rx.recv_timeout(limit).expect("reload did not take fence");
+        held_rx
+            .recv_timeout(limit)
+            .expect("reload did not take fence");
         let initial_reader = runtime.block_on(state.registry.read());
         let (queued_tx, queued_rx) = std::sync::mpsc::channel();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -9080,8 +9085,13 @@ pub(crate) mod tests {
                 let mut outcome = super::ObserveOutcome::BrokerHandled;
                 {
                     let registration = super::handle_noded_command(
-                        &request, &tx, &worker_state, &mut name, "anon-fence",
-                        &connection, &mut outcome,
+                        &request,
+                        &tx,
+                        &worker_state,
+                        &mut name,
+                        "anon-fence",
+                        &connection,
+                        &mut outcome,
                     );
                     tokio::pin!(registration);
                     assert!(futures_util::poll!(&mut registration).is_pending());
@@ -9101,10 +9111,16 @@ pub(crate) mod tests {
             assert!(futures_util::poll!(&mut reader).is_pending());
             drop(initial_reader);
             tokio::time::timeout(limit, reader).await.map(|registry| {
-                assert!(registry.is_empty(), "registration wrote before fence release");
+                assert!(
+                    registry.is_empty(),
+                    "registration wrote before fence release"
+                );
             })
         });
-        let waiting = matches!(done_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        let waiting = matches!(
+            done_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
         let no_reply = matches!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty));
         // Release even on a failed progress check, so a blocked worker can
         // unwind. Completion is bounded before joining the OS thread.
@@ -9112,16 +9128,24 @@ pub(crate) mod tests {
         let completed = done_rx.recv_timeout(limit);
         reloader.join().unwrap();
         assert!(queued.is_ok(), "registration did not queue");
-        assert!(progress.is_ok(), "waiting registration blocked registry readers");
+        assert!(
+            progress.is_ok(),
+            "waiting registration blocked registry readers"
+        );
         assert!(waiting && no_reply, "registration completed while fenced");
         assert_eq!(completed.unwrap().as_deref(), Some("fence-test"));
         worker.join().unwrap();
         let reply = bus_mod::parse(&replies.try_recv().unwrap()).unwrap();
         assert_eq!(reply.get("id"), Some("fence-registration"));
         assert_eq!(reply.get("rc"), Some("0"));
-        assert!(replies.try_recv().is_err(), "registration replied more than once");
+        assert!(
+            replies.try_recv().is_err(),
+            "registration replied more than once"
+        );
         runtime.block_on(async {
-            let registry = tokio::time::timeout(limit, state.registry.read()).await.unwrap();
+            let registry = tokio::time::timeout(limit, state.registry.read())
+                .await
+                .unwrap();
             assert_eq!(registry.len(), 1);
             assert!(registry["fence-test"].same_channel(&expected_tx));
         });
