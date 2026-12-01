@@ -1034,6 +1034,22 @@ mod panel_return_tests {
     use super::*;
 
     #[test]
+    fn interrupted_end_keeps_a_return_without_overriding_the_focused_end() {
+        let mut comp = CompState::default();
+        let a = SurfaceId(1);
+        let b = SurfaceId(2);
+        comp.focused = Some(b);
+        comp.panels.keyboard_returns.insert(a, (1, Some(SurfaceId(101))));
+        comp.panels.keyboard_returns.insert(b, (1, Some(SurfaceId(102))));
+        comp.panels.protected_returns.insert(a);
+        comp.end_panel_authority(a);
+        assert_eq!(comp.panels.ended_return, Some((a, Some(SurfaceId(101)))));
+        comp.end_panel_authority(b);
+        assert_eq!(comp.panels.ended_return, Some((b, Some(SurfaceId(102)))));
+        assert!(comp.panels.protected_returns.is_empty());
+    }
+
+    #[test]
     fn concurrent_panel_ends_keep_only_the_focused_displaced_window() {
         let mut comp = CompState::default();
         let (a, b, first, second) = (SurfaceId(1), SurfaceId(2), SurfaceId(101), SurfaceId(102));

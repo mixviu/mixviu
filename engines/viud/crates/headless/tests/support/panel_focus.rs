@@ -71,6 +71,15 @@ fn hover_panel(bus: &Bus, bottom: bool) {
     }
 }
 
+fn wait_keyboard_return(clients: &mut [&mut Pattern], previous: u64) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while clients[0].state.keyboard_enters <= previous {
+        assert!(Instant::now() < until, "modal keyboard return was not delivered");
+        pump_patterns(clients);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     if !inactive_fixture_available() {
@@ -172,8 +181,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     let locked = owner.lock_session();
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    let restore_enters = owner.state.keyboard_enters;
     locked.unlock_and_destroy();
     owner.pump();
+    wait_keyboard_return(&mut [&mut owner, &mut prior, &mut top], restore_enters);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true, "lock lost panel return");
 
@@ -185,10 +196,12 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let (popup_surface, popup) = owner.layer_popup_grabbed(&role, true);
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
     assert!(owner.state.keyboard_enters > popup_enters, "popup never grabbed keyboard");
+    let restore_enters = owner.state.keyboard_enters;
     bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"release"}));
     popup.destroy();
     popup_surface.destroy();
     owner.pump();
+    wait_keyboard_return(&mut [&mut owner, &mut prior, &mut top], restore_enters);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true, "popup grab lost panel return");
 
