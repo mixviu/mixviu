@@ -167,7 +167,7 @@ pub struct Dispatch {
     /// Surface lifecycle events for the comp registry, in ARRIVAL order; the drain
     /// hands them to `WireTrait::surface_event` (see `wire::trait_::surface_event`).
     pub surface_events: Vec<crate::wire::trait_::surface_event::SurfaceEvent>,
-    /// Actual serial of the latest primary keyboard focus change.
+    /// Newest serial used for a primary keyboard focus change.
     pub keyboard_focus_serial: Option<Serial>,
     /// Deferred world effects — window map/destroy/fullscreen, layer map/destroy,
     /// pointer-constraint restoration — in ARRIVAL order. See `state.deferred`: one
@@ -227,6 +227,8 @@ pub struct Dispatch {
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
     pub fn note_keyboard_focus(&mut self, serial: Serial) {
+        // An input wrapper may observe a change later with an older event
+        // serial. Keep the strongest native barrier, including across wrap.
         if self.keyboard_focus_serial.is_none_or(|last| serial > last) {
             self.keyboard_focus_serial = Some(serial);
         }

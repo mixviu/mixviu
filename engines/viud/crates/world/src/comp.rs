@@ -324,8 +324,11 @@ pub struct CompState {
 
 impl CompState {
     pub fn apply(&mut self, event: SurfaceEvent) {
-        self.revision = self.revision.wrapping_add(1);
+        if !matches!(&event, SurfaceEvent::InputDelivered { .. }) {
+            self.revision = self.revision.wrapping_add(1);
+        }
         match event {
+            SurfaceEvent::InputDelivered { surface, serial } => panels::note_input(self, &surface, serial),
             SurfaceEvent::RoleTaken {
                 handle,
                 role,

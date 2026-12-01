@@ -24,7 +24,12 @@ pub fn route(l: &mut Loop, event: InputEvent) -> InputFlow {
     let mut platform = unsafe { Platform::new(None, &mut l.inner.space_state_mut().state, &gpu) };
     let worlds = &mut l.inner.worlds;
     let kernel = &l.inner.kernel;
-    worlds
+    let flow = worlds
         .active_mut()
-        .input(kernel, &event, Some(&mut platform), Some(seat))
+        .input(kernel, &event, Some(&mut platform), Some(seat));
+    drop(platform);
+    // World systems can forward button-up through Dispatch. Apply that actual
+    // delivery before another Bus command can ask for keyboard authority.
+    l.flush_surface_events();
+    flow
 }

@@ -88,6 +88,8 @@ pub enum SurfaceEvent {
     /// The PRIMARY seat's keyboard focus moved (`None`: nothing focused,
     /// which smithay now reports too), resolved with [`SurfaceHandle::resolve`].
     Focus(Option<SurfaceHandle>),
+    /// A real input event forwarded by a world input system to this surface.
+    InputDelivered { surface: WlSurface, serial: smithay::utils::Serial },
     /// A layer surface named its output (`explicit`) or left it to the
     /// compositor (the `layer.binding` prop: `explicit` / `default`).
     LayerBinding {

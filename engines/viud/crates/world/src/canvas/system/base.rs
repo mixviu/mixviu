@@ -73,6 +73,7 @@ impl System for CanvasSystem {
             .and_then(|s| s.downcast_mut::<Dispatch>())
             && let Some(pointer) = dispatch.seat.seat.get_pointer()
         {
+            let focus = pointer.current_focus();
             pointer.button(
                 dispatch,
                 &ButtonEvent {
@@ -82,6 +83,9 @@ impl System for CanvasSystem {
                     time,
                 },
             );
+            if let Some(surface) = focus {
+                dispatch.push_surface_event(dispatcher::wire::trait_::surface_event::SurfaceEvent::InputDelivered { surface, serial });
+            }
             pointer.frame(dispatch);
         }
 

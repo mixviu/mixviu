@@ -144,7 +144,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     );
     // A grant is one-shot, even while this layer still has keyboard focus.
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
-    hover_panel(&bus, true);
+    let panel_keys = owner.state.keys;
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(owner.state.keys > panel_keys, "typing missed the focused panel");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     // This grant did not move focus: consumption itself must prevent reuse.
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);

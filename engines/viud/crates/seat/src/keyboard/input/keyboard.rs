@@ -210,6 +210,7 @@ fn key_trace_enabled() -> bool {
 
 pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop) {
     let serial = SERIAL_COUNTER.next_serial();
+    world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let keyboard = _loop.state.seat.seat.get_keyboard().unwrap();
     let before = keyboard.current_focus();
     input_event::<I>(event, _loop, serial);
@@ -346,7 +347,7 @@ fn input_event<I: InputBackend>(
     }
     if forward {
         if keyboard.is_grabbed() {
-            world::comp::panels::note_grab_input(&mut _loop.inner.comp, serial);
+            world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
         } else if let Some(surface) = keyboard.current_focus() {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
@@ -371,6 +372,7 @@ fn input_event<I: InputBackend>(
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
     let serial = SERIAL_COUNTER.next_serial();
+    world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let keyboard = _loop.state.seat.seat.get_keyboard();
     let before = keyboard
         .as_ref()
@@ -430,7 +432,7 @@ fn inject_key_event(
             mods_changed,
         );
         if keyboard.is_grabbed() {
-            world::comp::panels::note_grab_input(&mut _loop.inner.comp, serial);
+            world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
         } else if let Some(surface) = keyboard.current_focus() {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }

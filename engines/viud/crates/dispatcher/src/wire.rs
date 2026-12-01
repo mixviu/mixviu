@@ -455,7 +455,8 @@ impl<A: WireTrait + 'static> Wire<A> {
     /// This is the bridge that lets the wayland handlers stay world-free —
     ///
     /// Hand the queued registry events to the host, in arrival order.
-    fn flush_surface_events(&mut self) {
+    /// Apply native model events after synchronous world input has returned.
+    pub fn flush_surface_events(&mut self) {
         for event in std::mem::take(&mut self.state.surface_events) {
             self.inner.surface_event(event);
         }
