@@ -33,12 +33,7 @@ impl State {
     }
 
     pub(super) fn page_edge(&self, tree: &scene::ResolvedScene) -> String {
-        let page = mount::page_id(tree);
-        EDGES
-            .into_iter()
-            .find(|edge| self.declared(edge).contains(&page))
-            .unwrap_or(mount::scene_edge(tree).as_str())
-            .to_owned()
+        mount::scene_edge(tree).as_str().to_owned()
     }
     pub(super) fn resolve_output(&self, selector: Option<&str>) -> Option<String> {
         let rows = self.outputs.as_object()?;
@@ -55,7 +50,7 @@ impl State {
         row["name"].as_str().map(|_| id.clone())
     }
 
-    pub(super) fn page_order(&self, output: &str, edge: &str) -> Vec<String> {
+    pub(super) fn page_order(&self, output_name: &str, edge: &str) -> Vec<String> {
         let pages: Vec<_> = self
             .store
             .scenes()
@@ -66,16 +61,17 @@ impl State {
                 }
                 let page = mount::page_id(tree);
                 let seat = self.store.pages().seat(&page)?;
-                (seat.output == output || seat.output == comp_model::snapshot::output_key(output))
+                (seat.output == output_name || seat.output == comp_model::snapshot::output_key(output_name))
                     .then(|| (seat.accepted_at, name.to_owned(), page))
             })
             .collect();
         // Store admission refuses collisions; dedupe also protects legacy state.
         let live = ordered_page_ids(pages);
+        let mut seen = std::collections::BTreeSet::new();
         let mut ordered: Vec<_> = self
             .declared(edge)
             .into_iter()
-            .filter(|id| live.contains(id))
+            .filter(|id| live.contains(id) && seen.insert(id.clone()))
             .collect();
         for id in live {
             if !ordered.contains(&id) {
@@ -243,6 +239,10 @@ mod tests {
             "duplicate page ids must keep first ordered occurrence"
         );
         let mut state = state();
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.bottom.edge", json!("left")),
+            ("shell.panels.bottom.pages", json!(["shared", "shared"])),
+        ])).unwrap();
         let mount = SceneMount {
             output: "z",
             owner: "loader",

@@ -495,11 +495,11 @@ Registration does not imply those operations work.
 
 Page order is stored in `shell.panels.<panel>.pages` in settingsd. Each list
 contains at most 32 scene page identifiers (ASCII letters, digits, `.`, `_`,
-`-`, at most 256 bytes). A page can be declared on only one panel. Unknown
+`-`, 1-256 bytes). A page can be declared on only one panel. Unknown
 identifiers remain stored but do not render; newly installed pages become
 available without rewriting the declaration. The default `[]` preserves the
 host's current admission order: declared live pages first, then unlisted live
-pages in admission order. A declaration can move a page to another managed edge.
+pages in admission order. Arrange saves the fenced order before moving the scene. If the move fails, the destination skips the absent page and the source shows it as unlisted; retry Arrange to finish.
 
 `shell.panel.order {edges:{bottom:["scene-panel"]}}` resolves each named
 edge's `settings_owner` and writes exactly those records' page keys in one

@@ -253,6 +253,24 @@ fn order_refused($body, $code)
   check($rc != 0 and $answer.error_code == $code, "order refusal " .. $code .. ": " .. json_encode($answer))
   if $code == "conflict" then check(contains($answer.message, "refresh Arrange"), "stale order lost its conflict message") end
 end
+fn move_plan($h, $selection)
+  $ed = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+  return $h.plan_click("editor.scene.move", {node:"move_top"}, $ed.selection, {list:$ed.inventory,props:{panels:$ed.panels},svc:{host:"shell",loader:"scenes"}})
+end
+fn execute_move($h, $p, $fail_move=false)
+  while not $p.done
+    $step = $h.next_step($p)
+    if $fail_move and $step.command == "scenes.move" then
+      $out = {ok:false,value:{context:{reply:{error_code:"INJECTED",message:"move unavailable"}}}}
+    else
+      send $step.target $step.command body=json_encode($step.args) timeout=3
+      $body = type($result) == "string" ? json_parse($result) : $result
+      $out = {ok:$rc == 0,value:{context:{reply:$body}}}
+    end
+    $p = $h.advance($p,$out)
+  end
+  return $p
+end
 fn page_order_case()
   global $vars, $restart_control
   $vars["MIX_SETTINGS_INSTANCE"] = "page-order"
@@ -276,6 +294,7 @@ fn page_order_case()
   $before = rpc("shell", "shell.props.get")
   check(deep_eq($before.panels.left.pages,["scene-launcher"]) and deep_eq($before.panels.right.pages,["scene-calendar"]), "upgrade moved default pages")
   order_refused({edges:{left:["scene-launcher"]}}, "PANEL_NOT_MANAGED")
+  for $name in ["launcher","calendar"] rpc("scenes", "scenes.move", {name:$name,edge:"bottom"}) end
   $stored_before = load_data($root .. "/profile/desktop.conf.mix").values
   $first = rpc("shell", "shell.panel.order", {edges:{bottom:["scene-calendar","scene-launcher","scene-uninstalled"]}})
   $ordered = rpc("shell", "shell.props.get")
@@ -306,6 +325,19 @@ fn page_order_case()
   end
   $before_move = load_data($root .. "/profile/desktop.conf.mix")
   $selection = {view:"arrange",scene:"calendar",page:{edge:"bottom",page:"scene-calendar"}}
+  $h = require($repo .. "/share/scenes/editor/lib.mix")
+  $p = move_plan($h,$selection)
+  rpc("shell", "shell.panel.order", {edges:{bottom:["scene-calendar","scene-launcher","scene-uninstalled"]}})
+  $saved = read_file($root .. "/profile/desktop.conf.mix")
+  $source = read_file($root .. "/config/mix/scenes/calendar/scene.mix")
+  $p = execute_move($h,$p)
+  check($p.failed.code == "conflict" and $p.failed.index == 0, "move conflict must abort the order step")
+  check(read_file($root .. "/profile/desktop.conf.mix") == $saved and read_file($root .. "/config/mix/scenes/calendar/scene.mix") == $source, "move conflict mutated stored order or scene edge")
+  $p = execute_move($h,move_plan($h,$selection),true)
+  $partial = rpc("shell", "shell.props.get")
+  check($p.failed.code == "INJECTED" and contains($h.finish($p).message,"retry Arrange to finish"), "move failure lost retry message")
+  check(deep_eq($partial.panels.top.declared,["scene-calendar"]) and deep_eq($partial.panels.top.pages,[]) and contains($partial.panels.bottom.pages,"scene-calendar") and not contains($partial.panels.bottom.declared,"scene-calendar"), "failed move must leave an absent destination and an unlisted source page")
+  $before_move = load_data($root .. "/profile/desktop.conf.mix")
   $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
   $moved = rpc("scenes", "scenes.editor.action", {action:"move",edge:"top",selection:$selection,state_token:$editor.state_token})
   $after = rpc("shell", "shell.props.get")

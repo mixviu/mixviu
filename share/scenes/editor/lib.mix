@@ -123,7 +123,7 @@ end
 
 fn order_args($props, $edge, $order)
   $out = {edges: $order}
-  $revision = panel_of($props, $edge).settings_revision
+  $revision = (panel_of($props, $edge) ?? {}).settings_revision
   if $revision != nil then $out.expected_revision = $revision end
   return $out
 end
@@ -575,7 +575,7 @@ fn plan_edit($node, $r, $ui, $data)
   return $p
 end
 
--- scenes.move, then one shell.panel.order naming both edges: the page leaves
+-- Fence the order before scenes.move: the page leaves
 -- the old edge's declared list and joins the new one's (plan §4.6).
 fn plan_move($node, $r, $ui, $data)
   $parts = node_parts($node)
@@ -587,7 +587,7 @@ fn plan_move($node, $r, $ui, $data)
     if contains(strings((panel_of($data.props, $current) ?? {}).pages), $r.page) then $r.edge = $current; break end
   end
   if $r.edge == $edge then return plan($ui, "ui", [], $r.name .. " is already on the " .. $edge .. " edge") end
-  $steps = [bus_step($data.svc.loader, "scenes.move", {name: $r.name, edge: $edge}, "Move " .. $r.name .. " to the " .. $edge .. " edge")]
+  $steps = []
   -- Without both edges in the snapshot the order write is skipped rather
   -- than guessed: an empty list would wipe that edge's declared order.
   if type($r.page) == "string" and contains($EDGES, $r.edge ?? "") and panel_of($data.props, $r.edge) != nil and panel_of($data.props, $edge) != nil then
@@ -605,6 +605,7 @@ fn plan_move($node, $r, $ui, $data)
     $order[$edge] = $new
     push($steps, bus_step($data.svc.host, "shell.panel.order", order_args($data.props, $r.edge, $order), "Save the page order"))
   end
+  push($steps, bus_step($data.svc.loader, "scenes.move", {name: $r.name, edge: $edge}, "Move " .. $r.name .. " to the " .. $edge .. " edge"))
   $p = plan($ui, "move", $steps, "")
   $p.subject = {name: $r.name, edge: $edge}
   return $p
@@ -702,7 +703,8 @@ fn advance($p, $out)
     if $s.soft then
       $p.warnings = concat($p.warnings, [$s.label .. ": " .. $why.message])
     else
-      $p.failed = {label: $s.label, code: $why.code, message: $why.message, index: $p.i}
+      $retry = $p.kind == "move" and $s.command == "scenes.move" and $p.i > 0 ? "; page order saved; retry Arrange to finish the move" : ""
+      $p.failed = {label: $s.label, code: $why.code, message: $why.message .. $retry, index: $p.i}
       $p.done = true
       return $p
     end

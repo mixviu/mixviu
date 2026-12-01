@@ -15,7 +15,7 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
     // settingsd also fences a concurrent commit after this local check.
     if expected_revision != snapshot.revision {
         return Err(
-            json!({"error_code":"conflict","status":"conflict","message":"Page order changed; refresh Arrange and try again"}),
+            json!({"error_code":"conflict","status":"conflict","message":"Settings changed; refresh Arrange and try again"}),
         );
     }
     let edges = args["edges"]
@@ -32,15 +32,13 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
     settings::registry::apply(&snapshot.values, &changes, &[]).map_err(
         |diagnostics| json!({"error_code":"INVALID_ARGUMENT","diagnostics":diagnostics}),
     )?;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     Ok(settings::ApplyRequest {
         binding: snapshot.binding.clone(),
         expected_incarnation: snapshot.incarnation.clone(),
         expected_revision,
         operation_id: format!(
-            "page-order-{}-{}",
-            shared.panel_generation,
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            "page-order-{}",
+            std::fs::read_to_string("/proc/sys/kernel/random/uuid").expect("operation UUID").trim()
         ),
         changes,
         reset: vec![],
@@ -85,9 +83,9 @@ pub(super) async fn apply(
     let mut reply: Value = serde_json::from_str(&body)
         .unwrap_or_else(|_| json!({"error_code":"INVALID_SETTINGS_REPLY"}));
     if rc != 0 {
-        reply["error_code"] = reply["status"].clone();
+        reply["error_code"] = json!(reply["status"].as_str().or_else(|| reply["error_code"].as_str()).unwrap_or("SETTINGS_REFUSED"));
         reply["message"] = json!(if reply["status"] == "conflict" {
-            "Page order changed; refresh Arrange and try again"
+            "Settings changed; refresh Arrange and try again"
         } else {
             "Settings refused page order"
         });
