@@ -1296,7 +1296,7 @@ fn dispatch(
     }
     if SceneCommand::parse(service, &command.command) == Some(SceneCommand::Stats) {
         if !args.is_object()
-            || args.get("output").is_some_and(|v| !v.is_string())
+            || args.get("output").is_some_and(|v| !v.is_null() && !v.is_string())
             || args.get("viewport").is_some_and(|v| v != "root")
         {
             return (10, json!({"error_code":"ARGUMENT"}));
@@ -1347,7 +1347,7 @@ fn dispatch_inner(
     let Some(kind) = SceneCommand::parse(service, &command.command) else {
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };
-    if args.get("output").is_some_and(|value| !value.is_string()) {
+    if args.get("output").is_some_and(|value| !value.is_null() && !value.is_string()) {
         return (
             10,
             json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}),
