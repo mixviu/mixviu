@@ -1,0 +1,13 @@
+-- Isolated native host evidence; not a gate.
+fn delta_run($argv)
+  print($argv)
+  $r = run_argv($argv, {timeout:7200,max_output:64000000,env:{CARGO_BUILD_JOBS:"6"}})
+  print($r.stdout)
+  print($r.stderr)
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+delta_run(["cargo","build","--locked","-p","mixd"])
+delta_run(["cargo","build","--locked","-p","viud","--features","test-support"])
+$meta = json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1"]))
+delta_run(["env","MIX_TEST_VIUD_NATIVE_EXE=" .. $meta.target_directory .. "/debug/viud",
+  "cargo","test","--locked","-p","viu","--test","furniture","delta_two_output_load_managed","--","--ignored","--nocapture","--test-threads=1"])
