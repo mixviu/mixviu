@@ -1597,7 +1597,7 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         1
     );
     assert_eq!(inbox_count(&built, bob)?, 0);
-    let (envelope, message) = timeout(Duration::from_secs(90), peer).await???;
+    let (envelope, message) = wait_peer(&built, peer).await??;
     assert!(
         envelope.contains("RCPT TO:<alice@remote.example.net>"),
         "{envelope}"
@@ -1627,6 +1627,33 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         "vacation suppression must survive retry"
     );
     Ok(())
+}
+
+// The worker polls every 30s. Give each persisted delivery transition two
+// polls plus scheduling margin, rather than timing the whole SMTP exchange.
+async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) -> Result<T> {
+    let mut previous = Vec::new();
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(65);
+    loop {
+        tokio::select! {
+            result = &mut peer => return Ok(result?),
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+        let current = {
+            let conn = built.app_state.db.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT recipient,status,COALESCE(last_reply,'') FROM smtp_delivery ORDER BY queue_id,recipient")?;
+            stmt.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?)))?
+                .collect::<std::result::Result<Vec<_>,_>>()?
+        };
+        if current != previous {
+            previous = current;
+            deadline = tokio::time::Instant::now() + Duration::from_secs(65);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            peer.abort();
+            anyhow::bail!("SMTP peer stalled without delivery progress: {previous:?}");
+        }
+    }
 }
 
 async fn wait_queue_empty(built: &BuiltMaild) -> Result<()> {
@@ -1697,7 +1724,7 @@ async fn dangling_alias_targets_do_not_block_inbound_submission_or_bounces() -> 
     assert_eq!(status(&built, id).await?["delivery_confirmed"], true);
     assert_eq!(inbox_count(&built, alice)?, 3);
     let bounce = submit_native(&built,json!({"operation_id":"dangling-bounce","account":"alice@example.com","from":"tëam@example.com","to":["x@remote.example.net"],"subject":"café","text":"body"})).await?;
-    timeout(Duration::from_secs(90), peer).await??;
+    wait_peer(&built, peer).await?;
     timeout(Duration::from_secs(10), async {
         loop {
             if status(&built, bounce).await?["recipients"][0]["status"] == "bounced"
@@ -1934,7 +1961,7 @@ async fn unsupported_smtputf8_peer_bounces_through_real_queue() -> Result<()> {
         "maild.submission.status",
         json!({"id":receipt["submission_id"]}),
     );
-    timeout(Duration::from_secs(90), peer).await??;
+    wait_peer(&built, peer).await?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let status: Value =
@@ -2041,7 +2068,7 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
             .all(|r| r["status"] == "queued")
     );
     release.send(()).unwrap();
-    let mails = timeout(Duration::from_secs(90), peer).await??;
+    let mails = wait_peer(&built, peer).await?;
     assert_eq!(mails.len(), 3);
     assert!(mails.iter().all(|mail| mail.contains("SMTPUTF8")));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
