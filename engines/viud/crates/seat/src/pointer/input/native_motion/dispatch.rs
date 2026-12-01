@@ -139,13 +139,6 @@ pub fn dispatch(
                 time: event_time,
             },
         );
-        let delivered = pointer.current_focus();
-        if user_serial.is_some()
-            && !hand
-            && let Some(surface) = delivered
-        {
-            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
-        }
     }
 
     // Not under the hand tool: the deltas are the canvas pan, and a game that was
@@ -164,6 +157,10 @@ pub fn dispatch(
         // tracing::warn!("delta was None — relative_motion skipped");
     }
 
+    if user_serial.is_some() && !hand && (!was_constrain_locked || delta.is_some())
+        && let Some(surface) = pointer.current_focus() {
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
     pointer.frame(&mut _loop.state);
 
     crate::pointer::input::chrome::motion(_loop, if hand { None } else { chrome_target });

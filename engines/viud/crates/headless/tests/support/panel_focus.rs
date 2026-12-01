@@ -179,12 +179,12 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
 
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
-    let panel_focus = bus.call("comp.props.get", json!({"path":"input.seats.human.keyboard_focus"}));
     bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"press"}));
     owner.pump();
+    let popup_enters = owner.state.keyboard_enters;
     let (popup_surface, popup) = owner.layer_popup_grabbed(&role, true);
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
-    assert_ne!(bus.call("comp.props.get", json!({"path":"input.seats.human.keyboard_focus"})), panel_focus, "popup never grabbed keyboard");
+    assert!(owner.state.keyboard_enters > popup_enters, "popup never grabbed keyboard");
     bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"release"}));
     popup.destroy();
     popup_surface.destroy();

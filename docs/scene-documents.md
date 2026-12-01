@@ -522,6 +522,8 @@ Native `wl_touch` taps are delivered by the seat touch path; pointer-emulated
 touch uses the button path. Operator `comp.input.*` commands deliberately create
 input authority, so those commands must remain operator-only.
 
+Panel returns retain the provenance of a lock, latch or grab departure even when that guard ends before the service pass. Once the mechanism itself restores a live window, an ended panel’s deferred return is discarded to preserve that settled focus; a return to the panel retains its original displaced window for release.
+
 The current `xdg_activation_v1.activate` handler records launch-correlation tokens
 without moving keyboard focus. Accepted foreign/window activation follows the
 native activation lifecycle instead. Adding xdg-activation focus grants needs an
@@ -638,5 +640,3 @@ clicks omit it. Topbar Mix behaviour records each button visit before hover
 RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
 repeated presses and keyboard activation toggle. Ordinary handlers serialize
 visit updates across RPCs; guarded hover-open cannot close a pressed popup.
-
-Panel returns retain the provenance of a lock, latch or grab departure even when that guard ends before the service pass. Once the mechanism itself restores a live window, an ended panel’s deferred return is discarded to preserve that settled focus; a return to the panel retains its original displaced window for release.
