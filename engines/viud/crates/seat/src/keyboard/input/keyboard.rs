@@ -1,3 +1,4 @@
+use smithay::wayland::input_method::InputMethodSeat as _;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use smithay::backend::input::{Event, InputBackend, KeyState, KeyboardKeyEvent};
@@ -213,7 +214,7 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else { return; };
     let before = keyboard.current_focus();
-    _loop.state.guarded_focus = keyboard.is_grabbed();
+    _loop.state.guarded_focus = keyboard.is_grabbed() || _loop.state.seat.seat.input_method().keyboard_grabbed();
     input_event::<I>(event, _loop, serial);
     _loop.state.guarded_focus = false;
     if keyboard.current_focus() != before {
@@ -379,7 +380,7 @@ pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32)
     let before = keyboard
         .as_ref()
         .and_then(|keyboard| keyboard.current_focus());
-    _loop.state.guarded_focus = keyboard.as_ref().is_some_and(|k| k.is_grabbed());
+    _loop.state.guarded_focus = keyboard.as_ref().is_some_and(|k| k.is_grabbed()) || _loop.state.seat.seat.input_method().keyboard_grabbed();
     inject_key_event(_loop, key_code, pressed, time, serial);
     _loop.state.guarded_focus = false;
     if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {

@@ -782,6 +782,14 @@ impl Pattern {
         &mut self,
         parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     ) -> (WlSurface, XdgPopup) {
+        self.layer_popup_grabbed(parent, false)
+    }
+
+    pub fn layer_popup_grabbed(
+        &mut self,
+        parent: &wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        grab: bool,
+    ) -> (WlSurface, XdgPopup) {
         let qh = self.queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
         let positioner = self.shell.create_positioner(&qh, ());
@@ -793,6 +801,10 @@ impl Pattern {
         let xdg = self.shell.get_xdg_surface(&surface, &qh, ());
         let popup = xdg.get_popup(None, &positioner, &qh, ());
         parent.get_popup(&popup);
+        if grab {
+            let (serial, seat) = self.state.last_press.clone().expect("pressed layer");
+            popup.grab(&seat, serial);
+        }
         self.state.popup_configured = false;
         surface.commit();
         while !self.state.popup_configured {

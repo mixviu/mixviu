@@ -638,3 +638,5 @@ clicks omit it. Topbar Mix behaviour records each button visit before hover
 RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
 repeated presses and keyboard activation toggle. Ordinary handlers serialize
 visit updates across RPCs; guarded hover-open cannot close a pressed popup.
+
+Panel returns retain the provenance of a lock, latch or grab departure even when that guard ends before the service pass. Once the mechanism itself restores a live window, an ended panel’s deferred return is discarded to preserve that settled focus; a return to the panel retains its original displaced window for release.

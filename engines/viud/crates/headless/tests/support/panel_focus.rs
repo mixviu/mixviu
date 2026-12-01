@@ -168,6 +168,48 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         "typing missed the restored window"
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    let locked = owner.lock_session();
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    locked.unlock_and_destroy();
+    owner.pump();
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true, "lock lost panel return");
+
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    let panel_focus = bus.call("comp.props.get", json!({"path":"input.seats.human.keyboard_focus"}));
+    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"press"}));
+    owner.pump();
+    let (popup_surface, popup) = owner.layer_popup_grabbed(&role, true);
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert_ne!(bus.call("comp.props.get", json!({"path":"input.seats.human.keyboard_focus"})), panel_focus, "popup never grabbed keyboard");
+    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"release"}));
+    popup.destroy();
+    popup_surface.destroy();
+    owner.pump();
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true, "popup grab lost panel return");
+
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    control.send(b"T").unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["title"] != "touch-gesture-consumed" {
+        assert!(Instant::now() < until, "touch gesture was not applied");
+        pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    }
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    // Pointer already belongs to W; keyboard stays on the panel. Rearm by key,
+    // then motion within W (no enter) must revoke that authority.
+    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":600,"y":100}));
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":601,"y":101}));
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+
     // A role recreated on the same wl_surface receives neither old authority
     // nor the previous incarnation's displaced-window return.
     hover_panel(&bus, true);

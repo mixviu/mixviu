@@ -91,7 +91,7 @@ pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
 
 fn note_latest(panels: &mut Panels, surface: Option<smithay::reexports::wayland_server::backend::ObjectId>, serial: Serial) {
     // Equal serial confirms delivery after the conservative routing marker.
-    if panels.latest_input.as_ref().is_none_or(|(_, old)| serial > *old || (serial == *old && surface.is_some())) {
+    if panels.latest_input.as_ref().is_none_or(|(old_surface, old)| serial > *old || (serial == *old && old_surface.is_none() && surface.is_some())) {
         panels.latest_input = Some((surface, serial));
     }
 }
