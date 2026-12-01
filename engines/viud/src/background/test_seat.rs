@@ -120,20 +120,43 @@ pub fn install(
                 #[cfg(feature = "test-support")]
                 b'O' | b'R' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
-                    use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
-                    let prior = state.inner.comp.registry.windows()
+                    use smithay::reexports::wayland_server::{
+                        Resource, protocol::wl_surface::WlSurface,
+                    };
+                    let prior = state
+                        .inner
+                        .comp
+                        .registry
+                        .windows()
                         .find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-prior"))
-                        .unwrap().id();
+                        .unwrap()
+                        .id();
                     if command[0] == b'O' {
                         let keyboard = state.state.seat.seat.get_keyboard().unwrap();
                         let panel = keyboard.current_focus().unwrap();
-                        let target = state.inner.comp.registry.windows()
+                        let target = state
+                            .inner
+                            .comp
+                            .registry
+                            .windows()
                             .find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-top"))
                             .unwrap();
-                        let SurfaceHandle::Wl(id) = target.handle() else { panic!("window handle") };
-                        let target = WlSurface::from_id(&state.state.output.display_handle, id.clone()).unwrap();
-                        state.state.focus_keyboard(&keyboard, Some(target), smithay::utils::SERIAL_COUNTER.next_serial());
-                        state.state.focus_keyboard(&keyboard, Some(panel), smithay::utils::SERIAL_COUNTER.next_serial());
+                        let SurfaceHandle::Wl(id) = target.handle() else {
+                            panic!("window handle")
+                        };
+                        let target =
+                            WlSurface::from_id(&state.state.output.display_handle, id.clone())
+                                .unwrap();
+                        state.state.focus_keyboard(
+                            &keyboard,
+                            Some(target),
+                            smithay::utils::SERIAL_COUNTER.next_serial(),
+                        );
+                        state.state.focus_keyboard(
+                            &keyboard,
+                            Some(panel),
+                            smithay::utils::SERIAL_COUNTER.next_serial(),
+                        );
                         state.flush_surface_events();
                         policy_host::panel::service(state, std::time::Instant::now());
                     }
@@ -141,8 +164,15 @@ pub fn install(
                         && state.inner.comp.panels.focus_owed.is_empty();
                     let title = if command[0] == b'R' && !cleared {
                         "physical-input-R-retained".to_owned()
-                    } else { format!("physical-input-{}", command[0] as char) };
-                    state.inner.comp.registry.set_title(prior, Some(title.into())).unwrap();
+                    } else {
+                        format!("physical-input-{}", command[0] as char)
+                    };
+                    state
+                        .inner
+                        .comp
+                        .registry
+                        .set_title(prior, Some(title.into()))
+                        .unwrap();
                     return Ok(PostAction::Continue);
                 }
                 #[cfg(feature = "test-support")]

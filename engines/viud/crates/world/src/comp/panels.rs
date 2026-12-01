@@ -125,6 +125,20 @@ pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
     note_latest(&mut comp.panels, None, serial);
 }
 
+#[test]
+fn protocol_revocation_survives_a_cleanup_scope() {
+    let mut comp = super::CompState::default();
+    let authority = smithay::utils::SERIAL_COUNTER.next_serial();
+    comp.panels.input_authority.insert(SurfaceId(1), (1, authority));
+    let _cleanup = input::Scope::repair();
+    let injected = smithay::utils::SERIAL_COUNTER.next_serial();
+    note_protocol_input(&mut comp, injected);
+    assert_eq!(comp.panels.latest_input, Some((None, injected)));
+    assert!(!newer(authority, Some(injected)), "protocol input failed to revoke");
+    assert_eq!(comp.panels.input_authority[&SurfaceId(1)].1, authority,
+        "protocol injection created authority");
+}
+
 /// UI or grabs may consume an event before client forwarding. Treat it as
 /// elsewhere until confirmed delivery replaces this marker with the recipient.
 pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
