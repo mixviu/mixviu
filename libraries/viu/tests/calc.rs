@@ -291,6 +291,18 @@ fn calculator_real_handlers_scene_and_keyboard() {
             .unwrap();
         assert_eq!(model["keys"][id]["focused"], true);
     }
+    for key in ["Backspace", "Escape"] {
+        let model = call("viu.key", json!({"key":key})).model.unwrap();
+        assert_eq!(model["keys"]["equals"]["focused"], true, "{key}");
+        assert_eq!(model["display"], "0");
+    }
+    let model = call(
+        "viu.frame.intent",
+        json!({"value":{"command":"backspace"}}),
+    )
+    .model
+    .unwrap();
+    assert_eq!(model["keys"]["equals"]["focused"], true);
     for command in ["calc.actions", "calc.read", "calc.clear"] {
         assert_eq!(call(command, Value::Null).reply.unwrap().rc, 0);
     }

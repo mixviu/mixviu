@@ -10,8 +10,11 @@ fn key_value($id)
   if not contains($key_ids,$id) then raise("INVALID_KEY","Unknown key id") end
   return $key_values[$id] ?? $id
 end
+-- Explicit nils prevent the multiply key from becoming a wildcard fallback.
+$key_scene_ids={AC:nil,Backspace:nil}
+for $id in $key_ids $key_scene_ids[key_value($id)]=$id end
 fn fresh()
-  return {display:"0",value:0,lhs:nil,op:nil,rhs:nil,repeat_op:nil,new_entry:true,rhs_entered:false,error:false}
+  return {display:"0",value:0,lhs:nil,op:nil,rhs:nil,repeat_op:nil,new_entry:true,is_result:false,rhs_entered:false,error:false}
 end
 fn result_text($n)
   if $n==nil then return "Error" end
@@ -34,6 +37,7 @@ fn press($s,$key)
   if type($key)!="string" or not contains($keys,$key) then raise("INVALID_KEY","Unknown calculator key") end
   if $key=="AC" then return fresh() end
   if $s.error then $s=fresh() end
+  if not contains(["±","Backspace","="],$key) then $s.is_result=false end
   if $key=="C" then
     $s=with_value($s,0);$s.new_entry=true;$s.rhs_entered=false;$s.rhs=nil;$s.repeat_op=nil
   elif contains($digits,$key) or $key=="." then
@@ -58,9 +62,9 @@ fn press($s,$key)
     if $s.op!=nil then $s.rhs_entered=true end
     if $s.new_entry and $s.op!=nil then $s=with_value($s,0) end
     $s.value=-$s.value
-    if $s.new_entry and $s.op==nil and $s.repeat_op!=nil then $s.display=result_text($s.value)
+    if $s.is_result then $s.display=result_text($s.value)
     elif starts_with($s.display,"-") then $s.display=substr($s.display,1) else $s.display="-"..$s.display end
-    $s.new_entry=contains($s.display,"e") or ($s.new_entry and $s.op==nil and $s.repeat_op!=nil)
+    $s.new_entry=contains($s.display,"e") or $s.is_result
   elif $key=="%" then
     if $s.op!=nil then $s.rhs_entered=true end
     $n=$s.value/100
@@ -76,7 +80,7 @@ fn press($s,$key)
     else
       $s.display=result_text($s.value)
     end
-    $s.op=nil;$s.new_entry=true;$s.rhs_entered=false
+    $s.op=nil;$s.new_entry=true;$s.is_result=true;$s.rhs_entered=false
   else
     if $s.op!=nil and $s.rhs_entered then $s=with_value($s,calculate($s.lhs,$s.op,$s.value)) end
     -- Changing an operator after C must keep the saved left operand.
@@ -123,6 +127,8 @@ fn keyboard($a)
   end
   -- Viu emits logical names (digits/punctuation/Enter). Explicit legacy Num
   -- and viud Kp names keep unsupported NumLock or NumFoo harmless.
+  -- Other shifted digits enter the digit: calculator shortcuts use logical
+  -- keys, regardless of the keyboard layout's shifted punctuation.
   $names={Enter:"=",Escape:"AC",Backspace:"Backspace",Delete:"C",Period:".",Comma:".",Plus:"+",Equals:"=",Minus:"-",Slash:"/",Asterisk:"*",C:"C",
     Num0:"0",Num1:"1",Num2:"2",Num3:"3",Num4:"4",Num5:"5",Num6:"6",Num7:"7",Num8:"8",Num9:"9",
     NumAdd:"+",NumSubtract:"-",NumMultiply:"*",NumDivide:"/",NumDecimal:".",NumEnter:"=",

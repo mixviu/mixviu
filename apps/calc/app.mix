@@ -8,7 +8,8 @@ fn publish_calc()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.render($state)}
 end
 fn tap($id,$key)
-  $state.calc=$core.press($state.calc,$key);$state.pressed=$id;$state.focus=$id
+  $state.calc=$core.press($state.calc,$key);$state.pressed=$id
+  if $id!=nil then $state.focus=$id end
   -- Re-arming a named timer replaces its deadline and payload atomically.
   viu_timer("key-release",120,{})
   publish_calc()
@@ -38,7 +39,7 @@ on calc.press
 end
 on calc.key
   $id=substr($event.args.node,4);$key=$core.key_value($id)
-  if $id=="clear" then $key=$view.render($state).clear_label end
+  if $id=="clear" then $key=$view.clear_label($state.calc) end
   tap($id,$key)
 end
 on viu.key
@@ -47,12 +48,12 @@ on viu.key
     $state.focus=$view.next_focus($state.focus,$a.shift ?? false);publish_calc()
   elif $a.key=="Space" and $state.focus!=nil then
     $key=$core.key_value($state.focus)
-    if $state.focus=="clear" then $key=$view.render($state).clear_label end
+    if $state.focus=="clear" then $key=$view.clear_label($state.calc) end
     tap($state.focus,$key)
   else
     $key=$core.keyboard($a)
     if $key!=nil then
-      $id=filter($core.key_ids,fn($v)=$core.key_value($v)==$key)[0]
+      $id=$core.key_scene_ids[$key]
       tap($id,$key)
     end
   end

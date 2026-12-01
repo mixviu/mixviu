@@ -16,7 +16,9 @@ Arithmetic is immediate, from left to right: `2+3*4` gives `20`. Repeat equals
 reuses the last operator and right operand. For addition/subtraction, `%` is
 relative to the left operand (`200+10%` gives `220`); otherwise it divides
 the current entry by 100. Division by zero and overflow show Error; the next
-key starts afresh.
+key starts afresh. After `%`, a digit appends to the transformed entry:
+`1 % 5` gives `0.015`. A result followed by `±` stays a result, so the next
+digit starts a new entry: both `7 = ± 5` and `2 + 3 = ± 5` give `5`.
 
 Mix numbers are binary floating point. Entries retain their typed decimal
 text, up to 12 digits, counting the leading zero in `0.123…` (also inserted
@@ -44,9 +46,13 @@ With the app running, use the Bus:
 send calc calc.actions body={}
 send calc calc.execute body={id:"calc.expression",params:{expression:"0.1+0.2"}}
 send calc calc.execute body={id:"calc.press",params:{key:"="}}
-send calc calc.read body={}
-send calc calc.clear body={}
+send calc calc.execute body={id:"calc.read"}
+send calc calc.execute body={id:"calc.clear"}
 ```
+
+The convenience commands `calc.press`, `calc.read` and `calc.clear` also
+accept their parameters directly (for example `send calc calc.read body={}`).
+They use the same core and argument validation as `calc.execute`.
 
 Expression input is a restricted key sequence, never evaluated as Mix code.
 It accepts decimal numbers, a leading minus, the four operators (`+ − × ÷`
