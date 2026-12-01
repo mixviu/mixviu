@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Legacy compatibility cases become no-write refusal cases after the bridge.
-pub fn refused(texts: &[&str]) -> bool {
+pub fn refused() -> bool {
+    let texts = [
+        include_str!("../fixtures/before-axes/desktop.conf.mix"),
+        include_str!("../fixtures/authored-legacy/desktop.conf.mix"),
+        include_str!("../fixtures/embedded-v0.1.2/desktop.conf.mix"),
+        include_str!("../../../../libraries/design/tests/fixtures/sealed-profile.conf.mix"),
+    ];
     if design::INTERPRETATION_REVISION <= 1 {
         return false;
     }
