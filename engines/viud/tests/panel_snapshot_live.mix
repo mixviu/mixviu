@@ -291,12 +291,6 @@ fn page_order_case()
   $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
   rpc("scenes", "scenes.editor.action", {action:"order",edge:"bottom",direction:"up",selection:$selection,state_token:$editor.state_token})
   check(rpc("shell", "shell.props.get").panels.bottom.pages == ["scene-launcher","scene-calendar"], "shared Arrange command path did not reorder")
-  $before_move = load_data($root .. "/profile/desktop.conf.mix")
-  $moved = rpc("shell", "shell.panel.order", {edges:{top:["scene-calendar"],bottom:["scene-launcher"]}})
-  $after = rpc("shell", "shell.props.get")
-  check($after.panels.top.pages == ["scene-calendar"] and $after.panels.bottom.pages == ["scene-launcher"], "atomic cross-owner move failed")
-  check(to_number($moved.revision) == to_number($before_move.revision)+1, "move was not one settings commit")
-  check(load_data($root .. "/profile/desktop.conf.mix").values == merge($stored_before,{"shell.panels.top.pages":["scene-calendar"],"shell.panels.bottom.pages":["scene-launcher"]}), "move wrote keys outside the two owners")
   $restart_control.expected_exit = $children.host
   check(kill($children.host,9), "could not stop host for order restart")
   $until = monotonic()+5
@@ -305,10 +299,16 @@ fn page_order_case()
   $until = monotonic()+15
   while true
     $restarted = ready("shell", "shell.props.get")
-    if $restarted.panels.top.pages == ["scene-calendar"] and $restarted.panels.bottom.pages == ["scene-launcher"] then break end
+    if $restarted.panels.bottom.pages == ["scene-launcher","scene-calendar"] then break end
     check(monotonic() < $until, "order did not survive native host restart")
     sleep(0.05)
   end
+  $before_move = load_data($root .. "/profile/desktop.conf.mix")
+  $moved = rpc("shell", "shell.panel.order", {edges:{top:["scene-calendar"],bottom:["scene-launcher"]}})
+  $after = rpc("shell", "shell.props.get")
+  check($after.panels.top.pages == ["scene-calendar"] and $after.panels.bottom.pages == ["scene-launcher"], "atomic cross-owner move failed")
+  check(to_number($moved.revision) == to_number($before_move.revision)+1, "move was not one settings commit")
+  check(load_data($root .. "/profile/desktop.conf.mix").values == merge($stored_before,{"shell.panels.top.pages":["scene-calendar"],"shell.panels.bottom.pages":["scene-launcher"]}), "move wrote keys outside the two owners")
   print("PAGE_ORDER_PERSISTED " .. json_encode($restarted))
 end
 fn finish($code)

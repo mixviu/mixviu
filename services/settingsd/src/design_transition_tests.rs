@@ -49,9 +49,9 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         assert_eq!(next.values, record.values);
         assert_eq!(next.embedded_source, record.embedded_source);
         assert_eq!(next.effective_map, next.effective().unwrap());
-        let kept = "desktop.format6.registry3.design1-2.conf.mix";
+        let kept = "desktop.format6.registry4.design1-2.conf.mix";
         assert_eq!(bytes(&root, kept), text.as_bytes());
-        let report_bytes = contents(&root, "desktop.format6.registry3.design1-2.migration.mx");
+        let report_bytes = contents(&root, "desktop.format6.registry4.design1-2.migration.mx");
         let report: Value = strict::from_str(&report_bytes).unwrap();
         assert_eq!(
             next.receipts.last().unwrap().request_digest,
@@ -180,7 +180,7 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
             assert!(
                 !root
                     .path()
-                    .join("desktop.format6.registry3.design1-2.conf.mix")
+                    .join("desktop.format6.registry4.design1-2.conf.mix")
                     .exists()
             );
         });
@@ -209,7 +209,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
         assert_eq!(
             (next.registry_version, next.interpretation_revision),
-            (3, 2)
+            (registry::REGISTRY_VERSION, 2)
         );
         assert_eq!(
             next.values["appearance.source"],
@@ -269,7 +269,7 @@ fn design_transition_crash_cuts_resume_idempotently() {
             assert_eq!(accepted.interpretation_revision, 2);
             assert_eq!(accepted.receipts.len(), record.receipts.len() + 1);
             assert_eq!(
-                bytes(&root, "desktop.format6.registry3.design1-2.conf.mix"),
+                bytes(&root, "desktop.format6.registry4.design1-2.conf.mix"),
                 text.as_bytes()
             );
         });
@@ -434,7 +434,7 @@ fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
         assert!(
             !root
                 .path()
-                .join("desktop.format6.registry3.design1-2.conf.mix")
+                .join("desktop.format6.registry4.design1-2.conf.mix")
                 .exists()
         );
     });
@@ -479,7 +479,7 @@ fn design_transition_report_only_retry_keeps_both_reports() {
     let (root, text) = install(&record);
     revision_two(|| {
         let store = Store::lock(root.path(), false).unwrap();
-        let stem = "desktop.format6.registry3.design1-2";
+        let stem = "desktop.format6.registry4.design1-2";
         let report_name = format!("{stem}.migration.mx");
         let earlier = b"{ schema: 1, interrupted: true }";
         std::fs::write(root.path().join(&report_name), earlier).unwrap();
