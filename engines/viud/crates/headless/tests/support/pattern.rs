@@ -667,8 +667,12 @@ impl Pattern {
         self.queue.roundtrip(&mut self.state).unwrap();
         self.state.configured = false;
         self.surface.commit();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut roundtrips = 0;
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
+            roundtrips += 1;
+            assert!(Instant::now() < deadline, "retake_role received {roundtrips} roundtrip replies without a configure");
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
