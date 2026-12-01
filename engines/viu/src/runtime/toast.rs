@@ -68,7 +68,7 @@ impl LayerProgram for ToastProgram {
         let Some((name, content, _, _)) = candidate else {
             return;
         };
-        let entry = self.views.entry(output).or_insert_with(|| {
+        let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
             (name.clone(), view, u64::MAX)
