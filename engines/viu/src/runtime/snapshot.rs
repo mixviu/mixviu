@@ -227,6 +227,7 @@ pub(super) fn valid(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::Preferences;
 
     #[test]
     fn duplicate_page_ids_keep_first_order_and_load_refuses_collision() {
