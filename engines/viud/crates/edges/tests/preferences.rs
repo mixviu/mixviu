@@ -19,26 +19,36 @@ fn model() -> ShellModel {
 
 #[test]
 fn percentage_requests_follow_logical_output_geometry() {
-    for edge in [Edge::Left,Edge::Right] {
-        let mut model=model();
-        let mut values=[None;4];
-        values[edge.index()]=Some(PanelPreference::percent(PanelMode::Pinned,23).unwrap());
-        model.set_preferences(values,Duration::ZERO);
-        assert_eq!(model.panel(edge).thickness_px,184.0);
-        let baseline=model.persistent_panel(edge);
+    for edge in [Edge::Left, Edge::Right] {
+        let mut model = model();
+        let mut values = [None; 4];
+        values[edge.index()] = Some(PanelPreference::percent(PanelMode::Pinned, 23).unwrap());
+        model.set_preferences(values, Duration::ZERO);
+        assert_eq!(model.panel(edge).thickness_px, 184.0);
+        let baseline = model.persistent_panel(edge);
         model.carousel_mut(edge).register("wide").unwrap();
-        model.set_page_minimum_thickness(edge,"wide",Some(600.0));
-        assert_eq!(model.panel(edge).thickness_px,600.0);
-        assert_eq!(model.preference(edge).unwrap().requested_px(model.geometry()),184.0);
-        assert_eq!(model.persistent_panel(edge),baseline);
-        model.set_page_minimum_thickness(edge,"wide",None);
-        model.set_geometry(LogicalSize::new(1920.0,1080.0).unwrap());
-        assert_eq!(model.panel(edge).thickness_px,442.0);
-        model.set_geometry(LogicalSize::new(3840.0,1080.0).unwrap());
-        assert_eq!(model.panel(edge).thickness_px,883.0,"fixed 500 px limit must not apply");
-        assert_eq!(model.persistent_panel(edge),baseline);
-        model.set_geometry(LogicalSize::new(800.0,600.0).unwrap());
-        assert_eq!(model.panel(edge).thickness_px,184.0);
+        model.set_page_minimum_thickness(edge, "wide", Some(600.0));
+        assert_eq!(model.panel(edge).thickness_px, 600.0);
+        assert_eq!(
+            model
+                .preference(edge)
+                .unwrap()
+                .requested_px(model.geometry()),
+            184.0
+        );
+        assert_eq!(model.persistent_panel(edge), baseline);
+        model.set_page_minimum_thickness(edge, "wide", None);
+        model.set_geometry(LogicalSize::new(1920.0, 1080.0).unwrap());
+        assert_eq!(model.panel(edge).thickness_px, 442.0);
+        model.set_geometry(LogicalSize::new(3840.0, 1080.0).unwrap());
+        assert_eq!(
+            model.panel(edge).thickness_px,
+            883.0,
+            "fixed 500 px limit must not apply"
+        );
+        assert_eq!(model.persistent_panel(edge), baseline);
+        model.set_geometry(LogicalSize::new(800.0, 600.0).unwrap());
+        assert_eq!(model.panel(edge).thickness_px, 184.0);
     }
 }
 fn policy(edge: Edge, mode: PanelMode, thickness: f32) -> [Option<PanelPreference>; 4] {

@@ -30,16 +30,26 @@ impl PanelPreference {
         if !thickness.is_finite() || thickness <= 0.0 {
             return Err(PanelConfigError::InvalidThickness(thickness));
         }
-        Ok(Self { mode, thickness, width_pct: None })
+        Ok(Self {
+            mode,
+            thickness,
+            width_pct: None,
+        })
     }
     pub fn percent(mode: PanelMode, pct: u32) -> Result<Self, PanelConfigError> {
         if !(5..=50).contains(&pct) {
             return Err(PanelConfigError::InvalidThickness(pct as f32));
         }
-        Ok(Self { mode, thickness: 0.0, width_pct: Some(pct) })
+        Ok(Self {
+            mode,
+            thickness: 0.0,
+            width_pct: Some(pct),
+        })
     }
     pub fn requested_px(self, output: LogicalSize) -> f32 {
-        self.width_pct.map_or(self.thickness, |pct| (output.width() * pct as f32 / 100.0).round())
+        self.width_pct.map_or(self.thickness, |pct| {
+            (output.width() * pct as f32 / 100.0).round()
+        })
     }
     pub const fn mode(self) -> PanelMode {
         self.mode
@@ -303,11 +313,13 @@ impl ShellModel {
         } else {
             minimum.clamp(*range.start(), *range.end())
         };
-        Some(if self.thickness_set[edge.index()] || self.preference(edge).is_some() {
-            remembered.thickness_px.max(minimum)
-        } else {
-            minimum
-        })
+        Some(
+            if self.thickness_set[edge.index()] || self.preference(edge).is_some() {
+                remembered.thickness_px.max(minimum)
+            } else {
+                minimum
+            },
+        )
     }
 
     /// The edge without any page minimum: what a resize or restore changed.
@@ -465,7 +477,8 @@ impl ShellModel {
 
     fn preference_range(&self, edge: Edge) -> std::ops::RangeInclusive<f32> {
         if self.preference(edge).is_some_and(|p| p.width_pct.is_some()) {
-            (self.geometry.width() * 0.05).round().max(1.0)..=(self.geometry.width() * 0.5).round().max(1.0)
+            (self.geometry.width() * 0.05).round().max(1.0)
+                ..=(self.geometry.width() * 0.5).round().max(1.0)
         } else {
             super::resize_thickness_range(edge)
         }
@@ -477,8 +490,11 @@ impl ShellModel {
         for edge in Edge::ALL {
             if let Some(preference) = self.preference(edge) {
                 let range = self.preference_range(edge);
-                let _ = self.panels[edge.index()]
-                    .restore_thickness(preference.requested_px(self.geometry).clamp(*range.start(), *range.end()));
+                let _ = self.panels[edge.index()].restore_thickness(
+                    preference
+                        .requested_px(self.geometry)
+                        .clamp(*range.start(), *range.end()),
+                );
                 self.thickness_set[edge.index()] = true;
             }
         }

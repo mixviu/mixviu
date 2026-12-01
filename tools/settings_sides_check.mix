@@ -21,6 +21,13 @@ if args()[0]=="prepare" then
   exit(0)
 end
 checked(["cargo","build","--locked","-p","mixd","--bin","mixd"])
+if args()[0]=="followup" then
+  checked(["cargo","fmt","--all","--check"])
+  checked(["cargo","test","--locked","-p","viu","--all-targets"],{env:{MIX_TEST_MIX_EXE:realpath("target/debug/mix")}})
+  checked(["cargo","clippy","--locked","-p","viu","--all-targets"])
+  for $path in glob("apps/prefs/*-test.mix") print({prefs_script:$path});checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:{MIX_TEST_VIU_APP_SCRIPT:realpath($path)}}) end
+  exit(0)
+end
 checked(["cargo","build","--locked","-p","mix","-p","noded","-p","viu","-p","testkit","--bins"])
 checked(["cargo","build","--release","--locked","-p","viud","--features","viud/test-support,headless/compositor-fixtures"])
 $test_env={MIX_TEST_MIX_EXE:realpath("target/debug/mix"),MIX_TEST_E2E_EXE:realpath("target/debug/mix"),MIX_TEST_VIUD_EXE:realpath("target/release/viud"),MIX_TEST_VIU_EXE:realpath("target/debug/viu")}
@@ -45,6 +52,7 @@ checked(["/opt/mix/bin/mix","tools/ci.mix","clippy"])
 checked(["/opt/mix/bin/mix","tools/settings_design_check.mix"])
 checked(["/opt/mix/bin/mix","tools/settings_design_check.mix","--negative-only"])
 for $path in glob("apps/prefs/*-test.mix")
+  print({prefs_script:$path})
   checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:merge($test_env,{MIX_TEST_VIU_APP_SCRIPT:realpath($path)})})
 end
 checked(["/opt/mix/bin/mix","tools/mix_services_test.mix","--service","scenes","--mix",realpath("target/debug/mix"),"--bin",realpath("target/debug")])

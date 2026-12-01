@@ -92,12 +92,15 @@ pub fn declared() -> Vec<Transition> {
                 ("shell.panels.right.opacity", serde_json::json!(1.0)),
                 ("shell.panels.right.pages", serde_json::json!([])),
                 ("shell.panels.right.width_pct", serde_json::json!(23)),
-            ].into_iter().map(|(key,new)| DefaultChange {
+            ]
+            .into_iter()
+            .map(|(key, new)| DefaultChange {
                 key,
                 old: Value::Null,
                 new,
                 policy: Policy::Adopt,
-            }).collect(),
+            })
+            .collect(),
             remaps: vec![],
             retired: vec![],
         },
