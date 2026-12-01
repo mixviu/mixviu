@@ -502,8 +502,10 @@ live mapped layer, owned by the same Wayland client. Unknown identities, dead
 or foreign layers, stale reporters and unavailable keyboards are refused without
 moving focus. Session lock and grabs retain authority.
 
-The compositor keeps ownership and recency rules. A grant requires pointer
-motion, a button, key or touch delivered to the current layer incarnation. Its
+The compositor keeps ownership and recency rules. A grant requires deliberate
+input delivered to the current layer incarnation: pointer enter, button, key,
+touch down/up, or operator `comp.input.*`. Physical pointer motion, touch motion and
+scroll over a panel never create authority. Its
 input serial must be strictly newer than input elsewhere and the
 latest primary keyboard focus change, whatever the activation origin. A grant
 consumes that authority even when focus was already in the layer; a restore
@@ -518,12 +520,19 @@ only the incarnation that held keyboard focus leaves a pending displaced-window
 return; other saved returns are dropped. Lock, latch and keyboard grabs defer
 restoration without discarding that pending return.
 
-Native `wl_touch` events record input before a gesture or grab can consume them;
-confirmed ungrabbed delivery creates authority for the recipient panel. Real
-device motion also records input without a new enter, over no surface, and when
-the hand tool consumes it. Geometry repair, warps and cursor restores record
-nothing. Input and authority serials advance with Smithay's wrap-aware ordering
-and never rewind. Pointer-emulated touch uses pointer and button routing.
+Every real user input not delivered to the panel revokes its old authority,
+including input consumed by the compositor: pointer motion, button, continuous
+and discrete axis/scroll, keys, touch down/motion/up, touchpad swipe/pinch/hold
+begin/update/end, tablet tool proximity/tip/button/axis and tablet-pad
+button/ring/strip/dial. Routing records the serial before blanking, gestures,
+grabs or bindings can consume the event. Delivery confirmation reuses that
+serial; nested pointer/key emulation retains its physical origin and cannot
+promote scroll, touch motion, gestures or tablet motion into authority.
+Native `wl_touch` down/up can grant after confirmed ungrabbed delivery;
+touch motion only confirms delivery. Geometry repair, warps, cursor restores
+and grab end record nothing. Input and authority serials advance with Smithay's
+wrap-aware ordering and never rewind. A non-granting delivery cannot resurrect
+authority invalidated by earlier input elsewhere.
 Operator `comp.input.*` commands deliberately create input authority, so those
 commands must remain operator-only.
 
@@ -532,6 +541,32 @@ when that guard ends before the service pass. Once the mechanism itself restores
 a live window, an ended panel's deferred return is discarded to preserve that
 settled focus; a return to the panel retains its original displaced window for
 release.
+A deliberate departure clears its saved return even if a lock or grab starts
+before service handles the queued focus change. Only restoration consults live
+guards. Popup guarding reads the live popup stack, including Escape and client
+dismissal, without waiting for another button.
+
+Input entry points below are relative to `engines/viud/crates/`. Every routed
+input revokes authority elsewhere; “both” additionally grants only after the
+listed deliberate delivery to the panel. The common native and nested funnels
+run before any consumer. A short-lived routing scope shares one serial and
+physical origin through synchronous emulation; it is gone when routing returns.
+
+| Input entry | Rule |
+| --- | --- |
+| `native/src/wire/input.rs:211` — libinput callback, before paused/dark gates and tablet-pad dispatch | Revoke all real events; grant class retained for later delivery |
+| `scenegraph/src/state/lifecycle.rs:40`, `seat/src/delegate/main/delegate_main.rs:8` — nested input and shared delegate, before blanking, selection and gesture policy | Same rule; nested routing reuses the entry serial |
+| `seat/src/pointer/input/motion.rs:12`, `:275` — absolute/relative; `native_motion/dispatch.rs` — delivery | Revoke motion elsewhere; grant only a real pointer enter |
+| `seat/src/pointer/input/button.rs:42` | Both; before corners, popup grabs, chrome and world consumers |
+| `seat/src/pointer/input/axis.rs:7` — continuous amounts and discrete/v120; `native_axis/axis.rs:12` — delivery | Revoke only, including consumed scroll |
+| `seat/src/keyboard/input/keyboard.rs:211`, `inject_key` | Both; before capture, bindings and grabs |
+| `seat/src/pointer/input/touch/session.rs:52`, `:180`, `:226`, `:293` — down, motion, up, cancel | Revoke all; only delivered down/up grant |
+| `seat/src/delegate/gesture/delegate_gesture.rs:18` — swipe begin/update/end, pinch begin/update/end, hold begin/end | Revoke only, recorded in the common funnel before gesture consumption |
+| `seat/src/pointer/input/tablet/proximity.rs:16`, `tip.rs:94`, `button.rs:35`, `axis.rs:23` | Revoke before tool policy, bindings and emulation; no tablet-origin grant |
+| `native/src/wire/input.rs:48`, `seat/src/pointer/input/tablet/pad.rs:14` — pad button/ring/strip/dial and mode changes | Revoke before blanking, capture, bindings and native forwarding |
+| `seat/src/pointer/input/tablet/inject.rs:42`, `:72` — bound combo/wheel emulation | Revoke only; cannot promote its physical origin |
+| `seat/src/inject.rs:204`, `:219`, `:227`, `:247`, `:255` — operator move/by/button/scroll/key | Both by design; operator-only |
+| `seat/src/delegate/main/delegate_main.rs` — lid switch | Revoke; device lifecycle and touch frame delimiters create no input authority |
 
 The current `xdg_activation_v1.activate` handler records launch-correlation tokens
 without moving keyboard focus. Accepted foreign/window activation follows the

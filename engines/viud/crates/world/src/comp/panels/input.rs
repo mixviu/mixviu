@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
 //! One physical input's provenance, shared by its synchronous routing and emulation.
 //! Nested pointer/key emulation cannot promote a tablet or gesture into authority.
 use smithay::backend::input::{InputBackend, InputEvent};

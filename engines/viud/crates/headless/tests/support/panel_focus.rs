@@ -353,23 +353,31 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     bus.call("comp.input.pointer.move", json!({"seat":"human","window":{
         "id":scroll_window["id"],"generation":scroll_window["generation"]},"x":10,"y":10,"require_hit":true}));
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    owner.pump();
+    let axes = owner.state.pointer_axes;
     physical_input(
         &bus,
         &process,
         b'S',
         &mut [&mut prior, &mut top, &mut owner],
     );
+    owner.pump();
+    assert!(owner.state.pointer_axes > axes, "physical scroll never reached the window");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     // The compositor consumes this scroll while the pointer is on the panel.
     // Its former authority must still be revoked before region routing.
     hover_panel(&bus, true);
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    owner.pump();
+    let axes = owner.state.pointer_axes;
     physical_input(
         &bus,
         &process,
         b'C',
         &mut [&mut prior, &mut top, &mut owner],
     );
+    owner.pump();
+    assert_eq!(owner.state.pointer_axes, axes, "region selection did not consume scroll");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
 
