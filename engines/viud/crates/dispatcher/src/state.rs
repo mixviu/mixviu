@@ -206,10 +206,9 @@ pub struct Dispatch {
     // before the initial configure), and that handler can't reach the world Space —
     // so the rim mirrors it here. Cheap: one or two outputs.
     pub outputs_snapshot: Vec<(smithay::output::Output, Rectangle<i32, Logical>)>,
-    // True while an xdg-popup explicit grab (a menu) holds the seat. Set by
-    // `establish_popup_grab`, cleared by the seat press path when the seat is no longer
-    // grabbed. Lets that path drive THIS grab's buttons without touching the DnD grab
-    // (which never sets this).
+    // Primary popup stack, installed by `establish_popup_grab`. Query its
+    // live ended state: Escape and client dismissal need no later button
+    // to stop guarding focus. This also distinguishes it from DnD.
     pub popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     /// The agent seat's live popup grab, kept so
     /// `release_all` and a lost input authority can dismiss the agent's popups.
