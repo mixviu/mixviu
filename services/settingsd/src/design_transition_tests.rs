@@ -9,7 +9,7 @@ use settings::{registry::Values, *};
 
 fn historical_map(record: &Accepted) -> BTreeMap<String, Effective> {
     let mut map = record.resolve().unwrap().0;
-    for value in map.values_mut() { value.design.non_text.remove("window_border"); }
+    for value in map.values_mut() { value.design.non_text.remove("window_border"); value.design.pairs.remove("content"); }
     map
 }
 
@@ -24,7 +24,7 @@ fn design_transition_real_compiler_adds_only_declared_paths() {
     let table = design::transitions::declared();
     let steps = design::transitions::chain(1, design::INTERPRETATION_REVISION, &table).expect("transition for design.non_text.window_border");
     let entries = compare(&record.effective_map, &after, &steps, "format6-revision1").unwrap();
-    assert_eq!(entries.len(), record.effective_map.len());
+    assert_eq!(entries.len(), record.effective_map.len() * 2);
     println!("REAL_COMPARATOR={entries:?}");
 }
 
@@ -137,15 +137,15 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         assert_eq!(contents(&root, PRIMARY), text);
         let (writer, next) = Store::open(root.path(), &record.binding).unwrap();
         assert!(writer.migrated);
-        assert_eq!(next.interpretation_revision, 2);
+        assert_eq!(next.interpretation_revision, 3);
         assert_eq!(next.revision.0, record.revision.0 + 1);
         assert_eq!(next.design_revision.0, record.design_revision.0 + 1);
         assert_eq!(next.values, record.values);
         assert_eq!(next.embedded_source, record.embedded_source);
         assert_eq!(next.effective_map, next.effective().unwrap());
-        let kept = "desktop.format6.registry3.design1-2.conf.mix";
+        let kept = "desktop.format6.registry3.design1-3.conf.mix";
         assert_eq!(bytes(&root, kept), text.as_bytes());
-        let report_bytes = contents(&root, "desktop.format6.registry3.design1-2.migration.mx");
+        let report_bytes = contents(&root, "desktop.format6.registry3.design1-3.migration.mx");
         let report: Value = strict::from_str(&report_bytes).unwrap();
         assert_eq!(
             next.receipts.last().unwrap().request_digest,
@@ -153,11 +153,12 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         );
         assert_eq!(
             report["design_entries"].as_array().unwrap().len(),
-            record.effective_map.len()
+            record.effective_map.len() * 2
         );
         let mut stripped = next.effective_map.clone();
         for value in stripped.values_mut() {
             assert!(value.design.non_text.remove("window_border").is_some());
+            assert!(value.design.pairs.remove("content").is_some());
         }
         assert_eq!(
             serde_json::to_vec(&stripped).unwrap(),
@@ -194,7 +195,7 @@ fn design_transition_total_diff_and_negative_controls() {
     current_design(|| {
         let after = compile(&record.values, &record.embedded_source).unwrap();
         let table = declared();
-        let steps = design::transitions::chain(1, 2, &table).unwrap();
+        let steps = design::transitions::chain(1, 3, &table).unwrap();
         let source = "custom:example.theme";
         let assert_refused = |before: &BTreeMap<String, Effective>,
                               after: &BTreeMap<String, Effective>,
@@ -274,7 +275,7 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
             assert!(
                 !root
                     .path()
-                    .join("desktop.format6.registry3.design1-2.conf.mix")
+                    .join("desktop.format6.registry3.design1-3.conf.mix")
                     .exists()
             );
         });
@@ -303,7 +304,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
         assert_eq!(
             (next.registry_version, next.interpretation_revision),
-            (3, 2)
+            (3, 3)
         );
         assert_eq!(
             next.values["appearance.source"],
@@ -320,7 +321,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
             panic!("backup")
         };
         assert_eq!(
-            backup.interpretation_revision, 2,
+            backup.interpretation_revision, 3,
             "backup design step must persist before recovery"
         );
         assert_eq!(backup.effective_map, recovered.effective_map);
@@ -330,12 +331,12 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
                 .last()
                 .unwrap()
                 .operation_id
-                .starts_with("design-1-2-")
+                .starts_with("design-1-3-")
         );
         assert_eq!(
             bytes(
                 &root,
-                "desktop.previous.format6.registry3.design1-2.conf.mix"
+                "desktop.previous.format6.registry3.design1-3.conf.mix"
             ),
             backup_text.as_bytes()
         );
@@ -360,10 +361,10 @@ fn design_transition_crash_cuts_resume_idempotently() {
                 assert_eq!(contents(&root, PRIMARY), text);
             }
             let (_, accepted) = Store::open(root.path(), &record.binding).unwrap();
-            assert_eq!(accepted.interpretation_revision, 2);
+            assert_eq!(accepted.interpretation_revision, 3);
             assert_eq!(accepted.receipts.len(), record.receipts.len() + 1);
             assert_eq!(
-                bytes(&root, "desktop.format6.registry3.design1-2.conf.mix"),
+                bytes(&root, "desktop.format6.registry3.design1-3.conf.mix"),
                 text.as_bytes()
             );
         });
@@ -399,22 +400,22 @@ fn design_transition_combined_backup_crash_cuts_and_write_once_evidence() {
             );
             drop(writer);
             let (writer, accepted) = Store::open(root.path(), &record.binding).unwrap();
-            assert_eq!(accepted.interpretation_revision, 2);
+            assert_eq!(accepted.interpretation_revision, 3);
             let Stored::Current(previous) = Stored::parse(&contents(&root, BACKUP)).unwrap() else {
                 panic!("backup")
             };
-            assert_eq!(previous.interpretation_revision, 2);
+            assert_eq!(previous.interpretation_revision, 3);
             assert!(
                 previous
                     .receipts
                     .last()
                     .unwrap()
                     .operation_id
-                    .starts_with("design-1-2-")
+                    .starts_with("design-1-3-")
             );
             let mut evidence = Vec::new();
             for (prefix, original) in [("desktop", &text), ("desktop.previous", &backup_text)] {
-                for interval in ["registry2", "registry2.design1-2"] {
+                for interval in ["registry2", "registry2.design1-3"] {
                     let name = format!("{prefix}.format6.{interval}.conf.mix");
                     assert_eq!(contents(&root, &name), *original);
                     evidence.push((name.clone(), bytes(&root, &name)));
@@ -462,7 +463,7 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
         let root = tempfile::tempdir().unwrap();
         let writer = Store::lock(root.path(), false).unwrap();
         let mut authority = crate::authority::Authority::new(writer, next.clone()).unwrap();
-        for id in ["design-1-2-9", "registry-2-3-9", "format-4-6"] {
+        for id in ["design-1-3-9", "registry-2-3-9", "format-4-6"] {
             let request = request(&next, id);
             assert_eq!(
                 authority.validate(&request).unwrap_err()["path"],
@@ -528,7 +529,7 @@ fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
         assert!(
             !root
                 .path()
-                .join("desktop.format6.registry3.design1-2.conf.mix")
+                .join("desktop.format6.registry3.design1-3.conf.mix")
                 .exists()
         );
     });
@@ -550,7 +551,7 @@ fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
             Store::rebind(root.path(), &record.binding, target.clone()).unwrap();
         assert!(changed);
         for prefix in ["desktop", "desktop.previous"] {
-            for interval in ["registry2", "registry2.design1-2"] {
+            for interval in ["registry2", "registry2.design1-3"] {
                 let stem = format!("{prefix}.format6.{interval}");
                 assert_eq!(bytes(&root, &format!("{stem}.conf.mix")), text.as_bytes());
                 assert!(root.path().join(format!("{stem}.migration.mx")).exists());
@@ -558,7 +559,7 @@ fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
         }
         assert_eq!(identity.revision.0, record.revision.0 + 1);
         let (_, next) = Store::open(root.path(), &target).unwrap();
-        assert_eq!(next.interpretation_revision, 2);
+        assert_eq!(next.interpretation_revision, 3);
         let backup = Stored::parse(&contents(&root, BACKUP))
             .unwrap()
             .servable("backup")
@@ -573,7 +574,7 @@ fn design_transition_report_only_retry_keeps_both_reports() {
     let (root, text) = install(&record);
     current_design(|| {
         let store = Store::lock(root.path(), false).unwrap();
-        let stem = "desktop.format6.registry3.design1-2";
+        let stem = "desktop.format6.registry3.design1-3";
         let report_name = format!("{stem}.migration.mx");
         let earlier = b"{ schema: 1, interrupted: true }";
         std::fs::write(root.path().join(&report_name), earlier).unwrap();
@@ -677,7 +678,7 @@ fn design_transition_migration_receipts_are_bounded_without_losing_user_history(
                 .last()
                 .unwrap()
                 .operation_id
-                .starts_with("design-1-2-")
+                .starts_with("design-1-3-")
         );
     });
 }

@@ -19,7 +19,7 @@ pub fn declared() -> Vec<Transition> {
             map: "non_text",
             role: "window_border",
         }],
-    }]
+    }, Transition { from: 2, operations: vec![Operation::Add { map: "pairs", role: "content" }] }]
 }
 /// Constructed only by `chain`; references keep the validated table immutable.
 #[derive(Debug)]

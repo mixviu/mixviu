@@ -124,6 +124,7 @@ may name a future revision; each PR bumps at most one revision.
 |---|---|
 | 1 | Bridge compiler, no design additions |
 | 2 | Add `<context>.design.non_text.window_border` in every context (#356) |
+| 3 | Add `<context>.design.colours.pairs.content` in every context (#358) |
 
 Revision 2 must not merge until the bridge SHA PR lands and every desk profile
 is checked with `settingsd status` (#376). `BRIDGE_RELEASE` remains the marker
