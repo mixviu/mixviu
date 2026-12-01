@@ -210,11 +210,12 @@ fn key_trace_enabled() -> bool {
 
 pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop) {
     let serial = SERIAL_COUNTER.next_serial();
+    world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let keyboard = _loop.state.seat.seat.get_keyboard().unwrap();
     let before = keyboard.current_focus();
     input_event::<I>(event, _loop, serial);
     if keyboard.current_focus() != before {
-        _loop.inner.comp.panels.user_focus_serial = Some(serial);
+        _loop.state.note_keyboard_focus(serial);
     }
 }
 
@@ -345,10 +346,10 @@ fn input_event<I: InputBackend>(
         );
     }
     if forward {
-        if !keyboard.is_grabbed()
-            && let Some(surface) = keyboard.current_focus()
-        {
-            world::comp::panels::note_input(&surface, serial);
+        if keyboard.is_grabbed() {
+            world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
+        } else if let Some(surface) = keyboard.current_focus() {
+            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
         keyboard.input_forward(
             &mut _loop.state,
@@ -371,13 +372,14 @@ fn input_event<I: InputBackend>(
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
     let serial = SERIAL_COUNTER.next_serial();
+    world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let keyboard = _loop.state.seat.seat.get_keyboard();
     let before = keyboard
         .as_ref()
         .and_then(|keyboard| keyboard.current_focus());
     inject_key_event(_loop, key_code, pressed, time, serial);
     if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
-        _loop.inner.comp.panels.user_focus_serial = Some(serial);
+        _loop.state.note_keyboard_focus(serial);
     }
 }
 
@@ -429,10 +431,10 @@ fn inject_key_event(
             time,
             mods_changed,
         );
-        if !keyboard.is_grabbed()
-            && let Some(surface) = keyboard.current_focus()
-        {
-            world::comp::panels::note_input(&surface, serial);
+        if keyboard.is_grabbed() {
+            world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
+        } else if let Some(surface) = keyboard.current_focus() {
+            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
     }
 }
@@ -521,7 +523,7 @@ fn exclusive_keyboard_grab(_loop: &mut Loop) {
     };
     if keyboard.current_focus().as_ref() != Some(&excl) {
         let serial = SERIAL_COUNTER.next_serial();
-        keyboard.set_focus(&mut _loop.state, Some(excl), serial);
+        _loop.state.focus_keyboard(&keyboard, Some(excl), serial);
     }
 }
 

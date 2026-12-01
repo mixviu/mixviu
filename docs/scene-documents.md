@@ -503,11 +503,30 @@ or foreign layers, stale reporters and unavailable keyboards are refused without
 moving focus. Session lock and grabs retain authority.
 
 The compositor keeps ownership and recency rules. A grant requires a pointer
-enter, button or key delivered to that live panel surface, with an input serial
-at least as recent as the person's latest focus-changing input. A newer click
-or keyboard focus change elsewhere refuses the grant and leaves focus alone.
-Grants and restores supply no user-input authority. This also gates the pinned
-transition's one-shot grant; interactivity stays OnDemand.
+enter, button, key or touch delivered to the current layer incarnation. Its
+input serial must be strictly newer than input delivered elsewhere and the
+latest primary keyboard focus change, whatever the activation origin. A grant
+consumes that authority even when focus was already in the layer; a restore
+also requires fresh input before another grant. This gates pinned-transition
+grants too; interactivity stays OnDemand. Geometry repair and stationary mapping
+do not create input authority. All native focus-moving paths use the shared
+dispatcher focus hook and the actual focus serial.
+
+Authority and saved returns are revoked on layer unmap or role teardown. A new
+role on the same `wl_surface` cannot inherit them. During concurrent destruction,
+only the incarnation that held keyboard focus leaves a pending displaced-window
+return; other saved returns are dropped. Lock, latch and keyboard grabs defer
+restoration without discarding that pending return.
+
+Native `wl_touch` taps are delivered by the seat touch path; pointer-emulated
+touch uses the button path. Operator `comp.input.*` commands deliberately create
+input authority, so those commands must remain operator-only.
+
+The current `xdg_activation_v1.activate` handler records launch-correlation tokens
+without moving keyboard focus. Accepted foreign/window activation follows the
+native activation lifecycle instead. Adding xdg-activation focus grants needs an
+explicit activation policy; token recording alone is not a focus grant.
+Any future focus-moving activation path must use the shared recency hook.
 
 viud remembers the focus displaced by a grant (including the existing pinned
 transition). Transfers between reporters' edges preserve the original

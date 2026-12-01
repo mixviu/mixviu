@@ -19,7 +19,7 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::Weak;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::CompositorHandler;
 use smithay::wayland::dmabuf::DmabufHandler;
@@ -167,6 +167,8 @@ pub struct Dispatch {
     /// Surface lifecycle events for the comp registry, in ARRIVAL order; the drain
     /// hands them to `WireTrait::surface_event` (see `wire::trait_::surface_event`).
     pub surface_events: Vec<crate::wire::trait_::surface_event::SurfaceEvent>,
+    /// Newest serial used for a primary keyboard focus change.
+    pub keyboard_focus_serial: Option<Serial>,
     /// Deferred world effects — window map/destroy/fullscreen, layer map/destroy,
     /// pointer-constraint restoration — in ARRIVAL order. See `state.deferred`: one
     /// queue, because separate ones can only be drained in a fixed sequence and that
@@ -224,6 +226,32 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    pub fn note_keyboard_focus(&mut self, serial: Serial) {
+        // An input wrapper may observe a change later with an older event
+        // serial. Keep the strongest native barrier, including across wrap.
+        if self.keyboard_focus_serial.is_none_or(|last| serial > last) {
+            self.keyboard_focus_serial = Some(serial);
+        }
+    }
+
+    /// All future focus-moving paths must use this hook, including activation.
+    /// Record the actual serial only after a primary keyboard focus change;
+    /// no keyboard lock is held while recording recency.
+    pub fn focus_keyboard(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        let before = keyboard.current_focus();
+        keyboard.set_focus(self, focus, serial);
+        if self.seat.seat.get_keyboard().as_ref() == Some(keyboard)
+            && keyboard.current_focus() != before
+        {
+            self.note_keyboard_focus(serial);
+        }
+    }
+
     /// Animation continuation: keep an already-running cycle going for the next
     /// frame. Called from inside the scene build by perpetual sources — the
     /// parallax background re-arms this on EVERY composited frame, which is what
@@ -374,7 +402,7 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        keyboard.set_focus(dispatch, grab.current_grab(), serial);
+        dispatch.focus_keyboard(&keyboard, grab.current_grab(), serial);
         keyboard.set_grab(dispatch, PopupKeyboardGrab::new(&grab), serial);
     }
     if let Some(pointer) = seat.get_pointer() {
@@ -3045,7 +3073,7 @@ pub mod xwm_impls {
                 && keyboard.current_focus().is_none()
             {
                 let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                keyboard.set_focus(self, Some(surface.clone()), serial);
+                self.focus_keyboard(&keyboard, Some(surface.clone()), serial);
             }
             xwayland_focus::index(&surface, window);
             self.schedule_redraw(RedrawReason::Map);
