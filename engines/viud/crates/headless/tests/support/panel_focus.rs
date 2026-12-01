@@ -223,6 +223,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         true
     );
     // A reporter cannot use another client's namespace as its layer.
+    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":20,"y":200}));
     let (other_surface, other_role) = top.layer("viu-panel-left", Layer::Top, 0xff213243);
     other_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     other_surface.commit();
@@ -234,6 +235,8 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         a
     };
     second.call(&bus, "comp.panel.mode", other(json!({"mode":"docked"})), 0);
+    // Mapping under a stationary cursor supplies no user-input authority.
+    second.call(&bus, "comp.panel.focus", other(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     hover_panel(&bus, false);
