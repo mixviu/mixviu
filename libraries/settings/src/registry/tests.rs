@@ -70,6 +70,7 @@ fn sample_string(grammar: Grammar) -> Value {
         Grammar::Zone => "Australia/Brisbane".into(),
         Grammar::Locale => "en_AU.UTF-8".into(),
         Grammar::DesktopId => "org.example.Files.desktop".into(),
+        Grammar::Page => "scene-example.page".into(),
         Grammar::Applet => "clock".into(),
         Grammar::Source => design::EMBEDDED_DEFAULT_SOURCE.into(),
         Grammar::WallpaperColour => "gradient:#102030,#405060@90".into(),
@@ -306,7 +307,7 @@ fn the_counts_match_the_design() {
         ("wallpaper", (13, 0)),
         ("appearance", (27, 0)),
         ("window", (22, 0)),
-        ("shell", (13, 0)),
+        ("shell", (14, 0)),
         ("workspaces", (4, 0)),
         ("displays", (7, 0)),
         ("sound", (9, 7)),
@@ -335,10 +336,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 168);
+    assert_eq!(desktop.len(), 169);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 153);
-    assert_eq!(keys().len(), 207);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 154);
+    assert_eq!(keys().len(), 208);
 }
 
 #[test]

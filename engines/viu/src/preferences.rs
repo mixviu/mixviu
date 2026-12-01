@@ -18,6 +18,7 @@ pub(crate) struct Preferences {
 #[derive(Clone, Debug)]
 pub(crate) struct Record {
     pub id: String,
+    pub pages: Vec<String>,
     pub preference: PanelPreference,
 }
 
@@ -68,6 +69,7 @@ impl Preferences {
             .map_err(|error| unsupported(&path("thickness"), &error.to_string()))?;
         self.records[edge.index()] = Some(Record {
             id: id.into(),
+            pages: panel.pages.clone(),
             preference,
         });
         Ok(())

@@ -45,6 +45,8 @@ decor = { workspace = true }
 screencopy = { workspace = true }
 
 [dev-dependencies]
+settings.workspace = true
+settingsd = { path = "../../../../services/settingsd" }
 inputd-core.workspace = true
 tempfile.workspace = true
 motion.workspace = true

@@ -624,12 +624,16 @@ tools/prefs_panel_check.mix. Desktop visual acceptance remains separate.
 
 ### Panel authority and accessibility policy (review follow-up)
 
-Direct settingsd writes to every shell.panels.top.* key are retired and
+Direct settingsd writes to the legacy shell.panels.top.* control keys are retired and
 refused with retired_key, including null changes. The catalogue marks the
 top capture inactive and names the scene commands. Historical values remain
 readable for migration/downgrade; targeted resets and null changes are also
 refused, so they cannot be mistaken for panel commands. Preferences keeps two action
 aliases, enabled and edge: these operate through scenes, never settingsd.
+
+The later `shell.panels.top.pages` key is an explicit exception: Arrange
+persists page order through `shell.panel.order` and settingsd. Prefs does not
+offer page ordering. Existing top control aliases still use scenes.
 They share core.admitted state, class and type/enum checks with stored
 settings. Their scene schema replaces settingsd mutation validation and CAS,
 because settingsd cannot admit or fence a scene mutation. Busy scene writes

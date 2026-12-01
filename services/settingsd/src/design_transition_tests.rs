@@ -303,7 +303,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
         assert_eq!(
             (next.registry_version, next.interpretation_revision),
-            (3, 2)
+            (registry::REGISTRY_VERSION, 2)
         );
         assert_eq!(
             next.values["appearance.source"],
