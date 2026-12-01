@@ -961,7 +961,7 @@ mod tests {
             &db.conn,
             "sender@example.org",
             &["remote@example.net".into()],
-            [1; 32],
+            mds::BlobHash([1; 32]),
         )
         .await?;
         let mut cmd = IncomingCommand {

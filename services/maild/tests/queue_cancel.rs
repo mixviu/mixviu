@@ -18,7 +18,7 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
         &db.conn,
         "sender@example.org",
         &["remote@example.net".into()],
-        [1; 32],
+        mds::BlobHash([1; 32]),
         uuid::Uuid::new_v4(),
     )
     .await?;
