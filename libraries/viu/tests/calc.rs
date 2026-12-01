@@ -23,7 +23,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
     let source = std::fs::read_to_string(root.join("scene.mix")).unwrap();
     let initial = first.model.unwrap();
     let mut document = scene::parse(&source).unwrap();
-    document.model = initial.clone();
+    document.model = Some(initial.clone());
     assert!(scene::lint(&document).is_empty(), "{:?}", scene::lint(&document));
     let mut view = SceneView::with_model(&source, initial).unwrap();
     let mut call = |command: &str, args: Value| {
