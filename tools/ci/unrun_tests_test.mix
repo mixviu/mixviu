@@ -33,6 +33,8 @@ verify(len($u.selectors("ci", 'glob("extra/*_test.mix")', $rules)) == 1, "new un
 verify(len($u.selectors("ci", 'glob("extra/*-test.mix")', $rules)) == 1, "new hyphen selector fails")
 verify(len($u.selectors("ci", $rules[0].expression .. '; glob("extra/*-test.mix")', $rules)) == 1, "second call cannot hide behind declared call")
 verify(len($u.selectors("ci", "glob(\n  \"extra/*-test.mix\"\n)", $rules)) == 1, "multiline selector fails")
+verify(len($u.selectors("ci", 'glob(path_join(dirname(script_path()), "tests/*_test.mix"))', $rules)) == 1, "nested selector fails")
+verify(len($u.selectors("ci", 'glob("tests/paren)_test.mix")', $rules)) == 1, "quoted parenthesis is not call end")
 verify(len($u.selectors("data", 'glob($copy.."/**/*.mix")', $rules)) == 0, "media data glob ignored")
 verify(len($u.selectors("data", read_file("tools/media_bench/episode_support.mix"), $rules)) == 0, "real media helper ignored")
 verify(not $u.candidate("a/tests/fixtures/one.mix", "print(1)"), "fixtures excluded")
