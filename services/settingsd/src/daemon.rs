@@ -4,6 +4,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use clap::{Parser, Subcommand};
 use settings::Binding;
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -44,6 +45,7 @@ impl Profile {
 enum Command {
     /// Inspect without opening or changing files. Exit: ready=0,
     /// needs_open=2, fenced=3, missing=4 (other errors=1).
+    /// Help/version exit 0; prechecks must never pass those flags.
     Status {
         #[command(flatten)]
         profile: Profile,
@@ -118,15 +120,26 @@ pub fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .try_init();
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = if error.use_stderr() { 1 } else { 0 };
+            error.print()?;
+            std::process::exit(code);
+        }
+    };
+    match cli.command {
         Command::Status { profile, json } => {
             let (root, binding) = profile.resolve()?;
             let report = crate::store::status::inspect(&root, &binding)?;
-            if json {
-                println!("{report}");
+            let output = if json {
+                report.to_string()
             } else {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            }
+                serde_json::to_string_pretty(&report)?
+            };
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{output}")?;
+            stdout.flush()?;
             std::process::exit(crate::store::status::exit_code(&report));
         }
         Command::Init(profile) => {

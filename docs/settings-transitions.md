@@ -245,7 +245,11 @@ profile. It reports `binary` versions, `primary` and `backup` records (presence,
 versions, identity, `content_check`, `can_open`, and any error), and a top-level
 `verdict` for the primary. Exit codes are **0 ready**, **2 needs_open** (migration
 on open), **3 fenced** (unsupported or invalid), **4 missing**; invocation or
-directory access errors exit 1. Legacy unsealed version fields are null.
+directory access errors exit 1, as do output failures and unknown verdicts.
+The root must exist: a nonexistent root is an access error (1), while an
+existing root without a primary is `missing` (4). Help and version requests
+exit 0 without inspecting a profile; a precheck must never pass `--help`,
+`-h`, `--version` or `-V`. Legacy unsealed version fields are null.
 A missing primary stays missing even with a valid backup. Each record's
 `can_open` describes its contents independently, without writer availability or
 recovery; an invalid primary is fenced rather than promising backup recovery.

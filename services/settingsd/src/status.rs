@@ -8,21 +8,19 @@ pub fn exit_code(report: &Value) -> i32 {
     match report["verdict"].as_str() {
         Some("ready") => 0,
         Some("needs_open") => 2,
+        Some("fenced") => 3,
         Some("missing") => 4,
-        _ => 3,
+        _ => 1,
     }
 }
 
 /// Inspect primary and backup independently. A missing primary is never
 /// considered ready merely because recovery material is available.
 pub fn inspect(root: &Path, binding: &Binding) -> anyhow::Result<Value> {
-    let directory = match open_directory(root) {
-        Ok(directory) => Some(directory),
-        Err(e) if not_found(&e) => None,
-        Err(e) => return Err(e),
-    };
-    let primary = record(directory.as_ref(), PRIMARY, binding);
-    let backup = record(directory.as_ref(), BACKUP, binding);
+    let directory = open_directory(root)
+        .map_err(|e| anyhow::anyhow!("cannot access profile root {}: {e}", root.display()))?;
+    let primary = record(&directory, PRIMARY, binding);
+    let backup = record(&directory, BACKUP, binding);
     Ok(json!({
         "binary": {"format": FORMAT,
             "interpretation_revision": crate::design_transition::revision(),
@@ -36,14 +34,11 @@ fn not_found(e: &anyhow::Error) -> bool {
         .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
-fn record(directory: Option<&File>, name: &str, binding: &Binding) -> Value {
+fn record(directory: &File, name: &str, binding: &Binding) -> Value {
     let mut report = json!({"present": false, "format": null,
         "interpretation_revision": null, "registry_version": null,
         "binding": null, "incarnation": null, "revision": null,
         "content_check": null, "can_open": false, "verdict": "missing"});
-    let Some(directory) = directory else {
-        return report;
-    };
     let file = match open_in(directory, name, libc::O_RDONLY) {
         Ok(file) => file,
         Err(e) if not_found(&e) => return report,
@@ -103,10 +98,15 @@ mod tests {
             .unwrap()
             .map(|entry| {
                 let path = entry.unwrap().path();
-                let metadata = std::fs::metadata(&path).unwrap();
+                let metadata = std::fs::symlink_metadata(&path).unwrap();
+                let bytes = if metadata.is_symlink() {
+                    std::fs::read_link(&path).unwrap().as_os_str().as_encoded_bytes().to_vec()
+                } else {
+                    std::fs::read(&path).unwrap()
+                };
                 (
                     path.clone(),
-                    (std::fs::read(path).unwrap(), metadata.modified().unwrap()),
+                    (bytes, metadata.modified().unwrap()),
                 )
             })
             .collect()
@@ -114,12 +114,15 @@ mod tests {
 
     fn prove(root: &Path, binding: &Binding, verdict: &str, code: i32) -> Value {
         let before = snapshot(root);
+        let root_mtime = std::fs::metadata(root).unwrap().modified().unwrap();
         let report = inspect(root, binding).unwrap();
         assert_eq!(
             snapshot(root),
             before,
             "status changed file set, bytes or mtime"
         );
+        assert_eq!(std::fs::metadata(root).unwrap().modified().unwrap(), root_mtime,
+            "status changed root directory mtime");
         assert!(!root.join(LOCK).exists(), "status created writer.lock");
         assert_eq!(report["verdict"], verdict, "{report}");
         assert_eq!(exit_code(&report), code);
@@ -181,5 +184,37 @@ mod tests {
         write(&accepted);
         let report = prove(root, &binding, "fenced", 3);
         assert_eq!(report["primary"]["content_check"], false);
+    }
+
+    #[test]
+    fn status_invalid_records_and_backup_are_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let accepted = crate::test_design::fixture();
+        let binding = &accepted.binding;
+        let primary = root.join(PRIMARY);
+        let target = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(target.path(), encode(&accepted).unwrap()).unwrap();
+        let target_before = (std::fs::read(target.path()).unwrap(), target.as_file().metadata().unwrap().modified().unwrap());
+        std::os::unix::fs::symlink(target.path(), &primary).unwrap();
+        let report = prove(root, binding, "fenced", 3);
+        assert_eq!(report["primary"]["format"], Value::Null, "symlink must not be followed");
+        assert_eq!((std::fs::read(target.path()).unwrap(), target.as_file().metadata().unwrap().modified().unwrap()), target_before);
+        std::fs::remove_file(&primary).unwrap();
+        std::fs::write(&primary, vec![b' '; MAX_STORE_BYTES as usize + 1]).unwrap();
+        let report = prove(root, binding, "fenced", 3);
+        assert!(report["primary"]["error"].as_str().unwrap().contains("limit exceeded"));
+        std::fs::write(&primary, [0xff]).unwrap();
+        let report = prove(root, binding, "fenced", 3);
+        assert!(report["primary"]["error"].as_str().unwrap().contains("utf-8"));
+        std::fs::write(&primary, encode(&accepted).unwrap()).unwrap();
+        std::fs::write(root.join(BACKUP), "broken").unwrap();
+        let report = prove(root, binding, "ready", 0);
+        assert_eq!(report["backup"]["present"], true);
+        assert_eq!(report["backup"]["verdict"], "fenced");
+        assert_eq!(report["backup"]["can_open"], false);
+        assert!(report["backup"]["error"].is_string());
+        assert_eq!(exit_code(&json!({"verdict":"unknown"})), 1);
+        assert_eq!(exit_code(&json!({})), 1);
     }
 }
