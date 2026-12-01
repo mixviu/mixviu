@@ -526,6 +526,16 @@ The host embeds that data file; the loader reads its installed copy from the
 scene share. Both validate required field types, selected-page membership,
 output identity and integer revisions.
 
+The loader ends popup ownership before restoring its baseline with
+`shell.panel.popup.end {edge, output?, generation, revision}`. The host refuses
+an unequal generation or revision with `STALE_PANEL_SNAPSHOT` and no effects.
+An accepted end queues native keyboard release even when the baseline remains
+pinned or docked and mapped. It sets the edge's `autofocus_allowed` to false;
+reveal autofocus must honour that flag through baseline page restoration.
+An explicit user open sends `shell.panel.page.set {id, edge, activate:true}`
+to rearm autofocus, even when the page is unchanged. Restoration omits
+`activate`, so it cannot rearm the baseline by selecting a page.
+
 `shell.props.get` and `shell.panel.state` describe one resolved output, with
 panels keyed by edge. An explicit `output` accepts a compositor stable id or
 Wayland name. Without it, the compositor's default output wins; if none is

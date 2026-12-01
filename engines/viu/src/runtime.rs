@@ -228,7 +228,7 @@ impl LayerProgram for Program {
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
         if !state.contexts.contains_key(&key) {
-            state.contexts.insert(key, ctx.clone());
+            state.contexts.insert(key.clone(), ctx.clone());
             let _ = self
                 .send
                 .send(Outgoing::Register(output.into(), self.edge.clone()));

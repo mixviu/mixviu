@@ -183,8 +183,13 @@ fn run_case(case: &str) {
     let mut windows = None;
     let until = Instant::now() + Duration::from_secs(150);
     let status = loop {
-        if case == "popup-end" && native.is_none() && harness.root.path().join("native-needed").exists() {
-            let bus: serde_json::Value = serde_json::from_slice(&fs::read(harness.root.path().join("bus.json")).unwrap()).unwrap();
+        if case == "popup-end"
+            && native.is_none()
+            && harness.root.path().join("native-needed").exists()
+        {
+            let bus: serde_json::Value =
+                serde_json::from_slice(&fs::read(harness.root.path().join("bus.json")).unwrap())
+                    .unwrap();
             let url = format!("unix://{}/run/noded/bus.sock", bus["dir"].as_str().unwrap());
             let process = super::process::spawn_transitions("popup-end", &url);
             let control = process.control.as_ref().unwrap();
@@ -193,13 +198,25 @@ fn run_case(case: &str) {
             control.recv(&mut ack).unwrap();
             assert_eq!(ack, *b"A");
             let socket = process.root.join("wayland-headless-test");
-            let mut prior = super::pattern::Pattern::named(std::os::unix::net::UnixStream::connect(&socket).unwrap(), "popup-prior", false);
+            let mut prior = super::pattern::Pattern::named(
+                std::os::unix::net::UnixStream::connect(&socket).unwrap(),
+                "popup-prior",
+                false,
+            );
             prior.wait_callback(0);
             prior.allow_resize();
-            let mut top = super::pattern::Pattern::named(std::os::unix::net::UnixStream::connect(&socket).unwrap(), "popup-top", false);
+            let mut top = super::pattern::Pattern::named(
+                std::os::unix::net::UnixStream::connect(&socket).unwrap(),
+                "popup-top",
+                false,
+            );
             top.wait_callback(0);
             top.allow_resize();
-            fs::write(harness.root.path().join("native.json"), serde_json::to_vec(&serde_json::json!({"runtime":process.root})).unwrap()).unwrap();
+            fs::write(
+                harness.root.path().join("native.json"),
+                serde_json::to_vec(&serde_json::json!({"runtime":process.root})).unwrap(),
+            )
+            .unwrap();
             windows = Some((prior, top));
             native = Some(process);
         }
