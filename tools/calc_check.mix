@@ -22,14 +22,17 @@ if deep_eq(args(),["fmt"]) then
   exit(0)
 end
 checked(["cargo","build","--locked","-p","mixd"])
+checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+$meta=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1","--locked"]))
+$bin=$meta.target_directory.."/debug"
+$check_mix=$bin.."/mix"
 worker_fmt()
-for $f in ["app.mix","actions.mix","model.mix","core.mix","core-test.mix","bus-test.mix","scene.mix"] checked(["/opt/mix/bin/mix","lint","apps/calc/"..$f]) end
-checked(["/opt/mix/bin/mix","apps/calc/core-test.mix"],5)
-checked(["/opt/mix/bin/mix","apps/calc/bus-test.mix"],5)
+for $f in ["app.mix","actions.mix","model.mix","core.mix","core-test.mix","bus-test.mix","scene.mix"] checked([$check_mix,"lint","apps/calc/"..$f]) end
+checked([$check_mix,"apps/calc/core-test.mix"],5)
+checked([$check_mix,"apps/calc/bus-test.mix"],5)
 checked(["cargo","test","--locked","-p","scene"])
 checked(["cargo","test","--locked","-p","lib-viu","--lib","input::tests::owner_text_is_opt_in_and_keeps_native_order_and_modifiers","--","--nocapture"])
 checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","--","--nocapture"])
 checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"])
 checked(["cargo","build","--locked","-p","noded","-p","settingsd"])
-$meta=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1","--locked"]))
-checked(["/opt/mix/bin/mix","tools/mix_services_test.mix","--mix","/opt/mix/bin/mix","--bin",$meta.target_directory.."/debug","--service","scenes"])
+checked([$check_mix,"tools/mix_services_test.mix","--mix",$check_mix,"--bin",$bin,"--service","scenes"])
