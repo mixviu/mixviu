@@ -205,7 +205,7 @@ Since 0.29.0 every builtin carries a structured contract — per-argument names/
   read_file       Read entire file contents as string
   fs_watch        Register Linux inotify watch; returns evaluator-owned opaque handle. Delivers fs.changed via $event.args; bounded, overflow requires rescan; no polling fallback
   fs_unwatch      Cancel watch and pending changes; wake fs_wait with FS_WATCH_CANCELLED
-  fs_wait         Suspend until a filesystem batch; cancellation-safe; refused in serve and expression modes
+  fs_wait         Suspend until a filesystem batch or optional positive finite timeout in seconds; returns timed_out (empty batch on timeout); cancellation-safe; refused in serve and expression modes
   dir_open        Open a retained native directory root; evaluator-owned numeric handle. Refuses symlink components. Linux openat2 required; no fallback (v0.108.0)
   dir_rename      Move a regular file or directory between relative paths beneath a retained root, atomically refusing overwrite. Landlock ABI 2 and erratum 3 required. Refuses symlink sources and escaping parents. Root pathname checked before operation; retained inode remains the containment boundary during concurrent root moves (v0.108.0)
   dir_close       Close an evaluator-owned retained directory root; invalid or closed handles raise (v0.108.0)
