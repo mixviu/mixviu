@@ -1489,6 +1489,14 @@ mod lane_a_tests {
                 runtime.set(::props::RecordKey::collection(crate::props::domains::namespace_name(), "example.org"), value, ::props::SetOpts { expected_version: Some(::props::Version::zero()), merge: ::props::MergeMode::Replace, actor: ::props::Actor::service("test")?, cause: None, ts_ms: 0 }).await?;
                 let mut v = verify();
                 assert_eq!(enforce_own_dmarc(&runtime, &external, raw, &v).await.is_err(), mode == "enforce" && subdomains);
+                let calls = std::sync::atomic::AtomicUsize::new(0);
+                let preflight = token_spf_preflight(&runtime, &external, "other@example.com", "peer.example.com", raw, || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(v.clone())
+                }).await;
+                let enforced = mode == "enforce" && subdomains;
+                assert_eq!(preflight.is_err(), enforced);
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), usize::from(enforced));
                 assert_eq!(enforce_own_dmarc(&runtime, &external, b"From: a@example.org\r\n\r\nx", &v).await.is_err(), mode == "enforce");
                 enforce_own_dmarc(&runtime, &local("a@example.org"), raw, &v).await?;
                 v.dmarc.outcome = DmarcOutcome::Pass;
