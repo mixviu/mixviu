@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Real runtime and queue worker: authoritative recipients never reach the MX.
+use maild::{config::Config, runtime::{RuntimeOpts, build_runtime}, mailstore::MailStore, smtp::queue};
+use props::{Actor, MergeMode, RecordKey, SetOpts, Version};
+use std::time::Duration;
+
+#[tokio::test]
+async fn unknown_authoritative_recipient_bounces_without_mx() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mx = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let cfg = Config {
+        hostname: "mail.example.org".into(),
+        database_path: tmp.path().join("mail.db").display().to_string(),
+        blob_dir: tmp.path().join("blobs").display().to_string(),
+        mds_dir: tmp.path().join("mds").display().to_string(),
+        spam_db_dir: Some(tmp.path().join("spam").display().to_string()),
+        rule_stats_dir: Some(tmp.path().join("rules").display().to_string()),
+        smtp_inbound: None,
+        smtp_smtps: None,
+        imap_imaps: None,
+        spam_enabled: Some(false),
+        ..Config::default()
+    };
+    let built = build_runtime(&cfg, RuntimeOpts {
+        enable_bus: false,
+        disable_outbound_delivery: false,
+        test_mx_overrides: [("example.org".into(), mx.local_addr()?)].into(),
+    }).await?;
+    built.app_state.domains_runtime.set(
+        RecordKey::collection(maild::props::domains::namespace_name(), "example.org"),
+        maild::props::domains::defaults_value("example.org"),
+        SetOpts {
+            expected_version: Some(Version::zero()),
+            merge: MergeMode::Replace,
+            actor: Actor::service("queue-test")?,
+            cause: None,
+            ts_ms: 0,
+        },
+    ).await?;
+    let hash = built.app_state.mailstore.put_blob(b"From: sender@example.net\r\n\r\nbody")?;
+    let id = queue::enqueue_submission(&built.app_state.db.conn, "", &["unknown@example.org".into()], hash, uuid::Uuid::new_v4()).await?;
+    let outcome = async {
+        loop {
+            let result: (String, Option<String>) = built.app_state.db.conn.lock().unwrap().query_row(
+                "SELECT status,last_reply FROM smtp_delivery WHERE queue_id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?)))?;
+            if result.0 == "bounced" {
+                assert!(result.1.unwrap().contains("550 5.1.1"));
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        _ = mx.accept() => panic!("authoritative recipient reached MX"),
+        result = tokio::time::timeout(Duration::from_secs(45), outcome) => result??,
+    }
+    assert!(queue::pending(&built.app_state.db.conn, id).await?.is_empty());
+    Ok(())
+}
