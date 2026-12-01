@@ -151,14 +151,19 @@ pub fn up(_loop: &mut Loop, id: i32, time: u32) {
     let Some(touch) = _loop.state.seat.seat.get_touch() else {
         return;
     };
+    let focus = touch.current_focus(slot(id));
+    let serial = SERIAL_COUNTER.next_serial();
     touch.up(
         &mut _loop.state,
         &UpEvent {
             slot: slot(id),
-            serial: SERIAL_COUNTER.next_serial(),
+            serial,
             time,
         },
     );
+    if let Some((surface, _)) = focus {
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
 }
 
 /// End of an input batch — flush queued down/motion/up to the client.
