@@ -1280,7 +1280,7 @@ impl CompEngine for Engine<'_> {
                 });
             }
             LongOp::CaptureFrame(spec) => {
-                policy_host::capture::start(self.lp, spec, admitted, move |answer| {
+                policy_host::capture::frame(self.lp, spec, admitted, move |answer| {
                     reply.send(answer)
                 });
             }

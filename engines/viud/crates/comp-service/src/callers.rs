@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 
-//! Bounded, audit-only caller inventory. Never retains payloads or headers.
+//! Bounded caller inventory and capture refusal counts. No payloads or headers.
 use bus::SupervisedDelivery;
 use comp_model::catalogue::{all_commands, command_class};
 use serde_json::{Value, json};
@@ -13,12 +13,18 @@ const RECENT: usize = 128;
 pub struct CallerAudit {
     total: u64,
     legacy: u64,
+    capture_refusals: BTreeMap<&'static str, u64>,
     classes: BTreeMap<&'static str, u64>,
     commands: BTreeMap<&'static str, u64>,
     recent: VecDeque<Value>,
 }
 
 impl CallerAudit {
+    pub fn capture_refused(&mut self, refusal: crate::capture_admission::Refusal) {
+        let counter = self.capture_refusals.entry(refusal.as_str()).or_default();
+        *counter = counter.saturating_add(1);
+    }
+
     pub fn record(&mut self, delivery: &SupervisedDelivery) {
         let command = delivery.command();
         if command.is_topic_delivery() {
@@ -57,6 +63,9 @@ impl CallerAudit {
 
     pub fn snapshot(&self, protected_recipient: bool) -> Value {
         json!({"mode": "observe", "protected_recipient": protected_recipient,
+            "capture_admission": "enforce", "capture_refusals": {
+                "caller_unverified": self.capture_refusals.get("caller_unverified").copied().unwrap_or(0),
+                "caller_uid": self.capture_refusals.get("caller_uid").copied().unwrap_or(0)},
             "total": self.total, "legacy": self.legacy, "classes": self.classes,
             "commands": self.commands, "recent_capacity": RECENT, "recent": self.recent})
     }

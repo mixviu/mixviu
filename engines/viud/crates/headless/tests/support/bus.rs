@@ -60,7 +60,7 @@ impl Bus {
         let owner = owned_bus::OwnedBus::start(label);
         Self {
             root: owner.root.clone(),
-            url: owner.url.clone(),
+            url: format!("unix://{}", owner.root.join("run/noded/bus.sock").display()),
             _owner: owner,
         }
     }

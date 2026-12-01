@@ -81,7 +81,7 @@ on its own 30 Hz clock. A quiet output produces repeats without rendering or
 reading pixels; motion wakeups exist only while a run is active.
 
 `comp.callers` is a read-only Bus command with no required arguments, roles or
-grants. Step 1 observes calls and refuses none on identity grounds. Existing
+grants. Capture admission is enforced; other classes remain observed. Existing
 argument validation and capacity limits still apply.
 
 The recipient prefers the existing verified Unix native-session profile. One
@@ -324,3 +324,21 @@ Human pointer movement cancels pointer and window geometry runs, including
 combined geometry/visual runs. Visual-only runs continue when the human pointer
 moves. Explicit hide holds the last presented visual sample for a later show;
 placement after expiry first persists the run's endpoints.
+
+## Capture admission
+
+`comp.capture.frame` and `comp.record.start|marker|stop` require a protected
+recipient and a broker-verified LocalUnix or SessionBound principal with the
+same uid as viud. Missing principals and TCP recipients return
+`caller_unverified`; other uids (including root) return `caller_uid`. A TCP
+fallback disables all capture and logs a warning. Connection options remain
+unchanged. `comp.record.status` and `comp.callers` remain Read.
+
+`comp.callers` reports `capture_admission: enforce` and `capture_refusals`
+counts for both refusal reasons. Each Capture call logs uid, pid, command
+and verdict, without payloads or paths. Screenshot requests while locked
+return `locked`; recording retains its existing black frames.
+
+This blocks unverified and cross-uid capture. It does not separate the taskbar
+from other same-uid processes until step 2 defines roles and grants. Window,
+output, thumbnail and recording paths use the same rule.

@@ -36,6 +36,72 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn capture_admission_native_and_tcp() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-admission");
+    let mut process = process::spawn(1, None, "capture-admission", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut p);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_admission"], "enforce");
+    assert_eq!(audit["protected_recipient"], true);
+    for (name, target_args) in [
+        ("output", json!({"output":"headless-0"})),
+        ("window", json!({"window":target(&row)})),
+        ("thumbnail", json!({"window":target(&row),"format":"png"})),
+    ] {
+        let path = process.root.join(format!("{name}.png"));
+        let mut args = target_args;
+        args["path"] = json!(path);
+        bus.call("comp.capture.frame", args);
+        assert!(fs::metadata(path).unwrap().len() > 0);
+    }
+    let path = process.root.join("native.vfl");
+    let start = bus.call("comp.record.start", json!({"request_id":"native", "path":path,
+        "target":{"output":"headless-0"},"max_seconds":10}));
+    let session = start["session"].clone();
+    // Every negative command has valid arguments: removing admission must
+    // reach capture/recording, rather than merely fail argument validation.
+    let denied_frame = process.root.join("denied.png");
+    let denied_record = process.root.join("denied.vfl");
+    for (command, args) in [
+        ("comp.capture.frame", json!({"output":"headless-0","path":denied_frame})),
+        ("comp.record.marker", json!({"session":session,"label":"denied"})),
+        ("comp.record.stop", json!({"session":session})),
+        ("comp.record.start", json!({"request_id":"denied","path":denied_record,
+            "target":{"output":"headless-0"},"max_seconds":10})),
+    ] {
+        let output = helper("call", &bus.root, &[command, &args.to_string()], Some(&bus._owner.url));
+        assert!(output.status.success());
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["rc"], 10, "{command}: {reply}");
+        let body: Value = serde_json::from_str(reply["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"], "caller_unverified", "{command}: {body}");
+    }
+    assert!(!denied_frame.exists());
+    assert!(!denied_record.exists());
+    let output = helper("call", &bus.root, &["comp.info", "{}"], Some(&bus._owner.url));
+    assert!(output.status.success());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["rc"], 0);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+    assert_eq!(audit["capture_refusals"]["caller_uid"], 0);
+    bus.call("comp.record.marker", json!({"session":session,"label":"native"}));
+    bus.call("comp.record.stop", json!({"session":session}));
+    assert!(fs::metadata(path).unwrap().len() > 0);
+    let _lock = p.lock_session();
+    let locked_path = process.root.join("locked.png");
+    let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
+    assert_eq!(refusal["error"], "locked");
+    assert!(!locked_path.exists());
+}
+
+#[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
     if !process::record_available() {
         return;
@@ -263,7 +329,7 @@ impl Bus {
         Self {
             _capture: capture,
             root: owner.root.clone(),
-            url: owner.url.clone(),
+            url: format!("unix://{}", owner.root.join("run/noded/bus.sock").display()),
             _owner: owner,
         }
     }
