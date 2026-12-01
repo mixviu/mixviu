@@ -605,7 +605,11 @@ mod queue_migration_tests {
     #[tokio::test]
     async fn populated_main_schema_gets_audit_and_index() -> anyhow::Result<()> {
         let tmp = tempfile::tempdir()?;
-        let db = super::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        let db = super::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
         {
             let conn = db.conn.lock().unwrap();
             // SCHEMA is byte-identical to main 11231135c6e8. The audit and
@@ -616,8 +620,14 @@ mod queue_migration_tests {
         db.migrate().await?;
         db.migrate().await?;
         let conn = db.conn.lock().unwrap();
-        assert_eq!(conn.query_row("SELECT id FROM smtp_queue",[],|r|r.get::<_,i64>(0))?,42);
-        conn.execute("INSERT INTO smtp_queue_audit(queue_id,actor,action) VALUES(42,'test','cancel')",[])?;
+        assert_eq!(
+            conn.query_row("SELECT id FROM smtp_queue", [], |r| r.get::<_, i64>(0))?,
+            42
+        );
+        conn.execute(
+            "INSERT INTO smtp_queue_audit(queue_id,actor,action) VALUES(42,'test','cancel')",
+            [],
+        )?;
         assert_eq!(conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_smtp_queue_audit_queue'",[],|r|r.get::<_,i64>(0))?,1);
         Ok(())
     }

@@ -33,7 +33,9 @@ pub async fn store(
         let sub_dir = blob_dir.join(&hash_clone[..2]).join(&hash_clone[2..4]);
         std::fs::create_dir_all(&sub_dir)?;
         let file_path = sub_dir.join(&hash_clone);
-        if !file_path.exists() { std::fs::write(file_path, &data)?; }
+        if !file_path.exists() {
+            std::fs::write(file_path, &data)?;
+        }
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         tx.execute(
