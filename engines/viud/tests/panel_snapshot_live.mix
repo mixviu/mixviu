@@ -154,7 +154,33 @@ fn output_context_case()
   check($rc != 0 and $refusal.error_code == "OUTPUT_NOT_READY", "bring here accepted unknown output")
   print("OUTPUT_CONTEXT_ARRIVED_AND_FORWARDED " .. $default)
   write_file($root .. "/context-window-stop", "done")
-  sleep(0.05)
+  $until = monotonic() + 10
+  while any(rpc("comp-headless", "comp.windows.list").windows, fn($w) = $w.id == $window.id)
+    check(monotonic() < $until, "owned window did not close before empty-output unplug")
+    sleep(0.025)
+  end
+  $before = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+  $primary = filter(keys($before), fn($id) = $before[$id].role == "layer" and $before[$id].mapped == true and $before[$id].output == $default)
+  check(len($primary) > 0, "unplug must retain a real default-output panel")
+  write_file($root .. "/remove-second-output", "remove")
+  $until = monotonic() + 10
+  while len(keys(rpc("comp-headless", "comp.props.get", {path:"outputs"}))) != 1
+    check(monotonic() < $until, "secondary output did not retire")
+    sleep(0.025)
+  end
+  $gone = false
+  while not $gone
+    check(monotonic() < $until, "unplug stranded a surface on the removed output")
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    $gone = not any(values($surfaces), fn($s) = $s.output == $second)
+    sleep(0.025)
+  end
+  check(all($primary, fn($id) = $surfaces[$id].mapped == true and $surfaces[$id].output == $default), "unplug disturbed default-output furniture")
+  check(rpc("shell", "shell.props.get", {output:$default}).panels.bottom.visible, "default panel lost content after unplug")
+  send shell shell.props.get body=json_encode({output:$second}) timeout=3
+  $refusal = type($result) == "string" ? json_parse($result) : $result
+  check($rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY", "host retained removed output")
+  print("EMPTY_SECOND_OUTPUT_UNPLUGGED_WITHOUT_STRANDED_SURFACES")
 end
 fn start_child($name, $argv)
   global $children
