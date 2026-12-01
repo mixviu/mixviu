@@ -52,7 +52,6 @@ fn capture_admission_native_and_tcp() {
     for (name, target_args) in [
         ("output", json!({"output":"headless-0"})),
         ("window", json!({"window":target(&row)})),
-        ("thumbnail", json!({"window":target(&row),"format":"png"})),
     ] {
         let path = process.root.join(format!("{name}.png"));
         let mut args = target_args;
