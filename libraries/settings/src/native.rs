@@ -350,7 +350,7 @@ mod tests {
         let values = registry::Values::from([("window.gaps".into(), serde_json::json!(8))]);
         let snapshot = Snapshot {
             schema: SCHEMA,
-        interpretation_revision: design::INTERPRETATION_REVISION,
+            interpretation_revision: design::INTERPRETATION_REVISION,
             binding: binding(),
             incarnation: "inc".into(),
             revision: Revision(1),

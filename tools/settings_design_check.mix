@@ -22,7 +22,7 @@ $lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check
 print($lint)
 if length($lint.diagnostics) > 0 then exit(1) end
 if contains(args(),"--lint-only") then
-  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design","-p","settings","-p","lib-viu","-p","viu"])
+  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design","-p","settings","-p","lib-viu","-p","viu","-p","decor"])
   exit(0)
 end
 if contains(args(),"--negative-only") then
@@ -93,6 +93,9 @@ if contains(args(),"--focused") or contains(args(),"--negative-only") then
   if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"downgrade total receipt cap violated") then exit(1) end
   print("DOWNGRADE_CAP_NEGATIVE_CONTROL_RC=0")
 else
+  if not contains(args(),"--compositor") then
+    checked(["cargo","clippy","--locked","--all-targets","-p","decor"])
+  end
   $argv=[realpath("target/debug/mix"),"tools/settings_defaults_check.mix"]
   for $argument in args() push($argv,$argument) end
   checked($argv)

@@ -107,7 +107,7 @@ mod tests {
     fn snapshot(rev: u64, incarnation: &str) -> Snapshot {
         Snapshot {
             schema: SCHEMA,
-        interpretation_revision: design::INTERPRETATION_REVISION,
+            interpretation_revision: design::INTERPRETATION_REVISION,
             binding: Binding {
                 instance: "test".into(),
                 profile: "default".into(),

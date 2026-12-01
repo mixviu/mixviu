@@ -23,9 +23,14 @@ fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_author
     let (root, _) = install(&record);
     let (writer, accepted) = Store::open(root.path(), &record.binding).unwrap();
     assert_ne!(accepted.effective_map, record.effective_map);
-    assert_ne!(accepted.effective_map, settings::resolve::values::resolve(&Values::new(), EMBEDDED_DEFAULT_SOURCE).unwrap());
+    assert_ne!(
+        accepted.effective_map,
+        settings::resolve::values::resolve(&Values::new(), EMBEDDED_DEFAULT_SOURCE).unwrap()
+    );
     let authority = crate::authority::Authority::new(writer, accepted.clone()).unwrap();
-    let current = settings::compact::decode(serde_json::to_value(authority.snapshot_v3().unwrap()).unwrap()).unwrap();
+    let current =
+        settings::compact::decode(serde_json::to_value(authority.snapshot_v3().unwrap()).unwrap())
+            .unwrap();
     assert_eq!(current.interpretation_revision, 1);
     let mut client = Consumer::for_shell(record.binding.clone()).unwrap();
     let subscribe = client.connected(1).unwrap();
@@ -42,30 +47,55 @@ fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_author
     let future = revision_two(|| {
         let (_, migrated) = Store::open(design_root.path(), &record.binding).unwrap();
         assert_eq!(migrated.interpretation_revision, 2);
-        let snapshot = crate::authority::snapshot(&migrated, migrated.effective_map.clone()).unwrap();
-        settings::compact::decode(serde_json::to_value(settings::compact::encode_values(&snapshot, &migrated.values).unwrap()).unwrap()).unwrap()
+        let snapshot =
+            crate::authority::snapshot(&migrated, migrated.effective_map.clone()).unwrap();
+        settings::compact::decode(
+            serde_json::to_value(
+                settings::compact::encode_values(&snapshot, &migrated.values).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
     });
-    assert!(future.effective.values().all(|e| e.design.non_text.contains_key("window_border")));
+    assert!(
+        future
+            .effective
+            .values()
+            .all(|e| e.design.non_text.contains_key("window_border"))
+    );
     assert!(client.observe(1, future).is_none());
     assert_eq!(client.applied(), Some(&current));
     assert!(client.retry_deadline().is_none());
-    assert_eq!(cache::load(cache_root.path(), &client).unwrap().snapshot(), &current);
+    assert_eq!(
+        cache::load(cache_root.path(), &client).unwrap().snapshot(),
+        &current
+    );
     let read = client.refresh().unwrap();
     client.complete(&read, Ok(Some(current.clone())));
     assert!(client.is_confirmed());
 
     let mirror_root = tempfile::tempdir().unwrap();
-    std::fs::write(mirror_root.path().join(crate::mirror::CACHE), encode(&stale).unwrap()).unwrap();
-    let (mirror, origin) = crate::mirror::open(mirror_root.path(), &record.binding, "example", || crate::mirror::Cache::of(&accepted, "example")).unwrap();
+    std::fs::write(
+        mirror_root.path().join(crate::mirror::CACHE),
+        encode(&stale).unwrap(),
+    )
+    .unwrap();
+    let (mirror, origin) =
+        crate::mirror::open(mirror_root.path(), &record.binding, "example", || {
+            crate::mirror::Cache::of(&accepted, "example")
+        })
+        .unwrap();
     assert!(matches!(origin, crate::mirror::Origin::Rebuilt { .. }));
     let mirrored = crate::authority::Authority::mirror(&mirror).unwrap();
     assert_eq!(mirrored.snapshot.effective, accepted.effective_map);
     let mut offline = Consumer::for_shell(record.binding.clone()).unwrap();
     let request = offline.fallback_request().unwrap();
-    let prepared = request.prepare(Some(candidate), |snapshot, _, _| {
-        assert_eq!(snapshot.effective, accepted.effective_map);
-        Ok(())
-    }).unwrap();
+    let prepared = request
+        .prepare(Some(candidate), |snapshot, _, _| {
+            assert_eq!(snapshot.effective, accepted.effective_map);
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(prepared.kind(), PresentationKind::Cached);
     assert!(offline.complete_fallback(&request, Ok(prepared)));
     assert!(offline.acknowledge(&offline.pending().unwrap().clone()));

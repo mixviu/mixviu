@@ -37,7 +37,10 @@ pub const MAX_OVERHEAD_BYTES: usize = 8 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct CompactSnapshot {
     pub schema: u32,
-    #[serde(default, skip_serializing_if = "crate::model::is_legacy_interpretation")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::is_legacy_interpretation"
+    )]
     pub interpretation_revision: u32,
     pub binding: Binding,
     pub incarnation: String,
@@ -267,7 +270,10 @@ pub const VALUES_SCHEMA: u32 = 3;
 #[serde(deny_unknown_fields)]
 pub struct ValuesSnapshot {
     pub schema: u32,
-    #[serde(default, skip_serializing_if = "crate::model::is_legacy_interpretation")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::is_legacy_interpretation"
+    )]
     pub interpretation_revision: u32,
     pub binding: Binding,
     pub incarnation: String,

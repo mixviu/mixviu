@@ -240,7 +240,7 @@ mod tests {
         let values = settings::migrate::migrate(&desktop).unwrap().values;
         let mut snapshot = Snapshot {
             schema: settings::SCHEMA,
-        interpretation_revision: settings::interpretation_revision(),
+            interpretation_revision: settings::interpretation_revision(),
             binding: settings::Binding {
                 instance: "test".into(),
                 profile: "test".into(),
@@ -267,7 +267,10 @@ mod tests {
         }
         for revision in [0, design::INTERPRETATION_REVISION + 1] {
             snapshot.interpretation_revision = revision;
-            assert_eq!(build(&snapshot).unwrap_err().code, "unsupported_interpretation");
+            assert_eq!(
+                build(&snapshot).unwrap_err().code,
+                "unsupported_interpretation"
+            );
         }
     }
 }

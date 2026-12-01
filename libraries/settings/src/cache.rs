@@ -320,7 +320,11 @@ pub fn load_for(directory: &Path, target: &Target) -> Result<Candidate, Diagnost
 
 #[cfg(test)]
 pub(crate) fn refused_save_for_test(good: &Save, snapshot: Snapshot) -> Save {
-    Save { serial: u64::MAX, snapshot: Arc::new(snapshot), ..good.clone() }
+    Save {
+        serial: u64::MAX,
+        snapshot: Arc::new(snapshot),
+        ..good.clone()
+    }
 }
 
 #[cfg(test)]
@@ -329,7 +333,11 @@ mod revision_tests {
     use crate::revision_tests::{at_revision, consumer, install, snapshot};
     #[test]
     fn interpretation_fingerprint_discards_other_revision_and_refetches() {
-        assert_ne!(interpretation_for(1), interpretation_for(2), "cache fingerprint omitted interpretation revision");
+        assert_ne!(
+            interpretation_for(1),
+            interpretation_for(2),
+            "cache fingerprint omitted interpretation revision"
+        );
         let directory = tempfile::tempdir().unwrap();
         let mut original = consumer();
         install(&mut original, snapshot(1));
@@ -338,9 +346,17 @@ mod revision_tests {
         drop(writer);
         at_revision(2, || {
             let mut state = consumer();
-            assert_eq!(load(directory.path(), &state).unwrap_err().code, "unsupported_cache");
+            assert_eq!(
+                load(directory.path(), &state).unwrap_err().code,
+                "unsupported_cache"
+            );
             let request = state.fallback_request().unwrap();
-            let prepared = request.prepare_with_cache(|| load(directory.path(), &state).map(Some), |_, _, _| Ok(())).unwrap();
+            let prepared = request
+                .prepare_with_cache(
+                    || load(directory.path(), &state).map(Some),
+                    |_, _, _| Ok(()),
+                )
+                .unwrap();
             assert_eq!(prepared.kind(), crate::fallback::PresentationKind::Embedded);
             assert!(state.complete_fallback(&request, Ok(prepared)));
             assert!(state.acknowledge(&state.pending().unwrap().clone()));

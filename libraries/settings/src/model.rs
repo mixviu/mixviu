@@ -489,8 +489,11 @@ impl Snapshot {
             return Err(Diagnostic::new(
                 "unsupported_interpretation",
                 "interpretation_revision",
-                format!("Snapshot interpretation {} differs from client {}",
-                    self.interpretation_revision, crate::interpretation_revision()),
+                format!(
+                    "Snapshot interpretation {} differs from client {}",
+                    self.interpretation_revision,
+                    crate::interpretation_revision()
+                ),
             ));
         }
         Ok(())
