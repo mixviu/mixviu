@@ -268,11 +268,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
         if let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId) {
-            if !layer_facts(lp, from).is_some_and(|(mapped, _)| mapped) {
-                lp.inner.comp.panels.keyboard_returns.remove(&from);
-            } else {
-                lp.inner.comp.panels.keyboard_returns.remove(&from);
-            }
+            lp.inner.comp.panels.keyboard_returns.remove(&from);
         }
         // OnDemand clicks also displace a window, without an explicit grant.
         // Ignore old enters overtaken by a release or another focus move.

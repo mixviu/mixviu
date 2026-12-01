@@ -202,9 +202,15 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         place_args(&top_row, json!({"raise":false})),
     );
     hover_panel(&bus, true);
+    let recreated_enters = owner.state.keyboard_enters;
     bus.call(
         "comp.input.pointer.button",
         json!({"seat":"human","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(
+        owner.state.keyboard_enters > recreated_enters,
+        "click missed recreated layer"
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
