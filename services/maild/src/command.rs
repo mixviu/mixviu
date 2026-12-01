@@ -657,7 +657,9 @@ async fn run_account_cli(action: AccountAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -1093,7 +1095,9 @@ async fn run_account_overrides_cli(action: AccountOverridesAction) -> Result<()>
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     // Render an override row from a `maild.props.get` response body.
@@ -1362,7 +1366,9 @@ async fn run_alias_cli(action: AliasAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     let replace = matches!(action, AliasAction::Set { .. });
@@ -1599,7 +1605,9 @@ async fn run_domain_cli(action: DomainAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -1915,7 +1923,9 @@ async fn run_tls_identity_cli(action: TlsIdentityAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -2038,7 +2048,9 @@ async fn run_engine_config_cli(action: EngineConfigAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -2101,7 +2113,9 @@ async fn run_dkim_cli(action: DkimAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     let (verb, body) = match action {
@@ -2219,7 +2233,9 @@ async fn run_inspection_verb_cli(
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::Error::new(BrokerUnavailable).context(format!("maild daemon not reachable via broker ({e}); start maild and noded first"))
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     let headers: BTreeMap<String, String> = BTreeMap::new();
@@ -3049,40 +3065,40 @@ pub async fn serve_jmap(
     app: axum::Router,
     tls: crate::bus::tls::TlsReloadState,
 ) -> Result<()> {
-                    // Use TLS if cert/key configured
-                    if tls.tls_slot.load_full().is_some() {
-                        tracing::info!("JMAP HTTPS enabled");
-                        loop {
-                            let (stream, _peer) = listener.accept().await?;
-                            let Some((_, config)) = crate::tls::current_tls_pair(
-                                &tls.tls_slot, &tls.tls_config_cache,
-                            ) else { continue };
-                            let acceptor = tokio_rustls::TlsAcceptor::from(config);
-                            let app = app.clone();
-                            tokio::spawn(async move {
-                                match acceptor.accept(stream).await {
-                                    Ok(tls_stream) => {
-                                        let io = hyper_util::rt::TokioIo::new(tls_stream);
-                                        let service =
-                                            hyper_util::service::TowerToHyperService::new(app);
-                                        if let Err(e) =
-                                            hyper_util::server::conn::auto::Builder::new(
-                                                hyper_util::rt::TokioExecutor::new(),
-                                            )
-                                            .serve_connection(io, service)
-                                            .await
-                                        {
-                                            tracing::debug!(error = %e, "HTTPS connection error");
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::debug!(error = %e, "TLS handshake failed");
-                                    }
-                                }
-                            });
+    // Use TLS if cert/key configured
+    if tls.tls_slot.load_full().is_some() {
+        tracing::info!("JMAP HTTPS enabled");
+        loop {
+            let (stream, _peer) = listener.accept().await?;
+            let Some((_, config)) =
+                crate::tls::current_tls_pair(&tls.tls_slot, &tls.tls_config_cache)
+            else {
+                continue;
+            };
+            let acceptor = tokio_rustls::TlsAcceptor::from(config);
+            let app = app.clone();
+            tokio::spawn(async move {
+                match acceptor.accept(stream).await {
+                    Ok(tls_stream) => {
+                        let io = hyper_util::rt::TokioIo::new(tls_stream);
+                        let service = hyper_util::service::TowerToHyperService::new(app);
+                        if let Err(e) = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
+                        .serve_connection(io, service)
+                        .await
+                        {
+                            tracing::debug!(error = %e, "HTTPS connection error");
                         }
-                    } else {
-                        axum::serve(listener, app).await?;
                     }
-                    Ok(())
+                    Err(e) => {
+                        tracing::debug!(error = %e, "TLS handshake failed");
+                    }
+                }
+            });
+        }
+    } else {
+        axum::serve(listener, app).await?;
+    }
+    Ok(())
 }

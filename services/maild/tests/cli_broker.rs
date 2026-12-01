@@ -8,6 +8,12 @@ fn unreachable_broker_has_distinct_exit_status() {
         .env_remove("MIX_SESSION_FD")
         .env_remove("MIX_NODED_URL")
         .stdin(std::process::Stdio::null())
-        .output().unwrap();
-    assert_eq!(output.status.code(), Some(69), "{}", String::from_utf8_lossy(&output.stderr));
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(69),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

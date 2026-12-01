@@ -2213,16 +2213,27 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
     let mut builder = mail_builder::MessageBuilder::new();
     for field in ["from", "to", "cc", "bcc", "replyTo"] {
         if let Some(value) = entry.get(field) {
-            let addresses = value.as_array().ok_or_else(invalid)?.iter().map(|a| {
-                let email = a["email"].as_str().filter(|s| !s.contains(['\r', '\n']))
-                    .ok_or_else(invalid)?;
-                let name = a["name"].as_str().unwrap_or("");
-                if name.contains(['\r', '\n']) { return Err(invalid()); }
-                Ok((name.to_owned(), email.to_owned()))
-            }).collect::<Result<Vec<_>>>()?;
+            let addresses = value
+                .as_array()
+                .ok_or_else(invalid)?
+                .iter()
+                .map(|a| {
+                    let email = a["email"]
+                        .as_str()
+                        .filter(|s| !s.contains(['\r', '\n']))
+                        .ok_or_else(invalid)?;
+                    let name = a["name"].as_str().unwrap_or("");
+                    if name.contains(['\r', '\n']) {
+                        return Err(invalid());
+                    }
+                    Ok((name.to_owned(), email.to_owned()))
+                })
+                .collect::<Result<Vec<_>>>()?;
             builder = match field {
-                "from" => builder.from(addresses), "to" => builder.to(addresses),
-                "cc" => builder.cc(addresses), "bcc" => builder.bcc(addresses),
+                "from" => builder.from(addresses),
+                "to" => builder.to(addresses),
+                "cc" => builder.cc(addresses),
+                "bcc" => builder.bcc(addresses),
                 _ => builder.reply_to(addresses),
             };
         }
@@ -2230,10 +2241,16 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
     builder = builder.subject(entry["subject"].as_str().unwrap_or("").to_owned());
     let mut has_body = false;
     for (field, mime) in [("textBody", "text/plain"), ("htmlBody", "text/html")] {
-        let Some(parts) = entry.get(field) else { continue };
+        let Some(parts) = entry.get(field) else {
+            continue;
+        };
         let parts = parts.as_array().ok_or_else(invalid)?;
-        if parts.is_empty() { continue; }
-        if parts.len() != 1 { return Err(invalid()); }
+        if parts.is_empty() {
+            continue;
+        }
+        if parts.len() != 1 {
+            return Err(invalid());
+        }
         let part = &parts[0];
         if part.get("type").is_some_and(|v| v.as_str() != Some(mime)) {
             return Err(invalid());
@@ -2241,7 +2258,11 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
         let id = part["partId"].as_str().ok_or_else(invalid)?;
         let value = values.get(id).ok_or_else(invalid)?;
         let text = value["value"].as_str().ok_or_else(invalid)?.to_owned();
-        builder = if field == "textBody" { builder.text_body(text) } else { builder.html_body(text) };
+        builder = if field == "textBody" {
+            builder.text_body(text)
+        } else {
+            builder.html_body(text)
+        };
         has_body = true;
     }
     if !has_body || entry.get("bodyStructure").is_some() || entry.get("attachments").is_some() {
@@ -2310,8 +2331,8 @@ async fn create_from_blob(
             Some(hash),
         )
     } else {
-        let blob_id_str = blob_id_str
-            .ok_or_else(|| anyhow::anyhow!("invalidProperties: blobId is required"))?;
+        let blob_id_str =
+            blob_id_str.ok_or_else(|| anyhow::anyhow!("invalidProperties: blobId is required"))?;
         let blob_id = blob_id_str
             .parse::<Uuid>()
             .map_err(|_| anyhow::anyhow!("invalidProperties: Invalid blobId"))?;
@@ -2921,7 +2942,10 @@ mod tests {
         );
         assert_eq!(obj["subject"], serde_json::json!("hello"));
         assert_eq!(obj["messageId"], serde_json::json!(["<m1@example.com>"]));
-        assert_eq!(obj["from"], serde_json::json!([{"name":null,"email":"alice@example.com"}]));
+        assert_eq!(
+            obj["from"],
+            serde_json::json!([{"name":null,"email":"alice@example.com"}])
+        );
         assert_eq!(obj["to"], serde_json::json!(["bob@example.com"]));
         // EmailEnvelope.date is unix-seconds (1_699_999_900 →
         // 2023-11-14 22:11:40Z); seconds form keeps the JMAP
@@ -3112,7 +3136,10 @@ mod tests {
         // break, not an accident.
         let v = record_to_jmap(&sample_record());
         let obj = v.as_object().unwrap();
-        assert_eq!(obj["from"], serde_json::json!([{"name":null,"email":"alice@example.com"}]));
+        assert_eq!(
+            obj["from"],
+            serde_json::json!([{"name":null,"email":"alice@example.com"}])
+        );
         assert_eq!(obj["to"], serde_json::json!(["bob@example.com"]));
         // sample_record's envelope has empty cc/bcc/reply_to.
         assert_eq!(obj["cc"], serde_json::json!([]));

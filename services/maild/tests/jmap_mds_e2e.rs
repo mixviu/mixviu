@@ -61,24 +61,54 @@ async fn https_reload_changes_certificate_without_rebinding() -> Result<()> {
     }
     std::fs::write(&cert_path, certs[0].cert.pem())?;
     std::fs::write(&key_path, certs[0].key_pair.serialize_pem())?;
-    let built = build_runtime(&cfg, RuntimeOpts { enable_bus:false, disable_outbound_delivery:true, ..Default::default() }).await?;
+    let built = build_runtime(
+        &cfg,
+        RuntimeOpts {
+            enable_bus: false,
+            disable_outbound_delivery: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
-    let task = tokio::spawn(maild::serve_jmap(listener, built.router.clone(), built.tls_state().clone()));
-    let connector = tokio_rustls::TlsConnector::from(Arc::new(rustls::ClientConfig::builder()
-        .with_root_certificates(roots).with_no_client_auth()));
+    let task = tokio::spawn(maild::serve_jmap(
+        listener,
+        built.router.clone(),
+        built.tls_state().clone(),
+    ));
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ));
     for (index, cert) in certs.iter().enumerate() {
         if index == 1 {
             std::fs::write(&cert_path, cert.cert.pem())?;
             std::fs::write(&key_path, cert.key_pair.serialize_pem())?;
-            let cmd = bus::native_client::IncomingCommand { generation:0, from:String::new(), command:"maild.tls.reload".into(), id:None,
-                args:Value::Null, body:String::new(), headers:BTreeMap::new() };
+            let cmd = bus::native_client::IncomingCommand {
+                generation: 0,
+                from: String::new(),
+                command: "maild.tls.reload".into(),
+                id: None,
+                args: Value::Null,
+                body: String::new(),
+                headers: BTreeMap::new(),
+            };
             let (rc, body) = maild::bus::tls::dispatch("reload", &cmd, built.tls_state()).await;
-            assert_eq!(rc,0,"{body}");
+            assert_eq!(rc, 0, "{body}");
         }
         let tcp = TcpStream::connect(addr).await?;
-        let stream = tokio::time::timeout(Duration::from_secs(10), connector.connect("mail.example.com".try_into()?,tcp)).await??;
-        assert_eq!(stream.get_ref().1.peer_certificates().unwrap()[0], *cert.cert.der(), "HTTPS must present the current certificate after reload");
+        let stream = tokio::time::timeout(
+            Duration::from_secs(10),
+            connector.connect("mail.example.com".try_into()?, tcp),
+        )
+        .await??;
+        assert_eq!(
+            stream.get_ref().1.peer_certificates().unwrap()[0],
+            *cert.cert.der(),
+            "HTTPS must present the current certificate after reload"
+        );
     }
     task.abort();
     Ok(())
@@ -88,31 +118,80 @@ async fn https_reload_changes_certificate_without_rebinding() -> Result<()> {
 async fn account_boundary_and_body_value_creation() -> Result<()> {
     let tmp = TempDir::new()?;
     let cfg = make_config(tmp.path());
-    let built = build_runtime(&cfg, RuntimeOpts { enable_bus:false, disable_outbound_delivery:true, ..Default::default() }).await?;
+    let built = build_runtime(
+        &cfg,
+        RuntimeOpts {
+            enable_bus: false,
+            disable_outbound_delivery: true,
+            ..Default::default()
+        },
+    )
+    .await?;
     create_account(&built, "alice@example.com", ACCOUNT_PASSWORD).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let base = format!("http://{}",listener.local_addr()?);
+    let base = format!("http://{}", listener.local_addr()?);
     let router = built.router.clone();
-    let task = tokio::spawn(async move { axum::serve(listener,router).await.unwrap() });
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::new();
-    let session:Value = client.get(format!("{base}/.well-known/jmap")).basic_auth("alice@example.com",Some(ACCOUNT_PASSWORD)).send().await?.json().await?;
-    let account = session["primaryAccounts"]["urn:ietf:params:jmap:mail"].as_str().unwrap();
-    for method in ["Email/get","Mailbox/get","Email/set","EmailSubmission/set","Identity/get","Thread/get"] {
+    let session: Value = client
+        .get(format!("{base}/.well-known/jmap"))
+        .basic_auth("alice@example.com", Some(ACCOUNT_PASSWORD))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let account = session["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        .as_str()
+        .unwrap();
+    for method in [
+        "Email/get",
+        "Mailbox/get",
+        "Email/set",
+        "EmailSubmission/set",
+        "Identity/get",
+        "Thread/get",
+    ] {
         let response:Value = client.post(format!("{base}/jmap")).basic_auth("alice@example.com",Some(ACCOUNT_PASSWORD))
             .json(&json!({"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[[method,{"accountId":"foreign"},"a"]]})).send().await?.json().await?;
-        assert_eq!(response["methodResponses"][0][1]["type"],"accountNotFound","{method}: {response}");
+        assert_eq!(
+            response["methodResponses"][0][1]["type"], "accountNotFound",
+            "{method}: {response}"
+        );
     }
-    let boxes = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Mailbox/get",json!({"accountId":account})).await?;
+    let boxes = jmap_call(
+        &client,
+        &base,
+        "alice@example.com",
+        ACCOUNT_PASSWORD,
+        "Mailbox/get",
+        json!({"accountId":account}),
+    )
+    .await?;
     let mailbox = boxes["list"][0]["id"].as_str().unwrap();
     let created = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/set",json!({"accountId":account,"create":{"draft":{
         "mailboxIds":{mailbox:true},"from":[{"email":"alice@example.com"}],"subject":"body values",
         "textBody":[{"partId":"text","type":"text/plain"}],"bodyValues":{"text":{"value":"hello body values"}}
     }}})).await?;
-    let id = created["created"]["draft"]["id"].as_str().ok_or_else(||anyhow!("{created}"))?;
-    let got = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/get",json!({"accountId":account,"ids":[id],"fetchTextBodyValues":true})).await?;
-    assert_eq!(got["list"][0]["from"][0]["email"],"alice@example.com");
+    let id = created["created"]["draft"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{created}"))?;
+    let got = jmap_call(
+        &client,
+        &base,
+        "alice@example.com",
+        ACCOUNT_PASSWORD,
+        "Email/get",
+        json!({"accountId":account,"ids":[id],"fetchTextBodyValues":true}),
+    )
+    .await?;
+    assert_eq!(got["list"][0]["from"][0]["email"], "alice@example.com");
     let part = got["list"][0]["textBody"][0]["partId"].as_str().unwrap();
-    assert!(got["list"][0]["bodyValues"][part]["value"].as_str().unwrap().contains("hello body values"));
+    assert!(
+        got["list"][0]["bodyValues"][part]["value"]
+            .as_str()
+            .unwrap()
+            .contains("hello body values")
+    );
     task.abort();
     Ok(())
 }
