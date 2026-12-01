@@ -124,8 +124,9 @@ may name a future revision; each PR bumps at most one revision.
 |---|---|
 | 1 | Bridge compiler, no design additions |
 | 2 | Add `<context>.design.non_text.window_border` in every context (#356) |
+| 3 | Add `<context>.design.colours.pairs.content` in every context (#358) |
 
-Revision 2 must not merge until the bridge SHA PR lands and every desk profile
+Revisions 2 and 3 must not merge until the bridge SHA PR lands and every desk profile
 is checked with `settingsd status` (#376). `BRIDGE_RELEASE` remains the marker
 until the separate bridge SHA PR records the shipped gold.
 
@@ -247,6 +248,15 @@ Its SHA-256 is `112cb1d4aa25572912f2fd92e86364bbe2bd55894455f966b0ddaf8807cda799
 This is fixture provenance, not a shipped gold SHA. The fixture verifies under
 current types and supplies historical, non-default output for the test design.
 Format-4/5 fixtures remain byte-immutable.
+
+`libraries/design/tests/fixtures/format6-revision2.conf.mix` is the native
+`Store::open` migration of that revision-1 fixture, encoded at revision-2 head
+`bea4d3cd820126e01a9a4c768a5bf603526e5d5d`. Its SHA-256 is
+`2f0371e64ba2465cef6ef7679e4e80b15d211274d341bd44e5b0c63d1fabe11b`.
+The 2→3 test verifies its seal and compares the real compiler output against
+its stored map, admitting only the content pair and keeping the input bytes.
+This is test fixture provenance, not a shipped gold or the bridge release.
+
 
 A declared transition cannot prove that the old map was correct under the old
 compiler. It proves that the sealed bytes/map are intact and their differences

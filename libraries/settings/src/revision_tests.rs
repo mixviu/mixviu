@@ -22,6 +22,11 @@ pub(super) fn at_revision<T>(revision: u32, body: impl FnOnce() -> T) -> T {
 pub(super) fn project_local(
     mut effective: BTreeMap<String, Effective>,
 ) -> BTreeMap<String, Effective> {
+    if interpretation_revision() < 3 {
+        for value in effective.values_mut() {
+            value.design.pairs.remove("content");
+        }
+    }
     if interpretation_revision() < 2 {
         for value in effective.values_mut() {
             value.design.non_text.remove("window_border");

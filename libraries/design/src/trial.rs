@@ -100,7 +100,7 @@ fn assert_oklch(actual: crate::OklchSource, expected: [f64; 3]) {
 fn embedded_default_source_compiles_to_revision_one() {
     let artifact = compile_trial();
     assert_eq!(artifact.revision(), crate::EMBEDDED_DEFAULT_REVISION);
-    assert_eq!(artifact.dictionary().colours.pairs.len(), 9);
+    assert_eq!(artifact.dictionary().colours.pairs.len(), 10);
     assert_eq!(artifact.dictionary().colours.non_text.len(), 4);
     assert_eq!(artifact.tables().button.len(), crate::BUTTON_CELL_COUNT);
     assert_eq!(
@@ -1869,8 +1869,8 @@ fn focus_ring_covers_every_reachable_cell_and_pins_revision_one_walks() {
             }
         }
     }
-    assert_eq!(measured, 108);
-    assert_eq!((zero, routine, above.len()), (84, 21, 3), "{above:?}");
+    assert_eq!(measured, 120);
+    assert_eq!((zero, routine, above.len()), (96, 21, 3), "{above:?}");
     for ((scheme, mode, pair, delta), expected) in above.iter().zip([
         ("ocean", "dark", "destructive", 0.342),
         ("stone", "dark", "destructive", 0.385),

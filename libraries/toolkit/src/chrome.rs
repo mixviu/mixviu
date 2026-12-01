@@ -99,6 +99,8 @@ palette!(
     card_border,
     tab_strip,
     field,
+    content,
+    content_text,
     field_border,
     hover,
     pressed,
@@ -194,6 +196,8 @@ impl Palette {
             card_border: v.window_stroke.color,
             tab_strip: v.faint_bg_color,
             field: v.extreme_bg_color,
+            content: v.extreme_bg_color,
+            content_text: text,
             field_border: w.inactive.bg_stroke.color,
             hover: w.hovered.weak_bg_fill,
             pressed: w.active.weak_bg_fill,
@@ -462,6 +466,9 @@ impl Chrome {
         let style = theme.style();
         let pairs = crate::style::pair_style(theme);
         let mut palette = Palette::from_visuals(&pairs.visuals);
+        let content = &theme.dictionary().colours.pairs["content"];
+        palette.content = colour(content.surface);
+        palette.content_text = colour(content.foreground);
         if style.widgets == Widgets::Chrome
             && let Some(roles) = &theme.dictionary().chrome
         {
@@ -715,6 +722,9 @@ mod tests {
     fn the_palette_speaks_the_design_vocabulary() {
         let mut ours: Vec<_> = Palette::ROLES.to_vec();
         let mut theirs: Vec<_> = design::family::chrome::ROLES.to_vec();
+        // The palette also projects the two halves of the document pair;
+        // they are resolved semantics, not authored chrome palette entries.
+        theirs.extend(["content", "content_text"]);
         ours.sort_unstable();
         theirs.sort_unstable();
         assert_eq!(ours, theirs);

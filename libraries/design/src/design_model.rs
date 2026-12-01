@@ -246,7 +246,7 @@ pub struct ValueProvenance {
 }
 
 /// Compiler interpretation of resolved roles; independent of applied revisions.
-pub const INTERPRETATION_REVISION: u32 = 2;
+pub const INTERPRETATION_REVISION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 /// In-memory compiler evidence, never serialised or deserialised. Persisted

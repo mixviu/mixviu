@@ -28,7 +28,7 @@ impl editor::palette::Theme for Theme<'_> {
         crate::appearance::colour(self.0.ctx(), role).unwrap_or_else(|| {
             let v = self.0.visuals();
             match role {
-                "field" => v.extreme_bg_color,
+                "content" => v.extreme_bg_color,
                 "text_dim" | "text_faint" | "palette.foreground.muted" => v.weak_text_color(),
                 "accent" | "palette.accent.hover" => v.selection.bg_fill,
                 "selection" => v.selection.bg_fill,
