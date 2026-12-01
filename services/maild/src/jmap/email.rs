@@ -2241,7 +2241,11 @@ fn known_properties(value: &serde_json::Value, allowed: &[&str], prefix: &str) -
             });
         }
     }
-    if refused.is_empty() { Ok(()) } else { Err(InvalidEmailProperty(refused).into()) }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(InvalidEmailProperty(refused).into())
+    }
 }
 
 fn optional_header<'a>(value: Option<&'a serde_json::Value>, property: &str) -> Result<&'a str> {
@@ -2485,7 +2489,11 @@ async fn create_from_blob(
 
     let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
     if entry.get("blobId").is_some() {
-        known_properties(entry, &["blobId", "mailboxIds", "keywords", "receivedAt"], "")?;
+        known_properties(
+            entry,
+            &["blobId", "mailboxIds", "keywords", "receivedAt"],
+            "",
+        )?;
         for property in ["bodyValues", "textBody", "htmlBody", "bodyStructure"] {
             if entry.get(property).is_some() {
                 return Err(invalid_property(property));
@@ -3238,7 +3246,12 @@ mod tests {
 
     #[test]
     fn composition_address_scope_and_header_lengths() {
-        for email in ["\"alice\"@example.com", "alice@[192.0.2.1]", "tëam@example.com", "alice@münich.example"] {
+        for email in [
+            "\"alice\"@example.com",
+            "alice@[192.0.2.1]",
+            "tëam@example.com",
+            "alice@münich.example",
+        ] {
             let mut entry = body_value_entry();
             entry["from"][0]["email"] = serde_json::json!(email);
             let error = classify_create_error(&compose_body_values(&entry).unwrap_err());
@@ -3246,21 +3259,49 @@ mod tests {
             assert_eq!(error["description"], "unsupported address form");
         }
         for (email, name, subject, property) in [
-            (format!("{}@example.com", "a".repeat(65)), "".to_owned(), "".to_owned(), "from/0/email"),
-            (format!("a@{}", "d".repeat(256)), "".to_owned(), "".to_owned(), "from/0/email"),
-            ("a@example.com".to_owned(), "n".repeat(201), "".to_owned(), "from/0/name"),
-            ("a@example.com".to_owned(), "".to_owned(), "s".repeat(201), "subject"),
+            (
+                format!("{}@example.com", "a".repeat(65)),
+                "".to_owned(),
+                "".to_owned(),
+                "from/0/email",
+            ),
+            (
+                format!("a@{}", "d".repeat(256)),
+                "".to_owned(),
+                "".to_owned(),
+                "from/0/email",
+            ),
+            (
+                "a@example.com".to_owned(),
+                "n".repeat(201),
+                "".to_owned(),
+                "from/0/name",
+            ),
+            (
+                "a@example.com".to_owned(),
+                "".to_owned(),
+                "s".repeat(201),
+                "subject",
+            ),
         ] {
             let mut entry = body_value_entry();
             entry["from"] = serde_json::json!([{"email":email,"name":name}]);
             entry["subject"] = serde_json::json!(subject);
-            assert_eq!(classify_create_error(&compose_body_values(&entry).unwrap_err())["properties"], serde_json::json!([property]));
+            assert_eq!(
+                classify_create_error(&compose_body_values(&entry).unwrap_err())["properties"],
+                serde_json::json!([property])
+            );
         }
         let mut entry = body_value_entry();
         entry["from"] = serde_json::json!([{"email":format!("{}+tag@{}", "a".repeat(60), "d".repeat(255)),"name":"é".repeat(100)}]);
         entry["subject"] = serde_json::json!("é".repeat(100));
         let bytes = compose_body_values(&entry).unwrap();
-        assert!(std::str::from_utf8(&bytes).unwrap().split("\r\n").all(|line| line.len() <= 998));
+        assert!(
+            std::str::from_utf8(&bytes)
+                .unwrap()
+                .split("\r\n")
+                .all(|line| line.len() <= 998)
+        );
     }
 
     #[test]

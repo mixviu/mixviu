@@ -360,7 +360,23 @@ async fn account_boundary_and_body_value_creation() -> Result<()> {
             );
         }
     }
-    for property in ["textBody", "htmlBody", "bodyStructure", "bodyValues", "subject", "inReplyTo", "references", "from", "to", "cc", "bcc", "replyTo", "sentAt", "messageId", "unknown"] {
+    for property in [
+        "textBody",
+        "htmlBody",
+        "bodyStructure",
+        "bodyValues",
+        "subject",
+        "inReplyTo",
+        "references",
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "replyTo",
+        "sentAt",
+        "messageId",
+        "unknown",
+    ] {
         for method in ["Email/set", "Email/import"] {
             let mut entry = blob_entry.clone();
             entry[property] = if property == "bodyValues" {

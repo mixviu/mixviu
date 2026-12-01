@@ -629,7 +629,10 @@ fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Erro
     Ok(ids.iter().map(|id| format!("<{id}>")).collect())
 }
 
-fn projected_message_ids(value: &mail_parser::HeaderValue<'_>, header: &str) -> Option<Vec<String>> {
+fn projected_message_ids(
+    value: &mail_parser::HeaderValue<'_>,
+    header: &str,
+) -> Option<Vec<String>> {
     match message_ids(value) {
         Ok(ids) => Some(ids),
         Err(error) => {
@@ -823,9 +826,21 @@ mod tests {
                 vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS],
             ] {
                 let raw = format!("{header}: {}\r\n\r\nbody", ids.join("\r\n "));
-                let result = inspect(raw.as_bytes(), None, true).expect("reply budget must not hide body");
-                assert!(if header == "References" { result.references } else { result.in_reply_to }.is_none());
-                assert!(result.parts.iter().any(|part| part.value.as_deref().is_some_and(|text| text.contains("body"))));
+                let result =
+                    inspect(raw.as_bytes(), None, true).expect("reply budget must not hide body");
+                assert!(
+                    if header == "References" {
+                        result.references
+                    } else {
+                        result.in_reply_to
+                    }
+                    .is_none()
+                );
+                assert!(result.parts.iter().any(|part| {
+                    part.value
+                        .as_deref()
+                        .is_some_and(|text| text.contains("body"))
+                }));
             }
         }
     }

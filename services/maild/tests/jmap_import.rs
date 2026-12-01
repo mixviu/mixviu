@@ -22,16 +22,38 @@ struct Fixture {
 #[tokio::test]
 async fn oversized_reply_headers_do_not_hide_body() {
     let f = Fixture::new().await;
-    let refs = (0..101).map(|n| format!("<r{n}@example.com>")).collect::<Vec<_>>().join(" ");
-    let raw = format!("From: alice@example.com\r\nReferences: {refs}\r\nContent-Type: multipart/mixed; boundary=parts\r\n\r\n--parts\r\nContent-Type: text/plain\r\n\r\nstill readable\r\n--parts\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=test.bin\r\n\r\nattachment\r\n--parts--\r\n");
+    let refs = (0..101)
+        .map(|n| format!("<r{n}@example.com>"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let raw = format!(
+        "From: alice@example.com\r\nReferences: {refs}\r\nContent-Type: multipart/mixed; boundary=parts\r\n\r\n--parts\r\nContent-Type: text/plain\r\n\r\nstill readable\r\n--parts\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=test.bin\r\n\r\nattachment\r\n--parts--\r\n"
+    );
     let blob = f.upload_message(&raw).await;
-    let result = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}})).await;
+    let result = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
     assert!(result["created"]["a"]["id"].is_string(), "{result}");
-    let got = f.call("Email/get", json!({"ids":[result["created"]["a"]["id"]],"fetchTextBodyValues":true})).await;
+    let got = f
+        .call(
+            "Email/get",
+            json!({"ids":[result["created"]["a"]["id"]],"fetchTextBodyValues":true}),
+        )
+        .await;
     let email = &got["list"][0];
     assert!(email["references"].is_null());
-    let part = email["textBody"][0]["partId"].as_str().expect("long reply list must keep body available");
-    assert!(email["bodyValues"][part]["value"].as_str().unwrap().contains("still readable"));
+    let part = email["textBody"][0]["partId"]
+        .as_str()
+        .expect("long reply list must keep body available");
+    assert!(
+        email["bodyValues"][part]["value"]
+            .as_str()
+            .unwrap()
+            .contains("still readable")
+    );
     assert_eq!(email["attachments"].as_array().unwrap().len(), 1);
 }
 
