@@ -237,6 +237,15 @@ impl Db {
                 );
                 CREATE INDEX IF NOT EXISTS idx_smtp_cancel_hash ON smtp_cancel_payload(blob_hash);
             "#)?;
+            if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN recipient_domain TEXT", [])
+                && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            let recipients = conn.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE recipient_domain IS NULL AND status IN ('queued','deferred')")?
+                .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            for (id,recipient) in recipients {
+                let domain = recipient.rsplit_once('@').and_then(|(_,d)|crate::smtp::envelope::dns_domain(d));
+                conn.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",params![id,domain])?;
+            }
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_delivery_pending_domain ON smtp_delivery(queue_id,status,recipient_domain)")?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
                     && !e.to_string().contains("duplicate column name") { return Err(e.into()); }

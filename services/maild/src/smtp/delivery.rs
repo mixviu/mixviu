@@ -366,7 +366,11 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
 
 /// Process all ready queue entries.
 async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<usize> {
-    queue::cleanup_cancelled(&state.db, &state.mailstore).await?;
+    // Queue DB -> MDS gate is the cleanup lock order. Failure must not
+    // prevent delivery; durable cleanup intent is retried next pass.
+    if let Err(error) = queue::cleanup_cancelled(&state.db, &state.mailstore).await {
+        tracing::error!(%error, "Cancelled payload cleanup pending; continuing delivery");
+    }
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
     let local_domains = if state.config.remote_delivery {
         None

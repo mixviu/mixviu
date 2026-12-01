@@ -84,7 +84,7 @@ pub async fn cancel(
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
         let payload: Option<(Option<String>,Option<String>)> = tx.query_row(
-            "SELECT blob_hash,blob_id FROM smtp_queue WHERE id=?1", [id],
+            "SELECT COALESCE(blob_hash,(SELECT hash FROM blobs WHERE id=smtp_queue.blob_id)),blob_id FROM smtp_queue WHERE id=?1", [id],
             |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         let Some((hash,blob_id)) = payload else { return Ok(false); };
         let path = hash.as_deref().map(|h| {
@@ -100,7 +100,9 @@ pub async fn cancel(
         tx.commit()?;
         Ok(true)
     }).await??;
-    cleanup_cancelled(db, store).await?;
+    if let Err(error) = cleanup_cancelled(db, store).await {
+        tracing::error!(%error, "Cancellation durable; cleanup pending");
+    }
     Ok(cancelled)
 }
 
@@ -115,11 +117,12 @@ pub(crate) async fn cleanup_cancelled(
     let mds = store.mds().clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let rows = tx.prepare("SELECT audit_id,blob_hash,blob_id FROM smtp_cancel_payload WHERE done=0")?
+        let rows = conn.prepare("SELECT audit_id,blob_hash,blob_id FROM smtp_cancel_payload WHERE done=0")?
             .query_map([], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (audit,hash,id) in rows {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let result = (|| -> Result<()> {
             let mut hashes: Vec<String> = hash.into_iter().collect();
             if let Some(id) = id {
                 let hash: Option<String> = tx.query_row("SELECT hash FROM blobs WHERE id=?1",[&id],|r| r.get(0)).optional()?;
@@ -139,8 +142,13 @@ pub(crate) async fn cleanup_cancelled(
                 }
             }
             tx.execute("UPDATE smtp_cancel_payload SET done=1 WHERE audit_id=?1",[audit])?;
+            Ok(())
+            })();
+            match result {
+                Ok(()) => tx.commit()?,
+                Err(error) => tracing::error!(audit_id=audit, %error, "Cancelled payload cleanup pending; retry next pass"),
+            }
         }
-        tx.commit()?;
         Ok(())
     }).await?
 }
@@ -228,6 +236,8 @@ async fn enqueue_entry(
                 "INSERT INTO smtp_delivery(queue_id,submission_id,recipient,target,status,last_reply) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(queue_id,recipient,target) DO NOTHING",
                 params![id,submission.map(|s| s.to_string()),recipient,local.as_ref().map(|l| l.1.as_str()).unwrap_or(""),if error.is_some() {"deferred"} else {"queued"},error],
             )?;
+            let domain = recipient.rsplit_once('@').and_then(|(_, d)| super::envelope::dns_domain(d));
+            tx.execute("UPDATE smtp_delivery SET recipient_domain=?3 WHERE queue_id=?1 AND recipient=?2", params![id,recipient,domain])?;
         }
         tx.commit()?;
         // Key values inline: the journald sink emits structured fields
@@ -289,34 +299,15 @@ pub(crate) async fn fetch_ready_for_delivery(
         let sql = format!(
             "SELECT {SELECT_COLS} FROM smtp_queue \
              WHERE next_retry <= datetime('now') AND attempts < 10 \
+             AND (?2 IS NULL OR EXISTS (SELECT 1 FROM smtp_delivery d \
+                 WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred') \
+                 AND (local_account_id IS NOT NULL OR d.recipient_domain IN (SELECT value FROM json_each(?2))))) \
              ORDER BY next_retry LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
-        // Apply the local filter before the batch limit: held remote rows must
-        // never starve local retries or unknown authoritative recipients.
-        let rows = stmt.query_map(
-            [if local_domains.is_some() { -1 } else { limit }],
-            row_to_entry,
-        )?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let row = row?;
-            if let Some(domains) = &local_domains {
-                let local = row.local_account_id.is_some()
-                    || row.to_addrs.iter().any(|to| {
-                        to.rsplit_once('@')
-                            .and_then(|(_, d)| super::envelope::dns_domain(d))
-                            .is_some_and(|d| domains.contains(&d))
-                    });
-                if !local {
-                    continue;
-                }
-            }
-            entries.push(row);
-            if entries.len() as i64 == limit {
-                break;
-            }
-        }
+        let domains = local_domains.as_ref().map(serde_json::to_string).transpose()?;
+        let rows = stmt.query_map(params![limit,domains], row_to_entry)?;
+        let entries = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
     })
     .await?
@@ -548,4 +539,34 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
         tx.commit()?;
         Ok(removed)
     }).await?
+}
+
+#[cfg(test)]
+mod cleanup_regressions {
+    use super::*;
+    #[tokio::test]
+    async fn poison_cleanup_does_not_block_other_cleanup_or_local_work() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(dir.path().join("mail.db").to_str().unwrap(),dir.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(dir.path().join("mds"))?)));
+        db.conn.lock().unwrap().execute_batch("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(1,999,'test','cancel'); INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(1,'poison');")?;
+        let hash = store.mds().put_blob(b"good cleanup")?;
+        let id = enqueue(&db.conn,"",&["remote@example.net".into()],hash).await?;
+        assert!(cancel(&db,&store,id,"test").await?, "cleanup failure must not fail durable cancellation");
+        use mds::Mds;
+        assert!(store.mds().get_blob(&hash).is_err(),"poison must not prevent other cleanup");
+        assert_eq!(db.conn.lock().unwrap().query_row("SELECT done FROM smtp_cancel_payload WHERE audit_id=1",[],|r|r.get::<_,i64>(0))?,0);
+        store.mds().put_blob(b"good cleanup")?;
+        for _ in 0..60 {
+            let id = enqueue_submission(&db.conn,"",&["remote@example.net".into(),"unknown@example.org".into()],hash,Uuid::new_v4()).await?;
+            recipient_result(&db.conn,id,"unknown@example.org","bounced","550 local").await?;
+        }
+        let fresh = enqueue_submission(&db.conn,"",&["fresh@example.org".into()],mds::BlobHash([2;32]),Uuid::new_v4()).await?;
+        let ready = fetch_ready_for_delivery(&db.conn,50,Some(vec!["example.org".into()])).await?;
+        assert_eq!(ready.iter().map(|r|r.id).collect::<Vec<_>>(),vec![fresh],"terminal local recipients must not starve fresh local work");
+        recipient_result(&db.conn,fresh,"fresh@example.org","delivered","250 local").await?;
+        mark_delivered(&db.conn,fresh).await?;
+        Ok(())
+    }
 }

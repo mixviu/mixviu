@@ -654,6 +654,7 @@ impl SqliteCasMds {
                 .map_err(|e| Error::Other(format!("begin immediate: {e}")))?;
             let mut handle = SqliteSetTx {
                 set: *set,
+                blobs_root: self.blobs_root(),
                 tx,
                 events: container::BufferedEvents::new(),
             };
@@ -713,6 +714,7 @@ impl SqliteCasMds {
 /// `Connection` for the duration of the closure passed to
 /// `with_set_tx`. The handle cannot outlive that borrow.
 pub struct SqliteSetTx<'a> {
+    blobs_root: PathBuf,
     set: SetId,
     tx: rusqlite::Transaction<'a>,
     events: container::BufferedEvents,
@@ -891,6 +893,8 @@ impl<'a> SqliteSetTx<'a> {
         flags: Flags,
         tags: &[String],
     ) -> Result<(ItemId, Placement)> {
+        // Every first-reference writer shares the collector's write gate.
+        blob::size(&self.blobs_root, blob_hash)?;
         container::add_staging_item_in_tx(
             &self.tx,
             &mut self.events,
@@ -944,6 +948,7 @@ impl<'a> SqliteSetTx<'a> {
         memberships: &[(ContainerId, Flags)],
         tags: &[String],
     ) -> Result<(ItemId, Vec<Placement>)> {
+        blob::size(&self.blobs_root, blob_hash)?;
         container::add_item_with_memberships_in_tx(
             &self.tx,
             &mut self.events,

@@ -27,6 +27,7 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
     };
     let db = maild::db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
     db.migrate().await?;
+    db.conn.lock().unwrap().execute_batch("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(1,999,'test','cancel'); INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(1,'poison');")?;
     for _ in 0..60 {
         queue::enqueue_submission(
             &db.conn,

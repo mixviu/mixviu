@@ -34,3 +34,7 @@ Cancellation removes unshared payloads, retaining bytes referenced by another
 queue row, stored message or upload. Cleanup intent commits with the audit;
 the worker retries interrupted cleanup after restart. A cleanup error is
 reported while that durable cancellation remains in force.
+
+Cleanup is best effort after durable cancellation. A failed payload logs its audit_id and error as `Cancelled payload cleanup pending`; its done flag stays zero and the worker retries it on later passes. Other payloads and delivery continue. Inspect these errors and the pending smtp_cancel_payload rows; repair storage permissions, corrupt metadata or the MDS reference-index problem, then allow the next pass to retry. Do not remove pending intents to silence errors.
+
+Audit and payload-intent rows are retained indefinitely. Completed intents also protect queue admission against stale puts, so do not prune them independently of that protection. Monitor table size and archive the database through the normal backup process; automatic age-based retention is not implemented. Registered service peers cannot cancel: cancellation is restricted to administrative CLI peers admitted by the broker socket boundary.
