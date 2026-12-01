@@ -139,6 +139,33 @@ verify(deep_eq($u.coverage_roots($rust_sources,$metadata),["tools/ci.mix"]), "no
 verify($u.rust_ci_selection(read_file("tools/ci.mix")), "real workspace test pool selection agrees")
 verify(rejected_pattern(fn() = $u.rust_ci_selection(join(map(split(read_file("tools/ci.mix"),"\n"),fn($line) = if contains($line,'"workspace.jsonl"') then "-- " .. $line else $line end),"\n"))), "commented workspace selection fails closed")
 
+$quoted_glob = "print('" .. $rules[0].expression .. "')"
+verify(len($u.glob_calls($quoted_glob)) == 0, "quoted glob is not a call site")
+verify(len($u.glob_coverage({ci:$quoted_glob},$rules,[$selected])) == 0, "quoted declared glob cannot cover tests")
+verify(len($u.selectors("ci",$quoted_glob,$rules)) > 0, "quoted declared glob fails parity")
+verify(len($u.selectors("ci", "print('glob(\"extra/*_test.mix\")')", [])) == 0, "quoted unknown glob is not a selector")
+verify(len($u.glob_calls('let x = r##"glob("fake/tests/*_test.mix")"##;',true)) == 0, "Rust raw string glob is not a call site")
+verify(not $u.call_present('let x = r#".ends_with("-test.mix")"#;', '.ends_with("-test.mix")',true), "quoted Rust walker predicate cannot satisfy parity")
+verify($u.call_present('name.ends_with("-test.mix")', '.ends_with("-test.mix")',true), "real Rust predicate retains argument strings")
+for $case in [{source:'"glob(',rust:true}, {source:"'glob(",rust:false}, {source:'r##"glob(',rust:true}]
+  verify(len($u.glob_calls($case.source,$case.rust)) == 0, "unterminated literal tail stays masked: " .. $case.source)
+end
+verify(not contains($u.strip_comments('"tail',false,true),"tail"), "unterminated Mix string tail stays masked")
+$real_ci = read_file("tools/ci.mix")
+$fake_ci = join(map(split($real_ci,"\n"),fn($line) = if contains($line,'"tools/ci/test_pool.mix"') then "print('" .. trim($line) .. "')" else $line end),"\n")
+$seeded = []; $blocked = false
+try
+  $u.rust_ci_selection($fake_ci)
+  $metadata.workspace_members = ["spec"]
+  $seeded = $u.coverage_roots($rust_sources,$metadata)
+catch $message, $error
+  $blocked = $error.code == "UNRUN_PATTERN"
+end
+verify($blocked and len($seeded) == 0, "quoted test-pool steps reject parity before Rust roots seed")
+verify($u.rust_ci_selection($real_ci), "today's real CI test-pool calls count")
+verify($u.call_present($real_ci,'glob("apps/term/*-test.mix")'), "today's real term glob counts")
+verify(not $u.rust_test_source("#[tokio::test]\nasync fn test_only() {}"), "tokio-only marker safely does not seed lib targets")
+
 $temp = trim(run_argv_must(["mktemp","-d"]))
 try
   $expr = 'glob("apps/term/*-test.mix")'

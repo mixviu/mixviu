@@ -19,6 +19,9 @@
 -- Macro input tokens do not declare modules.
 -- Lib/bin targets need a real #[test] in that bounded set, outside comments,
 -- strings, raw strings and chars. test=false/feature-disabled targets do not seed.
+-- For lib/bin seeds this requires a plain #[test]; #[tokio::test]-only
+-- targets safely do not seed. Indexd relies on a plain #[test] in its bounded set.
+-- Selector parity recognises call sites in code, never quoted call text.
 -- Bare names resolve only when test-suffixed. The explicit Rust
 -- run_test_script("name.mix") harness resolves below package tests/scripts;
 -- {}/ prefixes support the CARGO_MANIFEST_DIR format used by process tests.
@@ -85,6 +88,7 @@ fn strip_comments($source, $rust = false, $mask_literals = false)
       if $ch == "\"" then
         $quote = $ch
         if $rust then
+          -- Valid Rust raw prefixes only; non-compiling source may be lexed loosely.
           $r = re_find($piece, '(?:br|r)(#*)$')
           if len($r) > 0 then
             $raw = $r[0].groups[0]
@@ -94,7 +98,10 @@ fn strip_comments($source, $rust = false, $mask_literals = false)
       elif $start_quote then $quote = $ch end
     end
   end
-  if not $line and $block == 0 then push($parts, $pieces[len($marks)]) end
+  if not $line and $block == 0 then
+    $tail = $pieces[len($marks)]
+    push($parts, if $mask_literals and $quote != "" then re_replace($tail, '[^\n]', "@") else $tail end)
+  end
   return join($parts, "")
 end
 
@@ -172,7 +179,7 @@ fn glob_coverage($source, $expressions, $files)
   -- fails closed, including new Rust directory-discovery implementations.
   for $rule in $expressions
     $clean = strip_comments($source[$rule.source], ends_with($rule.source, ".rs"))
-    if not contains($clean, $rule.expression) then continue end
+    if not call_present($clean, $rule.expression, ends_with($rule.source, ".rs")) then continue end
     for $pattern in $rule.patterns
       -- Match Git's regular-file inventory, never walk a directory symlink.
       -- Today's declared selectors use single-component stars only. A new
@@ -189,28 +196,36 @@ fn glob_coverage($source, $expressions, $files)
   return unique($found)
 end
 
-fn glob_calls($source)
+-- Discover syntax in the mask, then recover arguments at identical offsets
+-- from comment-stripped text. Argument strings are data, not call sites.
+fn code_calls($source, $name, $rust = false)
+  $clean = strip_comments($source, $rust)
+  $code = strip_comments($clean, $rust, true)
   $calls = []
-  for $m in re_find($source, 'glob\s*\(')
+  for $m in re_find($code, '\b' .. $name .. '\s*\(')
     $i = $m.end
     $depth = 1
-    $quote = ""
-    $escape = false
-    while $i < len($source) and $depth > 0
-      $ch = substr($source, $i, 1)
-      if $quote != "" then
-        if $escape then $escape = false
-        elif $ch == "\\" then $escape = true
-        elif $ch == $quote then $quote = "" end
-      elif $ch == "\"" or $ch == "'" then $quote = $ch
-      elif $ch == "(" then $depth = $depth + 1
+    while $i < len($code) and $depth > 0
+      $ch = substr($code, $i, 1)
+      if $ch == "(" then $depth = $depth + 1
       elif $ch == ")" then $depth = $depth - 1 end
       $i = $i + 1
     end
-    if $depth != 0 then raise("UNRUN_PATTERN", "unclosed glob call") end
-    push($calls, substr($source, $m.start, $i - $m.start))
+    if $depth != 0 then raise("UNRUN_PATTERN", "unclosed " .. $name .. " call") end
+    push($calls, substr($clean, $m.start, $i - $m.start))
   end
   return $calls
+end
+
+fn glob_calls($source, $rust = false)
+  return code_calls($source, "glob", $rust)
+end
+
+fn call_present($source, $expression, $rust = false)
+  $syntax = re_find($expression, '^\.?([a-zA-Z_][a-zA-Z0-9_]*)\s*\(')
+  if len($syntax) != 1 then raise("UNRUN_PATTERN", "unsupported call expression: " .. $expression) end
+  $expected = if starts_with($expression, ".") then substr($expression, 1) else $expression end
+  return contains(code_calls($source, $syntax[0].groups[0], $rust), $expected)
 end
 
 fn selectors($file, $source, $rules)
@@ -219,11 +234,11 @@ fn selectors($file, $source, $rules)
   $clean = strip_comments($source, ends_with($file, ".rs"))
   $unknown = []
   for $rule in $rules
-    if $rule.source == $file and not contains($clean, $rule.expression) then
+    if $rule.source == $file and not call_present($clean, $rule.expression, ends_with($file, ".rs")) then
       push($unknown, "selector changed: " .. $file .. ": " .. $rule.expression)
     end
   end
-  for $raw in glob_calls($clean)
+  for $raw in glob_calls($clean, ends_with($file, ".rs"))
     $call = re_replace($raw, '\s+', "")
     if not (contains($call, "_test.mix") or contains($call, "-test.mix") or contains($call, "tests/")) then continue end
     -- A tests/* selector also includes Mix files. An explicit non-Mix
@@ -385,7 +400,7 @@ fn rust_ci_selection($ci)
   -- A changed selection needs a fresh survey and matching fixture updates.
   $clean = strip_comments($ci)
   for $expr in ['run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"], $test_env)', 'run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"], $test_env)']
-    if not contains($clean, $expr) then raise("UNRUN_PATTERN", "Rust CI test selection changed: " .. $expr) end
+    if not call_present($clean, $expr) then raise("UNRUN_PATTERN", "Rust CI test selection changed: " .. $expr) end
   end
   return true
 end
