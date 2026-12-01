@@ -527,6 +527,7 @@ impl Consumer {
             fault.code.as_str(),
             "wrong_target"
                 | "unsupported_schema"
+                | "unsupported_interpretation"
                 | "invalid_snapshot"
                 | "snapshot_too_large"
                 | "invalid_completion"
@@ -688,6 +689,7 @@ impl Consumer {
         }
     }
     fn check(&self, snapshot: &Snapshot) -> Result<(), Diagnostic> {
+        snapshot.check_interpretation()?;
         if snapshot.binding != self.binding {
             return Err(Diagnostic::new(
                 "wrong_target",

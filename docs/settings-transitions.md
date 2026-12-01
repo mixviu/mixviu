@@ -195,6 +195,35 @@ opaque history; they are not deserialised as the current strict report type.
 Rebind uses the same `desktop[.previous].format.registry.design...` stems and
 keeps both registry and design copies for a combined upgrade.
 
+## Client interpretation gates
+
+Snapshots carry `interpretation_revision` in the full, compact and values wire
+forms. Missing or zero revisions mean legacy evidence. Clients apply only an
+exact match with their own compiler revision, independently of the profile's
+applied `design_revision` counter. Older and newer snapshots are both refused
+before resolution or activation. They never acquire a local map under the
+authority's identity. A refusal retains the last validated presentation, or
+the embedded local fallback when no validated presentation exists. It is a
+terminal compatibility diagnostic, with no automatic fresh-read loop.
+
+The presentation cache fingerprint includes the compiler revision alongside
+the cache schema, package version and embedded source digest. Other revisions
+are discarded and refetched; refused snapshots cannot be saved. A fallback
+loaded from a validated cache remains local presentation, and the embedded
+fallback is labelled `Embedded` with an `embedded-presentation` incarnation.
+Neither establishes authority identity or is written back as authority state.
+Mirrors continue to fetch the authority's migrated record and verify it with
+the authority checks before serving it.
+
+Before B2, shipped clients' strict snapshot DTOs reject the new wire field as
+an unknown field. The native decoder returns that error; it does not panic.
+A fresh read reports `invalid_snapshot`, stops automatic retries and retains
+the last applied presentation or allows the embedded fallback. A topic decode
+refusal follows the existing bounded recovery path; its fresh read terminates
+with the same compatibility fault. These clients cannot consume the new wire,
+so the revision-1 bridge gold must carry B2 clients on every desk before any
+revision-2 gold. B2 clients decode future revisions and refuse them explicitly.
+
 ## Serialisation and historical evidence
 
 Resolved roles are map entries. A new struct field anywhere in the sealed tree,
