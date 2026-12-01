@@ -41,7 +41,9 @@ fn record(directory: Option<&File>, name: &str, binding: &Binding) -> Value {
         "interpretation_revision": null, "registry_version": null,
         "binding": null, "incarnation": null, "revision": null,
         "content_check": null, "can_open": false, "verdict": "missing"});
-    let Some(directory) = directory else { return report };
+    let Some(directory) = directory else {
+        return report;
+    };
     let file = match open_in(directory, name, libc::O_RDONLY) {
         Ok(file) => file,
         Err(e) if not_found(&e) => return report,
@@ -57,8 +59,14 @@ fn record(directory: Option<&File>, name: &str, binding: &Binding) -> Value {
     let checked = (|| -> anyhow::Result<()> {
         let text = String::from_utf8(read_bytes(file)?)?;
         let fields: Value = integral(strict::from_str(&text)?);
-        for key in ["format", "interpretation_revision", "registry_version",
-            "binding", "incarnation", "revision"] {
+        for key in [
+            "format",
+            "interpretation_revision",
+            "registry_version",
+            "binding",
+            "incarnation",
+            "revision",
+        ] {
             report[key] = fields[key].clone();
         }
         // Legacy records have no interpretation revision or registry header;
@@ -91,17 +99,27 @@ mod tests {
     use std::time::SystemTime;
 
     fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
-        std::fs::read_dir(root).unwrap().map(|entry| {
-            let path = entry.unwrap().path();
-            let metadata = std::fs::metadata(&path).unwrap();
-            (path.clone(), (std::fs::read(path).unwrap(), metadata.modified().unwrap()))
-        }).collect()
+        std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let metadata = std::fs::metadata(&path).unwrap();
+                (
+                    path.clone(),
+                    (std::fs::read(path).unwrap(), metadata.modified().unwrap()),
+                )
+            })
+            .collect()
     }
 
     fn prove(root: &Path, binding: &Binding, verdict: &str, code: i32) -> Value {
         let before = snapshot(root);
         let report = inspect(root, binding).unwrap();
-        assert_eq!(snapshot(root), before, "status changed file set, bytes or mtime");
+        assert_eq!(
+            snapshot(root),
+            before,
+            "status changed file set, bytes or mtime"
+        );
         assert!(!root.join(LOCK).exists(), "status created writer.lock");
         assert_eq!(report["verdict"], verdict, "{report}");
         assert_eq!(exit_code(&report), code);
@@ -112,16 +130,23 @@ mod tests {
     fn status_read_only_proof() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let binding = Binding { instance: "example".into(), profile: "default".into() };
+        let binding = Binding {
+            instance: "example".into(),
+            profile: "default".into(),
+        };
         prove(root, &binding, "missing", 4);
         let mut accepted = crate::test_design::fixture();
-        let write = |record: &Accepted| std::fs::write(root.join(PRIMARY), encode(record).unwrap()).unwrap();
+        let write = |record: &Accepted| {
+            std::fs::write(root.join(PRIMARY), encode(record).unwrap()).unwrap()
+        };
         write(&accepted);
         let report = prove(root, &binding, "ready", 0);
         assert_eq!(report["primary"]["interpretation_revision"], 1);
         assert_eq!(report["primary"]["content_check"], true);
         assert_eq!(report["backup"]["present"], false);
-        crate::test_design::revision_two(|| { prove(root, &binding, "needs_open", 2); });
+        crate::test_design::revision_two(|| {
+            prove(root, &binding, "needs_open", 2);
+        });
         accepted.format = 5;
         accepted.registry_version = 2;
         accepted.seal().unwrap();
@@ -129,7 +154,12 @@ mod tests {
         prove(root, &binding, "needs_open", 2);
         crate::test_design::revision_two(|| {
             let report = prove(root, &binding, "fenced", 3);
-            assert!(report["primary"]["error"].as_str().unwrap().contains(BRIDGE_RELEASE));
+            assert!(
+                report["primary"]["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains(BRIDGE_RELEASE)
+            );
             assert_eq!(report["primary"]["content_check"], true);
         });
         accepted.format = FORMAT;

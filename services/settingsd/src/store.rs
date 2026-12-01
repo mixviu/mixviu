@@ -68,11 +68,21 @@ fn header_fence(text: &str) -> anyhow::Result<()> {
         #[serde(default)]
         interpretation_revision: u32,
     }
-    let Ok(h) = strict::from_str::<Header>(text) else { return Ok(()) };
+    let Ok(h) = strict::from_str::<Header>(text) else {
+        return Ok(());
+    };
     legacy_fence(h.format)?;
-    anyhow::ensure!(h.format <= FORMAT, "accepted format {} is newer than {FORMAT}", h.format);
-    anyhow::ensure!(h.registry_version <= registry::REGISTRY_VERSION,
-        "accepted registry {} is newer than supported registry {}", h.registry_version, registry::REGISTRY_VERSION);
+    anyhow::ensure!(
+        h.format <= FORMAT,
+        "accepted format {} is newer than {FORMAT}",
+        h.format
+    );
+    anyhow::ensure!(
+        h.registry_version <= registry::REGISTRY_VERSION,
+        "accepted registry {} is newer than supported registry {}",
+        h.registry_version,
+        registry::REGISTRY_VERSION
+    );
     if h.format == FORMAT {
         supported_interpretation(h.interpretation_revision)?;
     }
@@ -1095,8 +1105,7 @@ impl Store {
                 return Err(e);
             }
         };
-        if let Ok(text) = std::str::from_utf8(&bytes)
-        {
+        if let Ok(text) = std::str::from_utf8(&bytes) {
             header_fence(text)?;
         }
         Ok(())
