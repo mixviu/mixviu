@@ -190,6 +190,8 @@ mod native_bus {
             call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
             "4"
         );
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"NumLock"})).0, 0);
+        assert_eq!(call(&mut host, &rt, &client, "calc.read", json!({})).1["display"], "4");
         // Numpad multiply has no egui Key variant: the native adapter emits
         // Text("*"). Exercise that native input path through the real broker.
         assert_eq!(call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0, 0);

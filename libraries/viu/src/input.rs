@@ -358,21 +358,24 @@ mod tests {
             egui::Event::Key { key: egui::Key::Num7, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
             egui::Event::Text("7".into()),
             egui::Event::Text("*".into()),
+            egui::Event::Key { key: egui::Key::Num2, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Text("2".into()),
             egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
             egui::Event::Text("%".into()),
         ];
         assert!(owner_events(&events, egui::Modifiers::NONE, false, false, false).is_empty());
         let keys = owner_events(&events, egui::Modifiers::NONE, true, false, false);
-        assert_eq!(keys.len(), 1);
+        assert_eq!(keys.len(), 2);
         assert_eq!(keys[0].0, "viu.key");
         let texts = owner_events(&events, egui::Modifiers::NONE, false, true, true);
-        assert_eq!(texts.len(), 3);
+        assert_eq!(texts.len(), 4);
         assert!(texts.iter().all(|e| e.0 == "viu.text" && e.1["typing"] == true));
         let both = owner_events(&events, egui::Modifiers::NONE, true, true, false);
-        assert_eq!(both.iter().map(|e| e.0).collect::<Vec<_>>(), vec!["viu.key", "viu.text", "viu.text", "viu.text"]);
+        assert_eq!(both.iter().map(|e| e.0).collect::<Vec<_>>(), vec!["viu.key", "viu.text", "viu.text", "viu.key", "viu.text", "viu.text"]);
         assert_eq!(both[2].1["text"], "*");
         assert_eq!(both[2].1["shift"], false);
-        assert_eq!(both[3].1["shift"], true);
+        assert_eq!(both[3].1["key"], "2");
+        assert_eq!(both[5].1["shift"], true);
     }
     #[test]
     fn injected_keys_pass_through_without_app_policy_filtering() {
