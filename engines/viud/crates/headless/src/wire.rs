@@ -456,6 +456,9 @@ pub fn fixture_remove_second_output(state: &mut Loop) {
                 .display_handle
                 .remove_global::<dispatcher::state::Dispatch>(global);
             graphics::bridge::publish::retire::retire_output(&key);
+            state
+                .state
+                .schedule_redraw(protocols::redraw::schedule::RedrawReason::Output);
         }
     });
 }
