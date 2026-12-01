@@ -126,7 +126,7 @@ may name a future revision; each PR bumps at most one revision.
 | 2 | Add `<context>.design.non_text.window_border` in every context (#356) |
 | 3 | Add `<context>.design.colours.pairs.content` in every context (#358) |
 
-Revision 2 must not merge until the bridge SHA PR lands and every desk profile
+Revisions 2 and 3 must not merge until the bridge SHA PR lands and every desk profile
 is checked with `settingsd status` (#376). `BRIDGE_RELEASE` remains the marker
 until the separate bridge SHA PR records the shipped gold.
 
