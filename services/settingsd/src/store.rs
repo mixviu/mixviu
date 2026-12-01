@@ -1127,7 +1127,7 @@ impl Store {
                     // Open reports the lost/unreadable primary after taking the
                     // lock. Its intervening check_root only reads metadata and
                     // opens the existing lock: it writes nothing.
-                    return Ok(());
+                    return Ok(()); // Unavailable headers are handled by open.
                 }
                 // EPERM can mean an access-policy/security failure rather than
                 // ordinary file permissions. Preserve that raw error for diagnosis.
