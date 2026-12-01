@@ -2812,9 +2812,10 @@ mod sieve_vacation_tests {
             tmp.path().join("blobs").to_str().unwrap(),
         )
         .await?;
-        let store = std::sync::Arc::new(SqliteMailStore::new(std::sync::Arc::new(
-            mds::SqliteCasMds::open(tmp.path().join("mds"))?,
-        )));
+        let store = std::sync::Arc::new(SqliteMailStore::new(
+            std::sync::Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+            "mail.example.org",
+        ));
         let inbox = store.create_mailbox(
             1,
             "Inbox",
