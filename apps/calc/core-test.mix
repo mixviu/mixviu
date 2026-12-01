@@ -31,6 +31,7 @@ assert_equal(press_keys(["1","2","3","4","5","6","7","8","9","0","1","2","3"]).d
 assert_equal(press_keys(["0",".","1","2","3","4","5","6","7","8","9","0","1","2"]).display,"0.12345678901")
 assert_equal($c.expression("999999999999*999999999999").display,"9.99999999998e+23")
 assert_equal($c.expression("0.1+0.2+0.3").display,"0.6")
+assert_equal($c.expression(".12345678901").display,"0.12345678901")
 assert_equal($c.expression("2*0.00000001%+1").display,"1.0000000002")
 assert_equal($c.expression("1/0+2").display,"Error")
 assert_equal($c.result_text($c.calculate(1e99,"*",10)),"Error")
@@ -44,7 +45,7 @@ assert_equal($view.render($presentation).clear_label,"C")
 $presentation.calc=$c.press($presentation.calc,"C")
 assert_equal($view.render($presentation).clear_label,"AC")
 $original=$c.fresh();$changed=$c.press($original,"9");assert_equal($original.display,"0")
-for $bad in ["","1+","x","2(3)","+3","1..2","1==2","--3","1234567890123+1","1 2+3"]
+for $bad in ["","1+","x","2(3)","+3","1..2","1==2","--3","1234567890123+1","1 2+3",".123456789012"]
   $refused=false
   try $s=$c.expression($bad) catch $message,$error $refused=$error.code=="INVALID_EXPRESSION" end
   assert_equal($refused,true)

@@ -7,8 +7,8 @@ a window-local mode toggle and Backspace.
 
 Type digits, decimal point, `+ - * /`, Enter or `=` (including the numpad). Escape clears all;
 Delete or C clears the current entry. Tab and Shift+Tab move the accent focus
-ring; Space presses that key. The top-left key shows C during an operation
-and AC after a result or a cleared entry. The header arrow removes the last typed digit.
+ring; Space presses that key. The top-left key shows AC for a ready zero or
+completed result, and C otherwise. The header arrow removes the last typed digit.
 C keeps the pending left operand and clears the current entry to zero:
 `9 + 5 C × 2 =` gives `18`, and `9 + C =` gives `9`.
 
@@ -19,7 +19,8 @@ the current entry by 100. Division by zero and overflow show Error; the next
 key starts afresh.
 
 Mix numbers are binary floating point. Entries retain their typed decimal
-text, up to 12 digits, counting the leading zero in `0.123…` but excluding
+text, up to 12 digits, counting the leading zero in `0.123…` (also inserted
+when an expression starts with `.123…`) but excluding
 the sign and decimal point. Arithmetic keeps the full binary number internally;
 only the display rounds to 12 significant decimal digits. Thus `0.1+0.2`
 displays `0.3` and `1/3*3` displays `1`. This display policy does not make

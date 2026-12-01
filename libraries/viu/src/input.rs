@@ -365,6 +365,9 @@ mod tests {
         let keys = owner_events(&events, egui::Modifiers::NONE, true, false, false);
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].0, "viu.key");
+        let texts = owner_events(&events, egui::Modifiers::NONE, false, true, true);
+        assert_eq!(texts.len(), 3);
+        assert!(texts.iter().all(|e| e.0 == "viu.text" && e.1["typing"] == true));
         let both = owner_events(&events, egui::Modifiers::NONE, true, true, false);
         assert_eq!(both.iter().map(|e| e.0).collect::<Vec<_>>(), vec!["viu.key", "viu.text", "viu.text", "viu.text"]);
         assert_eq!(both[2].1["text"], "*");

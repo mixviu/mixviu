@@ -93,7 +93,8 @@ fn expression($text)
   $text=replace(replace(replace($text,"×","*"),"÷","/"),"−","-")
   if not re_match($text,'^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?(?:[+*/-]-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?)*=?$') then raise("INVALID_EXPRESSION","Expected numbers separated by operators") end
   for $number in re_find($text,"[0-9.]+")
-    if len(replace($number.match,".",""))>12 then raise("INVALID_EXPRESSION","At most 12 input digits per number") end
+    $size=len(replace($number.match,".",""))+(if starts_with($number.match,".") then 1 else 0 end)
+    if $size>12 then raise("INVALID_EXPRESSION","At most 12 input digits per number, including the leading zero") end
   end
   -- A bounded key sequence, never eval: the same immediate arithmetic as the UI.
   $s=fresh();$had_digit=false;$last=""

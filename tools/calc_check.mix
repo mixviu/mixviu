@@ -6,13 +6,14 @@ fn checked($argv,$timeout=1800)
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
 fn worker_fmt()
-  $files=["libraries/viu/tests/calc.rs","libraries/viu/src/input.rs","libraries/viu/src/app_host.rs","libraries/scene/src/bindings.rs","libraries/scene/src/tests.rs"]
   checked(["cargo","fmt","-p","lib-viu","-p","scene"])
-  $patch=run_argv_must(concat(["git","diff","--"],$files))
+  $patch=run_argv_must(["git","diff"])
   print("FMT_PATCH_BEGIN")
   print($patch)
   print("FMT_PATCH_END")
-  print(run_argv_must(concat(["git","checkout","-q","--"],$files)))
+  -- The worker admits a clean checkout under our job lock; these are only
+  -- this formatter invocation's edits, restored before releasing that lock.
+  print(run_argv_must(["git","checkout","-q","--","."]))
   if $patch!="" then print("CALC_FMT_RC=1: apply the worker patch and resubmit");exit(1) end
   print("CALC_FMT_RC=0")
 end

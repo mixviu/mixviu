@@ -2,6 +2,7 @@
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $core=require("core.mix")
 fn render($s)
+  -- A ready zero offers AC even with an operator pending (for example 0 +).
   $m={display:$s.calc.display,display_size:if len($s.calc.display)>14 then 28 elif len($s.calc.display)>10 then 34 else 46 end,
     pending:if $s.calc.op==nil then "STANDARD" else to_string($s.calc.lhs).." "..({"*":"×","/":"÷","-":"−"}[$s.calc.op] ?? $s.calc.op) end,
     clear_label:if $s.calc.new_entry and ($s.calc.op==nil or $s.calc.display=="0") then "AC" else "C" end,
