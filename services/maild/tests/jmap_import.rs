@@ -24,8 +24,9 @@ async fn oversized_reply_headers_do_not_hide_body() {
     let f = Fixture::new().await;
     let refs = (0..101).map(|n| format!("<r{n}@example.com>")).collect::<Vec<_>>().join(" ");
     let raw = format!("From: alice@example.com\r\nReferences: {refs}\r\nContent-Type: multipart/mixed; boundary=parts\r\n\r\n--parts\r\nContent-Type: text/plain\r\n\r\nstill readable\r\n--parts\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=test.bin\r\n\r\nattachment\r\n--parts--\r\n");
-    let hash = f.built.app_state.mailstore.put_blob(raw.as_bytes()).unwrap();
-    let result = f.call("Email/import", json!({"emails":{"a":{"blobId":mds::blob::hex(&hash),"mailboxIds":{&f.inbox:true}}}})).await;
+    let blob = f.upload_message(&raw).await;
+    let result = f.call("Email/import", json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}})).await;
+    assert!(result["created"]["a"]["id"].is_string(), "{result}");
     let got = f.call("Email/get", json!({"ids":[result["created"]["a"]["id"]],"fetchTextBodyValues":true})).await;
     let email = &got["list"][0];
     assert!(email["references"].is_null());
