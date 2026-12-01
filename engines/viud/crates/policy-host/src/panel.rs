@@ -283,7 +283,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 .values()
                 .any(|panel| panel.id == Some(to))
         {
-            lp.inner.comp.panels.keyboard_returns.insert(to, prior);
+            lp.inner.comp.panels.keyboard_returns.entry(to).or_insert(prior);
         }
         note_popup_focus(lp, to, from);
     }
@@ -414,6 +414,7 @@ fn service_panel_focus(lp: &mut Loop) {
 /// Only the existing reporter may move its own resolved, mapped layer's
 /// keyboard. This operation cannot adopt an identity or change panel modes.
 fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>) -> ControlReply {
+    if world::comp::session_lock::active(lp) { return ControlReply::Locked; }
     use smithay::wayland::input_method::InputMethodSeat as _;
     let key = (request.output.clone(), request.edge.clone());
     let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
@@ -460,8 +461,11 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     } else if keyboard.current_focus().as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
-    } else {
-        lp.inner.comp.panels.keyboard_returns.remove(&id);
+    } else if let Some(prior) = lp.inner.comp.panels.keyboard_returns.remove(&id) {
+        if let Some(current) = keyboard.current_focus().as_ref().and_then(|surface| lp.inner.comp.id_for_surface(surface))
+            && lp.inner.comp.panels.keyboard_returns.contains_key(&current) {
+            lp.inner.comp.panels.keyboard_returns.insert(current, prior);
+        }
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
 }
@@ -480,20 +484,10 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
     }
 }
 
-/// A transfer between this reporter's edges retains the original window.
-fn keyboard_prior(lp: &Loop, id: SurfaceId, prior: Option<SurfaceId>) -> Option<SurfaceId> {
+/// A transfer between panels retains the original target, regardless of reporter.
+fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option<SurfaceId> {
     let panels = &lp.inner.comp.panels;
-    let reporter = panels
-        .holders
-        .values()
-        .find(|panel| panel.id == Some(id))
-        .and_then(|panel| panel.reporter.as_ref());
     if let Some(previous) = prior
-        && reporter.is_some()
-        && panels
-            .holders
-            .values()
-            .any(|panel| panel.id == Some(previous) && panel.reporter.as_ref() == reporter)
         && let Some(original) = panels.keyboard_returns.get(&previous)
     {
         *original
@@ -515,7 +509,9 @@ fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
                 .comp
                 .registry
                 .get(*prior)
-                .is_some_and(|r| r.mapped())
+                .is_some_and(|r| r.mapped() && !r.minimized()
+                    && r.workspace() == Some(lp.inner.comp.current_workspace())
+                    && r.uuid().is_some_and(|uuid| lp.inner.drawable_order().contains(&uuid)))
         })
         .and_then(|prior| surface_of(lp, prior))
         .or_else(|| world::comp::latch::fallback(lp));
