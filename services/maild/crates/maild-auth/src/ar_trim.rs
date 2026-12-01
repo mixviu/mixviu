@@ -109,21 +109,44 @@ fn authserv_id_matches(
     // harmless to skip past since we trim it before extracting.
     let scan = &message[after_colon..scan_end];
 
-    // Skip leading FWS (space, tab, CR, LF).
+    // Skip CFWS, including nested comments and quoted pairs.
     let mut start = 0;
-    while start < scan.len()
-        && (scan[start] == b' '
-            || scan[start] == b'\t'
-            || scan[start] == b'\r'
-            || scan[start] == b'\n')
-    {
+    while start < scan.len() {
+        if scan[start].is_ascii_whitespace() {
+            start += 1;
+        } else if scan[start] == b'(' {
+            let mut depth = 1usize;
+            start += 1;
+            while start < scan.len() && depth > 0 {
+                match scan[start] {
+                    b'\\' => start += 1,
+                    b'(' => depth += 1,
+                    b')' => depth -= 1,
+                    _ => (),
+                }
+                start += 1;
+            }
+            if depth > 0 { return false; }
+        } else { break; }
+    }
+    if scan.get(start) == Some(&b'"') {
+        let mut id = Vec::new();
         start += 1;
+        while start < scan.len() {
+            if scan[start] == b'"' { return id.eq_ignore_ascii_case(host_identity.as_bytes()); }
+            if scan[start] == b'\\' { start += 1; }
+            let Some(&c) = scan.get(start) else { return false; };
+            id.push(c);
+            if id.len() > host_identity.len() { return false; }
+            start += 1;
+        }
+        return false;
     }
     // Read id bytes — terminated by SP / HTAB / ';' / CR / LF.
     let mut end = start;
     while end < scan.len() {
         let c = scan[end];
-        if c == b' ' || c == b'\t' || c == b';' || c == b'\r' || c == b'\n' {
+        if c.is_ascii_whitespace() || c == b';' || c == b'(' {
             break;
         }
         end += 1;
@@ -309,6 +332,16 @@ mod tests {
         assert_eq!(removed, 1);
         assert_eq!(out, b"\r\nbody");
         let msg = b"Authentication-Results: \r\nmaild.example.com; auth=pass\r\n\r\nbody";
+        assert_eq!(trim_forged_authentication_results(msg, "maild.example.com").0, msg);
+    }
+
+    #[test]
+    fn comments_and_quoted_identity_cannot_hide_our_result() {
+        for id in ["(a (nested) comment) maild.example.com", "\"maild.example.com\"", "\"maild.example.co\\m\""] {
+            let msg = format!("Authentication-Results: {id}; auth=pass\r\n\r\nbody");
+            assert_eq!(trim_forged_authentication_results(msg.as_bytes(), "maild.example.com").1, 1);
+        }
+        let msg = b"Authentication-Results: (maild.example.com) peer.example.org; auth=pass\r\n\r\nbody";
         assert_eq!(trim_forged_authentication_results(msg, "maild.example.com").0, msg);
     }
 
