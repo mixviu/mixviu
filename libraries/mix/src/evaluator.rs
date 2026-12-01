@@ -13908,11 +13908,51 @@ impl Evaluator {
                         "fs_wait is unavailable in serve mode; use on fs.changed",
                     ));
                 }
+                let deadline = crate::fs_watch::wait_deadline(eval_args.get(1))?;
                 let queue = self.globals.borrow().native_events.queue.clone();
-                let ev = self
-                    .await_with_class_c_yield(queue.next(Some(arg)))
+                let batch = self
+                    .await_with_class_c_yield(async {
+                        let ev = if let Some(deadline) = deadline {
+                            loop {
+                                // Tokio rounds timer deadlines up internally. Keep
+                                // the true (possibly maximal) deadline, but never
+                                // feed the clock limit into that rounding step.
+                                let interval = tokio::time::Instant::now()
+                                    .checked_add(std::time::Duration::from_secs(86400))
+                                    .unwrap_or(deadline)
+                                    .min(deadline);
+                                match tokio::time::timeout_at(interval, queue.next(Some(arg))).await
+                                {
+                                    Ok(ev) => break Some(ev?),
+                                    Err(_) if interval == deadline => break None,
+                                    Err(_) => continue,
+                                }
+                            }
+                        } else {
+                            Some(queue.next(Some(arg)).await?)
+                        };
+                        let mut batch = if let Some(ev) = &ev {
+                            let batch = parse_event_args(&ev.body);
+                            debug_assert!(
+                                matches!(batch, Value::Map(_)),
+                                "filesystem batch must be a map"
+                            );
+                            batch
+                        } else {
+                            Value::map(indexmap::indexmap! {
+                                "watch".into() => Value::String(arg.clone()),
+                                "changes".into() => Value::list(vec![]),
+                                "overflow".into() => Value::Bool(false),
+                            })
+                        };
+                        if let Value::Map(ref mut fields) = batch {
+                            std::rc::Rc::make_mut(fields)
+                                .insert("timed_out".into(), Value::Bool(ev.is_none()));
+                        }
+                        Ok::<_, crate::MixError>(batch)
+                    })
                     .await??;
-                return Ok(Some(parse_event_args(&ev.body)));
+                return Ok(Some(batch));
             }
             if matches!(
                 name,
