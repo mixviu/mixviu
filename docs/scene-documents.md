@@ -493,6 +493,19 @@ Registration does not imply those operations work.
 
 ## Shell panel snapshots
 
+Escape ends a transient reveal and releases keyboard focus. A pinned or docked
+panel keeps its mode and reserved area. For a loader-owned open popup, Escape or
+keyboard focus leaving closes it through `scenes.close` with an `expected_open`
+guard; a stale close cannot dismiss a newer popup. Outside clicks follow the
+compositor's OnDemand path once, leaving keyboard focus in the clicked window.
+
+An edge opts into field focus with `window.autofocus: "field-id"`, including
+pointer reveals. The host installs field focus before the first interactive
+commit and requests native keyboard focus once mapping is confirmed. It rearms
+the opt-in after unmapping. A focused edge reports the shared focus holder until
+native focus leaves, independently of animation/frame callbacks. The launcher
+opts into its `search` field.
+
 The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
 is a one-shot keyboard request (`acquire: true`) or release (`false`). It does
 not change the panel mode, reserved area or OnDemand interactivity. Only the

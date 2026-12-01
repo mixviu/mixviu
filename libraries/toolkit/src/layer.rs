@@ -104,6 +104,8 @@ pub trait LayerProgram {
     /// A changed one-shot presentation request. Forward through the host's
     /// authenticated panel Bus contract; this never changes interactivity.
     fn keyboard_request(&mut self, _surface: &SurfaceInfo, _acquire: bool) {}
+    /// Native keyboard membership, independent of rendering/frame callbacks.
+    fn keyboard_focus(&mut self, _surface: &SurfaceInfo, _focused: bool) {}
     /// The compositor completed this surface's frame callback.
     fn frame(&mut self, _surface: &SurfaceInfo, _time_ms: u32) {}
     /// Client presentation requested after a repaint wake, before any draw.

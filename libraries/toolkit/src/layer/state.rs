@@ -251,6 +251,12 @@ pub(super) fn run<P: LayerProgram + 'static>(
 }
 
 impl<P: LayerProgram + 'static> State<P> {
+    fn keyboard_membership(&mut self, surface: &wl_surface::WlSurface, focused: bool) {
+        let info = self.by_wl(&surface.id()).map(|s| SurfaceInfo {
+            output:s.output_name.clone(), width:s.size.0, height:s.size.1, scale:s.scale,
+        });
+        if let Some(info) = info { self.program.keyboard_focus(&info, focused); }
+    }
     fn presentations(&mut self) {
         let mut hidden = Vec::new();
         for surface in &mut self.surfaces {
@@ -1841,6 +1847,7 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
             s.events.push(egui::Event::WindowFocused(true));
             s.dirty |= allowed;
         }
+        self.keyboard_membership(surface, true);
     }
 
     fn leave(
@@ -1863,6 +1870,7 @@ impl<P: LayerProgram + 'static> KeyboardHandler for State<P> {
             s.events.push(egui::Event::WindowFocused(false));
             s.dirty |= allowed;
         }
+        self.keyboard_membership(surface, false);
     }
 
     fn press_key(

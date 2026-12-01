@@ -250,12 +250,127 @@ end
 fn finish($code)
   global $closing
   $closing = true
+  if $config.case == "focus" then
+    write_file($root .. "/focus-stopping", "ready")
+    $until = monotonic() + 2
+    while not is_file($root .. "/focus-stopped") and monotonic() < $until sleep(0.01) end
+  end
   for $name in keys($children)
     if is_file($root .. "/" .. $name .. ".log") then print($name .. " LOG\n" .. read_file($root .. "/" .. $name .. ".log")) end
     if process_alive($children[$name]) then kill($children[$name], 15) end
   end
   $pb.stop($bus)
   exit($code)
+end
+
+fn focus_key($key)
+  rpc("comp-headless", "comp.input.key", {seat:"human",key:$key})
+end
+fn focus_window($name)
+  $until = monotonic() + 5
+  while monotonic() < $until
+    $row = rpc("comp-headless", "comp.windows.list", {app_id:$name}).windows[0]
+    if $row != nil and $row.focused then return $row end
+    sleep(0.01)
+  end
+  raise("FOCUS_RETURN", "wrong keyboard window " .. $name .. " " .. json_encode($row))
+end
+fn focus_layer()
+  $until = monotonic() + 5
+  while monotonic() < $until
+    $rows = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    if any(values($rows), fn($r) = $r.role == "layer" and $r.mapped and $r.focused and $r.width == 440) then return end
+    sleep(0.01)
+  end
+  raise("FOCUS_GRANT", "launcher did not take native keyboard")
+end
+fn focus_query($key)
+  $before = rpc("scene-launcher", "launcher.state").query
+  focus_key($key)
+  $until = monotonic() + 5
+  while monotonic() < $until
+    $query = rpc("scene-launcher", "launcher.state").query
+    if $query == $before .. $key then print("FOCUS_QUERY " .. $query); return end
+    sleep(0.01)
+  end
+  raise("FIELD_AUTOFOCUS", "native typing missed search: " .. json_encode({before:$before,after:$query,key:$key}))
+end
+fn focus_open($pointer)
+  if $pointer then
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"human",output:"headless-0",x:20,y:694})
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"human",button:"left",action:"click"})
+  else
+    -- The named activation used by keyboard bindings, followed by real keys.
+    rpc("scene-launcher", "launcher.open")
+  end
+  wait_popup("launcher", "left", true, "pinned")
+  focus_layer()
+end
+fn focus_click_window()
+  $row = rpc("comp-headless", "comp.windows.list", {app_id:"focus-top"}).windows[0]
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"human",output:"headless-0",x:max(500,$row.window_x+$row.width/2),y:$row.window_y+$row.height/2})
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"human",button:"left",action:"click"})
+  wait_popup("launcher", "left", false, "hidden")
+  focus_window("focus-top")
+end
+fn focus_motion()
+  $p = rpc("shell", "shell.props.get").panels.left
+  check($p.mapped and $p.fraction > 0 and $p.fraction < 1, "click did not sample motion " .. json_encode($p))
+end
+fn focus_settle()
+  $until = monotonic() + 5
+  while rpc("shell", "shell.props.get").panels.left.fraction < 1
+    check(monotonic() < $until, "reveal did not finish")
+    sleep(0.01)
+  end
+end
+fn focus_checks()
+  rpc("scenes", "scenes.install", {template:"panel",enable:true})
+  wait_scene_ready("panel")
+  rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"docked"})
+  write_file($root .. "/focus-ready", "ready")
+  $until = monotonic() + 10
+  while not is_file($root .. "/focus-window-ready")
+    check(monotonic() < $until, "native test windows did not map")
+    sleep(0.01)
+  end
+  $prior = rpc("comp-headless", "comp.windows.list", {app_id:"focus-prior"}).windows[0]
+  rpc("comp-headless", "comp.window.focus", {id:$prior.id,generation:$prior.generation,raise:false})
+  focus_window("focus-prior")
+  focus_open(true); focus_query("a")
+  focus_key("Escape"); wait_mapping(false); focus_window("focus-prior"); focus_key("b")
+  focus_open(false); focus_query("c"); focus_settle()
+  focus_click_window(); focus_key("d")
+  focus_open(false); focus_motion(); focus_click_window(); focus_key("e")
+  focus_open(false); focus_settle()
+  rpc("scenes", "scenes.close", {name:"launcher"})
+  focus_motion(); focus_click_window(); focus_key("f")
+  rpc("comp-headless", "comp.window.focus", {id:$prior.id,generation:$prior.generation,raise:false})
+  for $mode in ["pinned","docked"]
+    rpc("shell", "shell.panel.mode", {edge:"left",mode:$mode}); focus_layer(); focus_settle()
+    $before = rpc("shell", "shell.props.get").panels.left
+    $usable = values(rpc("comp-headless", "comp.props.get", {path:"outputs"}))[0].usable
+    focus_key("Escape"); focus_window("focus-prior")
+    $after = rpc("shell", "shell.props.get").panels.left
+    check($after.mode == $mode and $after.reserved_px == $before.reserved_px, "Escape changed persistent mode or reserve")
+    check(json_encode(values(rpc("comp-headless", "comp.props.get", {path:"outputs"}))[0].usable) == json_encode($usable), "Escape changed native usable area")
+    rpc("shell", "shell.panel.mode", {edge:"left",mode:"hidden"}); wait_mapping(false)
+  end
+  -- Real pointer dwell over a hidden edge; no loader popup is opened.
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"human",output:"headless-0",x:0,y:360})
+  wait_mapping(true); focus_layer(); focus_query("g")
+  check(rpc("shell", "shell.props.get").panels.left.mode == "hidden", "dwell pinned the panel")
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"human",output:"headless-0",x:900,y:300})
+  sleep(1)
+  check(rpc("shell", "shell.props.get").panels.left.mapped, "focused field auto-hid")
+  focus_key("Escape"); wait_mapping(false); focus_window("focus-prior")
+  write_file($root .. "/focus-done", "ready")
+  $until = monotonic() + 5
+  while not is_file($root .. "/focus-checked")
+    check(monotonic() < $until, "native window input counts were not confirmed")
+    sleep(0.01)
+  end
+  print("NATIVE_FOCUS_OK")
 end
 
 on proc.exited
@@ -278,6 +393,7 @@ on timer.tick
 end
 on snapshot.run async
   global $outcome
+  global $vars
   try
     if $config.case == "lost-final" then
       lost_final()
@@ -288,6 +404,11 @@ on snapshot.run async
     ready("comp-headless", "comp.ping")
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
+    if $config.case == "focus" then
+      $vars.COMP_SERVICE = "comp-headless"
+      start_child("apps", [$mix,"--serve",$repo .. "/engines/viud/scripts/apps.mix","--name","apps"])
+      ready("apps", "apps.list")
+    end
     if $config.case == "restart" then
       ready("shell", "shell.props.get")
       native_restart()
@@ -337,6 +458,11 @@ on snapshot.run async
     for $name in ["launcher", "calendar"]
       rpc("scenes", "scenes.install", {template:$name,enable:true})
       wait_scene_ready($name)
+    end
+    if $config.case == "focus" then
+      focus_checks()
+      $outcome.value = {ok:true}
+      return
     end
     -- Enable only these two real shipped behaviours; no optional panel services.
     $before = rpc("shell", "shell.props.get")
