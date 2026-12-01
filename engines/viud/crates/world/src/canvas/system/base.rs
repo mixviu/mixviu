@@ -84,7 +84,12 @@ impl System for CanvasSystem {
                 },
             );
             if let Some(surface) = focus {
-                dispatch.push_surface_event(dispatcher::wire::trait_::surface_event::SurfaceEvent::InputDelivered { surface, serial });
+                dispatch.push_surface_event(
+                    dispatcher::wire::trait_::surface_event::SurfaceEvent::InputDelivered {
+                        surface,
+                        serial,
+                    },
+                );
             }
             pointer.frame(dispatch);
         }

@@ -251,17 +251,20 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
             .is_some_and(|keyboard| !keyboard.is_grabbed())
         && !lp.state.seat.seat.input_method().keyboard_grabbed()
         && let Some((ended, prior)) = lp.inner.comp.panels.ended_return.take()
-        && (current == Some(ended.0)
-            || current.is_none_or(|id| {
-                !lp.inner
-                    .comp
-                    .registry
-                    .get(SurfaceId(id))
-                    .is_some_and(|r| r.mapped())
-            }))
-        && !lp.inner.comp.panels.input_authority.contains_key(&ended)
     {
-        restore_target(lp, prior);
+        let successor = current.map(SurfaceId).filter(|id| {
+            layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
+                && (*id != ended || lp.inner.comp.panels.input_authority.contains_key(id))
+                && lp.inner.comp.panels.holders.values().any(|panel| panel.id == Some(*id))
+        });
+        if let Some(successor) = successor {
+            let generation = lp.inner.comp.registry.get(successor).unwrap().generation();
+            handoff_return(&mut lp.inner.comp.panels.keyboard_returns, ended, prior, successor, generation);
+        } else if current == Some(ended.0) || current.is_none_or(|id| {
+            !lp.inner.comp.registry.get(SurfaceId(id)).is_some_and(|r| r.mapped())
+        }) {
+            restore_target(lp, prior);
+        }
     }
     for (to, from) in changes {
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
@@ -497,16 +500,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
             .any(|panel| panel.id == Some(current))
     {
         let generation = lp.inner.comp.registry.get(current).unwrap().generation();
-        let saved = lp
-            .inner
-            .comp
-            .panels
-            .keyboard_returns
-            .entry(current)
-            .or_insert((generation, prior));
-        if saved.1 == Some(id) {
-            saved.1 = prior;
-        }
+        handoff_return(&mut lp.inner.comp.panels.keyboard_returns, id, prior, current, generation);
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
 }
@@ -519,7 +513,9 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
         .get_keyboard()
         .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
-    if prior != Some(id) {
+    let pending = lp.inner.comp.panels.ended_return;
+    let inherits_pending = pending.is_some_and(|(ended, _)| prior.is_none_or(|prior| prior == ended));
+    if prior != Some(id) || inherits_pending {
         let prior = keyboard_prior(lp, id, prior);
         let generation = lp.inner.comp.registry.get(id).unwrap().generation();
         lp.inner
@@ -527,7 +523,35 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
             .panels
             .keyboard_returns
             .insert(id, (generation, prior));
+        if inherits_pending { lp.inner.comp.panels.ended_return = None; }
     }
+}
+
+fn handoff_return(
+    returns: &mut BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
+    ended: SurfaceId,
+    prior: Option<SurfaceId>,
+    current: SurfaceId,
+    generation: u64,
+) {
+    let saved = returns.entry(current).or_insert((generation, prior));
+    if saved.0 != generation || saved.1 == Some(ended) {
+        *saved = (generation, prior);
+    }
+}
+
+#[test]
+fn ended_panel_handoff_preserves_a_successors_newer_window() {
+    let (a, b, first, second) = (SurfaceId(1), SurfaceId(2), SurfaceId(101), SurfaceId(102));
+    let mut returns = BTreeMap::new();
+    handoff_return(&mut returns, a, Some(first), b, 2);
+    assert_eq!(returns[&b], (2, Some(first)));
+    returns.insert(b, (2, Some(a)));
+    handoff_return(&mut returns, a, Some(first), b, 2);
+    assert_eq!(returns[&b], (2, Some(first)));
+    returns.insert(b, (2, Some(second)));
+    handoff_return(&mut returns, a, Some(first), b, 2);
+    assert_eq!(returns[&b], (2, Some(second)));
 }
 
 fn remember_click(
@@ -556,6 +580,9 @@ fn delayed_panel_enter_keeps_original_window() {
 /// A transfer between panels retains the original target, regardless of reporter.
 fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option<SurfaceId> {
     let panels = &lp.inner.comp.panels;
+    if let Some((ended, original)) = panels.ended_return
+        && prior.is_none_or(|prior| prior == ended)
+    { return original; }
     if let Some(previous) = prior
         && let Some((generation, original)) = panels.keyboard_returns.get(&previous)
         && lp

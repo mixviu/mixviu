@@ -329,7 +329,9 @@ impl CompState {
             self.revision = self.revision.wrapping_add(1);
         }
         match event {
-            SurfaceEvent::InputDelivered { surface, serial } => panels::note_input(self, &surface, serial),
+            SurfaceEvent::InputDelivered { surface, serial } => {
+                panels::note_input(self, &surface, serial)
+            }
             SurfaceEvent::RoleTaken {
                 handle,
                 role,
