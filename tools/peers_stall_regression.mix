@@ -1,0 +1,24 @@
+-- Temporary CBC fixed/broken control driver.
+fn checked($argv)
+  $r = run_argv($argv, {stdout: "inherit", stderr: "inherit", timeout: 1800})
+  print("CHILD_RC=" .. to_string($r.exit_code) .. " " .. join($argv, " "))
+  if not $r.ok then exit($r.exit_code) end
+end
+checked(["cargo", "build", "--locked", "-p", "mixd"])
+checked(["cargo", "test", "--locked", "-p", "noded", "--lib", "contending_fenced_registry_writers_keep_their_fifo_turn", "--", "--nocapture"])
+$path = "services/noded/src/noded.rs"
+$fixed = read_file($path)
+$old = run_argv_must(["git", "show", "d813a6710d8eedb89ece588d3bb238bd6ae7c6d6:" .. $path]).stdout
+$begin = "async fn fenced_registry_write("
+$end = "async fn fenced_delivery_read"
+$old_fn = slice($old, index_of($old, $begin), index_of($old, $end))
+$new_fn = slice($fixed, index_of($fixed, $begin), index_of($fixed, $end))
+try
+  write_file($path, replace($fixed, $new_fn, $old_fn))
+  $r = run_argv(["cargo", "test", "--locked", "-p", "noded", "--lib", "contending_fenced_registry_writers_keep_their_fifo_turn", "--", "--nocapture"], {timeout: 1800})
+  print($r.stdout .. $r.stderr)
+  print("BROKEN_CHILD_RC=" .. to_string($r.exit_code))
+  if $r.exit_code != 101 or not contains($r.stdout .. $r.stderr, "queued writers must finish") then raise("CONTROL", "broken implementation must fail the contention assertion") end
+finally
+  write_file($path, $fixed)
+end

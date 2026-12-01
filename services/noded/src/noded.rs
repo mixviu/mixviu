@@ -4349,16 +4349,17 @@ async fn fenced_registry_read(state: &AppState) -> FencedRegistryRead<'_> {
 
 async fn fenced_registry_write(state: &AppState) -> FencedRegistryWrite<'_> {
     loop {
-        {
-            let fence = state
-                .delivery_fence
-                .read()
-                .expect("delivery fence poisoned");
-            if let Ok(registry) = state.registry.try_write() {
-                return (fence, registry);
-            }
+        // Retain our FIFO turn. Dropping the awaited guard and retrying
+        // try_write lets two queued writers hand the lock back and forth
+        // forever: each try_write loses to the other queued writer.
+        let registry = state.registry.write().await.unchanged();
+        if let Ok(fence) = state.delivery_fence.try_read() {
+            return (fence, registry);
         }
-        drop(state.registry.write().await.unchanged());
+        // Never WAIT for the synchronous fence while holding the registry.
+        // A fence writer may need the registry; release it before waiting.
+        drop(registry);
+        drop(state.delivery_fence.read().expect("delivery fence poisoned"));
     }
 }
 
@@ -8992,6 +8993,36 @@ pub(crate) mod tests {
         let canonical = super::canonicalize_routed_from(&mut msg, None, &original);
         assert_eq!(canonical, original, "short-circuit returns original text");
         assert_eq!(msg.get("from"), None);
+    }
+
+    #[tokio::test]
+    async fn contending_fenced_registry_writers_keep_their_fifo_turn() {
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        let reader = state.registry.read().await;
+        let first = super::fenced_registry_write(&state);
+        let second = super::fenced_registry_write(&state);
+        tokio::pin!(first, second);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(reader);
+        // Both writers are queued before the read lock is released. Drive
+        // their actual futures in FIFO order, without a scheduling lottery.
+        // The old acquire/drop/retry loop leaves BOTH pending indefinitely.
+        let mut first_done = false;
+        let mut second_done = false;
+        for _ in 0..32 {
+            if !first_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut first) {
+                drop(guards);
+                first_done = true;
+            }
+            if !second_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut second) {
+                drop(guards);
+                second_done = true;
+            }
+            if first_done && second_done { break; }
+            tokio::task::yield_now().await;
+        }
+        assert!(first_done && second_done, "queued writers must finish, not exchange FIFO turns forever");
     }
 
     #[tokio::test]
