@@ -88,7 +88,7 @@ fn output_context_case()
     if $outputs[$key].default == true then $default = $key else $second = $key end
   end
   check($default != nil and $second != nil, "missing default/second output")
-  $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Context, width: 1280, height: 40, on_click: context.received}\n```\n"
+  $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Context, width: 1280, height: 40, on_click: 'context.received'}\n```\n"
   rpc("shell", "shell.scene.load", {source:$source,output:$default})
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"docked",output:$default})
   $until = monotonic() + 5
