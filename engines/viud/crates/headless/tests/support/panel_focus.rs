@@ -66,6 +66,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     assert!(owner.state.keyboard_enters > before, "native grant never reached layer");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true);
+    bus.call_rc("comp.panel.focus", args(json!({"acquire":true})), 10);
+    let mut unknown = args(json!({"acquire":true}));
+    unknown["edge"] = json!("right");
+    reporter.call(&bus, "comp.panel.focus", unknown, 10);
     // The original pinned transition remains a one-shot grant.
     let before = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned"})), 0);
@@ -79,6 +83,8 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     foreign["surface"] = json!("foreign-panel");
     reporter.call(&bus, "comp.panel.focus", foreign, 10);
     role.destroy(); surface.destroy(); owner.pump();
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    let (_replacement, _replacement_role) = top.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true);
     println!("PANEL_FOCUS_NATIVE_CHILD_RC=0");

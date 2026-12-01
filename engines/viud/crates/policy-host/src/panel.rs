@@ -373,7 +373,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
         return ControlReply::refused("unknown_panel", json!({}));
     };
-    if request.sender.is_empty() || panel.reporter.as_ref() != Some(&request.sender)
+    if panel.stalled || request.sender.is_empty() || panel.reporter.as_ref() != Some(&request.sender)
         || panel.generation != request.generation || panel.reported_surface.as_ref() != Some(&request.surface)
     {
         return ControlReply::refused("panel_reporter_mismatch", json!({}));
@@ -399,6 +399,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         remember_keyboard(lp, id);
         keyboard.set_focus(&mut lp.state, Some(surface), smithay::utils::SERIAL_COUNTER.next_serial());
     } else if keyboard.current_focus().as_ref() == Some(&surface) {
+        lp.inner.comp.panels.focus_owed.remove(&key);
         restore_keyboard(lp, id);
     } else {
         lp.inner.comp.panels.keyboard_returns.remove(&id);
@@ -416,9 +417,11 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
 
 fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
     let Some(prior) = lp.inner.comp.panels.keyboard_returns.remove(&id) else { return; };
+    if world::comp::session_lock::active(lp) || world::comp::latch::active(lp) { return; }
     let target = prior.filter(|prior| lp.inner.comp.registry.get(*prior).is_some_and(|r| r.mapped()))
         .and_then(|prior| surface_of(lp, prior)).or_else(|| world::comp::latch::fallback(lp));
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
+        if keyboard.is_grabbed() { return; }
         keyboard.set_focus(&mut lp.state, target, smithay::utils::SERIAL_COUNTER.next_serial());
     }
 }

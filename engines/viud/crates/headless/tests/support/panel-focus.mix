@@ -3,5 +3,5 @@
 on focus.forward
   $body = $event.args.body
   send comp-headless $event.args.command timeout=3 body=json_encode($body)
-  respond json_encode({rc:$rc,body:$result})
+  reply(0, json_encode({rc:$rc,body:$result}))
 end

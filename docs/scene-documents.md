@@ -493,6 +493,22 @@ Registration does not imply those operations work.
 
 ## Shell panel snapshots
 
+The compositor's `comp.panel.focus {output, edge, surface, generation?, acquire}`
+is a one-shot keyboard request (`acquire: true`) or release (`false`). It does
+not change the panel mode, reserved area or OnDemand interactivity. Only the
+edge's registered reporter may request it, with the matching report generation
+and reported namespace on that output. The namespace must resolve to the edge's
+live mapped layer, owned by the same Wayland client. Unknown identities, dead
+or foreign layers, stale reporters and unavailable keyboards are refused without
+moving focus. Session lock and grabs retain authority.
+
+viud remembers the focus displaced by a grant (including the existing pinned
+transition). Release or unmapping restores that surface if it remains mapped,
+otherwise the normal highest-visible-window fallback applies. A deliberate focus
+move to another window cancels the saved return; later panel closure cannot steal
+focus from that window. Toolkit layer presentation carries one-shot requests to
+the host's authenticated Bus bridge without changing keyboard interactivity.
+
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
 The host embeds that data file; the loader reads its installed copy from the
