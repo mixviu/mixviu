@@ -4360,7 +4360,12 @@ async fn fenced_registry_write(state: &AppState) -> FencedRegistryWrite<'_> {
         // Never WAIT for the synchronous fence while holding the registry.
         // A fence writer may need the registry; release it before waiting.
         drop(registry);
-        drop(state.delivery_fence.read().expect("delivery fence poisoned"));
+        drop(
+            state
+                .delivery_fence
+                .read()
+                .expect("delivery fence poisoned"),
+        );
     }
 }
 
@@ -9016,14 +9021,20 @@ pub(crate) mod tests {
                 drop(guards);
                 first_done = true;
             }
-            if !second_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut second) {
+            if !second_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut second)
+            {
                 drop(guards);
                 second_done = true;
             }
-            if first_done && second_done { break; }
+            if first_done && second_done {
+                break;
+            }
             tokio::task::yield_now().await;
         }
-        assert!(first_done && second_done, "queued writers must finish, not exchange FIFO turns forever");
+        assert!(
+            first_done && second_done,
+            "queued writers must finish, not exchange FIFO turns forever"
+        );
     }
 
     #[tokio::test]
