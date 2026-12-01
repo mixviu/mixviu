@@ -331,6 +331,9 @@ impl Pattern {
         if namespace == "viu-panel-bottom" {
             role.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);
             role.set_size(0, 40);
+        } else if namespace == "viu-panel-left" {
+            role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left);
+            role.set_size(40, 0);
         } else {
             role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
             role.set_size(0, 0);

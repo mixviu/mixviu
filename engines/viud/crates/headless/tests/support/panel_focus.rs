@@ -224,9 +224,6 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     );
     // A reporter cannot use another client's namespace as its layer.
     let (other_surface, other_role) = top.layer("viu-panel-left", Layer::Top, 0xff213243);
-    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Anchor;
-    other_role.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left);
-    other_role.set_size(40, 0);
     other_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     other_surface.commit();
     top.pump();
