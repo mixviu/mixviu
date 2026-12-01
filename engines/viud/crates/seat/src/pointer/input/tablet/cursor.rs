@@ -47,6 +47,12 @@ pub fn follow(
     };
     let serial = SERIAL_COUNTER.next_serial();
     crate::pointer::input::native_motion::dispatch::dispatch(
-        _loop, time, serial, pointer, world, None, false,
+        _loop,
+        time,
+        Some(serial),
+        pointer,
+        world,
+        None,
+        false,
     );
 }

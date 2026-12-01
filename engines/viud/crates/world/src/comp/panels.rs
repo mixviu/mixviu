@@ -36,6 +36,8 @@ pub struct Panels {
     pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.
     pub keyboard_returns: BTreeMap<SurfaceId, Option<SurfaceId>>,
+    /// Latest keyboard focus change caused by the person's input, not a grant/restore.
+    pub user_focus_serial: Option<Serial>,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,
@@ -54,6 +56,32 @@ pub struct Panels {
     pub last_focus_change: Option<(Option<u64>, Option<u64>)>,
     /// `panel.command`s owed: `(output, edge, surface, reveal)`.
     pub commands: Vec<(String, String, String, bool)>,
+}
+
+/// Input authority belongs to this live layer surface, never its namespace.
+struct PanelInput(Cell<Option<Serial>>);
+
+pub fn note_input(surface: &WlSurface, serial: Serial) {
+    with_states(surface, |states| {
+        if states.role != Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE) {
+            return;
+        }
+        states
+            .data_map
+            .insert_if_missing(|| PanelInput(Cell::new(None)));
+        let input = states.data_map.get::<PanelInput>().unwrap();
+        input.0.set(Some(serial));
+    });
+}
+
+pub fn input_is_current(surface: &WlSurface, focus: Option<Serial>) -> bool {
+    with_states(surface, |states| {
+        states
+            .data_map
+            .get::<PanelInput>()
+            .and_then(|input| input.0.get())
+            .is_some_and(|input| focus.is_none_or(|focus| input >= focus))
+    })
 }
 
 impl Panels {

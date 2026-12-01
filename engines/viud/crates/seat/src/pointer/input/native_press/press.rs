@@ -109,6 +109,9 @@ pub fn input_received<I: InputBackend>(
             time: event.time_msec(),
         },
     );
+    if let Some(surface) = pointer.current_focus() {
+        world::comp::panels::note_input(&surface, serial);
+    }
     pointer.frame(&mut _loop.state);
 
     // Server-side chrome (decor): a primary press on a chrome part starts a
@@ -289,6 +292,7 @@ pub fn apply_focus(
     // swallowed the click first, so those still own the keyboard while active.
     let focus_surface = exclusive_layer(_loop).or(focus_surface);
 
+    _loop.inner.comp.panels.user_focus_serial = Some(serial);
     keyboard.set_focus(&mut _loop.state, focus_surface, serial);
 
     let ui_focus = match hit {

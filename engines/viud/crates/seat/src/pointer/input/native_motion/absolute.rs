@@ -17,7 +17,7 @@ pub fn input_received_normalized<I: InputBackend>(
     dispatch::dispatch(
         _loop,
         event.time_msec(),
-        serial,
+        Some(serial),
         pointer,
         position_normalized,
         None,

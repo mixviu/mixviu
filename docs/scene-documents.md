@@ -515,11 +515,20 @@ live mapped layer, owned by the same Wayland client. Unknown identities, dead
 or foreign layers, stale reporters and unavailable keyboards are refused without
 moving focus. Session lock and grabs retain authority.
 
+The compositor keeps ownership and recency rules. A grant requires a pointer
+enter, button or key delivered to that live panel surface, with an input serial
+at least as recent as the person's latest focus-changing input. A newer click
+or keyboard focus change elsewhere refuses the grant and leaves focus alone.
+Grants and restores supply no user-input authority. This also gates the pinned
+transition's one-shot grant; interactivity stays OnDemand.
+
 viud remembers the focus displaced by a grant (including the existing pinned
-transition). Transfers between the same reporter's edges preserve the original
+transition). Transfers between reporters' edges preserve the original
 window, so opening a popup from a panel button returns to the application.
-Release or unmapping restores that surface if it remains mapped,
-otherwise the normal highest-visible-window fallback applies. A deliberate focus
+Delayed enters preserve an already saved return, and an out-of-order release
+hands its saved target to the focused panel. Release or unmapping restores that
+window if mapped and visible on its current workspace and output; otherwise the
+normal highest-visible-window fallback applies. A deliberate focus
 move to another window cancels the saved return; later panel closure cannot steal
 focus from that window. Toolkit layer presentation carries one-shot requests to
 the host's authenticated Bus bridge without changing keyboard interactivity.

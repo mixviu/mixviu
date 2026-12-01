@@ -29,6 +29,7 @@ use comp_model::reply::ControlReply;
 use comp_model::snapshot::EdgeCounts;
 use dispatcher::state::RedrawReason;
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use policy::panel::{
     Claim, ENFORCE_GRACE, Membership, PROBE_TIMEOUT, PanelOp, PointerHold, PopupRestore, Probe,
     apply_panel_request, panel_claim, resolve_panel_surface,
@@ -283,7 +284,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 .values()
                 .any(|panel| panel.id == Some(to))
         {
-            lp.inner.comp.panels.keyboard_returns.insert(to, prior);
+            remember_click(&mut lp.inner.comp.panels.keyboard_returns, to, prior);
         }
         note_popup_focus(lp, to, from);
     }
@@ -392,7 +393,13 @@ fn service_panel_focus(lp: &mut Loop) {
             lp.inner.comp.panels.focus_owed.insert(key, claim);
             continue;
         };
-        if world::comp::panels::concealed(&surface) || world::comp::latch::active(lp) {
+        if world::comp::panels::concealed(&surface)
+            || world::comp::latch::active(lp)
+            || !world::comp::panels::input_is_current(
+                &surface,
+                lp.inner.comp.panels.user_focus_serial,
+            )
+        {
             continue;
         }
         if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
@@ -414,6 +421,9 @@ fn service_panel_focus(lp: &mut Loop) {
 /// Only the existing reporter may move its own resolved, mapped layer's
 /// keyboard. This operation cannot adopt an identity or change panel modes.
 fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
     use smithay::wayland::input_method::InputMethodSeat as _;
     let key = (request.output.clone(), request.edge.clone());
     let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
@@ -452,6 +462,10 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         lp.inner.comp.panels.focus_owed.remove(&key);
     }
     if request.acquire == Some(true) {
+        if !world::comp::panels::input_is_current(&surface, lp.inner.comp.panels.user_focus_serial)
+        {
+            return ControlReply::refused("panel_input_superseded", json!({}));
+        }
         remember_keyboard(lp, id);
         keyboard.set_focus(
             &mut lp.state,
@@ -460,8 +474,29 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     } else if keyboard.current_focus().as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
-    } else {
-        lp.inner.comp.panels.keyboard_returns.remove(&id);
+    } else if let Some(prior) = lp.inner.comp.panels.keyboard_returns.remove(&id)
+        && let Some(current) = keyboard
+            .current_focus()
+            .as_ref()
+            .and_then(|surface| lp.inner.comp.id_for_surface(surface))
+        && lp
+            .inner
+            .comp
+            .panels
+            .holders
+            .values()
+            .any(|panel| panel.id == Some(current))
+    {
+        let saved = lp
+            .inner
+            .comp
+            .panels
+            .keyboard_returns
+            .entry(current)
+            .or_insert(prior);
+        if *saved == Some(id) {
+            *saved = prior;
+        }
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
 }
@@ -480,20 +515,32 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
     }
 }
 
-/// A transfer between this reporter's edges retains the original window.
-fn keyboard_prior(lp: &Loop, id: SurfaceId, prior: Option<SurfaceId>) -> Option<SurfaceId> {
+fn remember_click(
+    returns: &mut BTreeMap<SurfaceId, Option<SurfaceId>>,
+    to: SurfaceId,
+    prior: Option<SurfaceId>,
+) {
+    returns.entry(to).or_insert(prior);
+}
+
+#[test]
+fn delayed_panel_enter_keeps_original_window() {
+    let (window, a, b) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+    let mut returns = BTreeMap::from([(b, Some(window))]);
+    // A's out-of-order release has removed its entry before B's enter
+    // observation arrives. That enter still names A as its previous focus.
+    remember_click(&mut returns, b, Some(a));
+    assert_eq!(
+        returns[&b],
+        Some(window),
+        "delayed enter overwrote original window"
+    );
+}
+
+/// A transfer between panels retains the original target, regardless of reporter.
+fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option<SurfaceId> {
     let panels = &lp.inner.comp.panels;
-    let reporter = panels
-        .holders
-        .values()
-        .find(|panel| panel.id == Some(id))
-        .and_then(|panel| panel.reporter.as_ref());
     if let Some(previous) = prior
-        && reporter.is_some()
-        && panels
-            .holders
-            .values()
-            .any(|panel| panel.id == Some(previous) && panel.reporter.as_ref() == reporter)
         && let Some(original) = panels.keyboard_returns.get(&previous)
     {
         *original
@@ -511,11 +558,21 @@ fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
     }
     let target = prior
         .filter(|prior| {
-            lp.inner
-                .comp
-                .registry
-                .get(*prior)
-                .is_some_and(|r| r.mapped())
+            lp.inner.comp.registry.get(*prior).is_some_and(|r| {
+                r.mapped()
+                    && !r.minimized()
+                    && r.workspace() == Some(lp.inner.comp.current_workspace())
+                    && r.uuid()
+                        .is_some_and(|uuid| lp.inner.drawable_order().contains(&uuid))
+            }) && crate::control::window_of(lp, *prior).is_some_and(|window| {
+                crate::control::drawn(lp, &window)
+                    && !lp
+                        .inner
+                        .host_space()
+                        .state
+                        .outputs_for_element(&window)
+                        .is_empty()
+            })
         })
         .and_then(|prior| surface_of(lp, prior))
         .or_else(|| world::comp::latch::fallback(lp));
