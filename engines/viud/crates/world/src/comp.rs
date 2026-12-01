@@ -325,14 +325,18 @@ pub struct CompState {
 impl CompState {
     pub fn apply(&mut self, event: SurfaceEvent) {
         // Input authority is private bookkeeping, not an observable model edit.
-        if !matches!(&event, SurfaceEvent::InputDelivered { .. }) {
+        if !matches!(
+            &event,
+            SurfaceEvent::InputDelivered { .. } | SurfaceEvent::InputRouted(_)
+        ) {
             self.revision = self.revision.wrapping_add(1);
         }
         let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
         match event {
+            SurfaceEvent::InputRouted(serial) => panels::note_protocol_input(self, serial),
             // Private input bookkeeping deliberately does not bump scene revision.
             SurfaceEvent::InputDelivered { surface, serial } => {
-                panels::note_input(self, &surface, serial)
+                panels::note_delivery(self, &surface, serial)
             }
             SurfaceEvent::RoleTaken {
                 handle,
@@ -567,6 +571,7 @@ impl CompState {
     }
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
+        self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
         let saved = self.panels.keyboard_returns.remove(&id);

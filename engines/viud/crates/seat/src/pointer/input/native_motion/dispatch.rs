@@ -22,9 +22,7 @@ pub fn dispatch(
     was_constrain_locked: bool,
 ) {
     let serial = user_serial.unwrap_or_else(|| smithay::utils::SERIAL_COUNTER.next_serial());
-    if user_serial.is_some() {
-        world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
-    }
+    // Real input was recorded by its routing Scope before any consumer.
     // A window carried by `xdg_toplevel_drag_v1` is excluded from the hit test:
     // it tracks the cursor, so it would otherwise be the answer to every hit and
     // the drop target underneath would never be reached. Computed before the

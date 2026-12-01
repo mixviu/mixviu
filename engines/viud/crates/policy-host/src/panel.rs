@@ -49,7 +49,11 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
-    if world::comp::session_lock::active(lp) {
+    // Protocol injections preceding this RPC must revoke before arbitration.
+    lp.flush_surface_events();
+    if world::comp::session_lock::active(lp)
+        && !(request.keyboard && request.acquire == Some(false))
+    {
         return ControlReply::Locked;
     }
     if !live_outputs(lp).contains(&request.output) {
@@ -269,8 +273,10 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                     .values()
                     .any(|panel| panel.id == Some(*id))
         });
-        if let Some(successor) = successor {
-            let generation = lp.inner.comp.registry.get(successor).unwrap().generation();
+        if let Some(successor) = successor
+            && let Some(record) = lp.inner.comp.registry.get(successor)
+        {
+            let generation = record.generation();
             // A new click from a live window supersedes the ended layer's
             // baseline. A click directly from that ended layer keeps its chain.
             let chosen = changes
@@ -312,7 +318,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
-        if !guarded && let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId) {
+        if !guarded && let Some(from) = from.map(SurfaceId) {
             lp.inner.comp.panels.keyboard_returns.remove(&from);
             lp.inner.comp.panels.protected_returns.remove(&from);
         }
@@ -327,7 +333,10 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 .values()
                 .any(|panel| panel.id == Some(to))
         {
-            let generation = lp.inner.comp.registry.get(to).unwrap().generation();
+            let Some(record) = lp.inner.comp.registry.get(to) else {
+                continue;
+            };
+            let generation = record.generation();
             remember_click(
                 &mut lp.inner.comp.panels.keyboard_returns,
                 to,
@@ -336,6 +345,11 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
             );
         }
         note_popup_focus(lp, to, from);
+    }
+    if !keyboard_guarded(lp) {
+        for id in std::mem::take(&mut lp.inner.comp.panels.released_returns) {
+            release_keyboard(lp, id);
+        }
     }
     if lp.inner.comp.panels.holders.is_empty() {
         lp.inner.comp.panels.focus_owed.clear();
@@ -472,7 +486,7 @@ fn service_panel_focus(lp: &mut Loop) {
 /// Only the existing reporter may move its own resolved, mapped layer's
 /// keyboard. This operation cannot adopt an identity or change panel modes.
 fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>) -> ControlReply {
-    if world::comp::session_lock::active(lp) {
+    if world::comp::session_lock::active(lp) && request.acquire != Some(false) {
         return ControlReply::Locked;
     }
     use smithay::wayland::input_method::InputMethodSeat as _;
@@ -499,6 +513,16 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     let Some(surface) = surface_of(lp, id) else {
         return ControlReply::refused("unknown_panel_surface", json!({}));
     };
+    if request.acquire == Some(false) {
+        lp.inner.comp.panels.focus_owed.remove(&key);
+        world::comp::panels::consume_input(&mut lp.inner.comp, id);
+        if keyboard_guarded(lp) {
+            lp.inner.comp.panels.released_returns.insert(id);
+        } else {
+            release_keyboard(lp, id);
+        }
+        return ControlReply::Body(json!({"accepted":true,"surface":request.surface}));
+    }
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return ControlReply::refused("no_keyboard", json!({}));
     };
@@ -508,10 +532,6 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         || lp.state.seat.seat.input_method().keyboard_grabbed()
     {
         return ControlReply::refused("keyboard_unavailable", json!({}));
-    }
-    if request.acquire == Some(false) {
-        lp.inner.comp.panels.focus_owed.remove(&key);
-        world::comp::panels::consume_input(&mut lp.inner.comp, id);
     }
     if request.acquire == Some(true) {
         if !world::comp::panels::input_is_current(
@@ -528,7 +548,32 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
             Some(surface),
             smithay::utils::SERIAL_COUNTER.next_serial(),
         );
-    } else if keyboard.current_focus().as_ref() == Some(&surface) {
+    }
+    ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
+}
+
+fn keyboard_guarded(lp: &Loop) -> bool {
+    use smithay::wayland::input_method::InputMethodSeat as _;
+    world::comp::session_lock::active(lp)
+        || world::comp::latch::active(lp)
+        || lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_none_or(|k| k.is_grabbed())
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
+}
+
+fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
+    lp.inner.comp.panels.released_returns.remove(&id);
+    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
+        return;
+    };
+    let Some(surface) = surface_of(lp, id) else {
+        return;
+    };
+    if keyboard.current_focus().as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
     } else if let Some((_, prior)) = lp.inner.comp.panels.keyboard_returns.remove(&id)
         && let Some(current) = keyboard
@@ -543,7 +588,10 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
             .values()
             .any(|panel| panel.id == Some(current))
     {
-        let generation = lp.inner.comp.registry.get(current).unwrap().generation();
+        let Some(record) = lp.inner.comp.registry.get(current) else {
+            return;
+        };
+        let generation = record.generation();
         handoff_return(
             &mut lp.inner.comp.panels.keyboard_returns,
             id,
@@ -552,7 +600,6 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
             generation,
         );
     }
-    ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
 }
 
 fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {

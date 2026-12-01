@@ -54,10 +54,6 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Deliberate,
     );
-    world::comp::panels::note_routed_input(
-        &mut _loop.inner.comp,
-        world::comp::panels::input::serial(),
-    );
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
     let time = event.time_msec();
@@ -183,10 +179,6 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
     );
-    world::comp::panels::note_routed_input(
-        &mut _loop.inner.comp,
-        world::comp::panels::input::serial(),
-    );
     let id = i32::from(event.slot());
     if _loop.inner.touch.contacts.iter().all(|c| c.slot != id) {
         return; // motion for a finger we aren't tracking
@@ -228,10 +220,6 @@ pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Deliberate,
-    );
-    world::comp::panels::note_routed_input(
-        &mut _loop.inner.comp,
-        world::comp::panels::input::serial(),
     );
     let id = i32::from(event.slot());
     let time = event.time_msec();
@@ -295,10 +283,6 @@ pub fn cancel<I: InputBackend>(_event: &I::TouchCancelEvent, _loop: &mut Loop) {
     let _input = world::comp::panels::input::Scope::begin(
         &mut _loop.inner.comp,
         world::comp::panels::input::Kind::Revoke,
-    );
-    world::comp::panels::note_routed_input(
-        &mut _loop.inner.comp,
-        world::comp::panels::input::serial(),
     );
     match _loop.inner.touch.role {
         Role::Client => client::cancel(_loop),

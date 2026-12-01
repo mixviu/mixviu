@@ -560,14 +560,29 @@ physical origin through synchronous emulation; it is gone when routing returns.
 | `seat/src/pointer/input/button.rs:42` | Both; before corners, popup grabs, chrome and world consumers |
 | `seat/src/pointer/input/axis.rs:7` — continuous amounts and discrete/v120; `seat/src/pointer/input/native_axis/axis.rs:12` — delivery | Revoke only, including consumed scroll |
 | `seat/src/keyboard/input/keyboard.rs:211`, `:385` — native and injected keys | Both; before capture, bindings and grabs |
-| `seat/src/pointer/input/touch/session.rs:52`, `:181`, `:227`, `:294` — down, motion, up, cancel | Revoke all; only delivered down/up grant |
-| `seat/src/delegate/gesture/delegate_gesture.rs:18` — swipe begin/update/end, pinch begin/update/end, hold begin/end | Revoke only, recorded in the common funnel before gesture consumption |
+| `seat/src/pointer/input/touch/session.rs:52`, `:177`, `:219`, `:282` — down, motion, up, cancel | Revoke all; only delivered down/up grant |
+| `world/src/comp/panels/input.rs:52` and the native/delegate funnels — swipe begin/update/end, pinch begin/update/end, hold begin/end | Revoke only, recorded in the common funnel before gesture consumption |
 | `seat/src/pointer/input/tablet/proximity.rs:16`, `tip.rs:94`, `button.rs:35`, `axis.rs:23` | Revoke before tool policy, bindings and emulation; no tablet-origin grant |
 | `native/src/wire/input.rs:48`, `seat/src/pointer/input/tablet/pad.rs:14` — pad button/ring/strip/dial and mode changes | Revoke before blanking, capture, bindings and native forwarding |
 | `seat/src/pointer/input/tablet/inject.rs:42`, `:72` — bound combo/wheel emulation | Revoke only; cannot promote its physical origin |
 | `seat/src/inject.rs:204`, `:219`, `:227`, `:247`, `:255` — operator move/by/button/scroll/key | Both by design; operator-only |
 | `seat/src/delegate/main/delegate_main.rs:67` — lid switch | Revoke; device lifecycle and touch frame delimiters create no input authority |
-| `seat/src/pointer/input/tablet/revoke.rs:3`, touch gesture takeover/cancellation in `seat/src/pointer/input/touch/session.rs:52`, `:294` | Synthetic release cleanup: neither revoke nor grant; the real consuming event was already recorded |
+| `seat/src/pointer/input/tablet/revoke.rs:3`, touch gesture takeover/cancellation in `seat/src/pointer/input/touch/session.rs:52`, `:282` | Synthetic release cleanup: neither revoke nor grant; the real consuming event was already recorded |
+
+| Protocol / input path | Implementation and authority rule (paths relative to engines/viud/crates) |
+| --- | --- |
+| `zwp_virtual_keyboard_v1` | Implemented and advertised by `dispatcher/src/wayland/text/input/factory.rs:64`. `dispatcher/src/protocol_input.rs:38` intercepts Key and Modifiers before Smithay's direct delivery (`vendor/smithay/src/wayland/virtual_keyboard/virtual_keyboard_handle.rs:92`, repository-relative). Revoke-only; never grants. |
+| `zwlr_virtual_pointer_v1` | Not implemented or advertised by viud. WLCS expectation names are not an implementation. Operator pointer commands use the separate, explicitly authoritative `seat/src/inject.rs` entries. |
+| Input method v2 / text input v3 | Advertised by `dispatcher/src/wayland/text/input/factory.rs:57`, `:61`. IME commit-string, preedit, delete and commit requests are intercepted before forwarding by `dispatcher/src/protocol_input.rs:38`: revoke-only. Text-input client metadata/enable/commit requests do not create panel authority. Physical keys swallowed by IME enter `seat/src/keyboard/input/keyboard.rs` before grabs; forwarding checks both keyboard and IME grabs. |
+| Pointer constraints / relative pointer | Implemented (`dispatcher/src/state.rs:1901`, `dispatcher/src/state/bounds.rs`). Real relative/absolute motion enters `seat/src/pointer/input/motion.rs` before constraints and reaches native dispatch; revokes elsewhere, grants only actual real pointer enter. Constraint destruction, warps and cursor restore use stationary retarget with no user serial (`seat/src/pointer/input.rs:50`): neither revoke nor grant. Relative-pointer subscription creates no input authority. |
+| Keyboard shortcuts inhibit | No shortcuts-inhibit manager is implemented/advertised by viud. Compositor shortcut handling still starts at the instrumented keyboard entry, including consumed keys. |
+| Data-device DnD | Implemented by `dispatcher/src/state.rs:2757`, `:2805`. Drag setup/end requests do not themselves create input authority. Actual drag motion and drop buttons enter the ordinary motion/button routes before the grab. Genuine pointer enter and delivered button may grant under the deliberate-input rule (`seat/src/pointer/input/native_motion/dispatch.rs`, `seat/src/pointer/input/native_press/press.rs:106`); other motion only confirms delivery or revokes elsewhere. Synthetic grab-end repair creates nothing. |
+| XWayland input | Native Wayland seat delivery to XWayland uses the same instrumented motion/button/key entries; X11 focus changes use the shared dispatcher hook (`dispatcher/src/state.rs:3113`). XTEST injection internal to the X server is not a Wayland request and viud implements no input entry for it; it cannot mint compositor panel authority. |
+
+Every valid reporter release consumes authority and its owed request immediately, including under lock/latch/grabs/IME. Only restoration waits. A pending release belongs to the same live layer incarnation and is removed on teardown. After guards end, restoration preserves an already settled window or hands off to a focused successor under the existing visibility rules. Every unguarded departure clears that panel's saved return in queue order even when focus returns to it before the service pass.
+
+World-system input scopes have returned before their delivery events are flushed, but the physical entry's outer scope can still be live. Queued `InputDelivered` therefore confirms delivery only and never grants. Protocol injection is recorded as revoke-only independently of any scope, and panel RPC arbitration flushes preceding protocol events first.
+
 
 The current `xdg_activation_v1.activate` handler records launch-correlation tokens
 without moving keyboard focus. Accepted foreign/window activation follows the
