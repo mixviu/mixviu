@@ -12,7 +12,9 @@ impl Drop for Reporter {
     }
 }
 impl Reporter {
-    fn start(bus: &Bus) -> Self { Self::named(bus, "panel-focus-gate") }
+    fn start(bus: &Bus) -> Self {
+        Self::named(bus, "panel-focus-gate")
+    }
     fn named(bus: &Bus, name: &str) -> Self {
         let child = Command::new(
             std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
@@ -120,9 +122,17 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let focus_path = json!({"path":"input.seats.human.keyboard_focus"});
     let locked_focus = bus.call("comp.props.get", focus_path.clone());
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
-    assert_eq!(bus.call("comp.props.get", focus_path), locked_focus, "locked request moved focus");
-    lock.unlock_and_destroy(); owner.pump();
-    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":false})));
+    assert_eq!(
+        bus.call("comp.props.get", focus_path),
+        locked_focus,
+        "locked request moved focus"
+    );
+    lock.unlock_and_destroy();
+    owner.pump();
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":false})),
+    );
     // A click into a persistent OnDemand layer also needs an exact return.
     let before = owner.state.keyboard_enters;
     bus.call(
@@ -158,13 +168,29 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         "comp.window.focus",
         place_args(&prior_row, json!({"raise":false})),
     );
-    bus.call("comp.workspaces.set_count", json!({"count":2,"persist":false}));
+    bus.call(
+        "comp.workspaces.set_count",
+        json!({"count":2,"persist":false}),
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
-    bus.call("comp.window.send_to_workspace", place_args(&prior_row,json!({"index":2,"follow":false})));
+    bus.call(
+        "comp.window.send_to_workspace",
+        place_args(&prior_row, json!({"index":2,"follow":false})),
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
-    assert_eq!(bus.window_for("focus-prior", &mut [&mut prior,&mut top,&mut owner])["focused"], false, "restored hidden target");
-    bus.call("comp.window.send_to_workspace", place_args(&prior_row,json!({"index":1,"follow":false})));
-    bus.call("comp.window.focus", place_args(&prior_row,json!({"raise":false})));
+    assert_eq!(
+        bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
+        false,
+        "restored hidden target"
+    );
+    bus.call(
+        "comp.window.send_to_workspace",
+        place_args(&prior_row, json!({"index":1,"follow":false})),
+    );
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":false})),
+    );
     // The original pinned transition remains a one-shot grant.
     let before = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"pinned"})), 0);
@@ -203,12 +229,16 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let mut foreign = args(json!({"acquire":true}));
     foreign["surface"] = json!("foreign-panel");
     reporter.call(&bus, "comp.panel.focus", foreign, 10);
-    _foreign_role.destroy(); _foreign_surface.destroy(); top.pump();
+    _foreign_role.destroy();
+    _foreign_surface.destroy();
+    top.pump();
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     second.call(&bus, "comp.panel.focus", other(json!({"acquire":true})), 0);
     role.destroy();
     surface.destroy();
-    other_role.destroy(); other_surface.destroy(); top.pump();
+    other_role.destroy();
+    other_surface.destroy();
+    top.pump();
     owner.pump();
     let until = Instant::now() + Duration::from_secs(5);
     while bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"] != true
