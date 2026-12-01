@@ -58,10 +58,21 @@ fn every_message_insert_strips_untrusted_own_results() {
     let hash = mds.put_blob(raw).unwrap();
     for insertion in 0..3 {
         let id = if insertion == 2 {
-            store.append_emails(TEST_ACCOUNT, inbox, vec![super::EmailImport {
-                blob: hash, envelope: sample_envelope(), in_reply_to: vec![],
-                flags: Flags(0), tags: Tags::new(), received_at: 0,
-            }]).unwrap()[0].0
+            store
+                .append_emails(
+                    TEST_ACCOUNT,
+                    inbox,
+                    vec![super::EmailImport {
+                        blob: hash,
+                        envelope: sample_envelope(),
+                        in_reply_to: vec![],
+                        flags: Flags(0),
+                        tags: Tags::new(),
+                        received_at: 0,
+                    }],
+                )
+                .unwrap()[0]
+                .0
         } else if insertion == 1 {
             store
                 .create_with_memberships(

@@ -186,7 +186,10 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     let outcome = if any_pass {
         DmarcOutcome::Pass
     } else if definite_fail {
-        DmarcOutcome::Fail { policy: policy_evaluated, alignment: Alignment::Relaxed }
+        DmarcOutcome::Fail {
+            policy: policy_evaluated,
+            alignment: Alignment::Relaxed,
+        }
     } else if matches!(out.spf_result(), MaDmarcResult::TempError(_))
         || matches!(out.dkim_result(), MaDmarcResult::TempError(_))
     {
@@ -303,20 +306,46 @@ mod tests {
         use mail_auth::{common::parse::TxtRecordParser, dmarc::Dmarc};
         let record = std::sync::Arc::new(Dmarc::parse(b"v=DMARC1; p=reject").unwrap());
         let cases = [
-            (MaDmarcResult::Fail(MaError::ParseError), MaDmarcResult::TempError(MaError::ParseError), "fail"),
-            (MaDmarcResult::Fail(MaError::ParseError), MaDmarcResult::PermError(MaError::ParseError), "fail"),
-            (MaDmarcResult::Pass, MaDmarcResult::TempError(MaError::ParseError), "pass"),
-            (MaDmarcResult::TempError(MaError::ParseError), MaDmarcResult::None, "temperror"),
-            (MaDmarcResult::PermError(MaError::ParseError), MaDmarcResult::None, "permerror"),
+            (
+                MaDmarcResult::Fail(MaError::ParseError),
+                MaDmarcResult::TempError(MaError::ParseError),
+                "fail",
+            ),
+            (
+                MaDmarcResult::Fail(MaError::ParseError),
+                MaDmarcResult::PermError(MaError::ParseError),
+                "fail",
+            ),
+            (
+                MaDmarcResult::Pass,
+                MaDmarcResult::TempError(MaError::ParseError),
+                "pass",
+            ),
+            (
+                MaDmarcResult::TempError(MaError::ParseError),
+                MaDmarcResult::None,
+                "temperror",
+            ),
+            (
+                MaDmarcResult::PermError(MaError::ParseError),
+                MaDmarcResult::None,
+                "permerror",
+            ),
         ];
         for (spf, dkim, expected) in cases {
             // Exercise either mechanism supplying the decisive result.
             for (spf, dkim) in [(spf.clone(), dkim.clone()), (dkim, spf)] {
-                let output = DmarcOutput::new("example.org".into()).with_record(record.clone()).with_spf_result(spf).with_dkim_result(dkim);
+                let output = DmarcOutput::new("example.org".into())
+                    .with_record(record.clone())
+                    .with_spf_result(spf)
+                    .with_dkim_result(dkim);
                 let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
                 let actual = match mapped.outcome {
-                    DmarcOutcome::Pass => "pass", DmarcOutcome::Fail { .. } => "fail",
-                    DmarcOutcome::TempError => "temperror", DmarcOutcome::PermError => "permerror", DmarcOutcome::None => "none",
+                    DmarcOutcome::Pass => "pass",
+                    DmarcOutcome::Fail { .. } => "fail",
+                    DmarcOutcome::TempError => "temperror",
+                    DmarcOutcome::PermError => "permerror",
+                    DmarcOutcome::None => "none",
                 };
                 assert_eq!(actual, expected, "mixed DMARC precedence");
             }

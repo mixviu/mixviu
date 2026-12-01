@@ -945,7 +945,10 @@ mod tests {
     #[test]
     fn destination_metadata_limits_precede_index_allocation() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let ms = SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path())?), "mail.example.org");
+        let ms = SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(tmp.path())?),
+            "mail.example.org",
+        );
         ms.create_mailbox(
             1,
             "Inbox",

@@ -31,9 +31,10 @@ impl Fixture {
         let account = db::account::get_by_email(&db.conn, "bob@example.com")
             .await?
             .unwrap();
-        let ms = Arc::new(
-            SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?), "mail.example.com"),
-        );
+        let ms = Arc::new(SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?),
+            "mail.example.com",
+        ));
         for id in [1, 2] {
             for (name, role) in [
                 ("Inbox", "\\Inbox"),
