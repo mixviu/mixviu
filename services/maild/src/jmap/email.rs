@@ -2079,7 +2079,7 @@ pub async fn set(
 /// Property refusals carry their path through anyhow, independent of error text.
 fn classify_create_error(e: &anyhow::Error) -> serde_json::Value {
     if let Some(property) = e.downcast_ref::<InvalidEmailProperty>() {
-        return serde_json::json!({"type":"invalidProperties", "properties":[property.0], "description":e.to_string()});
+        return serde_json::json!({"type":"invalidProperties", "properties":property.0, "description":e.to_string()});
     }
     if let Some(content) = e.downcast_ref::<InvalidEmailContent>() {
         return serde_json::json!({"type": "invalidProperties", "description": content.reason, "properties": [content.property]});
@@ -2202,10 +2202,10 @@ fn header_value(value: &str) -> Result<&str> {
 }
 
 #[derive(Debug)]
-struct InvalidEmailProperty(String);
+struct InvalidEmailProperty(Vec<String>);
 impl std::fmt::Display for InvalidEmailProperty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "invalidProperties: {}", self.0)
+        write!(f, "invalidProperties: {}", self.0.join(", "))
     }
 }
 impl std::error::Error for InvalidEmailProperty {}
@@ -2223,24 +2223,25 @@ impl std::fmt::Display for InvalidEmailContent {
 impl std::error::Error for InvalidEmailContent {}
 
 fn invalid_property(property: &str) -> anyhow::Error {
-    InvalidEmailProperty(property.to_owned()).into()
+    InvalidEmailProperty(vec![property.to_owned()]).into()
 }
 
 fn known_properties(value: &serde_json::Value, allowed: &[&str], prefix: &str) -> Result<()> {
+    let mut refused = Vec::new();
     for key in value
         .as_object()
         .ok_or_else(|| invalid_property(prefix))?
         .keys()
     {
         if !allowed.contains(&key.as_str()) {
-            return Err(invalid_property(&if prefix.is_empty() {
+            refused.push(if prefix.is_empty() {
                 key.clone()
             } else {
                 format!("{prefix}/{key}")
-            }));
+            });
         }
     }
-    Ok(())
+    if refused.is_empty() { Ok(()) } else { Err(InvalidEmailProperty(refused).into()) }
 }
 
 fn optional_header<'a>(value: Option<&'a serde_json::Value>, property: &str) -> Result<&'a str> {
