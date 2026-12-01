@@ -54,6 +54,8 @@ pub struct Config {
     pub mds_dir: String,
     /// Server hostname (used in SMTP EHLO and DKIM)
     pub hostname: String,
+    /// Disable all outbound SMTP attempts; local delivery continues.
+    pub remote_delivery: bool,
 
     // SMTP settings
     /// SMTP inbound listen address(es) (port 25). Accepts a single
@@ -298,6 +300,7 @@ impl Default for Config {
             blob_dir: default_blob_dir(),
             mds_dir: default_mds_dir(),
             hostname: "localhost".into(),
+            remote_delivery: true,
             inbound_filter: None,
             smtp_inbound: Some(ListenSpec::Single("0.0.0.0:2525".into())),
             require_starttls_inbound: Vec::new(),
@@ -401,6 +404,7 @@ impl From<&::config::node::NodeConfig> for Config {
             blob_dir: m.blob_dir.clone(),
             mds_dir: m.mds_dir.clone(),
             hostname: m.hostname.clone(),
+            remote_delivery: m.remote_delivery,
             inbound_filter: None,
             smtp_inbound: Some(ListenSpec::Single(nc.smtp_inbound_listen())),
             require_starttls_inbound: Vec::new(),

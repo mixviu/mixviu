@@ -541,6 +541,8 @@ enum AccountOverridesAction {
 
 #[derive(Subcommand)]
 enum QueueAction {
+    /// Cancel a queued message through the Bus, retaining an audit row
+    Cancel { id: i64 },
     /// List queued messages
     List,
     /// Flush queue (retry all now)
@@ -2478,6 +2480,9 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
         }
 
         Command::Queue { action } => match action {
+            QueueAction::Cancel { id } => {
+                run_inspection_verb_cli("queue cancel", "maild.queue.cancel", &serde_json::json!({"id":id}).to_string()).await?;
+            }
             QueueAction::List => {
                 let database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
                 let entries = smtp::queue::list(&database.conn, 50).await?;

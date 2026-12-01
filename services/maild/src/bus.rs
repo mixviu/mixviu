@@ -325,6 +325,7 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
+        CommandDescriptor::new("maild.queue.cancel", &["id"], "Cancel a queued message with an audit row", false),
         CommandDescriptor::new(
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
@@ -779,6 +780,8 @@ async fn dispatch_loop(
         };
         let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(&cmd, &db).await
+        } else if cmd.command == "maild.queue.cancel" {
+            cancel_queue(&cmd, &db).await
         } else if cmd.command == "maild.submit" {
             submission::dispatch(&cmd, &db, &mailstore, &aliases_runtime, max_message_size).await
         } else if cmd.command == "maild.submission.status" {
@@ -880,6 +883,20 @@ async fn dispatch_attachment(
 /// (the props contract, landed in) see the same identity. Unix peer
 /// credentials and WireGuard fields stay `None` here — those land
 /// when noded exposes its peer-identity surface to clients.
+async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
+    let result = async {
+        let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
+        let id = cmd.header("id").and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| args.get("id").and_then(serde_json::Value::as_i64))
+            .ok_or_else(|| anyhow::anyhow!("positive queue id required"))?;
+        crate::smtp::queue::cancel(&db.conn, id, &cmd.from).await
+    }.await;
+    match result {
+        Ok(cancelled) => (0, serde_json::json!({"cancelled":cancelled}).to_string()),
+        Err(error) => (10, serde_json::json!({"error":error.to_string()}).to_string()),
+    }
+}
+
 async fn dispatch_props(router: &PropsRouter, suffix: &str, cmd: &IncomingCommand) -> (u8, String) {
     let mut msg = ::bus::bus::BusMessage::new();
     for (k, v) in &cmd.headers {

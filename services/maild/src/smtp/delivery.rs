@@ -371,6 +371,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
     let mut delivered = 0;
 
     for entry in entries {
+        let _delivery = queue::DELIVERY_LOCK.lock().await;
+        // Cancellation may have retired a row after fetch_ready took its snapshot.
+        if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
+            queue::mark_delivered(&state.db.conn, entry.id).await?;
+            continue;
+        }
         if let Some(account_id) = entry.local_account_id {
             // Recover a crash after recording delivery but before retiring its payload.
             if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
@@ -432,6 +438,10 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                     .await?;
                 }
             }
+            continue;
+        }
+        // Hold outbound rows without consuming attempts while the switch is off.
+        if !state.config.remote_delivery {
             continue;
         }
         // : load via CAS (`mds.get_blob`) when `blob_hash` is
@@ -708,6 +718,7 @@ async fn deliver_to_domain(
     domain: &str,
     data: &[u8],
 ) -> Result<String> {
+    outbound_policy(&state.domains_runtime, state.config.remote_delivery, domain).await?;
     // RFC 5321 section 5.1: a literal is the destination host, not an MX
     // lookup name. Bare IPs also let rustls verify IP subjectAltNames.
     let literal_host = super::envelope::literal_ip(domain).map(|ip| ip.to_string());
@@ -775,6 +786,23 @@ async fn deliver_to_domain(
     }
 
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("All MX hosts failed for {domain}")))
+}
+
+/// Check before any DNS lookup, test override or connection. Store errors fail closed.
+async fn outbound_policy(runtime: &Arc<::props::Runtime>, enabled: bool, domain: &str) -> Result<()> {
+    let key = RecordKey::collection(props::domains::namespace_name(), domain.to_ascii_lowercase());
+    match runtime.store().get(&key).await {
+        Ok(snapshot) => {
+            let view = props::domains::view(&snapshot.value)?;
+            if view.role == "authoritative" {
+                return Err(PermanentFailure("550 5.1.1 Recipient has no local delivery route".into()).into());
+            }
+        }
+        Err(StoreError::NotFound) => {}
+        Err(error) => return Err(anyhow::anyhow!("domain lookup failed: {error}")),
+    }
+    anyhow::ensure!(enabled, "451 4.7.1 Remote delivery disabled");
+    Ok(())
 }
 
 /// Resolve MX records for a domain, sorted by preference.
@@ -1632,6 +1660,22 @@ mod effective_host_tests {
             crate::props::domains::spec(Hooks::new(crate::props::domains::DomainsHooks::new())),
             store,
         ))
+    }
+
+    #[tokio::test]
+    async fn lane_c_outbound_policy() {
+        let rt = build_runtime();
+        seed(&rt, "example.org", |_| {}).await;
+        let error = outbound_policy(&rt, true, "EXAMPLE.ORG").await.unwrap_err();
+        assert!(is_permanent(&error), "authoritative recipients must never reach MX");
+        assert!(error.to_string().contains("550 5.1.1"));
+        outbound_policy(&rt, true, "example.net").await.unwrap();
+        let error = outbound_policy(&rt, false, "example.net").await.unwrap_err();
+        assert!(error.to_string().contains("Remote delivery disabled"));
+        assert!(!is_permanent(&error));
+        let (rt, faulty) = build_runtime_with_faulty();
+        faulty.set_fail_get(true);
+        assert!(outbound_policy(&rt, true, "example.org").await.is_err());
     }
 
     async fn seed(runtime: &Arc<Runtime>, domain: &str, mutate: impl FnOnce(&mut PropValue)) {

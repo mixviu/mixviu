@@ -62,6 +62,28 @@ fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueueEntry> {
 
 const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts, next_retry, last_error, local_account_id";
 
+// Serialise cancellation with one complete delivery attempt. Cancellation waits
+// for an active attempt; a successful cancellation guarantees no later send.
+pub(crate) static DELIVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn cancel(conn: &Arc<Mutex<Connection>>, id: i64, actor: &str) -> Result<bool> {
+    anyhow::ensure!(id > 0 && !actor.is_empty(), "positive id and actor required");
+    let _delivery = DELIVERY_LOCK.lock().await;
+    let conn = conn.clone();
+    let actor = actor.to_string();
+    tokio::task::spawn_blocking(move || {
+        let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let tx = conn.transaction()?;
+        if tx.execute("DELETE FROM smtp_queue WHERE id=?1", [id])? == 0 {
+            return Ok(false);
+        }
+        tx.execute("UPDATE smtp_delivery SET status='bounced',last_reply='550 5.7.1 Cancelled by operator',updated_at=datetime('now') WHERE queue_id=?1 AND status IN ('queued','deferred')", [id])?;
+        tx.execute("INSERT INTO smtp_queue_audit(queue_id,actor,action) VALUES(?1,?2,'cancel')", params![id,actor])?;
+        tx.commit()?;
+        Ok(true)
+    }).await?
+}
+
 /// Enqueue a message for outbound delivery, addressed by CAS hash.
 pub async fn enqueue(
     conn: &Arc<Mutex<Connection>>,

@@ -224,6 +224,11 @@ impl Db {
                 DELETE FROM smtp_delivery WHERE submission_id IS NULL
                     AND NOT EXISTS(SELECT 1 FROM smtp_queue q WHERE q.id=smtp_delivery.queue_id);
                 CREATE INDEX IF NOT EXISTS idx_delivery_updated ON smtp_delivery(updated_at);
+                CREATE TABLE IF NOT EXISTS smtp_queue_audit (
+                    id INTEGER PRIMARY KEY, queue_id INTEGER NOT NULL,
+                    actor TEXT NOT NULL, action TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
             "#)?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])

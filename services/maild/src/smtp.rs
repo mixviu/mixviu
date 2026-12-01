@@ -34,6 +34,8 @@ use crate::tls::{ServerConfigCache, TlsSlot, current_tls_pair};
 #[derive(Debug, Clone)]
 pub struct SmtpConfig {
     pub hostname: String,
+    /// Disable all outbound SMTP attempts; local delivery continues.
+    pub remote_delivery: bool,
     /// Inbound listen addresses (port 25 / 2525). Empty = disabled.
     pub listen_inbound: Vec<String>,
     /// Inbound bind addresses that require an active STARTTLS upgrade
@@ -118,6 +120,7 @@ impl Default for SmtpConfig {
     fn default() -> Self {
         Self {
             hostname: "localhost".into(),
+            remote_delivery: true,
             listen_inbound: vec!["0.0.0.0:25".into()],
             require_starttls_inbound: Vec::new(),
             listen_smtps: vec![],
