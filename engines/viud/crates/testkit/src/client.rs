@@ -62,6 +62,8 @@ pub struct ClientState {
     pub hold_xdg_configures: bool,
     /// `(xdg_surface protocol id, serial)` in receive order, including held ACKs.
     pub xdg_configures: Vec<(u32, u32)>,
+    /// `(layer_surface protocol id, serial)` in receive order.
+    pub layer_configures: Vec<(u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
@@ -683,6 +685,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            state.layer_configures.push((protocol_id(layer), serial));
             layer.ack_configure(serial);
             state.configures += 1;
         }

@@ -9,6 +9,7 @@ fn batched_successor_gets_initial_configure_before_dead_window_refresh() {
     h.wire.inner.defer_dead_window_refresh = true;
     let (surface, xdg, top) = h.mapped_toplevel(64, 48);
     let retired = h.wire.inner.space.state.elements().next().unwrap().clone();
+    h.client.state.xdg_configures.clear();
 
     // One client batch, no roundtrip or frame between teardown and recreation.
     h.client.attach_null(&surface);
@@ -45,9 +46,12 @@ fn batched_layer_successor_gets_initial_configure() {
     h.roundtrip();
     h.client.attach_null(&surface);
     layer.destroy();
-    let _successor = h.client.layer(&surface, "successor");
+    h.client.state.layer_configures.clear();
+    let successor = h.client.layer(&surface, "successor");
     h.client.commit(&surface);
-    let before = h.client.state.configures;
     h.roundtrip();
-    assert!(h.client.state.configures > before);
+    assert!(
+        h.client.state.layer_configures.iter().any(|(id, _)| *id == protocol_id(&successor)),
+        "successor layer role must receive its own initial configure"
+    );
 }
