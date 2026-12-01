@@ -339,8 +339,8 @@ fn rust_modules($file, $source, $files)
 end
 
 fn target_features($package)
-  $enabled = ["default"]
-  if $package.name == "mix" then push($enabled, "test-hooks") end
+  $enabled = if has_key($package.features, "default") then ["default"] else [] end
+  if $package.name == "mix" and has_key($package.features, "test-hooks") then push($enabled, "test-hooks") end
   $pending = $enabled
   while len($pending) > 0
     $feature = $pending[0]; $pending = slice($pending, 1)

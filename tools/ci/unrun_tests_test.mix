@@ -124,6 +124,9 @@ verify(not contains($u.coverage_roots($rust_sources,$metadata),"spec/tests/real.
 $metadata.packages[0].targets[0].test = true
 $metadata.packages[0].targets[0]["required-features"] = ["disabled"]
 verify(not contains($u.coverage_roots($rust_sources,$metadata),"spec/tests/real.rs"), "feature-disabled target never seeds")
+$metadata.packages[0].targets[0]["required-features"] = ["default"]
+verify(not contains($u.coverage_roots($rust_sources,$metadata),"spec/tests/real.rs"), "undefined default feature does not enable a target")
+$metadata.packages[0].targets[0]["required-features"] = ["disabled"]
 $metadata.packages[0].features = {default:["disabled"]}
 verify(contains($u.coverage_roots($rust_sources,$metadata),"spec/tests/real.rs"), "default feature enables required target")
 $metadata.workspace_members = []
