@@ -486,7 +486,6 @@ citizen: calc
     "children": [
       "key-0"
     ],
-    "fill": true,
     "grow": 2,
     "padding": 2,
     "radius": 10,
@@ -498,7 +497,6 @@ citizen: calc
     "children": [
       "key-1"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -510,7 +508,6 @@ citizen: calc
     "children": [
       "key-2"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -522,7 +519,6 @@ citizen: calc
     "children": [
       "key-3"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -534,7 +530,6 @@ citizen: calc
     "children": [
       "key-4"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -546,7 +541,6 @@ citizen: calc
     "children": [
       "key-5"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -558,7 +552,6 @@ citizen: calc
     "children": [
       "key-6"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -570,7 +563,6 @@ citizen: calc
     "children": [
       "key-7"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -582,7 +574,6 @@ citizen: calc
     "children": [
       "key-8"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -594,7 +585,6 @@ citizen: calc
     "children": [
       "key-9"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -606,7 +596,6 @@ citizen: calc
     "children": [
       "key-add"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -618,7 +607,6 @@ citizen: calc
     "children": [
       "key-clear"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -630,7 +618,6 @@ citizen: calc
     "children": [
       "key-decimal"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -642,7 +629,6 @@ citizen: calc
     "children": [
       "key-divide"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -654,7 +640,6 @@ citizen: calc
     "children": [
       "key-equals"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -666,7 +651,6 @@ citizen: calc
     "children": [
       "key-multiply"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -678,7 +662,6 @@ citizen: calc
     "children": [
       "key-percent"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -690,7 +673,6 @@ citizen: calc
     "children": [
       "key-sign"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -702,7 +684,6 @@ citizen: calc
     "children": [
       "key-subtract"
     ],
-    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
