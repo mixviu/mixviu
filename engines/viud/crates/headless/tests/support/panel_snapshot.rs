@@ -188,7 +188,7 @@ fn run_case(case: &str) {
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).process_group(0).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
-            "viud":viud,"viu":viu,"noded":noded,"mixd":super::binary("mixd"),"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
+            "viud":viud,"viu":viu,"noded":noded,"settingsd":super::binary("settingsd"),"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let mut harness = Harness {
         child,

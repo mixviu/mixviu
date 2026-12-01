@@ -256,7 +256,7 @@ end
 fn page_order_case()
   global $vars, $restart_control
   $vars["MIX_SETTINGS_INSTANCE"] = "page-order"
-  start_child("settingsd", [$config.mixd,"settingsd","serve","--instance","page-order","--root",$root .. "/profile"])
+  start_child("settingsd", [$config.settingsd,"serve","--instance","page-order","--root",$root .. "/profile"])
   ready("settingsd", "HELP")
   start_child("host", [$viu,"--host"])
   $until = monotonic() + 12
