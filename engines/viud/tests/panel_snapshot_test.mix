@@ -35,11 +35,19 @@ end
 try
   check(not $loader.panel_transient({code:"SCENES_SNAPSHOT",details:{command:"shell.props.get"}}), "schema errors are not transient retry work")
   check($loader.panel_transient({code:"SCENES_TRANSPORT"}), "transport errors need retry work")
+  check(not $loader.panel_transient({code:"SCENES_UPSTREAM",details:{command:"shell.props.get",rc:10}}), "positive read refusal is permanent")
+  check($loader.panel_transient({code:"SCENES_UPSTREAM",details:{command:"shell.props.get",rc:-2}}), "negative read rc is transient")
+  check(not $loader.panel_transient({code:"SCENES_SNAPSHOT",details:{command:"shell.props.get",rc:-2}}), "schema error remains permanent even with negative rc")
   $exhausted = $loader.panel_retry_exhaust({})
   check($exhausted.diagnostic.error_code == "SCENES_RECOVERY_EXHAUSTED", "exhaustion transition sets a diagnostic")
   $exhausted.diagnostic = {error_code:"UNRELATED_NEWER"}
   $exhausted = $loader.panel_retry_exhaust($exhausted)
   check($exhausted.diagnostic.error_code == "UNRELATED_NEWER", "repeated exhausted events preserve a newer diagnostic")
+  $quiet = $loader.panel_retry_quiet($exhausted)
+  check($quiet.diagnostic.error_code == "UNRELATED_NEWER" and not $quiet.panel_retry_exhausted, "quiescence preserves unrelated diagnostics")
+  $quiet.diagnostic = {error_code:"SCENES_RECOVERY_EXHAUSTED"}
+  $quiet = $loader.panel_retry_quiet($quiet)
+  check($quiet.diagnostic == nil, "quiescence clears its own exhausted diagnostic")
   $io = {rpc:fn($a,$b,$c) = rpc($a,$b,$c), panel_contract_spec:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix")}
   $s = $loader.initial($root, realpath(dirname(script_path()) .. "/../../../share/scenes"), "shell", "snapshot-test", $io)
   $control.snapshot = snapshot("A", 14)

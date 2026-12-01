@@ -5,6 +5,14 @@ use super::*;
 const CONTRACT: &str = include_str!("../../../../share/scenes/panel-snapshot.mix");
 const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
 
+fn finite_fraction(fraction: f32) -> f32 {
+    if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 fn ordered_page_ids(mut pages: Vec<(u64, String, String)>) -> Vec<String> {
     pages.sort();
     let mut seen = std::collections::BTreeSet::new();
@@ -105,7 +113,7 @@ impl State {
             .unwrap_or_else(|| Self::fresh_panel(&self.preferences, edge).snapshot());
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
-            "visible":p.mapped && page.is_some(),"fraction":p.visible_fraction.clamp(0.0, 1.0),
+            "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
             "pages":pages,"page":page,"declared":self.declared(edge),
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
@@ -228,6 +236,15 @@ pub(super) fn valid(value: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
+
+    #[test]
+    fn fractions_are_finite_before_serialisation() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.5, 2.0] {
+            let fraction = finite_fraction(value);
+            assert!(fraction.is_finite() && (0.0..=1.0).contains(&fraction));
+            assert!(json!(fraction).is_number());
+        }
+    }
 
     #[test]
     fn duplicate_page_ids_keep_first_order_and_load_refuses_collision() {
@@ -390,6 +407,23 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
+        let oversized = observer
+            .call(
+                "shell",
+                "shell.panel.resize",
+                json!({"edge":"left","thickness_px":1e300}),
+            )
+            .await;
+        assert!(
+            matches!(&oversized, Err(error) if error.to_string().contains("PANEL_RESIZE_REJECTED")),
+            "huge finite resize must be refused: {oversized:?}"
+        );
+        assert!(valid(
+            &observer
+                .call("shell", "shell.props.get", json!({}))
+                .await
+                .unwrap()
+        ));
         let before = state.lock().unwrap().panel_revision;
         observer
             .call(

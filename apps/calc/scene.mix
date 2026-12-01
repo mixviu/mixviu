@@ -1,0 +1,768 @@
+---
+scene: 1
+name: calc
+citizen: calc
+---
+```mix
+{
+  "display": {
+    "align": "right",
+    "color": "design.text",
+    "elide": true,
+    "fill": true,
+    "mono": true,
+    "size": "= $model.display_size",
+    "text": "= $model.display",
+    "widget": "text"
+  },
+  "hint": {
+    "align": "center",
+    "color": "design.text_dim",
+    "fill": true,
+    "size": 11,
+    "text": "Tab to focus · Space to press · Esc to clear",
+    "widget": "text"
+  },
+  "key-0": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"0\"].background",
+    "children": [
+      "label-0"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-1": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"1\"].background",
+    "children": [
+      "label-1"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-2": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"2\"].background",
+    "children": [
+      "label-2"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-3": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"3\"].background",
+    "children": [
+      "label-3"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-4": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"4\"].background",
+    "children": [
+      "label-4"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-5": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"5\"].background",
+    "children": [
+      "label-5"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-6": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"6\"].background",
+    "children": [
+      "label-6"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-7": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"7\"].background",
+    "children": [
+      "label-7"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-8": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"8\"].background",
+    "children": [
+      "label-8"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-9": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"9\"].background",
+    "children": [
+      "label-9"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-add": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"add\"].background",
+    "children": [
+      "label-add"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-clear": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"clear\"].background",
+    "children": [
+      "label-clear"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-decimal": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"decimal\"].background",
+    "children": [
+      "label-decimal"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-divide": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"divide\"].background",
+    "children": [
+      "label-divide"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-equals": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"equals\"].background",
+    "children": [
+      "label-equals"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-multiply": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"multiply\"].background",
+    "children": [
+      "label-multiply"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-percent": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"percent\"].background",
+    "children": [
+      "label-percent"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-sign": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"sign\"].background",
+    "children": [
+      "label-sign"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "key-subtract": {
+    "activate_on_press": true,
+    "background": "= $model.keys[\"subtract\"].background",
+    "children": [
+      "label-subtract"
+    ],
+    "cross_align": "center",
+    "fill": true,
+    "height": 54,
+    "hover": "design.hover",
+    "justify": "center",
+    "on_click": "calc.key",
+    "radius": 8,
+    "widget": "row"
+  },
+  "label-0": {
+    "align": "center",
+    "color": "= $model.keys[\"0\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "0",
+    "widget": "text"
+  },
+  "label-1": {
+    "align": "center",
+    "color": "= $model.keys[\"1\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "1",
+    "widget": "text"
+  },
+  "label-2": {
+    "align": "center",
+    "color": "= $model.keys[\"2\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "2",
+    "widget": "text"
+  },
+  "label-3": {
+    "align": "center",
+    "color": "= $model.keys[\"3\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "3",
+    "widget": "text"
+  },
+  "label-4": {
+    "align": "center",
+    "color": "= $model.keys[\"4\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "4",
+    "widget": "text"
+  },
+  "label-5": {
+    "align": "center",
+    "color": "= $model.keys[\"5\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "5",
+    "widget": "text"
+  },
+  "label-6": {
+    "align": "center",
+    "color": "= $model.keys[\"6\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "6",
+    "widget": "text"
+  },
+  "label-7": {
+    "align": "center",
+    "color": "= $model.keys[\"7\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "7",
+    "widget": "text"
+  },
+  "label-8": {
+    "align": "center",
+    "color": "= $model.keys[\"8\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "8",
+    "widget": "text"
+  },
+  "label-9": {
+    "align": "center",
+    "color": "= $model.keys[\"9\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "9",
+    "widget": "text"
+  },
+  "label-add": {
+    "align": "center",
+    "color": "= $model.keys[\"add\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "+",
+    "widget": "text"
+  },
+  "label-clear": {
+    "align": "center",
+    "color": "= $model.keys[\"clear\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "= $model.clear_label",
+    "widget": "text"
+  },
+  "label-decimal": {
+    "align": "center",
+    "color": "= $model.keys[\"decimal\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": ".",
+    "widget": "text"
+  },
+  "label-divide": {
+    "align": "center",
+    "color": "= $model.keys[\"divide\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "÷",
+    "widget": "text"
+  },
+  "label-equals": {
+    "align": "center",
+    "color": "= $model.keys[\"equals\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "=",
+    "widget": "text"
+  },
+  "label-multiply": {
+    "align": "center",
+    "color": "= $model.keys[\"multiply\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "×",
+    "widget": "text"
+  },
+  "label-percent": {
+    "align": "center",
+    "color": "= $model.keys[\"percent\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "%",
+    "widget": "text"
+  },
+  "label-sign": {
+    "align": "center",
+    "color": "= $model.keys[\"sign\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "±",
+    "widget": "text"
+  },
+  "label-subtract": {
+    "align": "center",
+    "color": "= $model.keys[\"subtract\"].ink",
+    "fill": true,
+    "size": 23,
+    "text": "−",
+    "widget": "text"
+  },
+  "pending": {
+    "align": "right",
+    "color": "design.text_dim",
+    "fill": true,
+    "size": 12,
+    "text": "= $model.pending",
+    "widget": "text"
+  },
+  "readout": {
+    "background": "design.card",
+    "children": [
+      "pending",
+      "display"
+    ],
+    "fill": true,
+    "gap": 8,
+    "padding": 16,
+    "radius": 12,
+    "widget": "column"
+  },
+  "ring0": {
+    "background": "= if $model.keys[\"0\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-0"
+    ],
+    "grow": 2,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring1": {
+    "background": "= if $model.keys[\"1\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-1"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring2": {
+    "background": "= if $model.keys[\"2\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-2"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring3": {
+    "background": "= if $model.keys[\"3\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-3"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring4": {
+    "background": "= if $model.keys[\"4\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-4"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring5": {
+    "background": "= if $model.keys[\"5\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-5"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring6": {
+    "background": "= if $model.keys[\"6\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-6"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring7": {
+    "background": "= if $model.keys[\"7\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-7"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring8": {
+    "background": "= if $model.keys[\"8\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-8"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ring9": {
+    "background": "= if $model.keys[\"9\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-9"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringadd": {
+    "background": "= if $model.keys[\"add\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-add"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringclear": {
+    "background": "= if $model.keys[\"clear\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-clear"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringdecimal": {
+    "background": "= if $model.keys[\"decimal\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-decimal"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringdivide": {
+    "background": "= if $model.keys[\"divide\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-divide"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringequals": {
+    "background": "= if $model.keys[\"equals\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-equals"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringmultiply": {
+    "background": "= if $model.keys[\"multiply\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-multiply"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringpercent": {
+    "background": "= if $model.keys[\"percent\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-percent"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringsign": {
+    "background": "= if $model.keys[\"sign\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-sign"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "ringsubtract": {
+    "background": "= if $model.keys[\"subtract\"].focused then \"design.accent\" else \"design.canvas\" end",
+    "basis": 0,
+    "children": [
+      "key-subtract"
+    ],
+    "grow": 1,
+    "padding": 2,
+    "radius": 10,
+    "widget": "column"
+  },
+  "root": {
+    "background": "design.canvas",
+    "children": [
+      "readout",
+      "row0",
+      "row1",
+      "row2",
+      "row3",
+      "row4",
+      "hint"
+    ],
+    "fill": true,
+    "gap": 10,
+    "padding": 18,
+    "widget": "column"
+  },
+  "row0": {
+    "children": [
+      "ringclear",
+      "ringsign",
+      "ringpercent",
+      "ringdivide"
+    ],
+    "cross_align": "start",
+    "fill": true,
+    "gap": 8,
+    "widget": "row"
+  },
+  "row1": {
+    "children": [
+      "ring7",
+      "ring8",
+      "ring9",
+      "ringmultiply"
+    ],
+    "cross_align": "start",
+    "fill": true,
+    "gap": 8,
+    "widget": "row"
+  },
+  "row2": {
+    "children": [
+      "ring4",
+      "ring5",
+      "ring6",
+      "ringsubtract"
+    ],
+    "cross_align": "start",
+    "fill": true,
+    "gap": 8,
+    "widget": "row"
+  },
+  "row3": {
+    "children": [
+      "ring1",
+      "ring2",
+      "ring3",
+      "ringadd"
+    ],
+    "cross_align": "start",
+    "fill": true,
+    "gap": 8,
+    "widget": "row"
+  },
+  "row4": {
+    "children": [
+      "ring0",
+      "ringdecimal",
+      "ringequals"
+    ],
+    "cross_align": "start",
+    "fill": true,
+    "gap": 8,
+    "widget": "row"
+  }
+}
+```

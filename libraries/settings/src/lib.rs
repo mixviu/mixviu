@@ -44,3 +44,15 @@ pub fn source_digest(source: &str) -> String {
 }
 
 pub mod design_transition;
+
+/// The client's compiler identity. Production always uses the design constant.
+pub fn interpretation_revision() -> u32 {
+    #[cfg(test)]
+    if let Some(revision) = revision_tests::CLIENT_REVISION.with(|v| v.get()) {
+        return revision;
+    }
+    design::INTERPRETATION_REVISION
+}
+
+#[cfg(test)]
+mod revision_tests;
