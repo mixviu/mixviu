@@ -103,12 +103,12 @@ mod native_bus {
             assert_eq!(reply["display"], display);
         }
         let (rc, refusal) = call(
-                &mut host,
-                &rt,
-                &client,
-                "calc.execute",
-                json!({"expression":"1+"})
-            );
+            &mut host,
+            &rt,
+            &client,
+            "calc.execute",
+            json!({"expression":"1+"}),
+        );
         assert_eq!(rc, 10);
         assert_eq!(refusal["error_code"], "INVALID_EXPRESSION");
         assert_eq!(
@@ -183,31 +183,72 @@ mod native_bus {
             ("Numpad2", "2"),
             ("NumpadEnter", "4"),
         ] {
-            assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                0
+            );
             settle(&mut host, |h| h.state()["model"]["display"] == display);
         }
         assert_eq!(
             call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
             "4"
         );
-        assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"NumLock"})).0, 0);
-        assert_eq!(call(&mut host, &rt, &client, "calc.read", json!({})).1["display"], "4");
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"NumLock"})
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "4"
+        );
         // Numpad multiply has no egui Key variant: the native adapter emits
         // Text("*"). Exercise that native input path through the real broker.
-        assert_eq!(call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0, 0);
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0,
+            0
+        );
         settle(&mut host, |h| h.state()["model"]["pending"] == "4 ×");
         for (key, display) in [("Numpad3", "3"), ("NumpadEnter", "12")] {
-            assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                0
+            );
             settle(&mut host, |h| h.state()["model"]["display"] == display);
         }
         // A top-row Shift+8 has both a key event and the same text. Its key
         // half must be ignored so the multiplication is performed once.
-        assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"8","shift":true})).0, 0);
-        assert_eq!(call(&mut host, &rt, &client, "calc.read", json!({})).1["display"], "12");
-        assert_eq!(call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0, 0);
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"8","shift":true})
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "12"
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0,
+            0
+        );
         settle(&mut host, |h| h.state()["model"]["pending"] == "12 ×");
         for (key, display) in [("Numpad2", "2"), ("NumpadEnter", "24")] {
-            assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                0
+            );
             settle(&mut host, |h| h.state()["model"]["display"] == display);
         }
         rt.block_on(client.close());
@@ -245,7 +286,9 @@ fn calculator_real_handlers_scene_and_keyboard() {
         completed(&mut runtime, &ready)
     };
     for (shift, id) in [(true, "equals"), (false, "clear"), (true, "equals")] {
-        let model = call("viu.key", json!({"key":"Tab","shift":shift})).model.unwrap();
+        let model = call("viu.key", json!({"key":"Tab","shift":shift}))
+            .model
+            .unwrap();
         assert_eq!(model["keys"][id]["focused"], true);
     }
     for command in ["calc.actions", "calc.read", "calc.clear"] {
@@ -294,11 +337,21 @@ fn calculator_real_handlers_scene_and_keyboard() {
     // The compositor's internal Kp vocabulary is distinct from Viu's
     // canonical logical names; both are explicit accepted spellings.
     for (key, expected) in [
-        ("Escape", "0"), ("Kp6", "6"), ("KpMultiply", "6"),
-        ("Kp7", "7"), ("KpEnter", "42"), ("KpDivide", "42"),
-        ("Kp2", "2"), ("KpEnter", "21"), ("KpSubtract", "21"),
-        ("Kp1", "1"), ("KpDecimal", "1."), ("Kp5", "1.5"),
-        ("KpEnter", "19.5"), ("KpAdd", "19.5"), ("Kp0", "0"),
+        ("Escape", "0"),
+        ("Kp6", "6"),
+        ("KpMultiply", "6"),
+        ("Kp7", "7"),
+        ("KpEnter", "42"),
+        ("KpDivide", "42"),
+        ("Kp2", "2"),
+        ("KpEnter", "21"),
+        ("KpSubtract", "21"),
+        ("Kp1", "1"),
+        ("KpDecimal", "1."),
+        ("Kp5", "1.5"),
+        ("KpEnter", "19.5"),
+        ("KpAdd", "19.5"),
+        ("Kp0", "0"),
         ("KpEnter", "19.5"),
     ] {
         let model = call("viu.key", json!({"key":key})).model.unwrap();
@@ -385,10 +438,22 @@ fn calculator_real_handlers_scene_and_keyboard() {
 #[test]
 fn named_highlight_timer_replaces_the_previous_deadline() {
     let timers = viu::timers::Timers::default();
-    timers.arm("key-release", Some(0.), json!({"press":1})).unwrap();
-    timers.arm("key-release", Some(60_000.), json!({"press":2})).unwrap();
-    assert!(timers.poll().0.is_empty(), "the first deadline must be replaced");
-    timers.arm("key-release", Some(0.), json!({"press":3})).unwrap();
-    assert_eq!(timers.poll().0, vec![json!({"timer":"key-release","value":{"press":3}})]);
+    timers
+        .arm("key-release", Some(0.), json!({"press":1}))
+        .unwrap();
+    timers
+        .arm("key-release", Some(60_000.), json!({"press":2}))
+        .unwrap();
+    assert!(
+        timers.poll().0.is_empty(),
+        "the first deadline must be replaced"
+    );
+    timers
+        .arm("key-release", Some(0.), json!({"press":3}))
+        .unwrap();
+    assert_eq!(
+        timers.poll().0,
+        vec![json!({"timer":"key-release","value":{"press":3}})]
+    );
     assert!(timers.poll().0.is_empty());
 }

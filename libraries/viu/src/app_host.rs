@@ -2099,7 +2099,15 @@ impl Host {
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
             if self.model["keyboard_events"] == true || self.model["text_events"] == true {
-                let events = ui.input(|i| crate::input::owner_events(&i.events, i.modifiers, self.model["keyboard_events"] == true, self.model["text_events"] == true, self.view.text_input_active()));
+                let events = ui.input(|i| {
+                    crate::input::owner_events(
+                        &i.events,
+                        i.modifiers,
+                        self.model["keyboard_events"] == true,
+                        self.model["text_events"] == true,
+                        self.view.text_input_active(),
+                    )
+                });
                 for (command, body) in events {
                     self.dispatch(command.into(), body, BTreeMap::new(), None);
                 }

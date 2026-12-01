@@ -333,7 +333,13 @@ pub(crate) fn owner_events(
     for event in events {
         match event {
             egui::Event::ModifiersChanged(value) => modifiers = *value,
-            egui::Event::Key { key, pressed: true, repeat: false, modifiers: value, .. } => {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers: value,
+                ..
+            } => {
                 modifiers = *value;
                 if keyboard {
                     out.push(("viu.key", serde_json::json!({"key":key_name(*key),"ctrl":modifiers.ctrl||modifiers.command,"alt":modifiers.alt,"shift":modifiers.shift,"typing":typing})));
@@ -355,10 +361,22 @@ mod tests {
     #[test]
     fn owner_text_is_opt_in_and_keeps_native_order_and_modifiers() {
         let events = vec![
-            egui::Event::Key { key: egui::Key::Num7, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Key {
+                key: egui::Key::Num7,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
             egui::Event::Text("7".into()),
             egui::Event::Text("*".into()),
-            egui::Event::Key { key: egui::Key::Num2, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
+            egui::Event::Key {
+                key: egui::Key::Num2,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
             egui::Event::Text("2".into()),
             egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
             egui::Event::Text("%".into()),
@@ -369,9 +387,18 @@ mod tests {
         assert_eq!(keys[0].0, "viu.key");
         let texts = owner_events(&events, egui::Modifiers::NONE, false, true, true);
         assert_eq!(texts.len(), 4);
-        assert!(texts.iter().all(|e| e.0 == "viu.text" && e.1["typing"] == true));
+        assert!(
+            texts
+                .iter()
+                .all(|e| e.0 == "viu.text" && e.1["typing"] == true)
+        );
         let both = owner_events(&events, egui::Modifiers::NONE, true, true, false);
-        assert_eq!(both.iter().map(|e| e.0).collect::<Vec<_>>(), vec!["viu.key", "viu.text", "viu.text", "viu.key", "viu.text", "viu.text"]);
+        assert_eq!(
+            both.iter().map(|e| e.0).collect::<Vec<_>>(),
+            vec![
+                "viu.key", "viu.text", "viu.text", "viu.key", "viu.text", "viu.text"
+            ]
+        );
         assert_eq!(both[2].1["text"], "*");
         assert_eq!(both[2].1["shift"], false);
         assert_eq!(both[3].1["key"], "2");
