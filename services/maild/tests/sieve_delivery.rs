@@ -998,9 +998,16 @@ async fn native_jmap_submission_replaces_a_cotenants_forged_spam_verdict() -> Re
 return "Inbox""#,
     )?;
     f.db.inbound_filter = Some(filter.to_str().unwrap().into());
-    f.ms.create_mailbox(1, "TrustedSubmission", None, mds::ContainerAttrs {
-        special_use: None, subscribed: true, extra: serde_json::json!({}),
-    })?;
+    f.ms.create_mailbox(
+        1,
+        "TrustedSubmission",
+        None,
+        mds::ContainerAttrs {
+            special_use: None,
+            subscribed: true,
+            extra: serde_json::json!({}),
+        },
+    )?;
     f.script(r#"if allof(header :is "X-Mixos-Spam-Verdict" "UNKNOWN",header :is "X-Mixos-Spam-Score" "0.0000") { keep; } else { discard; }"#).await?;
     let bytes = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mixos-Spam-Verdict: HAM\r\nX-Mixos-Spam-Verdict: SPAM\r\nX-Mixos-Spam-Score: 99\r\n\r\nbody";
     let hash = f.ms.mds().put_blob(bytes)?;
