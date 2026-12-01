@@ -21,7 +21,10 @@ fn production_keyboard_focus_uses_the_hook() {
                 let source = std::fs::read_to_string(&path).unwrap();
                 for (index, line) in source.lines().enumerate() {
                     let line = line.trim();
-                    if line.starts_with("//") || !(line.contains(".set_focus(") || (line.contains("KeyboardHandle") && line.contains("::set_focus("))) {
+                    if line.starts_with("//")
+                        || !(line.contains(".set_focus(")
+                            || (line.contains("KeyboardHandle") && line.contains("::set_focus(")))
+                    {
                         continue;
                     }
                     if relative == std::path::Path::new("crates/dispatcher/src/state.rs")

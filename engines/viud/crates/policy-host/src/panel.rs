@@ -312,9 +312,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
-        if !guarded
-            && let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId)
-        {
+        if !guarded && let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId) {
             lp.inner.comp.panels.keyboard_returns.remove(&from);
             lp.inner.comp.panels.protected_returns.remove(&from);
         }

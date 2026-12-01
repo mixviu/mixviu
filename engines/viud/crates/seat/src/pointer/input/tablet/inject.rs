@@ -40,7 +40,10 @@ fn key(_loop: &mut Loop, code: u32, pressed: bool, time: u32) {
 /// then the key; a `hold` bind releases on the trigger's release edge, a tap releases
 /// immediately (modifiers released in reverse order).
 pub fn combo(_loop: &mut Loop, bind: &KeyBind, edge_pressed: bool, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Revoke);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+    );
     if bind.key == 0 {
         return;
     }
@@ -67,7 +70,10 @@ pub fn combo(_loop: &mut Loop, bind: &KeyBind, edge_pressed: bool, time: u32) {
 /// under the pointer — the dial remap. `v120` is the dial's high-res delta (120 per
 /// detent); one detent maps to one wheel notch.
 pub fn wheel(_loop: &mut Loop, mods: &[u32], v120: i32, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Revoke);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+    );
     for &m in mods {
         key(_loop, m, true, time);
     }

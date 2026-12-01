@@ -50,7 +50,10 @@ fn resync(_loop: &mut Loop, time: u32) {
 }
 
 pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
         world::comp::panels::input::serial(),
@@ -175,7 +178,10 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
 }
 
 pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Revoke);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
         world::comp::panels::input::serial(),
@@ -218,7 +224,10 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
 }
 
 pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
         world::comp::panels::input::serial(),
@@ -282,7 +291,10 @@ pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
 }
 
 pub fn cancel<I: InputBackend>(_event: &I::TouchCancelEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Revoke);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
         world::comp::panels::input::serial(),

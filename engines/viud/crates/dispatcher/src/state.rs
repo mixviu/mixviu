@@ -231,7 +231,9 @@ impl Dispatch {
     /// Read the live popup stack: Escape and client dismissal end it without
     /// waiting for a later button event. No seat mutex is acquired here.
     pub fn in_popup_grab(&self) -> bool {
-        self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended())
+        self.popup_grab
+            .as_ref()
+            .is_some_and(|grab| !grab.has_ended())
     }
 
     /// A modal policy's entry or restore remains guarded even after its latch

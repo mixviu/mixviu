@@ -40,7 +40,10 @@ fn refresh_pointer_focus(_loop: &mut Loop, time: u32, serial: Serial) {
 }
 
 pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+    );
     let serial = world::comp::panels::input::serial();
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
@@ -90,7 +93,7 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
     // A popup grab (a menu) owns the pointer: forward the raw button so smithay's popup
     // grab routes it into the menu chain (or dismisses on an outside press), then STOP —
     // the world bus + native_press must not fight it. Scoped by `in_popup_grab` so the
-    // DnD grab keeps its own path; the flag resets once the seat is no longer grabbed.
+    // DnD grab keeps its own path; the live popup stack also sees dismissal by key.
     {
         let pointer = _loop.state.seat.seat.get_pointer().unwrap();
         if _loop.state.in_popup_grab() && pointer.is_grabbed() {

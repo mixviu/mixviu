@@ -70,7 +70,9 @@ pub struct Panels {
 /// Authority and returns are bound to the registry's current layer generation.
 pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     note_delivery(comp, surface, serial);
-    if matches!(input::kind(), None | Some(input::Kind::Revoke)) { return; }
+    if matches!(input::kind(), None | Some(input::Kind::Revoke)) {
+        return;
+    }
     if let Some(id) = comp.id_for_surface(surface)
         && let Some(record) = comp.registry.get(id)
         && record.mapped()
@@ -95,8 +97,14 @@ pub fn note_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: S
     if let Some((recipient, barrier)) = input::preceding()
         && recipient.as_ref() != Some(&surface.id())
         && let Some(id) = comp.id_for_surface(surface)
-        && comp.panels.input_authority.get(&id).is_some_and(|(_, own)| barrier > *own)
-    { comp.panels.input_authority.remove(&id); }
+        && comp
+            .panels
+            .input_authority
+            .get(&id)
+            .is_some_and(|(_, own)| barrier > *own)
+    {
+        comp.panels.input_authority.remove(&id);
+    }
     note_latest(&mut comp.panels, Some(surface.id()), serial);
 }
 
@@ -120,9 +128,7 @@ fn note_latest(
     if panels
         .latest_input
         .as_ref()
-        .is_none_or(|(_, old)| {
-            serial > *old || (serial == *old && surface.is_some())
-        })
+        .is_none_or(|(_, old)| serial > *old || (serial == *old && surface.is_some()))
     {
         panels.latest_input = Some((surface, serial));
     }

@@ -209,7 +209,10 @@ fn key_trace_enabled() -> bool {
 }
 
 pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+    );
     let serial = world::comp::panels::input::serial();
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else {
@@ -380,7 +383,10 @@ fn input_event<I: InputBackend>(
 /// shortcuts. UI surface focused → dispatch to UI (modifier tracking + char);
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
-    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+    );
     let serial = world::comp::panels::input::serial();
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let keyboard = _loop.state.seat.seat.get_keyboard();
