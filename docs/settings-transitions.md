@@ -55,7 +55,9 @@ Other entry codes are `pinned`, `replaced` and `retired` (the latter two reuse
 the format-4 migration codes). Retired entries retain the dropped stored value
 as `old`, with `new: null`. Explicit untouched choices produce no entries.
 `sources` records `embedded_rewritten: false`, `appearance_rewritten: false`
-and `resolution_changed`. The accepted receipt's operation id names the
+and `resolution_changed`. This flag compares the final effective map after all
+steps with the sealed stored map for format 6, or the recompiled historical
+registry-default map for legacy inputs. The accepted receipt's operation id names the
 registry interval and revision; its request digest hashes the exact encoded
 sidecar bytes (the same `source_digest` algorithm used for kept bytes). The
 report omits the final content digest to avoid a cycle through that receipt.
@@ -157,14 +159,17 @@ primary never authorises automatic rollback. Mirrors are discarded/refetched
 from the migrated authority, never migrated independently.
 
 Receipts use reserved `design-`, `registry-` and `format-` namespaces. User apply
-and validation reject these prefixes. Historical colliding ids are preserved;
-new internal ids gain a suffix on collision. Migration receipts are exempt from
+and validation reject these prefixes. Historical colliding ids are not removed
+merely to allocate a new id: new internal ids gain a suffix on collision.
+There is no provenance marker to distinguish historical user receipts with these
+prefixes; they count as migration history and can be evicted by its limit.
+Migration receipts are exempt from
 the user receipt cap, including during later user writes. Format-4 migration
 preserves any historical user receipt named `migrate-v2`.
 The two ambiguous legacy ids `migrate-v2` and `downgrade-4` are conservatively
 exempt from eviction too; this does not reserve those old ids for new requests.
 New migration receipts have a separate limit of 32, retaining the newest across
-design, registry and format operations. Current-format writes trim only these
+design, registry and format operations. The migration allowance trims only these
 reserved IDs, never ordinary user receipts or the two ambiguous legacy IDs.
 Older migration evidence remains in immutable kept stores and sidecars. This
 bounds snapshot overhead while keeping recent operation replay evidence.
@@ -173,13 +178,20 @@ Downgrade to format 4 instead enforces the target binary's total receipt cap
 (`MAX_RECEIPTS`). It drops reserved-prefix migration receipts first, oldest first,
 then the oldest remaining receipts if necessary. The two ambiguous legacy IDs
 follow that latter rule because they may belong to historical users. Kept evidence
-retains the full source history. Both reverse and byte-preserving `--from-kept`
+retains the full source history. The new `format-6-4` downgrade receipt is in
+the same drop order: at the user boundary it can be dropped after older migration
+receipts. The kept files remain the evidence even without an in-record downgrade
+receipt. Both reverse and byte-preserving `--from-kept`
 candidates are checked against that total cap, seal and effective interpretation
 before staging; an incompatible kept candidate is refused unchanged.
 
 If identical input bytes encounter a different report during a retry, the new
 report uses `<stem>.report-<report_digest>.migration.mx`. The original report and
 input remain write-once; the receipt still hashes the exact new report bytes.
+Format-4 import applies the same rule to `migration.mx`: a different recomputed
+report uses `migration.report-<report_digest>.mx`. This permits resume after an
+older binary wrote a report containing `new_content_digest`. Old reports remain
+opaque history; they are not deserialised as the current strict report type.
 Rebind uses the same `desktop[.previous].format.registry.design...` stems and
 keeps both registry and design copies for a combined upgrade.
 
@@ -206,6 +218,11 @@ from current output have the declared shape. Correct derivation values still
 require compiler tests and review.
 
 ## Legacy bridge and deployment
+
+Per-class allowances can put more than `MAX_RECEIPTS` receipts in a store in
+total. A pre-#365 binary then refuses it, or restores an older acceptable backup
+and resets the incarnation. Rollback therefore means restoring the gold snapshot
+together with its matching binary, never the binary alone.
 
 Bridge release: **PR #361 revision-1 gold SHA pending**. Before any revision-2
 gold, replace this marker and `store::BRIDGE_RELEASE` with PR A's actual shipped

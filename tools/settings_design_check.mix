@@ -5,12 +5,12 @@ fn checked($argv)
   print({argv:$argv,result:$r})
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
+checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","fmt","-p","design","-p","settingsd","-p","toolkit"])
 print("FORMAT_DIFF_BEGIN")
 print(run_argv_must(["git","diff"]))
 print("FORMAT_DIFF_END")
 checked(["git","checkout","-q","--","."])
-checked(["cargo","build","--locked","-p","mixd"])
 checked(["cargo","build","--locked","-p","mix","--bin","mix"])
 -- Headless tests locate this separate test binary; CI's workspace tests build it.
 checked(["cargo","build","--locked","-p","noded","--bin","noded"])
@@ -26,6 +26,7 @@ if contains(args(),"--lint-only") then
   exit(0)
 end
 if contains(args(),"--negative-only") then
+  checked(["cargo","test","--locked","-p","settingsd","--test","format5","mixed_binary_format4_report_resume_is_write_once","--","--nocapture"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","downgrade::tests","--","--nocapture"])
 end
@@ -36,6 +37,15 @@ if contains(args(),"--focused") or contains(args(),"--negative-only") then
   end
   $path="services/settingsd/src/store.rs"
   $original=read_file($path)
+  checked(["cargo","test","--locked","-p","settingsd","--test","transactions","missing_primary_with_backup_requires_visible_recovery","--","--nocapture"])
+  $needle="return Ok(()); // Unavailable headers are handled by open."
+  if not contains($original,$needle) then exit(1) end
+  write_file($path,replace($original,$needle,"return Err(e); // Unavailable headers are handled by open."))
+  $negative=run_argv(["cargo","test","--locked","-p","settingsd","--test","transactions","missing_primary_with_backup_requires_visible_recovery","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_lost_primary:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"lost-primary diagnostic:") then exit(1) end
+  print("LOST_PRIMARY_NEGATIVE_CONTROL_RC=0")
   $needle="|| record.interpretation_revision != crate::design_transition::revision()"
   if not contains($original,$needle) then exit(1) end
   write_file($path,replace($original,$needle,""))
