@@ -3196,14 +3196,7 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
     let w = reply["width"].as_u64().unwrap() as usize;
     let h = reply["height"].as_u64().unwrap() as usize;
     assert!(w <= 96 && h <= 64, "thumbnail must fit max: {reply}");
-    let factor = (96.0 / fw as f64).min(64.0 / fh as f64).min(1.0);
-    assert_eq!(
-        (w, h),
-        (
-            (fw as f64 * factor).floor() as usize,
-            (fh as f64 * factor).floor() as usize
-        )
-    );
+    assert_eq!((w, h), thumbnail_fit(fw, fh, 96, 64));
     let bytes = fs::read(&path).unwrap();
     let header = format!("P6\n{w} {h}\n255\n");
     assert!(bytes.starts_with(header.as_bytes()));
@@ -3225,7 +3218,9 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
     let mut refused = args.clone();
     refused["path"] = json!(process.root.join("busy.ppm"));
     thread::sleep(Duration::from_millis(260));
-    bus.call("comp.capture.frame", args.clone());
+    let recovered = bus.call("comp.capture.frame", args.clone());
+    assert!(recovered.get("error").is_none(), "interval recovery: {recovered}");
+    assert_eq!(recovered["window"], window);
     thread::sleep(Duration::from_millis(260));
     bus.call("comp.window.minimize", window.clone());
     let hidden = bus.call_rc("comp.capture.frame", refused.clone(), 10);
@@ -3267,6 +3262,36 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
         ),
         "{error}"
     );
+}
+
+fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {
+    if w <= mw && h <= mh { (w, h) }
+    else if mw as u64 * h as u64 <= mh as u64 * w as u64 {
+        (mw, (h as u64 * mw as u64 / w as u64).max(1) as usize)
+    } else { ((w as u64 * mh as u64 / h as u64).max(1) as usize, mh) }
+}
+
+#[test]
+fn window_thumbnail_fractional_scale() {
+    if !process::record_available() { return; }
+    let bus = Bus::start("fractional-thumbnails");
+    // This existing fixture selects output scale 2.5 for fractional-* labels.
+    let mut process = process::spawn_preferences_size("fractional-thumbnails", &bus.url, "1280x960", json!({}));
+    let mut pattern = Pattern::named(connect(&mut process), "fractional-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("fractional-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let (fw, fh, _) = ppm(&bus, &process, "fractional-full", Some(window.clone()));
+    let reply = bus.call("comp.capture.frame", json!({"window":window,
+        "path":process.root.join("fractional-thumb.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}));
+    assert_eq!(reply["scale"], 2.5);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(w <= 240 && h <= 160, "physical max at fractional scale: {reply}");
+    assert!(w as f64 / 2.5 <= 96.0 && h as f64 / 2.5 <= 64.0);
+    assert_eq!((w, h), thumbnail_fit(fw, fh, 240, 160), "logical max must convert to physical pixels");
+    assert_eq!(reply["window"], window);
 }
 
 fn ppm(

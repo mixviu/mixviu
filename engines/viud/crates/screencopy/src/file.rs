@@ -801,8 +801,13 @@ fn complete_timed(
         pixels,
         output.current_scale().fractional_scale(),
     )?;
-    // Thumbnail pixels use logical resolution (reply scale 1), with no upscale.
-    let (width, height, cropped) = thumbnail_pixels(spec.max, width, height, cropped)?;
+    let scale = output.current_scale().fractional_scale();
+    // max is logical; readback and encoded image dimensions are physical.
+    let physical_max = spec.max.map(|(w, h)| {
+        ((f64::from(w) * scale).floor().max(1.0) as u32,
+         (f64::from(h) * scale).floor().max(1.0) as u32)
+    });
+    let (width, height, cropped) = thumbnail_pixels(physical_max, width, height, cropped)?;
     let answer = if raw {
         PIXEL_ANSWERS.with_borrow_mut(|answers| answers.remove(&spec.path))
     } else {
@@ -830,11 +835,7 @@ fn complete_timed(
         &spec.path,
         width,
         height,
-        if spec.max.is_some() {
-            1.0
-        } else {
-            output.current_scale().fractional_scale()
-        },
+        scale,
         &output.name(),
         spec.window,
         kind,

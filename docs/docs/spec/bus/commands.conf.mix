@@ -990,7 +990,7 @@
       "region?": "{x,y,width,height}; existing output crop semantics",
       "output_generation?": "u64; requires named output"
     },
-    "reply": "{path,width,height,scale,output,source,window?:{id,generation}}; max images use scale 1",
+    "reply": "{path,width,height,scale,output,source,window?:{id,generation}}; max bounds are logical; image dimensions are physical with the real output scale",
     "refusals": "existing target errors; max adds not_visible for minimised/hidden windows and busy with retry_after_ms; no file or queued capture on refusal",
     "limits": "max only: one capture in flight globally, minimum 250 ms per (id,generation); admission unchanged",
     "source": "engines/viud/crates/comp-model/src/capture.rs"
@@ -1474,7 +1474,7 @@
 -- comp.capture.frame v0.1.4: window:{id,generation} accepts optional
 -- max:{width,height}, integer logical dimensions 1..512, window target only.
 -- Downscale to fit preserving aspect ratio (floor, minimum 1 px), no upscale;
--- nearest-neighbour pixel centres, image/reply scale 1 for thumbnails.
+-- nearest-neighbour pixel centres, logical max converted to physical bounds; replies retain the output scale.
 -- Reply includes window:{id,generation}, width and height. No max retains
 -- existing capture/encoding semantics. Admission and window ownership unchanged.
 -- max refuses current minimised/hidden-workspace targets with not_visible;
@@ -1485,5 +1485,5 @@
 -- Limits trade fairness between callers for identity-independent bounds.
 -- comp.info.capture_window_max:{width:512,height:512,interval_ms:250,in_flight:1}.
 -- A zero-width/height thumbnail source is refused as capture_failed with
--- message "zero-sized thumbnail source" before encoding or writing a file.
+-- message "zero-sized thumbnail source" at admission before rendering/allocation, and again before encoding or writing a file.
 -- window_previews denotes bounded capture availability; drawing follows in 10b.
