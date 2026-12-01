@@ -4,7 +4,7 @@ use smithay::utils::IsAlive;
 use testkit::{Harness, client::protocol_id};
 
 fn assert_mapped(h: &Harness, surface: &wayland_client::protocol::wl_surface::WlSurface) {
-    assert!(h.record(&h.handle_of(surface)).unwrap().mapped);
+    assert!(h.record(&h.handle_of(surface)).unwrap().mapped());
     assert!(h.client.protocol_error().is_none());
 }
 
@@ -97,7 +97,7 @@ fn same_role_second_unmap_preserves_buffer_history_even_if_map_is_repeated() {
     let window = h.wire.inner.space.state.elements().next().unwrap().clone();
     h.client.attach_null(&surface);
     h.roundtrip();
-    assert!(!h.record(&h.handle_of(&surface)).unwrap().mapped);
+    assert!(!h.record(&h.handle_of(&surface)).unwrap().mapped());
     assert!(!window.toplevel().unwrap().is_initial_configure_sent());
     // A same-role show starts with an empty commit/configure/ACK.
     h.client.commit(&surface);
@@ -112,7 +112,7 @@ fn same_role_second_unmap_preserves_buffer_history_even_if_map_is_repeated() {
     h.roundtrip();
     h.client.attach_null(&surface);
     h.roundtrip();
-    assert!(!h.record(&h.handle_of(&surface)).unwrap().mapped);
+    assert!(!h.record(&h.handle_of(&surface)).unwrap().mapped());
     assert!(
         !window.toplevel().unwrap().is_initial_configure_sent(),
         "second null must retain the same-role unmap edge after repeated map notification"
