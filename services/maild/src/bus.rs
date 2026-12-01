@@ -886,10 +886,13 @@ async fn dispatch_attachment(
 async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
     let result = async {
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
-        let id = cmd.header("id").and_then(|s| s.parse::<i64>().ok())
-            .or_else(|| args.get("id").and_then(serde_json::Value::as_i64))
-            .ok_or_else(|| anyhow::anyhow!("positive queue id required"))?;
-        crate::smtp::queue::cancel(&db.conn, id, &cmd.from).await
+        let id = match cmd.header("id") {
+            Some(value) => value.parse::<i64>().ok(),
+            None => args.get("id").and_then(serde_json::Value::as_i64),
+        }.ok_or_else(|| anyhow::anyhow!("positive queue id required"))?;
+        // The broker strips `from` on anonymous administrative CLI calls.
+        let actor = if cmd.from.is_empty() { "anonymous-bus-peer" } else { &cmd.from };
+        crate::smtp::queue::cancel(&db.conn, id, actor).await
     }.await;
     match result {
         Ok(cancelled) => (0, serde_json::json!({"cancelled":cancelled}).to_string()),
