@@ -767,7 +767,9 @@ fn validate_shape(key: &str, value: &PropValue) -> Result<(), HookError> {
     require_enum(obj, "role", &role_variants())?;
     require_enum(obj, "spf_policy", &spf_policy_variants())?;
     require_enum(obj, "dmarc_policy", &dmarc_policy_variants())?;
-    if obj.contains_key("policy_subdomains") { require_bool(obj, "policy_subdomains")?; }
+    if obj.contains_key("policy_subdomains") {
+        require_bool(obj, "policy_subdomains")?;
+    }
     require_bool(obj, "autoconfig_published")?;
 
     require_option_string_fqdn(obj, "primary_hostname")?;

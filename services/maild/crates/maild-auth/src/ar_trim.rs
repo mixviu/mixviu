@@ -14,8 +14,8 @@
 //! authserv-id matches our `host_identity` (case-insensitive)
 //! *before* parsing remaining A-R headers (for ARC chain
 //! validation) or composing the new one. This module is the pure
-//! byte-level implementation; it does no DNS, allocates one output
-//! buffer, and is bounded by input size.
+//! byte-level implementation; it does no DNS and is bounded by input size.
+//! Quoted ids use scratch space bounded by the configured hostname length.
 //!
 //! Invariants this implementation upholds:
 //!
@@ -126,18 +126,30 @@ fn authserv_id_matches(
                 }
                 start += 1;
             }
-            if depth > 0 { return false; }
-        } else { break; }
+            if depth > 0 {
+                return false;
+            }
+        } else {
+            break;
+        }
     }
     if scan.get(start) == Some(&b'"') {
         let mut id = Vec::new();
         start += 1;
         while start < scan.len() {
-            if scan[start] == b'"' { return id.eq_ignore_ascii_case(host_identity.as_bytes()); }
-            if scan[start] == b'\\' { start += 1; }
-            let Some(&c) = scan.get(start) else { return false; };
+            if scan[start] == b'"' {
+                return id.eq_ignore_ascii_case(host_identity.as_bytes());
+            }
+            if scan[start] == b'\\' {
+                start += 1;
+            }
+            let Some(&c) = scan.get(start) else {
+                return false;
+            };
             id.push(c);
-            if id.len() > host_identity.len() { return false; }
+            if id.len() > host_identity.len() {
+                return false;
+            }
             start += 1;
         }
         return false;
@@ -327,22 +339,40 @@ mod tests {
 
     #[test]
     fn whitespace_cannot_hide_our_identity_or_borrow_a_following_header() {
-        let msg = format!("Authentication-Results: {}\r\n\tmaild.example.com; auth=pass\r\n\r\nbody", " ".repeat(4096));
-        let (out, removed) = trim_forged_authentication_results(msg.as_bytes(), "maild.example.com");
+        let msg = format!(
+            "Authentication-Results: {}\r\n\tmaild.example.com; auth=pass\r\n\r\nbody",
+            " ".repeat(4096)
+        );
+        let (out, removed) =
+            trim_forged_authentication_results(msg.as_bytes(), "maild.example.com");
         assert_eq!(removed, 1);
         assert_eq!(out, b"\r\nbody");
         let msg = b"Authentication-Results: \r\nmaild.example.com; auth=pass\r\n\r\nbody";
-        assert_eq!(trim_forged_authentication_results(msg, "maild.example.com").0, msg);
+        assert_eq!(
+            trim_forged_authentication_results(msg, "maild.example.com").0,
+            msg
+        );
     }
 
     #[test]
     fn comments_and_quoted_identity_cannot_hide_our_result() {
-        for id in ["(a (nested) comment) maild.example.com", "\"maild.example.com\"", "\"maild.example.co\\m\""] {
+        for id in [
+            "(a (nested) comment) maild.example.com",
+            "\"maild.example.com\"",
+            "\"maild.example.co\\m\"",
+        ] {
             let msg = format!("Authentication-Results: {id}; auth=pass\r\n\r\nbody");
-            assert_eq!(trim_forged_authentication_results(msg.as_bytes(), "maild.example.com").1, 1);
+            assert_eq!(
+                trim_forged_authentication_results(msg.as_bytes(), "maild.example.com").1,
+                1
+            );
         }
-        let msg = b"Authentication-Results: (maild.example.com) peer.example.org; auth=pass\r\n\r\nbody";
-        assert_eq!(trim_forged_authentication_results(msg, "maild.example.com").0, msg);
+        let msg =
+            b"Authentication-Results: (maild.example.com) peer.example.org; auth=pass\r\n\r\nbody";
+        assert_eq!(
+            trim_forged_authentication_results(msg, "maild.example.com").0,
+            msg
+        );
     }
 
     #[test]
