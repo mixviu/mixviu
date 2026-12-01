@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
-use design::transitions::Operation;
 use crate::{
     registry_migration as migration,
     store::{self, Accepted, BACKUP, PRIMARY, Store, Stored, encode},
@@ -522,7 +521,7 @@ fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
     record.effective_map = historical_map(&record);
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
-    record.check(&record.binding).unwrap();
+    record.check_stored(&record.binding).unwrap();
     let (root, text) = install(&record);
     current_design(|| {
         let error = Store::open(root.path(), &record.binding)

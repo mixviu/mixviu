@@ -318,6 +318,13 @@ fn round2_old_composer_family_loads_and_allows_later_writes() {
     let bytes = strict::to_string_pretty(&old).unwrap();
     std::fs::write(dir.path().join("desktop.conf.mix"), &bytes).unwrap();
     std::fs::write(dir.path().join("desktop.previous.conf.mix"), &bytes).unwrap();
+    if design::INTERPRETATION_REVISION > 1 {
+        let error = Store::open(dir.path(), &binding()).err().unwrap().to_string();
+        assert!(error.contains(settingsd::store::BRIDGE_RELEASE), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("desktop.conf.mix")).unwrap(), bytes);
+        assert_eq!(std::fs::read_to_string(dir.path().join("desktop.previous.conf.mix")).unwrap(), bytes);
+        return;
+    }
     let (store, data) = Store::open(dir.path(), &binding()).unwrap();
     assert!(!store.restored);
     assert!(store.migrated);
