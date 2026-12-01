@@ -223,8 +223,7 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     ControlReply::Body(json!({"accepted": true, "surface": request.surface}))
 }
 
-/// One pass at a stable dispatch boundary (the holders and the popup
-/// restoration after the focus edge). Returns the next deadline.
+/// Apply the shared input/focus fence before inspecting authority or returns.
 fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bool)> {
     // Every arbitration (RPC grant/release or owed grant) first applies all
     // surface events, then processes focus changes in arrival order, then decides.
@@ -273,6 +272,7 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
     changes
 }
 
+/// Service holders and deferred restoration at a stable dispatch boundary.
 pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
     use smithay::wayland::input_method::InputMethodSeat as _;
     let changes = prepare_focus_arbitration(lp);

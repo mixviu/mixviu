@@ -190,7 +190,7 @@ pub fn install(
                         let (key, holder) = state.inner.comp.panels.holders.iter().find(|(_, h)| h.id == state.inner.comp.focused).unwrap();
                         let request = comp_model::observation::PanelRequest { keyboard:true, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, sender:holder.reporter.clone().unwrap() };
                         policy_host::panel::request(state, &request);
-                        assert!(state.state.seat.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target), "release before service retained stale return");
+                        assert!(state.state.seat.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target), "roundtrip retained stale saved return (release before service)");
                     }
                     let cleared = state.inner.comp.panels.input_authority.is_empty()
                         && state.inner.comp.panels.focus_owed.is_empty();
