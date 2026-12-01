@@ -12,7 +12,7 @@ use crate::types::AuthResultsHeader;
 
 pub(crate) fn correct_dmarc_none(rendered: String, result: &crate::types::DmarcResult) -> String {
     if matches!(result.outcome, crate::types::DmarcOutcome::Fail { .. }) {
-        rendered.replace("dmarc=none", "dmarc=fail")
+        rendered.replace("\tdmarc=none ", "\tdmarc=fail ")
     } else {
         rendered
     }

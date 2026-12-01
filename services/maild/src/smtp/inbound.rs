@@ -1697,9 +1697,10 @@ where
         return Ok(());
     }
     let started = std::time::Instant::now();
-    let result = verify().await?;
+    let result = verify().await;
     tracing::info!(metric = "maild.token_pre250_auth", elapsed_us = started.elapsed().as_micros() as u64,
-        message_bytes = data.len(), "token pre-250 DNS and signature/hash work");
+        message_bytes = data.len(), success = result.is_ok(), "token pre-250 DNS and signature/hash work");
+    let result = result?;
     enforce_own_spf(domains, ingress, from, data, &result).await?;
     enforce_own_dmarc(domains, ingress, data, &result).await
 }

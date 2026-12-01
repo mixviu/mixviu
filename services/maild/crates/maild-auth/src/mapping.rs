@@ -290,7 +290,8 @@ mod tests {
         let raw = format!("{}", AuthenticationResults::new("mail.example.org").with_dmarc_result(&output));
         let rendered = crate::auth_results::correct_dmarc_none(raw, &mapped);
         assert!(rendered.contains("dmarc=fail"), "{rendered}");
-        assert!(!rendered.contains("dmarc=none"));
+        assert!(!rendered.contains("\tdmarc=none "));
+        assert!(rendered.contains("policy.dmarc=none"));
         let absent = DmarcOutput::new("example.org".into());
         assert!(matches!(map_dmarc(&absent, ip, "example.org".into()).outcome, DmarcOutcome::None));
         let pass = output.with_spf_result(MaDmarcResult::Pass);

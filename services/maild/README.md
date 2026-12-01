@@ -40,3 +40,24 @@ scheme on every proxied JMAP route. maild uses only `X-Forwarded-Host`, and only
 when its HTTPS origin matches this list, for all four session URLs. Other
 headers never select the origin. A missing or unapproved host falls back to
 `base_url`; an empty list (the default) preserves existing session behaviour.
+# Ingress authentication
+
+SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the
+configured hostname. MX delivery records the verifier's SPF, DKIM, DMARC, ARC
+and iprev results. Both remove sender-supplied Authentication-Results claiming
+that hostname before adding the trusted result; other authserv-ids are kept.
+ARC-Authentication-Results remain part of the independently verified ARC chain.
+Local submission retains the internal DNS verification results for filtering,
+verdict diagnostics and automatic reply checks; it does not authenticate a
+From mailbox merely because the submission account authenticated.
+
+Authoritative sender domains can set `dmarc_policy: enforce` to refuse external
+mail without a DMARC aligned pass for the header From. `monitor` (default) and
+`off` do not refuse mail at this sender-policy gate. `policy_subdomains: true`
+explicitly extends both SPF and DMARC sender policy to otherwise unconfigured
+subdomains; an exact domain row takes precedence. Existing rows default to
+exact matching. Token ingress applies opted-in sender checks before 250 and
+emits the structured `maild.token_pre250_auth` timing measurement (microseconds,
+message bytes and success), including failed verifier calls. It never keys
+this work or the measurement on token validity.
+
