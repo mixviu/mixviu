@@ -540,9 +540,7 @@ impl LayerProgram for TooltipProgram {
             shared.tips.get(output).map(|(edge, at)| {
                 let mut at = at.clone();
                 if !shared.window_previews && at.tip.thumbnail.take().is_some() {
-                    at.tip
-                        .lines
-                        .push("Window previews unavailable".into());
+                    at.tip.lines.push("Window previews unavailable".into());
                     let laid = measure(&at.tip);
                     at.size = laid.size;
                     at.thumb = None;

@@ -317,15 +317,26 @@ pub fn parse(args: &Value) -> Result<CaptureFrameSpec, ControlReply> {
             Ok(CaptureWindow { id, generation })
         })
         .transpose()?;
-    let max = object.get("max").map(|value| {
-        let fields = value.as_object().filter(|f| f.len() == 2)
-            .ok_or_else(|| invalid_argument("max", "window thumbnail box", "{width,height}: 1..=512"))?;
-        let dimension = |key| fields.get(key).and_then(Value::as_u64)
-            .filter(|n| (1..=512).contains(n)).map(|n| n as u32)
-            .ok_or_else(|| invalid_argument("max", "integer dimensions", "1..=512"));
-        if window.is_none() { return Err(invalid_argument("max", "window target", "requires window")); }
-        Ok((dimension("width")?, dimension("height")?))
-    }).transpose()?;
+    let max = object
+        .get("max")
+        .map(|value| {
+            let fields = value.as_object().filter(|f| f.len() == 2).ok_or_else(|| {
+                invalid_argument("max", "window thumbnail box", "{width,height}: 1..=512")
+            })?;
+            let dimension = |key| {
+                fields
+                    .get(key)
+                    .and_then(Value::as_u64)
+                    .filter(|n| (1..=512).contains(n))
+                    .map(|n| n as u32)
+                    .ok_or_else(|| invalid_argument("max", "integer dimensions", "1..=512"))
+            };
+            if window.is_none() {
+                return Err(invalid_argument("max", "window target", "requires window"));
+            }
+            Ok((dimension("width")?, dimension("height")?))
+        })
+        .transpose()?;
     let region = object
         .get("region")
         .map(|value| {
@@ -460,10 +471,16 @@ mod tests {
     fn thumbnail_box_is_strict_and_window_only() {
         let args = json!({"path":"/tmp/thumb.ppm","window":{"id":1,"generation":2},"max":{"width":512,"height":1}});
         assert_eq!(parse(&args).unwrap().max, Some((512, 1)));
-        for max in [json!(null), json!({}), json!({"width":0,"height":1}),
-            json!({"width":513,"height":1}), json!({"width":1.5,"height":1}),
-            json!({"width":1,"height":1,"extra":true})] {
-            let mut bad = args.clone(); bad["max"] = max;
+        for max in [
+            json!(null),
+            json!({}),
+            json!({"width":0,"height":1}),
+            json!({"width":513,"height":1}),
+            json!({"width":1.5,"height":1}),
+            json!({"width":1,"height":1,"extra":true}),
+        ] {
+            let mut bad = args.clone();
+            bad["max"] = max;
             assert!(parse(&bad).is_err(), "{bad}");
         }
         let mut bad = args;

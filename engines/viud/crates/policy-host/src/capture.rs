@@ -20,17 +20,26 @@ thread_local! {
 }
 struct ThumbnailPermit;
 impl Drop for ThumbnailPermit {
-    fn drop(&mut self) { THUMB_ACTIVE.set(false); }
+    fn drop(&mut self) {
+        THUMB_ACTIVE.set(false);
+    }
 }
-fn thumbnail_permit(target: comp_model::capture::CaptureWindow) -> Result<ThumbnailPermit, ControlReply> {
+fn thumbnail_permit(
+    target: comp_model::capture::CaptureWindow,
+) -> Result<ThumbnailPermit, ControlReply> {
     let now = Instant::now();
     let retry = THUMB_RECENT.with_borrow_mut(|recent| {
         recent.retain(|(_, at)| now.duration_since(*at) < THUMB_INTERVAL);
-        recent.iter().find(|(w, _)| *w == target)
+        recent
+            .iter()
+            .find(|(w, _)| *w == target)
             .map(|(_, at)| THUMB_INTERVAL.saturating_sub(now.duration_since(*at)))
     });
     if THUMB_ACTIVE.get() || retry.is_some() {
-        return Err(ControlReply::refused("busy", json!({"retry_after_ms":retry.unwrap_or(THUMB_INTERVAL).as_millis().max(1)})));
+        return Err(ControlReply::refused(
+            "busy",
+            json!({"retry_after_ms":retry.unwrap_or(THUMB_INTERVAL).as_millis().max(1)}),
+        ));
     }
     THUMB_ACTIVE.set(true);
     THUMB_RECENT.with_borrow_mut(|recent| recent.push((target, now)));
@@ -51,9 +60,14 @@ pub fn start(
         }
         match thumbnail_permit(target) {
             Ok(permit) => Some(permit),
-            Err(error) => { answer(error); return; }
+            Err(error) => {
+                answer(error);
+                return;
+            }
         }
-    } else { None };
+    } else {
+        None
+    };
     let window_output = if let Some(target) = spec.window {
         let id = match lp
             .inner
@@ -184,8 +198,14 @@ mod tests {
     #[test]
     fn thumbnail_global_inflight_and_window_interval() {
         use super::*;
-        let a = comp_model::capture::CaptureWindow { id:1, generation:1 };
-        let b = comp_model::capture::CaptureWindow { id:2, generation:1 };
+        let a = comp_model::capture::CaptureWindow {
+            id: 1,
+            generation: 1,
+        };
+        let b = comp_model::capture::CaptureWindow {
+            id: 2,
+            generation: 1,
+        };
         THUMB_RECENT.with_borrow_mut(Vec::clear);
         let permit = thumbnail_permit(a).unwrap();
         assert!(thumbnail_permit(b).is_err(), "global in-flight limit");
@@ -193,7 +213,9 @@ mod tests {
         assert!(thumbnail_permit(a).is_err(), "per-window interval");
         drop(thumbnail_permit(b).unwrap());
         THUMB_RECENT.with_borrow_mut(|recent| {
-            for (_, at) in recent { *at -= THUMB_INTERVAL; }
+            for (_, at) in recent {
+                *at -= THUMB_INTERVAL;
+            }
         });
         drop(thumbnail_permit(a).unwrap());
         THUMB_RECENT.with_borrow_mut(Vec::clear);

@@ -874,13 +874,25 @@ pub fn thumbnail_window(
     state: &Loop,
     target: comp_model::capture::CaptureWindow,
 ) -> Result<Window, comp_model::reply::ControlReply> {
-    use dispatcher::wire::trait_::wire_trait::WireTrait;
-    let window = capture_window(state, target.id, target.generation).map_err(|error|
-        comp_model::reply::ControlReply::WindowTarget { id: target.id, error })?;
+    let window = capture_window(state, target.id, target.generation).map_err(|error| {
+        comp_model::reply::ControlReply::WindowTarget {
+            id: target.id,
+            error,
+        }
+    })?;
     // Current policy, never the last rendered texture or exit animation.
-    if !window.visible(state) || !state.inner.space_state().state.elements().any(|w| w == &window) {
-        return Err(comp_model::reply::ControlReply::refused("not_visible",
-            serde_json::json!({"window":{"id":target.id,"generation":target.generation}})));
+    if !window.visible(state)
+        || !state
+            .inner
+            .space_state()
+            .state
+            .elements()
+            .any(|w| w == &window)
+    {
+        return Err(comp_model::reply::ControlReply::refused(
+            "not_visible",
+            serde_json::json!({"window":{"id":target.id,"generation":target.generation}}),
+        ));
     }
     Ok(window)
 }

@@ -292,18 +292,20 @@ pub(crate) fn service_windows(
     {
         let target = request.spec.window.expect("window request");
         let started = std::time::Instant::now();
-        let result = capture(target, request.raw, request.spec.max.is_some()).and_then(|(readback, pixels)| {
-            complete_timed(
-                &request.spec,
-                readback,
-                &pixels,
-                output,
-                CaptureSource::Offscreen,
-                started.elapsed().as_micros() as u64,
-                request.raw,
-            )
-            .map_err(capture_failed)
-        });
+        let result = capture(target, request.raw, request.spec.max.is_some()).and_then(
+            |(readback, pixels)| {
+                complete_timed(
+                    &request.spec,
+                    readback,
+                    &pixels,
+                    output,
+                    CaptureSource::Offscreen,
+                    started.elapsed().as_micros() as u64,
+                    request.raw,
+                )
+                .map_err(capture_failed)
+            },
+        );
         (request.answer)(result);
     }
 }
@@ -828,7 +830,11 @@ fn complete_timed(
         &spec.path,
         width,
         height,
-        if spec.max.is_some() { 1.0 } else { output.current_scale().fractional_scale() },
+        if spec.max.is_some() {
+            1.0
+        } else {
+            output.current_scale().fractional_scale()
+        },
         &output.name(),
         spec.window,
         kind,
@@ -836,13 +842,22 @@ fn complete_timed(
 }
 
 fn thumbnail_pixels(
-    max: Option<(u32, u32)>, width: u32, height: u32, pixels: std::borrow::Cow<'_, [u8]>,
+    max: Option<(u32, u32)>,
+    width: u32,
+    height: u32,
+    pixels: std::borrow::Cow<'_, [u8]>,
 ) -> (u32, u32, std::borrow::Cow<'_, [u8]>) {
-    let Some((mw, mh)) = max else { return (width, height, pixels); };
-    let factor = (mw as f64 / width as f64).min(mh as f64 / height as f64).min(1.0);
+    let Some((mw, mh)) = max else {
+        return (width, height, pixels);
+    };
+    let factor = (mw as f64 / width as f64)
+        .min(mh as f64 / height as f64)
+        .min(1.0);
     let w = ((width as f64 * factor).floor() as u32).max(1);
     let h = ((height as f64 * factor).floor() as u32).max(1);
-    if (w, h) == (width, height) { return (width, height, pixels); }
+    if (w, h) == (width, height) {
+        return (width, height, pixels);
+    }
     // Nearest neighbour at pixel centres: deterministic for PNG and PPM alike.
     let mut scaled = Vec::with_capacity((w * h * 3) as usize);
     for y in 0..h {
@@ -1047,18 +1062,21 @@ mod tests {
     #[test]
     fn thumbnail_sampling_boxes_and_passthrough() {
         use std::borrow::Cow;
-        let pixels: Vec<u8> = (0..8*4*3).collect();
-        let (w,h,p) = super::thumbnail_pixels(None, 8, 4, Cow::Borrowed(&pixels));
-        assert_eq!((w,h), (8,4));
-        assert!(matches!(p, Cow::Borrowed(_)), "no-max bytes must pass through");
-        for (max, expected) in [((4,4),(4,2)), ((8,1),(2,1)), ((512,512),(8,4))] {
-            let (w,h,p) = super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels));
-            assert_eq!((w,h),expected);
-            assert_eq!(p.len(),(w*h*3) as usize);
+        let pixels: Vec<u8> = (0..8 * 4 * 3).collect();
+        let (w, h, p) = super::thumbnail_pixels(None, 8, 4, Cow::Borrowed(&pixels));
+        assert_eq!((w, h), (8, 4));
+        assert!(
+            matches!(p, Cow::Borrowed(_)),
+            "no-max bytes must pass through"
+        );
+        for (max, expected) in [((4, 4), (4, 2)), ((8, 1), (2, 1)), ((512, 512), (8, 4))] {
+            let (w, h, p) = super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels));
+            assert_eq!((w, h), expected);
+            assert_eq!(p.len(), (w * h * 3) as usize);
         }
-        let (_,_,p) = super::thumbnail_pixels(Some((4,2)), 8, 4, Cow::Borrowed(&pixels));
+        let (_, _, p) = super::thumbnail_pixels(Some((4, 2)), 8, 4, Cow::Borrowed(&pixels));
         assert_eq!(&p[..3], &pixels[27..30], "sample centre of first 2x2 block");
-        assert_eq!(&p[p.len()-3..], &pixels[93..96]);
+        assert_eq!(&p[p.len() - 3..], &pixels[93..96]);
     }
     use super::*;
     #[test]

@@ -979,6 +979,22 @@
     "reply": "{service:string,status:ok,engine:viu}",
     "source": "engines/viu/src/runtime.rs:878"
   },
+  "comp.capture.frame": {
+    "params": {
+      "window?": "{id:u64,generation:u64}; excludes output and region",
+      "max?": "{width:integer 1..512,height:integer 1..512}; requires window; logical px",
+      "path": "absolute file path",
+      "format?": "png|ppm (default png)",
+      "cursor?": "bool (default true)",
+      "output?": "output name; existing output capture semantics",
+      "region?": "{x,y,width,height}; existing output crop semantics",
+      "output_generation?": "u64; requires named output"
+    },
+    "reply": "{path,width,height,scale,output,source,window?:{id,generation}}; max images use scale 1",
+    "refusals": "existing target errors; max adds not_visible for minimised/hidden windows and busy with retry_after_ms; no file or queued capture on refusal",
+    "limits": "max only: one capture in flight globally, minimum 250 ms per (id,generation); admission unchanged",
+    "source": "engines/viud/crates/comp-model/src/capture.rs"
+  },
   "shell.info": {
     "params": {},
     "reply": "{service:string,engine:viu,commands:string[],pending:string[],window_previews:bool (true only after comp.info advertises capture_window_max)}",
