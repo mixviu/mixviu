@@ -13912,14 +13912,23 @@ impl Evaluator {
                 let queue = self.globals.borrow().native_events.queue.clone();
                 let batch = self
                     .await_with_class_c_yield(async {
-                        let next = queue.next(Some(arg));
                         let ev = if let Some(deadline) = deadline {
-                            match tokio::time::timeout_at(deadline, next).await {
-                                Ok(ev) => Some(ev?),
-                                Err(_) => None,
+                            loop {
+                                // Tokio rounds timer deadlines up internally. Keep
+                                // the true (possibly maximal) deadline, but never
+                                // feed the clock limit into that rounding step.
+                                let interval = tokio::time::Instant::now()
+                                    .checked_add(std::time::Duration::from_secs(86400))
+                                    .unwrap_or(deadline)
+                                    .min(deadline);
+                                match tokio::time::timeout_at(interval, queue.next(Some(arg))).await {
+                                    Ok(ev) => break Some(ev?),
+                                    Err(_) if interval == deadline => break None,
+                                    Err(_) => continue,
+                                }
                             }
                         } else {
-                            Some(next.await?)
+                            Some(queue.next(Some(arg)).await?)
                         };
                         let mut batch = if let Some(ev) = &ev {
                             let batch = parse_event_args(&ev.body);
