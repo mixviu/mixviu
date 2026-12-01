@@ -13,9 +13,10 @@ pub fn absolute<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionAbsoluteEvent,
     _loop: &mut Loop,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Motion);
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        world::comp::panels::input::serial(),
     );
 
     // Absolute devices bypass confinement; discard any relative edge claim.
@@ -272,9 +273,10 @@ pub fn relative<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionEvent,
     _loop: &mut Loop,
 ) {
+    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Motion);
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        world::comp::panels::input::serial(),
     );
 
     // Full-output context for the physical-accumulator clamp bounds.

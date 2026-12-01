@@ -330,6 +330,7 @@ impl CompState {
         }
         let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
         match event {
+            // Private input bookkeeping deliberately does not bump scene revision.
             SurfaceEvent::InputDelivered { surface, serial } => {
                 panels::note_input(self, &surface, serial)
             }

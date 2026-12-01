@@ -5,7 +5,6 @@ use smithay::backend::input::{Event, InputBackend, KeyState, KeyboardKeyEvent};
 use smithay::desktop::layer_map_for_output;
 use smithay::input::keyboard::{FilterResult, Keycode, Keysym};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use world::state::Loop;
 
@@ -35,7 +34,7 @@ pub fn release_held_keys(loop_: &mut Loop) {
     }
     let time = world::seat::event_time_ms();
     for key in to_release {
-        let serial = SERIAL_COUNTER.next_serial();
+        let serial = world::comp::panels::input::serial();
         let _ = keyboard.input::<(), _>(
             &mut loop_.state,
             key,
@@ -210,16 +209,18 @@ fn key_trace_enabled() -> bool {
 }
 
 pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let serial = world::comp::panels::input::serial();
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else {
         return;
     };
     let before = keyboard.current_focus();
-    _loop.state.guarded_focus =
+    let previous_guarded = _loop.state.guarded_focus;
+    _loop.state.guarded_focus |=
         keyboard.is_grabbed() || _loop.state.seat.seat.input_method().keyboard_grabbed();
     input_event::<I>(event, _loop, serial);
-    _loop.state.guarded_focus = false;
+    _loop.state.guarded_focus = previous_guarded;
     if keyboard.current_focus() != before {
         _loop.state.note_keyboard_focus(serial);
     }
@@ -379,16 +380,18 @@ fn input_event<I: InputBackend>(
 /// shortcuts. UI surface focused → dispatch to UI (modifier tracking + char);
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let serial = world::comp::panels::input::serial();
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     let keyboard = _loop.state.seat.seat.get_keyboard();
     let before = keyboard
         .as_ref()
         .and_then(|keyboard| keyboard.current_focus());
-    _loop.state.guarded_focus = keyboard.as_ref().is_some_and(|k| k.is_grabbed())
+    let previous_guarded = _loop.state.guarded_focus;
+    _loop.state.guarded_focus |= keyboard.as_ref().is_some_and(|k| k.is_grabbed())
         || _loop.state.seat.seat.input_method().keyboard_grabbed();
     inject_key_event(_loop, key_code, pressed, time, serial);
-    _loop.state.guarded_focus = false;
+    _loop.state.guarded_focus = previous_guarded;
     if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
         _loop.state.note_keyboard_focus(serial);
     }
@@ -533,7 +536,7 @@ fn exclusive_keyboard_grab(_loop: &mut Loop) {
         return;
     };
     if keyboard.current_focus().as_ref() != Some(&excl) {
-        let serial = SERIAL_COUNTER.next_serial();
+        let serial = world::comp::panels::input::serial();
         _loop.state.focus_keyboard(&keyboard, Some(excl), serial);
     }
 }

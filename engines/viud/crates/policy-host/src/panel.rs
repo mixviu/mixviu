@@ -256,6 +256,8 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         None
     };
     if let Some((ended, prior)) = pending {
+        // A recreated role can only keep this handoff after fresh input in
+        // its new generation; it never inherits the ended role's authority.
         let successor = current.map(SurfaceId).filter(|id| {
             layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
                 && (*id != ended || lp.inner.comp.panels.input_authority.contains_key(id))
@@ -311,15 +313,6 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
         if !guarded
-            && !world::comp::session_lock::active(lp)
-            && !world::comp::latch::active(lp)
-            && lp
-                .state
-                .seat
-                .seat
-                .get_keyboard()
-                .is_some_and(|k| !k.is_grabbed())
-            && !lp.state.seat.seat.input_method().keyboard_grabbed()
             && let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId)
         {
             lp.inner.comp.panels.keyboard_returns.remove(&from);
@@ -520,6 +513,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     }
     if request.acquire == Some(false) {
         lp.inner.comp.panels.focus_owed.remove(&key);
+        world::comp::panels::consume_input(&mut lp.inner.comp, id);
     }
     if request.acquire == Some(true) {
         if !world::comp::panels::input_is_current(
@@ -969,6 +963,8 @@ fn apply_enforcement(lp: &mut Loop) {
             .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
             .is_some_and(|id| enforced.contains(&id))
     {
+        // Eviction intentionally clears the stalled panel's return: this
+        // unguarded departure must not later restore over the settled focus.
         lp.state.focus_keyboard(
             &keyboard,
             None,
@@ -1092,6 +1088,8 @@ fn service_popup_restores(lp: &mut Loop) {
         let Some(surface) = surface_of(lp, SurfaceId(prior)).filter(|_| mapped) else {
             continue;
         };
+        // Eviction intentionally clears the stalled panel's return: this
+        // unguarded departure must not later restore over the settled focus.
         lp.state.focus_keyboard(
             &keyboard,
             Some(surface),

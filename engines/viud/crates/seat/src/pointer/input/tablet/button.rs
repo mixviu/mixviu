@@ -33,6 +33,7 @@ fn map_stylus_button(raw: u32) -> Option<u32> {
 }
 
 pub fn button<I: InputBackend>(event: &I::TabletToolButtonEvent, _loop: &mut Loop) {
+    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Revoke);
     let tool = event.tool();
     let raw = event.button();
     let state = event.button_state();

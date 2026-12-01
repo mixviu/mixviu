@@ -6,7 +6,8 @@ fn production_keyboard_focus_uses_the_hook() {
         for entry in std::fs::read_dir(path).unwrap() {
             let path = entry.unwrap().path();
             let relative = path.strip_prefix(root).unwrap();
-            // Isolated client/server test setup deliberately controls its own seat.
+            // Isolated tests/testkit control their own seat. Production modules
+            // must never be placed under these exempt directory components.
             if relative.components().any(|part| {
                 part.as_os_str() == "tests"
                     || part.as_os_str() == "testkit"
@@ -20,7 +21,7 @@ fn production_keyboard_focus_uses_the_hook() {
                 let source = std::fs::read_to_string(&path).unwrap();
                 for (index, line) in source.lines().enumerate() {
                     let line = line.trim();
-                    if line.starts_with("//") || !line.contains(".set_focus(") {
+                    if line.starts_with("//") || !(line.contains(".set_focus(") || (line.contains("KeyboardHandle") && line.contains("::set_focus("))) {
                         continue;
                     }
                     if relative == std::path::Path::new("crates/dispatcher/src/state.rs")

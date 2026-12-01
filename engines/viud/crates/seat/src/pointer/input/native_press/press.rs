@@ -6,7 +6,7 @@ use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
 use smithay::input::keyboard::KeyboardHandle;
 use smithay::input::pointer::{ButtonEvent, PointerHandle};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{SERIAL_COUNTER, Serial};
+use smithay::utils::{Serial};
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use world::state::Loop;
 use world::surface::interface::hit::SurfaceHit;
@@ -91,7 +91,7 @@ pub fn input_received<I: InputBackend>(
     button_state: ButtonState,
     grabbed: bool,
 ) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     let button = event.button_code();
 
     // Raise / activate / keyboard-focus what was hit. Shared with touch-down so a

@@ -210,7 +210,7 @@ pub struct Dispatch {
     // `establish_popup_grab`, cleared by the seat press path when the seat is no longer
     // grabbed. Lets that path drive THIS grab's buttons without touching the DnD grab
     // (which never sets this).
-    pub in_popup_grab: bool,
+    pub popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     /// The agent seat's live popup grab, kept so
     /// `release_all` and a lost input authority can dismiss the agent's popups.
     /// `in_popup_grab` stays the primary seat's.
@@ -228,6 +228,12 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    /// Read the live popup stack: Escape and client dismissal end it without
+    /// waiting for a later button event. No seat mutex is acquired here.
+    pub fn in_popup_grab(&self) -> bool {
+        self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended())
+    }
+
     /// A modal policy's entry or restore remains guarded even after its latch
     /// or grab has been unset. Preserve that cause through the queued event.
     pub fn focus_keyboard_guarded(
@@ -441,7 +447,7 @@ pub fn establish_popup_grab(
         dispatch.schedule_redraw(RedrawReason::Popup);
         return;
     }
-    dispatch.in_popup_grab = true;
+    dispatch.popup_grab = Some(grab);
     dispatch.schedule_redraw(RedrawReason::Popup);
 }
 
@@ -453,6 +459,12 @@ pub fn establish_popup_grab(
 // owns both halves. The state they read and write is still the seat's
 // (`unlock_restoration_location`).
 impl Dispatch {
+    /// Read the live popup stack: Escape and client dismissal end it without
+    /// waiting for a later button event. No seat mutex is acquired here.
+    pub fn in_popup_grab(&self) -> bool {
+        self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended())
+    }
+
     /// Deactivate any active constraint on `surface`.
     ///
     /// The unlock-restoration token is NOT returned: `deactivate` announces every
@@ -937,7 +949,7 @@ impl SeatHandler for Dispatch {
         let event = if self.guarded_focus
             || self.session_lock.phase().active()
             || self.exclusive_latch.is_some()
-            || self.in_popup_grab
+            || self.in_popup_grab()
         {
             crate::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(target)
         } else {

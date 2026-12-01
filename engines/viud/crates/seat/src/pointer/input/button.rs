@@ -3,7 +3,7 @@
 use crate::pointer::input::native_press;
 use smithay::backend::input::{ButtonState, Event, InputBackend, PointerButtonEvent};
 use smithay::input::pointer::ButtonEvent;
-use smithay::utils::{Physical, Point, SERIAL_COUNTER, Serial};
+use smithay::utils::{Physical, Point, Serial};
 use world::state::CoordinateTrait;
 use world::state::{Loop, Transform};
 use world::surface::interface::hit::surface_under_filtered;
@@ -40,7 +40,8 @@ fn refresh_pointer_focus(_loop: &mut Loop, time: u32, serial: Serial) {
 }
 
 pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, _loop: &mut Loop) {
-    let serial = SERIAL_COUNTER.next_serial();
+    let _input = world::comp::panels::input::Scope::begin(&mut _loop.inner.comp, world::comp::panels::input::Kind::Deliberate);
+    let serial = world::comp::panels::input::serial();
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
     // A release ends an edge pan that the host's implicit DRAG grab was feeding.
     // Before every early return below, so no path can leave the camera scrolling.
@@ -92,10 +93,7 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
     // DnD grab keeps its own path; the flag resets once the seat is no longer grabbed.
     {
         let pointer = _loop.state.seat.seat.get_pointer().unwrap();
-        if !pointer.is_grabbed() {
-            _loop.state.in_popup_grab = false;
-        }
-        if _loop.state.in_popup_grab && pointer.is_grabbed() {
+        if _loop.state.in_popup_grab() && pointer.is_grabbed() {
             let keyboard = _loop.state.seat.seat.get_keyboard();
             let before = keyboard
                 .as_ref()
