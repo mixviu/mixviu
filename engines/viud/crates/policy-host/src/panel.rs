@@ -237,6 +237,17 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
         .map(|id| id.0);
+    // Destruction can forget the registry's focused id before a focus event
+    // arrives. Restore that lost layer without overriding a new live target.
+    let lost: Vec<_> = lp.inner.comp.panels.keyboard_returns.keys().copied()
+        .filter(|id| !layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)).collect();
+    for id in lost {
+        if current.is_none_or(|current| !lp.inner.comp.registry.get(SurfaceId(current)).is_some_and(|r| r.mapped())) {
+            restore_keyboard(lp, id);
+        } else {
+            lp.inner.comp.panels.keyboard_returns.remove(&id);
+        }
+    }
     for (to, from) in changes {
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
