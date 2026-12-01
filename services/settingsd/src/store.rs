@@ -493,8 +493,9 @@ impl Stored {
     /// The record in `text`, by the format its header names. Nothing is
     /// verified.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
-        header_fence(text)?;
-        Self::parse_record(text)
+        let record = Self::parse_record(text)?;
+        legacy_fence(record.format())?;
+        Ok(record)
     }
     fn parse_record(text: &str) -> anyhow::Result<Self> {
         #[derive(Deserialize)]
@@ -1096,10 +1097,7 @@ impl Store {
         };
         if let Ok(text) = std::str::from_utf8(&bytes)
         {
-            // Malformed headers remain eligible for open's recovery path.
-            if strict::from_str::<Value>(text).is_ok() {
-                header_fence(text)?;
-            }
+            header_fence(text)?;
         }
         Ok(())
     }
