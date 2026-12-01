@@ -161,6 +161,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     surface.commit();
     owner.pump();
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
@@ -172,6 +173,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     surface.commit();
     owner.pump();
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
     let top_row = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call("comp.window.focus", place_args(&top_row, json!({"raise":false})));
     hover_panel(&bus, true);
