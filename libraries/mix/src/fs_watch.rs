@@ -7,19 +7,29 @@ use crate::{error::MixResult, native_events::refusal, value::Value};
 pub(crate) fn wait_deadline(value: Option<&Value>) -> MixResult<Option<tokio::time::Instant>> {
     let Some(value) = value else { return Ok(None) };
     let Value::Map(opts) = value else {
-        return Err(refusal("FS_WATCH_ARGUMENT", "fs_wait options must be a map"));
+        return Err(refusal(
+            "FS_WATCH_ARGUMENT",
+            "fs_wait options must be a map",
+        ));
     };
     let mut deadline = None;
     for (key, value) in opts.iter() {
         let Value::Number(seconds) = value else {
-            return Err(refusal("FS_WATCH_ARGUMENT", "timeout must be a positive finite number of seconds"));
+            return Err(refusal(
+                "FS_WATCH_ARGUMENT",
+                "timeout must be a positive finite number of seconds",
+            ));
         };
         if key != "timeout" || !seconds.is_finite() || *seconds <= 0.0 {
-            return Err(refusal("FS_WATCH_ARGUMENT", "timeout must be a positive finite number of seconds"));
+            return Err(refusal(
+                "FS_WATCH_ARGUMENT",
+                "timeout must be a positive finite number of seconds",
+            ));
         }
         // A finite duration beyond the clock's range cannot expire during this
         // process's lifetime. Avoid panicking on either duration or clock overflow.
-        deadline = std::time::Duration::try_from_secs_f64(*seconds).ok()
+        deadline = std::time::Duration::try_from_secs_f64(*seconds)
+            .ok()
             .and_then(|duration| tokio::time::Instant::now().checked_add(duration));
     }
     Ok(deadline)

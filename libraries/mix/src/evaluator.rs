@@ -13910,30 +13910,33 @@ impl Evaluator {
                 }
                 let deadline = crate::fs_watch::wait_deadline(eval_args.get(1))?;
                 let queue = self.globals.borrow().native_events.queue.clone();
-                let batch = self.await_with_class_c_yield(async {
-                    let next = queue.next(Some(arg));
-                    let ev = if let Some(deadline) = deadline {
-                        match tokio::time::timeout_at(deadline, next).await {
-                            Ok(ev) => Some(ev?),
-                            Err(_) => None,
+                let batch = self
+                    .await_with_class_c_yield(async {
+                        let next = queue.next(Some(arg));
+                        let ev = if let Some(deadline) = deadline {
+                            match tokio::time::timeout_at(deadline, next).await {
+                                Ok(ev) => Some(ev?),
+                                Err(_) => None,
+                            }
+                        } else {
+                            Some(next.await?)
+                        };
+                        let mut batch = if let Some(ev) = &ev {
+                            parse_event_args(&ev.body)
+                        } else {
+                            Value::map(indexmap::indexmap! {
+                                "watch".into() => Value::String(arg.clone()),
+                                "changes".into() => Value::list(vec![]),
+                                "overflow".into() => Value::Bool(false),
+                            })
+                        };
+                        if let Value::Map(ref mut fields) = batch {
+                            std::rc::Rc::make_mut(fields)
+                                .insert("timed_out".into(), Value::Bool(ev.is_none()));
                         }
-                    } else {
-                        Some(next.await?)
-                    };
-                    let mut batch = if let Some(ev) = &ev {
-                        parse_event_args(&ev.body)
-                    } else {
-                        Value::map(indexmap::indexmap! {
-                            "watch".into() => Value::String(arg.clone()),
-                            "changes".into() => Value::list(vec![]),
-                            "overflow".into() => Value::Bool(false),
-                        })
-                    };
-                    if let Value::Map(ref mut fields) = batch {
-                        std::rc::Rc::make_mut(fields).insert("timed_out".into(), Value::Bool(ev.is_none()));
-                    }
-                    Ok::<_, crate::MixError>(batch)
-                }).await??;
+                        Ok::<_, crate::MixError>(batch)
+                    })
+                    .await??;
                 return Ok(Some(batch));
             }
             if matches!(

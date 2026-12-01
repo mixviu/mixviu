@@ -79,7 +79,12 @@ names are refused. All three watch builtins require `FsRead` capability.
 
 `fs_unwatch(handle) -> nil` removes the watch and pending changes. An already
 dispatched handler may still finish; a waiting `fs_wait` wakes with cancellation.
-`fs_wait(handle) -> batch` suspends outside serve mode, without polling. Dropping
+`fs_wait(handle[, {timeout: seconds}]) -> batch` suspends outside serve mode, without polling.
+The optional timeout must be a positive finite number of seconds. Every returned
+batch has `timed_out`: false for a filesystem batch, true on timeout, with
+`watch: handle`, `changes: []` and `overflow: false`. Timeout does not raise or
+remove the watch; callers can report their own failure or wait again. Omitting
+the timeout keeps the indefinite wait. Dropping
 the waiting evaluation does not consume an event. In `--serve`, use `on fs.changed`:
 `fs_wait` is refused so there cannot be competing consumers. Expression mode
 also denies `fs_wait`. In a plain script, a top-level `sleep()` dispatches native
