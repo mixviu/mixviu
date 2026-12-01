@@ -19,34 +19,6 @@ pub struct CallerAudit {
     recent: VecDeque<Value>,
 }
 
-#[cfg(test)]
-mod capture_tests {
-    use super::*;
-    use crate::capture_admission::Refusal;
-
-    #[test]
-    fn refusal_counts_are_separate_from_the_bounded_inventory() {
-        let mut audit = CallerAudit::default();
-        let empty = audit.snapshot(true);
-        assert_eq!(empty["capture_admission"], "enforce");
-        assert_eq!(empty["capture_refusals"]["caller_unverified"], 0);
-        assert_eq!(empty["capture_refusals"]["caller_uid"], 0);
-        for _ in 0..RECENT + 1 {
-            audit.capture_refused(Refusal::CallerUnverified);
-        }
-        audit.capture_refused(Refusal::CallerUid);
-        let snapshot = audit.snapshot(false);
-        assert_eq!(snapshot["protected_recipient"], false);
-        assert_eq!(
-            snapshot["capture_refusals"]["caller_unverified"],
-            RECENT + 1
-        );
-        assert_eq!(snapshot["capture_refusals"]["caller_uid"], 1);
-        assert_eq!(snapshot["total"], 0);
-        assert_eq!(snapshot["recent"], json!([]));
-    }
-}
-
 impl CallerAudit {
     pub fn capture_refused(&mut self, refusal: crate::capture_admission::Refusal) {
         let counter = self.capture_refusals.entry(refusal.as_str()).or_default();
@@ -96,5 +68,33 @@ impl CallerAudit {
                 "caller_uid": self.capture_refusals.get("caller_uid").copied().unwrap_or(0)},
             "total": self.total, "legacy": self.legacy, "classes": self.classes,
             "commands": self.commands, "recent_capacity": RECENT, "recent": self.recent})
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use crate::capture_admission::Refusal;
+
+    #[test]
+    fn refusal_counts_are_separate_from_the_bounded_inventory() {
+        let mut audit = CallerAudit::default();
+        let empty = audit.snapshot(true);
+        assert_eq!(empty["capture_admission"], "enforce");
+        assert_eq!(empty["capture_refusals"]["caller_unverified"], 0);
+        assert_eq!(empty["capture_refusals"]["caller_uid"], 0);
+        for _ in 0..RECENT + 1 {
+            audit.capture_refused(Refusal::CallerUnverified);
+        }
+        audit.capture_refused(Refusal::CallerUid);
+        let snapshot = audit.snapshot(false);
+        assert_eq!(snapshot["protected_recipient"], false);
+        assert_eq!(
+            snapshot["capture_refusals"]["caller_unverified"],
+            RECENT + 1
+        );
+        assert_eq!(snapshot["capture_refusals"]["caller_uid"], 1);
+        assert_eq!(snapshot["total"], 0);
+        assert_eq!(snapshot["recent"], json!([]));
     }
 }
