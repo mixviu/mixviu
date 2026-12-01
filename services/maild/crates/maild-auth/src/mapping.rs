@@ -178,14 +178,22 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     // pick the relevant policy (sp vs p).
     let policy_evaluated = policy_published;
 
-    // RFC 7489 §6.6.2: without a published policy there is no DMARC
-    // evaluation, regardless of mechanism results (including errors).
+    // mail-auth 0.11's record-fetch error arm returns no record and the
+    // same error in BOTH results. A transient lookup failure is not evidence
+    // of absence. Pin this upstream contract with the DNS-stub verifier test.
+    let record_lookup_failed = out.dmarc_record().is_none()
+        && matches!(out.spf_result(), MaDmarcResult::TempError(_))
+        && out.spf_result() == out.dkim_result();
+    // Without a published policy there is no DMARC evaluation; individual
+    // mechanism errors do not change None. Record-fetch failures are distinct.
     // With a record, hard aligned Fail outranking errors is our deliberate
     // local policy; softfail/neutral must not outrank an error that could pass.
     let definite_fail = out.dmarc_record().is_some()
         && (matches!(out.spf_result(), MaDmarcResult::Fail(_))
             || matches!(out.dkim_result(), MaDmarcResult::Fail(_)));
-    let outcome = if out.dmarc_record().is_none() {
+    let outcome = if record_lookup_failed {
+        DmarcOutcome::TempError
+    } else if out.dmarc_record().is_none() {
         DmarcOutcome::None
     } else if any_pass {
         DmarcOutcome::Pass

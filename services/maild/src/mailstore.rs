@@ -4354,9 +4354,8 @@ impl MailStore for SqliteMailStore {
         id: ItemId,
         mailboxes: &[ContainerId],
     ) -> Result<Vec<MembershipUid>> {
-        if mailboxes.is_empty() {
-            return Err(anyhow!("mailboxes must be non-empty"));
-        }
+        #[allow(clippy::get_first)]
+        let first_mailbox = mailboxes.get(0).ok_or_else(|| anyhow!("mailboxes must be non-empty"))?;
         {
             let mut seen: std::collections::HashSet<ContainerId> =
                 std::collections::HashSet::with_capacity(mailboxes.len());
@@ -6054,9 +6053,8 @@ impl SqliteMailStore {
         // the tx; this layer just reshapes the messages so JMAP
         // handlers don't have to grep for "add_item_with_memberships:"
         // sentinels. Both layers reject before any write.
-        if mailboxes.is_empty() {
-            return Err(anyhow!("mailboxes must be non-empty"));
-        }
+        #[allow(clippy::get_first)]
+        let first_mailbox = mailboxes.get(0).ok_or_else(|| anyhow!("mailboxes must be non-empty"))?;
         {
             let mut seen: std::collections::HashSet<ContainerId> =
                 std::collections::HashSet::with_capacity(mailboxes.len());
@@ -6077,7 +6075,7 @@ impl SqliteMailStore {
             .with_set_read(&set, |_| Ok(()))
             .map_err(|e| match e {
                 mds::Error::SetNotFound(_) => {
-                    anyhow!("mailbox not found: {cid}", cid = mailboxes[0].0)
+                    anyhow!("mailbox not found: {cid}", cid = first_mailbox.0)
                 }
                 other => anyhow!(other),
             })?;
@@ -6270,8 +6268,8 @@ impl SqliteMailStore {
                 // representative not-found id, matching create_email's
                 // single-mailbox surface and giving the JMAP layer a
                 // concrete id to echo. We've already prevalidated
-                // non-empty above so [0] is safe.
-                Err(anyhow!("mailbox not found: {cid}", cid = mailboxes[0].0))
+                // non-empty above with checked get(0).
+                Err(anyhow!("mailbox not found: {cid}", cid = first_mailbox.0))
             }
             Err(mds::Error::Other(s))
                 if s.starts_with("mailbox not found")

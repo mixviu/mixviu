@@ -67,6 +67,11 @@ Authoritative sender domains can set `dmarc_policy: enforce` to refuse external
 mail without a published DMARC record and a DMARC aligned pass covering each
 enforcing header-From domain. A domain publishing no record is refused under
 enforce, even if SPF or DKIM passes.
+This gate covers header-From only, not Sender or Resent-From. After enabling
+enforce, watch `ownDomainDmarcFail` 550 rates: the local hard-Fail+TempError
+precedence can permanently refuse mail during a transient mechanism failure.
+When the wire DMARC token is corrected, mail-auth's parenthetical commentary
+and `policy.dmarc=` text still describe its own view, not the mapped outcome.
 Multi-From claims conservatively require the exact evaluated domain. Temporary
 DMARC errors defer with 451; permanent evaluation errors count as no aligned
 pass. This gate does not honour ARC overrides, even a validated ARC chain. `monitor` (default) and

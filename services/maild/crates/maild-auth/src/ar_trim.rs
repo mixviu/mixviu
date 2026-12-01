@@ -134,6 +134,11 @@ fn authserv_id_matches(
         }
     }
     if scan.get(start) == Some(&b'"') {
+        // Deliberately stricter than a bare id: require CFWS or ';' after
+        // its closing quote. A quoted id at EOF asserts no result, and an
+        // attached suffix ("id"suffix) is malformed; neither is ours. The
+        // bare scan below can end at EOF, but keeps quote suffixes (id"x)
+        // as part of the id, so they cannot match either. Do not loosen this.
         let mut id = Vec::new();
         start += 1;
         while start < scan.len() {
