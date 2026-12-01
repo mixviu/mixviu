@@ -36,6 +36,8 @@ pub struct Panels {
     pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
+    /// Saved returns temporarily displaced by lock/latch/grab policy.
+    pub protected_returns: BTreeSet<SurfaceId>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
     /// Latest delivered input, including ordinary typing without a focus change.
@@ -55,8 +57,8 @@ pub struct Panels {
     pub user_input: Vec<Option<ClientId>>,
     /// Layer `ack_configure`s since the last pass: the layer and the serial.
     pub layer_acks: Vec<(SurfaceId, Serial)>,
-    /// Keyboard focus changes since the last pass, `(to, from)` by surface id.
-    pub focus_changes: Vec<(Option<u64>, Option<u64>)>,
+    /// Keyboard focus changes: `(to, from, guarded departure)` by surface id.
+    pub focus_changes: Vec<(Option<u64>, Option<u64>, bool)>,
     /// The last keyboard focus change, `(to, from)`.
     pub last_focus_change: Option<(Option<u64>, Option<u64>)>,
     /// `panel.command`s owed: `(output, edge, surface, reveal)`.
@@ -66,15 +68,20 @@ pub struct Panels {
 /// Authority and returns are bound to the registry's current layer generation.
 pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     use smithay::reexports::wayland_server::Resource;
-    comp.panels.latest_input = Some((Some(surface.id()), serial));
+    note_latest(&mut comp.panels, Some(surface.id()), serial);
     if let Some(id) = comp.id_for_surface(surface)
         && let Some(record) = comp.registry.get(id)
         && record.mapped()
         && record.role() == surfaces::SurfaceRole::Layer
     {
-        comp.panels
+        let saved = comp
+            .panels
             .input_authority
-            .insert(id, (record.generation(), serial));
+            .entry(id)
+            .or_insert((record.generation(), serial));
+        if saved.0 != record.generation() || serial > saved.1 {
+            *saved = (record.generation(), serial);
+        }
     }
 }
 
@@ -85,7 +92,33 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
 /// UI or grabs may consume an event before client forwarding. Treat it as
 /// elsewhere until confirmed delivery replaces this marker with the recipient.
 pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
-    comp.panels.latest_input = Some((None, serial));
+    note_latest(&mut comp.panels, None, serial);
+}
+
+fn note_latest(
+    panels: &mut Panels,
+    surface: Option<smithay::reexports::wayland_server::backend::ObjectId>,
+    serial: Serial,
+) {
+    // Equal serial confirms delivery after the conservative routing marker.
+    if panels
+        .latest_input
+        .as_ref()
+        .is_none_or(|(old_surface, old)| {
+            serial > *old || (serial == *old && old_surface.is_none() && surface.is_some())
+        })
+    {
+        panels.latest_input = Some((surface, serial));
+    }
+}
+
+#[test]
+fn routed_input_never_rewinds_across_wrap() {
+    let mut comp = super::CompState::default();
+    note_routed_input(&mut comp, Serial::from(u32::MAX));
+    note_routed_input(&mut comp, Serial::from(1));
+    note_routed_input(&mut comp, Serial::from(u32::MAX));
+    assert_eq!(comp.panels.latest_input.unwrap().1, Serial::from(1));
 }
 
 pub fn input_is_current(

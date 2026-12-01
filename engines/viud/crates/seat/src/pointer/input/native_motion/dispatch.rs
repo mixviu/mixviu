@@ -22,6 +22,9 @@ pub fn dispatch(
     was_constrain_locked: bool,
 ) {
     let serial = user_serial.unwrap_or_else(|| smithay::utils::SERIAL_COUNTER.next_serial());
+    if user_serial.is_some() {
+        world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
+    }
     // A window carried by `xdg_toplevel_drag_v1` is excluded from the hit test:
     // it tracks the cursor, so it would otherwise be the answer to every hit and
     // the drop target underneath would never be reached. Computed before the
@@ -136,14 +139,6 @@ pub fn dispatch(
                 time: event_time,
             },
         );
-        let delivered = pointer.current_focus();
-        if user_serial.is_some()
-            && !hand
-            && delivered != prev_focus
-            && let Some(surface) = delivered
-        {
-            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
-        }
     }
 
     // Not under the hand tool: the deltas are the canvas pan, and a game that was
@@ -162,6 +157,13 @@ pub fn dispatch(
         // tracing::warn!("delta was None — relative_motion skipped");
     }
 
+    if user_serial.is_some()
+        && !hand
+        && (!was_constrain_locked || delta.is_some())
+        && let Some(surface) = pointer.current_focus()
+    {
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
     pointer.frame(&mut _loop.state);
 
     crate::pointer::input::chrome::motion(_loop, if hand { None } else { chrome_target });

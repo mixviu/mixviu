@@ -116,7 +116,7 @@ fn enter(lp: &mut Loop) {
     if let Some(keyboard) = seat.get_keyboard() {
         lp.inner.comp.lock.prior_focus = keyboard.current_focus();
         keyboard.unset_grab(&mut lp.state);
-        lp.state.focus_keyboard(&keyboard, None, serial);
+        lp.state.focus_keyboard_guarded(&keyboard, None, serial);
     }
     // Every popup of every window and layer surface is dismissed (the lock
     // tears down what the unlocked session had open).
@@ -167,7 +167,7 @@ fn leave(lp: &mut Loop) {
         surface.is_alive()
     });
     lp.state
-        .focus_keyboard(&keyboard, focus, SERIAL_COUNTER.next_serial());
+        .focus_keyboard_guarded(&keyboard, focus, SERIAL_COUNTER.next_serial());
 }
 
 /// Locked keyboard arbitration: the keyboard is on a lock
@@ -193,7 +193,7 @@ fn keep_keyboard_on_lock(lp: &mut Loop) {
         return;
     }
     lp.state
-        .focus_keyboard(&keyboard, target, SERIAL_COUNTER.next_serial());
+        .focus_keyboard_guarded(&keyboard, target, SERIAL_COUNTER.next_serial());
 }
 
 /// The output a scene pass draws: its `output_key`, or the first output

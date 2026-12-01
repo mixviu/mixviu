@@ -328,6 +328,7 @@ impl CompState {
         if !matches!(&event, SurfaceEvent::InputDelivered { .. }) {
             self.revision = self.revision.wrapping_add(1);
         }
+        let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
         match event {
             SurfaceEvent::InputDelivered { surface, serial } => {
                 panels::note_input(self, &surface, serial)
@@ -449,7 +450,7 @@ impl CompState {
                     }
                 }
             }
-            SurfaceEvent::Focus(handle) => {
+            SurfaceEvent::Focus(handle) | SurfaceEvent::GuardedFocus(handle) => {
                 let next = handle.and_then(|handle| self.registry.id_for_handle(&handle));
                 if next == self.focused {
                     return;
@@ -461,7 +462,15 @@ impl CompState {
                 }
                 if !self.panels.is_empty() {
                     let change = (next.map(|id| id.0), self.focused.map(|id| id.0));
-                    self.panels.focus_changes.push(change);
+                    if guarded_focus && let Some(from) = self.focused {
+                        self.panels.protected_returns.insert(from);
+                    }
+                    if let Some(to) = next {
+                        self.panels.protected_returns.remove(&to);
+                    }
+                    self.panels
+                        .focus_changes
+                        .push((change.0, change.1, guarded_focus));
                     self.panels.last_focus_change = Some(change);
                 }
                 if let Some(previous) = self.focused.take() {
@@ -557,9 +566,10 @@ impl CompState {
     }
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
+        let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
         let saved = self.panels.keyboard_returns.remove(&id);
-        if self.focused == Some(id)
+        if (self.focused == Some(id) || (protected && self.panels.ended_return.is_none()))
             && let Some((_, prior)) = saved
         {
             self.panels.ended_return = Some((id, prior));
@@ -1024,6 +1034,26 @@ impl CompState {
 #[cfg(test)]
 mod panel_return_tests {
     use super::*;
+
+    #[test]
+    fn interrupted_end_keeps_a_return_without_overriding_the_focused_end() {
+        let mut comp = CompState::default();
+        let a = SurfaceId(1);
+        let b = SurfaceId(2);
+        comp.focused = Some(b);
+        comp.panels
+            .keyboard_returns
+            .insert(a, (1, Some(SurfaceId(101))));
+        comp.panels
+            .keyboard_returns
+            .insert(b, (1, Some(SurfaceId(102))));
+        comp.panels.protected_returns.insert(a);
+        comp.end_panel_authority(a);
+        assert_eq!(comp.panels.ended_return, Some((a, Some(SurfaceId(101)))));
+        comp.end_panel_authority(b);
+        assert_eq!(comp.panels.ended_return, Some((b, Some(SurfaceId(102)))));
+        assert!(comp.panels.protected_returns.is_empty());
+    }
 
     #[test]
     fn concurrent_panel_ends_keep_only_the_focused_displaced_window() {

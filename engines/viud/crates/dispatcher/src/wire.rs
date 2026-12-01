@@ -187,6 +187,7 @@ pub fn new_dispatch(
         committed: vec![],
         surface_events: vec![],
         keyboard_focus_serial: None,
+        guarded_focus: false,
         deferred: vec![],
         pending_info_done: vec![],
         pending_dmabuf: vec![],
