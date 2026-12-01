@@ -40,7 +40,8 @@ scheme on every proxied JMAP route. maild uses only `X-Forwarded-Host`, and only
 when its HTTPS origin matches this list, for all four session URLs. Other
 headers never select the origin. A missing or unapproved host falls back to
 `base_url`; an empty list (the default) preserves existing session behaviour.
-# Ingress authentication
+
+## Ingress authentication
 
 SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the
 configured hostname. MX delivery records the verifier's SPF, DKIM, DMARC, ARC

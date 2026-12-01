@@ -1554,7 +1554,7 @@ fn filter_auth(
     ]
 }
 
-/// Exact configured domains only. No DNS here: this is the token-path opt-in gate.
+/// Configured domains and explicitly opted-in subdomains. No DNS here.
 fn spf_domain(domain: &str) -> Option<String> {
     // A single trailing root dot spells the same DNS identity. Do not relax
     // SMTP address syntax or accept multiple trailing dots.
@@ -1599,7 +1599,8 @@ async fn own_policy(domains: &Arc<::props::Runtime>, domain: &str, field: &str, 
     }
     return match obj.get(field) {
         None => Ok(false),
-        Some(::props::value::PropValue::String(s)) => Ok(s == enforce),
+        Some(::props::value::PropValue::String(s))
+            if s == enforce || s == "off" || (field == "spf_policy" && s == "lenient") || (field == "dmarc_policy" && s == "monitor") => Ok(s == enforce),
         _ => anyhow::bail!("invalid domain authentication policy"),
     };
     }
@@ -1668,6 +1669,7 @@ pub(crate) async fn enforce_own_spf(
 
 /// The verifier closure is never called for non-opted-in senders. In particular,
 /// token validity cannot influence this decision or trigger pre-250 DNS work.
+/// Header-From DMARC enforcement opts in independently of envelope SPF.
 /// Own strict domains opted in: their pre-250 verification reveals only that
 /// the sender claimed our strict domain, never whether the recipient token exists.
 pub(crate) async fn token_spf_preflight<F, Fut>(
