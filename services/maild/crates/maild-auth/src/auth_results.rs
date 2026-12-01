@@ -58,6 +58,15 @@ pub(crate) fn correct_dmarc_none(
     rendered
 }
 
+/// Render an `AuthResultsHeader` to its wire-format string. Callers
+/// should normally read `header.rendered` directly; this helper
+/// exists for places that build the header struct from outside the
+/// verifier (tests, ARC sealing fixture rebuilds).
+pub fn render(_header: &AuthResultsHeader) -> String {
+    // Phase 2.
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -85,13 +94,4 @@ mod tests {
             )
         );
     }
-}
-
-/// Render an `AuthResultsHeader` to its wire-format string. Callers
-/// should normally read `header.rendered` directly; this helper
-/// exists for places that build the header struct from outside the
-/// verifier (tests, ARC sealing fixture rebuilds).
-pub fn render(_header: &AuthResultsHeader) -> String {
-    // Phase 2.
-    String::new()
 }
