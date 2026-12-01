@@ -243,16 +243,35 @@ Use `settingsd status --root /home/user/profile --instance example --profile
 default --json` with the bridge binary to prove readiness without opening the
 profile. It reports `binary` versions, `primary` and `backup` records (presence,
 versions, identity, `content_check`, `can_open`, and any error), and a top-level
-`verdict` for the primary. Exit codes are **0 ready**, **2 needs_open** (migration
-on open), **3 fenced** (unsupported or invalid), **4 missing**; invocation or
-directory access errors exit 1, as do output failures and unknown verdicts.
+`verdict` based on the primary unless either record has an I/O error:
+
+| Exit | Status result |
+| --- | --- |
+| 0 | ready |
+| 1 | error: invocation, directory/record I/O, output or unknown verdict |
+| 2 | needs_open (migration on open) |
+| 3 | fenced (unsupported or invalid record, including a refused symlink) |
+| 4 | missing primary in an existing accessible root |
+
+Any record open/read I/O failure other than ELOOP reports `verdict: "error"`
+in that record's section and makes the overall verdict `error` (exit 1).
+This includes backup I/O failure beside a ready primary: both records must
+be inspectable before the profile gets a definite verdict. ELOOP remains
+`fenced`, because open refuses symlinked records too. A corrupt but readable
+backup remains `fenced` in its section and does not override a ready primary.
+Exit 2 is reserved for status's `needs_open`; usage errors now exit 1 for
+every settingsd subcommand.
 The root must exist: a nonexistent root is an access error (1), while an
 existing root without a primary is `missing` (4). Help and version requests
-exit 0 without inspecting a profile; a precheck must never pass `--help`,
+exit 0 without inspecting a profile, unless writing help fails (exit 1);
+a precheck must never pass `--help`,
 `-h`, `--version` or `-V`. Legacy unsealed version fields are null.
 A missing primary stays missing even with a valid backup. Each record's
 `can_open` describes its contents independently, without writer availability or
 recovery; an invalid primary is fenced rather than promising backup recovery.
+For parsable supported formats, status checks content before revision/bridge
+fences to report content integrity. If both fail, its error may name content
+first; open gives header fences priority. Both verdicts remain `fenced`.
 Status takes no lock and writes no files, evidence, receipts or migrations.
 These are sequential observations, so stop writers for a stable bridge precheck.
 Do not ship revision 2 until the separate client equality gates have landed.

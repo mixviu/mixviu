@@ -15,6 +15,13 @@ fn status_usage_errors_exit_one() {
         vec!["status"],
         vec!["status", "--instance", "example", "--jsno"],
         vec!["status", "--instance"],
+        vec!["init"],
+        vec!["seed"],
+        vec!["serve"],
+        vec!["migrate"],
+        vec!["downgrade"],
+        vec!["retire"],
+        vec!["rebind"],
     ] {
         let output = binary().args(&args).output().unwrap();
         assert_eq!(
@@ -63,6 +70,10 @@ fn status_root_errors_and_closed_pipe_exit_one() {
         "closed output must exit 1: {output:?}"
     );
     assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
+    let (reader, writer) = UnixStream::pair().unwrap();
+    drop(reader);
+    let output = binary().arg("--help").stdout(Stdio::from(OwnedFd::from(writer))).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "failed help write: {output:?}");
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
     assert_eq!(std::fs::metadata(root).unwrap().modified().unwrap(), mtime);
 }

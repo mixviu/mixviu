@@ -44,8 +44,9 @@ impl Profile {
 #[derive(Subcommand)]
 enum Command {
     /// Inspect without opening or changing files. Exit: ready=0,
-    /// needs_open=2, fenced=3, missing=4 (other errors=1).
-    /// Help/version exit 0; prechecks must never pass those flags.
+    /// needs_open=2, fenced=3, missing=4 (I/O and other errors=1).
+    /// Help/version exit 0 unless help output fails; prechecks must never
+    /// pass those flags. Usage errors exit 1 for every subcommand.
     Status {
         #[command(flatten)]
         profile: Profile,

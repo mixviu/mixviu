@@ -3,10 +3,11 @@
 use super::*;
 use serde_json::json;
 
-/// Exit codes: ready=0, needs_open=2, fenced=3, missing=4.
+/// Exit codes: ready=0, error=1, needs_open=2, fenced=3, missing=4.
 pub fn exit_code(report: &Value) -> i32 {
     match report["verdict"].as_str() {
         Some("ready") => 0,
+        Some("error") => 1,
         Some("needs_open") => 2,
         Some("fenced") => 3,
         Some("missing") => 4,
@@ -21,11 +22,18 @@ pub fn inspect(root: &Path, binding: &Binding) -> anyhow::Result<Value> {
         .map_err(|e| anyhow::anyhow!("cannot access profile root {}: {e}", root.display()))?;
     let primary = record(&directory, PRIMARY, binding);
     let backup = record(&directory, BACKUP, binding);
+    // Either I/O failure leaves the profile incompletely inspected, even
+    // when the other record has a definite verdict.
+    let verdict = if primary["verdict"] == "error" || backup["verdict"] == "error" {
+        json!("error")
+    } else {
+        primary["verdict"].clone()
+    };
     Ok(json!({
         "binary": {"format": FORMAT,
             "interpretation_revision": crate::design_transition::revision(),
             "registry_version": registry::REGISTRY_VERSION},
-        "verdict": primary["verdict"], "primary": primary, "backup": backup
+        "verdict": verdict, "primary": primary, "backup": backup
     }))
 }
 
@@ -34,17 +42,46 @@ fn not_found(e: &anyhow::Error) -> bool {
         .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
+fn failure_verdict(error: &anyhow::Error) -> &'static str {
+    if error.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.raw_os_error() != Some(libc::ELOOP)) {
+        "error"
+    } else {
+        "fenced"
+    }
+}
+
+// Thread-local fault injection exercises the real reporting path as root too;
+// no environment switch or hook exists in production builds.
+#[cfg(test)]
+thread_local! {
+    static IO_FAILURE: std::cell::Cell<Option<(&'static str, &'static str, i32)>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(test)]
+fn injected_io(name: &str, stage: &str) -> anyhow::Result<()> {
+    if let Some((file, point, errno)) = IO_FAILURE.with(|fault| fault.get())
+        && file == name && point == stage {
+        return Err(std::io::Error::from_raw_os_error(errno).into());
+    }
+    Ok(())
+}
+
 fn record(directory: &File, name: &str, binding: &Binding) -> Value {
     let mut report = json!({"present": false, "format": null,
         "interpretation_revision": null, "registry_version": null,
         "binding": null, "incarnation": null, "revision": null,
         "content_check": null, "can_open": false, "verdict": "missing"});
-    let file = match open_in(directory, name, libc::O_RDONLY) {
+    let opened = (|| {
+        #[cfg(test)]
+        injected_io(name, "open")?;
+        open_in(directory, name, libc::O_RDONLY)
+    })();
+    let file = match opened {
         Ok(file) => file,
         Err(e) if not_found(&e) => return report,
         Err(e) => {
             report["present"] = Value::Null;
-            report["verdict"] = json!("fenced");
+            report["verdict"] = json!(failure_verdict(&e));
             report["error"] = json!(e.to_string());
             return report;
         }
@@ -52,6 +89,8 @@ fn record(directory: &File, name: &str, binding: &Binding) -> Value {
     report["present"] = json!(true);
     report["verdict"] = json!("fenced");
     let checked = (|| -> anyhow::Result<()> {
+        #[cfg(test)]
+        injected_io(name, "read")?;
         let text = String::from_utf8(read_bytes(file)?)?;
         let fields: Value = integral(strict::from_str(&text)?);
         for key in [
@@ -82,6 +121,7 @@ fn record(directory: &File, name: &str, binding: &Binding) -> Value {
         Ok(())
     })();
     if let Err(e) = checked {
+        report["verdict"] = json!(failure_verdict(&e));
         report["error"] = json!(e.to_string());
     }
     report
@@ -128,7 +168,7 @@ mod tests {
             "status changed root directory mtime"
         );
         assert!(!root.join(LOCK).exists(), "status created writer.lock");
-        assert_eq!(report["verdict"], verdict, "{report}");
+        assert_eq!(report["verdict"], verdict, "status verdict differs: {report}");
         assert_eq!(exit_code(&report), code);
         report
     }
@@ -243,5 +283,34 @@ mod tests {
         assert!(report["backup"]["error"].is_string());
         assert_eq!(exit_code(&json!({"verdict":"unknown"})), 1);
         assert_eq!(exit_code(&json!({})), 1);
+    }
+
+    #[test]
+    fn status_io_errors_are_not_verdicts() {
+        let dir = tempfile::tempdir().unwrap();
+        let accepted = crate::test_design::fixture();
+        for name in [PRIMARY, BACKUP] {
+            std::fs::write(dir.path().join(name), encode(&accepted).unwrap()).unwrap();
+        }
+        struct ClearFault;
+        impl Drop for ClearFault {
+            fn drop(&mut self) { IO_FAILURE.with(|fault| fault.set(None)); }
+        }
+        let _clear = ClearFault;
+        for name in [PRIMARY, BACKUP] {
+            for stage in ["open", "read"] {
+                for errno in [libc::EACCES, libc::EPERM, libc::EMFILE, libc::EIO] {
+                    IO_FAILURE.with(|fault| fault.set(Some((name, stage, errno))));
+                    let report = prove(dir.path(), &accepted.binding, "error", 1);
+                    let (failed, other) = if name == PRIMARY { ("primary", "backup") } else { ("backup", "primary") };
+                    assert_eq!(report[failed]["verdict"], "error", "I/O is not a fenced verdict: {report}");
+                    assert_eq!(report[failed]["can_open"], false);
+                    assert!(report[failed]["error"].as_str().unwrap().contains(&std::io::Error::from_raw_os_error(errno).to_string()));
+                    assert_eq!(report[failed]["present"], if stage == "open" { Value::Null } else { json!(true) });
+                    assert_eq!(report[other]["verdict"], "ready");
+                }
+            }
+        }
+        IO_FAILURE.with(|fault| fault.set(None));
     }
 }
