@@ -55,7 +55,7 @@ pub struct Panels {
     pub user_input: Vec<Option<ClientId>>,
     /// Layer `ack_configure`s since the last pass: the layer and the serial.
     pub layer_acks: Vec<(SurfaceId, Serial)>,
-    /// Keyboard focus changes since the last pass, `(to, from)` by surface id.
+    /// Keyboard focus changes: `(to, from, guarded departure)` by surface id.
     pub focus_changes: Vec<(Option<u64>, Option<u64>, bool)>,
     /// The last keyboard focus change, `(to, from)`.
     pub last_focus_change: Option<(Option<u64>, Option<u64>)>,

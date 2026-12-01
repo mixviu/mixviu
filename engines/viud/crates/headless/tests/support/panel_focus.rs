@@ -204,9 +204,18 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     // Pointer already belongs to W; keyboard stays on the panel. Rearm by key,
     // then motion within W (no enter) must revoke that authority.
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":600,"y":100}));
+    let other_window = bus.window_for("focus-owner", &mut [&mut prior, &mut top, &mut owner]);
+    let move_to_window = |x| json!({"seat":"human","window":{"id":other_window["id"],"generation":other_window["generation"]},"x":x,"y":10,"require_hit":true});
+    bus.call("comp.input.pointer.move", move_to_window(10));
+    owner.pump();
+    let pointer_focus = owner.state.pointer_focus.clone();
+    assert!(pointer_focus.is_some() && pointer_focus.as_ref() != Some(&surface), "motion did not enter another window");
+    let motions = owner.state.pointer_motions;
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":601,"y":101}));
+    bus.call("comp.input.pointer.move", move_to_window(11));
+    owner.pump();
+    assert_eq!(owner.state.pointer_focus, pointer_focus, "motion changed enter target");
+    assert!(owner.state.pointer_motions > motions, "motion was not delivered");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
 
