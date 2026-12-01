@@ -1633,6 +1633,7 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
 // polls plus scheduling margin, rather than timing the whole SMTP exchange.
 async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) -> Result<T> {
     let mut previous = Vec::new();
+    let absolute_deadline = tokio::time::Instant::now() + Duration::from_secs(300);
     let mut deadline = tokio::time::Instant::now() + Duration::from_secs(65);
     loop {
         tokio::select! {
@@ -1655,7 +1656,7 @@ async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) 
             previous = current;
             deadline = tokio::time::Instant::now() + Duration::from_secs(65);
         }
-        if tokio::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now() >= deadline || tokio::time::Instant::now() >= absolute_deadline {
             peer.abort();
             anyhow::bail!("SMTP peer stalled without delivery progress: {previous:?}");
         }

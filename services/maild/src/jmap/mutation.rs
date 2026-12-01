@@ -12,6 +12,7 @@ pub(super) async fn call(
     mut args: Value,
     ids: &mut HashMap<String, String>,
 ) -> Result<(Value, Option<(String, Value)>)> {
+    // Core/echo has no account reads or writes and echoes arbitrary arguments.
     if method != "Core/echo"
         && args
             .get("accountId")

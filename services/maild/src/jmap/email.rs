@@ -2197,10 +2197,14 @@ fn canonical_retrain_stamp(item_id: ItemId) -> String {
     item_id.0.to_string()
 }
 
-/// Import an account-owned RFC 5322 blob with atomic mailbox memberships.
-/// Email/set retains its legacy blobId creation extension; strict clients use
-/// Email/import (RFC 8621 §4.8). Each entry commits atomically; duplicate
-/// content is rejected with alreadyExists and the existing email id.
+/// Refuse control bytes before any client value becomes a MIME header.
+fn header_value(value: &str) -> Result<&str> {
+    if value.contains(['\r', '\n', '\0']) {
+        anyhow::bail!("invalidProperties: header value contains CR, LF or NUL");
+    }
+    Ok(value)
+}
+
 /// Compose the supported RFC 8621 body-value form without an upload round trip.
 /// Refuse unsupported part structures rather than silently losing content.
 fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
@@ -2208,20 +2212,14 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
     let values = entry["bodyValues"].as_object().ok_or_else(invalid)?;
     let mut builder = mail_builder::MessageBuilder::new();
     for field in ["from", "to", "cc", "bcc", "replyTo"] {
-        if let Some(value) = entry.get(field) {
+        if let Some(value) = entry.get(field).filter(|value| !value.is_null()) {
             let addresses = value
                 .as_array()
                 .ok_or_else(invalid)?
                 .iter()
                 .map(|a| {
-                    let email = a["email"]
-                        .as_str()
-                        .filter(|s| !s.contains(['\r', '\n']))
-                        .ok_or_else(invalid)?;
-                    let name = a["name"].as_str().unwrap_or("");
-                    if name.contains(['\r', '\n']) {
-                        return Err(invalid());
-                    }
+                    let email = header_value(a["email"].as_str().ok_or_else(invalid)?)?;
+                    let name = header_value(a["name"].as_str().unwrap_or(""))?;
                     Ok((name.to_owned(), email.to_owned()))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -2234,7 +2232,7 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
             };
         }
     }
-    builder = builder.subject(entry["subject"].as_str().unwrap_or("").to_owned());
+    builder = builder.subject(header_value(entry["subject"].as_str().unwrap_or(""))?.to_owned());
     let mut has_body = false;
     for (field, mime) in [("textBody", "text/plain"), ("htmlBody", "text/html")] {
         let Some(parts) = entry.get(field) else {
@@ -2248,6 +2246,11 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
             return Err(invalid());
         }
         let part = &parts[0];
+        if part.get("charset").is_some_and(|v| {
+            !v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("utf-8"))
+        }) {
+            return Err(invalid());
+        }
         if part.get("type").is_some_and(|v| v.as_str() != Some(mime)) {
             return Err(invalid());
         }
@@ -2267,6 +2270,8 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
     Ok(builder.write_to_vec()?)
 }
 
+/// Import requires an account-owned blob; only Email/set (reject_duplicate=false)
+/// also accepts composed bodies. Each entry commits atomically.
 async fn create_from_blob(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
@@ -2277,6 +2282,9 @@ async fn create_from_blob(
     use mail_parser::MessageParser;
 
     let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
+    if entry.get("blobId").is_some() && entry.get("bodyValues").is_some() {
+        anyhow::bail!("invalidProperties: blobId and bodyValues are mutually exclusive");
+    }
     if entry.get("blobId").is_some() && blob_id_str.is_none() {
         anyhow::bail!("invalidProperties: blobId must be an Id");
     }
@@ -2788,6 +2796,47 @@ mod tests {
     //! that the handler layers on top.
 
     use super::*;
+    fn body_value_entry() -> serde_json::Value {
+        serde_json::json!({"from":[{"email":"alice@example.com"}],"subject":"café","textBody":[{"partId":"p"}],"bodyValues":{"p":{"value":"café"}}})
+    }
+
+    #[test]
+    fn body_value_headers_refuse_controls_and_round_trip_utf8() {
+        let entry = body_value_entry();
+        let bytes = compose_body_values(&entry).unwrap();
+        let message = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+        assert_eq!(message.subject(), Some("café"));
+        assert!(message.body_text(0).unwrap().contains("café"));
+        for text in ["hi\r\nBcc: x@y", "hi\nthere", "hi\rthere", "hi\0there"] {
+            let mut bad = entry.clone();
+            bad["subject"] = serde_json::json!(text);
+            assert!(compose_body_values(&bad).is_err(), "subject header control must be refused: {text:?}");
+            for field in ["from", "to", "cc", "bcc", "replyTo"] {
+                for property in ["name", "email"] {
+                    let mut bad = entry.clone();
+                    bad[field] = serde_json::json!([{ "name":"Alice", "email":"alice@example.com" }]);
+                    bad[field][0][property] = serde_json::json!(text);
+                    assert!(compose_body_values(&bad).is_err(), "{field}/{property}: {text:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn body_values_allow_null_addresses_and_only_utf8_charset() {
+        let mut entry = body_value_entry();
+        for field in ["from", "to", "cc", "bcc", "replyTo"] {
+            entry[field] = serde_json::Value::Null;
+            assert!(compose_body_values(&entry).is_ok(), "null {field}");
+        }
+        for charset in ["utf-8", "UTF-8"] {
+            entry["textBody"][0]["charset"] = serde_json::json!(charset);
+            assert!(compose_body_values(&entry).is_ok());
+        }
+        entry["textBody"][0]["charset"] = serde_json::json!("iso-8859-1");
+        assert!(compose_body_values(&entry).is_err());
+    }
+
     #[test]
     fn body_values_refuse_header_newlines_and_missing_parts() {
         let mut entry = serde_json::json!({"from":[{"email":"alice@example.com"}],"textBody":[{"partId":"p"}],"bodyValues":{"p":{"value":"hello"}}});

@@ -646,7 +646,7 @@ pub(crate) struct BrokerUnavailable;
 
 impl std::fmt::Display for BrokerUnavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("broker unavailable (exit 69)")
+        f.write_str("broker unavailable")
     }
 }
 impl std::error::Error for BrokerUnavailable {}
@@ -2545,19 +2545,23 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
 }
 
 /// Serve JMAP/DAV using the same reloadable TLS state as SMTP and IMAP.
+#[doc(hidden)]
 pub async fn serve_jmap(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     tls: crate::bus::tls::TlsReloadState,
 ) -> Result<()> {
-    // Use TLS if cert/key configured
-    if tls.tls_slot.load_full().is_some() {
+    // Configuration, not successful certificate parsing, requires HTTPS.
+    let tls_required = !tls.baseline.is_empty() || tls.tls_slot.load_full().is_some();
+    if tls_required {
+        anyhow::ensure!(tls.tls_slot.load_full().is_some(), "JMAP TLS configured but no certificate available");
         tracing::info!("JMAP HTTPS enabled");
         loop {
             let (stream, _peer) = listener.accept().await?;
             let Some((_, config)) =
                 crate::tls::current_tls_pair(&tls.tls_slot, &tls.tls_config_cache)
             else {
+                tracing::warn!("JMAP TLS certificate unavailable; dropping connection");
                 continue;
             };
             let acceptor = tokio_rustls::TlsAcceptor::from(config);
