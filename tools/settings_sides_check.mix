@@ -51,7 +51,11 @@ if args()[0]=="broken" then
   end
   exit(0)
 end
-checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","design","-p","viu","-p","lib-viu","-p","edges","-p","headless","--all-targets"],{env:$test_env})
+if args()[0]=="remaining" then
+  checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","viu","--all-targets"],{env:$test_env})
+else
+  checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","design","-p","viu","-p","lib-viu","-p","edges","-p","headless","--all-targets"],{env:$test_env})
+end
 checked(["cargo","test","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","side_percent_follows_output_width_without_settings_writes","--","--nocapture"],{env:$test_env})
 checked(["/opt/mix/bin/mix","tools/ci.mix","clippy"])
 checked(["/opt/mix/bin/mix","tools/settings_design_check.mix"])

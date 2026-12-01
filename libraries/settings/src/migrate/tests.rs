@@ -398,8 +398,12 @@ fn an_unknown_panel_id_is_dropped_and_reported() {
 
 #[test]
 fn legacy_side_pixels_become_bounded_percentages_and_are_reported() {
+    for (px, pct) in [(1, 5), (96, 5), (440, 23), (960, 50), (2000, 50)] {
+        assert_eq!(legacy_side_width_pct(px), pct);
+    }
     for side in ["left", "right"] {
-        for (px, pct) in [(1, 5), (96, 5), (440, 23), (960, 50), (2000, 50)] {
+        // Frozen format 4 accepts only 16..=256 px; keep that contract.
+        for (px, pct) in [(16, 5), (96, 5), (240, 13), (256, 13)] {
             let m = with(|d| {
                 let mut p = panel(side);
                 p.thickness = px;
