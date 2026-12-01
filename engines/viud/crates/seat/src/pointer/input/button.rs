@@ -31,7 +31,7 @@ fn refresh_pointer_focus(_loop: &mut Loop, time: u32) {
     crate::pointer::input::native_motion::dispatch::dispatch(
         _loop,
         time,
-        SERIAL_COUNTER.next_serial(),
+        Some(SERIAL_COUNTER.next_serial()),
         pointer,
         location,
         None,

@@ -13,12 +13,13 @@ use world::window::interface::draw::visible::DrawWindow;
 pub fn dispatch(
     _loop: &mut Loop,
     event_time: u32,
-    serial: Serial,
+    user_serial: Option<Serial>,
     pointer: PointerHandle<Dispatch>,
     position_normalized: Point<f64, Logical>,
     delta: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
     was_constrain_locked: bool,
 ) {
+    let serial = user_serial.unwrap_or_else(|| smithay::utils::SERIAL_COUNTER.next_serial());
     // A window carried by `xdg_toplevel_drag_v1` is excluded from the hit test:
     // it tracks the cursor, so it would otherwise be the answer to every hit and
     // the drop target underneath would never be reached. Computed before the
@@ -134,7 +135,7 @@ pub fn dispatch(
             },
         );
         let delivered = pointer.current_focus();
-        if !hand && delivered != prev_focus && let Some(surface) = delivered {
+        if user_serial.is_some() && !hand && delivered != prev_focus && let Some(surface) = delivered {
             world::comp::panels::note_input(&surface, serial);
         }
     }

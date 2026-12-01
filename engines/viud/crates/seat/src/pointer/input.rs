@@ -52,7 +52,7 @@ pub fn retarget_stationary(lp: &mut world::state::Loop) -> bool {
     native_motion::dispatch::dispatch(
         lp,
         time,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        None, // Geometry reconciliation is not a user input event.
         pointer,
         location,
         None,
