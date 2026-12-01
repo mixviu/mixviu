@@ -42,4 +42,6 @@ verify(len($u.selectors("data", read_file("tools/media_bench/episode_support.mix
 verify(not $u.candidate("a/tests/fixtures/one.mix", "print(1)"), "fixtures excluded")
 verify(not $u.candidate("a/tests/lib/one.mix", "print(1)"), "libraries excluded")
 verify(not $u.candidate("a/tests/wrapper.mix", '$helper = require("helper.mix")'), "require only wrapper excluded")
+verify(not $u.candidate("a/tests/wrapper.mix", 'require("one.mix"); require("two.mix")'), "semicolon require only wrapper excluded")
+verify($u.candidate("a/tests/check.mix", '$helper = require("helper.mix"); assert(false)'), "require then assertion remains a candidate")
 verify($u.candidate("a/tests/check.mix", "print(1)"), "tests directory included")

@@ -21,7 +21,7 @@ fn candidate($path, $source)
   if not (ends_with($path, "_test.mix") or ends_with($path, "-test.mix") or re_match($path, '(^|/)tests/')) then return false end
   $body = trim(re_replace($source, '(?m)^\s*(--|#)[^\n]*', ""))
   if $body == "" then return false end
-  return not re_match($body, '^(?s)(\s*(\$[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*)?require\([^\n]+\)\s*)+$')
+  return not re_match($body, '^(?s)([\s;]*(\$[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*)?require\([^()\n]+\)[\s;]*)+$')
 end
 
 fn normalise($path)
