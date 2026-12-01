@@ -146,10 +146,12 @@ try
       for $p in concat($pids, [$bus.pid])
         print("PROCESS " .. to_string($p))
         for $file in ["status", "wchan", "stack"]
-          print(run_argv(["cat", "/proc/" .. to_string($p) .. "/" .. $file]).stdout)
+          $dump = run_argv(["cat", "/proc/" .. to_string($p) .. "/" .. $file])
+          print($file .. ": " .. $dump.stdout .. $dump.stderr)
         end
         print(run_argv(["ps", "-T", "-p", to_string($p), "-o", "pid,tid,stat,wchan:32,comm"]).stdout)
         print(run_argv(["ls", "-l", "/proc/" .. to_string($p) .. "/fd"]).stdout)
+        print(run_argv(["journalctl", "--no-pager", "-o", "short-monotonic", "-n", "80", "_PID=" .. to_string($p)], {timeout: 5}).stdout)
       end
       print(run_argv(["ss", "-tanp"]).stdout)
     end
