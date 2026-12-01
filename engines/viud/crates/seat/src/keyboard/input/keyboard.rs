@@ -214,7 +214,7 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
     let before = keyboard.current_focus();
     input_event::<I>(event, _loop, serial);
     if keyboard.current_focus() != before {
-        _loop.inner.comp.panels.user_focus_serial = Some(serial);
+        _loop.state.note_keyboard_focus(serial);
     }
 }
 
@@ -345,9 +345,9 @@ fn input_event<I: InputBackend>(
         );
     }
     if forward {
-        if !keyboard.is_grabbed()
-            && let Some(surface) = keyboard.current_focus()
-        {
+        if keyboard.is_grabbed() {
+            world::comp::panels::note_grab_input(&mut _loop.inner.comp, serial);
+        } else if let Some(surface) = keyboard.current_focus() {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
         keyboard.input_forward(
@@ -377,7 +377,7 @@ pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32)
         .and_then(|keyboard| keyboard.current_focus());
     inject_key_event(_loop, key_code, pressed, time, serial);
     if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
-        _loop.inner.comp.panels.user_focus_serial = Some(serial);
+        _loop.state.note_keyboard_focus(serial);
     }
 }
 
@@ -429,9 +429,9 @@ fn inject_key_event(
             time,
             mods_changed,
         );
-        if !keyboard.is_grabbed()
-            && let Some(surface) = keyboard.current_focus()
-        {
+        if keyboard.is_grabbed() {
+            world::comp::panels::note_grab_input(&mut _loop.inner.comp, serial);
+        } else if let Some(surface) = keyboard.current_focus() {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
     }

@@ -38,11 +38,9 @@ pub struct Panels {
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
-    /// Latest keyboard focus change caused by the person's input, not a grant/restore.
-    pub user_focus_serial: Option<Serial>,
     /// Latest delivered input, including ordinary typing without a focus change.
     pub latest_input: Option<(
-        smithay::reexports::wayland_server::backend::ObjectId,
+        Option<smithay::reexports::wayland_server::backend::ObjectId>,
         Serial,
     )>,
     pub holders: BTreeMap<(String, String), Holders>,
@@ -68,7 +66,7 @@ pub struct Panels {
 /// Authority and returns are bound to the registry's current layer generation.
 pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     use smithay::reexports::wayland_server::Resource;
-    comp.panels.latest_input = Some((surface.id(), serial));
+    comp.panels.latest_input = Some((Some(surface.id()), serial));
     if let Some(id) = comp.id_for_surface(surface)
         && let Some(record) = comp.registry.get(id)
         && record.mapped()
@@ -84,13 +82,19 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
     comp.panels.input_authority.remove(&id);
 }
 
-pub fn input_is_current(surface: &WlSurface, comp: &super::CompState) -> bool {
+/// A grab may route delivery elsewhere. Revoke old authority without claiming
+/// that the surface under the pointer or the old keyboard focus received it.
+pub fn note_grab_input(comp: &mut super::CompState, serial: Serial) {
+    comp.panels.latest_input = Some((None, serial));
+}
+
+pub fn input_is_current(surface: &WlSurface, comp: &super::CompState, focus: Option<Serial>) -> bool {
     use smithay::reexports::wayland_server::Resource;
     let elsewhere = comp
         .panels
         .latest_input
         .as_ref()
-        .filter(|(id, _)| *id != surface.id())
+        .filter(|(id, _)| id.as_ref() != Some(&surface.id()))
         .map(|(_, serial)| *serial);
     comp.id_for_surface(surface)
         .and_then(|id| {
@@ -98,7 +102,7 @@ pub fn input_is_current(surface: &WlSurface, comp: &super::CompState) -> bool {
             let (generation, input) = comp.panels.input_authority.get(&id)?;
             (record.mapped() && record.generation() == *generation).then_some(*input)
         })
-        .is_some_and(|input| newer(input, comp.panels.user_focus_serial) && newer(input, elsewhere))
+        .is_some_and(|input| newer(input, focus) && newer(input, elsewhere))
 }
 
 fn newer(input: Serial, barrier: Option<Serial>) -> bool {

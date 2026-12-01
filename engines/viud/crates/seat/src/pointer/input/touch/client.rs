@@ -105,11 +105,6 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
     let Some(touch) = _loop.state.seat.seat.get_touch() else {
         return;
     };
-    if !touch.is_grabbed() {
-        if let Some((surface, _)) = &focus {
-            world::comp::panels::note_input(&mut _loop.inner.comp, surface, serial);
-        }
-    }
     touch.down(
         &mut _loop.state,
         focus,
@@ -120,6 +115,9 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
             time,
         },
     );
+    if let Some((surface, _)) = touch.current_focus(slot(id)) {
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
 }
 
 pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {

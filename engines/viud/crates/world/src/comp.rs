@@ -443,7 +443,6 @@ impl CompState {
                     }
                 }
             }
-            SurfaceEvent::FocusSerial(serial) => self.panels.user_focus_serial = Some(serial),
             SurfaceEvent::Focus(handle) => {
                 let next = handle.and_then(|handle| self.registry.id_for_handle(&handle));
                 if next == self.focused {

@@ -391,7 +391,7 @@ fn service_panel_focus(lp: &mut Loop) {
         };
         if world::comp::panels::concealed(&surface)
             || world::comp::latch::active(lp)
-            || !world::comp::panels::input_is_current(&surface, &lp.inner.comp)
+            || !world::comp::panels::input_is_current(&surface, &lp.inner.comp, lp.state.keyboard_focus_serial)
         {
             continue;
         }
@@ -456,7 +456,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         lp.inner.comp.panels.focus_owed.remove(&key);
     }
     if request.acquire == Some(true) {
-        if !world::comp::panels::input_is_current(&surface, &lp.inner.comp) {
+        if !world::comp::panels::input_is_current(&surface, &lp.inner.comp, lp.state.keyboard_focus_serial) {
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         remember_keyboard(lp, id);
@@ -557,7 +557,11 @@ fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option
 }
 
 fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
-    if world::comp::session_lock::active(lp) || world::comp::latch::active(lp) {
+    use smithay::wayland::input_method::InputMethodSeat as _;
+    if world::comp::session_lock::active(lp) || world::comp::latch::active(lp)
+        || lp.state.seat.seat.get_keyboard().is_none_or(|keyboard| keyboard.is_grabbed())
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
+    {
         return;
     }
     let Some((_, prior)) = lp.inner.comp.panels.keyboard_returns.remove(&id) else {

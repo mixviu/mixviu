@@ -167,6 +167,8 @@ pub struct Dispatch {
     /// Surface lifecycle events for the comp registry, in ARRIVAL order; the drain
     /// hands them to `WireTrait::surface_event` (see `wire::trait_::surface_event`).
     pub surface_events: Vec<crate::wire::trait_::surface_event::SurfaceEvent>,
+    /// Actual serial of the latest primary keyboard focus change.
+    pub keyboard_focus_serial: Option<Serial>,
     /// Deferred world effects — window map/destroy/fullscreen, layer map/destroy,
     /// pointer-constraint restoration — in ARRIVAL order. See `state.deferred`: one
     /// queue, because separate ones can only be drained in a fixed sequence and that
@@ -224,9 +226,15 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    pub fn note_keyboard_focus(&mut self, serial: Serial) {
+        if self.keyboard_focus_serial.is_none_or(|last| serial > last) {
+            self.keyboard_focus_serial = Some(serial);
+        }
+    }
+
     /// All future focus-moving paths must use this hook, including activation.
     /// Record the actual serial only after a primary keyboard focus change;
-    /// no keyboard lock is held while queuing the host recency event.
+    /// no keyboard lock is held while recording recency.
     pub fn focus_keyboard(
         &mut self,
         keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
@@ -238,7 +246,7 @@ impl Dispatch {
         if self.seat.seat.get_keyboard().as_ref() == Some(keyboard)
             && keyboard.current_focus() != before
         {
-            self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::FocusSerial(serial));
+            self.note_keyboard_focus(serial);
         }
     }
 

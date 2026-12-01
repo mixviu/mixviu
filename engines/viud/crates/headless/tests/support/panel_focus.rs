@@ -115,6 +115,18 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let before = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
+    // Unconsumed hover authority still loses to typing elsewhere.
+    let keys_before = prior.state.keys;
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(prior.state.keys > keys_before, "typing missed the focused window");
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    hover_panel(&bus, true);
+    let fresh_top = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
+    bus.call("comp.window.focus", place_args(&fresh_top, json!({"raise":false})));
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":false})));
+    hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     pump_patterns(&mut [&mut owner, &mut prior, &mut top]);
     assert!(
@@ -123,13 +135,20 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     );
     // A grant is one-shot, even while this layer still has keyboard focus.
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    // This grant did not move focus: consumption itself must prevent reuse.
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         true,
         "release did not restore displaced window"
     );
+    let keys_before = prior.state.keys;
     bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(prior.state.keys > keys_before, "typing missed the restored window");
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     // A role recreated on the same wl_surface receives neither old authority
     // nor the previous incarnation's displaced-window return.

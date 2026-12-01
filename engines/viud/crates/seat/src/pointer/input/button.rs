@@ -95,6 +95,8 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
         }
         if _loop.state.in_popup_grab && pointer.is_grabbed() {
             let serial = SERIAL_COUNTER.next_serial();
+            let keyboard = _loop.state.seat.seat.get_keyboard();
+            let before = keyboard.as_ref().and_then(|keyboard| keyboard.current_focus());
             pointer.button(
                 &mut _loop.state,
                 &ButtonEvent {
@@ -104,6 +106,10 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
                     time: event.time_msec(),
                 },
             );
+            world::comp::panels::note_grab_input(&mut _loop.inner.comp, serial);
+            if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
+                _loop.state.note_keyboard_focus(serial);
+            }
             pointer.frame(&mut _loop.state);
             return;
         }
