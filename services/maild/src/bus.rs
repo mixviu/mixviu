@@ -325,7 +325,12 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     use ::bus::CommandDescriptor;
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
-        CommandDescriptor::new("maild.queue.cancel", &["id"], "Cancel a queued message with an audit row", false),
+        CommandDescriptor::new(
+            "maild.queue.cancel",
+            &["id"],
+            "Cancel a queued message with an audit row",
+            false,
+        ),
         CommandDescriptor::new(
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
@@ -889,14 +894,23 @@ async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String)
         let id = match cmd.header("id") {
             Some(value) => value.parse::<i64>().ok(),
             None => args.get("id").and_then(serde_json::Value::as_i64),
-        }.ok_or_else(|| anyhow::anyhow!("positive queue id required"))?;
+        }
+        .ok_or_else(|| anyhow::anyhow!("positive queue id required"))?;
         // The broker strips `from` on anonymous administrative CLI calls.
-        let actor = if cmd.from.is_empty() { "anonymous-bus-peer" } else { &cmd.from };
+        let actor = if cmd.from.is_empty() {
+            "anonymous-bus-peer"
+        } else {
+            &cmd.from
+        };
         crate::smtp::queue::cancel(&db.conn, id, actor).await
-    }.await;
+    }
+    .await;
     match result {
         Ok(cancelled) => (0, serde_json::json!({"cancelled":cancelled}).to_string()),
-        Err(error) => (10, serde_json::json!({"error":error.to_string()}).to_string()),
+        Err(error) => (
+            10,
+            serde_json::json!({"error":error.to_string()}).to_string(),
+        ),
     }
 }
 

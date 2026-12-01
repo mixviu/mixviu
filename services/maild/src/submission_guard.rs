@@ -102,14 +102,14 @@ pub(crate) fn reserve_on(
         rusqlite::params![account, now - 3600],
     )?;
     if let Some(rate) = rate {
-    let used: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1",
-        [account],
-        |r| r.get(0),
-    )?;
-    if used.checked_add(messages).is_none_or(|total| total > rate) {
-        return Err(Refusal::Rate.into());
-    }
+        let used: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1",
+            [account],
+            |r| r.get(0),
+        )?;
+        if used.checked_add(messages).is_none_or(|total| total > rate) {
+            return Err(Refusal::Rate.into());
+        }
     }
     for _ in 0..messages {
         tx.execute(

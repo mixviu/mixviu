@@ -67,7 +67,10 @@ const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts
 pub(crate) static DELIVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub async fn cancel(conn: &Arc<Mutex<Connection>>, id: i64, actor: &str) -> Result<bool> {
-    anyhow::ensure!(id > 0 && !actor.is_empty(), "positive id and actor required");
+    anyhow::ensure!(
+        id > 0 && !actor.is_empty(),
+        "positive id and actor required"
+    );
     let _delivery = DELIVERY_LOCK.lock().await;
     let conn = conn.clone();
     let actor = actor.to_string();

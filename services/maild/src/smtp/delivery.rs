@@ -789,13 +789,23 @@ async fn deliver_to_domain(
 }
 
 /// Check before any DNS lookup, test override or connection. Store errors fail closed.
-async fn outbound_policy(runtime: &Arc<::props::Runtime>, enabled: bool, domain: &str) -> Result<()> {
-    let key = RecordKey::collection(props::domains::namespace_name(), domain.to_ascii_lowercase());
+async fn outbound_policy(
+    runtime: &Arc<::props::Runtime>,
+    enabled: bool,
+    domain: &str,
+) -> Result<()> {
+    let key = RecordKey::collection(
+        props::domains::namespace_name(),
+        domain.to_ascii_lowercase(),
+    );
     match runtime.store().get(&key).await {
         Ok(snapshot) => {
             let view = props::domains::view(&snapshot.value)?;
             if view.role == "authoritative" {
-                return Err(PermanentFailure("550 5.1.1 Recipient has no local delivery route".into()).into());
+                return Err(PermanentFailure(
+                    "550 5.1.1 Recipient has no local delivery route".into(),
+                )
+                .into());
             }
         }
         Err(StoreError::NotFound) => {}
@@ -1667,10 +1677,15 @@ mod effective_host_tests {
         let rt = build_runtime();
         seed(&rt, "example.org", |_| {}).await;
         let error = outbound_policy(&rt, true, "EXAMPLE.ORG").await.unwrap_err();
-        assert!(is_permanent(&error), "authoritative recipients must never reach MX");
+        assert!(
+            is_permanent(&error),
+            "authoritative recipients must never reach MX"
+        );
         assert!(error.to_string().contains("550 5.1.1"));
         outbound_policy(&rt, true, "example.net").await.unwrap();
-        let error = outbound_policy(&rt, false, "example.net").await.unwrap_err();
+        let error = outbound_policy(&rt, false, "example.net")
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("Remote delivery disabled"));
         assert!(!is_permanent(&error));
         let (rt, faulty) = build_runtime_with_faulty();

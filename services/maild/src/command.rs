@@ -2481,7 +2481,12 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
 
         Command::Queue { action } => match action {
             QueueAction::Cancel { id } => {
-                run_inspection_verb_cli("queue cancel", "maild.queue.cancel", &serde_json::json!({"id":id}).to_string()).await?;
+                run_inspection_verb_cli(
+                    "queue cancel",
+                    "maild.queue.cancel",
+                    &serde_json::json!({"id":id}).to_string(),
+                )
+                .await?;
             }
             QueueAction::List => {
                 let database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
