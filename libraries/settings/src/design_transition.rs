@@ -91,7 +91,9 @@ mod tests {
             crate::EMBEDDED_DEFAULT_SOURCE,
         )
         .unwrap();
-        for value in old.values_mut() { value.design.non_text.remove("window_border"); }
+        for value in old.values_mut() {
+            value.design.non_text.remove("window_border");
+        }
         let step = Transition {
             from: 1,
             operations: vec![Operation::Add {

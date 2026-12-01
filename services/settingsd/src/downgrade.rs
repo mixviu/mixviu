@@ -347,7 +347,9 @@ mod tests {
         };
         if design::INTERPRETATION_REVISION > 1 {
             assert!(check_candidate(bytes, &binding).is_err());
-        } else { check_candidate(bytes, &binding).unwrap(); }
+        } else {
+            check_candidate(bytes, &binding).unwrap();
+        }
     }
 
     fn heavy_source(users: usize) -> Accepted {
@@ -384,12 +386,22 @@ mod tests {
             let bytes = encode(&source).unwrap();
             if design::INTERPRETATION_REVISION > 1 {
                 let mut receipts = source.receipts.clone();
-                receipts.push(Receipt { operation_id: RECEIPT.into(), ..receipts[0].clone() });
+                receipts.push(Receipt {
+                    operation_id: RECEIPT.into(),
+                    ..receipts[0].clone()
+                });
                 trim_legacy_receipts(&mut receipts);
-                assert!(receipts.len() <= MAX_RECEIPTS, "downgrade total receipt cap violated");
+                assert!(
+                    receipts.len() <= MAX_RECEIPTS,
+                    "downgrade total receipt cap violated"
+                );
                 let root = tempfile::tempdir().unwrap();
                 std::fs::write(root.path().join(PRIMARY), &bytes).unwrap();
-                let error = downgrade(root.path(), &source.binding, 4, false, |_, _| panic!("target proof must not run")).unwrap_err().to_string();
+                let error = downgrade(root.path(), &source.binding, 4, false, |_, _| {
+                    panic!("target proof must not run")
+                })
+                .unwrap_err()
+                .to_string();
                 assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
                 assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
                 assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
@@ -418,7 +430,11 @@ mod tests {
                 std::fs::write(root.path().join(name), &bytes).unwrap();
             }
             if design::INTERPRETATION_REVISION > 1 {
-                let error = downgrade(root.path(), &source.binding, 4, false, |_, _| panic!("target proof must not run")).unwrap_err().to_string();
+                let error = downgrade(root.path(), &source.binding, 4, false, |_, _| {
+                    panic!("target proof must not run")
+                })
+                .unwrap_err()
+                .to_string();
                 assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
                 assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
                 assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
@@ -461,7 +477,11 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let bytes = encode(&source).unwrap();
             std::fs::write(root.path().join(PRIMARY), &bytes).unwrap();
-            let error = downgrade(root.path(), &source.binding, 4, true, |_, _| panic!("target proof must not run")).unwrap_err().to_string();
+            let error = downgrade(root.path(), &source.binding, 4, true, |_, _| {
+                panic!("target proof must not run")
+            })
+            .unwrap_err()
+            .to_string();
             assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
             assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
             assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
@@ -485,7 +505,11 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            if design::INTERPRETATION_REVISION > 1 { error.contains(store::BRIDGE_RELEASE) } else { error.contains("before staging") && error.contains("total receipt limit") },
+            if design::INTERPRETATION_REVISION > 1 {
+                error.contains(store::BRIDGE_RELEASE)
+            } else {
+                error.contains("before staging") && error.contains("total receipt limit")
+            },
             "{error}"
         );
         assert!(!root.path().join(STAGE).exists());

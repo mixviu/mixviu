@@ -8,7 +8,9 @@ use settings::{registry::Values, *};
 
 fn historical_map(record: &Accepted) -> BTreeMap<String, Effective> {
     let mut map = record.resolve().unwrap().0;
-    for value in map.values_mut() { value.design.non_text.remove("window_border"); }
+    for value in map.values_mut() {
+        value.design.non_text.remove("window_border");
+    }
     map
 }
 
@@ -21,7 +23,8 @@ fn design_transition_real_compiler_adds_only_declared_paths() {
     let record = old();
     let after = compile(&record.values, &record.embedded_source).unwrap();
     let table = design::transitions::declared();
-    let steps = design::transitions::chain(1, design::INTERPRETATION_REVISION, &table).expect("transition for design.non_text.window_border");
+    let steps = design::transitions::chain(1, design::INTERPRETATION_REVISION, &table)
+        .expect("transition for design.non_text.window_border");
     let entries = compare(&record.effective_map, &after, &steps, "format6-revision1").unwrap();
     assert_eq!(entries.len(), record.effective_map.len());
     println!("REAL_COMPARATOR={entries:?}");
@@ -48,7 +51,10 @@ fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_author
     let current =
         settings::compact::decode(serde_json::to_value(authority.snapshot_v3().unwrap()).unwrap())
             .unwrap();
-    assert_eq!(current.interpretation_revision, design::INTERPRETATION_REVISION);
+    assert_eq!(
+        current.interpretation_revision,
+        design::INTERPRETATION_REVISION
+    );
     let mut client = Consumer::for_shell(record.binding.clone()).unwrap();
     let subscribe = client.connected(1).unwrap();
     let read = client.complete(&subscribe, Ok(None)).unwrap();
@@ -498,7 +504,13 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
     legacy.seal().unwrap();
     if design::INTERPRETATION_REVISION > 1 {
         let text = String::from_utf8(encode(&legacy).unwrap()).unwrap();
-        assert!(Stored::parse(&text).err().unwrap().to_string().contains(store::BRIDGE_RELEASE));
+        assert!(
+            Stored::parse(&text)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(store::BRIDGE_RELEASE)
+        );
         return;
     }
     let planned = crate::migration::plan(legacy.clone(), "legacy history").unwrap();
@@ -656,15 +668,22 @@ fn design_transition_migration_receipts_are_bounded_without_losing_user_history(
     legacy.seal().unwrap();
     let imported = if design::INTERPRETATION_REVISION > 1 {
         let text = String::from_utf8(encode(&legacy).unwrap()).unwrap();
-        assert!(Stored::parse(&text).err().unwrap().to_string().contains(store::BRIDGE_RELEASE));
+        assert!(
+            Stored::parse(&text)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains(store::BRIDGE_RELEASE)
+        );
         let mut accepted = record.clone();
         accepted.receipts = receipts.clone();
         accepted
-    } else { crate::migration::plan(legacy, "receipt bound fixture").unwrap().accepted };
-    assert_eq!(
-        imported.receipts.len(),
-        store::MAX_MIGRATION_RECEIPTS + 3
-    );
+    } else {
+        crate::migration::plan(legacy, "receipt bound fixture")
+            .unwrap()
+            .accepted
+    };
+    assert_eq!(imported.receipts.len(), store::MAX_MIGRATION_RECEIPTS + 3);
     for receipt in receipts
         .iter()
         .filter(|r| !store::internal_operation(&r.operation_id))
