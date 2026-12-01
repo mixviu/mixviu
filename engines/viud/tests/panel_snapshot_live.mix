@@ -114,7 +114,8 @@ fn output_context_case()
   $empty = rpc("shell", "shell.props.get", {output:$second})
   check(all(values($empty.panels), fn($p) = len($p.pages) == 0 and not $p.visible), "second output has content")
   send shell shell.panel.mode body=json_encode({output:"o_missing",edge:"bottom",mode:"pinned"}) timeout=3
-  check($rc == 10 and json_parse($result).error_code == "OUTPUT_NOT_READY", "unknown furniture output was accepted")
+  $refusal = type($result) == "string" ? json_parse($result) : $result
+  check($rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY", "unknown furniture output was accepted")
   $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
   $vars.SCENES_SERVICE = "panel-snapshot-gate"
   $vars.SCENE_GENERATION = "1"
@@ -147,7 +148,8 @@ fn output_context_case()
     sleep(0.025)
   end
   send scene-panel task_here body=json_encode({output:"o_missing",item:{window:$window.id,generation:$window.generation}}) timeout=3
-  check($rc != 0 and json_parse($result).error_code == "OUTPUT_NOT_READY", "bring here accepted unknown output")
+  $refusal = type($result) == "string" ? json_parse($result) : $result
+  check($rc != 0 and $refusal.error_code == "OUTPUT_NOT_READY", "bring here accepted unknown output")
   print("OUTPUT_CONTEXT_ARRIVED_AND_FORWARDED " .. $default)
   write_file($root .. "/context-window-stop", "done")
   sleep(0.05)
