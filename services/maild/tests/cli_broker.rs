@@ -3,7 +3,7 @@
 fn unreachable_broker_has_distinct_exit_status() {
     let tmp = tempfile::tempdir().unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_maild"))
-        .args(["account", "check", "alice@example.com", "--stdin"])
+        .args(["account", "verify", "alice@example.com", "--stdin"])
         .env("MIX_BUS_SOCKET", tmp.path().join("missing.sock"))
         .env("MIX_RUN", tmp.path().join("run"))
         .env("MIX_NODE_CONFIG", tmp.path().join("node.conf.mix"))

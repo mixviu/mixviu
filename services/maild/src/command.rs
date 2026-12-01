@@ -419,7 +419,7 @@ enum AccountAction {
     /// only meaningful "read" of a password is a verification. Runs daemon-side
     /// via `maild.accounts.verify`, reusing the same `auth::basic::verify` path
     /// IMAP/JMAP Basic auth uses — the stored hash never crosses the wire.
-    /// Exit status: 0 = valid, 1 = invalid.
+    /// Exit status: 0 = valid, 1 = invalid, 69 = broker unreachable.
     Verify {
         /// Account email
         email: String,
@@ -2224,7 +2224,7 @@ fn account_selector(account: &str) -> serde_json::Value {
 /// `props/tls_identities.rs` projection-apply comments). Helper
 /// shape ≠ verb-level safety guarantee.
 async fn run_inspection_verb_cli(
-    daemon_keyword: &'static str,
+    _daemon_keyword: &'static str,
     verb: &'static str,
     body: &str,
 ) -> Result<()> {
@@ -2541,6 +2541,50 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
         }
     }
 
+    Ok(())
+}
+
+/// Serve JMAP/DAV using the same reloadable TLS state as SMTP and IMAP.
+pub async fn serve_jmap(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    tls: crate::bus::tls::TlsReloadState,
+) -> Result<()> {
+    // Use TLS if cert/key configured
+    if tls.tls_slot.load_full().is_some() {
+        tracing::info!("JMAP HTTPS enabled");
+        loop {
+            let (stream, _peer) = listener.accept().await?;
+            let Some((_, config)) =
+                crate::tls::current_tls_pair(&tls.tls_slot, &tls.tls_config_cache)
+            else {
+                continue;
+            };
+            let acceptor = tokio_rustls::TlsAcceptor::from(config);
+            let app = app.clone();
+            tokio::spawn(async move {
+                match acceptor.accept(stream).await {
+                    Ok(tls_stream) => {
+                        let io = hyper_util::rt::TokioIo::new(tls_stream);
+                        let service = hyper_util::service::TowerToHyperService::new(app);
+                        if let Err(e) = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
+                        .serve_connection(io, service)
+                        .await
+                        {
+                            tracing::debug!(error = %e, "HTTPS connection error");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "TLS handshake failed");
+                    }
+                }
+            });
+        }
+    } else {
+        axum::serve(listener, app).await?;
+    }
     Ok(())
 }
 
@@ -3059,46 +3103,3 @@ mod cli_parser_tests {
     }
 }
 
-/// Serve JMAP/DAV using the same reloadable TLS state as SMTP and IMAP.
-pub async fn serve_jmap(
-    listener: tokio::net::TcpListener,
-    app: axum::Router,
-    tls: crate::bus::tls::TlsReloadState,
-) -> Result<()> {
-    // Use TLS if cert/key configured
-    if tls.tls_slot.load_full().is_some() {
-        tracing::info!("JMAP HTTPS enabled");
-        loop {
-            let (stream, _peer) = listener.accept().await?;
-            let Some((_, config)) =
-                crate::tls::current_tls_pair(&tls.tls_slot, &tls.tls_config_cache)
-            else {
-                continue;
-            };
-            let acceptor = tokio_rustls::TlsAcceptor::from(config);
-            let app = app.clone();
-            tokio::spawn(async move {
-                match acceptor.accept(stream).await {
-                    Ok(tls_stream) => {
-                        let io = hyper_util::rt::TokioIo::new(tls_stream);
-                        let service = hyper_util::service::TowerToHyperService::new(app);
-                        if let Err(e) = hyper_util::server::conn::auto::Builder::new(
-                            hyper_util::rt::TokioExecutor::new(),
-                        )
-                        .serve_connection(io, service)
-                        .await
-                        {
-                            tracing::debug!(error = %e, "HTTPS connection error");
-                        }
-                    }
-                    Err(e) => {
-                        tracing::debug!(error = %e, "TLS handshake failed");
-                    }
-                }
-            });
-        }
-    } else {
-        axum::serve(listener, app).await?;
-    }
-    Ok(())
-}

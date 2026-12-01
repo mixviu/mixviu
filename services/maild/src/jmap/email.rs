@@ -2322,7 +2322,7 @@ async fn create_from_blob(
         (compose_body_values(entry)?, None)
     } else if let Some(hash) = blob_id_str.and_then(crate::mailstore::parse_hash) {
         if !super::hash_owned_by_account(db, mailstore, account_id, hash).await? {
-            anyhow::bail!("blobNotFound");
+            anyhow::bail!("blobNotFound: unowned blob");
         }
         let ms = mailstore.clone();
         (
