@@ -802,7 +802,7 @@ fn complete_timed(
         output.current_scale().fractional_scale(),
     )?;
     // Thumbnail pixels use logical resolution (reply scale 1), with no upscale.
-    let (width, height, cropped) = thumbnail_pixels(spec.max, width, height, cropped);
+    let (width, height, cropped) = thumbnail_pixels(spec.max, width, height, cropped)?;
     let answer = if raw {
         PIXEL_ANSWERS.with_borrow_mut(|answers| answers.remove(&spec.path))
     } else {
@@ -846,17 +846,22 @@ fn thumbnail_pixels(
     width: u32,
     height: u32,
     pixels: std::borrow::Cow<'_, [u8]>,
-) -> (u32, u32, std::borrow::Cow<'_, [u8]>) {
+) -> Result<(u32, u32, std::borrow::Cow<'_, [u8]>), String> {
     let Some((mw, mh)) = max else {
-        return (width, height, pixels);
+        return Ok((width, height, pixels));
     };
-    let factor = (mw as f64 / width as f64)
-        .min(mh as f64 / height as f64)
-        .min(1.0);
-    let w = ((width as f64 * factor).floor() as u32).max(1);
-    let h = ((height as f64 * factor).floor() as u32).max(1);
+    if width == 0 || height == 0 {
+        return Err("zero-sized thumbnail source".into());
+    }
+    let (w, h) = if width <= mw && height <= mh {
+        (width, height)
+    } else if u64::from(mw) * u64::from(height) <= u64::from(mh) * u64::from(width) {
+        (mw, (u64::from(height) * u64::from(mw) / u64::from(width)).max(1) as u32)
+    } else {
+        ((u64::from(width) * u64::from(mh) / u64::from(height)).max(1) as u32, mh)
+    };
     if (w, h) == (width, height) {
-        return (width, height, pixels);
+        return Ok((width, height, pixels));
     }
     // Nearest neighbour at pixel centres: deterministic for PNG and PPM alike.
     let mut scaled = Vec::with_capacity((w * h * 3) as usize);
@@ -868,7 +873,7 @@ fn thumbnail_pixels(
             scaled.extend_from_slice(&pixels[at..at + 3]);
         }
     }
-    (w, h, std::borrow::Cow::Owned(scaled))
+    Ok((w, h, std::borrow::Cow::Owned(scaled)))
 }
 
 pub fn output_signature(output: &Output) -> comp_model::capture::OutputSignature {
@@ -1060,21 +1065,34 @@ fn write(spec: &CaptureFrameSpec, width: u32, height: u32, pixels: &[u8]) -> Res
 #[cfg(test)]
 mod tests {
     #[test]
+    fn zero_sized_thumbnails_are_structured_refusals() {
+        for (w, h) in [(0, 0), (0, 5), (5, 0)] {
+            let error = super::thumbnail_pixels(Some((64, 64)), w, h, std::borrow::Cow::Borrowed(&[]))
+                .unwrap_err();
+            let reply = super::capture_failed(error).wire_json();
+            assert_eq!(reply["error"], "capture_failed");
+            assert_eq!(reply["message"], "zero-sized thumbnail source");
+        }
+        let pixels = vec![7; 49 * 49 * 3];
+        let (w, h, _) = super::thumbnail_pixels(Some((7, 7)), 49, 49, std::borrow::Cow::Borrowed(&pixels)).unwrap();
+        assert_eq!((w, h), (7, 7), "exact integer fit");
+    }
+    #[test]
     fn thumbnail_sampling_boxes_and_passthrough() {
         use std::borrow::Cow;
         let pixels: Vec<u8> = (0..8 * 4 * 3).collect();
-        let (w, h, p) = super::thumbnail_pixels(None, 8, 4, Cow::Borrowed(&pixels));
+        let (w, h, p) = super::thumbnail_pixels(None, 8, 4, Cow::Borrowed(&pixels)).unwrap();
         assert_eq!((w, h), (8, 4));
         assert!(
             matches!(p, Cow::Borrowed(_)),
             "no-max bytes must pass through"
         );
         for (max, expected) in [((4, 4), (4, 2)), ((8, 1), (2, 1)), ((512, 512), (8, 4))] {
-            let (w, h, p) = super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels));
+            let (w, h, p) = super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels)).unwrap();
             assert_eq!((w, h), expected);
             assert_eq!(p.len(), (w * h * 3) as usize);
         }
-        let (_, _, p) = super::thumbnail_pixels(Some((4, 2)), 8, 4, Cow::Borrowed(&pixels));
+        let (_, _, p) = super::thumbnail_pixels(Some((4, 2)), 8, 4, Cow::Borrowed(&pixels)).unwrap();
         assert_eq!(&p[..3], &pixels[27..30], "sample centre of first 2x2 block");
         assert_eq!(&p[p.len() - 3..], &pixels[93..96]);
     }

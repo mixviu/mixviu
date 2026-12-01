@@ -1484,3 +1484,6 @@
 -- retry_after_ms (positive integer); no capture queued and no file written.
 -- Limits trade fairness between callers for identity-independent bounds.
 -- comp.info.capture_window_max:{width:512,height:512,interval_ms:250,in_flight:1}.
+-- A zero-width/height thumbnail source is refused as capture_failed with
+-- message "zero-sized thumbnail source" before encoding or writing a file.
+-- window_previews denotes bounded capture availability; drawing follows in 10b.

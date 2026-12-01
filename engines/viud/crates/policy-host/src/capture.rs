@@ -27,7 +27,13 @@ impl Drop for ThumbnailPermit {
 fn thumbnail_permit(
     target: comp_model::capture::CaptureWindow,
 ) -> Result<ThumbnailPermit, ControlReply> {
-    let now = Instant::now();
+    thumbnail_permit_at(target, Instant::now())
+}
+
+fn thumbnail_permit_at(
+    target: comp_model::capture::CaptureWindow,
+    now: Instant,
+) -> Result<ThumbnailPermit, ControlReply> {
     let retry = THUMB_RECENT.with_borrow_mut(|recent| {
         recent.retain(|(_, at)| now.duration_since(*at) < THUMB_INTERVAL);
         recent
@@ -143,29 +149,33 @@ pub fn start(
         ));
         return;
     }
-    let id = screencopy::file::enqueue(&output, spec, move |result| {
+    if !enqueue_deadline(&output, spec, admitted, &lp.loop_handle, move |result| {
         drop(permit);
         answer(match result {
             Ok(body) => ControlReply::Body(body),
             Err(reply) => reply,
         });
-    });
-    // A stopped/dark renderer, a removed output or a failed render must always
-    // answer. Timer and render completion race only on this compositor thread;
-    // taking the request makes the second completion a no-op.
-    if lp
-        .loop_handle
-        .insert_source(Timer::from_deadline(admitted + DEADLINE), move |_, _, _| {
-            screencopy::file::fail(id, "capture deadline passed");
-            TimeoutAction::Drop
-        })
-        .is_err()
-    {
-        screencopy::file::fail(id, "capture deadline timer unavailable");
-        return;
-    }
+    }) { return; }
     lp.state.redraw.request_for(RedrawReason::Capture);
     lp.state.redraw.wake();
+}
+
+fn enqueue_deadline<D: 'static>(
+    output: &smithay::output::Output,
+    spec: CaptureFrameSpec,
+    admitted: Instant,
+    handle: &smithay::reexports::calloop::LoopHandle<'static, D>,
+    answer: impl FnOnce(Result<serde_json::Value, ControlReply>) + 'static,
+) -> bool {
+    let id = screencopy::file::enqueue(output, spec, answer);
+    if handle.insert_source(Timer::from_deadline(admitted + DEADLINE), move |_, _, _| {
+        screencopy::file::fail(id, "capture deadline passed");
+        TimeoutAction::Drop
+    }).is_err() {
+        screencopy::file::fail(id, "capture deadline timer unavailable");
+        return false;
+    }
+    true
 }
 
 /// Which of `names` a frame comes from: a window capture's own output
@@ -196,6 +206,41 @@ mod tests {
     use super::pick_output;
 
     #[test]
+    fn thumbnail_deadline_releases_unserviceable_output_permit() {
+        use super::*;
+        use smithay::output::{Output, PhysicalProperties, Subpixel};
+        use std::{cell::RefCell, rc::Rc};
+        let mut event_loop = smithay::reexports::calloop::EventLoop::<()>::try_new().unwrap();
+        let output = Output::new("lost-thumbnail-output".into(), PhysicalProperties {
+            size: (0, 0).into(), subpixel: Subpixel::Unknown,
+            make: "test".into(), model: "test".into(), serial_number: "test".into(),
+        });
+        let target = comp_model::capture::CaptureWindow { id: 90, generation: 1 };
+        let next = comp_model::capture::CaptureWindow { id: 91, generation: 1 };
+        let permit = thumbnail_permit(target).unwrap();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let received = answers.clone();
+        let spec = comp_model::capture::parse(&json!({"window":{"id":90,"generation":1},
+            "max":{"width":64,"height":64},"path":"/tmp/unserviceable-thumbnail.ppm"})).unwrap();
+        assert!(enqueue_deadline(&output, spec, Instant::now(), &event_loop.handle(), move |result| {
+            drop(permit);
+            received.borrow_mut().push(result);
+        }));
+        assert!(screencopy::file::pending(&output));
+        drop(output); // No output exists to service the queued request.
+        assert!(thumbnail_permit(next).is_err(), "queued thumbnail holds global permit");
+        while answers.borrow().is_empty() {
+            event_loop.dispatch(Some(DEADLINE), &mut ()).unwrap();
+        }
+        let answers = answers.borrow();
+        assert_eq!(answers.len(), 1);
+        let error = answers[0].as_ref().unwrap_err().wire_json();
+        assert_eq!(error["error"], "capture_failed");
+        assert_eq!(error["message"], "capture deadline passed");
+        drop(thumbnail_permit(next).expect("deadline must release global permit"));
+    }
+
+    #[test]
     fn thumbnail_global_inflight_and_window_interval() {
         use super::*;
         let a = comp_model::capture::CaptureWindow {
@@ -207,17 +252,13 @@ mod tests {
             generation: 1,
         };
         THUMB_RECENT.with_borrow_mut(Vec::clear);
-        let permit = thumbnail_permit(a).unwrap();
-        assert!(thumbnail_permit(b).is_err(), "global in-flight limit");
+        let now = Instant::now();
+        let permit = thumbnail_permit_at(a, now).unwrap();
+        assert!(thumbnail_permit_at(b, now).is_err(), "global in-flight limit");
         drop(permit);
-        assert!(thumbnail_permit(a).is_err(), "per-window interval");
-        drop(thumbnail_permit(b).unwrap());
-        THUMB_RECENT.with_borrow_mut(|recent| {
-            for (_, at) in recent {
-                *at -= THUMB_INTERVAL;
-            }
-        });
-        drop(thumbnail_permit(a).unwrap());
+        assert!(thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1)).is_err(), "per-window interval");
+        drop(thumbnail_permit_at(b, now).unwrap());
+        drop(thumbnail_permit_at(a, now + THUMB_INTERVAL).unwrap());
         THUMB_RECENT.with_borrow_mut(Vec::clear);
     }
 
