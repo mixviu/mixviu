@@ -370,6 +370,39 @@ async fn doorway_filter_trusts_session_and_missing_target_is_opt_in() -> Result<
     Ok(())
 }
 
+#[tokio::test]
+async fn legacy_vacation_uses_null_sender_and_fixed_guarded_day_handle() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    let db = &built.app_state.db;
+    db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET allowed_recipients='[\"alice@example.com\"]' WHERE id=?1", [bob],
+    )?;
+    let mut vacation = maild::db::vacation::VacationResponse {
+        is_enabled: true, text_body: Some("Away".into()), ..Default::default()
+    };
+    maild::db::vacation::upsert(&db.conn, bob, &vacation).await?;
+    let mut io = authenticated(&built, &tls, "alice@example.com").await?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    vacation.text_body = Some("Changed content".into());
+    maild::db::vacation::upsert(&db.conn, bob, &vacation).await?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    let queued = maild::smtp::queue::list(&db.conn, 10).await?;
+    assert_eq!(queued.len(), 1, "content changes must not reset the legacy handle");
+    assert_eq!(queued[0].from_addr, "", "legacy vacation uses MAIL FROM:<>");
+    let bytes = built.app_state.mailstore.mds().get_blob(&queued[0].blob_hash.unwrap())?;
+    assert!(String::from_utf8_lossy(&bytes).contains("From: <bob@example.com>"));
+    db.conn.lock().unwrap().execute(
+        "UPDATE sieve_replies SET sent_at=unixepoch()-86401 WHERE account_id=?1", [bob],
+    )?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    assert_eq!(maild::smtp::queue::list(&db.conn, 10).await?.len(), 2,
+        "guarded legacy vacation becomes due after one day");
+    Ok(())
+}
+
 fn opts(version: Version) -> SetOpts {
     SetOpts {
         expected_version: Some(version),
