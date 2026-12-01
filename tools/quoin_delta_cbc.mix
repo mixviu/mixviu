@@ -8,6 +8,7 @@ fn delta_run($argv)
 end
 delta_run(["cargo","build","--locked","-p","mixd"])
 delta_run(["cargo","test","--locked","-p","viu","--lib","delta_stage_mounts","--","--nocapture"])
+delta_run(["cargo","test","--locked","-p","viu","--lib","delta_removed_output_unload","--","--nocapture"])
 delta_run(["cargo","test","--locked","-p","viu","--lib","page_mount_refuses","--","--nocapture"])
 delta_run(["cargo","test","--locked","-p","world","--test","output_identity","--","--nocapture"])
 delta_run(["/opt/mix/bin/mix","engines/viud/tests/panel_snapshot_test.mix"])

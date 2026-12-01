@@ -600,6 +600,29 @@ mod tests {
     }
 
     #[test]
+    fn delta_removed_output_unload_is_refused_and_leaves_seat() {
+        let mut state = state();
+        let mut command = bus::IncomingCommand {
+            generation: 1, from: "loader".into(), command: "shell.scene.load".into(),
+            id: None, args: json!({}), body: "{}".into(), headers: BTreeMap::new(),
+        };
+        let args = json!({"source":include_str!("../../tests/fixtures/panel-render.scene.mix"),
+            "instance":"bottom@A","output":"o_z",
+            "placement":{"kind":"edge","edge":"bottom","panel":"bottom@A","h":52}});
+        let (rc, reply) = dispatch_inner(&mut state, "shell", &command, &args);
+        assert_eq!(rc, 0, "{reply}");
+        assert!(state.store.pages().seat("bottom@A").is_some());
+        state.outputs.as_object_mut().unwrap().remove("o_z");
+        command.command = "shell.scene.unload".into();
+        let (rc, reply) = dispatch_inner(&mut state, "shell", &command,
+            &json!({"scene":"bottom@A","output":"o_z"}));
+        assert_eq!(rc, 10);
+        assert_eq!(reply["error_code"], "OUTPUT_NOT_READY");
+        assert!(state.store.pages().seat("bottom@A").is_some());
+        println!("DELTA_UNPLUG_COUNTEREXAMPLE output-qualified unload after topology removal: {reply}; page seat remains");
+    }
+
+    #[test]
     fn shared_contract_rejects_original_list_and_invalid_cross_fields() {
         let mut state = state();
         state.observe_panels();
