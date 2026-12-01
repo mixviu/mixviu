@@ -272,7 +272,9 @@ fn tracked_inventory($index)
       if candidate_path($path) then push($errors, "unrunnable test symlink: " .. $path) end
     elif $mode == "100644" or $mode == "100755" then push($files, $path) end
   end
-  return {files:unique($files), symlinks:unique($symlinks), errors:$errors}
+  -- A conflicted index can list several modes for one path. A symlink mode
+  -- always excludes that path from reads, even beside a regular-file stage.
+  return {files:filter(unique($files), fn($p) = not contains($symlinks, $p)), symlinks:unique($symlinks), errors:$errors}
 end
 
 fn read_sources($files, $root = ".")

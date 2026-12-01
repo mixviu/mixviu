@@ -48,6 +48,8 @@ verify(len($u.audit([$path], [], $files, [$entry], 1)) == 0, "matching debt pin 
 verify(contains(join($u.audit([$path], [], $files, [$entry,$entry]), "\n"), "duplicate debt:"), "duplicate debt fails")
 $hidden_link = $u.tracked_inventory("120000 abc 0\ttests/fixtures/hidden-test.mix\0")
 verify(len($hidden_link.errors) == 1 and len($hidden_link.files) == 0, "fixture location cannot hide a test symlink")
+$conflict = $u.tracked_inventory("100644 abc 1\thidden_test.mix\0" .. "120000 def 2\thidden_test.mix\0")
+verify(len($conflict.files) == 0 and len($conflict.errors) == 1, "symlink mode wins over a regular conflicted index stage")
 verify(len($u.literals("\"bad_test.mix'")) == 0, "mismatched quotes ignored")
 verify(deep_eq($u.literals('"{}/one_test.mix" "a{}/one_test.mix"'), ["one_test.mix","a{}/one_test.mix"]), "format prefix stripped only at literal start")
 verify(len($u.references("spec/runner.mix", '"plain.mix"', ["spec/plain.mix"])) == 0, "bare non-test name does not bind")
