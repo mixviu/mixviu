@@ -230,7 +230,7 @@ mod native_bus {
                 &rt,
                 &client,
                 "calc.ui.key",
-                json!({"key":"8","shift":true})
+                json!({"key":"8","modifiers":["shift"]})
             )
             .0,
             0

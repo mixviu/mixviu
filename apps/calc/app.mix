@@ -44,9 +44,7 @@ end
 on viu.key
   $a=$event.args
   if $a.key=="Tab" then
-    $reverse=$a.shift ?? false
-    $at=index_of($core.key_ids,$state.focus) ?? (if $reverse then 0 else -1 end)
-    $state.focus=$core.key_ids[($at+len($core.key_ids)+if $reverse then -1 else 1 end)%len($core.key_ids)];publish_calc()
+    $state.focus=$view.next_focus($state.focus,$a.shift ?? false);publish_calc()
   elif $a.key=="Space" and $state.focus!=nil then
     $key=$core.key_value($state.focus)
     if $state.focus=="clear" then $key=$view.render($state).clear_label end

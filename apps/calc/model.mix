@@ -1,6 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $core=require("core.mix")
+fn next_focus($focus,$reverse)
+  $at=index_of($core.key_ids,$focus)
+  if $at<0 then $at=if $reverse then 0 else -1 end end
+  return $core.key_ids[($at+len($core.key_ids)+if $reverse then -1 else 1 end)%len($core.key_ids)]
+end
 fn render($s)
   -- A ready zero offers AC even with an operator pending (for example 0 +).
   $m={display:$s.calc.display,display_size:if len($s.calc.display)>14 then 28 elif len($s.calc.display)>10 then 34 else 46 end,
