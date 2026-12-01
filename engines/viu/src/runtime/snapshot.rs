@@ -478,7 +478,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(themed["revision"], appearance["revision"]);
-        assert_eq!(themed["panels"], props["panels"]);
+        let mut expected = props["panels"].clone();
+        for edge in EDGES {
+            assert_eq!(expected[edge]["settings_revision"], "2");
+            expected[edge]["settings_revision"] = json!("3");
+        }
+        assert_eq!(themed["panels"], expected);
         // No dialog presenter exists in this PR: the idle seat is stable,
         // rather than a fictional dialog transition/publication oracle.
         assert_eq!(props["dialog"], json!({"occupied":false}));
