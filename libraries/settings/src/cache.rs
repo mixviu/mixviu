@@ -333,6 +333,7 @@ mod revision_tests {
     use crate::revision_tests::{at_revision, consumer, install, snapshot};
     #[test]
     fn interpretation_fingerprint_discards_other_revision_and_refetches() {
+        at_revision(1, || {
         assert_ne!(
             interpretation_for(1),
             interpretation_for(2),
@@ -365,6 +366,7 @@ mod revision_tests {
             let mut writer = Writer::open(directory.path(), &state).unwrap();
             writer.write(&state.cache_save().unwrap()).unwrap();
             assert_eq!(load(directory.path(), &state).unwrap().snapshot(), &current);
+        });
         });
     }
 }
