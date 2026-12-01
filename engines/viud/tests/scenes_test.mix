@@ -44,6 +44,9 @@ fn fixture_snapshot()
 end
 fn rpc($host, $command, $body)
   record($command, $body)
+  if $command == "shell.props.get" and $body.output == "o_missing" then
+    raise("SCENES_UPSTREAM", "output refused", {rc:10, upstream:{error_code:"OUTPUT_NOT_READY"}})
+  end
   if $command == $host_state.nil_command then return nil end
   if $command == $host_state.refuse_command then return {accepted:false, error_code:"PANEL_NOT_APPLIED"} end
   if $command == "noded.props.get" then return {services:{registered:$host_state.names}} end
@@ -571,6 +574,17 @@ try
   $s = panel_notice($s, {generation:1, revision:1, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"hidden", visible:false}}})
   $s = panel_notice($s, {generation:1, revision:2, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"pinned", visible:true}}})
   check(not $s.scenes.example.pending, "applied notification completes open")
+  -- Refused selectors must never re-resolve to default and replace the pin.
+  for each $stale_pin in [false, true]
+    $before = $s
+    if $stale_pin then $before.panel_output = "o_missing" end
+    $saved_bytes = state_bytes($before)
+    $mark = log_mark()
+    $bad = $l.request($before, "toggle", $stale_pin ? {name:"example"} : {name:"example",output:"o_missing"})
+    check($bad.rc == 10 and $bad.response.error_code == "OUTPUT_NOT_READY", "toggle refuses unknown explicit/stale pinned output")
+    check($bad.panel_output == $before.panel_output and deep_eq($bad.panels,$before.panels) and deep_eq($bad.desired.recovery,$before.desired.recovery) and $bad.open == $before.open, "refused toggle preserves pin and recovery")
+    check(state_bytes($bad) == $saved_bytes and len(since($mark,"shell.props.get")) == 1 and len(since($mark,"shell.panel.mode")) == 0, "refused toggle neither retries default nor writes state")
+  end
   $mark = log_mark()
   $s = $l.request($s, "open", {name:"example"})
   check($s.open == "example" and not $s.scenes.example.pending and $s.response.open, "same-name open has no pending blink")

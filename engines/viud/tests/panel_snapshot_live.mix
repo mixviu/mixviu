@@ -41,6 +41,7 @@ $notices = []
 $outcome = {value:nil}
 $closing = false
 $context_event = {value:nil}
+$popup_calls = {args:nil, installs:0}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
 $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
@@ -71,6 +72,22 @@ on scenes.model
 end
 on scenes.ready
   reply(0, "{}")
+end
+-- Observe the real panel behaviour's Bus call; loader refusal semantics are
+-- exercised separately by scenes_test against the real request implementation.
+on scenes.toggle
+  global $popup_calls
+  $popup_calls.args = $event.args
+  if $event.args.output == "o_missing" then
+    reply(10, {error_code:"OUTPUT_NOT_READY"})
+  else
+    reply(0, {open:false})
+  end
+end
+on scenes.install
+  global $popup_calls
+  $popup_calls.installs = $popup_calls.installs + 1
+  reply(10, {error_code:"UNEXPECTED_INSTALL"})
 end
 
 fn output_context_case()
@@ -123,6 +140,17 @@ fn output_context_case()
   $vars.COMP_SERVICE = "comp-headless"
   start_child("panel", [$mix,"--serve",$repo .. "/share/scenes/panel/behaviour.mix","--name","scene-panel"])
   ready("scene-panel", "panel.refresh")
+  rpc("scene-panel", "volume", {output:$default})
+  check($popup_calls.args.output == $default, "toggle_popup dropped output before scenes.toggle")
+  send scene-panel volume body=json_encode({output:"o_missing"}) timeout=3
+  check($rc != 0 and $popup_calls.args.output == "o_missing" and $popup_calls.installs == 0, "output refusal triggered popup install")
+  rpc("shell", "shell.props.get", {output:nil})
+  $switched = rpc("scene-panel", "ws", {item:{index:2},output:$second})
+  check($switched.output == $default and $switched.to == 2, "panel ws did not switch default output")
+  check(rpc("comp-headless","comp.props.get",{path:"workspaces.current"}) == 2, "real workspace did not change")
+  rpc("scene-panel", "ws", {item:{index:1}})
+  check(rpc("comp-headless","comp.props.get",{path:"workspaces.current"}) == 1, "workspace did not restore")
+  print("WORKSPACE_SWITCH_AND_POPUP_FORWARDING_CONFIRMED")
   $until = monotonic() + 10
   $window = nil
   while $window == nil

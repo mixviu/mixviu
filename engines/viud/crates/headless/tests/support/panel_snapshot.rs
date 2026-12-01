@@ -346,6 +346,9 @@ fn run_case(case: &str) {
     stop_window.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(window) = window_thread {
         let joined = window.join();
+        if let Err(error) = &joined {
+            eprintln!("owned context window thread failed: {error:?}");
+        }
         if status.success() {
             joined.expect("owned context window thread");
         }

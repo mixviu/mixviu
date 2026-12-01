@@ -1328,8 +1328,13 @@ fn dispatch(
 }
 // SurfaceInfo names the Wayland output; behaviours receive the stable Bus key.
 fn stamp_output(body: &mut Value, state: &State, output: &str) {
-    if let Some(key) = state.resolve_output(Some(output)) {
-        body["output"] = json!(key);
+    if let Some(body) = body.as_object_mut() {
+        // Surface identity owns this field; never trust a widget-supplied key,
+        // including when the surface output has just disappeared.
+        body.remove("output");
+        if let Some(key) = state.resolve_output(Some(output)) {
+            body.insert("output".into(), json!(key));
+        }
     }
 }
 
@@ -1349,7 +1354,7 @@ fn dispatch_inner(
         );
     }
     let resolved = shared.resolve_output(args["output"].as_str());
-    if args.get("output").is_some() && resolved.is_none() {
+    if args.get("output").is_some_and(|value| !value.is_null()) && resolved.is_none() {
         return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
     }
     let output = resolved.clone().unwrap_or_default();

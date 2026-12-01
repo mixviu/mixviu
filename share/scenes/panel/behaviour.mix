@@ -680,7 +680,8 @@ fn toggle_popup($key, $event)
   $out = $r.call($ctx.loader, "scenes.toggle", $args)
   -- A shipped popup that was never installed (a desktop set up before it
   -- shipped) is installed and enabled on its first click. A disabled one
-  -- (SCENES_DISABLED) stays off: that was the user's choice.
+  -- (SCENES_DISABLED) stays off: that was the user's choice. Output/transport
+  -- refusals must return untouched, without attempting an install.
   if not $out.ok and loader_error($out) == "SCENES_NOT_FOUND" then
     -- The shipped template is the key; the install takes the configured name.
     $add = $r.call($ctx.loader, "scenes.install", {template: $key, name: $POPUPS[$key], enable: true})
@@ -800,6 +801,7 @@ on ws async
   $index = $t.workspace_index($r.event_args($event).item)
   if $index == nil then $r.respond($r.failure("invalid_args", "item.index must be a workspace number")); return end
   $outputs = $r.call($COMP, "comp.props.get", {path: "outputs"})
+  if not $outputs.ok then $r.respond($r.failure("comp_unavailable", "output registry unavailable")); return end
   $output = nil
   if $outputs.ok and type($outputs.value) == "map" then
     for each $key in keys($outputs.value)

@@ -443,7 +443,7 @@ pub fn fixture_remove_second_output(state: &mut Loop) {
     if !marker.is_file() {
         return;
     }
-    std::fs::remove_file(marker).unwrap();
+    let _ = std::fs::remove_file(marker);
     SECOND_OUTPUT.with(|slot| {
         if let Some((output, global)) = slot.borrow_mut().take() {
             let key = world::state::output_key(&output);

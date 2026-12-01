@@ -1975,7 +1975,7 @@ end
 
 -- Reads are serial: plain loader handlers hold the writer permit across RPC.
 -- Retry transport failure here; schema failures remain explicit diagnostics.
-fn panel_read($s, $command, $args)
+fn panel_read($s, $command, $args, $strict_output = false)
   for $attempt = 1 to 3
     try
       $snapshot = $s.io.rpc($s.host, $command, $args)
@@ -1983,6 +1983,9 @@ fn panel_read($s, $command, $args)
       validate_panel_snapshot($s, $snapshot)
       return $snapshot
     catch $message, $error
+      if $strict_output and ((($error.details ?? {}).upstream ?? {}).error_code == "OUTPUT_NOT_READY" or $error.code == "OUTPUT_NOT_READY") then
+        fail("OUTPUT_NOT_READY", "popup output unavailable", {command:$command, output:$args.output})
+      end
       if $error.code == "SCENES_SNAPSHOT" or $attempt == 3 then raise($error.code, $message, merge($error.details ?? {}, {command:$command})) end
       -- A restart or output loss invalidates an old pin. Re-resolve on retry.
       if (($error.details ?? {}).upstream ?? {}).error_code == "OUTPUT_NOT_READY" or $error.code == "OUTPUT_NOT_READY" then $args = delete($args, "output") end
@@ -3223,7 +3226,7 @@ fn request($s, $command, $args)
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
       -- Snapshot before saving the page/mode we will later restore.
       $output = $args.output ?? $s.panel_output
-      $snapshot = panel_read($s, "shell.props.get", $output == nil ? {} : {output:$output})
+      $snapshot = panel_read($s, "shell.props.get", $output == nil ? {} : {output:$output}, true)
       $s = accept_panel_snapshot($s, $snapshot)
       -- Only an explicit command retries a settled failed popup attempt.
       for each $edge in keys($s.desired.recovery)
