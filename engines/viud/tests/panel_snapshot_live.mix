@@ -59,6 +59,7 @@ fn check($ok, $why)
 end
 
 on context.received
+  global $context_event
   $context_event.value = $event.args
   reply(0, "{}")
 end
@@ -73,6 +74,7 @@ on scenes.ready
 end
 
 fn output_context_case()
+  global $vars
   $until = monotonic() + 5
   $outputs = {}
   while len(keys($outputs)) != 2
