@@ -21,7 +21,7 @@ fn design_transition_real_compiler_adds_only_declared_paths() {
     let record = old();
     let after = compile(&record.values, &record.embedded_source).unwrap();
     let table = design::transitions::declared();
-    let steps = design::transitions::chain(1, design::INTERPRETATION_REVISION, &table).expect("transition for design.non_text.window_border");
+    let steps = design::transitions::chain(1, design::INTERPRETATION_REVISION, &table).expect("transition for design.pairs.content");
     let entries = compare(&record.effective_map, &after, &steps, "format6-revision1").unwrap();
     assert_eq!(entries.len(), record.effective_map.len() * 2);
     println!("REAL_COMPARATOR={entries:?}");
