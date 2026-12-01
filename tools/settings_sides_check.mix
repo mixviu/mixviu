@@ -32,6 +32,10 @@ end
 checked(["cargo","build","--locked","-p","mix","-p","noded","-p","viu","-p","testkit","--bins"])
 checked(["cargo","build","--release","--locked","-p","viud","--features","viud/test-support,headless/compositor-fixtures"])
 $test_env={MIX_TEST_MIX_EXE:realpath("target/debug/mix"),MIX_TEST_E2E_EXE:realpath("target/debug/mix"),MIX_TEST_VIUD_EXE:realpath("target/release/viud"),MIX_TEST_VIU_EXE:realpath("target/debug/viu")}
+if args()[0]=="native" then
+  checked(["cargo","test","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","side_percent_follows_output_width_without_settings_writes","--","--nocapture"],{env:$test_env})
+  exit(0)
+end
 if args()[0]=="broken" then
   $path="engines/viu/src/runtime.rs";$original=read_file($path)
   try
