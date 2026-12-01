@@ -463,8 +463,9 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         restore_keyboard(lp, id);
     } else if let Some(prior) = lp.inner.comp.panels.keyboard_returns.remove(&id) {
         if let Some(current) = keyboard.current_focus().as_ref().and_then(|surface| lp.inner.comp.id_for_surface(surface))
-            && lp.inner.comp.panels.keyboard_returns.contains_key(&current) {
-            lp.inner.comp.panels.keyboard_returns.insert(current, prior);
+            && lp.inner.comp.panels.holders.values().any(|panel| panel.id == Some(current)) {
+            let saved = lp.inner.comp.panels.keyboard_returns.entry(current).or_insert(prior);
+            if *saved == Some(id) { *saved = prior; }
         }
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
