@@ -202,6 +202,35 @@ verify(len($u.references("spec/tests/check.rs",'/* "spec/tests/one_test.mix" */'
 verify(deep_eq($u.rust_modules("spec/tests/real.rs",'const X: &str = r#"#[path = "fake.rs"]"#; mod real;', ["spec/tests/real.rs","spec/tests/fake.rs"]),["spec/tests/real.rs"]), "quoted path attribute cannot redirect a real module")
 
 $temp = trim(run_argv_must(["mktemp","-d"]))
+for $space in ["\n", "\r\n", "\t"]
+  $bad = 'glob("a' .. $space .. '_test.mix")'
+  verify(not $u.call_present($bad,'glob("a_test.mix")'), "literal whitespace cannot alias a call: " .. json_encode($space))
+  verify(not contains($u.source_pair($bad).code,$space), "all literal whitespace stays masked")
+end
+verify(not $u.rust_test_source('foobar"a\"#[test]"'), "identifier suffix r is not a raw prefix")
+verify(contains($u.source_pair('foobar"x.mix"',true).code,"foobar"), "ordinary identifier before quote remains code")
+for $raw in ['r"x"','br#"x"#','(r"x")','cr##"x"##']
+  verify(not contains($u.source_pair($raw,true).code,"x"), "valid token-boundary raw prefix stays masked: " .. $raw)
+end
+for $macro in ['ignore!(#[test]);','ignore![#[test]];','ignore!{#[test]}','macro_rules! fake { () => { #[test] fn fake() {} } }', 'macro_rules! swallow { ($($tt:tt)*) => {} } swallow!(bar"a\"#[test]");']
+  verify(not $u.rust_test_source($macro), "macro input cannot seed tests: " .. $macro)
+end
+verify($u.rust_test_source('mod tests { #[test] fn real() {} }'), "real test inside a module still seeds")
+verify(deep_eq($u.references("spec/tests/check.rs",'"{}/tests/one_test.mix"',concat($files,["tests/one_test.mix","spec/tests/tests/one_test.mix"])),[$path]), "manifest prefix resolves only against package root")
+verify(len($u.references("spec/tests/check.rs",'"{}/tests/ghost_test.mix"',["spec/Cargo.toml","tests/ghost_test.mix"])) == 0, "manifest prefix cannot bind a stale path elsewhere")
+verify(deep_eq($u.references("spec/tests/check.rs",'run_test_script("{}/plain.mix")',["spec/Cargo.toml","spec/plain.mix","spec/tests/scripts/plain.mix"]),["spec/plain.mix"]), "manifest root cannot be rebound by named harness")
+$modes = $u.tracked_inventory("160000 abc 0\tvendor\0" .. "100664 abc 0\tunusual.mix\0" .. "160000 abc 0\thidden_test.mix\0")
+verify(len($modes.skipped) == 3 and len($modes.files) == 0 and len($modes.errors) == 1, "gitlinks and unusual modes are reported; test-shaped modes fail")
+for $missing in ["tools/mix_services_test.mix","tools/mesh/tests/all.mix"]
+  $index_error = false
+  try
+    $u.required_inputs(filter(["tools/ci.mix","tools/ci/unrun_tests.conf.mix","libraries/viu/tests/app_mix.rs","tools/mix_services_test.mix","tools/mesh/tests/all.mix"],fn($p)=$p!=$missing))
+  catch $message, $error
+    $index_error = $error.code == "UNRUN_INDEX" and contains($message,$missing)
+  end
+  verify($index_error,"missing runner has clear index error: " .. $missing)
+end
+verify($u.source_pair("'/*c*/'",true).code == "@@@", "char cross-pass case masks more safely")
 try
   $expr = 'glob("apps/term/*-test.mix")'
   $fixture = join(map(split(read_file("tools/ci.mix"), "\n"), fn($line) = if contains($line,$expr) then "-- " .. $line else $line end), "\n")

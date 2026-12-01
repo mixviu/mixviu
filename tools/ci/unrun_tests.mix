@@ -55,6 +55,9 @@ end
 -- keep comment-looking text. This is lexical, not a control-flow analysis.
 -- Literal masks preserve offsets and use non-whitespace token barriers,
 -- including raw-string delimiters: removing a literal cannot join tokens.
+-- Every literal character, including LF/CRLF/tab, becomes @. Code-call,
+-- marker, module/attribute and service-loop scans need no literal newlines;
+-- argument data is always recovered from the unmasked copy.
 fn lex_text($source, $rust = false, $mask_literals = false)
   -- Split once: repeatedly slicing a growing source prefix is quadratic.
   $pattern = if $rust then '//|/\*|\*/|"|\x27|\n' else '--|#|"|\x27|\n' end
@@ -70,7 +73,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
       elif $ch == "*/" then $block = $block - 1
       elif $ch == "\n" then push($parts, "\n") end
     elif $quote != "" then
-      push($parts, if $mask_literals then re_replace($piece .. $ch, '[^\n]', "@") else $piece .. $ch end)
+      push($parts, if $mask_literals then re_replace($piece .. $ch, '(?s).', "@") else $piece .. $ch end)
       $closing = false
       if $ch == $quote then
         if $raw != nil then
@@ -94,21 +97,27 @@ fn lex_text($source, $rust = false, $mask_literals = false)
     else
       $start_quote = $ch == "\""
       if $ch == "'" then
-        $look = "'" .. substr($pieces[$j + 1], 0, 12)
-        for $k = $j + 1 to min($j + 2, len($marks) - 1)
-          $look = $look .. $marks[$k].match .. substr($pieces[$k + 1], 0, 12)
+        $start_quote = true
+        if $rust then
+          -- Comment removal can turn invalid '/*c*/' into a char on pass 2.
+          -- That pass masks more, never exposes text; the length guard agrees.
+          $look = "'" .. substr($pieces[$j + 1], 0, 12)
+          for $k = $j + 1 to min($j + 2, len($marks) - 1)
+            $look = $look .. $marks[$k].match .. substr($pieces[$k + 1], 0, 12)
+          end
+          $start_quote = re_match($look, "^'(?:\\\\(?:u\\{[0-9a-fA-F_]+\\}|x[0-9a-fA-F]{2}|.)|[^'\\\\\\n])'")
         end
-        $start_quote = not $rust or re_match($look, "^'(?:\\\\(?:u\\{[0-9a-fA-F_]+\\}|x[0-9a-fA-F]{2}|.)|[^'\\\\\\n])'")
       end
       push($parts, $piece); push($parts, if $mask_literals and $start_quote then "@" else $ch end)
       if $ch == "\"" then
         $quote = $ch
         if $rust then
           -- Valid Rust raw prefixes only; non-compiling source may be lexed loosely.
-          $r = re_find($piece, '(?:br|r)(#*)$')
+          $r = re_find($piece, '(?:^|[^\p{XID_Continue}])((?:br|cr|r)(#*))$')
           if len($r) > 0 then
-            $raw = $r[0].groups[0]
-            if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $r[0].start) .. re_replace($r[0].match, '.', "@") end
+            $raw = $r[0].groups[1]
+            $prefix_start = len($piece) - len($r[0].groups[0])
+            if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. re_replace($r[0].groups[0], '.', "@") end
           end
         end
       elif $start_quote then $quote = $ch end
@@ -117,7 +126,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
   end
   if not $line and $block == 0 then
     $tail = $pieces[len($marks)]
-    push($parts, if $mask_literals and $quote != "" then re_replace($tail, '[^\n]', "@") else $tail end)
+    push($parts, if $mask_literals and $quote != "" then re_replace($tail, '(?s).', "@") else $tail end)
   end
   return {text:join($parts, ""), strings:$strings}
 end
@@ -166,12 +175,12 @@ fn package_root($file, $files)
   return "."
 end
 
-fn literals($source, $rust = false)
+fn literals($source, $rust = false, $keep_manifest = false)
   $out = []
   for $literal in source_pair($source, $rust).strings
     -- Do not decode escapes or search inside a literal's contents.
     if not re_match($literal, '^/?[a-zA-Z0-9_./{}-]+\.mix$') then continue end
-    if starts_with($literal, "{}/") then $literal = substr($literal, 3) end
+    if not $keep_manifest and starts_with($literal, "{}/") then $literal = substr($literal, 3) end
     push($out, $literal)
   end
   return $out
@@ -181,12 +190,14 @@ fn references($file, $source, $files)
   $found = []
   $pkg = package_root($file, $files)
   $rust = ends_with($file, ".rs")
-  for $literal in literals($source, $rust)
-    if not contains($literal, "/") and not test_suffix($literal) then continue end
+  for $literal in literals($source, $rust, true)
+    $manifest = starts_with($literal, "{}/")
+    if $manifest then $literal = substr($literal, 3) end
+    if not $manifest and not contains($literal, "/") and not test_suffix($literal) then continue end
     $matches = []
     -- Leading slash literals in Mix concatenations are suffixes of $here.
     $rel = if starts_with($literal, "/") then substr($literal, 1) else $literal end
-    for $base in [".", dirname($file), $pkg, $pkg .. "/tests/scripts"]
+    for $base in if $manifest then [$pkg] else [".", dirname($file), $pkg, $pkg .. "/tests/scripts"] end
       $p = normalise($base .. "/" .. $rel)
       if contains($files, $p) then push($matches, $p) end
     end
@@ -197,7 +208,7 @@ fn references($file, $source, $files)
   -- This named harness explicitly reads package-relative integration scripts.
   if $rust then
     for $call in code_calls($source, "run_test_script", true)
-      for $literal in literals($call, true)
+      for $literal in literals($call, true, true)
         if contains($literal, "/") then continue end
         $p = normalise($pkg .. "/tests/scripts/" .. $literal)
         if contains($files, $p) then push($found, $p) end
@@ -350,7 +361,7 @@ fn audit($candidates, $covered, $files, $entries, $pin = nil)
 end
 
 fn tracked_inventory($index)
-  $files = []; $symlinks = []; $errors = []
+  $files = []; $symlinks = []; $skipped = []; $errors = []
   for $record in split($index, "\0")
     if $record == "" then continue end
     $tab = index_of($record, "\t")
@@ -360,11 +371,16 @@ fn tracked_inventory($index)
     if $mode == "120000" then
       push($symlinks, $path)
       if candidate_path($path) then push($errors, "unrunnable test symlink: " .. $path) end
-    elif $mode == "100644" or $mode == "100755" then push($files, $path) end
+    elif $mode == "100644" or $mode == "100755" then push($files, $path)
+    else
+      push($skipped, {mode:$mode,path:$path})
+      if candidate_path($path) then push($errors, "unrunnable test mode " .. $mode .. ": " .. $path) end
+    end
   end
   -- A conflicted index can list several modes for one path. A symlink mode
   -- always excludes that path from reads, even beside a regular-file stage.
-  return {files:filter(unique($files), fn($p) = len(filter($symlinks, fn($link) = $p == $link or starts_with($p, $link .. "/"))) == 0), symlinks:unique($symlinks), errors:$errors}
+  $excluded = concat($symlinks,map($skipped,fn($s)=$s.path))
+  return {files:filter(unique($files), fn($p) = len(filter($excluded, fn($link) = $p == $link or starts_with($p, $link .. "/"))) == 0), symlinks:unique($symlinks), skipped:$skipped, errors:$errors}
 end
 
 fn read_sources($files, $root = ".")
@@ -379,7 +395,25 @@ fn read_sources($files, $root = ".")
 end
 
 fn rust_test_source($source)
-  return re_match(source_pair($source, true).code, '#\s*\[\s*test\s*\]')
+  -- Normal module/function braces may contain tests; macro token trees and
+  -- nested bracket/parenthesis input may not. Track their delimiters first.
+  $stack = []
+  for $m in re_find(source_pair($source, true).code, '\bmacro_rules!\s+[a-zA-Z_][a-zA-Z0-9_]*\s*[\{\[\(]|!\s*[\{\[\(]|#\s*\[\s*test\s*\]|\{|\}|\[|\]|\(|\)')
+    if starts_with($m.match,"#") then
+      if not contains($stack,true) then return true end
+    elif contains(["}","]",")"],$m.match) then
+      $stack = take($stack,max(0,len($stack)-1))
+    else
+      push($stack,contains($m.match,"!") or $m.match != "{")
+    end
+  end
+  return false
+end
+
+fn required_inputs($files)
+  for $path in ["tools/ci.mix", "tools/ci/unrun_tests.conf.mix", "libraries/viu/tests/app_mix.rs", "tools/mix_services_test.mix", "tools/mesh/tests/all.mix"]
+    if not contains($files, $path) then raise("UNRUN_INDEX", "required regular input missing: " .. $path) end
+  end
 end
 
 -- Resolve only a target's top-level external modules, never arbitrary .rs
@@ -476,10 +510,9 @@ if contains(args(), "--check") or contains(args(), "--report") then
   $inventory = tracked_inventory(run_argv_must(["git", "ls-files", "-s", "-z"]))
   $files = $inventory.files
   for $path in $inventory.symlinks print("SKIP_SYMLINK " .. $path) end
+  for $item in $inventory.skipped print("SKIP_MODE " .. $item.mode .. " " .. $item.path) end
   -- Fixed metadata and selector inputs must also be regular tracked files.
-  for $path in ["tools/ci.mix", "tools/ci/unrun_tests.conf.mix", "libraries/viu/tests/app_mix.rs"]
-    if not contains($files, $path) then raise("UNRUN_INDEX", "required regular input missing: " .. $path) end
-  end
+  required_inputs($files)
   $sources = read_sources($files)
   $candidates = []
   for $file in keys($sources)
