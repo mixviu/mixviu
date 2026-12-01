@@ -162,7 +162,15 @@ pub fn dispatch(
         && (!was_constrain_locked || delta.is_some())
         && let Some(surface) = pointer.current_focus()
     {
-        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+        if (prev_focus.as_ref() != Some(&surface)
+            && world::comp::panels::input::kind() == Some(world::comp::panels::input::Kind::Motion))
+            || world::comp::panels::input::kind()
+                == Some(world::comp::panels::input::Kind::Operator)
+        {
+            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+        } else {
+            world::comp::panels::note_delivery(&mut _loop.inner.comp, &surface, serial);
+        }
     }
     pointer.frame(&mut _loop.state);
 

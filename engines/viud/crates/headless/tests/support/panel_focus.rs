@@ -83,6 +83,45 @@ fn wait_keyboard_return(clients: &mut [&mut Pattern], previous: u64) {
     }
 }
 
+fn physical_input(
+    bus: &Bus,
+    process: &process::Process,
+    command: u8,
+    clients: &mut [&mut Pattern],
+) -> String {
+    process.control.as_ref().unwrap().send(&[command]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let title = format!("physical-input-{}", command as char);
+    loop {
+        // comp.windows.list deliberately hides windows while locked. The
+        // owned fixture observes its applied marker through compositor truth.
+        let row = if command == b'K' {
+            let truth = bus.call("viud.truth", json!({}));
+            truth["windows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["app_id"] == "focus-prior")
+                .unwrap()
+                .clone()
+        } else {
+            bus.window_for("focus-prior", clients)
+        };
+        if let Some(applied) = row["title"]
+            .as_str()
+            .filter(|value| value.starts_with(&title))
+        {
+            return applied.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "physical input was not applied: {title}"
+        );
+        pump_patterns(clients);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     if !inactive_fixture_available() {
@@ -136,6 +175,40 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         "typing missed the focused window"
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    owner.pump();
+    // Same-surface physical motion must not revive old enter authority after
+    // the user typed elsewhere. Fresh enter and click remain deliberate input.
+    let pointer = owner.state.pointer_focus.clone();
+    physical_input(
+        &bus,
+        &process,
+        b'M',
+        &mut [&mut prior, &mut top, &mut owner],
+    );
+    owner.pump();
+    assert_eq!(
+        owner.state.pointer_focus, pointer,
+        "motion unexpectedly entered a surface"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":600,"y":100}),
+    );
+    physical_input(
+        &bus,
+        &process,
+        b'I',
+        &mut [&mut prior, &mut top, &mut owner],
+    );
+    owner.pump();
+    assert_eq!(
+        owner.state.pointer_focus.as_ref(),
+        Some(&surface),
+        "physical enter missed the panel"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     hover_panel(&bus, true);
     let fresh_top = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
@@ -214,6 +287,14 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         "comp.input.pointer.button",
         json!({"seat":"human","button":"left","action":"release"}),
     );
+    // The client dismisses its popup in response to Escape, with no later button.
+    let key_events = owner.state.key_codes.len();
+    bus.call("comp.input.key", json!({"seat":"human","key":"Escape"}));
+    owner.pump();
+    assert!(
+        owner.state.key_codes[key_events..].contains(&1),
+        "popup client missed Escape"
+    );
     popup.destroy();
     popup_surface.destroy();
     owner.pump();
@@ -225,6 +306,42 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         true,
         "popup grab lost panel return"
+    );
+
+    // A deliberate departure happened before this lock. Defer its queued
+    // notification to force service while locked, then prove it was dropped.
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    physical_input(
+        &bus,
+        &process,
+        b'J',
+        &mut [&mut prior, &mut top, &mut owner],
+    );
+    let lock = owner.lock_session();
+    assert_eq!(
+        physical_input(
+            &bus,
+            &process,
+            b'K',
+            &mut [&mut prior, &mut top, &mut owner]
+        ),
+        "physical-input-K-cleared",
+        "deliberate departure retained its return under a later lock"
+    );
+    let enters = top.state.keyboard_enters;
+    lock.unlock_and_destroy();
+    owner.pump();
+    wait_keyboard_return(&mut [&mut top, &mut prior, &mut owner], enters);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(
+        bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner])["focused"],
+        true,
+        "deferred return stole keyboard after unlock"
+    );
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":false})),
     );
 
     hover_panel(&bus, true);
@@ -261,6 +378,48 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     assert!(
         owner.state.pointer_motions > motions,
         "motion was not delivered"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+
+    // Physical discrete scroll in W revokes a key delivered to the panel,
+    // even though no keyboard focus change or pointer enter occurs.
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    let scroll_window = bus.window_for("focus-owner", &mut [&mut prior, &mut top, &mut owner]);
+    bus.call("comp.input.pointer.move", json!({"seat":"human","window":{
+        "id":scroll_window["id"],"generation":scroll_window["generation"]},"x":10,"y":10,"require_hit":true}));
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    owner.pump();
+    let axes = owner.state.pointer_axes;
+    physical_input(
+        &bus,
+        &process,
+        b'S',
+        &mut [&mut prior, &mut top, &mut owner],
+    );
+    owner.pump();
+    assert!(
+        owner.state.pointer_axes > axes,
+        "physical scroll never reached the window"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    // The compositor consumes this scroll while the pointer is on the panel.
+    // Its former authority must still be revoked before region routing.
+    hover_panel(&bus, true);
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    owner.pump();
+    let axes = owner.state.pointer_axes;
+    physical_input(
+        &bus,
+        &process,
+        b'C',
+        &mut [&mut prior, &mut top, &mut owner],
+    );
+    owner.pump();
+    assert_eq!(
+        owner.state.pointer_axes, axes,
+        "region selection did not consume scroll"
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);

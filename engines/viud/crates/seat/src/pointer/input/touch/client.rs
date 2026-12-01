@@ -6,7 +6,7 @@
 //! desktop are handled by the pointer-emulation / gesture paths instead.
 use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point};
 use world::state::Loop;
 use world::surface::interface::hit::{SurfaceHit, surface_under_filtered};
 
@@ -89,7 +89,7 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
     let Some(hit) = topmost(_loop, world) else {
         return;
     };
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     // A tap raises + activates + keyboard-focuses the surface, exactly like a
     // click — `TouchHandle::down` alone only sets *touch* focus.
     let keyboard = _loop.state.seat.seat.get_keyboard().unwrap();
@@ -140,7 +140,7 @@ pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) 
             focus = Some((surface, origin));
         }
     }
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     let grabbed = touch.is_grabbed();
     touch.motion(
         &mut _loop.state,
@@ -155,7 +155,7 @@ pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) 
         && !touch.is_grabbed()
         && let Some((surface, _)) = touch.current_focus(slot(id))
     {
-        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+        world::comp::panels::note_delivery(&mut _loop.inner.comp, &surface, serial);
     }
 }
 
@@ -164,7 +164,7 @@ pub fn up(_loop: &mut Loop, id: i32, time: u32) {
         return;
     };
     let focus = touch.current_focus(slot(id));
-    let serial = SERIAL_COUNTER.next_serial();
+    let serial = world::comp::panels::input::serial();
     let grabbed = touch.is_grabbed();
     touch.up(
         &mut _loop.state,

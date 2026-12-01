@@ -28,6 +28,8 @@ use std::{
 use world::state::{Loop, StateDRMBinding};
 
 struct Seat {
+    #[cfg(feature = "test-support")]
+    deferred_departure: Vec<(Option<u64>, Option<u64>, bool)>,
     output: Output,
     render_node: String,
     reply: UnixDatagram,
@@ -97,6 +99,8 @@ pub fn install(
     let socket = unsafe { UnixDatagram::from_raw_fd(fd) };
     socket.set_nonblocking(true)?;
     let seat = Rc::new(RefCell::new(Seat {
+        #[cfg(feature = "test-support")]
+        deferred_departure: Vec::new(),
         output,
         render_node: render_node.into(),
         reply: socket.try_clone()?,
@@ -113,6 +117,164 @@ pub fn install(
                 return Ok(PostAction::Continue);
             }
             match command[0] {
+                #[cfg(feature = "test-support")]
+                b'J' => {
+                    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+                    use smithay::reexports::wayland_server::{
+                        Resource, protocol::wl_surface::WlSurface,
+                    };
+                    let prior = state
+                        .inner
+                        .comp
+                        .panels
+                        .keyboard_returns
+                        .values()
+                        .find_map(|(_, prior)| *prior)
+                        .unwrap();
+                    let target = state
+                        .inner
+                        .comp
+                        .registry
+                        .windows()
+                        .find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-top"))
+                        .unwrap();
+                    let SurfaceHandle::Wl(id) = target.handle() else {
+                        panic!("window handle")
+                    };
+                    let target =
+                        WlSurface::from_id(&state.state.output.display_handle, id.clone()).unwrap();
+                    let keyboard = state.state.seat.seat.get_keyboard().unwrap();
+                    state.state.focus_keyboard(
+                        &keyboard,
+                        Some(target),
+                        smithay::utils::SERIAL_COUNTER.next_serial(),
+                    );
+                    state.flush_surface_events();
+                    // Hold this real, unguarded departure until after lock entry.
+                    // This forces the ordering without a scheduler-dependent race.
+                    let changes = std::mem::take(&mut state.inner.comp.panels.focus_changes);
+                    assert!(
+                        changes.last().is_some_and(|(_, _, guarded)| !guarded),
+                        "departure after Escape dismissal stayed guarded"
+                    );
+                    seat.borrow_mut().deferred_departure = changes;
+                    state
+                        .inner
+                        .comp
+                        .registry
+                        .set_title(prior, Some("physical-input-J".into()))
+                        .unwrap();
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b'K' => {
+                    assert!(world::comp::session_lock::active(state));
+                    state
+                        .inner
+                        .comp
+                        .panels
+                        .focus_changes
+                        .extend(std::mem::take(&mut seat.borrow_mut().deferred_departure));
+                    policy_host::panel::service(state, std::time::Instant::now());
+                    let title = if state.inner.comp.panels.keyboard_returns.is_empty() {
+                        "physical-input-K-cleared"
+                    } else {
+                        "physical-input-K-retained"
+                    };
+                    let prior = state
+                        .inner
+                        .comp
+                        .registry
+                        .windows()
+                        .find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-prior"))
+                        .unwrap()
+                        .id();
+                    state
+                        .inner
+                        .comp
+                        .registry
+                        .set_title(prior, Some(title.into()))
+                        .unwrap();
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
+                b'M' | b'I' | b'S' | b'C' => {
+                    use seat::inject::{Abs, Injected, Rel, Scroll};
+                    use smithay::backend::input::{AxisSource, InputEvent};
+                    let window = state
+                        .inner
+                        .comp
+                        .registry
+                        .windows()
+                        .find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-prior"))
+                        .unwrap()
+                        .id();
+                    if command[0] == b'M' {
+                        // Physical routing, deliberately bypassing comp.input.* authority.
+                        seat::pointer::input::motion::relative::<Injected>(
+                            &Rel {
+                                time: 1,
+                                dx: 1.0,
+                                dy: 0.0,
+                            },
+                            state,
+                        );
+                    } else if command[0] == b'I' {
+                        let event = InputEvent::<Injected>::PointerMotionAbsolute {
+                            event: Abs {
+                                time: 1,
+                                nx: 200.0 / 1280.0,
+                                ny: 700.0 / 720.0,
+                            },
+                        };
+                        seat::delegate::process_input_event(state, &event);
+                    } else {
+                        let event = InputEvent::<Injected>::PointerAxis {
+                            event: Scroll {
+                                time: 1,
+                                horizontal: None,
+                                vertical: (command[0] == b'C').then_some(1.0),
+                                v120: (None, (command[0] == b'S').then_some(120)),
+                                source: if command[0] == b'S' {
+                                    AxisSource::Wheel
+                                } else {
+                                    AxisSource::Continuous
+                                },
+                            },
+                        };
+                        if command[0] == b'C' {
+                            use world::comp::region::Run;
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_secs(60);
+                            // Region selection consumes scroll before the seat delegate.
+                            state.inner.comp.region.run = Some(Run::new(
+                                1,
+                                0,
+                                "headless-0".into(),
+                                None,
+                                (1280.0, 800.0),
+                                1.0,
+                                (0.0, 0.0),
+                                deadline,
+                                deadline,
+                            ));
+                            scenegraph::state::lifecycle::input(state, &event);
+                            state.inner.comp.region.run = None;
+                        } else {
+                            seat::delegate::process_input_event(state, &event);
+                        }
+                    }
+                    state
+                        .inner
+                        .comp
+                        .registry
+                        .set_title(
+                            window,
+                            Some(format!("physical-input-{}", command[0] as char).into()),
+                        )
+                        .unwrap();
+                    return Ok(PostAction::Continue);
+                }
                 #[cfg(feature = "test-support")]
                 b'W' => {
                     let comp = &mut state.inner.comp;
