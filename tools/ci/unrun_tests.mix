@@ -1,25 +1,89 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Inventory only tracked Mix files (git ls-files). Candidates have _test.mix
--- or -test.mix suffixes, or live below a tests/ directory. Exclude tests/lib/
--- and tests/fixtures/ at any depth, plus scripts containing only requires.
+-- Integrity rules: git ls-files inventories tracked files only; untracked
+-- files are invisible. Never read tracked symlinks; report them, and fail
+-- for test-shaped symlinks. Test suffixes count even in fixtures/ or lib/.
+-- Test-suffixed files always count. For other tests/ .mix files, exclude
+-- fixtures/lib helpers, empty files and require-only wrappers.
 -- This module is also the CLI: --check checks, --report includes all paths.
 -- Usage: mix tools/ci/unrun_tests.mix --check|--report
 -- All tests/ .mix files are conservative candidates, including support/data
 -- scripts outside the excluded directories; their debt can be retired later.
--- Coverage is lexical path reachability, not proof that an assertion runs.
--- Full-line comments are ignored. Resolve literals at repository, source-directory and
+-- Coverage is lexical: a plain test-path string in a CI-reachable script's
+-- never-executed branch still counts. Rust ignore/cfg conditions are not
+-- evaluated. Comments do not count. Resolve literals at repository, source-directory and
 -- Cargo package roots; ambiguous existing paths are an error, never guessed.
 -- Rust tests/ sources and sources containing #[test] seed references too.
--- Bare integration script names resolve below the package's tests/scripts;
+-- Bare names resolve only when test-suffixed. The explicit Rust
+-- run_test_script("name.mix") harness resolves below package tests/scripts;
 -- {}/ prefixes support the CARGO_MANIFEST_DIR format used by process tests.
 -- Strict-data debt files and this check's own recogniser fixtures are never
 -- traversed: listing a path in inventory metadata cannot create coverage.
 
-fn candidate($path, $source)
+fn test_suffix($path)
+  return ends_with($path, "_test.mix") or ends_with($path, "-test.mix")
+end
+
+fn candidate_path($path)
   if not ends_with($path, ".mix") then return false end
+  if test_suffix($path) then return true end
   if re_match($path, '(^|/)tests/(fixtures|lib)/') then return false end
-  if not (ends_with($path, "_test.mix") or ends_with($path, "-test.mix") or re_match($path, '(^|/)tests/')) then return false end
-  $body = trim(re_replace($source, '(?m)^\s*(--|#)[^\n]*', ""))
+  return re_match($path, '(^|/)tests/')
+end
+
+-- Preserve strings and newlines while removing Mix or Rust comments. Rust
+-- block comments nest; lifetimes are not character literals. Raw strings
+-- keep comment-looking text. This is lexical, not a control-flow analysis.
+fn strip_comments($source, $rust = false)
+  -- Split once: repeatedly slicing a growing source prefix is quadratic.
+  $pattern = if $rust then '//|/\*|\*/|"|\x27|\n' else '--|#|"|\x27|\n' end
+  $pieces = re_split($source, $pattern); $marks = re_find($source, $pattern)
+  $parts = []; $quote = ""; $raw = nil; $block = 0; $line = false
+  for $j = 0 to len($marks) - 1
+    $ch = $marks[$j].match; $piece = $pieces[$j]
+    if $line then
+      if $ch == "\n" then push($parts, "\n"); $line = false end
+    elif $block > 0 then
+      if $ch == "/*" then $block = $block + 1
+      elif $ch == "*/" then $block = $block - 1
+      elif $ch == "\n" then push($parts, "\n") end
+    elif $quote != "" then
+      push($parts, $piece); push($parts, $ch)
+      if $ch == $quote then
+        if $raw != nil then
+          if starts_with($pieces[$j + 1], $raw) then $quote = ""; $raw = nil end
+        else
+          $slashes = re_find($piece, '\\\\+$')
+          if len($slashes) == 0 or len($slashes[0].match) % 2 == 0 then $quote = "" end
+        end
+      end
+    elif ($rust and $ch == "//") or (not $rust and ($ch == "--" or $ch == "#")) or ($rust and $ch == "/*") then
+      push($parts, $piece); push($parts, " ")
+      if $ch == "/*" then $block = 1 else $line = true end
+    else
+      push($parts, $piece); push($parts, $ch)
+      if $ch == "\"" then
+        $quote = $ch
+        if $rust then
+          $r = re_find($piece, '(?:br|r)(#*)$')
+          if len($r) > 0 then $raw = $r[0].groups[0] end
+        end
+      elif $ch == "'" then
+        $look = "'" .. substr($pieces[$j + 1], 0, 12)
+        for $k = $j + 1 to min($j + 2, len($marks) - 1)
+          $look = $look .. $marks[$k].match .. substr($pieces[$k + 1], 0, 12)
+        end
+        if not $rust or re_match($look, "^'(?:\\\\.|[^'\\\\\\n])'") then $quote = $ch end
+      end
+    end
+  end
+  if not $line and $block == 0 then push($parts, $pieces[len($marks)]) end
+  return join($parts, "")
+end
+
+fn candidate($path, $source)
+  if not candidate_path($path) then return false end
+  if test_suffix($path) then return true end
+  $body = trim(strip_comments($source))
   if $body == "" then return false end
   return not re_match($body, '^(?s)([\s;]*(\$[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*)?require\([^()\n]+\)[\s;]*)+$')
 end
@@ -46,16 +110,22 @@ fn package_root($file, $files)
   return "."
 end
 
-fn literals($source)
-  $clean = re_replace($source, '(?m)^\s*(--|#|//)[^\n]*', "")
-  $clean = replace($clean, "{}/", "")
-  return map(re_find($clean, '["\x27]([^"\x27\s{}]+\.mix)["\x27]'), fn($m) = $m.groups[0])
+fn literals($source, $rust = false)
+  $out = []
+  for $m in re_find(strip_comments($source, $rust), '"([^"\n]*\.mix)"|\x27([^\x27\n]*\.mix)\x27')
+    $literal = substr($m.match, 1, len($m.match) - 2)
+    if starts_with($literal, "{}/") then $literal = substr($literal, 3) end
+    push($out, $literal)
+  end
+  return $out
 end
 
 fn references($file, $source, $files)
   $found = []
   $pkg = package_root($file, $files)
-  for $literal in literals($source)
+  $rust = ends_with($file, ".rs")
+  for $literal in literals($source, $rust)
+    if not contains($literal, "/") and not test_suffix($literal) then continue end
     $matches = []
     -- Leading slash literals in Mix concatenations are suffixes of $here.
     $rel = if starts_with($literal, "/") then substr($literal, 1) else $literal end
@@ -67,6 +137,14 @@ fn references($file, $source, $files)
     if len($matches) > 1 then raise("UNRUN_PATTERN", $file .. ": ambiguous path " .. $literal .. ": " .. join($matches, ", ")) end
     if len($matches) == 1 then push($found, $matches[0]) end
   end
+  -- This named harness explicitly reads package-relative integration scripts.
+  $clean = strip_comments($source, $rust)
+  if $rust and contains($clean, 'format!("tests/scripts/{}", name)') then
+    for $m in re_find($clean, 'run_test_script\("([^"/]+\.mix)"\)')
+      $p = normalise($pkg .. "/tests/scripts/" .. $m.groups[0])
+      if contains($files, $p) then push($found, $p) end
+    end
+  end
   return unique($found)
 end
 
@@ -75,9 +153,8 @@ fn glob_coverage($source, $expressions, $files)
   -- Expressions are frozen beside their expansions. A changed/new selector
   -- fails closed, including new Rust directory-discovery implementations.
   for $rule in $expressions
-    if not contains($source[$rule.source], $rule.expression) then
-      raise("UNRUN_PATTERN", "selector changed: " .. $rule.source .. ": " .. $rule.expression)
-    end
+    $clean = strip_comments($source[$rule.source], ends_with($rule.source, ".rs"))
+    if not contains($clean, $rule.expression) then continue end
     for $pattern in $rule.patterns
       for $file in glob($pattern)
         if contains($files, $file) then push($found, $file) end
@@ -114,8 +191,13 @@ end
 fn selectors($file, $source, $rules)
   -- Match each balanced call separately, including multiline/nested calls.
   -- Broad data globs (**/*.mix) and non-Mix fixtures are not test selectors.
-  $clean = re_replace($source, '(?m)^\s*--[^\n]*', "")
+  $clean = strip_comments($source, ends_with($file, ".rs"))
   $unknown = []
+  for $rule in $rules
+    if $rule.source == $file and not contains($clean, $rule.expression) then
+      push($unknown, "selector changed: " .. $file .. ": " .. $rule.expression)
+    end
+  end
   for $raw in glob_calls($clean)
     $call = re_replace($raw, '\s+', "")
     if not (contains($call, "_test.mix") or contains($call, "-test.mix") or contains($call, "tests/")) then continue end
@@ -141,13 +223,14 @@ fn closure($seeds, $sources, $files, $rules)
     $pending = slice($pending, 1)
     if contains($seen, $file) then continue end
     push($seen, $file)
-    if not has_key($sources, $file) or ends_with($file, ".conf.mix") or starts_with($file, "tools/ci/unrun_tests") then continue end
+    if not has_key($sources, $file) or ends_with($file, ".conf.mix") or contains(["tools/ci/unrun_tests.mix", "tools/ci/unrun_tests_test.mix"], $file) then continue end
     -- Parity applies to CI scripts and declared test runners, not arbitrary
     -- helper/test code that enumerates its own fixture directories.
-    if contains(map($rules, fn($r) = $r.source), $file) then
+    if $file == "tools/ci.mix" or dirname($file) == "tools/ci" or contains(map($rules, fn($r) = $r.source), $file) then
       $errors = concat($errors, selectors($file, $sources[$file], $rules))
     end
-    for $ref in references($file, $sources[$file], $files)
+    $selected = filter($rules, fn($r) = $r.source == $file)
+    for $ref in unique(concat(references($file, $sources[$file], $files), glob_coverage($sources, $selected, $files)))
       if not contains($covered, $ref) then
         push($covered, $ref)
         push($pending, $ref)
@@ -158,8 +241,10 @@ fn closure($seeds, $sources, $files, $rules)
 end
 
 -- Pure audit is exposed for fixture tests. Discovery supplies the graph.
-fn audit($candidates, $covered, $files, $entries)
+fn audit($candidates, $covered, $files, $entries, $pin = nil)
   $errors = []
+  if $pin != nil and len($entries) > $pin then push($errors, "debt grew beyond pin " .. $pin) end
+  if $pin != nil and len($entries) < $pin then push($errors, "lower debt pin to " .. len($entries)) end
   $listed = []
   for $entry in $entries
     if contains($listed, $entry.path) then push($errors, "duplicate debt: " .. $entry.path) end
@@ -174,21 +259,57 @@ fn audit($candidates, $covered, $files, $entries)
   return $errors
 end
 
-if contains(args(), "--check") or contains(args(), "--report") then
-  $files = split(trim(run_argv_must(["git", "ls-files"])), "\n")
-  $sources = {}
-  $candidates = []
-  for $file in $files
-    if ends_with($file, ".mix") or ends_with($file, ".rs") then
-      $sources[$file] = read_file($file)
-      if candidate($file, $sources[$file]) then push($candidates, $file) end
-    end
+fn tracked_inventory($index)
+  $files = []; $symlinks = []; $errors = []
+  for $record in split($index, "\0")
+    if $record == "" then continue end
+    $tab = index_of($record, "\t")
+    if $tab < 0 then raise("UNRUN_INDEX", "invalid git index record") end
+    $mode = split(substr($record, 0, $tab), " ")[0]
+    $path = substr($record, $tab + 1)
+    if $mode == "120000" then
+      push($symlinks, $path)
+      if candidate_path($path) then push($errors, "unrunnable test symlink: " .. $path) end
+    elif $mode == "100644" or $mode == "100755" then push($files, $path) end
   end
-  $roots = filter(keys($sources), fn($p) = $p == "tools/ci.mix" or $p == "tools/mix_services_test.mix" or (starts_with($p, "tools/ci/") and ends_with($p, ".mix") and not ends_with($p, ".conf.mix")))
-  $covered = []
-  for $root in $roots
-    if starts_with($root, "tools/ci/unrun_tests") then continue end
-    $covered = unique(concat($covered, references($root, $sources[$root], $files)))
+  return {files:unique($files), symlinks:unique($symlinks), errors:$errors}
+end
+
+fn read_sources($files, $root = ".")
+  $sources = {}
+  for $file in $files
+    if ends_with($file, ".mix") or ends_with($file, ".rs") then $sources[$file] = read_file($root .. "/" .. $file) end
+  end
+  return $sources
+end
+
+fn rust_test_source($file, $source)
+  if not ends_with($file, ".rs") then return false end
+  if re_match($file, '(^|/)tests/') then return true end
+  if not contains($source, "#[test]") then return false end
+  return contains(strip_comments($source, true), "#[test]")
+end
+
+fn coverage_roots($sources)
+  $roots = ["tools/ci.mix"]
+  for $file in keys($sources)
+    if rust_test_source($file, $sources[$file]) then push($roots, $file) end
+  end
+  return $roots
+end
+
+if contains(args(), "--check") or contains(args(), "--report") then
+  $inventory = tracked_inventory(run_argv_must(["git", "ls-files", "-s", "-z"]))
+  $files = $inventory.files
+  for $path in $inventory.symlinks print("SKIP_SYMLINK " .. $path) end
+  -- Fixed metadata and selector inputs must also be regular tracked files.
+  for $path in ["tools/ci.mix", "tools/ci/unrun_tests.conf.mix", "libraries/viu/tests/app_mix.rs"]
+    if not contains($files, $path) then raise("UNRUN_INDEX", "required regular input missing: " .. $path) end
+  end
+  $sources = read_sources($files)
+  $candidates = []
+  for $file in keys($sources)
+    if candidate($file, $sources[$file]) then push($candidates, $file) end
   end
   $rules = [
     {source: "tools/ci.mix", expression: 'glob("apps/term/*-test.mix")', patterns: ["apps/term/*-test.mix"]},
@@ -196,31 +317,27 @@ if contains(args(), "--check") or contains(args(), "--report") then
     {source: "tools/mesh/tests/all.mix", expression: 'glob(dirname($0) .. "/*_test.mix")', patterns: ["tools/mesh/tests/*_test.mix"]},
     {source: "libraries/viu/tests/app_mix.rs", expression: '.ends_with("-test.mix")', patterns: ["apps/*/*-test.mix"]}
   ]
-  $services = re_find($sources["tools/mix_services_test.mix"], 'for \$svc in \[([^\]]+)\]')
+  $services = re_find(strip_comments($sources["tools/mix_services_test.mix"]), 'for \$svc in \[([^\]]+)\]')
   if len($services) != 1 then raise("UNRUN_PATTERN", "service loop changed") end
   for $svc in data_parse("[" .. $services[0].groups[0] .. "]")
     $rules[1].patterns = concat($rules[1].patterns, ["services/" .. $svc .. "/tests/*_test.mix"])
   end
   -- The Rust directory walker is not a glob call. Freeze its implementation
   -- so a changed root/filter/depth must be surveyed before claiming coverage.
+  -- To update: inspect the walker root, depth, suffix and invocation; update
+  -- its rule and tests, run sha256sum libraries/viu/tests/app_mix.rs, and
+  -- replace the digest below. A whitespace-only change needs the same check.
   $app_hash = split(run_argv_must(["sha256sum", "libraries/viu/tests/app_mix.rs"]), " ")[0]
   if $app_hash != "23eac924c7ed14204a7ff3aab732e6260475bcf70967e2f31328571b40a18633" then
     raise("UNRUN_PATTERN", "Rust app test selector changed: libraries/viu/tests/app_mix.rs")
   end
-  $covered = unique(concat($covered, glob_coverage($sources, $rules, $files)))
-  $selector_errors = []
-  for $root in $roots
-    if not starts_with($root, "tools/ci/unrun_tests") then $selector_errors = concat($selector_errors, selectors($root, $sources[$root], $rules)) end
-  end
-  for $file in sort(keys($sources))
-    if ends_with($file, ".rs") and (re_match($file, '(^|/)tests/') or contains($sources[$file], "#[test]")) then
-      $covered = unique(concat($covered, references($file, $sources[$file], $files)))
-    end
-  end
-  $graph = closure($covered, $sources, $files, $rules)
+  $graph = closure(coverage_roots($sources), $sources, $files, $rules)
   $covered = $graph.covered
   $entries = load_data("tools/ci/unrun_tests.conf.mix").entries
-  $errors = unique(concat(concat($selector_errors, $graph.errors), audit($candidates, $covered, $files, $entries)))
+  -- Integrity rule: growth requires an explicit reviewed change to this pin;
+  -- removal requires lowering it in the same PR. Do not regenerate it in CI.
+  $debt_pin = 57
+  $errors = unique(concat(concat($inventory.errors, $graph.errors), audit($candidates, $covered, $files, $entries, $debt_pin)))
   for $file in $candidates
     if contains(args(), "--report") or not contains($covered, $file) then
       print((if contains($covered, $file) then "COVERED " else "DEBT " end) .. $file)

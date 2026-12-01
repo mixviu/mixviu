@@ -4,44 +4,107 @@ fn verify($ok, $name)
   if not $ok then raise("UNRUN_TEST", $name) end
   print("PASS " .. $name)
 end
-$path = "spec/tests/one.mix"
-$files = [$path, "spec/tests/two.mix", "spec/Cargo.toml"]
+$path = "spec/tests/one_test.mix"
+$files = [$path, "spec/tests/two_test.mix", "spec/Cargo.toml"]
 $entry = {path:$path, reason:"not selected", todo:"TODO#one"}
 verify(len($u.audit([$path], [], $files, [])) == 1, "uncovered unlisted fails")
 verify(len($u.audit([$path], [$path], $files, [$entry])) == 1, "covered debt fails")
 verify(len($u.audit([], [], [], [$entry])) == 1, "missing debt fails")
 verify(len($u.audit([$path], [], $files, [$entry])) == 0, "known debt passes")
-verify(deep_eq($u.references("spec/runner.mix", 'run_argv(["mix", "spec/tests/one.mix"])', $files), [$path]), "literal coverage")
-verify(deep_eq($u.references($path, 'run_argv(["mix", "two.mix"])', $files), ["spec/tests/two.mix"]), "transitive relative coverage")
-$graph = $u.closure([$path], {"spec/tests/one.mix": 'run_argv(["mix", "two.mix"])', "spec/tests/two.mix": 'run_argv(["mix", "one.mix"])'}, $files, [])
-verify(contains($graph.covered, "spec/tests/two.mix") and len($graph.covered) == 2, "transitive closure terminates cycles")
-verify(deep_eq($u.references("spec/tests/check.rs", 'include_str!("one.mix")', $files), [$path]), "Rust include coverage")
-verify(deep_eq($u.references("spec/tests/check.rs", 'format!("{}/tests/one.mix", env!("CARGO_MANIFEST_DIR"))', $files), [$path]), "Rust package format coverage")
+verify(deep_eq($u.references("spec/runner.mix", 'run_argv(["mix", "spec/tests/one_test.mix"])', $files), [$path]), "literal coverage")
+verify(deep_eq($u.references($path, 'run_argv(["mix", "two_test.mix"])', $files), ["spec/tests/two_test.mix"]), "transitive relative coverage")
+$graph = $u.closure([$path], {"spec/tests/one_test.mix": 'run_argv(["mix", "two_test.mix"])', "spec/tests/two_test.mix": 'run_argv(["mix", "one_test.mix"])'}, $files, [])
+verify(contains($graph.covered, "spec/tests/two_test.mix") and len($graph.covered) == 2, "transitive closure terminates cycles")
+verify(deep_eq($u.references("spec/tests/check.rs", 'include_str!("one_test.mix")', $files), [$path]), "Rust include coverage")
+verify(deep_eq($u.references("spec/tests/check.rs", 'format!("{}/tests/one_test.mix", env!("CARGO_MANIFEST_DIR"))', $files), [$path]), "Rust package format coverage")
 $rules = [{source:"ci", expression:'glob("tools/ci/*_test.mix")', patterns:["tools/ci/*_test.mix"]}]
 $selected = "tools/ci/unrun_tests_test.mix"
 verify(contains($u.glob_coverage({ci:$rules[0].expression}, $rules, [$selected]), $selected), "glob coverage")
 verify(len($u.selectors("ci", $rules[0].expression, $rules)) == 0, "declared selector agrees")
-$changed = false
-try
-  $u.glob_coverage({ci:"print(1)"}, $rules, [$selected])
-catch $message
-  $changed = contains($message, "selector changed")
-end
-verify($changed, "removed or changed declared selector fails")
-verify(len($u.selectors("ci", 'glob("extra/tests/*.mix")', $rules)) == 1, "new tests directory glob fails")
-verify(len($u.selectors("ci", 'glob("extra/tests/*")', $rules)) == 1, "tests directory wildcard includes Mix candidates")
-verify(len($u.selectors("ci", 'glob("tests/fs_fixtures/*.txt")', $rules)) == 0, "explicit non-Mix fixture suffix ignored")
-verify(len($u.selectors("ci", 'glob("extra/*_test.mix")', $rules)) == 1, "new underscore selector fails")
-verify(len($u.selectors("ci", 'glob("extra/*-test.mix")', $rules)) == 1, "new hyphen selector fails")
-verify(len($u.selectors("ci", $rules[0].expression .. '; glob("extra/*-test.mix")', $rules)) == 1, "second call cannot hide behind declared call")
-verify(len($u.selectors("ci", "glob(\n  \"extra/*-test.mix\"\n)", $rules)) == 1, "multiline selector fails")
-verify(len($u.selectors("ci", 'glob(path_join(dirname(script_path()), "tests/*_test.mix"))', $rules)) == 1, "nested selector fails")
-verify(len($u.selectors("ci", 'glob("tests/paren)_test.mix")', $rules)) == 1, "quoted parenthesis is not call end")
+verify(len($u.selectors("ci", "print(1)", $rules)) >= 1 and len($u.glob_coverage({ci:"print(1)"}, $rules, [$selected])) == 0, "removed or changed declared selector fails without coverage")
+verify(len($u.selectors("ci", 'glob("extra/tests/*.mix")', $rules)) >= 1, "new tests directory glob fails")
+verify(len($u.selectors("ci", 'glob("extra/tests/*")', $rules)) >= 1, "tests directory wildcard includes Mix candidates")
+verify(len($u.selectors("ci", 'glob("tests/fs_fixtures/*.txt")', [])) == 0, "explicit non-Mix fixture suffix ignored")
+verify(len($u.selectors("ci", 'glob("extra/*_test.mix")', $rules)) >= 1, "new underscore selector fails")
+verify(len($u.selectors("ci", 'glob("extra/*-test.mix")', $rules)) >= 1, "new hyphen selector fails")
+verify(len($u.selectors("ci", $rules[0].expression .. '; glob("extra/*-test.mix")', $rules)) >= 1, "second call cannot hide behind declared call")
+verify(len($u.selectors("ci", "glob(\n  \"extra/*-test.mix\"\n)", $rules)) >= 1, "multiline selector fails")
+verify(len($u.selectors("ci", 'glob(path_join(dirname(script_path()), "tests/*_test.mix"))', $rules)) >= 1, "nested selector fails")
+verify(len($u.selectors("ci", 'glob("tests/paren)_test.mix")', $rules)) >= 1, "quoted parenthesis is not call end")
 verify(len($u.selectors("data", 'glob($copy.."/**/*.mix")', $rules)) == 0, "media data glob ignored")
 verify(len($u.selectors("data", read_file("tools/media_bench/episode_support.mix"), $rules)) == 0, "real media helper ignored")
 verify(not $u.candidate("a/tests/fixtures/one.mix", "print(1)"), "fixtures excluded")
 verify(not $u.candidate("a/tests/lib/one.mix", "print(1)"), "libraries excluded")
+verify($u.candidate("a/tests/fixtures/one_test.mix", "print(1)"), "test suffix in fixtures remains a candidate")
+verify($u.candidate("a/tests/lib/one-test.mix", 'require("helper.mix")'), "test suffix in lib remains a candidate")
 verify(not $u.candidate("a/tests/wrapper.mix", '$helper = require("helper.mix")'), "require only wrapper excluded")
 verify(not $u.candidate("a/tests/wrapper.mix", 'require("one.mix"); require("two.mix")'), "semicolon require only wrapper excluded")
 verify($u.candidate("a/tests/check.mix", '$helper = require("helper.mix"); assert(false)'), "require then assertion remains a candidate")
 verify($u.candidate("a/tests/check.mix", "print(1)"), "tests directory included")
+
+verify(len($u.audit([$path], [], $files, [$entry], 0)) == 1, "debt growth fails the pin")
+verify(len($u.audit([], [], $files, [], 1)) == 1, "debt shrink requires lower pin")
+verify(len($u.audit([$path], [], $files, [$entry], 1)) == 0, "matching debt pin passes")
+verify(contains(join($u.audit([$path], [], $files, [$entry,$entry]), "\n"), "duplicate debt:"), "duplicate debt fails")
+$hidden_link = $u.tracked_inventory("120000 abc 0\ttests/fixtures/hidden-test.mix\0")
+verify(len($hidden_link.errors) == 1 and len($hidden_link.files) == 0, "fixture location cannot hide a test symlink")
+verify(len($u.literals("\"bad_test.mix'")) == 0, "mismatched quotes ignored")
+verify(deep_eq($u.literals('"{}/one_test.mix" "a{}/one_test.mix"'), ["one_test.mix","a{}/one_test.mix"]), "format prefix stripped only at literal start")
+verify(len($u.references("spec/runner.mix", '"plain.mix"', ["spec/plain.mix"])) == 0, "bare non-test name does not bind")
+$harness = 'format!("tests/scripts/{}", name); run_test_script("plain.mix")'
+verify(contains($u.references("spec/tests/integration.rs", $harness, ["spec/Cargo.toml","spec/tests/scripts/plain.mix"]), "spec/tests/scripts/plain.mix"), "explicit Rust integration harness still binds")
+verify(len($u.references("spec/tests/integration.rs", 'format!("tests/scripts/{}", name); let unused = "plain.mix";', ["spec/Cargo.toml","spec/tests/scripts/plain.mix"])) == 0, "integration data literal is not a harness call")
+verify(len($u.references("spec/tests/integration.rs", 'format!("tests/scripts/{}", name); // run_test_script("plain.mix")', ["spec/Cargo.toml","spec/tests/scripts/plain.mix"])) == 0, "commented integration call cannot cover")
+for $comment in ['// "one_test.mix"', 'let x = 1; // "one_test.mix"', '/* "one_test.mix" */', '/* outer /* "one_test.mix" */ end */']
+  verify(len($u.references("spec/tests/check.rs", $comment, $files)) == 0, "Rust comment cannot cover: " .. $comment)
+end
+for $comment in ["// #[test]\n", "let x = 1; // #[test]\n", "/* #[test] */\n"]
+  verify(not $u.rust_test_source("spec/src/helper.rs", $comment .. 'let x = "one_test.mix";'), "commented Rust marker is not a seed")
+end
+verify($u.rust_test_source("spec/src/check.rs", "#[test]\nfn check() {}"), "real Rust marker is a seed")
+verify(contains($u.strip_comments("let x: &'static str = \"// keep\"; /* remove */", true), '"// keep"'), "Rust lifetime and quoted comment preserved")
+verify(contains($u.strip_comments('let x = r#"/* keep */ // keep"#; // remove', true), 'r#"/* keep */ // keep"#'), "Rust raw string comment text preserved")
+$escaped = $u.strip_comments('let s = "a\"//keep"; // remove', true)
+verify(contains($escaped, '//keep') and not contains($escaped, "remove"), "escaped quote keeps string comment text only")
+$char_quote = $u.strip_comments("let c = '\"'; // remove", true)
+verify(contains($char_quote, "'\"'") and not contains($char_quote,"remove"), "Rust quote character does not start a string")
+verify(not contains($u.strip_comments('let c = \'/\'; /* remove */ let s = "keep";', true), "remove"), "Rust character literal before block comment")
+verify(len($u.references("spec/runner.mix", 'print(1) -- "spec/tests/one_test.mix"', $files)) == 0, "trailing Mix comment cannot cover")
+verify(len($u.references("spec/runner.mix", '# "spec/tests/one_test.mix"', $files)) == 0, "hash Mix comment cannot cover")
+
+$sources = {"tools/ci.mix":"print(1)", "tools/ci/debt_test.mix":'"spec/tests/one_test.mix"', "spec/tests/one_test.mix":"print(1)"}
+$graph = $u.closure($u.coverage_roots($sources), $sources, concat($files,["tools/ci.mix","tools/ci/debt_test.mix"]), [])
+verify(not contains($graph.covered, $path), "uninvoked debt script never seeds coverage")
+$sources["tools/ci.mix"] = 'run_step(["mix", "tools/ci/debt_test.mix"])'
+$graph = $u.closure($u.coverage_roots($sources), $sources, concat($files,["tools/ci.mix","tools/ci/debt_test.mix"]), [])
+verify(contains($graph.covered, $path), "invoked CI script follows the same closure")
+
+$temp = trim(run_argv_must(["mktemp","-d"]))
+try
+  $expr = 'glob("apps/term/*-test.mix")'
+  $fixture = join(map(split(read_file("tools/ci.mix"), "\n"), fn($line) = if contains($line,$expr) then "-- " .. $line else $line end), "\n")
+  write_file($temp .. "/ci.mix", $fixture)
+  $term = "apps/term/core-test.mix"
+  $rule = {source:"tools/ci.mix",expression:$expr,patterns:["apps/term/*-test.mix"]}
+  $copy = {"tools/ci.mix":read_file($temp .. "/ci.mix")}
+  $graph = $u.closure(["tools/ci.mix"], $copy, ["tools/ci.mix",$term], [$rule])
+  verify(not contains($graph.covered, $term) and len($graph.errors) > 0, "commenting term selector in ci fixture removes coverage")
+  $copy["tools/ci.mix"] = "# " .. $expr
+  verify(len($u.glob_coverage($copy, [$rule], [$term])) == 0, "hash-commented selector removes coverage")
+  $copy["tools/ci.mix"] = "print(1)"
+  $copy["unrun.mix"] = $expr
+  $rule.source = "unrun.mix"
+  $graph = $u.closure(["tools/ci.mix"], $copy, ["tools/ci.mix","unrun.mix",$term], [$rule])
+  verify(not contains($graph.covered, $term), "unreachable declared selector never expands")
+  run_argv_must(["git","-C",$temp,"init","-q"])
+  run_argv_must(["ln","-s","/dev/zero",$temp .. "/hidden_test.mix"])
+  run_argv_must(["ln","-s","/dev/zero",$temp .. "/helper.mix"])
+  write_file($temp .. "/regular.mix", "print(1)")
+  run_argv_must(["git","-C",$temp,"add","hidden_test.mix","helper.mix","regular.mix"])
+  $inv = $u.tracked_inventory(run_argv_must(["git","-C",$temp,"ls-files","-s","-z"]))
+  verify(deep_eq($inv.files,["regular.mix"]) and len($inv.symlinks) == 2, "tracked symlinks reported and excluded from reads")
+  verify(len($inv.errors) == 1 and contains($inv.errors[0],"hidden_test.mix"), "test-shaped symlink is unrunnable")
+  verify(len(keys($u.read_sources($inv.files,$temp))) == 1, "external endless symlink target is never opened")
+finally
+  run_argv_must(["rm","-rf",$temp])
+end
