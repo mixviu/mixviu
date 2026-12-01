@@ -536,6 +536,24 @@ mod tests {
         observer_forward.abort();
     }
 
+    #[test]
+    fn native_output_leaf_and_row_events_update_percentage_geometry() {
+        let mut state = State::new();
+        state.outputs = json!({"o_z":{"name":"z","default":true,"width":1920,"height":1080}});
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.left.enabled", json!(true)),
+            ("shell.panels.left.width_pct", json!(40)),
+        ])).unwrap();
+        let shared = Arc::new(Mutex::new(state));
+        assert_eq!(shared.lock().unwrap().requested_px("z", "left"), Some(768.0));
+        topic(&shared, "comp", "comp.props.changed", &json!({"path":"outputs.o_z.width","new":2400}));
+        assert_eq!(shared.lock().unwrap().requested_px("z", "left"), Some(960.0));
+        topic(&shared, "comp", "comp.props.changed", &json!({"path":"outputs.o_z","new":null}));
+        assert!(shared.lock().unwrap().resolve_output(Some("z")).is_none());
+        topic(&shared, "comp", "comp.props.changed", &json!({"path":"outputs.o_z","new":{"name":"z","default":true,"width":1920,"height":1080}}));
+        assert_eq!(shared.lock().unwrap().requested_px("z", "left"), Some(768.0));
+    }
+
     fn state() -> State {
         let mut state = State::new();
         state.outputs =

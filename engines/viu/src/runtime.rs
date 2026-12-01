@@ -1129,11 +1129,25 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         return;
     }
     if topic == format!("{comp}.props.changed") {
-        if body["path"] == "outputs" {
+        let Some(path) = body["path"].as_str() else { return; };
+        if path == "outputs" {
             shared.outputs = body["new"].clone();
-            shared.observe_panels();
-            shared.wake();
+        } else if let Some(rest) = path.strip_prefix("outputs.") {
+            if rest.contains('.') {
+                let pointer = format!("/{}", rest.replace('.', "/"));
+                let Some(slot) = shared.outputs.pointer_mut(&pointer) else { return; };
+                *slot = body["new"].clone();
+            } else {
+                if !shared.outputs.is_object() { shared.outputs = json!({}); }
+                let rows = shared.outputs.as_object_mut().unwrap();
+                if body["new"].is_null() { rows.remove(rest); }
+                else { rows.insert(rest.into(), body["new"].clone()); }
+            }
+        } else {
+            return;
         }
+        shared.observe_panels();
+        shared.wake();
         return;
     }
     if topic == format!("{comp}.corner.input") {
