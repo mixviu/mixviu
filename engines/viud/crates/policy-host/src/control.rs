@@ -1824,9 +1824,6 @@ fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
                 origin == ActivationOrigin::Operator,
             );
         }
-        if origin == ActivationOrigin::Operator {
-            lp.inner.comp.panels.user_focus_serial = Some(SERIAL_COUNTER.next_serial());
-        }
         lp.inner.request_activation(window, origin);
     }
 }

@@ -334,6 +334,7 @@ impl CompState {
                 let parent = parent.and_then(|parent| self.registry.id_for_handle(&parent));
                 match self.registry.take_role(handle, role, parent) {
                     Ok((id, _)) => {
+                        self.end_panel_authority(id);
                         self.touched();
                         self.placed.remove(&id);
                         self.presentation.forget(id);
@@ -549,7 +550,15 @@ impl CompState {
         self.content = self.content.wrapping_add(1);
     }
 
+    fn end_panel_authority(&mut self, id: SurfaceId) {
+        self.panels.input_authority.remove(&id);
+        if self.focused == Some(id) && self.panels.keyboard_returns.contains_key(&id) {
+            self.panels.ended_focus = Some(id);
+        }
+    }
+
     fn forget(&mut self, id: SurfaceId) {
+        self.end_panel_authority(id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
         self.fullscreen.forget(id);
@@ -585,6 +594,7 @@ impl CompState {
     /// The mapped flag, stamping the workspace on the false→true edge.
     /// Returns whether it changed.
     fn set_mapped(&mut self, id: SurfaceId, mapped: bool) -> bool {
+        if !mapped { self.end_panel_authority(id); }
         let was_mapped = self.registry.get(id).is_some_and(|record| record.mapped());
         let changed = self.registry.set_mapped(id, mapped).unwrap_or(false);
         if changed {

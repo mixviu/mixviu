@@ -121,12 +121,16 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         owner.state.keyboard_enters > before,
         "native grant never reached layer"
     );
+    // A grant is one-shot, even while this layer still has keyboard focus.
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         true,
         "release did not restore displaced window"
     );
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     bus.call_rc("comp.panel.focus", args(json!({"acquire":true})), 10);
     let mut unknown = args(json!({"acquire":true}));
     unknown["edge"] = json!("right");
@@ -166,6 +170,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         true
     );
+    hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     let top_row = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
@@ -202,8 +207,14 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     // Change visibility before focus settlement: release must check its saved target.
     control.send(b"W").unwrap();
-    control.recv(&mut ack).unwrap();
-    assert_eq!(ack, *b"W");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let row = bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner]);
+        if row["workspace"] == 2 { break; }
+        assert!(Instant::now() < deadline, "hidden workspace was not applied: {row}");
+        pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+        thread::sleep(Duration::from_millis(20));
+    }
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
     let hidden_enters = prior.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);

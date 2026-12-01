@@ -116,9 +116,11 @@ pub fn install(
                 #[cfg(feature = "test-support")]
                 b'W' => {
                     let comp = &mut state.inner.comp;
-                    let returns = comp.panels.keyboard_returns.values();
-                    let prior = *returns.flatten().next().unwrap();
+                    let mut returns = comp.panels.keyboard_returns.values();
+                    let prior = returns.find_map(|(_, prior)| *prior).unwrap();
                     comp.registry.set_workspace(prior, 2).unwrap();
+                    // The focus fixture observes applied state; no lossy ack wait.
+                    return Ok(PostAction::Continue);
                 }
                 b'H' => {
                     let _ = socket.send(&[seat.borrow().handovers]);

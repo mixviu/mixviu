@@ -348,7 +348,7 @@ fn input_event<I: InputBackend>(
         if !keyboard.is_grabbed()
             && let Some(surface) = keyboard.current_focus()
         {
-            world::comp::panels::note_input(&surface, serial);
+            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
         keyboard.input_forward(
             &mut _loop.state,
@@ -432,7 +432,7 @@ fn inject_key_event(
         if !keyboard.is_grabbed()
             && let Some(surface) = keyboard.current_focus()
         {
-            world::comp::panels::note_input(&surface, serial);
+            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
     }
 }
