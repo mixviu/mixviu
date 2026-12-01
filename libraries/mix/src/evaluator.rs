@@ -13921,7 +13921,8 @@ impl Evaluator {
                                     .checked_add(std::time::Duration::from_secs(86400))
                                     .unwrap_or(deadline)
                                     .min(deadline);
-                                match tokio::time::timeout_at(interval, queue.next(Some(arg))).await {
+                                match tokio::time::timeout_at(interval, queue.next(Some(arg))).await
+                                {
                                     Ok(ev) => break Some(ev?),
                                     Err(_) if interval == deadline => break None,
                                     Err(_) => continue,
