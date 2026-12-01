@@ -239,6 +239,18 @@ Before shipping revision 2, demonstrate that every supported desk profile in the
 private deployment inventory (all five profiles, including the fallback) has
 been opened headlessly at format 6/revision 1 with PR A's gold, or enforce this
 through a gold_ship precheck. Installing a binary alone does not open a profile.
+Use `settingsd status --root /home/user/profile --instance example --profile
+default --json` with the bridge binary to prove readiness without opening the
+profile. It reports `binary` versions, `primary` and `backup` records (presence,
+versions, identity, `content_check`, `can_open`, and any error), and a top-level
+`verdict` for the primary. Exit codes are **0 ready**, **2 needs_open** (migration
+on open), **3 fenced** (unsupported or invalid), **4 missing**; invocation or
+directory access errors exit 1. Legacy unsealed version fields are null.
+A missing primary stays missing even with a valid backup. Each record's
+`can_open` describes its contents independently, without writer availability or
+recovery; an invalid primary is fenced rather than promising backup recovery.
+Status takes no lock and writes no files, evidence, receipts or migrations.
+These are sequential observations, so stop writers for a stable bridge precheck.
 Do not ship revision 2 until the separate client equality gates have landed.
 
 The bridge gold must contain an authority binary which recognises revision-2

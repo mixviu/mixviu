@@ -42,6 +42,14 @@ impl Profile {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect without opening or changing files. Exit: ready=0,
+    /// needs_open=2, fenced=3, missing=4 (other errors=1).
+    Status {
+        #[command(flatten)]
+        profile: Profile,
+        #[arg(long)]
+        json: bool,
+    },
     /// Explicitly create a new profile. Never overwrites existing state.
     Init(Profile),
     /// Validate session state; creation requires explicit installer permission.
@@ -111,6 +119,16 @@ pub fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .try_init();
     match Cli::parse().command {
+        Command::Status { profile, json } => {
+            let (root, binding) = profile.resolve()?;
+            let report = crate::store::status::inspect(&root, &binding)?;
+            if json {
+                println!("{report}");
+            } else {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
+            std::process::exit(crate::store::status::exit_code(&report));
+        }
         Command::Init(profile) => {
             let (root, binding) = profile.resolve()?;
             let (_store, accepted) =
