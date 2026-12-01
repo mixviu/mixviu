@@ -1,5 +1,7 @@
 -- Temporary CBC diagnostic driver; removed after diagnosis.
-$r = run_argv(["cargo", "build", "-p", "mixd", "-p", "mix"], {stdout: "inherit", stderr: "inherit", timeout: 1800})
+$r = run_argv(["cargo", "build", "--locked", "-p", "mixd"], {stdout: "inherit", stderr: "inherit", timeout: 1800})
+if not $r.ok then exit($r.exit_code) end
+$r = run_argv(["cargo", "build", "--locked", "-p", "mix"], {stdout: "inherit", stderr: "inherit", timeout: 1800})
 if not $r.ok then exit($r.exit_code) end
 $mix = realpath("target/debug/mix")
 $noded = realpath("target/debug/mixd")
