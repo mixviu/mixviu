@@ -135,7 +135,11 @@ pub fn dispatch(
             },
         );
         let delivered = pointer.current_focus();
-        if user_serial.is_some() && !hand && delivered != prev_focus && let Some(surface) = delivered {
+        if user_serial.is_some()
+            && !hand
+            && delivered != prev_focus
+            && let Some(surface) = delivered
+        {
             world::comp::panels::note_input(&surface, serial);
         }
     }

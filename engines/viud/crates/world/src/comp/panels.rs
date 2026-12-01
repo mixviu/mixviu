@@ -66,14 +66,23 @@ pub fn note_input(surface: &WlSurface, serial: Serial) {
         if states.role != Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE) {
             return;
         }
-        states.data_map.insert_if_missing(|| PanelInput(Cell::new(None)));
-        states.data_map.get::<PanelInput>().unwrap().0.set(Some(serial));
+        states
+            .data_map
+            .insert_if_missing(|| PanelInput(Cell::new(None)));
+        states
+            .data_map
+            .get::<PanelInput>()
+            .unwrap()
+            .0
+            .set(Some(serial));
     });
 }
 
 pub fn input_is_current(surface: &WlSurface, focus: Option<Serial>) -> bool {
     with_states(surface, |states| {
-        states.data_map.get::<PanelInput>()
+        states
+            .data_map
+            .get::<PanelInput>()
             .and_then(|input| input.0.get())
             .is_some_and(|input| focus.is_none_or(|focus| input >= focus))
     })

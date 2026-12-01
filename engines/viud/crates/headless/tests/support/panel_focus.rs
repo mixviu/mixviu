@@ -47,7 +47,10 @@ impl Reporter {
             assert!(output.status.success(), "{output:?}");
             let text = String::from_utf8_lossy(&output.stdout);
             let reply: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-            assert!(reply["rc"].as_i64().is_some(), "malformed rc reply: {reply}");
+            assert!(
+                reply["rc"].as_i64().is_some(),
+                "malformed rc reply: {reply}"
+            );
             if reply["rc"] == 0 {
                 let forwarded: Value = match &reply["body"] {
                     Value::String(s) => serde_json::from_str(s).unwrap(),
@@ -64,7 +67,10 @@ impl Reporter {
 
 fn hover_panel(bus: &Bus, bottom: bool) {
     for (x, y) in [(600, 100), if bottom { (200, 700) } else { (20, 200) }] {
-        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":x,"y":y}));
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":x,"y":y}),
+        );
     }
 }
 
@@ -122,7 +128,8 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
-        true, "release did not restore displaced window"
+        true,
+        "release did not restore displaced window"
     );
     bus.call_rc("comp.panel.focus", args(json!({"acquire":true})), 10);
     let mut unknown = args(json!({"acquire":true}));
@@ -170,7 +177,11 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         json!({"seat":"human","window":{"id":top_row["id"],"generation":top_row["generation"]},"button":"left","action":"click","raise":false}),
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
-    assert_eq!(bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner])["focused"], true, "stale panel request stole keyboard");
+    assert_eq!(
+        bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner])["focused"],
+        true,
+        "stale panel request stole keyboard"
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
         bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner])["focused"],
@@ -194,7 +205,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let hidden_enters = prior.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
-    assert_eq!(prior.state.keyboard_enters, hidden_enters, "keyboard entered hidden return target");
+    assert_eq!(
+        prior.state.keyboard_enters, hidden_enters,
+        "keyboard entered hidden return target"
+    );
     assert_eq!(
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         false,
@@ -223,7 +237,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         true
     );
     // A reporter cannot use another client's namespace as its layer.
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":20,"y":200}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":20,"y":200}),
+    );
     let (other_surface, other_role) = top.layer("viu-panel-left", Layer::Top, 0xff213243);
     other_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     other_surface.commit();

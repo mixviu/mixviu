@@ -50,13 +50,8 @@ pub fn retarget_stationary(lp: &mut world::state::Loop) -> bool {
     let location = pointer.current_location();
     let time = world::seat::event_time_ms();
     native_motion::dispatch::dispatch(
-        lp,
-        time,
-        None, // Geometry reconciliation is not a user input event.
-        pointer,
-        location,
-        None,
-        false,
+        lp, time, None, // Geometry reconciliation is not a user input event.
+        pointer, location, None, false,
     );
     true
 }
