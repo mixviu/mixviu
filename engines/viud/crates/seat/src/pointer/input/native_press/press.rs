@@ -292,9 +292,7 @@ pub fn apply_focus(
     // swallowed the click first, so those still own the keyboard while active.
     let focus_surface = exclusive_layer(_loop).or(focus_surface);
 
-    if keyboard.current_focus() != focus_surface {
-        _loop.inner.comp.panels.user_focus_serial = Some(serial);
-    }
+    _loop.inner.comp.panels.user_focus_serial = Some(serial);
     keyboard.set_focus(&mut _loop.state, focus_surface, serial);
 
     let ui_focus = match hit {

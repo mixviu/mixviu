@@ -542,6 +542,10 @@ fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
                     && r.uuid()
                         .is_some_and(|uuid| lp.inner.drawable_order().contains(&uuid))
             })
+                && crate::control::window_of(lp, *prior).is_some_and(|window| {
+                    crate::control::drawn(lp, &window)
+                        && !lp.inner.host_space().state.outputs_for_element(&window).is_empty()
+                })
         })
         .and_then(|prior| surface_of(lp, prior))
         .or_else(|| world::comp::latch::fallback(lp));

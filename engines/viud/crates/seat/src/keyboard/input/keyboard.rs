@@ -365,6 +365,15 @@ fn input_event<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, s
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
     let serial = SERIAL_COUNTER.next_serial();
+    let keyboard = _loop.state.seat.seat.get_keyboard();
+    let before = keyboard.as_ref().and_then(|keyboard| keyboard.current_focus());
+    inject_key_event(_loop, key_code, pressed, time, serial);
+    if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
+        _loop.inner.comp.panels.user_focus_serial = Some(serial);
+    }
+}
+
+fn inject_key_event(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32, serial: smithay::utils::Serial) {
     let key_state = if pressed {
         KeyState::Pressed
     } else {
