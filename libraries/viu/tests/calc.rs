@@ -76,5 +76,9 @@ fn calculator_real_handlers_scene_and_keyboard() {
         assert!(view.geometry["key-0"].width() > view.geometry["key-equals"].width() * 1.8);
         assert!(view.geometry["key-7"].height() >= 50.);
         assert!(view.geometry["key-equals"].bottom() <= 520.);
+        let position = view.geometry["key-7"].center();
+        let mut events = Vec::new();
+        let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380., 520.))), events: vec![egui::Event::PointerMoved(position), egui::Event::PointerButton { pos: position, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }], ..Default::default() }, |ui| { events.extend(view.show(ui)); });
+        assert!(events.iter().any(|event| event.command == "calc.key" && event.body["node"] == "key-7"), "native pointer press must route to the calculator key");
     }
 }
