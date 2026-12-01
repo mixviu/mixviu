@@ -42,13 +42,13 @@ pub(super) const KEYS: &[K] = &[
     k(
         "shell.panels.<panel>.enabled",
         Bool,
-        D::ByCapture(&[("top", D::Bool(false)), ("bottom", D::Bool(true))]),
+        D::ByCapture(&[("top", D::Bool(false)), ("bottom", D::Bool(true)), ("left", D::Bool(false)), ("right", D::Bool(false))]),
     )
     .constraints(&["panel_edges"]),
     k(
         "shell.panels.<panel>.edge",
         Enum(&["top", "bottom", "left", "right"]),
-        D::ByCapture(&[("top", D::Text("top")), ("bottom", D::Text("bottom"))]),
+        D::ByCapture(&[("top", D::Text("top")), ("bottom", D::Text("bottom")), ("left", D::Text("left")), ("right", D::Text("right"))]),
     )
     .constraints(&["panel_edges"]),
     k(
@@ -75,6 +75,9 @@ pub(super) const KEYS: &[K] = &[
         OneOf(PANEL_THICKNESS_STEPS),
         D::ByCapture(&[("top", D::Int(32)), ("bottom", D::Int(40))]),
     ),
+    // The live host seeds 440 px: round(440 / 1920 * 100) = 23%.
+    k("shell.panels.left.width_pct", Int { min: 5, max: 50, step: 1 }, D::Int(23)),
+    k("shell.panels.right.width_pct", Int { min: 5, max: 50, step: 1 }, D::Int(23)),
     k(
         "shell.panels.<panel>.opacity",
         Number {

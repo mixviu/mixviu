@@ -8,6 +8,8 @@ use super::{Reader, View};
 pub struct Panels {
     pub top: Panel,
     pub bottom: Panel,
+    pub left: Panel,
+    pub right: Panel,
 }
 
 impl Panels {
@@ -16,6 +18,8 @@ impl Panels {
         match id {
             "top" => Some(&self.top),
             "bottom" => Some(&self.bottom),
+            "left" => Some(&self.left),
+            "right" => Some(&self.right),
             _ => None,
         }
     }
@@ -38,6 +42,8 @@ pub struct Panel {
     pub appearance: String,
     /// One of 32, 40, 56, 64, 80 pixels.
     pub thickness: u32,
+    /// Side records request integer percentages of output logical width.
+    pub width_pct: Option<u32>,
     pub opacity: f64,
     pub applets: Applets,
 }
@@ -68,6 +74,7 @@ fn panel(r: &Reader, id: &str) -> Panel {
         extend: r.bool(&key("extend")),
         appearance: r.text(&key("appearance")),
         thickness: r.uint(&key("thickness")),
+        width_pct: matches!(id, "left" | "right").then(|| r.uint(&key("width_pct"))),
         opacity: r.number(&key("opacity")),
         applets: Applets {
             start: applets("start"),
@@ -82,6 +89,8 @@ impl View for Panels {
         Self {
             top: panel(r, "top"),
             bottom: panel(r, "bottom"),
+            left: panel(r, "left"),
+            right: panel(r, "right"),
         }
     }
 }

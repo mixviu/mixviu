@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 4;
+pub const REGISTRY_VERSION: u32 = 5;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
@@ -448,7 +448,7 @@ pub fn keys() -> &'static [KeyDef] {
 }
 
 /// The panel ids.
-pub const PANELS: &[&str] = &["top", "bottom"];
+pub const PANELS: &[&str] = &["top", "bottom", "left", "right"];
 /// The `apps_default.<category>` names.
 pub const CATEGORIES: &[&str] = &[
     "web",
@@ -468,7 +468,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "<connector>",
         "a DRM connector: 1-32 ASCII letters, digits or -",
     ),
-    ("<panel>", "top or bottom"),
+    ("<panel>", "top, bottom, left or right"),
     ("<tablet>", "a scoped identifier"),
     ("<app>", "a scoped identifier"),
     ("<name>", "a scoped identifier"),

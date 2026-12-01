@@ -43,6 +43,40 @@ pub struct Entry {
 pub fn declared() -> Vec<Transition> {
     vec![
         Transition {
+            from: 4,
+            defaults: [
+                    "shell.panels.left.enabled",
+                    "shell.panels.left.edge",
+                    "shell.panels.left.mode",
+                    "shell.panels.left.autohide",
+                    "shell.panels.left.output",
+                    "shell.panels.left.gap",
+                    "shell.panels.left.extend",
+                    "shell.panels.left.appearance",
+                    "shell.panels.left.opacity",
+                    "shell.panels.left.pages",
+                    "shell.panels.left.width_pct",
+                    "shell.panels.right.enabled",
+                    "shell.panels.right.edge",
+                    "shell.panels.right.mode",
+                    "shell.panels.right.autohide",
+                    "shell.panels.right.output",
+                    "shell.panels.right.gap",
+                    "shell.panels.right.extend",
+                    "shell.panels.right.appearance",
+                    "shell.panels.right.opacity",
+                    "shell.panels.right.pages",
+                    "shell.panels.right.width_pct",
+            ].into_iter().map(|key| DefaultChange {
+                key,
+                old: Value::Null,
+                new: super::effective(&Values::new(), key).expect("side default"),
+                policy: Policy::Adopt,
+            }).collect(),
+            remaps: vec![],
+            retired: vec![],
+        },
+        Transition {
             from: 2,
             defaults: vec![DefaultChange {
                 key: "window.decorations",

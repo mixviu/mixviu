@@ -110,7 +110,7 @@ impl State {
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
             "width_px":p.settled_thickness_px,
-            "requested_px":owner.map(|r| r.preference.thickness()),"fitted_px":null,
+            "requested_px":self.requested_px(&output, edge).or_else(|| owner.map(|r| r.preference.thickness())),"fitted_px":null,
             "presented_px":p.thickness_px,"reserved_px":p.exclusive_zone_px,
             "max_thickness_px":null})
     }

@@ -61,6 +61,15 @@ struct State {
     bus_wake: Arc<tokio::sync::Notify>,
 }
 impl State {
+    fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
+        let row = self.outputs.as_object()?.values().find(|r| r["name"] == output)?;
+        edges::LogicalSize::new(row["width"].as_f64()? as f32, row["height"].as_f64()? as f32).ok()
+    }
+
+    fn requested_px(&self, output: &str, edge: &str) -> Option<f32> {
+        let record = self.preferences.record(shell_edge(edge)?)?;
+        Some(record.preference.requested_px(self.output_geometry(output)?))
+    }
     fn new() -> Self {
         use settings::view::View;
         Self {
@@ -113,7 +122,7 @@ impl State {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
-        let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
+        let thickness = pref.map(|p| p.requested_px(edges::LogicalSize::new(1920.0, 1080.0).unwrap())).unwrap_or_else(|| {
             if edge == "left" || edge == "right" {
                 440.0
             } else {
@@ -249,8 +258,11 @@ impl LayerProgram for Program {
             size.1 = info.height as f32;
         }
         let now = state.started.elapsed();
+        let requested = state.requested_px(output, &self.edge);
         let model = state.panel(output, &self.edge);
-        if model.snapshot().thickness_px < minimum {
+        if let Some(requested) = requested {
+            let _ = model.restore_thickness(requested.max(minimum));
+        } else if model.snapshot().thickness_px < minimum {
             let _ = model.restore_thickness(minimum);
         }
         let before = model.snapshot().mode;
@@ -930,15 +942,6 @@ async fn worker_connected(
                 let mut shared = state.lock().unwrap();
                 if let Ok(preferences) = preferences {
                     let now = shared.started.elapsed();
-                    for ((_, edge), panel) in &mut shared.panels {
-                        if let Some(edge) = shell_edge(edge) {
-                            if let Some(record) = preferences.record(edge) {
-                                let _ = panel.restore_thickness(record.preference.thickness());
-                                // Appearance-only updates never undo a user's live mode.
-                                // Settings changes remain the owner's accepted request.
-                            }
-                        }
-                    }
                     if shared.preferences.values() != preferences.values() {
                         for ((_, edge), panel) in &mut shared.panels {
                             if let Some(record) =
@@ -1108,6 +1111,7 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         if body["path"] == "outputs" {
             shared.outputs = body["new"].clone();
             shared.observe_panels();
+            shared.wake();
         }
         return;
     }
