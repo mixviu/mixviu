@@ -909,11 +909,7 @@ async fn cancel_queue(
             None => serde_json::from_value(args)?,
         };
         // The broker strips `from` on anonymous administrative CLI calls.
-        let actor = if cmd.from.is_empty() {
-            "anonymous-bus-peer"
-        } else {
-            &cmd.from
-        };
+        let actor = "anonymous-bus-peer";
         crate::smtp::queue::cancel(db, mailstore, request.id, actor).await
     }
     .await;

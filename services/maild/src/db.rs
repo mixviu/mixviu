@@ -239,12 +239,19 @@ impl Db {
             "#)?;
             if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN recipient_domain TEXT", [])
                 && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
-            let recipients = conn.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE recipient_domain IS NULL AND status IN ('queued','deferred')")?
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;
+            let tx = conn.transaction()?;
+            let migrated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue_migrations WHERE name='pending_domains_v2')",[],|r|r.get(0))?;
+            if !migrated {
+            let recipients = tx.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE status IN ('queued','deferred')")?
                 .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             for (id,recipient) in recipients {
-                let domain = recipient.rsplit_once('@').and_then(|(_,d)|crate::smtp::envelope::dns_domain(d));
-                conn.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",rusqlite::params![id,domain])?;
+                let domain = crate::smtp::queue::recipient_domain(&recipient);
+                tx.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",rusqlite::params![id,domain])?;
             }
+            tx.execute("INSERT INTO smtp_queue_migrations(name) VALUES('pending_domains_v2')",[])?;
+            }
+            tx.commit()?;
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_delivery_pending_domain ON smtp_delivery(queue_id,status,recipient_domain)")?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
@@ -627,6 +634,7 @@ mod queue_migration_tests {
             conn.execute_batch("INSERT INTO smtp_queue(id,from_addr,to_addrs) VALUES(42,'sender@example.org','[\"remote@example.net\"]'); PRAGMA user_version=999;")?;
         }
         db.migrate().await?;
+        db.conn.lock().unwrap().execute_batch("CREATE TRIGGER no_repeat_domain_backfill BEFORE UPDATE OF recipient_domain ON smtp_delivery BEGIN SELECT RAISE(ABORT,'backfill repeated'); END;")?;
         db.migrate().await?;
         let conn = db.conn.lock().unwrap();
         assert_eq!(

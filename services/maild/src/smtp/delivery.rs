@@ -398,7 +398,8 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
             queue::mark_delivered(&state.db.conn, entry.id).await?;
             continue;
         }
-        if let Some(account_id) = entry.local_account_id {
+        let local_pending = queue::pending_local(&state.db.conn,entry.id).await?;
+        if let Some(account_id) = entry.local_account_id.filter(|_| !local_pending.is_empty()) {
             let result = match entry.blob_hash {
                 Some(hash) => match db::account::get_by_id(&state.db.conn, account_id).await? {
                     Some(_) => {
@@ -408,7 +409,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             account_id,
                             hash,
                             &entry.from_addr,
-                            entry.to_addrs.first().map(String::as_str).unwrap_or(""),
+                            &local_pending[0],
                         )
                         .await
                     }
@@ -428,30 +429,33 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                         "250 2.0.0 Local delivery completed",
                     )
                     .await?;
-                    queue::mark_delivered(&state.db.conn, entry.id).await?;
+                    if queue::pending(&state.db.conn,entry.id).await?.is_empty() {
+                        queue::mark_delivered(&state.db.conn, entry.id).await?;
+                    }
                     delivered += 1;
                 }
                 Err(error) if is_permanent(&error) || entry.attempts >= 9 => {
-                    queue::mark_permanent_failure(&state.db.conn, entry.id, &error.to_string())
-                        .await?;
-                    if let Err(bounce_error) = generate_bounce(
+                    generate_bounce(
                         state,
                         &entry.from_addr,
-                        &entry.to_addrs,
+                        &local_pending,
                         &error.to_string(),
                     )
-                    .await
-                    {
-                        tracing::error!(error=%bounce_error,"Failed to generate local retry exhaustion bounce");
+                    .await?;
+                    queue::local_result(&state.db.conn,entry.id,"bounced",&error.to_string()).await?;
+                    if queue::pending(&state.db.conn,entry.id).await?.is_empty() {
+                        queue::mark_delivered(&state.db.conn,entry.id).await?;
                     }
                 }
                 Err(error) => {
-                    queue::mark_failed(
+                    queue::local_result(
                         &state.db.conn,
                         entry.id,
+                        "deferred",
                         &format!("451 4.3.0 Local delivery deferred: {error}"),
                     )
                     .await?;
+                    queue::retry_pending(&state.db.conn,entry.id).await?;
                 }
             }
             continue;
@@ -464,6 +468,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                 let domain = recipient.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
                 match outbound_policy(&state.domains_runtime, true, domain).await {
                     Err(error) if is_permanent(&error) => {
+                        generate_bounce(state, &entry.from_addr, std::slice::from_ref(&recipient), &error.to_string()).await?;
                         queue::recipient_result(
                             &state.db.conn,
                             entry.id,
@@ -472,8 +477,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             &error.to_string(),
                         )
                         .await?;
-                        generate_bounce(state, &entry.from_addr, &[recipient], &error.to_string())
-                            .await?;
                     }
                     Err(error) => return Err(error),
                     Ok(()) => {}
@@ -654,6 +657,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                                 crate::maillog::sanitize(&e.to_string()),
                             );
                         }
+                        generate_bounce(state, &entry.from_addr, std::slice::from_ref(recipient), &e.to_string()).await?;
                         queue::recipient_result(
                             &state.db.conn,
                             entry.id,
@@ -663,17 +667,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                         )
                         .await?;
 
-                        // Generate and deliver bounce to sender
-                        if let Err(be) = generate_bounce(
-                            state,
-                            &entry.from_addr,
-                            std::slice::from_ref(recipient),
-                            &e.to_string(),
-                        )
-                        .await
-                        {
-                            tracing::warn!(error = %be, "Failed to generate bounce");
-                        }
+
                     } else {
                         queue::recipient_result(
                             &state.db.conn,
@@ -1756,6 +1750,25 @@ mod effective_host_tests {
         ));
         outbound_policy(&rt, true, "[192.0.2.1]").await.unwrap();
         assert!(outbound_policy(&rt, false, "[192.0.2.1]").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lane_c_domain_registration_is_canonical_and_list_is_complete() {
+        let rt = build_runtime();
+        for invalid in ["bücher.example.org", "EXAMPLE.ORG"] {
+            let result = rt.set(
+                RecordKey::collection(crate::props::domains::namespace_name(),invalid),
+                crate::props::domains::defaults_value(invalid),
+                SetOpts { expected_version: Some(Version::zero()), merge: MergeMode::Replace,
+                    actor: Actor::service("queue-test").unwrap(), cause: None, ts_ms: 0 },
+            ).await;
+            assert!(result.is_err(),"non-canonical registration must be refused");
+        }
+        seed(&rt,"xn--bcher-kva.example.org", |_| {}).await;
+        for n in 0..60 { seed(&rt,&format!("domain{n}.example.org"), |_| {}).await; }
+        let all = rt.store().list(&crate::props::domains::namespace_name()).await.unwrap();
+        assert_eq!(all.value.len(),61,"domain list must not truncate at a batch boundary");
+        assert!(outbound_policy(&rt,true,"BÜCHER.example.org").await.is_err());
     }
 
     async fn seed(runtime: &Arc<Runtime>, domain: &str, mutate: impl FnOnce(&mut PropValue)) {
