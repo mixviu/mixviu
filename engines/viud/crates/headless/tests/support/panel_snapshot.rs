@@ -184,6 +184,9 @@ fn run_case(case: &str) {
         )
         .unwrap();
     }
+    // Use the freshly built multi-call service host, never a stale standalone.
+    let settingsd = root.path().join("settingsd");
+    std::os::unix::fs::symlink(super::binary("mixd"), &settingsd).unwrap();
     let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
     let viud =
         PathBuf::from(std::env::var_os("MIX_TEST_VIUD_EXE").expect("CI supplies native viud"));
@@ -202,7 +205,7 @@ fn run_case(case: &str) {
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).process_group(0).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
-            "viud":viud,"viu":viu,"noded":noded,"settingsd":super::binary("settingsd"),"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
+            "viud":viud,"viu":viu,"noded":noded,"settingsd":settingsd,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let mut harness = Harness {
         child,
