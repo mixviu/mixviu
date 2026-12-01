@@ -462,6 +462,12 @@ impl CompState {
                 }
                 if !self.panels.is_empty() {
                     let change = (next.map(|id| id.0), self.focused.map(|id| id.0));
+                    if guarded_focus && let Some(from) = self.focused {
+                        self.panels.protected_returns.insert(from);
+                    }
+                    if let Some(to) = next {
+                        self.panels.protected_returns.remove(&to);
+                    }
                     self.panels.focus_changes.push((change.0, change.1, guarded_focus));
                     self.panels.last_focus_change = Some(change);
                 }
@@ -558,9 +564,10 @@ impl CompState {
     }
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
+        let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
         let saved = self.panels.keyboard_returns.remove(&id);
-        if self.focused == Some(id)
+        if (self.focused == Some(id) || (protected && self.panels.ended_return.is_none()))
             && let Some((_, prior)) = saved
         {
             self.panels.ended_return = Some((id, prior));

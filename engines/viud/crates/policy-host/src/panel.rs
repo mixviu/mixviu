@@ -311,6 +311,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
             && !lp.state.seat.seat.input_method().keyboard_grabbed()
             && let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId) {
             lp.inner.comp.panels.keyboard_returns.remove(&from);
+            lp.inner.comp.panels.protected_returns.remove(&from);
         }
         // OnDemand clicks also displace a window, without an explicit grant.
         // Ignore old enters overtaken by a release or another focus move.

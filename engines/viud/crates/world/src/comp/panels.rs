@@ -36,6 +36,8 @@ pub struct Panels {
     pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
+    /// Saved returns temporarily displaced by lock/latch/grab policy.
+    pub protected_returns: BTreeSet<SurfaceId>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
     /// Latest delivered input, including ordinary typing without a focus change.
