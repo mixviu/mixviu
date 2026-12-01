@@ -229,6 +229,13 @@ impl Db {
                     actor TEXT NOT NULL, action TEXT NOT NULL,
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 );
+                CREATE INDEX IF NOT EXISTS idx_smtp_queue_audit_queue ON smtp_queue_audit(queue_id);
+                CREATE TABLE IF NOT EXISTS smtp_cancel_payload (
+                    audit_id INTEGER PRIMARY KEY REFERENCES smtp_queue_audit(id),
+                    blob_hash TEXT, blob_id TEXT, cas_path TEXT,
+                    done INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_smtp_cancel_hash ON smtp_cancel_payload(blob_hash);
             "#)?;
             for column in ["allowed_recipients TEXT", "send_rate INTEGER"] {
                 if let Err(e) = conn.execute(&format!("ALTER TABLE accounts ADD COLUMN {column}"), [])
@@ -592,3 +599,26 @@ CREATE TABLE IF NOT EXISTS account_tokens (
 
 CREATE INDEX IF NOT EXISTS idx_account_tokens_account ON account_tokens (account_id);
 "#;
+
+#[cfg(test)]
+mod queue_migration_tests {
+    #[tokio::test]
+    async fn populated_main_schema_gets_audit_and_index() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = super::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        {
+            let conn = db.conn.lock().unwrap();
+            // Main schema before #388 differs only in queue id allocation.
+            let main_schema = super::SCHEMA.replace("id              INTEGER PRIMARY KEY AUTOINCREMENT,\n    from_addr","id              INTEGER PRIMARY KEY,\n    from_addr");
+            conn.execute_batch(&main_schema)?;
+            conn.execute_batch("INSERT INTO smtp_queue(id,from_addr,to_addrs) VALUES(42,'sender@example.org','[\"remote@example.net\"]'); PRAGMA user_version=999;")?;
+        }
+        db.migrate().await?;
+        db.migrate().await?;
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(conn.query_row("SELECT id FROM smtp_queue",[],|r|r.get::<_,i64>(0))?,42);
+        conn.execute("INSERT INTO smtp_queue_audit(queue_id,actor,action) VALUES(42,'test','cancel')",[])?;
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_smtp_queue_audit_queue'",[],|r|r.get::<_,i64>(0))?,1);
+        Ok(())
+    }
+}

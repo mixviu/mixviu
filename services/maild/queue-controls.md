@@ -5,10 +5,15 @@ attempts. Local submission, local retries and mailbox access continue. It applie
 to every outbound SMTP destination, including address literals. The default is
 `true`; both standalone service configuration and node maild settings accept it.
 Re-enable it to resume outbound delivery.
+Held rows and their blobs accumulate until delivery is re-enabled or an
+operator cancels them; monitor queue size and available storage.
 
 An authoritative domain never goes through outbound MX delivery. A queued
 recipient without a local route gets a permanent local failure and the normal
 local bounce notification. Domain-store errors defer delivery.
+Ownership uses the exact canonical domain, including IDNA conversion. Register
+each authoritative child domain explicitly. Sender `policy_subdomains` does not
+extend recipient ownership: a child may have a delegated MX served elsewhere.
 
 `maild queue cancel ID` calls `maild.queue.cancel` with `{"id":ID}`. The verb
 uses the existing administrative Bus trust boundary, as account administration
@@ -18,8 +23,14 @@ identity, or `anonymous-bus-peer` when the broker strips that identity. It does
 not accept a caller-supplied audit actor.
 
 Cancellation waits for an active delivery attempt to finish. It cannot recall
-mail already handed to a recipient. Pending recipient receipts become terminal
+mail already handed to a recipient. A slow or hanging SMTP attempt can delay
+the cancel response until that attempt finishes or times out. Pending recipient
+receipts become terminal
 `bounced` receipts with a cancellation explanation; completed receipts remain.
 A missing or already retired id returns `{"cancelled":false}` and creates no
 second audit row. Audit failure rolls back cancellation. No later delivery
 attempt can send a successfully cancelled row, even if it was fetched earlier.
+Cancellation removes unshared payloads, retaining bytes referenced by another
+queue row, stored message or upload. Cleanup intent commits with the audit;
+the worker retries interrupted cleanup after restart. A cleanup error is
+reported while that durable cancellation remains in force.

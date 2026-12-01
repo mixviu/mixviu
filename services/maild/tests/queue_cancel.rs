@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use maild::{db::Db, smtp::queue};
+use maild::{db::Db, smtp::queue, mailstore::SqliteMailStore};
+use mds::Mds;
+use std::sync::Arc;
 
 #[tokio::test]
 async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
@@ -10,6 +12,8 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
     )
     .await?;
     db.migrate().await?;
+    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+    let hash = store.mds().put_blob(b"cancel private content")?;
     // An audit write failure must leave payload and recipients retryable.
     db.conn.lock().unwrap().execute_batch(
         "CREATE TRIGGER refuse_cancel BEFORE INSERT ON smtp_queue_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;",
@@ -18,23 +22,26 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
         &db.conn,
         "sender@example.org",
         &["remote@example.net".into()],
-        mds::BlobHash([1; 32]),
+        hash,
         uuid::Uuid::new_v4(),
     )
     .await?;
-    assert!(queue::cancel(&db.conn, id, "operator").await.is_err());
+    assert!(queue::cancel(&db, &store, id, "operator").await.is_err());
     assert_eq!(queue::pending(&db.conn, id).await?.len(), 1);
+    assert!(store.mds().get_blob(&hash).is_ok());
     assert_eq!(queue::fetch_ready(&db.conn, 50).await?.len(), 1);
     db.conn
         .lock()
         .unwrap()
         .execute_batch("DROP TRIGGER refuse_cancel")?;
-    assert!(queue::cancel(&db.conn, id, "operator").await?);
+    assert!(queue::cancel(&db, &store, id, "operator").await?);
     assert!(
         queue::fetch_ready(&db.conn, 50).await?.is_empty(),
         "cancelled mail must never be sent"
     );
-    assert!(!queue::cancel(&db.conn, id, "operator").await?);
+    assert!(store.mds().get_blob(&hash).is_err(), "cancel must remove unshared payload");
+    assert!(queue::enqueue(&db.conn, "", &["other@example.net".into()], hash).await.is_err(), "a producer must not enqueue content cancelled after its put");
+    assert!(!queue::cancel(&db, &store, id, "operator").await?);
     assert!(queue::pending(&db.conn, id).await?.is_empty());
     let conn = db.conn.lock().unwrap();
     let audit: (i64, String, String) = conn.query_row(
@@ -49,5 +56,54 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
         |r| r.get(0),
     )?;
     assert_eq!(status, "bounced");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_preserves_queue_and_stored_message_references() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+    db.migrate().await?;
+    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+    let hash = store.mds().put_blob(b"shared queue content")?;
+    let first = queue::enqueue(&db.conn,"",&["one@example.net".into()],hash).await?;
+    let second = queue::enqueue(&db.conn,"",&["two@example.net".into()],hash).await?;
+    queue::cancel(&db,&store,first,"operator").await?;
+    assert!(store.mds().get_blob(&hash).is_ok(), "another queue row still owns payload");
+    queue::cancel(&db,&store,second,"operator").await?;
+    assert!(store.mds().get_blob(&hash).is_err());
+    // Republishing identical bytes after cancellation is allowed.
+    assert_eq!(store.mds().put_blob(b"shared queue content")?,hash);
+    let third = queue::enqueue(&db.conn,"",&["three@example.net".into()],hash).await?;
+    let set = mds::SetId(uuid::Uuid::new_v4());
+    store.mds().create_set(&set)?;
+    let inbox = store.mds().create_container(&set,None,"INBOX",mds::ContainerAttrs {
+        special_use: None, subscribed: true, extra: serde_json::json!({}),
+    })?;
+    store.mds().add_item(&set,&hash,&[mds::Membership {container:inbox,flags:mds::Flags(0),added_at:0}])?;
+    queue::cancel(&db,&store,third,"operator").await?;
+    assert!(store.mds().get_blob(&hash).is_ok(), "stored message still owns payload");
+    Ok(())
+}
+
+#[tokio::test]
+async fn interrupted_cleanup_keeps_audited_retry_intent() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+    db.migrate().await?;
+    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+    let hash = store.mds().put_blob(b"recover cleanup")?;
+    let id = queue::enqueue(&db.conn,"",&["one@example.net".into()],hash).await?;
+    db.conn.lock().unwrap().execute_batch("CREATE TRIGGER interrupt_cleanup BEFORE UPDATE ON smtp_cancel_payload BEGIN SELECT RAISE(ABORT,'crash after unlink'); END;")?;
+    assert!(queue::cancel(&db,&store,id,"operator").await.is_err());
+    {
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM smtp_queue_audit",[],|r|r.get::<_,i64>(0))?,1);
+        assert_eq!(conn.query_row("SELECT done FROM smtp_cancel_payload",[],|r|r.get::<_,i64>(0))?,0);
+        conn.execute_batch("DROP TRIGGER interrupt_cleanup")?;
+    }
+    assert!(!queue::cancel(&db,&store,id,"operator").await?);
+    assert!(store.mds().get_blob(&hash).is_err());
+    assert_eq!(db.conn.lock().unwrap().query_row("SELECT done FROM smtp_cancel_payload",[],|r|r.get::<_,i64>(0))?,1);
     Ok(())
 }

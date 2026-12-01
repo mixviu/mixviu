@@ -559,6 +559,37 @@ impl SqliteCasMds {
         self.root.join("blobs")
     }
 
+    /// Collect one externally retired payload, including an unindexed CAS file.
+    /// The caller must serialise its own references and persist cleanup intent
+    /// before calling. Mailbox writers share this gate and check blob presence
+    /// inside their transaction, so they cannot acquire a dangling reference.
+    pub fn collect_unreferenced_blob(&self, hash: &BlobHash) -> Result<bool> {
+        let _write_guard = self.lock_write_gate()?;
+        let mut conn = self.blobs.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| Error::Other(format!("begin targeted collection: {e}")))?;
+        let pending: i64 = tx.query_row("SELECT COUNT(*) FROM refcount_pending", [], |r| r.get(0))
+            .map_err(|e| Error::Other(e.to_string()))?;
+        if pending != 0 {
+            return Err(Error::Other("pending blob references prevent collection".into()));
+        }
+        if let Some(row) = crate::blob_index::blob_row(&tx, hash)? {
+            if row.refcount < 0 {
+                return Err(Error::Other("negative blob reference count".into()));
+            }
+            if row.refcount > 0 { return Ok(false); }
+        }
+        match std::fs::remove_file(blob::blob_path(&self.blobs_root(), hash)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(Error::Other(format!("collect payload: {e}"))),
+        }
+        tx.execute("DELETE FROM blob WHERE hash=?1 AND refcount=0", [blob::hex(hash)])
+            .map_err(|e| Error::Other(e.to_string()))?;
+        tx.commit().map_err(|e| Error::Other(e.to_string()))?;
+        Ok(true)
+    }
+
     /// Run `f` against the per-set connection for reads only. Takes no
     /// write gate and opens no transaction, so a read never queues behind
     /// deliveries or flag writes. `f` must not write.

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use mds::BlobHash;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -66,24 +66,74 @@ const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts
 // for an active attempt; a successful cancellation guarantees no later send.
 pub(crate) static DELIVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub async fn cancel(conn: &Arc<Mutex<Connection>>, id: i64, actor: &str) -> Result<bool> {
+pub async fn cancel(db: &crate::db::Db, store: &Arc<crate::mailstore::SqliteMailStore>, id: i64, actor: &str) -> Result<bool> {
     anyhow::ensure!(
         id > 0 && !actor.is_empty(),
         "positive id and actor required"
     );
     let _delivery = DELIVERY_LOCK.lock().await;
-    let conn = conn.clone();
+    let conn = db.conn.clone();
+    let root = store.mds().blobs_root();
     let actor = actor.to_string();
-    tokio::task::spawn_blocking(move || {
+    let cancelled = tokio::task::spawn_blocking(move || {
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
+        let payload: Option<(Option<String>,Option<String>)> = tx.query_row(
+            "SELECT blob_hash,blob_id FROM smtp_queue WHERE id=?1", [id],
+            |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let Some((hash,blob_id)) = payload else { return Ok(false); };
+        let path = hash.as_deref().map(|h| {
+            let parsed = mds::blob::from_hex(h).ok_or_else(|| anyhow::anyhow!("invalid queue blob hash"))?;
+            Ok::<_,anyhow::Error>(mds::blob::blob_path(&root,&parsed).display().to_string())
+        }).transpose()?;
         if tx.execute("DELETE FROM smtp_queue WHERE id=?1", [id])? == 0 {
             return Ok(false);
         }
         tx.execute("UPDATE smtp_delivery SET status='bounced',last_reply='550 5.7.1 Cancelled by operator',updated_at=datetime('now') WHERE queue_id=?1 AND status IN ('queued','deferred')", [id])?;
         tx.execute("INSERT INTO smtp_queue_audit(queue_id,actor,action) VALUES(?1,?2,'cancel')", params![id,actor])?;
+        tx.execute("INSERT INTO smtp_cancel_payload(audit_id,blob_hash,blob_id,cas_path) VALUES(?1,?2,?3,?4)",params![tx.last_insert_rowid(),hash,blob_id,path])?;
         tx.commit()?;
         Ok(true)
+    }).await??;
+    cleanup_cancelled(db, store).await?;
+    Ok(cancelled)
+}
+
+/// Retry committed cleanup after a crash. Keep the queue DB locked until unlink
+/// completes, excluding producers between the last-reference check and deletion.
+pub(crate) async fn cleanup_cancelled(db: &crate::db::Db, store: &Arc<crate::mailstore::SqliteMailStore>) -> Result<()> {
+    let conn = db.conn.clone();
+    let dir = db.blob_dir.clone();
+    let mds = store.mds().clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let rows = tx.prepare("SELECT audit_id,blob_hash,blob_id FROM smtp_cancel_payload WHERE done=0")?
+            .query_map([], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (audit,hash,id) in rows {
+            let mut hashes: Vec<String> = hash.into_iter().collect();
+            if let Some(id) = id {
+                let hash: Option<String> = tx.query_row("SELECT hash FROM blobs WHERE id=?1",[&id],|r| r.get(0)).optional()?;
+                tx.execute("DELETE FROM blobs WHERE id=?1 AND NOT EXISTS(SELECT 1 FROM emails WHERE blob_id=?1) AND NOT EXISTS(SELECT 1 FROM smtp_queue WHERE blob_id=?1)",[&id])?;
+                hashes.extend(hash);
+            }
+            for hash in hashes {
+                let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue WHERE blob_hash=?1 OR blob_id IN (SELECT id FROM blobs WHERE hash=?1)) OR EXISTS(SELECT 1 FROM blobs WHERE hash=?1)", [&hash], |r| r.get(0))?;
+                let parsed = mds::blob::from_hex(&hash).ok_or_else(|| anyhow::anyhow!("invalid cleanup hash"))?;
+                if !shared && mds.collect_unreferenced_blob(&parsed)? {
+                    // Legacy and CAS stores may have different roots.
+                    match std::fs::remove_file(mds::blob::blob_path(&dir,&parsed)) {
+                        Ok(()) => {},
+                        Err(e) if e.kind()==std::io::ErrorKind::NotFound => {},
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
+            tx.execute("UPDATE smtp_cancel_payload SET done=1 WHERE audit_id=?1",[audit])?;
+        }
+        tx.commit()?;
+        Ok(())
     }).await?
 }
 
@@ -156,6 +206,10 @@ async fn enqueue_entry(
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
+        let retired_path: Option<String> = tx.query_row(
+            "SELECT cas_path FROM smtp_cancel_payload WHERE blob_hash=?1 AND cas_path IS NOT NULL LIMIT 1",
+            [&blob_hash_hex], |r| r.get(0)).optional()?;
+        anyhow::ensure!(retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()), "payload cancelled before enqueue; store it again");
         tx.execute(
             "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash,local_account_id,next_retry,last_error,attempts) VALUES (?1,?2,?3,?4,CASE WHEN ?5 IS NULL THEN datetime('now') ELSE datetime('now','+1 minute') END,?5,CASE WHEN ?5 IS NULL THEN 0 ELSE 1 END)",
             params![from_addr, to_addrs_json, blob_hash_hex,local.as_ref().map(|l| l.0),error],
@@ -211,13 +265,13 @@ pub async fn recipient_result(
 
 /// Fetch messages ready for delivery (next_retry <= now, attempts < 10).
 pub async fn fetch_ready(conn: &Arc<Mutex<Connection>>, limit: i64) -> Result<Vec<QueueEntry>> {
-    fetch_ready_for_delivery(conn, limit, false).await
+    fetch_ready_for_delivery(conn, limit, None).await
 }
 
 pub(crate) async fn fetch_ready_for_delivery(
     conn: &Arc<Mutex<Connection>>,
     limit: i64,
-    local_only: bool,
+    local_domains: Option<Vec<String>>,
 ) -> Result<Vec<QueueEntry>> {
     let conn = conn.clone();
     tokio::task::spawn_blocking(move || {
@@ -227,14 +281,24 @@ pub(crate) async fn fetch_ready_for_delivery(
         let sql = format!(
             "SELECT {SELECT_COLS} FROM smtp_queue \
              WHERE next_retry <= datetime('now') AND attempts < 10 \
-             AND (?2=0 OR local_account_id IS NOT NULL) \
              ORDER BY next_retry LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![limit, local_only], row_to_entry)?;
+        // Apply the local filter before the batch limit: held remote rows must
+        // never starve local retries or unknown authoritative recipients.
+        let rows = stmt.query_map([if local_domains.is_some() { -1 } else { limit }], row_to_entry)?;
         let mut entries = Vec::new();
         for row in rows {
-            entries.push(row?);
+            let row = row?;
+            if let Some(domains) = &local_domains {
+                let local = row.local_account_id.is_some() || row.to_addrs.iter().any(|to| {
+                    to.rsplit_once('@').and_then(|(_,d)| super::envelope::dns_domain(d))
+                        .is_some_and(|d| domains.contains(&d))
+                });
+                if !local { continue; }
+            }
+            entries.push(row);
+            if entries.len() as i64 == limit { break; }
         }
         Ok(entries)
     })

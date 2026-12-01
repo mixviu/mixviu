@@ -22,21 +22,17 @@ pub async fn store(
     let data = data.to_vec();
     let blob_dir = blob_dir.to_path_buf();
 
-    // Content-addressed filesystem path: {dir}/{hash[0:2]}/{hash[2:4]}/{hash}
-    let sub_dir = blob_dir.join(&hash[..2]).join(&hash[2..4]);
-    std::fs::create_dir_all(&sub_dir)?;
-    let file_path = sub_dir.join(&hash);
-
-    if !file_path.exists() {
-        std::fs::write(&file_path, &data)?;
-    }
-
     let conn = conn.clone();
     let hash_clone = hash;
     tokio::task::spawn_blocking(move || {
         let conn = conn
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        // Publish under the same lock as cancellation's last-reference check.
+        let sub_dir = blob_dir.join(&hash_clone[..2]).join(&hash_clone[2..4]);
+        std::fs::create_dir_all(&sub_dir)?;
+        let file_path = sub_dir.join(&hash_clone);
+        if !file_path.exists() { std::fs::write(file_path, &data)?; }
         let id = Uuid::new_v4();
         let id_str = id.to_string();
         conn.execute(

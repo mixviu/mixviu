@@ -786,7 +786,7 @@ async fn dispatch_loop(
         let (rc, body) = if cmd.command.starts_with("maild.sieve.") {
             sieve::dispatch(&cmd, &db).await
         } else if cmd.command == "maild.queue.cancel" {
-            cancel_queue(&cmd, &db).await
+            cancel_queue(&cmd, &db, &mailstore).await
         } else if cmd.command == "maild.submit" {
             submission::dispatch(&cmd, &db, &mailstore, &aliases_runtime, max_message_size).await
         } else if cmd.command == "maild.submission.status" {
@@ -893,7 +893,7 @@ pub struct QueueCancelRequest {
     pub id: i64,
 }
 
-async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
+async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db, mailstore: &Arc<SqliteMailStore>) -> (u8, String) {
     let result = async {
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
         let request: QueueCancelRequest = match cmd.header("id") {
@@ -906,7 +906,7 @@ async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String)
         } else {
             &cmd.from
         };
-        crate::smtp::queue::cancel(&db.conn, request.id, actor).await
+        crate::smtp::queue::cancel(db, mailstore, request.id, actor).await
     }
     .await;
     match result {
@@ -957,6 +957,7 @@ mod tests {
         )
         .await?;
         db.migrate().await?;
+        let mailstore = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
         let id = crate::smtp::queue::enqueue(
             &db.conn,
             "sender@example.org",
@@ -974,10 +975,10 @@ mod tests {
             headers: Default::default(),
         };
         cmd.headers.insert("id".into(), "invalid".into());
-        assert_eq!(cancel_queue(&cmd, &db).await.0, 10);
+        assert_eq!(cancel_queue(&cmd, &db, &mailstore).await.0, 10);
         assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
         cmd.headers.clear();
-        assert_eq!(cancel_queue(&cmd, &db).await.0, 0);
+        assert_eq!(cancel_queue(&cmd, &db, &mailstore).await.0, 0);
         let actor: String = db.conn.lock().unwrap().query_row(
             "SELECT actor FROM smtp_queue_audit WHERE queue_id=?1",
             [id],

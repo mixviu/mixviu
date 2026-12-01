@@ -1239,3 +1239,15 @@ byAbwh4+HiZ5JISoRZpiZqy67aJNVoXmdtb/E9mi7ozzytpxMNql
         assert!(err.contains("key validation failed"), "got: {err}");
     }
 }
+
+#[cfg(test)]
+mod queue_config_tests {
+    #[test]
+    fn old_config_keeps_remote_delivery_enabled() {
+        let old = serde_json::json!({"hostname":"mail.example.org"});
+        let standalone: super::Config = serde_json::from_value(old.clone()).unwrap();
+        let node: config::node::MaildConfig = serde_json::from_value(old).unwrap();
+        assert!(standalone.remote_delivery);
+        assert!(node.remote_delivery);
+    }
+}

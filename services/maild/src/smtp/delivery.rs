@@ -366,9 +366,19 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
 
 /// Process all ready queue entries.
 async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<usize> {
+    queue::cleanup_cancelled(&state.db, &state.mailstore).await?;
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
-    let entries =
-        queue::fetch_ready_for_delivery(&state.db.conn, 50, !state.config.remote_delivery).await?;
+    let local_domains = if state.config.remote_delivery { None } else {
+        let snapshot = state.domains_runtime.store().list(&props::domains::namespace_name()).await?;
+        let mut domains = Vec::new();
+        for record in snapshot.value {
+            if props::domains::view(&record)?.role == "authoritative" {
+                domains.push(record.key.key);
+            }
+        }
+        Some(domains)
+    };
+    let entries = queue::fetch_ready_for_delivery(&state.db.conn, 50, local_domains).await?;
     let mut delivered = 0;
 
     for entry in entries {
@@ -379,11 +389,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
             continue;
         }
         if let Some(account_id) = entry.local_account_id {
-            // Recover a crash after recording delivery but before retiring its payload.
-            if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
-                queue::mark_delivered(&state.db.conn, entry.id).await?;
-                continue;
-            }
             let result = match entry.blob_hash {
                 Some(hash) => match db::account::get_by_id(&state.db.conn, account_id).await? {
                     Some(_) => {
@@ -443,6 +448,22 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         }
         // Hold outbound rows without consuming attempts while the switch is off.
         if !state.config.remote_delivery {
+            // Ownership refusal is local work, including envelopes that also
+            // contain remote recipients. Never open an SMTP connection here.
+            for recipient in queue::pending(&state.db.conn, entry.id).await? {
+                let domain = recipient.rsplit_once('@').map(|(_,d)| d).unwrap_or("");
+                match outbound_policy(&state.domains_runtime, true, domain).await {
+                    Err(error) if is_permanent(&error) => {
+                        queue::recipient_result(&state.db.conn, entry.id, &recipient, "bounced", &error.to_string()).await?;
+                        generate_bounce(state, &entry.from_addr, &[recipient], &error.to_string()).await?;
+                    }
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
+                }
+            }
+            if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
+                queue::mark_delivered(&state.db.conn, entry.id).await?;
+            }
             continue;
         }
         // : load via CAS (`mds.get_blob`) when `blob_hash` is
@@ -1688,6 +1709,8 @@ mod effective_host_tests {
         );
         assert!(error.to_string().contains("550 5.1.1"));
         outbound_policy(&rt, true, "example.net").await.unwrap();
+        // Recipient ownership is exact; a child can have a delegated MX.
+        outbound_policy(&rt, true, "child.example.org").await.unwrap();
         let error = outbound_policy(&rt, false, "example.net")
             .await
             .expect_err("remote delivery switch must refuse outbound delivery");
