@@ -93,7 +93,13 @@ fn physical_input(
     let deadline = Instant::now() + Duration::from_secs(60);
     let title = format!("physical-input-{}", command as char);
     loop {
-        let row = bus.window_for("focus-prior", clients);
+        // comp.windows.list deliberately hides windows while locked. The
+        // owned fixture observes its applied marker through compositor truth.
+        let row = if command == b'K' {
+            let truth = bus.call("viud.truth", json!({}));
+            truth["windows"].as_array().unwrap().iter()
+                .find(|row| row["app_id"] == "focus-prior").unwrap().clone()
+        } else { bus.window_for("focus-prior", clients) };
         if let Some(applied) = row["title"]
             .as_str()
             .filter(|value| value.starts_with(&title))
