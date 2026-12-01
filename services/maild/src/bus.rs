@@ -899,7 +899,10 @@ async fn cancel_queue(
     mailstore: &Arc<SqliteMailStore>,
 ) -> (u8, String) {
     let result = async {
-        anyhow::ensure!(cmd.from.is_empty(), "queue cancellation requires an administrative CLI peer");
+        anyhow::ensure!(
+            cmd.from.is_empty(),
+            "queue cancellation requires an administrative CLI peer"
+        );
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
         let request: QueueCancelRequest = match cmd.header("id") {
             Some(value) => QueueCancelRequest { id: value.parse()? },
@@ -985,7 +988,11 @@ mod tests {
         assert_eq!(cancel_queue(&cmd, &db, &mailstore).await.0, 10);
         assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
         cmd.headers.clear();
-        assert_eq!(cancel_queue(&cmd, &db, &mailstore).await.0, 10, "registered non-admin peer must not cancel");
+        assert_eq!(
+            cancel_queue(&cmd, &db, &mailstore).await.0,
+            10,
+            "registered non-admin peer must not cancel"
+        );
         cmd.from.clear();
         assert_eq!(cancel_queue(&cmd, &db, &mailstore).await.0, 0);
         let actor: String = db.conn.lock().unwrap().query_row(

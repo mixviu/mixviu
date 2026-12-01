@@ -9934,16 +9934,30 @@ mod imap_search {
 fn cancelled_put_before_append_retries_without_dangling_content() {
     let (_dir, mds, store) = open_mailstore();
     let set = provision(&store);
-    let inbox = store.create_mailbox(TEST_ACCOUNT, "Inbox", None, default_attrs()).unwrap();
+    let inbox = store
+        .create_mailbox(TEST_ACCOUNT, "Inbox", None, default_attrs())
+        .unwrap();
     let bytes = b"From: alice@example.org\r\nSubject: race\r\n\r\ncontent";
-    let (hash,size) = put_blob(&mds,bytes);
+    let (hash, size) = put_blob(&mds, bytes);
     // Deterministically schedule cancel in the put -> first-reference window.
     assert!(mds.collect_unreferenced_blob(&hash).unwrap());
-    let attempted = mds.with_set_tx(&set, |tx| tx.add_staging_item(&inbox,&hash,size,Flags(0),&[]));
-    assert!(attempted.is_err(), "first reference must reject cancelled content under the gate");
-    let (hash,_) = put_blob(&mds,bytes);
-    let imports = vec![crate::mailstore::EmailImport { blob: hash, envelope: sample_envelope(), in_reply_to: vec![], flags: Flags(0), tags: Tags::new(), received_at: 0 }];
-    let saved = store.append_emails(TEST_ACCOUNT,inbox,imports).unwrap();
-    assert_eq!(saved.len(),1);
-    assert_eq!(mds.get_blob(&hash).unwrap(),bytes);
+    let attempted = mds.with_set_tx(&set, |tx| {
+        tx.add_staging_item(&inbox, &hash, size, Flags(0), &[])
+    });
+    assert!(
+        attempted.is_err(),
+        "first reference must reject cancelled content under the gate"
+    );
+    let (hash, _) = put_blob(&mds, bytes);
+    let imports = vec![crate::mailstore::EmailImport {
+        blob: hash,
+        envelope: sample_envelope(),
+        in_reply_to: vec![],
+        flags: Flags(0),
+        tags: Tags::new(),
+        received_at: 0,
+    }];
+    let saved = store.append_emails(TEST_ACCOUNT, inbox, imports).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(mds.get_blob(&hash).unwrap(), bytes);
 }
