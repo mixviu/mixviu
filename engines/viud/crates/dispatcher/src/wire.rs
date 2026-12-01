@@ -54,7 +54,10 @@ use smithay::wayland::seat::WaylandFocus;
 /// Whether a surface's last processed commit carried a buffer: the edge that
 /// tells an xdg toplevel's unmap (attached -> null) from its initial bufferless
 /// commit.
-struct HadBuffer(std::cell::Cell<bool>);
+struct HadBuffer {
+    attached: std::cell::Cell<bool>,
+    role: std::cell::RefCell<Option<smithay::reexports::wayland_server::backend::ObjectId>>,
+}
 
 // ── Wire type ────────────────────────────────────────────────────────────────
 
@@ -509,16 +512,22 @@ impl<A: WireTrait + 'static> Wire<A> {
                     // same drain minted a second popup node for one menu.
                     let window = match mapped {
                         deferred::Mapped::Xdg(window) => {
-                            // Buffer history belongs to this role. A predecessor
-                            // on the same wl_surface must not turn the new role's
-                            // initial commit into an unmap edge below.
-                            if let Some(surface) = window.wl_surface() {
-                                compositor::with_states(&surface, |states| {
-                                    if let Some(had) = states.data_map.get::<HadBuffer>() {
-                                        had.0.set(false);
-                                    }
+                            // Initialise once per resource identity, not per map
+                            // notification: a same-role remap must retain its edge.
+                            let top = window.toplevel().expect("xdg Window has a toplevel");
+                            let role = top.xdg_toplevel().id();
+                            compositor::with_states(top.wl_surface(), |states| {
+                                states.data_map.insert_if_missing(|| HadBuffer {
+                                    attached: std::cell::Cell::new(false),
+                                    role: std::cell::RefCell::new(Some(role.clone())),
                                 });
-                            }
+                                let had = states.data_map.get::<HadBuffer>().unwrap();
+                                let mut previous = had.role.borrow_mut();
+                                if previous.as_ref() != Some(&role) {
+                                    *previous = Some(role);
+                                    had.attached.set(false);
+                                }
+                            });
                             window
                         }
                         deferred::Mapped::X11(x11) => match self.inner.owning_x11_window(&x11) {
@@ -852,11 +861,14 @@ impl<A: WireTrait + 'static> Wire<A> {
             let had_buffer = compositor::with_states(surface, |states| {
                 states
                     .data_map
-                    .insert_if_missing(|| HadBuffer(std::cell::Cell::new(false)));
+                    .insert_if_missing(|| HadBuffer {
+                        attached: std::cell::Cell::new(false),
+                        role: std::cell::RefCell::new(None),
+                    });
                 states
                     .data_map
                     .get::<HadBuffer>()
-                    .is_some_and(|had| had.0.replace(attached))
+                    .is_some_and(|had| had.attached.replace(attached))
             });
             if had_buffer && !attached {
                 compositor::with_states(surface, |states| {

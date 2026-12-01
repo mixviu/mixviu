@@ -358,6 +358,13 @@ impl TestClient {
         layer
     }
 
+    /// Retire the layer role and its per-role configure observations together.
+    pub fn destroy_layer(&mut self, layer: &ZwlrLayerSurfaceV1) {
+        let id = protocol_id(layer);
+        self.state.layer_configures.retain(|(seen, _)| *seen != id);
+        layer.destroy();
+    }
+
     /// Commit `surface` with no change.
     pub fn commit(&mut self, surface: &WlSurface) {
         surface.commit();

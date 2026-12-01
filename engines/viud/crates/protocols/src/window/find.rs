@@ -20,11 +20,17 @@ use smithay::utils::IsAlive;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::xwayland::X11Surface;
 
-/// Is `surface` this window's own surface?
+/// Is `surface` this live window's own surface?
 pub fn is_surface(window: &Window, surface: &WlSurface) -> bool {
     // A destroyed xdg role can remain in Space until the next frame refresh.
     // Its wl_surface may already carry a successor role in this dispatch batch.
-    window.alive() && window.wl_surface().is_some_and(|s| s.as_ref() == surface)
+    window.alive() && is_surface_including_dead(window, surface)
+}
+
+/// Surface identity for queued lifecycle ordering, including a retired role.
+/// Fresh commits, input and focus must use [`is_surface`] instead.
+pub fn is_surface_including_dead(window: &Window, surface: &WlSurface) -> bool {
+    window.wl_surface().is_some_and(|s| s.as_ref() == surface)
 }
 
 /// The window in `space` whose surface is `surface`.

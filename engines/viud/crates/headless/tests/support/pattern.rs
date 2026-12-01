@@ -667,6 +667,7 @@ impl Pattern {
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
@@ -696,6 +697,7 @@ impl Pattern {
         self._top = self.xdg.get_toplevel(&qh, ());
         self._top.set_app_id(name.into());
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut roundtrips = 0;

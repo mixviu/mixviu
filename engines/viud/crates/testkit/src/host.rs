@@ -363,7 +363,7 @@ impl WireTrait for TestHost {
             .all_world_spaces()
             .into_iter()
             .flat_map(|space| space.state.elements())
-            .find(|window| window.toplevel() == Some(&surface))
+            .find(|window| window.toplevel().is_some_and(|top| top.xdg_toplevel() == surface.xdg_toplevel()))
             .cloned();
         if let Some(window) = gone {
             if !self.defer_dead_window_refresh {
