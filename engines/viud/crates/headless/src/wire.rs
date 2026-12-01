@@ -189,6 +189,8 @@ pub fn install(
         extra.set_preferred(mode);
         let global = extra.create_global::<dispatcher::state::Dispatch>(&display_handle);
         SECOND_OUTPUT.with(|slot| *slot.borrow_mut() = Some((extra.clone(), global)));
+        // Preserve register's initial mapping before the fixture's offset.
+        state.inner.map_output_everywhere(&extra, (0, 0).into());
         state
             .inner
             .map_output_everywhere(&extra, (mode.size.w, 0).into());
@@ -418,8 +420,6 @@ fn fixture_pre_drain_frame(state: &mut Loop) {
 #[inline]
 pub fn test_pre_drain_frame(_state: &mut Loop) {
     #[cfg(feature = "test-support")]
-    fixture_remove_second_output(_state);
-    #[cfg(feature = "test-support")]
     fixture_fullscreen_gap(_state);
     #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_FRAME).is_some() {
@@ -431,7 +431,8 @@ pub fn test_pre_drain_frame(_state: &mut Loop) {
 /// prerequisite. This retires only its synthetic secondary output, using the
 /// same Space/global/producer teardown as native hotplug. No focus policy.
 #[cfg(feature = "test-support")]
-fn fixture_remove_second_output(state: &mut Loop) {
+#[doc(hidden)]
+pub fn fixture_remove_second_output(state: &mut Loop) {
     if !FALLBACK.with(|slot| slot.borrow().is_some()) {
         return;
     }
@@ -449,7 +450,10 @@ fn fixture_remove_second_output(state: &mut Loop) {
             state.state.redraw.remove(&key);
             protocols::tearing::liveness::remove(&key);
             state.inner.unmap_output_everywhere(&output);
-            state.state.output.display_handle
+            state
+                .state
+                .output
+                .display_handle
                 .remove_global::<dispatcher::state::Dispatch>(global);
             graphics::bridge::publish::retire::retire_output(&key);
         }
