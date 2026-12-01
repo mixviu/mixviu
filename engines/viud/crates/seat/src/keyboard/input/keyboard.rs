@@ -212,9 +212,12 @@ fn key_trace_enabled() -> bool {
 pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop) {
     let serial = SERIAL_COUNTER.next_serial();
     world::comp::panels::note_routed_input(&mut _loop.inner.comp, serial);
-    let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else { return; };
+    let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else {
+        return;
+    };
     let before = keyboard.current_focus();
-    _loop.state.guarded_focus = keyboard.is_grabbed() || _loop.state.seat.seat.input_method().keyboard_grabbed();
+    _loop.state.guarded_focus =
+        keyboard.is_grabbed() || _loop.state.seat.seat.input_method().keyboard_grabbed();
     input_event::<I>(event, _loop, serial);
     _loop.state.guarded_focus = false;
     if keyboard.current_focus() != before {
@@ -260,7 +263,9 @@ fn input_event<I: InputBackend>(
     // if nothing intercepted (no xkb re-processing, no double-count). This restores
     // the pre-P2 intercept semantics — shortcuts no longer leak to the focused
     // client.
-    let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else { return; };
+    let Some(keyboard) = _loop.state.seat.seat.get_keyboard() else {
+        return;
+    };
     // Resolve TWO keysyms in one xkb pass. `keysym` = the active-layout MODIFIED sym —
     // what the user is TYPING (fed to UI text fields; clients re-resolve from the
     // keycode). `shortcut_sym` = a layout-AGNOSTIC sym (the Latin / base identity of the
@@ -380,7 +385,8 @@ pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32)
     let before = keyboard
         .as_ref()
         .and_then(|keyboard| keyboard.current_focus());
-    _loop.state.guarded_focus = keyboard.as_ref().is_some_and(|k| k.is_grabbed()) || _loop.state.seat.seat.input_method().keyboard_grabbed();
+    _loop.state.guarded_focus = keyboard.as_ref().is_some_and(|k| k.is_grabbed())
+        || _loop.state.seat.seat.input_method().keyboard_grabbed();
     inject_key_event(_loop, key_code, pressed, time, serial);
     _loop.state.guarded_focus = false;
     if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {

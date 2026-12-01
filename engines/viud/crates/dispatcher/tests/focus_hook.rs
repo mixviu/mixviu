@@ -7,7 +7,11 @@ fn production_keyboard_focus_uses_the_hook() {
             let path = entry.unwrap().path();
             let relative = path.strip_prefix(root).unwrap();
             // Isolated client/server test setup deliberately controls its own seat.
-            if relative.components().any(|part| part.as_os_str() == "tests" || part.as_os_str() == "testkit" || part.as_os_str() == "target") {
+            if relative.components().any(|part| {
+                part.as_os_str() == "tests"
+                    || part.as_os_str() == "testkit"
+                    || part.as_os_str() == "target"
+            }) {
                 continue;
             }
             if path.is_dir() {
@@ -16,13 +20,24 @@ fn production_keyboard_focus_uses_the_hook() {
                 let source = std::fs::read_to_string(&path).unwrap();
                 for (index, line) in source.lines().enumerate() {
                     let line = line.trim();
-                    if line.starts_with("//") || !line.contains(".set_focus(") { continue; }
-                    if relative == std::path::Path::new("crates/dispatcher/src/state.rs") && line == "keyboard.set_focus(self, focus, serial);" {
+                    if line.starts_with("//") || !line.contains(".set_focus(") {
+                        continue;
+                    }
+                    if relative == std::path::Path::new("crates/dispatcher/src/state.rs")
+                        && line == "keyboard.set_focus(self, focus, serial);"
+                    {
                         *hooks += 1;
-                    } else if relative == std::path::Path::new("crates/dispatcher/src/wire/tablet.rs") && line.contains("pad.set_focus(") {
+                    } else if relative
+                        == std::path::Path::new("crates/dispatcher/src/wire/tablet.rs")
+                        && line.contains("pad.set_focus(")
+                    {
                         // Tablet-pad focus is not keyboard focus.
                     } else {
-                        panic!("keyboard focus bypasses hook: {}:{}: {line}", relative.display(), index + 1);
+                        panic!(
+                            "keyboard focus bypasses hook: {}:{}: {line}",
+                            relative.display(),
+                            index + 1
+                        );
                     }
                 }
             }

@@ -85,7 +85,9 @@ impl AbsolutePositionEvent<TouchEmu> for AbsEvent {
 }
 impl PointerMotionAbsoluteEvent<TouchEmu> for AbsEvent {}
 impl smithay::backend::input::TouchEvent<TouchEmu> for AbsEvent {
-    fn slot(&self) -> smithay::backend::input::TouchSlot { Some(0).into() }
+    fn slot(&self) -> smithay::backend::input::TouchSlot {
+        Some(0).into()
+    }
 }
 impl smithay::backend::input::TouchMotionEvent<TouchEmu> for AbsEvent {}
 

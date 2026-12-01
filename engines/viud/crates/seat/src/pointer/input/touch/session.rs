@@ -50,7 +50,10 @@ fn resync(_loop: &mut Loop, time: u32) {
 }
 
 pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
-    world::comp::panels::note_routed_input(&mut _loop.inner.comp, smithay::utils::SERIAL_COUNTER.next_serial());
+    world::comp::panels::note_routed_input(
+        &mut _loop.inner.comp,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
     let time = event.time_msec();
@@ -171,7 +174,10 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
 }
 
 pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
-    world::comp::panels::note_routed_input(&mut _loop.inner.comp, smithay::utils::SERIAL_COUNTER.next_serial());
+    world::comp::panels::note_routed_input(
+        &mut _loop.inner.comp,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
     let id = i32::from(event.slot());
     if _loop.inner.touch.contacts.iter().all(|c| c.slot != id) {
         return; // motion for a finger we aren't tracking
@@ -210,7 +216,10 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
 }
 
 pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
-    world::comp::panels::note_routed_input(&mut _loop.inner.comp, smithay::utils::SERIAL_COUNTER.next_serial());
+    world::comp::panels::note_routed_input(
+        &mut _loop.inner.comp,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
     let id = i32::from(event.slot());
     let time = event.time_msec();
     if !_loop.inner.touch.remove(id) {
@@ -270,7 +279,10 @@ pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
 }
 
 pub fn cancel<I: InputBackend>(_event: &I::TouchCancelEvent, _loop: &mut Loop) {
-    world::comp::panels::note_routed_input(&mut _loop.inner.comp, smithay::utils::SERIAL_COUNTER.next_serial());
+    world::comp::panels::note_routed_input(
+        &mut _loop.inner.comp,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
     match _loop.inner.touch.role {
         Role::Client => client::cancel(_loop),
         Role::Pointer => emulate::release(_loop, 0),

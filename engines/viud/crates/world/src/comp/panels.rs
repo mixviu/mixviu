@@ -74,7 +74,11 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
         && record.mapped()
         && record.role() == surfaces::SurfaceRole::Layer
     {
-        let saved = comp.panels.input_authority.entry(id).or_insert((record.generation(), serial));
+        let saved = comp
+            .panels
+            .input_authority
+            .entry(id)
+            .or_insert((record.generation(), serial));
         if saved.0 != record.generation() || serial > saved.1 {
             *saved = (record.generation(), serial);
         }
@@ -91,9 +95,19 @@ pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
     note_latest(&mut comp.panels, None, serial);
 }
 
-fn note_latest(panels: &mut Panels, surface: Option<smithay::reexports::wayland_server::backend::ObjectId>, serial: Serial) {
+fn note_latest(
+    panels: &mut Panels,
+    surface: Option<smithay::reexports::wayland_server::backend::ObjectId>,
+    serial: Serial,
+) {
     // Equal serial confirms delivery after the conservative routing marker.
-    if panels.latest_input.as_ref().is_none_or(|(old_surface, old)| serial > *old || (serial == *old && old_surface.is_none() && surface.is_some())) {
+    if panels
+        .latest_input
+        .as_ref()
+        .is_none_or(|(old_surface, old)| {
+            serial > *old || (serial == *old && old_surface.is_none() && surface.is_some())
+        })
+    {
         panels.latest_input = Some((surface, serial));
     }
 }

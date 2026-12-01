@@ -22,7 +22,10 @@ pub fn follow(
     world: Point<f64, Logical>,
     time: u32,
 ) {
-    world::comp::panels::note_routed_input(&mut _loop.inner.comp, smithay::utils::SERIAL_COUNTER.next_serial());
+    world::comp::panels::note_routed_input(
+        &mut _loop.inner.comp,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
 
     // The `pointer_state` descriptor. This path MIRRORS `motion::absolute` rather
     // than calling it, so anything published there has to be published here too —

@@ -250,7 +250,11 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
             .get_keyboard()
             .is_some_and(|keyboard| !keyboard.is_grabbed())
         && !lp.state.seat.seat.input_method().keyboard_grabbed()
-    { lp.inner.comp.panels.ended_return.take() } else { None };
+    {
+        lp.inner.comp.panels.ended_return.take()
+    } else {
+        None
+    };
     if let Some((ended, prior)) = pending {
         let successor = current.map(SurfaceId).filter(|id| {
             layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
@@ -306,10 +310,18 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
-        if !guarded && !world::comp::session_lock::active(lp) && !world::comp::latch::active(lp)
-            && lp.state.seat.seat.get_keyboard().is_some_and(|k| !k.is_grabbed())
+        if !guarded
+            && !world::comp::session_lock::active(lp)
+            && !world::comp::latch::active(lp)
+            && lp
+                .state
+                .seat
+                .seat
+                .get_keyboard()
+                .is_some_and(|k| !k.is_grabbed())
             && !lp.state.seat.seat.input_method().keyboard_grabbed()
-            && let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId) {
+            && let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId)
+        {
             lp.inner.comp.panels.keyboard_returns.remove(&from);
             lp.inner.comp.panels.protected_returns.remove(&from);
         }

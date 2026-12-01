@@ -261,7 +261,8 @@ impl Dispatch {
     ) {
         use smithay::wayland::input_method::InputMethodSeat as _;
         let guarded = self.guarded_focus;
-        self.guarded_focus |= keyboard.is_grabbed() || self.seat.seat.input_method().keyboard_grabbed();
+        self.guarded_focus |=
+            keyboard.is_grabbed() || self.seat.seat.input_method().keyboard_grabbed();
         let before = keyboard.current_focus();
         keyboard.set_focus(self, focus, serial);
         self.guarded_focus = guarded;
@@ -933,8 +934,11 @@ impl SeatHandler for Dispatch {
         self.seat.fullscreen_focus_root = root;
         let target = focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve);
         // Capture provenance now: a grab may end before the world drains this event.
-        let event = if self.guarded_focus || self.session_lock.phase().active()
-            || self.exclusive_latch.is_some() || self.in_popup_grab {
+        let event = if self.guarded_focus
+            || self.session_lock.phase().active()
+            || self.exclusive_latch.is_some()
+            || self.in_popup_grab
+        {
             crate::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(target)
         } else {
             crate::wire::trait_::surface_event::SurfaceEvent::Focus(target)

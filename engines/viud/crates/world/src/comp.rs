@@ -468,7 +468,9 @@ impl CompState {
                     if let Some(to) = next {
                         self.panels.protected_returns.remove(&to);
                     }
-                    self.panels.focus_changes.push((change.0, change.1, guarded_focus));
+                    self.panels
+                        .focus_changes
+                        .push((change.0, change.1, guarded_focus));
                     self.panels.last_focus_change = Some(change);
                 }
                 if let Some(previous) = self.focused.take() {
@@ -1039,8 +1041,12 @@ mod panel_return_tests {
         let a = SurfaceId(1);
         let b = SurfaceId(2);
         comp.focused = Some(b);
-        comp.panels.keyboard_returns.insert(a, (1, Some(SurfaceId(101))));
-        comp.panels.keyboard_returns.insert(b, (1, Some(SurfaceId(102))));
+        comp.panels
+            .keyboard_returns
+            .insert(a, (1, Some(SurfaceId(101))));
+        comp.panels
+            .keyboard_returns
+            .insert(b, (1, Some(SurfaceId(102))));
         comp.panels.protected_returns.insert(a);
         comp.end_panel_authority(a);
         assert_eq!(comp.panels.ended_return, Some((a, Some(SurfaceId(101)))));

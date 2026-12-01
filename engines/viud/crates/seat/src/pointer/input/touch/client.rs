@@ -116,7 +116,10 @@ pub fn down(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) {
             time,
         },
     );
-    if !grabbed && !touch.is_grabbed() && let Some((surface, _)) = touch.current_focus(slot(id)) {
+    if !grabbed
+        && !touch.is_grabbed()
+        && let Some((surface, _)) = touch.current_focus(slot(id))
+    {
         world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
     }
 }
@@ -148,7 +151,10 @@ pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) 
             time,
         },
     );
-    if !grabbed && !touch.is_grabbed() && let Some((surface, _)) = touch.current_focus(slot(id)) {
+    if !grabbed
+        && !touch.is_grabbed()
+        && let Some((surface, _)) = touch.current_focus(slot(id))
+    {
         world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
     }
 }
@@ -168,7 +174,10 @@ pub fn up(_loop: &mut Loop, id: i32, time: u32) {
             time,
         },
     );
-    if !grabbed && !touch.is_grabbed() && let Some((surface, _)) = focus {
+    if !grabbed
+        && !touch.is_grabbed()
+        && let Some((surface, _)) = focus
+    {
         world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
     }
 }

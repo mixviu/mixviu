@@ -124,17 +124,34 @@ pub fn install(
                 }
                 #[cfg(feature = "test-support")]
                 b'T' => {
-                    use seat::pointer::input::touch::{backend::{AbsEvent, TouchEmu}, session};
-                    use world::seat::gesture::touch::{Role, Mode};
+                    use seat::pointer::input::touch::{
+                        backend::{AbsEvent, TouchEmu},
+                        session,
+                    };
+                    use world::seat::gesture::touch::{Mode, Role};
                     state.inner.touch.upsert(0, (200.0, 200.0).into());
                     state.inner.touch.upsert(1, (220.0, 200.0).into());
                     state.inner.touch.role = Role::Gesture;
                     state.inner.touch.mode = Mode::None;
-                    session::motion::<TouchEmu>(&AbsEvent {time: 1, nx: 0.3, ny: 0.3}, state);
+                    session::motion::<TouchEmu>(
+                        &AbsEvent {
+                            time: 1,
+                            nx: 0.3,
+                            ny: 0.3,
+                        },
+                        state,
+                    );
                     state.inner.touch.reset();
                     let comp = &mut state.inner.comp;
-                    let prior = comp.panels.keyboard_returns.values().find_map(|(_, p)| *p).unwrap();
-                    comp.registry.set_title(prior, Some("touch-gesture-consumed".into())).unwrap();
+                    let prior = comp
+                        .panels
+                        .keyboard_returns
+                        .values()
+                        .find_map(|(_, p)| *p)
+                        .unwrap();
+                    comp.registry
+                        .set_title(prior, Some("touch-gesture-consumed".into()))
+                        .unwrap();
                     return Ok(PostAction::Continue);
                 }
                 b'H' => {
