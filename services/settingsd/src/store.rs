@@ -13,6 +13,9 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+#[path = "status.rs"]
+pub mod status;
+
 /// The sealed profile's format.
 ///
 /// History: formats 1 to 4 held the typed [`Desktop`] record and are
@@ -54,6 +57,37 @@ fn format_one() -> u32 {
 pub(crate) const PRIMARY: &str = "desktop.conf.mix";
 pub(crate) const BACKUP: &str = "desktop.previous.conf.mix";
 pub(crate) const LOCK: &str = "writer.lock";
+
+fn header_fence(text: &str) -> anyhow::Result<()> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default = "format_one")]
+        format: u32,
+        #[serde(default = "registry_two")]
+        registry_version: u32,
+        #[serde(default)]
+        interpretation_revision: u32,
+    }
+    let Ok(h) = strict::from_str::<Header>(text) else {
+        return Ok(());
+    };
+    legacy_fence(h.format)?;
+    anyhow::ensure!(
+        h.format <= FORMAT,
+        "accepted format {} is newer than {FORMAT}",
+        h.format
+    );
+    anyhow::ensure!(
+        h.registry_version <= registry::REGISTRY_VERSION,
+        "accepted registry {} is newer than supported registry {}",
+        h.registry_version,
+        registry::REGISTRY_VERSION
+    );
+    if h.format == FORMAT {
+        supported_interpretation(h.interpretation_revision)?;
+    }
+    Ok(())
+}
 
 const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -469,6 +503,11 @@ impl Stored {
     /// The record in `text`, by the format its header names. Nothing is
     /// verified.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let record = Self::parse_record(text)?;
+        legacy_fence(record.format())?;
+        Ok(record)
+    }
+    fn parse_record(text: &str) -> anyhow::Result<Self> {
         #[derive(Deserialize)]
         struct Header {
             #[serde(default = "one")]
@@ -478,7 +517,6 @@ impl Stored {
             1
         }
         let header: Header = strict::from_str(text)?;
-        legacy_fence(header.format)?;
         anyhow::ensure!(
             header.format <= FORMAT,
             "accepted format {} is newer than {FORMAT}",
@@ -1067,33 +1105,8 @@ impl Store {
                 return Err(e);
             }
         };
-        #[derive(Deserialize)]
-        struct Header {
-            #[serde(default = "format_one")]
-            format: u32,
-            #[serde(default = "registry_two")]
-            registry_version: u32,
-            #[serde(default)]
-            interpretation_revision: u32,
-        }
-        if let Ok(text) = std::str::from_utf8(&bytes)
-            && let Ok(h) = strict::from_str::<Header>(text)
-        {
-            legacy_fence(h.format)?;
-            anyhow::ensure!(
-                h.format <= FORMAT,
-                "accepted format {} is newer than {FORMAT}",
-                h.format
-            );
-            anyhow::ensure!(
-                h.registry_version <= registry::REGISTRY_VERSION,
-                "accepted registry {} is newer than supported registry {}",
-                h.registry_version,
-                registry::REGISTRY_VERSION
-            );
-            if h.format == FORMAT {
-                supported_interpretation(h.interpretation_revision)?;
-            }
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            header_fence(text)?;
         }
         Ok(())
     }
