@@ -161,10 +161,14 @@ pub fn window_for_handle<'a>(
     handle: &SurfaceHandle,
 ) -> Option<smithay::desktop::Window> {
     spaces.into_iter().find_map(|space| {
-        space.state.elements().find(|window| {
-            SurfaceHandle::of_window(window).as_ref() == Some(handle)
-                && window_is_live(comp, &space.state, window)
-        }).cloned()
+        space
+            .state
+            .elements()
+            .find(|window| {
+                SurfaceHandle::of_window(window).as_ref() == Some(handle)
+                    && window_is_live(comp, &space.state, window)
+            })
+            .cloned()
     })
 }
 

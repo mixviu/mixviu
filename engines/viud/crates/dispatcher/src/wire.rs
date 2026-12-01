@@ -859,12 +859,10 @@ impl<A: WireTrait + 'static> Wire<A> {
             // the attached -> null EDGE: a new toplevel's first bufferless commit was
             // just configured and must stay that way.
             let had_buffer = compositor::with_states(surface, |states| {
-                states
-                    .data_map
-                    .insert_if_missing(|| HadBuffer {
-                        attached: std::cell::Cell::new(false),
-                        role: std::cell::RefCell::new(None),
-                    });
+                states.data_map.insert_if_missing(|| HadBuffer {
+                    attached: std::cell::Cell::new(false),
+                    role: std::cell::RefCell::new(None),
+                });
                 states
                     .data_map
                     .get::<HadBuffer>()

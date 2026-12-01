@@ -25,9 +25,12 @@ fn batched_successor_gets_initial_configure_before_dead_window_refresh() {
     h.roundtrip();
 
     assert!(!retired.alive());
-    assert!(world::window::lifecycle::event::WindowLifecycleEvent::DragSettled(
-        retired.toplevel().unwrap().wl_surface().clone(),
-    ).targets(&retired));
+    assert!(
+        world::window::lifecycle::event::WindowLifecycleEvent::DragSettled(
+            retired.toplevel().unwrap().wl_surface().clone(),
+        )
+        .targets(&retired)
+    );
     assert!(h.wire.inner.space.state.elements().any(|w| w == &retired));
     assert!(
         h.client
@@ -44,9 +47,15 @@ fn batched_successor_gets_initial_configure_before_dead_window_refresh() {
     .unwrap();
     assert!(live.alive());
     assert_ne!(live, retired);
-    assert_eq!(world::comp::window_for_handle(
-        h.comp(), [&h.wire.inner.space, &h.wire.inner.other_space], &h.handle_of(&surface),
-    ), Some(live.clone()), "fresh Bus/capture lookup must search past the retired Window");
+    assert_eq!(
+        world::comp::window_for_handle(
+            h.comp(),
+            [&h.wire.inner.space, &h.wire.inner.other_space],
+            &h.handle_of(&surface),
+        ),
+        Some(live.clone()),
+        "fresh Bus/capture lookup must search past the retired Window"
+    );
     assert!(
         live.toplevel().unwrap().is_initial_configure_sent(),
         "retired role's buffer history must not reset the successor's configure"
@@ -114,7 +123,10 @@ fn same_role_second_unmap_preserves_buffer_history_even_if_map_is_repeated() {
     assert_eq!(h.wire.inner.space.state.elements().next(), Some(&window));
     // Production emits Mapped::Xdg only from new_toplevel. Inject a replay to
     // pin the identity guard independently of that producer's current behaviour.
-    h.wire.state.deferred.push(Deferred::WindowMapped(Mapped::Xdg(window.clone())));
+    h.wire
+        .state
+        .deferred
+        .push(Deferred::WindowMapped(Mapped::Xdg(window.clone())));
     h.roundtrip();
     h.client.attach_null(&surface);
     h.roundtrip();
@@ -144,15 +156,20 @@ fn successor_with_recycled_numeric_toplevel_id_has_distinct_resource_identity() 
         h.roundtrip();
         if protocol_id(&top) == old_id {
             let live = protocols::window::find::in_space(
-                &h.wire.inner.space.state, retired.toplevel().unwrap().wl_surface(),
-            ).unwrap();
+                &h.wire.inner.space.state,
+                retired.toplevel().unwrap().wl_surface(),
+            )
+            .unwrap();
             let resource = live.toplevel().unwrap().xdg_toplevel();
             assert_eq!(resource.id().protocol_id(), old_resource.id().protocol_id());
             assert_ne!(resource, &old_resource);
-            assert_eq!(protocols::window::find::window_of(
-                h.wire.inner.space.state.elements(),
-                &protocols::window::find::Shell::Xdg(retired.toplevel().unwrap().clone()),
-            ), Some(retired));
+            assert_eq!(
+                protocols::window::find::window_of(
+                    h.wire.inner.space.state.elements(),
+                    &protocols::window::find::Shell::Xdg(retired.toplevel().unwrap().clone()),
+                ),
+                Some(retired)
+            );
             h.client.attach(&surface, 64, 48);
             h.roundtrip();
             h.tick_frame();
@@ -185,7 +202,13 @@ fn batched_popup_successor_configures_and_maps() {
     let (successor, _) = h.client.popup(&surface, &parent);
     h.client.commit(&surface);
     h.roundtrip();
-    assert!(h.client.state.xdg_configures.iter().any(|(id, _)| *id == protocol_id(&successor)));
+    assert!(
+        h.client
+            .state
+            .xdg_configures
+            .iter()
+            .any(|(id, _)| *id == protocol_id(&successor))
+    );
     h.client.attach(&surface, 20, 20);
     h.roundtrip();
     assert_mapped(&h, &surface);

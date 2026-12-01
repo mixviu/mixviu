@@ -856,8 +856,12 @@ pub fn capture_window(
         .comp
         .registry
         .resolve_window_target(id, Some(generation))?;
-    crate::comp::window_for_handle(&state.inner.comp, state.inner.all_world_spaces(), record.handle())
-        .ok_or(surfaces::WindowTargetError::NotMapped)
+    crate::comp::window_for_handle(
+        &state.inner.comp,
+        state.inner.all_world_spaces(),
+        record.handle(),
+    )
+    .ok_or(surfaces::WindowTargetError::NotMapped)
 }
 
 /// A single window at output scale, independent of its viewport and occlusion.
