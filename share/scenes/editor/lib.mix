@@ -582,28 +582,27 @@ fn plan_move($node, $r, $ui, $data)
   $edge = length($parts) == 2 ? $parts[1] : ""
   if $parts[0] != "move" or not contains($EDGES, $edge) then return plan($ui, "ui", [], "Unknown edge " .. $node) end
   if $r.kind == "dialog" then return plan($ui, "ui", [], $r.name .. " is a dialog; it has no edge") end
-  -- A settings declaration can place this page away from its authored edge.
+  -- Prefer the live edge reported by the host.
   for $current in $EDGES
     if contains(strings((panel_of($data.props, $current) ?? {}).pages), $r.page) then $r.edge = $current; break end
   end
   if $r.edge == $edge then return plan($ui, "ui", [], $r.name .. " is already on the " .. $edge .. " edge") end
   $steps = []
-  -- Without both edges in the snapshot the order write is skipped rather
-  -- than guessed: an empty list would wipe that edge's declared order.
-  if type($r.page) == "string" and contains($EDGES, $r.edge ?? "") and panel_of($data.props, $r.edge) != nil and panel_of($data.props, $edge) != nil then
-    $old = []
-    for each $page in edge_pages($data.props, $r.edge)
-      if $page != $r.page then push($old, $page) end
-    end
-    $new = []
-    for each $page in edge_pages($data.props, $edge)
-      if $page != $r.page then push($new, $page) end
-    end
-    push($new, $r.page)
+  -- Persist only managed endpoints; unmanaged edges still allow scene moves.
+  if type($r.page) == "string" and contains($EDGES, $r.edge ?? "") then
     $order = {}
-    $order[$r.edge] = $old
-    $order[$edge] = $new
-    push($steps, bus_step($data.svc.host, "shell.panel.order", order_args($data.props, $r.edge, $order), "Save the page order"))
+    $fence_edge = nil
+    for $endpoint in [$r.edge, $edge]
+      if (panel_of($data.props, $endpoint) ?? {}).settings_owner == nil then continue end
+      $pages = []
+      for each $page in edge_pages($data.props, $endpoint)
+        if $page != $r.page then push($pages, $page) end
+      end
+      if $endpoint == $edge then push($pages, $r.page) end
+      $order[$endpoint] = $pages
+      $fence_edge = $endpoint
+    end
+    if $fence_edge != nil then push($steps, bus_step($data.svc.host, "shell.panel.order", order_args($data.props, $fence_edge, $order), "Save the page order")) end
   end
   push($steps, bus_step($data.svc.loader, "scenes.move", {name: $r.name, edge: $edge}, "Move " .. $r.name .. " to the " .. $edge .. " edge"))
   $p = plan($ui, "move", $steps, "")

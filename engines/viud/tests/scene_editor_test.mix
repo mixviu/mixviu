@@ -256,6 +256,8 @@ $SVC = {loader: "scenes", host: "shell", ced: "ced", apps: "apps"}
 $list = load("scenes-list.json")
 $templates = load("loader-commands.json")["scenes.templates"].reply
 $props = load("props-snapshots.json").props_get
+-- The legacy fixture predates owner metadata; model managed endpoints here.
+for $edge in ["top", "bottom", "left", "right"] $props.panels[$edge].settings_owner = $edge end
 $want_shape = shape(load("model-empty.json"), "", [])
 
 fn data($l, $t, $p, $services)
@@ -531,6 +533,22 @@ $mv.scene = "notes"
 $x = run_plan(click("editor.scene.move", cargs("move_left", nil), $mv), [])
 check(length($x.calls) == 2 and deep_eq($x.calls[1], ["scenes", "scenes.move", {name: "notes", edge: "left"}]), "move after order")
 check(deep_eq($x.calls[0], ["shell", "shell.panel.order", {edges: {right: ["settings.appearance", "scene-calendar"], left: ["scene-launcher", "scene-notes"]}}]), "one order write for both edges: " .. json_encode($x.calls[1]))
+for $owners in [["right"], ["left"], []]
+  $partial = $props
+  for $edge in ["right", "left"]
+    $partial.panels[$edge].settings_owner = contains($owners, $edge) ? $edge : nil
+    $partial.panels[$edge].settings_revision = "42"
+  end
+  $p = $e.plan_click("editor.scene.move", cargs("move_left", nil), $mv, data($list, $templates, $partial, []))
+  check(length($p.steps) == (length($owners) == 0 ? 1 : 2) and $p.steps[length($p.steps)-1].command == "scenes.move", "move follows only managed order steps")
+  if length($owners) > 0 then
+    check(deep_eq(keys($p.steps[0].args.edges), $owners) and $p.steps[0].args.expected_revision == "42", "only the managed endpoint is fenced")
+    check(deep_eq($p.steps[0].args.edges[$owners[0]], $owners[0] == "right" ? ["settings.appearance", "scene-calendar"] : ["scene-launcher", "scene-notes"]), "managed endpoint keeps its intended order")
+  else
+    $x = run_plan($p, [refused("INJECTED", "move unavailable")])
+    check(not contains($x.message, "page order saved"), "move-only refusal never claims saved order")
+  end
+end
 $x = run_plan(click("editor.scene.move", cargs("move_top", nil), $mv), [refused("conflict", "Settings changed")])
 check(length($x.calls) == 1, "a refused order never moves the scene")
 check($x.plan.failed.code == "conflict" and $x.plan.failed.index == 0, "conflict is the order step")

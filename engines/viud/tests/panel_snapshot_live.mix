@@ -294,7 +294,19 @@ fn page_order_case()
   $before = rpc("shell", "shell.props.get")
   check(deep_eq($before.panels.left.pages,["scene-launcher"]) and deep_eq($before.panels.right.pages,["scene-calendar"]), "upgrade moved default pages")
   order_refused({edges:{left:["scene-launcher"]}}, "PANEL_NOT_MANAGED")
-  for $name in ["launcher","calendar"] rpc("scenes", "scenes.move", {name:$name,edge:"bottom"}) end
+  for $name in ["launcher","calendar"]
+    $prior = load_data($root .. "/profile/desktop.conf.mix").values
+    $selection = {view:"arrange",scene:$name}
+    $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+    $moved = nil
+    try
+      $moved = rpc("scenes", "scenes.editor.action", {action:"move",edge:"bottom",selection:$selection,state_token:$editor.state_token})
+    catch $why
+      check(false, "unmanaged Arrange move refused: " .. to_string($why))
+    end
+    check(contains($moved.panels.bottom.pages,"scene-" .. $name), "unmanaged Arrange move did not reach managed edge")
+    check(deep_eq(load_data($root .. "/profile/desktop.conf.mix").values,merge($prior,{"shell.panels.bottom.pages":$moved.panels.bottom.declared})), "unmanaged Arrange move wrote outside the managed owner's key")
+  end
   $stored_before = load_data($root .. "/profile/desktop.conf.mix").values
   $first = rpc("shell", "shell.panel.order", {edges:{bottom:["scene-calendar","scene-launcher","scene-uninstalled"]}})
   $ordered = rpc("shell", "shell.props.get")

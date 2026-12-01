@@ -39,7 +39,7 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
         operation_id: format!(
             "page-order-{}",
             std::fs::read_to_string("/proc/sys/kernel/random/uuid")
-                .expect("operation UUID")
+                .map_err(|error| json!({"error_code":"SETTINGS_UNAVAILABLE","message":format!("Cannot create page-order operation ID: {error}")}))?
                 .trim()
         ),
         changes,
