@@ -1380,8 +1380,10 @@ fn restart($s, $name, $generation)
   return start($s, $name)
 end
 
-fn load_managed($s, $source, $model, $generation)
+fn load_managed($s, $source, $model, $generation, $mount = nil)
   $body = {source:with_model($source, $model), model_generation:$generation}
+  -- Delta lab only: explicit instance/placement envelope; no transport file.
+  if $mount != nil then $body = merge($body, $mount) end
   -- Only the reserved editor can be a dialog (rule 13); a squatter must never
   -- brick safe mode, so its load pre-empts the seat.
   $doc = document($source)

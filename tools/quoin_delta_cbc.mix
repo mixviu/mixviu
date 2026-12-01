@@ -1,0 +1,13 @@
+-- Lab only; focused evidence, never a release or PR gate.
+fn delta_run($argv)
+  print($argv)
+  $r = run_argv($argv, {timeout:7200,max_output:64000000,env:{CARGO_BUILD_JOBS:"6"}})
+  print($r.stdout)
+  print($r.stderr)
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+delta_run(["cargo","build","--locked","-p","mixd"])
+delta_run(["cargo","test","--locked","-p","viu","--lib","delta_stage_mounts","--","--nocapture"])
+delta_run(["cargo","test","--locked","-p","viu","--lib","page_mount_refuses","--","--nocapture"])
+delta_run(["cargo","test","--locked","-p","world","--test","output_identity","--","--nocapture"])
+delta_run(["/opt/mix/bin/mix","engines/viud/tests/panel_snapshot_test.mix"])

@@ -10,6 +10,35 @@ const FIXTURE: &str = scene::fixtures::CONFORMANCE;
 const CLIPPANEL: &str = scene::fixtures::CLIPPANEL;
 
 #[test]
+fn delta_stage_mounts_keep_duplicate_refusal_and_survivor_digest() {
+    let source = include_str!("../tests/fixtures/panel-render.scene.mix");
+    let mut store = SceneStore::default();
+    for (stage, output) in [("bottom@A", "A"), ("bottom@B", "B")] {
+        let args = json!({"source":source,"instance":stage,
+            "placement":{"kind":"edge","edge":"bottom","panel":stage,"h":52}});
+        let mut caller = SceneMount { output, owner:"loader", accepted_at:1 };
+        let result = store.dispatch(SceneCommand::Load, "", &args, &mut caller);
+        assert_eq!(result.rc, 0, "{}", result.body);
+        assert_eq!(store.pages().seat(stage).unwrap().output, output);
+    }
+    let survivor = store.list("B");
+    let args = json!({"source":source,"instance":"duplicate",
+        "placement":{"kind":"edge","edge":"bottom","panel":"bottom@A"}});
+    let mut caller = SceneMount { output:"B", owner:"loader", accepted_at:2 };
+    let result = store.dispatch(SceneCommand::Load, "", &args, &mut caller);
+    assert_ne!(result.rc, 0);
+    assert!(store.scene("duplicate").is_none());
+    assert_eq!(store.list("B"), survivor);
+    let result = store.dispatch(SceneCommand::Unload, "", &json!({"scene":"bottom@A"}), &mut caller);
+    assert_eq!(result.rc, 0, "{}", result.body);
+    assert!(store.pages().iter().all(|(_,seat)| seat.output != "A"));
+    let before = survivor.as_array().unwrap().iter().find(|r| r["name"] == "bottom@B").unwrap();
+    let after = store.list("B");
+    assert_eq!(after.as_array().unwrap().iter().find(|r| r["name"] == "bottom@B").unwrap(), before);
+    println!("DELTA_STORE distinct stages, atomic duplicate refusal, removed seats empty, survivor revision/digest unchanged {after}");
+}
+
+#[test]
 fn bad_desk_theme_only_blocks_staged_writes() {
     let directory = tempfile::tempdir().unwrap();
     let source = design::EMBEDDED_DEFAULT_SOURCE;

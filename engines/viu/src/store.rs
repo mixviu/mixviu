@@ -546,7 +546,16 @@ impl SceneStore {
                     None
                 };
                 let source = args["source"].as_str().unwrap_or(body);
-                let document = scene::parse(source).map_err(|d| json!({"diagnostics":d}))?;
+                let mut document = scene::parse(source).map_err(|d| json!({"diagnostics":d}))?;
+                // Delta lab: host instance identity and placement are separate
+                // from the immutable authored document. Production needs a
+                // bounded, validated envelope rather than this probe surface.
+                if let Some(instance) = args["instance"].as_str() {
+                    document.name = instance.to_owned();
+                }
+                if let Some(placement) = args.get("placement") {
+                    document.window = Some(placement.clone());
+                }
                 // Reloads are open to every caller. An omitted generation keeps
                 // the current model fence rather than silently discarding it.
                 let managed_generation = managed_generation.or_else(|| {
