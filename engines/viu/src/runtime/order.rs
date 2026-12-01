@@ -11,6 +11,11 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
         Some(value) => serde_json::from_value(value.clone()).map_err(|_| json!({"error_code":"INVALID_ARGUMENT","message":"expected_revision must be a settings revision"}))?,
         None => snapshot.revision,
     };
+    // A caller cannot advance the fence beyond the snapshot used to resolve
+    // destination owners. Older fences go to settingsd and conflict there.
+    if expected_revision > snapshot.revision {
+        return Err(json!({"error_code":"conflict","status":"conflict","message":"Host settings snapshot is behind; refresh Arrange"}));
+    }
     let edges = args["edges"]
         .as_object()
         .filter(|e| !e.is_empty())
