@@ -136,6 +136,7 @@ async fn delta_two_output_load_managed() {
     let broker = test_broker::Broker::start();
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("two-outputs"), b"lab").unwrap();
+    fs::write(root.path().join("delta-identical-edid"), b"lab").unwrap();
     let binary = PathBuf::from(std::env::var("MIX_TEST_VIUD_NATIVE_EXE").unwrap());
     let comp = spawn(root.path(), &binary, false, &broker.url, None);
     let client = bus::SupervisedClient::connect_options("delta-oracle", &broker.url)
@@ -173,6 +174,16 @@ async fn delta_two_output_load_managed() {
         let rows = client.call("shell", "shell.scenes.list", json!({"output":output})).await.unwrap();
         println!("DELTA_SEATS output={output} {rows}");
         assert!(rows.as_array().unwrap().iter().any(|r| r["name"]==stage && r["registered"]==true));
+        let path = root.path().join(format!("{output}.png"));
+        let capture = client.call("comp-headless", "comp.capture.frame", json!({"output":output,"path":path,"cursor":false})).await;
+        println!("DELTA_CAPTURE output={output} {capture:?}");
+        if let Ok(image) = image::open(&path) {
+            let image = image.to_rgba8();
+            let own = if output == "headless-0" { [0x24u8,0x36,0x40] } else { [0x40u8,0x30,0x24] };
+            let pixels = image.enumerate_pixels().filter(|(_,y,p)|
+                *y >= image.height()-52 && (0..3).all(|i| p[i].abs_diff(own[i])<=2)).count();
+            println!("DELTA_PIXELS output={output} matching={pixels} minimum=10000 pass={}", pixels>=10000);
+        }
     }
     drop(host);
     drop(comp);

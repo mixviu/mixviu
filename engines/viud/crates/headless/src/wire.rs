@@ -321,6 +321,14 @@ pub fn install(
 /// Synthetic identities are deterministic per virtual connector.
 fn virtual_output(index: usize) -> Output {
     let name = format!("headless-{index}");
+    // Delta lab fixture only: equal nonzero EDID identity, different connectors.
+    let serial = if cfg!(feature = "test-support")
+        && std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|root|
+            std::path::PathBuf::from(root).join("delta-identical-edid").exists()) {
+        "42".to_owned()
+    } else {
+        name.clone()
+    };
     Output::new(
         name.clone(),
         PhysicalProperties {
@@ -328,7 +336,7 @@ fn virtual_output(index: usize) -> Output {
             subpixel: Subpixel::Unknown,
             make: "MixOS".into(),
             model: "Headless".into(),
-            serial_number: name,
+            serial_number: serial,
         },
     )
 }

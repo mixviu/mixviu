@@ -1,0 +1,10 @@
+---
+scene: 1
+name: delta-panel
+citizen: delta-panel
+window: {"kind":"edge","edge":"bottom","h":52}
+model: {"colour":"#243640"}
+---
+```mix
+root: {widget: "row", fill: true, background: "= \$model.colour", children: []}
+```

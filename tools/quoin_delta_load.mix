@@ -1,12 +1,14 @@
 -- Real load_managed and native Bus; called by the isolated CBC process fixture.
 $loader = require("../engines/viud/scripts/lib/scenes.mix")
 $io = require("../engines/viud/scripts/lib/scenes_io.mix")
-$source = read_file("engines/viu/tests/fixtures/panel-render.scene.mix")
-$before = hash_file("engines/viu/tests/fixtures/panel-render.scene.mix", "sha256")
+$file = "engines/viu/tests/fixtures/delta-panel.scene.mix"
+$source = read_file($file)
+$before = hash_file($file, "sha256")
 for $pair in [["bottom@A","headless-0"],["bottom@B","headless-1"]]
-  $reply = $loader.load_managed({io:$io,host:"shell"}, $source, {}, 1,
+  $colour = if $pair[0] == "bottom@A" then "#243640" else "#403024" end
+  $reply = $loader.load_managed({io:$io,host:"shell"}, $source, {colour:$colour}, 1,
     {instance:$pair[0],output:$pair[1],placement:{kind:"edge",edge:"bottom",panel:$pair[0],h:52}})
   print({stage:$pair[0],receipt:$reply})
 end
-if hash_file("engines/viu/tests/fixtures/panel-render.scene.mix", "sha256") != $before then raise("DELTA_SOURCE", "source changed") end
+if hash_file($file, "sha256") != $before then raise("DELTA_SOURCE", "source changed") end
 print("DELTA_LOAD_MANAGED immutable-source " .. $before)
