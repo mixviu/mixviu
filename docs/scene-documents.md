@@ -6,8 +6,8 @@ Design source admission and runtime context errors follow
 Baseline: `881e405162dc42a20361cce53a68ffe1f7225c39` (2026-11-09).
 This describes the parser, loader and generic `viu --host` separately: accepting
 a port does not prove that every renderer implements it. The schema is in
-`libraries/scene/src/schema.rs:89`; the current host dispatch is in
-`engines/viu/src/runtime.rs:925`. Later parity phases must update this baseline.
+`libraries/scene/src/schema.rs`, function `schema`; the current host dispatch is in
+`engines/viu/src/runtime.rs`, function `dispatch_inner`. Later parity phases must update this baseline.
 
 ## Directory and lifecycle
 
@@ -198,14 +198,14 @@ field, toggle, image and spacer. Window is metadata and draws nothing; other
 families fall through without an element. Thus section/content/panes/sides/
 control/grid/dock/band/split are grammar entries, not working shell-host
 widgets today. The ordinary app renderer has a separate implementation.
-(`engines/viu/src/runtime.rs:5`, `engines/viu/src/view/flex.rs:515`,
-`libraries/viu/src/view.rs:521`.)
+(`engines/viu/src/view.rs`, `engines/viu/src/view/flex.rs`, function `element`;
+`libraries/viu/src/view.rs`, method `SceneUi::node_surface`.)
 
 | Family | Ports | Evidence |
 |---|---|---|
 | window | kind:s! (edge/dialog/toast), edge:s=right, title:s?, w:n?, h:n?, chrome:b=true; header-only `panel:s?` on edge windows (see above) | `libraries/scene/src/schema.rs:94`, `libraries/scene/src/lib.rs:300` |
 | column | children:l!, gap:n=0, padding:n=0, fill:b=false, align:s=stretch, height:n?, radius:n?, background:s?, scroll:b=false | `libraries/scene/src/schema.rs:109` |
-| row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
+| row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, activate_on_press:b=false, on_hover:s?, on_leave:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
 | section | children:l!, titles:l!, frame:s=plain (plain/dock), on_change:s?, actions:l?, on_action:s?, focused:b? | `libraries/scene/src/schema.rs:122` |
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
@@ -481,17 +481,54 @@ On-screen diagnostic paths are shortened to the basename.
 
 Each page has one output seat; loader loads do not specify an output and
 host dispatch selects one. There is no per-output instancing. The host polls
-compositor outputs at one-second ticks. (`engines/viu/src/runtime.rs:878`,
-`engines/viu/src/runtime.rs:1048`, `engines/viu/src/runtime.rs:750`.)
+compositor outputs at one-second ticks. (`engines/viu/src/runtime.rs`,
+functions `worker_connected` and `topic`.)
 
 Current host limits matter to consumers: scene.layout returns
 SCENE_NOT_RENDERED; dialog, menu and panel.order paths fall through to
-NOT_IMPLEMENTED; props.get ignores path and returns panels as an array.
-The loader popup code requires a panels map, a live contract mismatch.
+NOT_IMPLEMENTED.
 Registration does not imply those operations work.
-(`engines/viu/src/runtime.rs:933`, `engines/viu/src/runtime.rs:1000`,
-`engines/viu/src/runtime.rs:1062`,
-`engines/viud/scripts/lib/scenes.mix:2204`.)
+(`engines/viu/src/runtime.rs`, `dispatch_inner`;
+`engines/viud/scripts/lib/scenes.mix`, `request`.)
+
+The common scene dispatch (`dispatch_inner`) rejects a present non-string
+`edge` or `output` with `BAD_ARGUMENT`, including commands that otherwise do
+not use those selectors. `shell.ui.stats` has separate validation: a non-string
+`output` returns `ARGUMENT`, and `edge` is ignored.
+
+## Shell panel snapshots
+
+The field and semantic reference is
+[`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
+The host embeds that data file; the loader reads its installed copy from the
+scene share. Both validate required field types, selected-page membership,
+output identity and integer revisions.
+
+`shell.props.get` and `shell.panel.state` describe one resolved output, with
+panels keyed by edge. An explicit `output` accepts a compositor stable id or
+Wayland name. Without it, the compositor's default output wins; if none is
+marked default, the smallest stable id wins. Ties among marked defaults also
+use the smallest stable id. A stale explicit id refuses.
+The response carries the stable id and the loader pins it through open and
+restore. `props.get` accepts a dot-separated `path` into this scoped snapshot;
+an absent path returns the whole snapshot, a missing field returns null.
+
+`generation` is a random token for one host incarnation. `revision` is one
+global counter across outputs and edges in that incarnation, assigned at
+discrete state changes. Never compare unrelated generations numerically.
+The revisioned `shell.panel.changed` event is an
+invalidation hint: reread authoritative state, never apply its payload. The
+loader adopts the version actually read, including command-following
+`shell.panel.state` reads. Same-generation notices at or below that watermark
+are ignored; a different generation always causes a read.
+
+Animation fractions are passive readback and do not publish each frame.
+Mapping changes, including final unmapping when an animation finishes, do
+publish. Coalescing retains the final revision. Read failures have a bounded
+retry; pending popup work also has a cancellable bounded retry timer so a lost
+final hint cannot strand it. `scenes.list.panel_retry_reads` counts actual
+timer-driven reads; the normal native acceptance path requires zero.
+
 # Inline text runs (deck port specimen)
 
 A `text` node may supply `spans`, an array of inline runs. `text` remains
@@ -544,3 +581,25 @@ library with the deck's cubic count-up easing. The track begins when the
 node is first shown, restarts when its specification changes, and is removed
 when the node leaves. Disabled/reduced motion snaps to the target. Finished
 tracks request no further repaint. The compound stat and caption stay in Mix.
+
+Semantic paint names use `design.<role>` (for example `design.card`).
+A role may carry an 8-bit opacity suffix: `design.dock@242` keeps the
+selected dock RGB with 242/255 opacity. This attenuates the background only.
+Desktop notes/toast use card, notes hover uses hover, and topbar/OSD use dock
+(with 242/255 and 240/255 opacity). Text uses text/text_dim.
+
+Rows accept `activate_on_press: true` to activate `on_click` on pointer press;
+keyboard activation still uses the click route. Optional `on_leave` emits on pointer exit; `on_hover` emits a
+command on pointer entry, suppressed during a drag; release after drag-over
+requires leaving and re-entering. Columns do not accept these three ports.
+A root `enter: "menu"` or `enter: {preset:"menu"}` opts list-row entrances
+and exits into the shared menu token. Set root `exit: "menu"` for the root
+exit too. The token uses 80 ms EaseOut entrance and 80 ms EaseIn exit; reduced
+motion is instant. See [scene motion](scene-motion.md).
+
+Rows may also declare `on_leave`, emitted when the pointer leaves. Pointer
+activation of a press-enabled row carries `activation: "pointer"`; keyboard
+clicks omit it. Topbar Mix behaviour records each button visit before hover
+RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
+repeated presses and keyboard activation toggle. Ordinary handlers serialize
+visit updates across RPCs; guarded hover-open cannot close a pressed popup.

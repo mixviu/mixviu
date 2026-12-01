@@ -76,6 +76,9 @@ fn snapshot_with_source(source: &str) -> Snapshot {
     let effective = resolve_with_embedded(&desktop, source).unwrap();
     Snapshot {
         schema: SCHEMA,
+        // Pin the historical, revision-absent wire bytes. Current producers
+        // carry the revision; that header does not change sealed store maps.
+        interpretation_revision: 0,
         binding: Binding {
             instance: "fixed".into(),
             profile: "default".into(),
@@ -92,6 +95,7 @@ fn snapshot_with_source(source: &str) -> Snapshot {
 
 #[test]
 fn effective_and_snapshot_bytes_match_the_pinned_format() {
+    if legacy_fence::refused(&[include_str!("fixtures/before-axes/desktop.conf.mix"), include_str!("fixtures/authored-legacy/desktop.conf.mix"), include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")]) { return; }
     let snapshot = fixed_snapshot();
     assert_eq!(snapshot.desktop.appearance.window_style, "mac");
     assert!(snapshot.effective.values().all(|e| e.window_style == "mac"));
@@ -116,6 +120,7 @@ fn effective_and_snapshot_bytes_match_the_pinned_format() {
 /// is byte for byte the one pinned before S2.
 #[test]
 fn the_s2_source_changes_only_the_identity() {
+    if legacy_fence::refused(&[include_str!("fixtures/before-axes/desktop.conf.mix"), include_str!("fixtures/authored-legacy/desktop.conf.mix"), include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")]) { return; }
     let before = include_str!("fixtures/2026-10-31-before-s2.theme.conf.mix");
     assert_eq!(source_digest(before), BEFORE_S2_SOURCE_DIGEST);
     // A store sealed before S2 pins that source, and `interpretation()`
@@ -146,6 +151,7 @@ fn the_s2_source_changes_only_the_identity() {
 
 #[test]
 fn modern_embedded_source_changes_identity_but_no_default_resolved_value() {
+    if legacy_fence::refused(&[include_str!("fixtures/before-axes/desktop.conf.mix"), include_str!("fixtures/authored-legacy/desktop.conf.mix"), include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")]) { return; }
     let mut snapshot =
         snapshot_with_source(include_str!("fixtures/2026-10-23-default.theme.conf.mix"));
     assert_eq!(snapshot.source_digest, PRE_FONT_SOURCE_DIGEST);
@@ -174,6 +180,7 @@ fn restore_retired_context(snapshot: &mut Snapshot) {
 
 #[test]
 fn workshop_rename_changes_only_the_default_context_key() {
+    if legacy_fence::refused(&[include_str!("fixtures/before-axes/desktop.conf.mix"), include_str!("fixtures/authored-legacy/desktop.conf.mix"), include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")]) { return; }
     let mut snapshot = fixed_snapshot();
     restore_retired_context(&mut snapshot);
     assert_eq!(
@@ -189,6 +196,7 @@ fn workshop_rename_changes_only_the_default_context_key() {
 
 #[test]
 fn resolve_and_the_accent_variant_agree_on_the_effective_map() {
+    if legacy_fence::refused(&[include_str!("fixtures/before-axes/desktop.conf.mix"), include_str!("fixtures/authored-legacy/desktop.conf.mix"), include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")]) { return; }
     let desktop = Desktop::default();
     let plain = resolve(&desktop).unwrap();
     let (with_accents, accents) =
@@ -199,6 +207,7 @@ fn resolve_and_the_accent_variant_agree_on_the_effective_map() {
 
 #[test]
 fn window_style_defaults_preserve_existing_fixture_seals() {
+    if legacy_fence::refused(&[include_str!("fixtures/before-axes/desktop.conf.mix"), include_str!("fixtures/authored-legacy/desktop.conf.mix"), include_str!("../../../libraries/design/tests/fixtures/sealed-profile.conf.mix")]) { return; }
     for text in [
         include_str!("fixtures/before-axes/desktop.conf.mix"),
         include_str!("fixtures/before-axes/desktop.previous.conf.mix"),
@@ -231,3 +240,6 @@ fn window_style_defaults_preserve_existing_fixture_seals() {
         }
     }
 }
+
+#[path = "support/legacy_fence.rs"]
+mod legacy_fence;

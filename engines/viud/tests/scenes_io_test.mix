@@ -22,6 +22,10 @@ $repo = dirname(dirname(dirname(dirname(realpath($0)))))
 $pb = require("../../../tests/lib/private_bus.mix")
 -- This test's own interpreter, the same reference the loader now uses.
 $SELF = "/proc/" .. to_string(pid()) .. "/exe"
+-- --serve belongs to the service engine. Copy that interpreter, rather than
+-- a shell-profile launcher that would need an adjacent mixd or PATH handoff.
+$service_engine = dirname(realpath($SELF)) .. "/mixd"
+if not is_file($service_engine) then $service_engine = $SELF end
 $noded = env("MIX_TEST_NODED_EXE", "")
 if $noded == "" then $noded = (mix_path("prefix") .. "/bin/noded") end
 
@@ -128,7 +132,16 @@ $bus = nil
 try
   mkdir($tmp .. "/bin")
   mkdir($tmp .. "/home")
-  run_argv_must(["cp", $SELF, $tmp .. "/bin/mix"])
+  -- An installed loader must resolve its contract without a checkout, HOME,
+  -- a template override, or an interpreter name on PATH.
+  mkdir($tmp .. "/prefix/share/viud/scripts/lib", {parents:true})
+  mkdir($tmp .. "/prefix/share/scenes", {parents:true})
+  write_file($tmp .. "/prefix/share/viud/scripts/scenes.mix", "-- installed loader location\n")
+  write_file($tmp .. "/prefix/share/viud/scripts/lib/scenes_io.mix", read_file($repo .. "/engines/viud/scripts/lib/scenes_io.mix"))
+  write_file($tmp .. "/prefix/share/scenes/panel-snapshot.mix", read_file($repo .. "/share/scenes/panel-snapshot.mix"))
+  $installed = require($tmp .. "/prefix/share/viud/scripts/lib/scenes_io.mix")
+  check($installed.panel_contract().contract == "shell.panel.snapshot.v1", "installed contract resolution")
+  run_argv_must(["cp", $service_engine, $tmp .. "/bin/mix"])
   write_fixtures($tmp)
   write_file($tmp .. "/inner.mix", inner_source($tmp))
   $bus = $pb.start({dir: $tmp .. "/bus", name: "scenes-io-test", noded: $noded})
@@ -137,7 +150,7 @@ try
   $env = merge($pb.client_env($bus), {PATH: "/usr/bin:/bin", HOME: $tmp .. "/home", MIX_STATS: "off"})
   $r = run_argv([$tmp .. "/bin/mix", "--serve", $tmp .. "/inner.mix", "--name", "scenes-io-loader"],
     {env: $env, timeout: 180})
-  if not $r.ok then print($r.stdout ?? "") end
+  if not $r.ok then print(($r.stdout ?? "") .. ($r.stderr ?? "")) end
   check($r.ok, "the loader stand-in failed (exit " .. to_string($r.exit_code) .. ")")
   check(contains($r.stdout, "INNER-LOADER-OK"), "the stand-in did not finish its checks")
   -- The scenario must be real: the executable path now holds /bin/true, so

@@ -8,6 +8,11 @@ use crate::recipe::DerivationRecipe;
 /// internals. Source pairs use this vocabulary; the full dictionary also
 /// supplies the compiler-owned `content` pair (document background and text),
 /// derived from the effective field/text roles after chrome and style resolve.
+
+/// internals: these are the authored keys of [`ResolvedColours::pairs`] and
+/// [`ResolvedColours::non_text`] (which also adds the derived window_border),
+/// so a consumer indexing a resolved
+/// artifact needs them as much as the compiler that fills it does.
 pub const TEXT_PAIR_NAMES: [&str; 9] = [
     "base",
     "card",

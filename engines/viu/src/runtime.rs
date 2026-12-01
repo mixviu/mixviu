@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
+mod snapshot;
 mod toast;
 use crate::{
     appearance,
@@ -33,6 +34,11 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
     })
 }
 struct State {
+    panel_generation: String,
+    panel_revision: u64,
+    panel_signature: Value,
+    panel_preferences: Value,
+    panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
     contexts: BTreeMap<Key, egui::Context>,
@@ -56,6 +62,14 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+                .expect("random host incarnation token")
+                .trim()
+                .to_owned(),
+            panel_revision: 0,
+            panel_signature: Value::Null,
+            panel_preferences: Value::Null,
+            panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
             contexts: BTreeMap::new(),
@@ -88,46 +102,56 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
-        let pref = shell_edge(edge)
-            .and_then(|edge| self.preferences.record(edge))
-            .map(|r| r.preference);
         self.panels
             .entry((output.into(), edge.into()))
-            .or_insert_with(|| {
-                let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
-                    if edge == "left" || edge == "right" {
-                        440.0
-                    } else {
-                        40.0
-                    }
-                });
-                let mut model = PanelStateMachine::new(
-                    PanelConfig::new(
-                        thickness,
-                        Duration::from_millis(800),
-                        Duration::from_millis(200),
-                    )
-                    .unwrap(),
-                    Duration::ZERO,
-                )
-                .unwrap();
-                model.set_holder_plane(true, Duration::ZERO).unwrap();
-                model
-                    .apply(
-                        Duration::ZERO,
-                        PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
-                    )
-                    .unwrap();
-                model
-            })
+            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge))
+    }
+    fn fresh_panel(preferences: &crate::preferences::Preferences, edge: &str) -> PanelStateMachine {
+        let pref = shell_edge(edge)
+            .and_then(|edge| preferences.record(edge))
+            .map(|r| r.preference);
+        let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
+            if edge == "left" || edge == "right" {
+                440.0
+            } else {
+                40.0
+            }
+        });
+        // Preferences are validated at admission; keep read-time fallback
+        // construction safe even if an older preference escaped that boundary.
+        let thickness = if thickness.is_finite() {
+            thickness.clamp(1.0, 2048.0)
+        } else {
+            40.0
+        };
+        let mut model = PanelStateMachine::new(
+            PanelConfig::new(
+                thickness,
+                Duration::from_millis(800),
+                Duration::from_millis(200),
+            )
+            .unwrap(),
+            Duration::ZERO,
+        )
+        .unwrap();
+        model.set_holder_plane(true, Duration::ZERO).unwrap();
+        model
+            .apply(
+                Duration::ZERO,
+                PanelInput::SetMode(pref.map_or(PanelMode::Hidden, |p| p.mode())),
+            )
+            .unwrap();
+        model
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
+        self.observe_panels();
         self.bus_wake.notify_one();
         self.wake();
     }
     fn content(&self, output: &str, edge: &str) -> Option<(String, Arc<Content>)> {
+        let effective = self.effective_page(output, edge);
         self.store
             .scenes()
             .filter_map(|(name, entry)| {
@@ -139,11 +163,7 @@ impl State {
                     return None;
                 }
                 let page = mount::page_id(tree);
-                if self
-                    .selected
-                    .get(&(output.into(), edge.into()))
-                    .is_some_and(|selected| selected != &page)
-                {
+                if effective.as_ref().is_some_and(|selected| selected != &page) {
                     return None;
                 }
                 let seat = self.store.pages().seat(&page)?;
@@ -241,6 +261,7 @@ impl LayerProgram for Program {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         let offset = ((1.0 - snap.visible_fraction) * snap.thickness_px).round() as i32;
+        state.observe_panels();
         if mode_changed {
             state.bus_wake.notify_one();
         }
@@ -691,6 +712,57 @@ fn comp_retry_after(delay: &mut Duration) -> Instant {
     *delay = (*delay * 2).min(Duration::from_secs(30));
     at
 }
+
+struct PanelPublish {
+    retry: Option<Instant>,
+    delay: Duration,
+}
+impl PanelPublish {
+    fn new() -> Self {
+        Self {
+            retry: None,
+            delay: Duration::from_secs(1),
+        }
+    }
+
+    async fn attempt<F, R>(&mut self, state: &Shared, service: &str, publish: F)
+    where
+        F: FnOnce(Value) -> R,
+        R: std::future::Future<Output = Result<(u8, String), String>>,
+    {
+        // Mutations keep pending set, but cannot bypass a failed publish's deadline.
+        if self.retry.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let notice = {
+            let mut shared = state.lock().unwrap();
+            if std::mem::take(&mut shared.panel_pending) {
+                Some(shared.resolve_output(None).map(|id| shared.panel_snapshot(&id)).unwrap_or_else(|| json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}})))
+            } else {
+                None
+            }
+        };
+        let Some(notice) = notice else {
+            return;
+        };
+        let failure = match publish(notice).await {
+            Ok((0, _)) => None,
+            Ok((rc, body)) => Some(format!("rc={rc}: {body}")),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = failure {
+            eprintln!("{service}: panel notice publish failed: {error}");
+            // Preserve newer mutations and wake the worker to schedule the deadline.
+            self.retry = Some(comp_retry_after(&mut self.delay));
+            let mut shared = state.lock().unwrap();
+            shared.panel_pending = true;
+            shared.bus_wake.notify_one();
+        } else {
+            self.retry = None;
+            self.delay = Duration::from_secs(1);
+        }
+    }
+}
 async fn worker(
     service: String,
     comp: String,
@@ -714,6 +786,74 @@ async fn host_client(service: &str, url: &str) -> Result<bus::SupervisedClient, 
 #[cfg(test)]
 mod baseline_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn panel_publish_refusals_back_off_and_first_success_recovers() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let mut publisher = PanelPublish::new();
+        let mut attempts = Vec::new();
+        let start = Instant::now();
+        // The fake noded keeps the session up but refuses every exchange.
+        // Frequent mutations/wakes must not bypass the publish deadline.
+        while start.elapsed() < Duration::from_millis(2300) {
+            state.lock().unwrap().panel_pending = true;
+            publisher
+                .attempt(&state, "shell", |_| {
+                    attempts.push(Instant::now());
+                    std::future::ready(Ok((10, "busy".into())))
+                })
+                .await;
+            assert!(
+                attempts.len() <= 2,
+                "panel publish backoff must bound repeated refusals"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            attempts.len(),
+            2,
+            "initial attempt and one one-second retry"
+        );
+        assert!(attempts[1].duration_since(attempts[0]) >= Duration::from_secs(1));
+        assert!(state.lock().unwrap().panel_pending);
+        tokio::time::sleep_until(publisher.retry.unwrap().into()).await;
+        publisher
+            .attempt(&state, "shell", |_| {
+                std::future::ready(Ok((0, "ok".into())))
+            })
+            .await;
+        assert!(
+            !state.lock().unwrap().panel_pending,
+            "first success must clear pending work"
+        );
+        assert!(publisher.retry.is_none());
+        // A later failure starts again at one second, not the previous four.
+        state.lock().unwrap().panel_pending = true;
+        publisher
+            .attempt(&state, "shell", |_| {
+                std::future::ready(Ok((10, "busy".into())))
+            })
+            .await;
+        // Assert the backoff state, not wall-clock slack: the reset 1 s step
+        // was used (so the next is 2 s, not 8 s), and the deadline is at most
+        // 1 s away. A loaded worker can only shrink `remaining`.
+        assert_eq!(
+            publisher.delay,
+            Duration::from_secs(2),
+            "success must reset publish backoff"
+        );
+        let remaining = publisher
+            .retry
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining <= Duration::from_secs(1),
+            "success must reset publish backoff"
+        );
+        let mut delay = Duration::from_secs(30);
+        let _ = comp_retry_after(&mut delay);
+        assert_eq!(delay, Duration::from_secs(30));
+    }
 
     #[tokio::test]
     async fn host_registration_carries_process_and_build_identity() {
@@ -826,6 +966,7 @@ async fn worker_connected(
     let mut comp_dirty = true;
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
+    let mut panel_publish = PanelPublish::new();
     let mut scenes_refresh = None;
     let mut scenes_refresh_again = false;
     #[cfg(test)]
@@ -833,6 +974,23 @@ async fn worker_connected(
     #[cfg(test)]
     let mut outgoing_checkpoints: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
     loop {
+        panel_publish
+            .attempt(&state, &service, |notice| {
+                let client = &client;
+                let service = &service;
+                async move {
+                    let mut headers = BTreeMap::new();
+                    headers.insert("name".into(), format!("{service}.panel.changed"));
+                    headers.insert("retain".into(), "false".into());
+                    let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
+                    client
+                        .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
+                        .await
+                        .map(|(rc, body, _)| (rc, body))
+                        .map_err(|error| error.to_string())
+                }
+            })
+            .await;
         // This samples the Bus epoch coherently, not settingsd availability.
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
@@ -857,6 +1015,7 @@ async fn worker_connected(
                     .await?;
                 let mut shared = state.lock().unwrap();
                 shared.outputs = outputs;
+                shared.observe_panels();
                 Ok::<_, bus::SupervisedError>(())
             };
             comp_dirty = !matches!(
@@ -904,6 +1063,9 @@ async fn worker_connected(
                 }
                 shared.look = Some(Arc::new(look));
                 shared.look_revision += 1;
+                shared.panel_preferences = serde_json::to_value(&update.snapshot().values)
+                    .expect("accepted preference values");
+                shared.observe_panels();
                 shared.wake();
                 consumer.acknowledge(&update);
             }
@@ -940,6 +1102,7 @@ async fn worker_connected(
             .retry_deadline()
             .into_iter()
             .chain(comp_retry.filter(|_| client.is_connected()))
+            .chain(panel_publish.retry)
             .min();
         #[cfg(test)]
         if !comp_dirty && deadline.is_none() && consumer.pending().is_none() {
@@ -1052,6 +1215,7 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
     if topic == format!("{comp}.props.changed") {
         if body["path"] == "outputs" {
             shared.outputs = body["new"].clone();
+            shared.observe_panels();
         }
         return;
     }
@@ -1152,26 +1316,29 @@ fn dispatch(
         );
     }
     let mut shared = state.lock().unwrap();
+    let result = dispatch_inner(&mut shared, service, command, args);
+    if SceneCommand::parse(service, &command.command).is_some_and(SceneCommand::mutates) {
+        shared.observe_panels();
+    }
+    result
+}
+fn dispatch_inner(
+    shared: &mut State,
+    service: &str,
+    command: &bus::IncomingCommand,
+    args: &Value,
+) -> (u8, Value) {
     let Some(kind) = SceneCommand::parse(service, &command.command) else {
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };
-    let output = args["output"]
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| shared.contexts.keys().next().map(|(o, _)| o.clone()))
-        .or_else(|| {
-            shared
-                .outputs
-                .as_object()
-                .and_then(|rows| {
-                    rows.values()
-                        .find(|row| row["default"] == true)
-                        .or_else(|| rows.values().next())
-                })
-                .and_then(|row| row["name"].as_str())
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
+    if args.get("output").is_some_and(|value| !value.is_string()) {
+        return (
+            10,
+            json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}),
+        );
+    }
+    let resolved = shared.resolve_output(args["output"].as_str());
+    let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
     // identify that same output by its Wayland name.
     let output = shared
@@ -1196,7 +1363,7 @@ fn dispatch(
     } else {
         args["edge"].as_str().unwrap_or("bottom")
     };
-    if shell_edge(edge).is_none() {
+    if args.get("edge").is_some_and(|value| !value.is_string()) || shell_edge(edge).is_none() {
         return (
             10,
             json!({"error_code":"BAD_ARGUMENT","message":"unknown edge"}),
@@ -1212,13 +1379,33 @@ fn dispatch(
             .store
             .list(&comp_model::snapshot::output_key(&output)),
         SceneCommand::PropsGet => {
-            json!({"panels":shared.panels.iter().map(|((o,e),p)|json!({"output":o,"edge":e,"mode":p.snapshot().mode.as_str(),"mapped":p.snapshot().mapped,"settings_owner":shell_edge(e).and_then(|edge|shared.preferences.record(edge)).map(|record|record.id.as_str())})).collect::<Vec<_>>(),"corner_events":shared.corner_events,"corner_phases":shared.corner_phases,"window_previews":false})
+            let Some(id) = resolved else {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            };
+            let mut snapshot = shared.panel_snapshot(&id);
+            snapshot["corner_events"] = json!(shared.corner_events);
+            snapshot["corner_phases"] = json!(shared.corner_phases);
+            snapshot["window_previews"] = json!(false);
+            if let Some(path) = args["path"].as_str().filter(|path| !path.is_empty()) {
+                for part in path.split('.') {
+                    snapshot = snapshot.get(part).cloned().unwrap_or(Value::Null);
+                }
+            }
+            snapshot
         }
         SceneCommand::PanelState => {
-            let p = shared.panel(&output, edge).snapshot();
-            json!({"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,"fraction":p.visible_fraction})
+            let Some(id) = resolved else {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            };
+            let mut snapshot = shared.panel_snapshot(&id);
+            let row = snapshot["panels"][edge].as_object().unwrap().clone();
+            snapshot.as_object_mut().unwrap().extend(row);
+            snapshot
         }
         SceneCommand::PanelPageSet => {
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
@@ -1236,6 +1423,9 @@ fn dispatch(
             json!({"accepted":true,"applied":true,"page":id})
         }
         SceneCommand::PanelResize => {
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
             let Some(px) = args["thickness_px"].as_f64().filter(|v| v.is_finite()) else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
@@ -1253,6 +1443,9 @@ fn dispatch(
             json!({"accepted":true,"applied":true})
         }
         SceneCommand::PanelMode | SceneCommand::Panel { .. } => {
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
             let input = match kind {
                 SceneCommand::PanelMode => match args["mode"].as_str().and_then(PanelMode::parse) {
                     Some(mode) => PanelInput::SetMode(mode),

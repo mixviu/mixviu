@@ -30,6 +30,11 @@ pub struct ResolvedAppearance {
     pub frame: crate::window_frame::Metrics,
 }
 pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
+    // Scene paint may attenuate a semantic role without owning its RGB.
+    if let Some((role, alpha)) = name.split_once('@') {
+        let alpha: u8 = alpha.parse().ok()?;
+        return colour(ctx, role).map(|c| c.gamma_multiply(f32::from(alpha) / 255.0));
+    }
     if name == "selection.background" {
         return Some(ctx.global_style().visuals.selection.bg_fill);
     }

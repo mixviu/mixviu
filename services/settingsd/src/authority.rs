@@ -189,6 +189,11 @@ impl Authority {
         self.target(&request.binding)?;
         self.writable()?;
         self.fence(request)?;
+        if !valid_operation_id(&request.operation_id)
+            || crate::store::internal_operation(&request.operation_id)
+        {
+            return Err(json!({"status":"validation_failed","path":"operation_id"}));
+        }
         let mut candidate = self.accepted.clone();
         candidate.values = self.patched(request)?;
         let effective = resolve::values::resolve(&candidate.values, &candidate.embedded_source)
@@ -253,7 +258,9 @@ impl Authority {
                 json!({"status":"conflict","incarnation":self.accepted.incarnation,"revision":self.accepted.revision}),
             );
         }
-        if !valid_operation_id(&request.operation_id) {
+        if !valid_operation_id(&request.operation_id)
+            || crate::store::internal_operation(&request.operation_id)
+        {
             return Err(json!({"status":"validation_failed","path":"operation_id"}));
         }
         let digest = request
@@ -313,6 +320,7 @@ impl Authority {
         let next_snapshot = snapshot(&next, effective).map_err(snapshot_error)?;
         next.effective_digest = settings::digest(&next_snapshot.effective)
             .map_err(|e| json!({"status":"validation_failed","message":e.to_string()}))?;
+        next.effective_map = next_snapshot.effective.clone();
         let receipt = Receipt {
             operation_id: request.operation_id,
             request_digest: digest,
@@ -325,9 +333,7 @@ impl Authority {
             },
         };
         next.receipts.push(receipt.clone());
-        if next.receipts.len() > MAX_RECEIPTS {
-            next.receipts.remove(0);
-        }
+        crate::store::trim_receipts(&mut next.receipts);
         next.seal()
             .map_err(|e| json!({"status":"storage_failed","message":e.to_string()}))?;
         let Role::Authority(store) = &mut self.role else {
@@ -417,6 +423,7 @@ pub(crate) fn snapshot(
     );
     let result = Snapshot {
         schema: SCHEMA,
+        interpretation_revision: accepted.interpretation_revision,
         binding: accepted.binding.clone(),
         incarnation: accepted.incarnation.clone(),
         revision: accepted.revision,

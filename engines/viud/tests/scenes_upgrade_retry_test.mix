@@ -232,3 +232,6 @@ try
 finally
   remove($generated)
 end
+
+$panel_reload = run_argv([$native, $here .. "/panel_retry_reload_test.mix"], {timeout:30,stdout:"inherit",stderr:"inherit"})
+if $panel_reload.exit_code != 0 then raise("SCENES_RETRY_TEST", "panel retry reload test failed") end

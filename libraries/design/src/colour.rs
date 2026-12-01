@@ -289,6 +289,22 @@ pub(crate) fn compile_colour_tokens_with_registry(
     }
 
     if errors.is_empty() {
+        // Window activation is quieter than keyboard focus. Keep the accent's
+        // OKLCH hue, halve chroma and move lightness 20% towards the title
+        // surface (also softens Mono); opaque delivery avoids the
+        // border changing with whatever happens to be behind the window.
+        if let Some(ring) = non_text.get("ring") {
+            let (l, c, h) = crate::colour_model::derivation::linear_srgb_to_oklch(ring.value);
+            let mut window = ring.clone();
+            let (title_l, _, _) = crate::colour_model::derivation::linear_srgb_to_oklch(
+                pairs["card"].rendered_surface,
+            );
+            window.value = oklch_to_linear_srgb(l * 0.8 + title_l * 0.2, c * 0.5, h, 1.0)
+                .expect("resolved ring is a finite in-gamut colour");
+            window.adjacent = BTreeSet::from(["card".into()]);
+            non_text.insert("window_border".into(), window);
+        }
+
         Ok(CompileSuccess {
             value: ResolvedColours {
                 primitives,

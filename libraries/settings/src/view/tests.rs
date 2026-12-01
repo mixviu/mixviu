@@ -108,7 +108,7 @@ fn defaults_decode_as_the_registry_and_today_s_model_have_them() {
     assert_eq!(v.appearance.density.name(), "comfortable");
     assert_eq!(v.appearance.roundness, Roundness::Round);
     assert_eq!(v.window.framing.style, "mac");
-    assert_eq!(v.window.framing.decorations, "auto");
+    assert_eq!(v.window.framing.decorations, "csd");
     assert_eq!((v.window.active_hint, v.window.gaps), (3, 0));
     assert!(!v.panels.top.enabled && v.panels.bottom.enabled);
     assert_eq!(
