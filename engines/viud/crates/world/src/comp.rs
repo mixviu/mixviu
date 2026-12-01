@@ -324,6 +324,7 @@ pub struct CompState {
 
 impl CompState {
     pub fn apply(&mut self, event: SurfaceEvent) {
+        // Input authority is private bookkeeping, not an observable model edit.
         if !matches!(&event, SurfaceEvent::InputDelivered { .. }) {
             self.revision = self.revision.wrapping_add(1);
         }

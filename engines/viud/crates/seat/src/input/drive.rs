@@ -10,6 +10,7 @@ use world::state::Loop;
 /// routing. Synchronous by design — hit-testing and grabs need same-event
 /// resolution.
 pub fn route(l: &mut Loop, event: InputEvent) -> InputFlow {
+    let flow = {
     // Lend the seat (`&mut l.state` = the wayland `Dispatch`) DISJOINTLY from the
     // world (`l.inner`) — possible since `D = Dispatch` is a field, not the whole
     // `Loop`. A Pass-1 input system can now
@@ -24,10 +25,10 @@ pub fn route(l: &mut Loop, event: InputEvent) -> InputFlow {
     let mut platform = unsafe { Platform::new(None, &mut l.inner.space_state_mut().state, &gpu) };
     let worlds = &mut l.inner.worlds;
     let kernel = &l.inner.kernel;
-    let flow = worlds
+    worlds
         .active_mut()
-        .input(kernel, &event, Some(&mut platform), Some(seat));
-    drop(platform);
+        .input(kernel, &event, Some(&mut platform), Some(seat))
+    };
     // World systems can forward button-up through Dispatch. Apply that actual
     // delivery before another Bus command can ask for keyboard authority.
     l.flush_surface_events();
