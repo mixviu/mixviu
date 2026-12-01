@@ -424,7 +424,7 @@ if contains(args(), "--check") or contains(args(), "--report") then
   $entries = load_data("tools/ci/unrun_tests.conf.mix").entries
   -- Integrity rule: growth requires an explicit reviewed change to this pin;
   -- removal requires lowering it in the same PR. Do not regenerate it in CI.
-  $debt_pin = 57
+  $debt_pin = 56
   $errors = unique(concat(concat($inventory.errors, $graph.errors), audit($candidates, $covered, $files, $entries, $debt_pin)))
   for $file in $candidates
     if contains(args(), "--report") or not contains($covered, $file) then
