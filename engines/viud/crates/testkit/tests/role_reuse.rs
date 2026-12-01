@@ -119,6 +119,7 @@ fn same_role_second_unmap_preserves_buffer_history_even_if_map_is_repeated() {
     h.roundtrip();
     h.client.attach(&surface, 64, 48);
     h.roundtrip();
+    assert_mapped(&h, &surface);
     assert_eq!(h.wire.inner.space.state.elements().count(), 1);
     assert_eq!(h.wire.inner.space.state.elements().next(), Some(&window));
     // Production emits Mapped::Xdg only from new_toplevel. Inject a replay to
@@ -128,6 +129,7 @@ fn same_role_second_unmap_preserves_buffer_history_even_if_map_is_repeated() {
         .deferred
         .push(Deferred::WindowMapped(Mapped::Xdg(window.clone())));
     h.roundtrip();
+    assert_mapped(&h, &surface);
     h.client.attach_null(&surface);
     h.roundtrip();
     assert!(!h.record(&h.handle_of(&surface)).unwrap().mapped());
