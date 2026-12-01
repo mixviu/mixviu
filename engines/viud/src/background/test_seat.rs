@@ -116,7 +116,8 @@ pub fn install(
                 #[cfg(feature = "test-support")]
                 b'W' => {
                     let comp = &mut state.inner.comp;
-                    let prior = *comp.panels.keyboard_returns.values().flatten().next().unwrap();
+                    let returns = comp.panels.keyboard_returns.values();
+                    let prior = *returns.flatten().next().unwrap();
                     comp.registry.set_workspace(prior, 2).unwrap();
                 }
                 b'H' => {

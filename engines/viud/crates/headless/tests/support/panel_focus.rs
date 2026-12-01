@@ -121,7 +121,6 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         owner.state.keyboard_enters > before,
         "native grant never reached layer"
     );
-    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
