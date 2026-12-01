@@ -2237,9 +2237,13 @@ fn known_properties(value: &serde_json::Value, allowed: &[&str], prefix: &str) -
     let mut refused = Vec::new();
     for key in value
         .as_object()
-        .ok_or_else(|| if prefix.is_empty() {
-            anyhow::anyhow!("Email creation must be an object")
-        } else { invalid_property(prefix) })?
+        .ok_or_else(|| {
+            if prefix.is_empty() {
+                anyhow::anyhow!("Email creation must be an object")
+            } else {
+                invalid_property(prefix)
+            }
+        })?
         .keys()
     {
         if !allowed.contains(&key.as_str()) {
@@ -2328,7 +2332,9 @@ fn compose_body_values_with_boundary(
             let list = value.as_array().ok_or_else(|| invalid_property(field))?;
             address_count += list.len();
             if address_count > 100 {
-                return Err(invalid_property(field).context("composition address count exceeds 100"));
+                return Err(
+                    invalid_property(field).context("composition address count exceeds 100")
+                );
             }
             if field == "from" && list.len() > 1 {
                 return Err(invalid_property("from"));
@@ -3073,18 +3079,30 @@ mod tests {
     fn compose_refuses_duplicate_parts_and_caps_total_addresses() {
         let mut entry = body_value_entry();
         entry["htmlBody"] = serde_json::json!([{"partId":"p","type":"text/html"}]);
-        assert_eq!(classify_create_error(&compose_body_values(&entry).unwrap_err())["properties"], serde_json::json!(["htmlBody/0/partId"]));
+        assert_eq!(
+            classify_create_error(&compose_body_values(&entry).unwrap_err())["properties"],
+            serde_json::json!(["htmlBody/0/partId"])
+        );
         entry.as_object_mut().unwrap().remove("htmlBody");
-        entry["to"] = serde_json::json!(vec![serde_json::json!({"email":"a@example.com"});100]);
-        assert_eq!(classify_create_error(&compose_body_values(&entry).unwrap_err())["properties"], serde_json::json!(["to"]));
-        entry["to"] = serde_json::json!(vec![serde_json::json!({"email":"a@example.com"});50]);
-        entry["cc"] = serde_json::json!(vec![serde_json::json!({"email":"b@example.com"});49]);
+        entry["to"] = serde_json::json!(vec![serde_json::json!({"email":"a@example.com"}); 100]);
+        assert_eq!(
+            classify_create_error(&compose_body_values(&entry).unwrap_err())["properties"],
+            serde_json::json!(["to"])
+        );
+        entry["to"] = serde_json::json!(vec![serde_json::json!({"email":"a@example.com"}); 50]);
+        entry["cc"] = serde_json::json!(vec![serde_json::json!({"email":"b@example.com"}); 49]);
         entry.as_object_mut().unwrap().remove("subject");
         let bytes = compose_body_values(&entry).unwrap();
         let mime = mail_parser::MessageParser::default().parse(&bytes).unwrap();
         assert!(mime.subject().is_none());
-        assert!(std::str::from_utf8(&bytes).unwrap().split("\r\n").all(|line| line.len() <= 998));
-        let error = classify_create_error(&compose_body_values(&serde_json::json!([])).unwrap_err());
+        assert!(
+            std::str::from_utf8(&bytes)
+                .unwrap()
+                .split("\r\n")
+                .all(|line| line.len() <= 998)
+        );
+        let error =
+            classify_create_error(&compose_body_values(&serde_json::json!([])).unwrap_err());
         assert_eq!(error["type"], "invalidArguments");
         assert!(error.get("properties").is_none());
     }
