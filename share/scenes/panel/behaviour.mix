@@ -848,7 +848,15 @@ on task_here async
     for each $key in keys($outputs.value)
       if $output == nil and type($outputs.value[$key]) == "map" and $outputs.value[$key].default == true then $output = $key end
     end
-    if $output != nil and type($outputs.value[$output]) == "map" then $usable = $outputs.value[$output].usable end
+    if $output != nil and type($outputs.value[$output]) == "map" then
+      $row = $outputs.value[$output]
+      $usable = $row.usable
+      -- Snapshot work areas are global; comp.window.place is output-local.
+      if type($usable) == "map" then
+        $usable.x = $usable.x - $row.x
+        $usable.y = $usable.y - $row.y
+      end
+    end
   end
   $plan = $t.bring_here_at($state.windows, $item, $state.ws_current, $usable, $output)
   if not $plan.ok then

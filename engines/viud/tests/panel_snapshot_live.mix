@@ -141,8 +141,9 @@ fn output_context_case()
     $windows = rpc("comp-headless", "comp.windows.list").windows
     for each $w in $windows
       if $w.id == $window.id then
-        $u = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$second].usable
-        $landed = $w.output == $second and $w.window_x >= $u.x and $w.window_y >= $u.y
+        $row = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$second]
+        $u = $row.usable
+        $landed = $w.output == $second and $w.window_x == $u.x - $row.x + floor(($u.width - $w.window_width) / 2) and $w.window_y == $u.y - $row.y + floor(($u.height - $w.window_height) / 2)
       end
     end
     sleep(0.025)
