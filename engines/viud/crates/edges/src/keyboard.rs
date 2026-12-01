@@ -136,14 +136,17 @@ mod tests {
                     directive,
                     ..KeyboardFocus::default()
                 };
-                let expected = if current.is_some()
-                    || matches!(directive, FocusDirective::Panel(_))
+                let expected = if current.is_some() || matches!(directive, FocusDirective::Panel(_))
                 {
                     FocusDirective::Release
                 } else {
                     FocusDirective::Follow
                 };
-                assert_eq!(focus.release_directive(), expected, "{current:?}/{directive:?}");
+                assert_eq!(
+                    focus.release_directive(),
+                    expected,
+                    "{current:?}/{directive:?}"
+                );
                 focus.release();
                 assert_eq!(focus.directive(), expected);
             }
