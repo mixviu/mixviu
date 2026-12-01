@@ -72,8 +72,16 @@ fn status_root_errors_and_closed_pipe_exit_one() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
     let (reader, writer) = UnixStream::pair().unwrap();
     drop(reader);
-    let output = binary().arg("--help").stdout(Stdio::from(OwnedFd::from(writer))).output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "failed help write: {output:?}");
+    let output = binary()
+        .arg("--help")
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "failed help write: {output:?}"
+    );
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
     assert_eq!(std::fs::metadata(root).unwrap().modified().unwrap(), mtime);
 }

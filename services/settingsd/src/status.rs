@@ -43,8 +43,10 @@ fn not_found(e: &anyhow::Error) -> bool {
 }
 
 fn failure_verdict(error: &anyhow::Error) -> &'static str {
-    if error.downcast_ref::<std::io::Error>()
-        .is_some_and(|e| e.raw_os_error() != Some(libc::ELOOP)) {
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.raw_os_error() != Some(libc::ELOOP))
+    {
         "error"
     } else {
         "fenced"
@@ -60,7 +62,9 @@ thread_local! {
 #[cfg(test)]
 fn injected_io(name: &str, stage: &str) -> anyhow::Result<()> {
     if let Some((file, point, errno)) = IO_FAILURE.with(|fault| fault.get())
-        && file == name && point == stage {
+        && file == name
+        && point == stage
+    {
         return Err(std::io::Error::from_raw_os_error(errno).into());
     }
     Ok(())
@@ -168,7 +172,10 @@ mod tests {
             "status changed root directory mtime"
         );
         assert!(!root.join(LOCK).exists(), "status created writer.lock");
-        assert_eq!(report["verdict"], verdict, "status verdict differs: {report}");
+        assert_eq!(
+            report["verdict"], verdict,
+            "status verdict differs: {report}"
+        );
         assert_eq!(exit_code(&report), code);
         report
     }
@@ -294,7 +301,9 @@ mod tests {
         }
         struct ClearFault;
         impl Drop for ClearFault {
-            fn drop(&mut self) { IO_FAILURE.with(|fault| fault.set(None)); }
+            fn drop(&mut self) {
+                IO_FAILURE.with(|fault| fault.set(None));
+            }
         }
         let _clear = ClearFault;
         for name in [PRIMARY, BACKUP] {
@@ -302,11 +311,30 @@ mod tests {
                 for errno in [libc::EACCES, libc::EPERM, libc::EMFILE, libc::EIO] {
                     IO_FAILURE.with(|fault| fault.set(Some((name, stage, errno))));
                     let report = prove(dir.path(), &accepted.binding, "error", 1);
-                    let (failed, other) = if name == PRIMARY { ("primary", "backup") } else { ("backup", "primary") };
-                    assert_eq!(report[failed]["verdict"], "error", "I/O is not a fenced verdict: {report}");
+                    let (failed, other) = if name == PRIMARY {
+                        ("primary", "backup")
+                    } else {
+                        ("backup", "primary")
+                    };
+                    assert_eq!(
+                        report[failed]["verdict"], "error",
+                        "I/O is not a fenced verdict: {report}"
+                    );
                     assert_eq!(report[failed]["can_open"], false);
-                    assert!(report[failed]["error"].as_str().unwrap().contains(&std::io::Error::from_raw_os_error(errno).to_string()));
-                    assert_eq!(report[failed]["present"], if stage == "open" { Value::Null } else { json!(true) });
+                    assert!(
+                        report[failed]["error"]
+                            .as_str()
+                            .unwrap()
+                            .contains(&std::io::Error::from_raw_os_error(errno).to_string())
+                    );
+                    assert_eq!(
+                        report[failed]["present"],
+                        if stage == "open" {
+                            Value::Null
+                        } else {
+                            json!(true)
+                        }
+                    );
                     assert_eq!(report[other]["verdict"], "ready");
                 }
             }
