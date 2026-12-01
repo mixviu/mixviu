@@ -95,7 +95,7 @@ fn physical_input(
     loop {
         // comp.windows.list deliberately hides windows while locked. The
         // owned fixture observes its applied marker through compositor truth.
-        let row = if matches!(command, b'K' | b'R') {
+        let row = if matches!(command, b'K' | b'r') {
             let truth = bus.call("viud.truth", json!({}));
             truth["windows"]
                 .as_array()
@@ -274,7 +274,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     physical_input(
         &bus,
         &process,
-        b'O',
+        b'o',
         &mut [&mut prior, &mut top, &mut owner],
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
@@ -297,10 +297,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         physical_input(
             &bus,
             &process,
-            b'R',
+            b'r',
             &mut [&mut prior, &mut top, &mut owner]
         ),
-        "physical-input-R",
+        "physical-input-r",
         "guarded release retained authority"
     );
     locked_release.unlock_and_destroy();

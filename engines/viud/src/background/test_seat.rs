@@ -118,7 +118,7 @@ pub fn install(
             }
             match command[0] {
                 #[cfg(feature = "test-support")]
-                b'O' | b'R' => {
+                b'o' | b'r' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
                     use smithay::reexports::wayland_server::{
                         Resource, protocol::wl_surface::WlSurface,
@@ -131,7 +131,7 @@ pub fn install(
                         .find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-prior"))
                         .unwrap()
                         .id();
-                    if command[0] == b'O' {
+                    if command[0] == b'o' {
                         let keyboard = state.state.seat.seat.get_keyboard().unwrap();
                         let panel = keyboard.current_focus().unwrap();
                         let target = state
@@ -162,8 +162,8 @@ pub fn install(
                     }
                     let cleared = state.inner.comp.panels.input_authority.is_empty()
                         && state.inner.comp.panels.focus_owed.is_empty();
-                    let title = if command[0] == b'R' && !cleared {
-                        "physical-input-R-retained".to_owned()
+                    let title = if command[0] == b'r' && !cleared {
+                        "physical-input-r-retained".to_owned()
                     } else {
                         format!("physical-input-{}", command[0] as char)
                     };
