@@ -2,10 +2,10 @@
 //! The test owns noded with Drop and PDEATHSIG. A separate TempDir owner
 //! survives test cancellation and removes the directory on pipe EOF.
 #![allow(dead_code)]
-#[path = "handshake.rs"]
-mod handshake;
 #[path = "account.rs"]
 mod account;
+#[path = "handshake.rs"]
+mod handshake;
 pub use handshake::read_ready;
 use std::{
     fs,

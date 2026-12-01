@@ -40,7 +40,9 @@ pub fn admit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bus::native_session::{Assurance, DecimalU64, HexBytes, PrincipalVersion, Role, SessionIdentity};
+    use bus::native_session::{
+        Assurance, DecimalU64, HexBytes, PrincipalVersion, Role, SessionIdentity,
+    };
 
     fn principal(uid: u32, assurance: Assurance) -> BrokerPrincipal {
         BrokerPrincipal {
@@ -79,14 +81,29 @@ mod tests {
         }
         for (label, caller, protected, expected) in [
             ("no principal", None, true, Err(Refusal::CallerUnverified)),
-            ("TCP recipient", Some(&local), false, Err(Refusal::CallerUnverified)),
+            (
+                "TCP recipient",
+                Some(&local),
+                false,
+                Err(Refusal::CallerUnverified),
+            ),
             ("other uid", Some(&other), true, Err(Refusal::CallerUid)),
             ("root", Some(&root), true, Err(Refusal::CallerUid)),
             ("local", Some(&local), true, Ok(())),
             ("session", Some(&session), true, Ok(())),
         ] {
-            assert_eq!(admit(Some(CommandClass::Capture), caller, protected, 1000), expected, "{label}");
-            for class in [None, Some(CommandClass::Read), Some(CommandClass::Window), Some(CommandClass::Input), Some(CommandClass::Debug)] {
+            assert_eq!(
+                admit(Some(CommandClass::Capture), caller, protected, 1000),
+                expected,
+                "{label}"
+            );
+            for class in [
+                None,
+                Some(CommandClass::Read),
+                Some(CommandClass::Window),
+                Some(CommandClass::Input),
+                Some(CommandClass::Debug),
+            ] {
                 assert_eq!(admit(class, caller, protected, 1000), Ok(()), "{label}");
             }
         }
@@ -95,19 +112,35 @@ mod tests {
     #[test]
     fn only_the_four_mutating_capture_commands_are_gated() {
         use comp_model::catalogue::command_class;
-        for name in ["comp.capture.frame", "comp.record.start", "comp.record.marker", "comp.record.stop"] {
+        for name in [
+            "comp.capture.frame",
+            "comp.record.start",
+            "comp.record.marker",
+            "comp.record.stop",
+        ] {
             assert_eq!(command_class(name), Some(CommandClass::Capture), "{name}");
-            assert_eq!(admit(command_class(name), None, true, 1000), Err(Refusal::CallerUnverified), "{name}");
+            assert_eq!(
+                admit(command_class(name), None, true, 1000),
+                Err(Refusal::CallerUnverified),
+                "{name}"
+            );
         }
         for name in ["comp.record.status", "comp.callers", "comp.info"] {
             assert_eq!(command_class(name), Some(CommandClass::Read), "{name}");
-            assert_eq!(admit(command_class(name), None, false, 1000), Ok(()), "{name}");
+            assert_eq!(
+                admit(command_class(name), None, false, 1000),
+                Ok(()),
+                "{name}"
+            );
         }
     }
 
     #[test]
     fn unprotected_recipient_wins_even_with_another_uid() {
         let other = principal(1001, Assurance::LocalUnix);
-        assert_eq!(admit(Some(CommandClass::Capture), Some(&other), false, 1000), Err(Refusal::CallerUnverified));
+        assert_eq!(
+            admit(Some(CommandClass::Capture), Some(&other), false, 1000),
+            Err(Refusal::CallerUnverified)
+        );
     }
 }

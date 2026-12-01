@@ -1592,6 +1592,7 @@ dependencies = [
  "comp-model",
  "crossbeam-channel",
  "decor",
+ "libc",
  "logging",
  "serde_json",
  "settings",

@@ -60,21 +60,38 @@ fn capture_admission_native_and_tcp() {
         assert!(fs::metadata(path).unwrap().len() > 0);
     }
     let path = process.root.join("native.vfl");
-    let start = bus.call("comp.record.start", json!({"request_id":"native", "path":path,
-        "target":{"output":"headless-0"},"max_seconds":10}));
+    let start = bus.call(
+        "comp.record.start",
+        json!({"request_id":"native", "path":path,
+        "target":{"output":"headless-0"},"max_seconds":10}),
+    );
     let session = start["session"].clone();
     // Every negative command has valid arguments: removing admission must
     // reach capture/recording, rather than merely fail argument validation.
     let denied_frame = process.root.join("denied.png");
     let denied_record = process.root.join("denied.vfl");
     for (command, args) in [
-        ("comp.capture.frame", json!({"output":"headless-0","path":denied_frame})),
-        ("comp.record.marker", json!({"session":session,"label":"denied"})),
+        (
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":denied_frame}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
         ("comp.record.stop", json!({"session":session})),
-        ("comp.record.start", json!({"request_id":"denied","path":denied_record,
-            "target":{"output":"headless-0"},"max_seconds":10})),
+        (
+            "comp.record.start",
+            json!({"request_id":"denied","path":denied_record,
+            "target":{"output":"headless-0"},"max_seconds":10}),
+        ),
     ] {
-        let output = helper("call", &bus.root, &[command, &args.to_string()], Some(&bus._owner.url));
+        let output = helper(
+            "call",
+            &bus.root,
+            &[command, &args.to_string()],
+            Some(&bus._owner.url),
+        );
         assert!(output.status.success());
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(reply["rc"], 10, "{command}: {reply}");
@@ -83,14 +100,22 @@ fn capture_admission_native_and_tcp() {
     }
     assert!(!denied_frame.exists());
     assert!(!denied_record.exists());
-    let output = helper("call", &bus.root, &["comp.info", "{}"], Some(&bus._owner.url));
+    let output = helper(
+        "call",
+        &bus.root,
+        &["comp.info", "{}"],
+        Some(&bus._owner.url),
+    );
     assert!(output.status.success());
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(reply["rc"], 0);
     let audit = bus.call("comp.callers", json!({}));
     assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
     assert_eq!(audit["capture_refusals"]["caller_uid"], 0);
-    bus.call("comp.record.marker", json!({"session":session,"label":"native"}));
+    bus.call(
+        "comp.record.marker",
+        json!({"session":session,"label":"native"}),
+    );
     bus.call("comp.record.stop", json!({"session":session}));
     assert!(fs::metadata(path).unwrap().len() > 0);
     let _lock = p.lock_session();
@@ -115,9 +140,17 @@ fn capture_admission_tcp_recipient_fails_closed_for_native_callers() {
     let audit = bus.call("comp.callers", json!({}));
     assert_eq!(audit["protected_recipient"], false);
     let path = process.root.join("unprotected.png");
-    for command in ["comp.capture.frame", "comp.record.start", "comp.record.marker", "comp.record.stop"] {
+    for command in [
+        "comp.capture.frame",
+        "comp.record.start",
+        "comp.record.marker",
+        "comp.record.stop",
+    ] {
         let refusal = bus.call_rc(command, json!({"path":path}), 10);
-        assert_eq!(refusal["error"], "caller_unverified", "{command}: {refusal}");
+        assert_eq!(
+            refusal["error"], "caller_unverified",
+            "{command}: {refusal}"
+        );
     }
     assert!(!path.exists());
     bus.call("comp.info", json!({}));

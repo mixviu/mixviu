@@ -37,7 +37,10 @@ mod capture_tests {
         audit.capture_refused(Refusal::CallerUid);
         let snapshot = audit.snapshot(false);
         assert_eq!(snapshot["protected_recipient"], false);
-        assert_eq!(snapshot["capture_refusals"]["caller_unverified"], RECENT + 1);
+        assert_eq!(
+            snapshot["capture_refusals"]["caller_unverified"],
+            RECENT + 1
+        );
         assert_eq!(snapshot["capture_refusals"]["caller_uid"], 1);
         assert_eq!(snapshot["total"], 0);
         assert_eq!(snapshot["recent"], json!([]));
