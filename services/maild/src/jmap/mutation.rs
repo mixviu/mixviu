@@ -12,6 +12,14 @@ pub(super) async fn call(
     mut args: Value,
     ids: &mut HashMap<String, String>,
 ) -> Result<(Value, Option<(String, Value)>)> {
+    if method != "Core/echo"
+        && args.get("accountId").is_some_and(|id| id.as_str() != Some(&account.to_string()))
+    {
+        return Err(JmapMethodError {
+            error_type: "accountNotFound".into(),
+            description: None,
+        }.into());
+    }
     if !method.ends_with("/set") {
         references::resolve_mail_creation_references(method, &mut args, ids);
         return Ok((invoke(state, account, method, args).await?, None));

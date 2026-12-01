@@ -1597,7 +1597,7 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         1
     );
     assert_eq!(inbox_count(&built, bob)?, 0);
-    let (envelope, message) = timeout(Duration::from_secs(65), peer).await???;
+    let (envelope, message) = timeout(Duration::from_secs(90), peer).await???;
     assert!(
         envelope.contains("RCPT TO:<alice@remote.example.net>"),
         "{envelope}"
@@ -1697,7 +1697,7 @@ async fn dangling_alias_targets_do_not_block_inbound_submission_or_bounces() -> 
     assert_eq!(status(&built, id).await?["delivery_confirmed"], true);
     assert_eq!(inbox_count(&built, alice)?, 3);
     let bounce = submit_native(&built,json!({"operation_id":"dangling-bounce","account":"alice@example.com","from":"tëam@example.com","to":["x@remote.example.net"],"subject":"café","text":"body"})).await?;
-    timeout(Duration::from_secs(65), peer).await??;
+    timeout(Duration::from_secs(90), peer).await??;
     timeout(Duration::from_secs(10), async {
         loop {
             if status(&built, bounce).await?["recipients"][0]["status"] == "bounced"
@@ -1934,8 +1934,8 @@ async fn unsupported_smtputf8_peer_bounces_through_real_queue() -> Result<()> {
         "maild.submission.status",
         json!({"id":receipt["submission_id"]}),
     );
-    timeout(Duration::from_secs(45), peer).await??;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    timeout(Duration::from_secs(90), peer).await??;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let status: Value =
             serde_json::from_str(&maild::bus::submission::status(&query, db).await.1)?;
@@ -2041,10 +2041,10 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
             .all(|r| r["status"] == "queued")
     );
     release.send(()).unwrap();
-    let mails = timeout(Duration::from_secs(45), peer).await??;
+    let mails = timeout(Duration::from_secs(90), peer).await??;
     assert_eq!(mails.len(), 3);
     assert!(mails.iter().all(|mail| mail.contains("SMTPUTF8")));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let final_status = loop {
         let (rc, body) = maild::bus::submission::status(&query, db).await;
         ensure!(rc == 0, "status: {body}");

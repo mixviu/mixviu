@@ -144,7 +144,9 @@ fn record_to_jmap(r: &EmailRecord) -> serde_json::Value {
         // `name` / `email` fields) remains substrate-pending.
         // The recipient lists themselves are now substrate-backed
         // (mds v1.3 schema).
-        "from": r.envelope.from,
+        "from": if r.envelope.from.is_empty() { serde_json::json!([]) } else {
+            serde_json::json!([{ "name": null, "email": r.envelope.from }])
+        },
         "to": to_value,
         "cc": cc_value,
         "bcc": bcc_value,
@@ -2203,6 +2205,51 @@ fn canonical_retrain_stamp(item_id: ItemId) -> String {
 /// Email/set retains its legacy blobId creation extension; strict clients use
 /// Email/import (RFC 8621 §4.8). Each entry commits atomically; duplicate
 /// content is rejected with alreadyExists and the existing email id.
+/// Compose the supported RFC 8621 body-value form without an upload round trip.
+/// Refuse unsupported part structures rather than silently losing content.
+fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
+    let invalid = || anyhow::anyhow!("invalidProperties: invalid bodyValues/textBody");
+    let values = entry["bodyValues"].as_object().ok_or_else(invalid)?;
+    let mut builder = mail_builder::MessageBuilder::new();
+    for field in ["from", "to", "cc", "bcc", "replyTo"] {
+        if let Some(value) = entry.get(field) {
+            let addresses = value.as_array().ok_or_else(invalid)?.iter().map(|a| {
+                let email = a["email"].as_str().filter(|s| !s.contains(['\r', '\n']))
+                    .ok_or_else(invalid)?;
+                let name = a["name"].as_str().unwrap_or("");
+                if name.contains(['\r', '\n']) { return Err(invalid()); }
+                Ok((name.to_owned(), email.to_owned()))
+            }).collect::<Result<Vec<_>>>()?;
+            builder = match field {
+                "from" => builder.from(addresses), "to" => builder.to(addresses),
+                "cc" => builder.cc(addresses), "bcc" => builder.bcc(addresses),
+                _ => builder.reply_to(addresses),
+            };
+        }
+    }
+    builder = builder.subject(entry["subject"].as_str().unwrap_or("").to_owned());
+    let mut has_body = false;
+    for (field, mime) in [("textBody", "text/plain"), ("htmlBody", "text/html")] {
+        let Some(parts) = entry.get(field) else { continue };
+        let parts = parts.as_array().ok_or_else(invalid)?;
+        if parts.is_empty() { continue; }
+        if parts.len() != 1 { return Err(invalid()); }
+        let part = &parts[0];
+        if part.get("type").is_some_and(|v| v.as_str() != Some(mime)) {
+            return Err(invalid());
+        }
+        let id = part["partId"].as_str().ok_or_else(invalid)?;
+        let value = values.get(id).ok_or_else(invalid)?;
+        let text = value["value"].as_str().ok_or_else(invalid)?.to_owned();
+        builder = if field == "textBody" { builder.text_body(text) } else { builder.html_body(text) };
+        has_body = true;
+    }
+    if !has_body || entry.get("bodyStructure").is_some() || entry.get("attachments").is_some() {
+        return Err(invalid());
+    }
+    Ok(builder.write_to_vec()?)
+}
+
 async fn create_from_blob(
     db: &Db,
     mailstore: &Arc<SqliteMailStore>,
@@ -2212,10 +2259,7 @@ async fn create_from_blob(
 ) -> Result<ItemId> {
     use mail_parser::MessageParser;
 
-    let blob_id_str = entry
-        .get("blobId")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("invalidProperties: blobId is required"))?;
+    let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
     let mailbox_ids_obj = entry
         .get("mailboxIds")
         .and_then(|v| v.as_object())
@@ -2254,7 +2298,9 @@ async fn create_from_blob(
     {
         anyhow::bail!("invalidProperties: mailboxIds contains an unknown mailbox");
     }
-    let (blob_data, alias_hash) = if let Some(hash) = crate::mailstore::parse_hash(blob_id_str) {
+    let (blob_data, alias_hash) = if blob_id_str.is_none() && !reject_duplicate {
+        (compose_body_values(entry)?, None)
+    } else if let Some(hash) = blob_id_str.and_then(crate::mailstore::parse_hash) {
         if !super::hash_owned_by_account(db, mailstore, account_id, hash).await? {
             anyhow::bail!("blobNotFound: {blob_id_str}");
         }
@@ -2264,6 +2310,8 @@ async fn create_from_blob(
             Some(hash),
         )
     } else {
+        let blob_id_str = blob_id_str
+            .ok_or_else(|| anyhow::anyhow!("invalidProperties: blobId is required"))?;
         let blob_id = blob_id_str
             .parse::<Uuid>()
             .map_err(|_| anyhow::anyhow!("invalidProperties: Invalid blobId"))?;
@@ -2873,7 +2921,7 @@ mod tests {
         );
         assert_eq!(obj["subject"], serde_json::json!("hello"));
         assert_eq!(obj["messageId"], serde_json::json!(["<m1@example.com>"]));
-        assert_eq!(obj["from"], serde_json::json!("alice@example.com"));
+        assert_eq!(obj["from"], serde_json::json!([{"name":null,"email":"alice@example.com"}]));
         assert_eq!(obj["to"], serde_json::json!(["bob@example.com"]));
         // EmailEnvelope.date is unix-seconds (1_699_999_900 →
         // 2023-11-14 22:11:40Z); seconds form keeps the JMAP
@@ -3064,7 +3112,7 @@ mod tests {
         // break, not an accident.
         let v = record_to_jmap(&sample_record());
         let obj = v.as_object().unwrap();
-        assert_eq!(obj["from"], serde_json::json!("alice@example.com"));
+        assert_eq!(obj["from"], serde_json::json!([{"name":null,"email":"alice@example.com"}]));
         assert_eq!(obj["to"], serde_json::json!(["bob@example.com"]));
         // sample_record's envelope has empty cc/bcc/reply_to.
         assert_eq!(obj["cc"], serde_json::json!([]));

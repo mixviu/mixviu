@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+#[test]
+fn unreachable_broker_has_distinct_exit_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_maild"))
+        .args(["account", "check", "alice@example.com", "--stdin"])
+        .env("MIX_BUS_SOCKET", tmp.path().join("missing.sock"))
+        .env_remove("MIX_SESSION_FD")
+        .env_remove("MIX_NODED_URL")
+        .stdin(std::process::Stdio::null())
+        .output().unwrap();
+    assert_eq!(output.status.code(), Some(69), "{}", String::from_utf8_lossy(&output.stderr));
+}
