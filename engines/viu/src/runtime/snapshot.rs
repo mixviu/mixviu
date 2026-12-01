@@ -26,13 +26,19 @@ fn parse_contract(source: &str) -> Value {
 
 impl State {
     pub(super) fn declared(&self, edge: &str) -> Vec<String> {
-        shell_edge(edge).and_then(|e| self.preferences.record(e)).map(|r| r.pages.clone()).unwrap_or_default()
+        shell_edge(edge)
+            .and_then(|e| self.preferences.record(e))
+            .map(|r| r.pages.clone())
+            .unwrap_or_default()
     }
 
     pub(super) fn page_edge(&self, tree: &scene::ResolvedScene) -> String {
         let page = mount::page_id(tree);
-        EDGES.into_iter().find(|edge| self.declared(edge).contains(&page))
-            .unwrap_or(mount::scene_edge(tree).as_str()).to_owned()
+        EDGES
+            .into_iter()
+            .find(|edge| self.declared(edge).contains(&page))
+            .unwrap_or(mount::scene_edge(tree).as_str())
+            .to_owned()
     }
     pub(super) fn resolve_output(&self, selector: Option<&str>) -> Option<String> {
         let rows = self.outputs.as_object()?;
@@ -55,10 +61,7 @@ impl State {
             .scenes()
             .filter_map(|(name, entry)| {
                 let tree = entry.tree();
-                if mount::is_dialog(tree)
-                    || mount::is_toast(tree)
-                    || self.page_edge(tree) != edge
-                {
+                if mount::is_dialog(tree) || mount::is_toast(tree) || self.page_edge(tree) != edge {
                     return None;
                 }
                 let page = mount::page_id(tree);
@@ -69,8 +72,16 @@ impl State {
             .collect();
         // Store admission refuses collisions; dedupe also protects legacy state.
         let live = ordered_page_ids(pages);
-        let mut ordered: Vec<_> = self.declared(edge).into_iter().filter(|id| live.contains(id)).collect();
-        for id in live { if !ordered.contains(&id) { ordered.push(id); } }
+        let mut ordered: Vec<_> = self
+            .declared(edge)
+            .into_iter()
+            .filter(|id| live.contains(id))
+            .collect();
+        for id in live {
+            if !ordered.contains(&id) {
+                ordered.push(id);
+            }
+        }
         ordered
     }
 

@@ -70,6 +70,7 @@ fn sample_string(grammar: Grammar) -> Value {
         Grammar::Zone => "Australia/Brisbane".into(),
         Grammar::Locale => "en_AU.UTF-8".into(),
         Grammar::DesktopId => "org.example.Files.desktop".into(),
+        Grammar::Page => "scene-example.page".into(),
         Grammar::Applet => "clock".into(),
         Grammar::Source => design::EMBEDDED_DEFAULT_SOURCE.into(),
         Grammar::WallpaperColour => "gradient:#102030,#405060@90".into(),

@@ -121,6 +121,13 @@ fn edge_pages($props, $edge)
   return $out
 end
 
+fn order_args($props, $edge, $order)
+  $out = {edges: $order}
+  $revision = panel_of($props, $edge).settings_revision
+  if $revision != nil then $out.expected_revision = $revision end
+  return $out
+end
+
 fn edge_label($edge)
   return upper(substr($edge, 0, 1)) .. substr($edge, 1)
 end
@@ -592,7 +599,7 @@ fn plan_move($node, $r, $ui, $data)
     $order = {}
     $order[$r.edge] = $old
     $order[$edge] = $new
-    push($steps, bus_step($data.svc.host, "shell.panel.order", {edges: $order, expected_revision: $data.props.panels[$r.edge].settings_revision}, "Save the page order"))
+    push($steps, bus_step($data.svc.host, "shell.panel.order", order_args($data.props, $r.edge, $order), "Save the page order"))
   end
   $p = plan($ui, "move", $steps, "")
   $p.subject = {name: $r.name, edge: $edge}
@@ -665,7 +672,7 @@ fn plan_order($node, $ui, $data)
   end
   $order = {}
   $order[$edge] = $out
-  $p = plan($ui, "order", [bus_step($data.svc.host, "shell.panel.order", {edges: $order, expected_revision: $data.props.panels[$edge].settings_revision}, edge_label($edge) .. " edge order")], "")
+  $p = plan($ui, "order", [bus_step($data.svc.host, "shell.panel.order", order_args($data.props, $edge, $order), edge_label($edge) .. " edge order")], "")
   $p.subject = {edge: $edge}
   return $p
 end

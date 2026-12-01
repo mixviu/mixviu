@@ -95,7 +95,10 @@ fn panel_pages(values: &Values) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
     for id in super::PANELS {
         let path = format!("shell.panels.{id}.pages");
-        for page in effective(values, &path).and_then(|v| v.as_array().cloned()).unwrap_or_default() {
+        for page in effective(values, &path)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+        {
             if !seen.insert(page.as_str().unwrap_or_default().to_owned()) {
                 errors.push(refuse("panel_pages", &path, "page already declared"));
             }

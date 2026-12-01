@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
-mod snapshot;
 mod order;
+mod snapshot;
 mod toast;
 use crate::{
     appearance,
@@ -159,10 +159,7 @@ impl State {
             .scenes()
             .filter_map(|(name, entry)| {
                 let tree = entry.tree();
-                if mount::is_dialog(tree)
-                    || mount::is_toast(tree)
-                    || self.page_edge(tree) != edge
-                {
+                if mount::is_dialog(tree) || mount::is_toast(tree) || self.page_edge(tree) != edge {
                     return None;
                 }
                 let page = mount::page_id(tree);
@@ -1304,7 +1301,10 @@ fn dispatch_inner(
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
-            let known = shared.page_order(&output, edge).iter().any(|page| page == id);
+            let known = shared
+                .page_order(&output, edge)
+                .iter()
+                .any(|page| page == id);
             if !known {
                 return (10, json!({"error_code":"UNKNOWN_PAGE"}));
             }

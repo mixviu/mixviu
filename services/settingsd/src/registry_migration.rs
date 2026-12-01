@@ -329,7 +329,7 @@ mod tests {
             crate::migration::dry_run(dir.path(), &record.binding, None).unwrap()["status"],
             "current"
         );
-        assert_eq!((next.format, next.registry_version), (6, 3));
+        assert_eq!((next.format, next.registry_version), (6, registry::REGISTRY_VERSION));
         assert_eq!(
             next.interpretation_revision,
             design::INTERPRETATION_REVISION
@@ -536,7 +536,7 @@ mod tests {
             let (store, accepted) = Store::open(dir.path(), &record.binding).unwrap();
             assert!(store.migrated);
             assert_eq!(store.restored, backup);
-            assert_eq!((accepted.format, accepted.registry_version), (FORMAT, 3));
+            assert_eq!((accepted.format, accepted.registry_version), (FORMAT, registry::REGISTRY_VERSION));
             assert!(!accepted.values.contains_key("window.decorations"));
             assert_eq!(accepted.effective().unwrap()["desktop"].decorations, "csd");
             let reopened =
@@ -584,7 +584,7 @@ mod tests {
         let Stored::Current(migrated) = Stored::parse(&backup_text).unwrap() else {
             panic!("backup")
         };
-        assert_eq!((migrated.format, migrated.registry_version), (FORMAT, 3));
+        assert_eq!((migrated.format, migrated.registry_version), (FORMAT, registry::REGISTRY_VERSION));
         migrated.check(&record.binding).unwrap();
         migrated.effective().unwrap();
         drop(store);
@@ -781,7 +781,7 @@ mod tests {
             registry::Values::new(),
         )
         .unwrap();
-        record.registry_version = 4;
+        record.registry_version = registry::REGISTRY_VERSION + 1;
         record.seal().unwrap();
         let backup = old(registry::Values::new());
         backup.check(&record.binding).unwrap();
@@ -795,7 +795,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("registry 4") && error.contains("registry 3"),
+            error.contains("registry 5") && error.contains("registry 4"),
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
@@ -807,6 +807,7 @@ mod tests {
     #[test]
     fn two_steps_remap_retire_and_sources_untouched() {
         let mut table = t::declared();
+        table.retain(|step| step.from == 2);
         table.push(t::Transition {
             from: 3,
             defaults: vec![],
