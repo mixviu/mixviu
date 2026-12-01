@@ -59,6 +59,8 @@ pub struct SceneEntry {
     /// the last drawn revision made a hidden panel's saves never apply
     /// Kept across a hide, never reset to 0.
     pub(crate) applied: u64,
+    /// Delta lab acceptance/application barrier; never a production load field.
+    lab_hold_apply: bool,
     pub(crate) owner: Option<SceneOwner>,
     /// Dialogs and toasts map between their show and hide commands (or close
     /// buttons); edge scenes ignore this flag.
@@ -304,7 +306,7 @@ impl SceneStore {
     /// Record what the renderer drew for `name`.
     pub fn set_mounted(&mut self, name: &str, mounted: Option<Mounted>) {
         if let Some(entry) = self.scenes.get_mut(name) {
-            if let Some(mounted) = mounted {
+            if let Some(mounted) = mounted.filter(|_| !entry.lab_hold_apply) {
                 entry.applied = mounted.revision;
             }
             entry.mounted = mounted;
@@ -318,6 +320,7 @@ impl SceneStore {
         let pages = &self.pages;
         for (name, entry) in self.scenes.iter_mut() {
             if !is_overlay(&entry.tree)
+                && !entry.lab_hold_apply
                 && !drawn(name)
                 && entry.matching_seat(pages, output).is_some()
             {
@@ -570,6 +573,7 @@ impl SceneStore {
                 let result = self.accept(document, mount, true, preempt)?;
                 if let Some(entry) = self.scenes.get_mut(&name) {
                     entry.model_generation = managed_generation;
+                    entry.lab_hold_apply = args["lab_hold_apply"] == true;
                 }
                 Ok(result)
             }
@@ -960,6 +964,7 @@ impl SceneStore {
                 render_error: None,
                 mounted,
                 applied,
+                lab_hold_apply: false,
                 owner,
                 visible,
                 model_generation,

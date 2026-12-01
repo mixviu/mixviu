@@ -79,7 +79,7 @@ fn refresh($s, $after_accept = nil)
     $s.stages[$id] = $r
     if $r.accepted == nil or $r.fingerprint != $fingerprint then
       $accepted = $loader.load_managed({io:$s.io,host:$s.host},$source,$model,1,
-        {instance:$id,output:$d.output,placement:$placement})
+        {instance:$id,output:$d.output,placement:$placement,lab_hold_apply:$s.hold_target == $id})
       $s.loads[$id] = ($s.loads[$id] ?? 0) + 1
       $s.stages[$id].accepted = $accepted
       $s.stages[$id].fingerprint = $fingerprint

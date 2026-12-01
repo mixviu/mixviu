@@ -45,7 +45,9 @@ end
 fn after_accept($id)
   if $id != $control.target or $control.fired then return nil end
   $control.fired = true
-  print({fault:$control.phase,accepted:$id,ready:false})
+  $before_ready = watch($id,if ends_with($id,"A") then "headless-0" else "headless-1" end)
+  check($before_ready.applied_revision < $before_ready.revision,"fault missed native acceptance/application gap")
+  print({fault:$control.phase,accepted:$id,ready:false,native:$before_ready})
   topology_change(if ends_with($id,"A") then 0 else 1 end,false)
 end
 fn watch($id, $output)
@@ -79,6 +81,7 @@ topology_change(1,true)
 $s = $p.refresh($s)
 $before_b = {bottom:watch("bottom@B","headless-1"),right:watch("right@B","headless-1"),loads:$s.loads}
 $control.target = "right@A"; $control.fired = false; $control.phase = "publication-in-flight"
+$s.hold_target = "right@A"
 $s = $p.publication($s,"headless-0",{colour:"#305060"},fn($id)=after_accept($id))
 check($control.fired,"publication was not paused at acceptance")
 no_removed_seats("A")
@@ -87,6 +90,7 @@ check($s.stages["right@A"].applied == nil and $s.stages["right@A"].error.error_c
 check(disk($s).stages["right@A"].open,"lost durable popup intent")
 print({result:"DELTA_LIFECYCLE publication-unplug-A",stage:$s.stages["right@A"],survivor:$before_b})
 topology_change(0,true)
+$s.hold_target = nil
 $saved = disk($s)
 $s.desired = $saved.stages; $s.recovery = $saved.recovery; $s.models = $saved.models
 $s = $p.refresh($s)
@@ -99,6 +103,7 @@ topology_change(1,false)
 $s = $p.refresh($s)
 topology_change(1,true)
 $control.target = "right@B"; $control.fired = false; $control.phase = "first-ready-held"
+$s.hold_target = "right@B"
 $s = $p.refresh($s,fn($id)=after_accept($id))
 check($control.fired,"first-ready fault did not fire")
 no_removed_seats("B")
@@ -109,6 +114,7 @@ for $i = 1 to 5 $s = $p.refresh($s) end
 check(deep_eq($s.loads,$loads),"restart/load storm while output absent")
 print({result:"DELTA_LIFECYCLE accepted-before-ready fault",stage:$s.stages["right@B"],loads:$loads})
 topology_change(1,true)
+$s.hold_target = nil
 $s = $p.refresh($s)
 check($s.loads["right@B"]==$loads["right@B"]+1 and $s.loads["bottom@B"]==$loads["bottom@B"]+1,"replug did not load exactly once per cast")
 $settled = $s.loads
