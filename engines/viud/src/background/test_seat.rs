@@ -113,6 +113,12 @@ pub fn install(
                 return Ok(PostAction::Continue);
             }
             match command[0] {
+                #[cfg(feature = "test-support")]
+                b'W' => {
+                    let comp = &mut state.inner.comp;
+                    let prior = *comp.panels.keyboard_returns.values().flatten().next().unwrap();
+                    comp.registry.set_workspace(prior, 2).unwrap();
+                }
                 b'H' => {
                     let _ = socket.send(&[seat.borrow().handovers]);
                     return Ok(PostAction::Continue);

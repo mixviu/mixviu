@@ -12,9 +12,6 @@ impl Drop for Reporter {
     }
 }
 impl Reporter {
-    fn start(bus: &Bus) -> Self {
-        Self::named(bus, "panel-focus-gate")
-    }
     fn named(bus: &Bus, name: &str) -> Self {
         let child = Command::new(
             std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
@@ -98,7 +95,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     control.recv(&mut ack).unwrap();
     assert_eq!(ack, *b"A");
     let prior_row = bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner]);
-    let reporter = Reporter::start(&bus);
+    let reporter = Reporter::named(&bus, "panel-focus-gate");
     let second = Reporter::named(&bus, "panel-focus-other");
     let identity = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
     let args = |extra: Value| {
@@ -204,10 +201,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     );
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
-    bus.call(
-        "comp.window.send_to_workspace",
-        place_args(&prior_row, json!({"index":2,"follow":false})),
-    );
+    // Change visibility before focus settlement: release must check its saved target.
+    control.send(b"W").unwrap();
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"W");
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
     let hidden_enters = prior.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
