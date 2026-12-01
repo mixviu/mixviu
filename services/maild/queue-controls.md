@@ -77,15 +77,7 @@ normal backup process; automatic age-based retention is not implemented.
 Registered service peers cannot cancel: cancellation is restricted to
 administrative CLI peers admitted by the broker socket boundary.
 
-Local failure notifications are generated before receipts become terminal.
-Failed notification generation increments a durable per-recipient counter and
-defers the row for a minute without consuming original SMTP attempts. After
-three failed notifications, the original recipient becomes terminal; the worker
-logs `NDR generation failed` with `exhausted=true`, queue id and recipients.
-Operators should investigate that error and restore the local notification path.
-This bounds retries even when the original SMTP retry ladder is exhausted.
-A crash after sending the NDR but before committing the result may produce a
-duplicate NDR on retry.
+Permanent failures become terminal together with separate durable NDR intents. Notification retries never retry original delivery; the cap, retention and crash window are described below.
 
 The recipient-domain migration streams one initial pending-receipt scan inside
 the same transaction as its completion marker. Subsequent startups skip that

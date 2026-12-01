@@ -449,11 +449,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                     delivered += 1;
                 }
                 Err(error) if is_permanent(&error) || entry.attempts >= 9 => {
-                    if !notify_failure(state, &entry, &local_pending, &error.to_string()).await? {
-                        queue::defer_held(&state.db.conn, entry.id, "Local NDR delivery failed")
-                            .await?;
-                        continue;
-                    }
+                    notify_failure(state, &entry, &local_pending, &error.to_string()).await?;
                     queue::local_result(&state.db.conn, entry.id, "bounced", &error.to_string())
                         .await?;
                     if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
@@ -481,16 +477,13 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                 let domain = recipient.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
                 match outbound_policy(&state.domains_runtime, true, domain).await {
                     Err(error) if is_permanent(&error) => {
-                        if !notify_failure(
+                        notify_failure(
                             state,
                             &entry,
                             std::slice::from_ref(&recipient),
                             &error.to_string(),
                         )
-                        .await?
-                        {
-                            continue;
-                        }
+                        .await?;
                         queue::recipient_result(
                             &state.db.conn,
                             entry.id,
@@ -612,7 +605,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         .await;
 
         let mut deferred = false;
-        let mut ndr_deferred = false;
         for recipient in &pending {
             let Some((_, domain)) = recipient.rsplit_once('@') else {
                 queue::recipient_result(
@@ -685,18 +677,13 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                                 crate::maillog::sanitize(&e.to_string()),
                             );
                         }
-                        if !notify_failure(
+                        notify_failure(
                             state,
                             &entry,
                             std::slice::from_ref(recipient),
                             &e.to_string(),
                         )
-                        .await?
-                        {
-                            deferred = true;
-                            ndr_deferred = true;
-                            continue;
-                        }
+                        .await?;
                         queue::recipient_result(
                             &state.db.conn,
                             entry.id,
@@ -714,6 +701,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             &e.to_string(),
                         )
                         .await?;
+                        deferred = true;
                     }
                 }
             }
@@ -722,15 +710,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         if !deferred {
             queue::mark_delivered(&state.db.conn, entry.id).await?;
             delivered += 1;
-        } else if ndr_deferred {
-            // NDR failures have a separate, durable three-failure cap. Keep
-            // them selectable even when the original SMTP ladder is exhausted.
-            queue::defer_held(
-                &state.db.conn,
-                entry.id,
-                "Recipient delivery or NDR deferred",
-            )
-            .await?;
         } else {
             queue::retry_pending(&state.db.conn, entry.id).await?;
         }
@@ -749,9 +728,9 @@ async fn notify_failure(
     entry: &queue::QueueEntry,
     to: &[String],
     error: &str,
-) -> Result<bool> {
+) -> Result<()> {
     queue::fail_with_ndr(&state.db.conn,entry.id,&entry.from_addr,to,error).await?;
-    Ok(true)
+    Ok(())
 }
 
 fn domain_snapshot(snapshot: std::result::Result<::props::store::Snapshot<Vec<::props::record::Record>>, StoreError>) -> Vec<::props::record::Record> {
