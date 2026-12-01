@@ -469,7 +469,8 @@ fn fixture_delta_topology(state: &mut Loop) {
         state.inner.map_output_everywhere(&output, ((index as i32)*1280,0).into());
         if index == 0 { follow_output(output); }
     }
-    std::fs::write(root.join("delta-topology.ack"), request.to_string()).unwrap();
+    std::fs::write(root.join("delta-topology.ack.tmp"), request.to_string()).unwrap();
+    std::fs::rename(root.join("delta-topology.ack.tmp"), root.join("delta-topology.ack")).unwrap();
 }
 
 /// An atomic output outage at a fullscreen request, using real Space mapping

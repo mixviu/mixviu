@@ -91,6 +91,9 @@ check(disk($s).stages["right@A"].open,"lost durable popup intent")
 print({result:"DELTA_LIFECYCLE publication-unplug-A",stage:$s.stages["right@A"],survivor:$before_b})
 topology_change(0,true)
 $s.hold_target = nil
+$io.rpc("shell","shell.panel.mode",{output:"headless-0",edge:"bottom",mode:"hidden"})
+$io.rpc("shell","shell.panel.mode",{output:"headless-0",edge:"right",mode:"hidden"})
+$s.desired["right@A"].cast = "discarded-in-memory"
 $saved = disk($s)
 $s.desired = $saved.stages; $s.recovery = $saved.recovery; $s.models = $saved.models
 $s = $p.refresh($s)
