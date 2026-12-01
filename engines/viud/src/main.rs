@@ -721,6 +721,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if state.state.protocol_pending {
             state.drain_protocol();
         }
+        #[cfg(feature = "backend-headless")]
+        headless::wire::test_delta_topology(state);
         // Then the Bus, so a read never sees state the drain has not applied.
         #[cfg(feature = "wlcs")]
         if let Some(wlcs) = wlcs.as_mut() {

@@ -423,13 +423,18 @@ fn fixture_pre_drain_frame(state: &mut Loop) {
 #[inline]
 pub fn test_pre_drain_frame(_state: &mut Loop) {
     #[cfg(feature = "test-support")]
-    fixture_delta_topology(_state);
-    #[cfg(feature = "test-support")]
     fixture_fullscreen_gap(_state);
     #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_FRAME).is_some() {
         fixture_pre_drain_frame(_state);
     }
+}
+
+/// Delta control runs on every control-plane wake, including an idle desk.
+#[inline]
+pub fn test_delta_topology(_state: &mut Loop) {
+    #[cfg(feature = "test-support")]
+    fixture_delta_topology(_state);
 }
 
 #[cfg(feature = "test-support")]
