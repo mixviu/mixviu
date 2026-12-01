@@ -1843,6 +1843,15 @@ fn drive_popups_inner($s)
     end
     -- End ownership before restoring a baseline that may stay mapped.
     -- Retry is safe: an unchanged snapshot denotes the same lifecycle.
+    $fresh = panel_read($s, "shell.panel.state", merge({edge:$edge}, $s.panel_output == nil ? {} : {output:$s.panel_output}))
+    $s = accept_panel_snapshot($s, $fresh)
+    $p = $s.panels[$edge]
+    if $s.desired.recovery[$edge] == nil then continue end
+    if $p.page != $r.page and $p.page != $previous then
+      $s.desired.recovery = delete($s.desired.recovery, $edge)
+      $s = persist($s)
+      continue
+    end
     $s = panel_command($s, $edge, "shell.panel.popup.end", {edge:$edge, generation:$s.panel_generation, revision:$s.panel_revision})
     if $p.page != $previous and contains($p.pages, $previous) then
       $s = panel_command($s, $edge, "shell.panel.page.set", {edge:$edge, id:$previous})

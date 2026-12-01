@@ -207,7 +207,7 @@ end
 
 on shell.panel.popup.end
   note("shell.panel.popup.end")
-  reply {accepted:true,applied:true}
+  reply(0, json_encode({accepted:true,applied:true}))
 end
 on shell.panel.page.set
   note("shell.panel.page.set")

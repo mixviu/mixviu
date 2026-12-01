@@ -1298,6 +1298,9 @@ fn dispatch_inner(
             snapshot
         }
         SceneCommand::PanelPopupEnd => {
+            if args["edge"].as_str().is_none() {
+                return (10, json!({"error_code":"BAD_ARGUMENT"}));
+            }
             if output.is_empty() {
                 return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
             }

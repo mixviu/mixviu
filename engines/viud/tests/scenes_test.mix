@@ -33,7 +33,7 @@ fn fixture_snapshot()
     $raw = $host_state.panels[$edge] ?? {}
     $row = {output:"o_test_1",edge:$edge,mode:"hidden",mapped:false,visible:false,fraction:0,
       pages:[],page:nil,declared:[],settings_owner:nil,width_px:40,requested_px:nil,
-      fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
+      fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,autofocus_allowed:true}
     for $key in keys($raw) $row[$key] = $raw[$key] end
     $row.mapped = $row.visible
     $row.fraction = $row.visible ? 1 : 0
