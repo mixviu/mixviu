@@ -259,6 +259,7 @@ fn run_case(case: &str) {
                 false,
             );
             while !stop.load(std::sync::atomic::Ordering::Relaxed)
+                && !root.join("context-window-stop").exists()
                 && Instant::now() < until + Duration::from_secs(90)
             {
                 window.pump();
@@ -344,10 +345,10 @@ fn run_case(case: &str) {
     };
     stop_window.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(window) = window_thread {
-        // The harness has stopped its compositor by now; a disconnect during
-        // final pumping is immaterial, while the Bus assertions above decide
-        // whether the owned window was placed correctly.
-        let _ = window.join();
+        let joined = window.join();
+        if status.success() {
+            joined.expect("owned context window thread");
+        }
     }
     let output = fs::read_to_string(&log).unwrap();
     println!("PANEL_SNAPSHOT_CHILD_STATUS={status}\n{output}");

@@ -86,13 +86,13 @@ fn output_context_case()
     if $outputs[$key].default == true then $default = $key else $second = $key end
   end
   check($default != nil and $second != nil, "missing default/second output")
-  $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, text: Context, on_click: context.received}\n```\n"
+  $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Context, width: 1280, height: 40, on_click: context.received}\n```\n"
   rpc("shell", "shell.scene.load", {source:$source,output:$default})
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"docked",output:$default})
   $until = monotonic() + 5
   while $context_event.value == nil and monotonic() < $until
     rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$default,x:640,y:700})
-    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",action:"click"})
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
     sleep(0.1)
   end
   -- Negative control: removing the host stamp must fail this assertion.
@@ -137,6 +137,8 @@ fn output_context_case()
   send scene-panel task_here body=json_encode({output:"o_missing",item:{window:$window.id,generation:$window.generation}}) timeout=3
   check($rc != 0 and json_parse($result).error_code == "OUTPUT_NOT_READY", "bring here accepted unknown output")
   print("OUTPUT_CONTEXT_ARRIVED_AND_FORWARDED " .. $default)
+  write_file($root .. "/context-window-stop", "done")
+  sleep(0.05)
 end
 fn start_child($name, $argv)
   global $children
