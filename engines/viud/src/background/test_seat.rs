@@ -198,8 +198,8 @@ pub fn install(
                     return Ok(PostAction::Continue);
                 }
                 #[cfg(feature = "test-support")]
-                b'M' | b'S' | b'C' => {
-                    use seat::inject::{Injected, Rel, Scroll};
+                b'M' | b'I' | b'S' | b'C' => {
+                    use seat::inject::{Abs, Injected, Rel, Scroll};
                     use smithay::backend::input::{AxisSource, InputEvent};
                     let window = state
                         .inner
@@ -219,6 +219,11 @@ pub fn install(
                             },
                             state,
                         );
+                    } else if command[0] == b'I' {
+                        let event = InputEvent::<Injected>::PointerMotionAbsolute {
+                            event: Abs { time: 1, nx: 200.0 / 1280.0, ny: 700.0 / 720.0 },
+                        };
+                        seat::delegate::process_input_event(state, &event);
                     } else {
                         let event = InputEvent::<Injected>::PointerAxis {
                             event: Scroll {

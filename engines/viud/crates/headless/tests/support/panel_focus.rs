@@ -191,6 +191,13 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         "motion unexpectedly entered a surface"
     );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    bus.call("comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":600,"y":100}));
+    physical_input(&bus, &process, b'I', &mut [&mut prior, &mut top, &mut owner]);
+    owner.pump();
+    assert_eq!(owner.state.pointer_focus.as_ref(), Some(&surface), "physical enter missed the panel");
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     hover_panel(&bus, true);
     let fresh_top = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
