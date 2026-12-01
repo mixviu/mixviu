@@ -499,7 +499,11 @@ contains at most 32 scene page identifiers (ASCII letters, digits, `.`, `_`,
 identifiers remain stored but do not render; newly installed pages become
 available without rewriting the declaration. The default `[]` preserves the
 host's current admission order: declared live pages first, then unlisted live
-pages in admission order. Arrange saves the fenced order before moving the scene. If the move fails, the destination skips the absent page and the source shows it as unlisted; retry Arrange to finish.
+pages in admission order. Arrange saves the fenced order before moving the
+scene. If the move fails, the destination skips the absent page and the source
+shows it as unlisted; retry Arrange to finish. Repeating `scenes.move` to the
+same edge is harmless: it writes only a changed document, then reconciles it
+(`engines/viud/scripts/lib/scenes.mix:2714`).
 
 `shell.panel.order {edges:{bottom:["scene-panel"]}}` resolves each named
 edge's `settings_owner` and writes exactly those records' page keys in one

@@ -61,8 +61,9 @@ impl State {
                 }
                 let page = mount::page_id(tree);
                 let seat = self.store.pages().seat(&page)?;
-                (seat.output == output_name || seat.output == comp_model::snapshot::output_key(output_name))
-                    .then(|| (seat.accepted_at, name.to_owned(), page))
+                (seat.output == output_name
+                    || seat.output == comp_model::snapshot::output_key(output_name))
+                .then(|| (seat.accepted_at, name.to_owned(), page))
             })
             .collect();
         // Store admission refuses collisions; dedupe also protects legacy state.
@@ -242,7 +243,8 @@ mod tests {
         state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
             ("shell.panels.bottom.edge", json!("left")),
             ("shell.panels.bottom.pages", json!(["shared", "shared"])),
-        ])).unwrap();
+        ]))
+        .unwrap();
         let mount = SceneMount {
             output: "z",
             owner: "loader",

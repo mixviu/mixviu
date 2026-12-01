@@ -38,7 +38,9 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
         expected_revision,
         operation_id: format!(
             "page-order-{}",
-            std::fs::read_to_string("/proc/sys/kernel/random/uuid").expect("operation UUID").trim()
+            std::fs::read_to_string("/proc/sys/kernel/random/uuid")
+                .expect("operation UUID")
+                .trim()
         ),
         changes,
         reset: vec![],
@@ -83,7 +85,12 @@ pub(super) async fn apply(
     let mut reply: Value = serde_json::from_str(&body)
         .unwrap_or_else(|_| json!({"error_code":"INVALID_SETTINGS_REPLY"}));
     if rc != 0 {
-        reply["error_code"] = json!(reply["status"].as_str().or_else(|| reply["error_code"].as_str()).unwrap_or("SETTINGS_REFUSED"));
+        reply["error_code"] = json!(
+            reply["status"]
+                .as_str()
+                .or_else(|| reply["error_code"].as_str())
+                .unwrap_or("SETTINGS_REFUSED")
+        );
         reply["message"] = json!(if reply["status"] == "conflict" {
             "Settings changed; refresh Arrange and try again"
         } else {
