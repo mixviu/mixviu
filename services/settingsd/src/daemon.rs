@@ -4,6 +4,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use clap::{Parser, Subcommand};
 use settings::Binding;
+use std::io::Write;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -42,6 +43,16 @@ impl Profile {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect without opening or changing files. Exit: ready=0,
+    /// needs_open=2, fenced=3, missing=4 (I/O and other errors=1).
+    /// Help/version exit 0 unless help output fails; prechecks must never
+    /// pass those flags. Usage errors exit 1 for every subcommand.
+    Status {
+        #[command(flatten)]
+        profile: Profile,
+        #[arg(long)]
+        json: bool,
+    },
     /// Explicitly create a new profile. Never overwrites existing state.
     Init(Profile),
     /// Validate session state; creation requires explicit installer permission.
@@ -110,7 +121,28 @@ pub fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .try_init();
-    match Cli::parse().command {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = if error.use_stderr() { 1 } else { 0 };
+            error.print()?;
+            std::process::exit(code);
+        }
+    };
+    match cli.command {
+        Command::Status { profile, json } => {
+            let (root, binding) = profile.resolve()?;
+            let report = crate::store::status::inspect(&root, &binding)?;
+            let output = if json {
+                report.to_string()
+            } else {
+                serde_json::to_string_pretty(&report)?
+            };
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "{output}")?;
+            stdout.flush()?;
+            std::process::exit(crate::store::status::exit_code(&report));
+        }
         Command::Init(profile) => {
             let (root, binding) = profile.resolve()?;
             let (_store, accepted) =

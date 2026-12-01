@@ -1,0 +1,138 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Text entry, full precision arithmetic, 12 significant digits on the display.
+$digits=["0","1","2","3","4","5","6","7","8","9"]
+$operators=["+","-","*","/"]
+$keys=concat($digits,$operators,[".","=","AC","C","±","%","Backspace"])
+-- Scene ids describe layout; "clear" is an id, never an accepted press value.
+$key_ids=["clear","sign","percent","divide","7","8","9","multiply","4","5","6","subtract","1","2","3","add","0","decimal","equals"]
+$key_values={clear:"C",sign:"±",percent:"%",divide:"/",multiply:"*",subtract:"-",add:"+",decimal:".",equals:"="}
+fn key_value($id)
+  if not contains($key_ids,$id) then raise("INVALID_KEY","Unknown key id") end
+  return $key_values[$id] ?? $id
+end
+fn fresh()
+  return {display:"0",value:0,lhs:nil,op:nil,rhs:nil,repeat_op:nil,new_entry:true,rhs_entered:false,error:false}
+end
+fn result_text($n)
+  if $n==nil then return "Error" end
+  if $n!=$n or abs($n)>1e99 then return "Error" end
+  if $n==0 then return "0" end
+  return sprintf("%.12g",$n)
+end
+fn calculate($left,$op,$right)
+  if $op=="/" and $right==0 then return nil end
+  if $op=="+" then return $left+$right
+  elif $op=="-" then return $left-$right
+  elif $op=="*" then return $left*$right
+  else return $left/$right end
+end
+fn with_value($s,$n)
+  $s.value=$n;$s.display=result_text($n)
+  return $s
+end
+fn press($s,$key)
+  if type($key)!="string" or not contains($keys,$key) then raise("INVALID_KEY","Unknown calculator key") end
+  if $key=="AC" then return fresh() end
+  if $s.error then $s=fresh() end
+  if $key=="C" then
+    $s=with_value($s,0);$s.new_entry=true;$s.rhs_entered=false;$s.rhs=nil;$s.repeat_op=nil
+  elif contains($digits,$key) or $key=="." then
+    if $s.op!=nil then $s.rhs_entered=true end
+    if $s.new_entry then
+      $s.display="0";$s.new_entry=false
+      if $s.op==nil then $s.lhs=nil;$s.rhs=nil;$s.repeat_op=nil end
+    end
+    if $key=="." then
+      if not contains($s.display,".") then $s.display=$s.display.."." end
+    elif len(replace(replace($s.display,"-",""),".",""))<12 then
+      $s.display=if $s.display=="0" then $key elif $s.display=="-0" then "-"..$key else $s.display..$key end
+    end
+    $s.value=to_number($s.display)
+  elif $key=="Backspace" then
+    if not $s.new_entry then
+      $s.display=substr($s.display,0,max(0,len($s.display)-1))
+      if contains(["","-"],$s.display) then $s.display="0" end
+      $s.value=to_number($s.display)
+    end
+  elif $key=="±" then
+    if $s.op!=nil then $s.rhs_entered=true end
+    if $s.new_entry and $s.op!=nil then $s=with_value($s,0) end
+    $s.value=-$s.value
+    if $s.new_entry and $s.op==nil and $s.repeat_op!=nil then $s.display=result_text($s.value)
+    elif starts_with($s.display,"-") then $s.display=substr($s.display,1) else $s.display="-"..$s.display end
+    $s.new_entry=contains($s.display,"e") or ($s.new_entry and $s.op==nil and $s.repeat_op!=nil)
+  elif $key=="%" then
+    if $s.op!=nil then $s.rhs_entered=true end
+    $n=$s.value/100
+    -- For addition/subtraction a percentage is relative to the pending lhs.
+    if contains(["+","-"],$s.op) then $n=$s.lhs*$n end
+    $s=with_value($s,$n);$s.new_entry=contains($s.display,"e")
+  elif $key=="=" then
+    $op=$s.op ?? $s.repeat_op
+    if $op!=nil then
+      $right=if $s.op!=nil then $s.value else $s.rhs end
+      $left=if $s.op!=nil then $s.lhs else $s.value end
+      $s=with_value($s,calculate($left,$op,$right));$s.rhs=$right;$s.repeat_op=$op
+    else
+      $s.display=result_text($s.value)
+    end
+    $s.op=nil;$s.new_entry=true;$s.rhs_entered=false
+  else
+    if $s.op!=nil and $s.rhs_entered then $s=with_value($s,calculate($s.lhs,$s.op,$s.value)) end
+    -- Changing an operator after C must keep the saved left operand.
+    if $s.display!="Error" and ($s.op==nil or $s.rhs_entered) then $s.lhs=$s.value end
+    $s.op=$key;$s.new_entry=true;$s.rhs_entered=false;$s.repeat_op=nil;$s.rhs=nil
+  end
+  $s.error=$s.display=="Error"
+  return $s
+end
+fn expression($text)
+  if type($text)!="string" or len($text)==0 or len($text)>256 then raise("INVALID_EXPRESSION","Expected 1–256 characters") end
+  if re_match($text,'[0-9.]\s+[0-9.]') then raise("INVALID_EXPRESSION","Whitespace cannot split a number") end
+  $text=re_replace($text,'\s+',"")
+  $text=replace(replace(replace($text,"×","*"),"÷","/"),"−","-")
+  if not re_match($text,'^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?(?:[+*/-]-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?)*=?$') then raise("INVALID_EXPRESSION","Expected numbers separated by operators") end
+  for $number in re_find($text,"[0-9.]+")
+    $size=len(replace($number.match,".",""))+(if starts_with($number.match,".") then 1 else 0 end)
+    if $size>12 then raise("INVALID_EXPRESSION","At most 12 input digits per number, including the leading zero") end
+  end
+  -- A bounded key sequence, never eval: the same immediate arithmetic as the UI.
+  $s=fresh();$had_digit=false;$last=""
+  for $character in re_find($text,".")
+    $key=$character.match
+    if contains($operators,$key) and (not $had_digit or contains($operators,$last)) then
+      if $key=="-" then $s=press($s,"±");$last="sign";continue end
+      raise("INVALID_EXPRESSION","Missing operand")
+    end
+    $s=press($s,$key);$last=$key
+    if $s.error then return $s end
+    if contains($digits,$key) then $had_digit=true end
+  end
+  if not $had_digit or contains(concat($operators,["sign"]),$last) then raise("INVALID_EXPRESSION","Missing operand") end
+  if $last!="=" then $s=press($s,"=") end
+  return $s
+end
+fn keyboard($a)
+  if ($a.ctrl ?? false) or ($a.alt ?? false) then return nil end
+  $key=$a.key
+  if ($a.shift ?? false) then
+    if contains(["Num5","5"],$key) then return "%"
+    -- Shift+8 also emits text '*'; consume only that text, once.
+    elif contains(["Num8","8"],$key) then return nil
+    elif contains(["Equals","="],$key) then return "+" end
+  end
+  -- Viu emits logical names (digits/punctuation/Enter). Explicit legacy Num
+  -- and viud Kp names keep unsupported NumLock or NumFoo harmless.
+  $names={Enter:"=",Escape:"AC",Backspace:"Backspace",Delete:"C",Period:".",Comma:".",Plus:"+",Equals:"=",Minus:"-",Slash:"/",Asterisk:"*",C:"C",
+    Num0:"0",Num1:"1",Num2:"2",Num3:"3",Num4:"4",Num5:"5",Num6:"6",Num7:"7",Num8:"8",Num9:"9",
+    NumAdd:"+",NumSubtract:"-",NumMultiply:"*",NumDivide:"/",NumDecimal:".",NumEnter:"=",
+    Kp0:"0",Kp1:"1",Kp2:"2",Kp3:"3",Kp4:"4",Kp5:"5",Kp6:"6",Kp7:"7",Kp8:"8",Kp9:"9",
+    KpAdd:"+",KpSubtract:"-",KpMultiply:"*",KpDivide:"/",KpDecimal:".",KpEnter:"="}
+  if contains(concat($digits,$operators,[".","%","="]),$key) then return $key end
+  return $names[$key]
+end
+fn text_key($a)
+  -- Other printable characters already arrive as logical key presses.
+  if not ($a.ctrl ?? false) and not ($a.alt ?? false) and $a.text=="*" then return "*" end
+  return nil
+end

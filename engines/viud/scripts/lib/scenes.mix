@@ -2024,7 +2024,14 @@ end
 
 fn panel_transient($error)
   if $error.code == "SCENES_SNAPSHOT" then return false end
-  return $error.code == "SCENES_TRANSPORT" or ($error.code == "SCENES_UPSTREAM" and (type(($error.details ?? {}).rc) == "number" and $error.details.rc < 0)) or contains(["shell.props.get","shell.panel.state"], ($error.details ?? {}).command)
+  return $error.code == "SCENES_TRANSPORT" or ($error.code == "SCENES_UPSTREAM" and (type(($error.details ?? {}).rc) == "number" and $error.details.rc < 0))
+end
+
+fn panel_retry_quiet($s)
+  $s.panel_retry_count = 0
+  $s.panel_retry_exhausted = false
+  if ($s.diagnostic ?? {}).error_code == "SCENES_RECOVERY_EXHAUSTED" then $s.diagnostic = nil end
+  return $s
 end
 
 fn panel_retry_exhaust($s)

@@ -41,17 +41,33 @@ pub struct Entry {
     pub new: Value,
 }
 pub fn declared() -> Vec<Transition> {
-    vec![Transition {
-        from: 2,
-        defaults: vec![DefaultChange {
-            key: "window.decorations",
-            old: "auto".into(),
-            new: "csd".into(),
-            policy: Policy::Adopt,
-        }],
-        remaps: vec![],
-        retired: vec![],
-    }]
+    vec![
+        Transition {
+            from: 2,
+            defaults: vec![DefaultChange {
+                key: "window.decorations",
+                old: "auto".into(),
+                new: "csd".into(),
+                policy: Policy::Adopt,
+            }],
+            remaps: vec![],
+            retired: vec![],
+        },
+        Transition {
+            from: 3,
+            defaults: ["shell.panels.top.pages", "shell.panels.bottom.pages"]
+                .into_iter()
+                .map(|key| DefaultChange {
+                    key,
+                    old: Value::Null,
+                    new: serde_json::json!([]),
+                    policy: Policy::Adopt,
+                })
+                .collect(),
+            remaps: vec![],
+            retired: vec![],
+        },
+    ]
 }
 /// Require every intervening version, exactly once and in order.
 pub fn chain(from: u32, to: u32, table: &[Transition]) -> Result<Vec<&Transition>, String> {

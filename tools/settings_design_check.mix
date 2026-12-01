@@ -6,7 +6,7 @@ fn checked($argv)
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
 checked(["cargo","build","--locked","-p","mixd"])
-checked(["cargo","fmt","-p","design","-p","settingsd","-p","toolkit"])
+checked(["cargo","fmt","-p","design","-p","settings","-p","settingsd","-p","toolkit","-p","decor","-p","viu"])
 print("FORMAT_DIFF_BEGIN")
 print(run_argv_must(["git","diff"]))
 print("FORMAT_DIFF_END")
@@ -22,10 +22,12 @@ $lint=$context.report(realpath("target/debug/mix"),["tools/settings_design_check
 print($lint)
 if length($lint.diagnostics) > 0 then exit(1) end
 if contains(args(),"--lint-only") then
-  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design","-p","settings","-p","lib-viu","-p","viu"])
+  checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design","-p","settings","-p","lib-viu","-p","viu","-p","decor"])
   exit(0)
 end
 if contains(args(),"--negative-only") then
+  checked(["cargo","test","--locked","--all-targets","-p","settings","--all-features","interpretation_","--","--nocapture"])
+  checked(["cargo","test","--locked","-p","settingsd","--lib","client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_authority","--","--nocapture"])
   checked(["cargo","test","--locked","-p","settingsd","--test","format5","mixed_binary_format4_report_resume_is_write_once","--","--nocapture"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","design_transition_migration_receipts_are_bounded_without_losing_user_history","--","--nocapture"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","downgrade::tests","--","--nocapture"])
@@ -35,6 +37,34 @@ if contains(args(),"--focused") or contains(args(),"--negative-only") then
     checked(["cargo","test","--locked","--all-targets","-p","settingsd","-p","toolkit","design_transition","--","--nocapture"])
     checked(["cargo","clippy","--locked","--all-targets","-p","settingsd","-p","toolkit","-p","design"])
   end
+  $path="libraries/settings/src/model.rs"
+  $original=read_file($path)
+  $mutation=replace($original,"self.interpretation_revision != crate::interpretation_revision()","self.interpretation_revision == u32::MAX")
+  if $mutation == $original then exit(1) end
+  write_file($path,$mutation)
+  $negative=run_argv(["cargo","test","--locked","-p","settings","--all-features","--lib","interpretation_mismatches_keep_last_good_or_local_fallback_without_read_loops","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_apply_any_revision:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"revision mismatch changed last good presentation") then exit(1) end
+  print("CLIENT_APPLY_NEGATIVE_CONTROL_RC=0")
+  $path="libraries/settings/src/cache.rs"
+  $original=read_file($path)
+  $mutation=replace($original,"        validate_inline(&save.snapshot, &self.binding, &self.context)?;","")
+  if $mutation == $original then exit(1) end
+  write_file($path,$mutation)
+  $negative=run_argv(["cargo","test","--locked","-p","settings","--all-features","--lib","interpretation_refused_snapshot_is_never_written_to_cache","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_cache_refused:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"refused snapshot reached cache") then exit(1) end
+  print("CLIENT_CACHE_NEGATIVE_CONTROL_RC=0")
+  $mutation=replace($original,"settings-cache-{CACHE_SCHEMA}-{revision}-","settings-cache-{CACHE_SCHEMA}-")
+  if $mutation == $original then exit(1) end
+  write_file($path,$mutation)
+  $negative=run_argv(["cargo","test","--locked","-p","settings","--all-features","--lib","interpretation_fingerprint_discards_other_revision_and_refetches","--","--nocapture"],{timeout:1200,max_output:16000000})
+  print({negative_cache_fingerprint:$negative})
+  write_file($path,$original)
+  if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"cache fingerprint omitted interpretation revision") then exit(1) end
+  print("CLIENT_FINGERPRINT_NEGATIVE_CONTROL_RC=0")
   $path="services/settingsd/src/store.rs"
   $original=read_file($path)
   checked(["cargo","test","--locked","-p","settingsd","--test","transactions","missing_primary_with_backup_requires_visible_recovery","--","--nocapture"])
@@ -73,6 +103,9 @@ if contains(args(),"--focused") or contains(args(),"--negative-only") then
   if $negative.exit_code != 101 or not contains($negative.stdout .. $negative.stderr,"downgrade total receipt cap violated") then exit(1) end
   print("DOWNGRADE_CAP_NEGATIVE_CONTROL_RC=0")
 else
+  if not contains(args(),"--compositor") then
+    checked(["cargo","clippy","--locked","--all-targets","-p","decor"])
+  end
   $argv=[realpath("target/debug/mix"),"tools/settings_defaults_check.mix"]
   for $argument in args() push($argv,$argument) end
   checked($argv)

@@ -190,7 +190,7 @@ pub fn describe_key(def: &KeyDef) -> Value {
     if def.export_only {
         out.insert("export_only".into(), true.into());
     }
-    if def.path.starts_with("shell.panels.<panel>.") {
+    if def.path.starts_with("shell.panels.<panel>.") && def.path != "shell.panels.<panel>.pages" {
         out.insert("inactive_captures".into(), json!({"top": {
             "write": "refused", "owner": "scenes",
             "reason": "Legacy top panel keys do not control the live panel. Writes and targeted resets are refused. Use scenes.list, scenes.enable, scenes.disable and scenes.move for name panel."

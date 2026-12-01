@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+fn check_fields($a,$allowed)
+  if type($a)!="map" then raise("INVALID_ARGS","Expected an object") end
+  for $k in keys($a) if not contains($allowed,$k) then raise("INVALID_ARGS","Unknown field "..$k) end end
+end
+fn rows()
+  return [
+    {id:"calc.press",label:"Press a calculator key",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["key"],properties:{key:{type:"string",enum:$core.keys}}}},
+    {id:"calc.read",label:"Read the display",enabled:true,class:"query",schema:{type:"object",additionalProperties:false}},
+    {id:"calc.clear",label:"Clear all",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false}},
+    {id:"calc.expression",label:"Calculate an expression (left to right)",enabled:true,class:"intent",schema:{type:"object",additionalProperties:false,required:["expression"],properties:{expression:{type:"string",minLength:1,maxLength:256}}}}
+  ]
+end
+fn execute($s,$a)
+  check_fields($a,["id","params","expression"])
+  if $a.expression!=nil then
+    if $a.id!=nil or $a.params!=nil then raise("INVALID_ARGS","Use expression or id/params") end
+    $s=$core.expression($a.expression)
+  else
+    $p=$a.params ?? {}
+    if $a.id=="calc.press" then check_fields($p,["key"]);$s=$core.press($s,$p.key)
+    elif $a.id=="calc.clear" then check_fields($p,[]);$s=$core.fresh()
+    elif $a.id=="calc.read" then check_fields($p,[])
+    elif $a.id=="calc.expression" then check_fields($p,["expression"]);$s=$core.expression($p.expression)
+    else raise("UNKNOWN_ACTION","Unknown calculator action") end
+  end
+  return $s
+end

@@ -32,6 +32,13 @@ const fn applets(path: &'static str) -> K {
 }
 
 pub(super) const KEYS: &[K] = &[
+    // Empty declaration retains admission order; unlisted live pages follow it.
+    k(
+        "shell.panels.<panel>.pages",
+        List(&Str(Grammar::Page, 256), 0, 32),
+        D::Json("[]"),
+    )
+    .constraints(&["panel_pages"]),
     k(
         "shell.panels.<panel>.enabled",
         Bool,

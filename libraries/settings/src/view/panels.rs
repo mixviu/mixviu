@@ -23,6 +23,7 @@ impl Panels {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
+    pub pages: Vec<String>,
     pub enabled: bool,
     /// `top`, `bottom`, `left` or `right`.
     pub edge: String,
@@ -57,6 +58,7 @@ fn panel(r: &Reader, id: &str) -> Panel {
             .map(|v| super::strings(&v))
     };
     Panel {
+        pages: super::strings(&r.value(&key("pages"))),
         enabled: r.bool(&key("enabled")),
         edge: r.text(&key("edge")),
         mode: r.text(&key("mode")),
