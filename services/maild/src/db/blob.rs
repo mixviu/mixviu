@@ -30,6 +30,8 @@ pub async fn store(
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Publish under the same lock as cancellation's last-reference check.
+        // This deliberately holds the queue DB mutex across the file write;
+        // large attachments delay queue queries until publication completes.
         let sub_dir = blob_dir.join(&hash_clone[..2]).join(&hash_clone[2..4]);
         std::fs::create_dir_all(&sub_dir)?;
         let file_path = sub_dir.join(&hash_clone);

@@ -242,13 +242,18 @@ impl Db {
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_cancel_pending_attempt ON smtp_cancel_payload(done,last_attempt,audit_id)")?;
             if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN recipient_domain TEXT", [])
                 && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN ndr_failures INTEGER NOT NULL DEFAULT 0", [])
+                && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;
             let tx = conn.transaction()?;
             let migrated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue_migrations WHERE name='pending_domains_v2')",[],|r|r.get(0))?;
             if !migrated {
-            let recipients = tx.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE status IN ('queued','deferred')")?
-                .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            for (id,recipient) in recipients {
+            // One startup scan, streamed within the marker transaction. The
+            // eligibility index below serves later passes, not this backfill.
+            let mut stmt = tx.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE status IN ('queued','deferred')")?;
+            let recipients = stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?;
+            for row in recipients {
+                let (id,recipient) = row?;
                 let domain = crate::smtp::queue::recipient_domain(&recipient);
                 tx.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",rusqlite::params![id,domain])?;
             }
@@ -637,6 +642,7 @@ mod queue_migration_tests {
             conn.execute_batch("INSERT INTO smtp_queue(id,from_addr,to_addrs) VALUES(42,'sender@example.org','[\"remote@example.net\"]'); PRAGMA user_version=999;")?;
         }
         db.migrate().await?;
+        db.conn.lock().unwrap().execute("INSERT INTO smtp_delivery(queue_id,recipient,target,status) VALUES(42,'pending@example.net','','queued')",[])?;
         db.conn.lock().unwrap().execute_batch("CREATE TRIGGER no_repeat_domain_backfill BEFORE UPDATE OF recipient_domain ON smtp_delivery BEGIN SELECT RAISE(ABORT,'backfill repeated'); END;")?;
         db.migrate().await?;
         let conn = db.conn.lock().unwrap();

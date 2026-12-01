@@ -74,6 +74,62 @@ pub(crate) fn recipient_domain(recipient: &str) -> Option<String> {
         .or_else(|| super::envelope::address_literal(domain).then(String::new))
 }
 
+/// Recover crashes between the final receipt and queue retirement. Keep this
+/// separate from pending-work selection, including while remote mail is held.
+pub(crate) async fn retire_terminal(
+    db: &crate::db::Db,
+    store: &Arc<crate::mailstore::SqliteMailStore>,
+) -> Result<()> {
+    let _delivery = DELIVERY_LOCK.lock().await;
+    let conn = db.conn.clone();
+    let root = store.mds().blobs_root();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let tx = conn.transaction()?;
+        let rows = tx.prepare("SELECT id,COALESCE(blob_hash,(SELECT hash FROM blobs WHERE id=smtp_queue.blob_id)),blob_id FROM smtp_queue WHERE NOT EXISTS(SELECT 1 FROM smtp_delivery d WHERE d.queue_id=smtp_queue.id AND d.status IN ('queued','deferred')) ORDER BY id LIMIT 50")?
+            .query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id,hash,blob_id) in rows {
+            // Persist the cleanup identity even for corrupt metadata: cleanup
+            // logs it and retries, without blocking retirement or delivery.
+            let path = hash.as_deref().and_then(mds::blob::from_hex)
+                .map(|h|mds::blob::blob_path(&root,&h).display().to_string());
+            tx.execute("INSERT INTO smtp_queue_audit(queue_id,actor,action) VALUES(?1,'delivery-worker','retire')",[id])?;
+            tx.execute("INSERT INTO smtp_cancel_payload(audit_id,blob_hash,blob_id,cas_path) VALUES(?1,?2,?3,?4)",params![tx.last_insert_rowid(),hash,blob_id,path])?;
+            tx.execute("DELETE FROM smtp_delivery WHERE queue_id=?1 AND submission_id IS NULL",[id])?;
+            tx.execute("DELETE FROM smtp_queue WHERE id=?1",[id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }).await?
+}
+
+/// Hold a failed policy/NDR operation without spending SMTP attempts. This
+/// prevents one bad domain record sorting first on every worker pass.
+pub(crate) async fn defer_held(conn: &Arc<Mutex<Connection>>, id: i64, error: &str) -> Result<()> {
+    let conn = conn.clone();
+    let error = error.to_string();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        conn.execute("UPDATE smtp_queue SET next_retry=datetime('now','+1 minute'),last_error=?2 WHERE id=?1",params![id,error])?;
+        Ok(())
+    }).await?
+}
+
+/// Bound failed bounce generation independently of the original SMTP attempts.
+pub(crate) async fn ndr_failed(conn: &Arc<Mutex<Connection>>, id: i64, recipients: &[String]) -> Result<bool> {
+    let conn = conn.clone();
+    let recipients = serde_json::to_string(recipients)?;
+    tokio::task::spawn_blocking(move || -> Result<bool> {
+        let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE smtp_delivery SET ndr_failures=ndr_failures+1 WHERE queue_id=?1 AND recipient IN (SELECT value FROM json_each(?2)) AND status IN ('queued','deferred')",params![id,recipients])?;
+        let exhausted = tx.query_row("SELECT COALESCE(MIN(ndr_failures),3)>=3 FROM smtp_delivery WHERE queue_id=?1 AND recipient IN (SELECT value FROM json_each(?2)) AND status IN ('queued','deferred')",params![id,recipients],|r|r.get(0))?;
+        tx.commit()?;
+        Ok(exhausted)
+    }).await?
+}
+
 pub async fn cancel(
     db: &crate::db::Db,
     store: &Arc<crate::mailstore::SqliteMailStore>,
@@ -575,6 +631,22 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
 #[cfg(test)]
 mod cleanup_regressions {
     use super::*;
+    #[tokio::test]
+    async fn ndr_failure_cap_survives_database_reopen() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path=tmp.path().join("mail.db");
+        let db=crate::db::Db::connect(path.to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let recipients=vec!["unknown@example.org".into()];
+        let id=enqueue_submission(&db.conn,"alice@example.org",&recipients,BlobHash([1;32]),Uuid::new_v4()).await?;
+        assert!(!ndr_failed(&db.conn,id,&recipients).await?);
+        assert!(!ndr_failed(&db.conn,id,&recipients).await?);
+        drop(db);
+        let db=crate::db::Db::connect(path.to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        assert!(ndr_failed(&db.conn,id,&recipients).await?,"NDR failures must be durably capped at three");
+        Ok(())
+    }
     #[tokio::test]
     async fn cleanup_batches_rotate_past_poison_backlog() -> Result<()> {
         use mds::Mds;

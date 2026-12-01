@@ -4,43 +4,89 @@
 attempts. Local submission, local retries and mailbox access continue. It applies
 to every outbound SMTP destination, including address literals. The default is
 `true`; both standalone service configuration and node maild settings accept it.
-Re-enable it to resume outbound delivery.
-Held rows and their blobs accumulate until delivery is re-enabled or an
-operator cancels them; monitor queue size and available storage.
+Re-enable it to resume outbound delivery. Held rows and their blobs accumulate
+until delivery is re-enabled or an operator cancels them; monitor queue size and
+available storage.
 
 An authoritative domain never goes through outbound MX delivery. A queued
 recipient without a local route gets a permanent local failure and the normal
-local bounce notification. Domain-store errors defer delivery.
-Ownership uses the exact canonical domain, including IDNA conversion. Register
-each authoritative child domain explicitly. Sender `policy_subdomains` does not
-extend recipient ownership: a child may have a delegated MX served elsewhere.
+local bounce notification. Domain-store errors defer affected rows for a minute
+without aborting the batch. A corrupt snapshot record is included for a live
+policy check, which also defers its affected rows. Ownership uses the exact
+canonical domain, including IDNA conversion. Register each authoritative child
+domain explicitly. Sender `policy_subdomains` does not extend recipient
+ownership: a child may have a delegated MX served elsewhere.
+
+Held remote receipts are excluded by the per-receipt SQL predicate, without
+advancing retries or consuming attempts. A row-level local account does not make
+its remaining remote receipts local. Invalid or trailing-dot recipient domains
+are refused locally even with remote delivery disabled; valid IP literals remain
+held. Domain registration requires lowercase ASCII A-label keys (Unicode,
+uppercase and IP-literal keys are rejected); lookup canonicalises recipient
+domains to the same representation. Domain listing is unpaginated.
+
+A queue row carries a single local account. All its local targets are delivered
+once into that account and their receipts updated together. Producers must split
+envelopes spanning different local accounts into separate queue rows; setting
+several receipt targets does not select several destination accounts.
+
+Before selecting work, each pass retires up to 50 all-terminal queue rows left
+by an interrupted final retirement. This is separate from pending-receipt
+eligibility, so held mixed rows cannot starve local work. Retirement commits a
+`delivery-worker` / `retire` audit row and payload cleanup intent with the
+queue deletion. Unshared content is released through the same retried cleanup
+as cancellation.
 
 `maild queue cancel ID` calls `maild.queue.cancel` with `{"id":ID}`. The verb
 uses the existing administrative Bus trust boundary, as account administration
 does. It returns `{"cancelled":true}` once the row has been retired and an
-`smtp_queue_audit` row committed. The Bus audit actor is always `anonymous-bus-peer`: registered service peers
-with a non-empty broker-supplied identity are refused. It does
-not accept a caller-supplied audit actor.
+`smtp_queue_audit` row committed. The Bus cancellation audit actor is always
+`anonymous-bus-peer`: registered service peers with a non-empty broker-supplied
+identity are refused. It does not accept a caller-supplied audit actor.
 
 Cancellation waits for an active delivery attempt to finish. It cannot recall
 mail already handed to a recipient. A slow or hanging SMTP attempt can delay
-the cancel response until that attempt finishes or times out. Pending recipient
-receipts become terminal
-`bounced` receipts with a cancellation explanation; completed receipts remain.
-A missing or already retired id returns `{"cancelled":false}` and creates no
-second audit row. Audit failure rolls back cancellation. No later delivery
-attempt can send a successfully cancelled row, even if it was fetched earlier.
+the cancel response until that attempt finishes or times out. Bus dispatch is
+serial: while cancel waits, other maild Bus requests, including submit and Sieve
+operations, also wait. Pending recipient receipts become terminal `bounced`
+receipts with a cancellation explanation; completed receipts remain. A missing
+or already retired id returns `{"cancelled":false}` and creates no second
+audit row. Audit failure rolls back cancellation. No later delivery attempt can
+send a successfully cancelled row, even if it was fetched earlier.
+
 Cancellation removes unshared payloads, retaining bytes referenced by another
-queue row, stored message or upload. Cleanup intent commits with the audit;
-the worker retries interrupted cleanup after restart. A cleanup error is
-reported while that durable cancellation remains in force.
+queue row, stored message or upload. Cleanup intent commits with the audit; the
+worker retries interrupted cleanup after restart. A cleanup error is reported
+while that durable cancellation remains in force.
 
-Cleanup is best effort after durable cancellation. A failed payload logs its audit_id and error as `Cancelled payload cleanup pending`; its done flag stays zero and the worker retries it on later passes. Other payloads and delivery continue. Inspect these errors and the pending smtp_cancel_payload rows; repair storage permissions, corrupt metadata or the MDS reference-index problem, then allow the next pass to retry. Do not remove pending intents to silence errors.
+Cleanup is best effort after durable retirement. A failed payload logs its
+audit_id and error as `Cancelled payload cleanup pending`; its done flag stays
+zero and the worker retries it on later passes. Other payloads and delivery
+continue. Inspect these errors and the pending `smtp_cancel_payload` rows;
+repair storage permissions, corrupt metadata or the MDS reference-index problem,
+then allow the next pass to retry. Do not remove pending intents to silence
+errors. Each cleanup pass attempts at most 50 payloads and releases the queue
+DB mutex between them. A committed attempt-order counter rotates failures behind
+other pending intents, so a poison backlog cannot starve later cleanup. Content
+deletion and completion still use their own transaction.
 
-Audit and payload-intent rows are retained indefinitely. Completed intents also protect queue admission against stale puts, so do not prune them independently of that protection. Monitor table size and archive the database through the normal backup process; automatic age-based retention is not implemented. Registered service peers cannot cancel: cancellation is restricted to administrative CLI peers admitted by the broker socket boundary.
+Audit and payload-intent rows are retained indefinitely. Completed intents also
+protect queue admission against stale puts, so do not prune them independently
+of that protection. Monitor table size and archive the database through the
+normal backup process; automatic age-based retention is not implemented.
+Registered service peers cannot cancel: cancellation is restricted to
+administrative CLI peers admitted by the broker socket boundary.
 
-Held remote receipts are excluded by the per-receipt SQL predicate, without advancing retries or consuming attempts. A row-level local account does not make its remaining remote receipts local. Invalid or trailing-dot recipient domains are refused locally even with remote delivery disabled; valid IP literals remain held. Domain registration requires lowercase ASCII A-label keys (Unicode or uppercase keys are rejected); lookup canonicalises recipient domains to the same representation. Domain listing is unpaginated.
+Local failure notifications are generated before receipts become terminal.
+Failed notification generation increments a durable per-recipient counter and
+defers the row for a minute without consuming original SMTP attempts. After
+three failed notifications, the original recipient becomes terminal; the worker
+logs `NDR generation failed` with `exhausted=true`, queue id and recipients.
+Operators should investigate that error and restore the local notification path.
+This bounds retries even when the original SMTP retry ladder is exhausted.
+A crash after sending the NDR but before committing the result may produce a
+duplicate NDR on retry.
 
-Local failure notifications are generated before receipts become terminal. If notification delivery fails, the receipt remains pending for retry. A crash after sending the NDR but before committing the result may produce a duplicate NDR on retry.
-
-Each cleanup pass attempts at most 50 payloads and releases the queue DB mutex between them. A committed attempt-order counter rotates failures behind other pending intents, so a poison backlog cannot starve later cleanup. Content deletion and completion still use their own transaction.
+The recipient-domain migration streams one initial pending-receipt scan inside
+the same transaction as its completion marker. Subsequent startups skip that
+scan. The supporting eligibility index is created after the initial backfill.
