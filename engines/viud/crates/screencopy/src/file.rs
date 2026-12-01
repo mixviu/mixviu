@@ -1044,6 +1044,22 @@ fn write(spec: &CaptureFrameSpec, width: u32, height: u32, pixels: &[u8]) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn thumbnail_sampling_boxes_and_passthrough() {
+        use std::borrow::Cow;
+        let pixels: Vec<u8> = (0..8*4*3).collect();
+        let (w,h,p) = super::thumbnail_pixels(None, 8, 4, Cow::Borrowed(&pixels));
+        assert_eq!((w,h), (8,4));
+        assert!(matches!(p, Cow::Borrowed(_)), "no-max bytes must pass through");
+        for (max, expected) in [((4,4),(4,2)), ((8,1),(2,1)), ((512,512),(8,4))] {
+            let (w,h,p) = super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels));
+            assert_eq!((w,h),expected);
+            assert_eq!(p.len(),(w*h*3) as usize);
+        }
+        let (_,_,p) = super::thumbnail_pixels(Some((4,2)), 8, 4, Cow::Borrowed(&pixels));
+        assert_eq!(&p[..3], &pixels[27..30], "sample centre of first 2x2 block");
+        assert_eq!(&p[p.len()-3..], &pixels[93..96]);
+    }
     use super::*;
     #[test]
     fn fence_budget_counts_serviced_time_and_caps_unpolled_gaps() {

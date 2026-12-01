@@ -3175,9 +3175,9 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
     if !process::record_available() { return; }
     let bus = Bus::start("window-thumbnails");
     let mut process = process::spawn_size("window-thumbnails", &bus.url, "640x480");
-    let mut pattern = Pattern::new(connect(&mut process));
+    let mut pattern = Pattern::named(connect(&mut process), "thumbnail-original", false);
     bus.ready();
-    let row = bus.window(&mut pattern);
+    let row = bus.window_for("thumbnail-original", &mut [&mut pattern]);
     let window = target(&row);
     let (fw, fh, full) = ppm(&bus, &process, "full", Some(window.clone()));
     let again = ppm(&bus, &process, "full-again", Some(window.clone()));

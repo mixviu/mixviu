@@ -24,6 +24,12 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+fn supports_window_previews(info: &Value) -> bool {
+    info["capture_window_max"]["width"] == 512
+        && info["capture_window_max"]["height"] == 512
+        && info["capture_window_max"]["in_flight"] == 1
+        && info["capture_window_max"]["interval_ms"] == 250
+}
 fn shell_edge(edge: &str) -> Option<edges::Edge> {
     Some(match edge {
         "left" => edges::Edge::Left,
@@ -896,6 +902,7 @@ async fn worker_connected(
             }
         } else {
             generation = None;
+            state.lock().unwrap().window_previews = false;
             consumer.disconnected();
         }
         if client.is_connected() && comp_dirty && comp_retry.is_none_or(|at| Instant::now() >= at) {
@@ -908,8 +915,7 @@ async fn worker_connected(
                     .await?;
                 let info = client.call(&comp, "comp.info", json!({})).await?;
                 let mut shared = state.lock().unwrap();
-                shared.window_previews = info["capture_window_max"]["width"] == 512
-                    && info["capture_window_max"]["height"] == 512;
+                shared.window_previews = supports_window_previews(&info);
                 shared.outputs = outputs;
                 shared.observe_panels();
                 Ok::<_, bus::SupervisedError>(())
@@ -1067,6 +1073,9 @@ async fn worker_connected(
                             // which incarnation changed. Re-sync per delivery
                             // until native discovery carries registration ids.
                             let arrived = body["path"] == "services.registered" && body["new"].as_array().is_some_and(|names| names.contains(&json!(comp)));
+                            if body["path"] == "services.registered" {
+                                state.lock().unwrap().window_previews = false;
+                            }
                             if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
                     // This public topic is not broker-owner-stamped. Treat it
@@ -1445,6 +1454,16 @@ mod idle_bus;
 #[cfg(test)]
 mod idle_tests {
     use super::*;
+
+    #[test]
+    fn previews_require_the_bounded_capture_contract() {
+        assert!(!supports_window_previews(&json!({})));
+        assert!(!supports_window_previews(&json!({"window_previews":true})));
+        let mut info = json!({"capture_window_max":{"width":512,"height":512,"in_flight":1,"interval_ms":250}});
+        assert!(supports_window_previews(&info));
+        info["capture_window_max"]["in_flight"] = json!(2);
+        assert!(!supports_window_previews(&info));
+    }
 
     #[tokio::test]
     async fn silent_scenes_does_not_block_first_validation() {

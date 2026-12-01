@@ -874,6 +874,7 @@ pub fn thumbnail_window(
     state: &Loop,
     target: comp_model::capture::CaptureWindow,
 ) -> Result<Window, comp_model::reply::ControlReply> {
+    use dispatcher::wire::trait_::wire_trait::WireTrait;
     let window = capture_window(state, target.id, target.generation).map_err(|error|
         comp_model::reply::ControlReply::WindowTarget { id: target.id, error })?;
     // Current policy, never the last rendered texture or exit animation.
