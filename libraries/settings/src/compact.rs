@@ -37,6 +37,8 @@ pub const MAX_OVERHEAD_BYTES: usize = 8 * 1024;
 #[serde(deny_unknown_fields)]
 pub struct CompactSnapshot {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "crate::model::is_legacy_interpretation")]
+    pub interpretation_revision: u32,
     pub binding: Binding,
     pub incarnation: String,
     pub revision: Revision,
@@ -169,6 +171,7 @@ pub fn encode(snapshot: &Snapshot) -> Result<CompactSnapshot, serde_json::Error>
     }
     Ok(CompactSnapshot {
         schema: COMPACT_SCHEMA,
+        interpretation_revision: snapshot.interpretation_revision,
         binding: snapshot.binding.clone(),
         incarnation: snapshot.incarnation.clone(),
         revision: snapshot.revision,
@@ -227,6 +230,7 @@ impl CompactSnapshot {
         }
         Ok(Snapshot {
             schema: crate::SCHEMA,
+            interpretation_revision: self.interpretation_revision,
             binding: self.binding,
             incarnation: self.incarnation,
             revision: self.revision,
@@ -263,6 +267,8 @@ pub const VALUES_SCHEMA: u32 = 3;
 #[serde(deny_unknown_fields)]
 pub struct ValuesSnapshot {
     pub schema: u32,
+    #[serde(default, skip_serializing_if = "crate::model::is_legacy_interpretation")]
+    pub interpretation_revision: u32,
     pub binding: Binding,
     pub incarnation: String,
     pub revision: Revision,
@@ -282,6 +288,7 @@ pub fn encode_values(
     let compact = encode(snapshot)?;
     Ok(ValuesSnapshot {
         schema: VALUES_SCHEMA,
+        interpretation_revision: compact.interpretation_revision,
         binding: compact.binding,
         incarnation: compact.incarnation,
         revision: compact.revision,
@@ -304,6 +311,7 @@ impl ValuesSnapshot {
         let desktop = crate::migrate::reverse(&self.values).desktop;
         let mut snapshot = CompactSnapshot {
             schema: COMPACT_SCHEMA,
+            interpretation_revision: self.interpretation_revision,
             binding: self.binding,
             incarnation: self.incarnation,
             revision: self.revision,
@@ -328,6 +336,7 @@ mod tests {
         let effective = crate::v1::resolve(&desktop).unwrap();
         Snapshot {
             schema: crate::SCHEMA,
+            interpretation_revision: design::INTERPRETATION_REVISION,
             binding: Binding {
                 instance: "example".into(),
                 profile: "default".into(),

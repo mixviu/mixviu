@@ -693,6 +693,7 @@ mod tests {
         let sized = patch(&initial, &BTreeMap::from([(path.into(), json!(16.0))]), &[]).unwrap();
         let snapshot = Snapshot {
             schema: SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
             binding: Binding {
                 instance: "example".into(),
                 profile: "default".into(),

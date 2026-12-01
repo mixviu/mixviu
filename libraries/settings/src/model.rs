@@ -464,6 +464,10 @@ pub(crate) fn is_default_menu_side(value: &str) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub schema: u32,
+    /// Compiler semantics, independent of the applied `design_revision` counter.
+    /// Missing/zero means legacy evidence and is never applied by a client.
+    #[serde(default, skip_serializing_if = "is_legacy_interpretation")]
+    pub interpretation_revision: u32,
     pub binding: Binding,
     pub incarnation: String,
     pub revision: Revision,
@@ -480,9 +484,24 @@ pub struct Snapshot {
     pub values: crate::registry::Values,
 }
 impl Snapshot {
+    pub fn check_interpretation(&self) -> Result<(), Diagnostic> {
+        if self.interpretation_revision != crate::interpretation_revision() {
+            return Err(Diagnostic::new(
+                "unsupported_interpretation",
+                "interpretation_revision",
+                format!("Snapshot interpretation {} differs from client {}",
+                    self.interpretation_revision, crate::interpretation_revision()),
+            ));
+        }
+        Ok(())
+    }
     pub fn encoded_len(&self) -> Result<usize, serde_json::Error> {
         Ok(serde_json::to_vec(self)?.len())
     }
+}
+
+pub(crate) fn is_legacy_interpretation(revision: &u32) -> bool {
+    *revision == 0
 }
 
 pub(crate) fn default_title_align() -> String {

@@ -50,6 +50,9 @@ impl Reducer {
         self.install(incoming, false, self.ticket)
     }
     pub fn examine(&self, incoming: &Snapshot, confirmed: bool) -> Decision {
+        if incoming.check_interpretation().is_err() {
+            return Decision::Unsupported;
+        }
         if incoming.binding != self.binding {
             return Decision::WrongTarget;
         }
@@ -104,6 +107,7 @@ mod tests {
     fn snapshot(rev: u64, incarnation: &str) -> Snapshot {
         Snapshot {
             schema: SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
             binding: Binding {
                 instance: "test".into(),
                 profile: "default".into(),

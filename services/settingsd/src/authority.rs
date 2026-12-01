@@ -423,6 +423,7 @@ pub(crate) fn snapshot(
     );
     let result = Snapshot {
         schema: SCHEMA,
+        interpretation_revision: accepted.interpretation_revision,
         binding: accepted.binding.clone(),
         incarnation: accepted.incarnation.clone(),
         revision: accepted.revision,

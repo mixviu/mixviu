@@ -78,6 +78,7 @@ pub(crate) fn snapshot_of(desktop: settings::Desktop) -> Snapshot {
         settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
     Snapshot {
         schema: settings::SCHEMA,
+        interpretation_revision: settings::interpretation_revision(),
         binding: settings::Binding {
             instance: "desktop".into(),
             profile: "test".into(),

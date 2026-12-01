@@ -1001,6 +1001,7 @@ mod tests {
         let effective = resolve(&desktop).unwrap();
         let snapshot = Snapshot {
             schema: crate::SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
             binding: crate::Binding {
                 instance: "test".into(),
                 profile: "default".into(),
