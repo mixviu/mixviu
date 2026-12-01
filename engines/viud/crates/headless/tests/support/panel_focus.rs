@@ -97,9 +97,16 @@ fn physical_input(
         // owned fixture observes its applied marker through compositor truth.
         let row = if command == b'K' {
             let truth = bus.call("viud.truth", json!({}));
-            truth["windows"].as_array().unwrap().iter()
-                .find(|row| row["app_id"] == "focus-prior").unwrap().clone()
-        } else { bus.window_for("focus-prior", clients) };
+            truth["windows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["app_id"] == "focus-prior")
+                .unwrap()
+                .clone()
+        } else {
+            bus.window_for("focus-prior", clients)
+        };
         if let Some(applied) = row["title"]
             .as_str()
             .filter(|value| value.starts_with(&title))
@@ -266,7 +273,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let key_events = owner.state.key_codes.len();
     bus.call("comp.input.key", json!({"seat":"human","key":"Escape"}));
     owner.pump();
-    assert!(owner.state.key_codes[key_events..].contains(&1), "popup client missed Escape");
+    assert!(
+        owner.state.key_codes[key_events..].contains(&1),
+        "popup client missed Escape"
+    );
     popup.destroy();
     popup_surface.destroy();
     owner.pump();
@@ -371,7 +381,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         &mut [&mut prior, &mut top, &mut owner],
     );
     owner.pump();
-    assert!(owner.state.pointer_axes > axes, "physical scroll never reached the window");
+    assert!(
+        owner.state.pointer_axes > axes,
+        "physical scroll never reached the window"
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     // The compositor consumes this scroll while the pointer is on the panel.
     // Its former authority must still be revoked before region routing.
@@ -386,7 +399,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         &mut [&mut prior, &mut top, &mut owner],
     );
     owner.pump();
-    assert_eq!(owner.state.pointer_axes, axes, "region selection did not consume scroll");
+    assert_eq!(
+        owner.state.pointer_axes, axes,
+        "region selection did not consume scroll"
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
 

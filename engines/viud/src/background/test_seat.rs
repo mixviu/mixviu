@@ -153,7 +153,10 @@ pub fn install(
                     // Hold this real, unguarded departure until after lock entry.
                     // This forces the ordering without a scheduler-dependent race.
                     let changes = std::mem::take(&mut state.inner.comp.panels.focus_changes);
-                    assert!(changes.last().is_some_and(|(_, _, guarded)| !guarded), "departure after Escape dismissal stayed guarded");
+                    assert!(
+                        changes.last().is_some_and(|(_, _, guarded)| !guarded),
+                        "departure after Escape dismissal stayed guarded"
+                    );
                     seat.borrow_mut().deferred_departure = changes;
                     state
                         .inner
@@ -223,7 +226,11 @@ pub fn install(
                                 horizontal: None,
                                 vertical: (command[0] == b'C').then_some(1.0),
                                 v120: (None, (command[0] == b'S').then_some(120)),
-                                source: if command[0] == b'S' { AxisSource::Wheel } else { AxisSource::Continuous },
+                                source: if command[0] == b'S' {
+                                    AxisSource::Wheel
+                                } else {
+                                    AxisSource::Continuous
+                                },
                             },
                         };
                         if command[0] == b'C' {

@@ -556,18 +556,18 @@ physical origin through synchronous emulation; it is gone when routing returns.
 | --- | --- |
 | `native/src/wire/input.rs:211` — libinput callback, before paused/dark gates and tablet-pad dispatch | Revoke all real events; grant class retained for later delivery |
 | `scenegraph/src/state/lifecycle.rs:40`, `seat/src/delegate/main/delegate_main.rs:8` — nested input and shared delegate, before blanking, selection and gesture policy | Same rule; nested routing reuses the entry serial |
-| `seat/src/pointer/input/motion.rs:12`, `:275` — absolute/relative; `native_motion/dispatch.rs` — delivery | Revoke motion elsewhere; grant only a real pointer enter |
+| `seat/src/pointer/input/motion.rs:12`, `:275` — absolute/relative; `seat/src/pointer/input/native_motion/dispatch.rs:15` — delivery | Revoke motion elsewhere; grant only a real pointer enter |
 | `seat/src/pointer/input/button.rs:42` | Both; before corners, popup grabs, chrome and world consumers |
-| `seat/src/pointer/input/axis.rs:7` — continuous amounts and discrete/v120; `native_axis/axis.rs:12` — delivery | Revoke only, including consumed scroll |
-| `seat/src/keyboard/input/keyboard.rs:211`, `inject_key` | Both; before capture, bindings and grabs |
-| `seat/src/pointer/input/touch/session.rs:52`, `:180`, `:226`, `:293` — down, motion, up, cancel | Revoke all; only delivered down/up grant |
+| `seat/src/pointer/input/axis.rs:7` — continuous amounts and discrete/v120; `seat/src/pointer/input/native_axis/axis.rs:12` — delivery | Revoke only, including consumed scroll |
+| `seat/src/keyboard/input/keyboard.rs:211`, `:385` — native and injected keys | Both; before capture, bindings and grabs |
+| `seat/src/pointer/input/touch/session.rs:52`, `:181`, `:227`, `:294` — down, motion, up, cancel | Revoke all; only delivered down/up grant |
 | `seat/src/delegate/gesture/delegate_gesture.rs:18` — swipe begin/update/end, pinch begin/update/end, hold begin/end | Revoke only, recorded in the common funnel before gesture consumption |
 | `seat/src/pointer/input/tablet/proximity.rs:16`, `tip.rs:94`, `button.rs:35`, `axis.rs:23` | Revoke before tool policy, bindings and emulation; no tablet-origin grant |
 | `native/src/wire/input.rs:48`, `seat/src/pointer/input/tablet/pad.rs:14` — pad button/ring/strip/dial and mode changes | Revoke before blanking, capture, bindings and native forwarding |
 | `seat/src/pointer/input/tablet/inject.rs:42`, `:72` — bound combo/wheel emulation | Revoke only; cannot promote its physical origin |
 | `seat/src/inject.rs:204`, `:219`, `:227`, `:247`, `:255` — operator move/by/button/scroll/key | Both by design; operator-only |
-| `seat/src/delegate/main/delegate_main.rs` — lid switch | Revoke; device lifecycle and touch frame delimiters create no input authority |
-| `seat/src/pointer/input/tablet/revoke.rs`, touch gesture takeover/cancellation in `touch/session.rs` | Synthetic release cleanup: neither revoke nor grant; the real consuming event was already recorded |
+| `seat/src/delegate/main/delegate_main.rs:67` — lid switch | Revoke; device lifecycle and touch frame delimiters create no input authority |
+| `seat/src/pointer/input/tablet/revoke.rs:3`, touch gesture takeover/cancellation in `seat/src/pointer/input/touch/session.rs:52`, `:294` | Synthetic release cleanup: neither revoke nor grant; the real consuming event was already recorded |
 
 The current `xdg_activation_v1.activate` handler records launch-correlation tokens
 without moving keyboard focus. Accepted foreign/window activation follows the

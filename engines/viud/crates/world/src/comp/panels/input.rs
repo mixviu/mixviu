@@ -30,7 +30,11 @@ impl Scope {
     /// Cleanup can emulate a release, but is never a new user input event.
     pub fn repair() -> Self {
         let serial = serial();
-        let previous = ACTIVE.replace(Some(Context { serial, kind: Kind::Repair, preceding: None }));
+        let previous = ACTIVE.replace(Some(Context {
+            serial,
+            kind: Kind::Repair,
+            preceding: None,
+        }));
         Self(previous, std::marker::PhantomData)
     }
     pub fn begin(comp: &mut super::super::CompState, kind: Kind) -> Self {
@@ -101,14 +105,19 @@ fn nested_emulation_reuses_serial_and_cannot_promote_authority() {
 #[test]
 fn cleanup_does_not_record_or_promote_emulated_releases() {
     let mut comp = super::super::CompState::default();
-    let _physical = Scope::begin(&mut comp, Kind::Motion);
+    {
+        let _physical = Scope::begin(&mut comp, Kind::Motion);
+    }
     let recorded = comp.panels.latest_input.clone();
     {
         let _cleanup = Scope::repair();
         let _release = Scope::begin(&mut comp, Kind::Deliberate);
         super::note_routed_input(&mut comp, serial());
         assert_eq!(kind(), Some(Kind::Repair));
-        assert_eq!(comp.panels.latest_input, recorded, "cleanup created input authority");
+        assert_eq!(
+            comp.panels.latest_input, recorded,
+            "cleanup created input authority"
+        );
     }
-    assert_eq!(kind(), Some(Kind::Motion));
+    assert_eq!(kind(), None);
 }

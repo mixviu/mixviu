@@ -70,7 +70,10 @@ pub struct Panels {
 /// Authority and returns are bound to the registry's current layer generation.
 pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     note_delivery(comp, surface, serial);
-    if matches!(input::kind(), None | Some(input::Kind::Revoke | input::Kind::Repair)) {
+    if matches!(
+        input::kind(),
+        None | Some(input::Kind::Revoke | input::Kind::Repair)
+    ) {
         return;
     }
     if let Some(id) = comp.id_for_surface(surface)
@@ -92,7 +95,9 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
 /// Confirm delivery without creating keyboard authority.
 pub fn note_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
     use smithay::reexports::wayland_server::Resource;
-    if input::kind() == Some(input::Kind::Repair) { return; }
+    if input::kind() == Some(input::Kind::Repair) {
+        return;
+    }
     // Non-granting delivery must not hide an earlier elsewhere barrier and
     // resurrect old enter authority. The scope retains the pre-entry barrier.
     if let Some((recipient, barrier)) = input::preceding()
@@ -116,7 +121,9 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
 /// UI or grabs may consume an event before client forwarding. Treat it as
 /// elsewhere until confirmed delivery replaces this marker with the recipient.
 pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
-    if input::kind() == Some(input::Kind::Repair) { return; }
+    if input::kind() == Some(input::Kind::Repair) {
+        return;
+    }
     note_latest(&mut comp.panels, None, serial);
 }
 
