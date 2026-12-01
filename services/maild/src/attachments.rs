@@ -125,8 +125,8 @@ pub struct Part {
 
 #[derive(Debug)]
 pub struct Inspection {
-    pub in_reply_to: Vec<String>,
-    pub references: Vec<String>,
+    pub in_reply_to: Option<Vec<String>>,
+    pub references: Option<Vec<String>>,
     pub parts: Vec<Part>,
     /// Only populated when a caller requests extraction of one path.
     pub extracted: Option<Vec<u8>>,
@@ -600,8 +600,8 @@ fn inspect_inner(
         selected,
         body_values,
         result: Inspection {
-            in_reply_to: message_ids(message.in_reply_to())?,
-            references: message_ids(message.references())?,
+            in_reply_to: projected_message_ids(message.in_reply_to(), "In-Reply-To"),
+            references: projected_message_ids(message.references(), "References"),
             parts: Vec::new(),
             extracted: None,
         },
@@ -627,6 +627,16 @@ fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Erro
         return Err(Error::TooLarge("message-id list budget"));
     }
     Ok(ids.iter().map(|id| format!("<{id}>")).collect())
+}
+
+fn projected_message_ids(value: &mail_parser::HeaderValue<'_>, header: &str) -> Option<Vec<String>> {
+    match message_ids(value) {
+        Ok(ids) => Some(ids),
+        Err(error) => {
+            tracing::warn!(%header, %error, "reply header omitted; MIME content remains available");
+            None
+        }
+    }
 }
 
 struct Walker<'a> {
@@ -813,10 +823,9 @@ mod tests {
                 vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS],
             ] {
                 let raw = format!("{header}: {}\r\n\r\nbody", ids.join("\r\n "));
-                assert!(matches!(
-                    inspect(raw.as_bytes(), None, false),
-                    Err(Error::TooLarge("message-id list budget"))
-                ));
+                let result = inspect(raw.as_bytes(), None, true).expect("reply budget must not hide body");
+                assert!(if header == "References" { result.references } else { result.in_reply_to }.is_none());
+                assert!(result.parts.iter().any(|part| part.value.as_deref().is_some_and(|text| text.contains("body"))));
             }
         }
     }

@@ -2265,9 +2265,12 @@ fn dot_atom(value: &str) -> bool {
 fn single_addr_spec(value: &str, property: &str) -> Result<()> {
     let (local, domain) = value
         .split_once('@')
-        .ok_or_else(|| invalid_property(property))?;
+        .ok_or_else(|| invalid_property(property).context("unsupported address form"))?;
     if !dot_atom(local) || !dot_atom(domain) {
-        return Err(invalid_property(property));
+        return Err(invalid_property(property).context("unsupported address form"));
+    }
+    if local.len() > 64 || domain.len() > 255 {
+        return Err(invalid_property(property).context("address exceeds composition length limit"));
     }
     Ok(())
 }
@@ -2326,6 +2329,9 @@ fn compose_body_values_with_boundary(
                     .map_err(|_| invalid_property(&email_property))?;
                     single_addr_spec(email, &email_property)?;
                     let name = optional_header(a.get("name"), &format!("{prefix}/name"))?;
+                    if name.len() > 200 {
+                        return Err(invalid_property(&format!("{prefix}/name")));
+                    }
                     // The tuple becomes EmailAddress: name is RFC 2047 encoded
                     // as a phrase, never interpolated into an address string.
                     Ok((name.to_owned(), email.to_owned()))
@@ -2340,7 +2346,11 @@ fn compose_body_values_with_boundary(
             };
         }
     }
-    builder = builder.subject(optional_header(entry.get("subject"), "subject")?.to_owned());
+    let subject = optional_header(entry.get("subject"), "subject")?;
+    if subject.len() > 200 {
+        return Err(invalid_property("subject"));
+    }
+    builder = builder.subject(subject.to_owned());
     let mut reply_headers = Vec::new();
     for (property, header) in [("inReplyTo", "In-Reply-To"), ("references", "References")] {
         if let Some(value) = entry.get(property).filter(|v| !v.is_null()) {
@@ -2474,6 +2484,7 @@ async fn create_from_blob(
 
     let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
     if entry.get("blobId").is_some() {
+        known_properties(entry, &["blobId", "mailboxIds", "keywords", "receivedAt"], "")?;
         for property in ["bodyValues", "textBody", "htmlBody", "bodyStructure"] {
             if entry.get(property).is_some() {
                 return Err(invalid_property(property));
@@ -3219,9 +3230,36 @@ mod tests {
                 } else {
                     inspection.in_reply_to
                 },
-                ids
+                Some(ids)
             );
         }
+    }
+
+    #[test]
+    fn composition_address_scope_and_header_lengths() {
+        for email in ["\"alice\"@example.com", "alice@[192.0.2.1]", "tëam@example.com", "alice@münich.example"] {
+            let mut entry = body_value_entry();
+            entry["from"][0]["email"] = serde_json::json!(email);
+            let error = classify_create_error(&compose_body_values(&entry).unwrap_err());
+            assert_eq!(error["properties"], serde_json::json!(["from/0/email"]));
+            assert_eq!(error["description"], "unsupported address form");
+        }
+        for (email, name, subject, property) in [
+            (format!("{}@example.com", "a".repeat(65)), "".to_owned(), "".to_owned(), "from/0/email"),
+            (format!("a@{}", "d".repeat(256)), "".to_owned(), "".to_owned(), "from/0/email"),
+            ("a@example.com".to_owned(), "n".repeat(201), "".to_owned(), "from/0/name"),
+            ("a@example.com".to_owned(), "".to_owned(), "s".repeat(201), "subject"),
+        ] {
+            let mut entry = body_value_entry();
+            entry["from"] = serde_json::json!([{"email":email,"name":name}]);
+            entry["subject"] = serde_json::json!(subject);
+            assert_eq!(classify_create_error(&compose_body_values(&entry).unwrap_err())["properties"], serde_json::json!([property]));
+        }
+        let mut entry = body_value_entry();
+        entry["from"] = serde_json::json!([{"email":format!("{}+tag@{}", "a".repeat(60), "d".repeat(255)),"name":"é".repeat(100)}]);
+        entry["subject"] = serde_json::json!("é".repeat(100));
+        let bytes = compose_body_values(&entry).unwrap();
+        assert!(std::str::from_utf8(&bytes).unwrap().split("\r\n").all(|line| line.len() <= 998));
     }
 
     #[test]
