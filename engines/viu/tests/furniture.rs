@@ -187,6 +187,7 @@ async fn delta_two_output_load_managed() {
     }
     drop(host);
     drop(comp);
+    println!("DELTA_EVIDENCE {}", root.keep().display());
     client.close().await;
 }
 async fn exercise(old: bool, parent: Option<&Path>) {
