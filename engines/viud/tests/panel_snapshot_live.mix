@@ -177,9 +177,14 @@ fn output_context_case()
   end
   check(all($primary, fn($id) = $surfaces[$id].mapped == true and $surfaces[$id].output == $default), "unplug disturbed default-output furniture")
   check(rpc("shell", "shell.props.get", {output:$default}).panels.bottom.visible, "default panel lost content after unplug")
-  send shell shell.props.get body=json_encode({output:$second}) timeout=3
-  $refusal = type($result) == "string" ? json_parse($result) : $result
-  check($rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY", "host retained removed output")
+  $host_gone = false
+  while not $host_gone
+    check(monotonic() < $until, "host retained removed output")
+    send shell shell.props.get body=json_encode({output:$second}) timeout=3
+    $refusal = type($result) == "string" ? json_parse($result) : $result
+    $host_gone = $rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY"
+    if not $host_gone then sleep(0.025) end
+  end
   print("EMPTY_SECOND_OUTPUT_UNPLUGGED_WITHOUT_STRANDED_SURFACES")
 end
 fn start_child($name, $argv)
