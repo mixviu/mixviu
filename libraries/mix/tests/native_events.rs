@@ -27,8 +27,11 @@ async fn fs_wait_timeout_and_cancel_preserve_watch() {
     exec(&mut e, "$h = fs_watch($root, {events: [\"created\"]})")
         .await
         .unwrap();
+    let err = exec(&mut e, "fs_wait($h, 1)").await.unwrap_err();
+    assert!(matches!(err, mix::MixError::Structured(info) if info.code == "TYPE_MISMATCH"));
     for source in [
-        "fs_wait($h, 1)",
+        "fs_wait($h, {})",
+        "fs_wait($h, {timeout: 1, extra: true})",
         "fs_wait($h, {timeout: 0})",
         "fs_wait($h, {timeout: -1})",
         "fs_wait($h, {timeout: true})",
@@ -40,13 +43,8 @@ async fn fs_wait_timeout_and_cancel_preserve_watch() {
         for invalid in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             e.set_global("invalid", Value::Number(invalid));
             let err = exec(&mut e, source).await.unwrap_err();
-            let code = if source == "fs_wait($h, 1)" {
-                "TYPE_MISMATCH"
-            } else {
-                "FS_WATCH_ARGUMENT"
-            };
             assert!(
-                matches!(&err, mix::MixError::Structured(info) if info.code == code),
+                matches!(&err, mix::MixError::Structured(info) if info.code == "FS_WATCH_ARGUMENT"),
                 "{source}: {err:?}"
             );
         }
@@ -59,9 +57,24 @@ async fn fs_wait_timeout_and_cancel_preserve_watch() {
     .await
     .unwrap()
     .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(45));
     assert!(started.elapsed() < Duration::from_secs(5));
     e.set_global("batch", batch);
     assert_eq!(exec(&mut e, "$batch.timed_out and $batch.watch == $h and len($batch.changes) == 0 and not $batch.overflow").await.unwrap(), Value::Bool(true));
+
+    // Timeout leaves this same watch usable. Nil and omission wait indefinitely;
+    // an enormous finite timeout stays pending until an actual event arrives.
+    for (index, source) in ["fs_wait($h, {timeout: 3})", "fs_wait($h, nil)", "fs_wait($h)", "fs_wait($h, {timeout: 1e300})"].iter().enumerate() {
+        assert!(tokio::time::timeout(Duration::from_millis(50), exec(&mut e, source)).await.is_err());
+        let path = d.0.join(format!("after-timeout-{index}"));
+        let writer = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::fs::write(path, "ready").unwrap();
+        };
+        let (batch, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), exec(&mut e, source)), writer);
+        e.set_global("batch", batch.unwrap().unwrap());
+        assert_eq!(exec(&mut e, "not $batch.timed_out and $batch.watch == $h and len($batch.changes) > 0").await.unwrap(), Value::Bool(true));
+    }
 
     // Drop a pending wait; the registration and its next batch must survive.
     assert!(

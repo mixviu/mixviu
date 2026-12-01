@@ -6,33 +6,53 @@ use crate::{error::MixResult, native_events::refusal, value::Value};
 
 pub(crate) fn wait_deadline(value: Option<&Value>) -> MixResult<Option<tokio::time::Instant>> {
     let Some(value) = value else { return Ok(None) };
+    if matches!(value, Value::Nil) {
+        return Ok(None);
+    }
     let Value::Map(opts) = value else {
         return Err(refusal(
-            "FS_WATCH_ARGUMENT",
+            "TYPE_MISMATCH",
             "fs_wait options must be a map",
         ));
     };
-    let mut deadline = None;
-    for (key, value) in opts.iter() {
-        let Value::Number(seconds) = value else {
-            return Err(refusal(
-                "FS_WATCH_ARGUMENT",
-                "timeout must be a positive finite number of seconds",
-            ));
-        };
-        if key != "timeout" || !seconds.is_finite() || *seconds <= 0.0 {
-            return Err(refusal(
-                "FS_WATCH_ARGUMENT",
-                "timeout must be a positive finite number of seconds",
-            ));
-        }
-        // A finite duration beyond the clock's range cannot expire during this
-        // process's lifetime. Avoid panicking on either duration or clock overflow.
-        deadline = std::time::Duration::try_from_secs_f64(*seconds)
-            .ok()
-            .and_then(|duration| tokio::time::Instant::now().checked_add(duration));
+    if opts.len() != 1 || !opts.contains_key("timeout") {
+        return Err(refusal("FS_WATCH_ARGUMENT", "fs_wait options must contain exactly timeout"));
     }
-    Ok(deadline)
+    let Value::Number(seconds) = &opts["timeout"] else {
+        return Err(refusal("FS_WATCH_ARGUMENT", "timeout must be a positive finite number of seconds"));
+    };
+    if !seconds.is_finite() || *seconds <= 0.0 {
+        return Err(refusal("FS_WATCH_ARGUMENT", "timeout must be a positive finite number of seconds"));
+    }
+    let now = tokio::time::Instant::now();
+    if let Some(deadline) = std::time::Duration::try_from_secs_f64(*seconds)
+        .ok().and_then(|duration| now.checked_add(duration)) {
+        return Ok(Some(deadline));
+    }
+    // Find the exact clock limit without overflowing Duration or Instant.
+    let mut low = 0;
+    let mut high = std::time::Duration::MAX.as_nanos();
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        let duration = std::time::Duration::new(
+            (middle / 1_000_000_000) as u64, (middle % 1_000_000_000) as u32);
+        if now.checked_add(duration).is_some() { low = middle; } else { high = middle - 1; }
+    }
+    Ok(now.checked_add(std::time::Duration::new(
+        (low / 1_000_000_000) as u64, (low % 1_000_000_000) as u32)))
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    #[test]
+    fn huge_timeout_uses_maximum_deadline() {
+        let opts = Value::map(indexmap::indexmap! {"timeout".into() => Value::Number(1e300)});
+        let deadline = wait_deadline(Some(&opts)).unwrap().unwrap();
+        assert!(deadline > tokio::time::Instant::now());
+        assert!(deadline.checked_add(std::time::Duration::from_nanos(1)).is_none());
+    }
 }
 
 pub(crate) struct Options {
