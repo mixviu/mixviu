@@ -1015,7 +1015,9 @@ fn from_mailboxes<'a, 'x>(message: &'a mail_parser::Message<'x>) -> Vec<&'a mail
         match addresses {
             mail_parser::Address::List(list) => mailboxes.extend(list.iter()),
             mail_parser::Address::Group(groups) => {
-                for group in groups { mailboxes.extend(group.addresses.iter()); }
+                for group in groups {
+                    mailboxes.extend(group.addresses.iter());
+                }
             }
         }
     }
@@ -1038,7 +1040,9 @@ fn render_header_from(message: &mail_parser::Message<'_>) -> String {
             parts.push(s.to_string());
         }
     };
-    for addr in from_mailboxes(message) { push_addr(addr); }
+    for addr in from_mailboxes(message) {
+        push_addr(addr);
+    }
     parts.join(" ")
 }
 
@@ -1057,7 +1061,9 @@ fn canonical_single_from(message: &mail_parser::Message<'_>) -> Option<String> {
             addrs.push(s.to_string());
         }
     };
-    for addr in from_mailboxes(message) { push(addr); }
+    for addr in from_mailboxes(message) {
+        push(addr);
+    }
     // Exactly one mailbox, or it is ambiguous (zero / many).
     if addrs.len() != 1 {
         return None;
@@ -1488,12 +1494,37 @@ mod lane_a_tests {
             "From: list: a@example.org, b@passing.example.com;\r\n\r\nx",
         ] {
             let v = pass_for("passing.example.com");
-            assert!(enforce_own_dmarc(&runtime, &external, raw.as_bytes(), &v).await.is_err(), "group own claim escaped delivery");
-            assert!(token_spf_preflight(&runtime, &external, "b@passing.example.com", "passing.example.com", raw.as_bytes(), || async { Ok(v.clone()) }).await.is_err(), "group own claim escaped preflight");
+            assert!(
+                enforce_own_dmarc(&runtime, &external, raw.as_bytes(), &v)
+                    .await
+                    .is_err(),
+                "group own claim escaped delivery"
+            );
+            assert!(
+                token_spf_preflight(
+                    &runtime,
+                    &external,
+                    "b@passing.example.com",
+                    "passing.example.com",
+                    raw.as_bytes(),
+                    || async { Ok(v.clone()) }
+                )
+                .await
+                .is_err(),
+                "group own claim escaped preflight"
+            );
         }
         let empty = b"From: undisclosed:;\r\n\r\nx";
         enforce_own_dmarc(&runtime, &external, empty, &verify()).await?;
-        token_spf_preflight(&runtime, &external, "b@passing.example.com", "passing.example.com", empty, || async { anyhow::bail!("empty group made a claim") }).await?;
+        token_spf_preflight(
+            &runtime,
+            &external,
+            "b@passing.example.com",
+            "passing.example.com",
+            empty,
+            || async { anyhow::bail!("empty group made a claim") },
+        )
+        .await?;
         Ok(())
     }
 
@@ -1506,11 +1537,29 @@ mod lane_a_tests {
         // The mapping regression independently proves no-record + SPF Pass
         // yields None; that mapped outcome cannot bypass this gate.
         v.dmarc.outcome = DmarcOutcome::None;
-        v.authentication_results_header.dmarc.as_mut().unwrap().result = DmarcOutcome::None;
-        v.spf = SpfCheck::MailFrom { result: SpfResult::Pass, domain: "example.org".into() };
-        let err = enforce_own_dmarc(&runtime, &external, raw, &v).await.unwrap_err();
+        v.authentication_results_header
+            .dmarc
+            .as_mut()
+            .unwrap()
+            .result = DmarcOutcome::None;
+        v.spf = SpfCheck::MailFrom {
+            result: SpfResult::Pass,
+            domain: "example.org".into(),
+        };
+        let err = enforce_own_dmarc(&runtime, &external, raw, &v)
+            .await
+            .unwrap_err();
         assert!(super::super::session::auth_policy_reply(&err).starts_with("550"));
-        let err = token_spf_preflight(&runtime, &external, "a@example.org", "example.org", raw, || async { Ok(v.clone()) }).await.unwrap_err();
+        let err = token_spf_preflight(
+            &runtime,
+            &external,
+            "a@example.org",
+            "example.org",
+            raw,
+            || async { Ok(v.clone()) },
+        )
+        .await
+        .unwrap_err();
         assert!(super::super::session::auth_policy_reply(&err).starts_with("550"));
         Ok(())
     }
@@ -1975,7 +2024,9 @@ async fn enforce_own_dmarc(
     };
     // Inspect every From mailbox: duplicate/multi-address From cannot hide an
     // authoritative claim behind an unrelated first address.
-    for address in from_mailboxes(&message).into_iter().filter_map(|a| a.address())
+    for address in from_mailboxes(&message)
+        .into_iter()
+        .filter_map(|a| a.address())
     {
         if let Some((_, domain)) = address.rsplit_once('@')
             && own_policy(domains, domain, "dmarc_policy", "enforce").await?
@@ -2079,7 +2130,9 @@ where
     };
     let mut opted_in = strict_own_domain(domains, domain).await?;
     if let Some(message) = MessageParser::default().parse_headers(data) {
-        for address in from_mailboxes(&message).into_iter().filter_map(|a| a.address())
+        for address in from_mailboxes(&message)
+            .into_iter()
+            .filter_map(|a| a.address())
         {
             if let Some((_, d)) = address.rsplit_once('@') {
                 opted_in |= own_policy(domains, d, "dmarc_policy", "enforce").await?;

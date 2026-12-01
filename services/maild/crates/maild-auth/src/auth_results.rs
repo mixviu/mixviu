@@ -58,7 +58,8 @@ pub(crate) fn correct_dmarc_result(
             }
             if c == b';' && rendered[i..].starts_with(";\r\n\tdmarc=") {
                 let start = i + ";\r\n\tdmarc=".len();
-                let end = rendered[start..].find(|c: char| c.is_ascii_whitespace() || c == ';')
+                let end = rendered[start..]
+                    .find(|c: char| c.is_ascii_whitespace() || c == ';')
                     .map_or(rendered.len(), |n| start + n);
                 if &rendered[start..end] != token {
                     rendered.replace_range(start..end, token);

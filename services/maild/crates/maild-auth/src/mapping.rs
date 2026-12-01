@@ -350,7 +350,9 @@ mod tests {
                     DmarcOutcome::None => "none",
                 };
                 assert_eq!(actual, expected, "mixed DMARC precedence");
-                let raw = mail_auth::AuthenticationResults::new("mail.example.org").with_dmarc_result(&output).to_string();
+                let raw = mail_auth::AuthenticationResults::new("mail.example.org")
+                    .with_dmarc_result(&output)
+                    .to_string();
                 let wire = crate::auth_results::correct_dmarc_result(raw, &mapped);
                 assert!(wire.contains(&format!("\tdmarc={expected} ")), "{wire}");
             }
@@ -359,14 +361,30 @@ mod tests {
 
     #[test]
     fn no_record_is_none_even_with_errors_or_pass() {
-        for mechanism in [MaDmarcResult::TempError(MaError::ParseError), MaDmarcResult::PermError(MaError::ParseError), MaDmarcResult::Pass] {
+        for mechanism in [
+            MaDmarcResult::TempError(MaError::ParseError),
+            MaDmarcResult::PermError(MaError::ParseError),
+            MaDmarcResult::Pass,
+        ] {
             for spf in [true, false] {
                 let output = DmarcOutput::new("example.org".into());
-                let output = if spf { output.with_spf_result(mechanism.clone()) } else { output.with_dkim_result(mechanism.clone()) };
+                let output = if spf {
+                    output.with_spf_result(mechanism.clone())
+                } else {
+                    output.with_dkim_result(mechanism.clone())
+                };
                 let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
-                assert!(matches!(mapped.outcome, DmarcOutcome::None), "no record must be None: {mechanism:?}");
-                let raw = mail_auth::AuthenticationResults::new("mail.example.org").with_dmarc_result(&output).to_string();
-                assert!(crate::auth_results::correct_dmarc_result(raw, &mapped).contains("\tdmarc=none "));
+                assert!(
+                    matches!(mapped.outcome, DmarcOutcome::None),
+                    "no record must be None: {mechanism:?}"
+                );
+                let raw = mail_auth::AuthenticationResults::new("mail.example.org")
+                    .with_dmarc_result(&output)
+                    .to_string();
+                assert!(
+                    crate::auth_results::correct_dmarc_result(raw, &mapped)
+                        .contains("\tdmarc=none ")
+                );
             }
         }
     }
@@ -375,14 +393,25 @@ mod tests {
     fn softfail_and_neutral_plus_error_stay_temporary() {
         use mail_auth::{common::parse::TxtRecordParser, dmarc::Dmarc};
         let record = std::sync::Arc::new(Dmarc::parse(b"v=DMARC1; p=reject").unwrap());
-        for (name, spf) in [("softfail", MaSpfResult::SoftFail), ("neutral", MaSpfResult::Neutral)] {
-            assert!(!matches!(map_spf_result(spf), SpfResult::Pass | SpfResult::Fail));
+        for (name, spf) in [
+            ("softfail", MaSpfResult::SoftFail),
+            ("neutral", MaSpfResult::Neutral),
+        ] {
+            assert!(!matches!(
+                map_spf_result(spf),
+                SpfResult::Pass | SpfResult::Fail
+            ));
             // mail-auth 0.11 represents these non-passing SPF outcomes as
             // DmarcResult::None (verify_dmarc only aligns an SPF Pass).
-            let output = DmarcOutput::new("example.org".into()).with_record(record.clone())
-                .with_spf_result(MaDmarcResult::None).with_dkim_result(MaDmarcResult::TempError(MaError::ParseError));
+            let output = DmarcOutput::new("example.org".into())
+                .with_record(record.clone())
+                .with_spf_result(MaDmarcResult::None)
+                .with_dkim_result(MaDmarcResult::TempError(MaError::ParseError));
             let mapped = map_dmarc(&output, "192.0.2.1".parse().unwrap(), "example.org".into());
-            assert!(matches!(mapped.outcome, DmarcOutcome::TempError), "{name}+temperror");
+            assert!(
+                matches!(mapped.outcome, DmarcOutcome::TempError),
+                "{name}+temperror"
+            );
         }
     }
 
@@ -391,13 +420,15 @@ mod tests {
         use mail_auth::{common::parse::TxtRecordParser, dmarc::Dmarc};
         let record = std::sync::Arc::new(Dmarc::parse(b"v=DMARC1; p=reject").unwrap());
         let ip = "192.0.2.1".parse().unwrap();
-        let temp = DmarcOutput::new("example.org".into()).with_record(record.clone())
+        let temp = DmarcOutput::new("example.org".into())
+            .with_record(record.clone())
             .with_spf_result(MaDmarcResult::TempError(MaError::ParseError));
         assert!(matches!(
             map_dmarc(&temp, ip, "example.org".into()).outcome,
             DmarcOutcome::TempError
         ));
-        let perm = DmarcOutput::new("example.org".into()).with_record(record)
+        let perm = DmarcOutput::new("example.org".into())
+            .with_record(record)
             .with_dkim_result(MaDmarcResult::PermError(MaError::ParseError));
         assert!(matches!(
             map_dmarc(&perm, ip, "example.org".into()).outcome,
