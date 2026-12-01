@@ -459,6 +459,15 @@ fn spawn_options(options: Options<'_>) -> Process {
     }
     let started = Instant::now();
     let oom_before = oom_evidence();
+    // This isolated test child contains no private session data. Let an optional
+    // debugger child inspect it before the harness watchdog kills it.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
+            Ok(())
+        });
+    }
     let child = command.spawn().expect("start viud");
     drop(child_control);
     let pid = child.id();
