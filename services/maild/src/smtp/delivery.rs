@@ -794,10 +794,13 @@ async fn outbound_policy(
     enabled: bool,
     domain: &str,
 ) -> Result<()> {
-    let key = RecordKey::collection(
-        props::domains::namespace_name(),
-        domain.to_ascii_lowercase(),
-    );
+    anyhow::ensure!(enabled, "451 4.7.1 Remote delivery disabled");
+    let domain = match super::envelope::dns_domain(domain) {
+        Some(domain) => domain,
+        None if super::envelope::address_literal(domain) => return Ok(()),
+        None => return Err(PermanentFailure("553 5.1.3 Invalid recipient domain".into()).into()),
+    };
+    let key = RecordKey::collection(props::domains::namespace_name(), domain);
     match runtime.store().get(&key).await {
         Ok(snapshot) => {
             let view = props::domains::view(&snapshot.value)?;
@@ -811,7 +814,6 @@ async fn outbound_policy(
         Err(StoreError::NotFound) => {}
         Err(error) => return Err(anyhow::anyhow!("domain lookup failed: {error}")),
     }
-    anyhow::ensure!(enabled, "451 4.7.1 Remote delivery disabled");
     Ok(())
 }
 
@@ -1693,6 +1695,19 @@ mod effective_host_tests {
         let (rt, faulty) = build_runtime_with_faulty();
         faulty.set_fail_get(true);
         assert!(outbound_policy(&rt, true, "example.org").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lane_c_idn_domain_policy() {
+        let rt = build_runtime();
+        seed(&rt, "xn--bcher-kva.example.org", |_| {}).await;
+        let error = outbound_policy(&rt, true, "bücher.example.org")
+            .await
+            .expect_err("Unicode authoritative domain must never reach MX");
+        assert!(is_permanent(&error));
+        assert!(is_permanent(&outbound_policy(&rt, true, "example.org.").await.unwrap_err()));
+        outbound_policy(&rt, true, "[192.0.2.1]").await.unwrap();
+        assert!(outbound_policy(&rt, false, "[192.0.2.1]").await.is_err());
     }
 
     async fn seed(runtime: &Arc<Runtime>, domain: &str, mutate: impl FnOnce(&mut PropValue)) {
