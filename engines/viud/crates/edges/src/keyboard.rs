@@ -101,7 +101,9 @@ impl KeyboardFocus {
             FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => {
                 FocusDirective::Follow
             }
-            FocusDirective::Release if edge.is_none() && previous.is_some() => FocusDirective::Follow,
+            FocusDirective::Release if edge.is_none() && previous.is_some() => {
+                FocusDirective::Follow
+            }
             directive => directive,
         };
         previous != edge

@@ -794,7 +794,8 @@ impl ShellModel {
     /// application.
     pub fn request_activation_focus(&mut self, edge: Edge, at: Duration, revealed: bool) {
         self.request_keyboard_focus(edge, at);
-        self.focus_request_revealed = (revealed && self.focus_grant_deadline.is_some()).then_some(edge);
+        self.focus_request_revealed =
+            (revealed && self.focus_grant_deadline.is_some()).then_some(edge);
     }
 
     /// Escape from a focused panel. A transient reveal hides
@@ -846,7 +847,9 @@ impl ShellModel {
         // A focus target that has finished unmapping has no surface to hold
         // the keyboard, and one the compositor has not granted it in time is
         // not being shown; either way a later reveal must never inherit the grab.
-        let lapsed = self.focus_grant_deadline.is_some_and(|deadline| deadline <= at);
+        let lapsed = self
+            .focus_grant_deadline
+            .is_some_and(|deadline| deadline <= at);
         // Release ends only on confirmation (None after Some), or when the
         // cancelled request provably never landed: its window ended without
         // any observed grant. Observation and deliberate holder release both
@@ -1061,7 +1064,9 @@ mod keyboard_tests {
             model.keyboard_focus_observed(None);
             assert_eq!(model.focus_directive(), FocusDirective::Release);
             model.keyboard_focus_observed(Some(edge));
-            model.tick(FOCUS_GRANT_TIMEOUT + Duration::from_millis(1)).unwrap();
+            model
+                .tick(FOCUS_GRANT_TIMEOUT + Duration::from_millis(1))
+                .unwrap();
             assert_eq!(model.focus_directive(), FocusDirective::Release);
             assert_eq!(model.focus_directive().keyboard_request(edge), Some(false));
             assert_eq!(model.focus_grant_deadline, None);
@@ -1074,16 +1079,26 @@ mod keyboard_tests {
     fn deliberate_holder_release_drops_another_requests_deadline() {
         let mut model = pending(true);
         model.set_carousel(Edge::Right, Carousel::new(["notes"]).unwrap());
-        model.panel_input(Edge::Right, Duration::ZERO, PanelInput::Reveal).unwrap();
+        model
+            .panel_input(Edge::Right, Duration::ZERO, PanelInput::Reveal)
+            .unwrap();
         model.keyboard_focus_observed(Some(Edge::Right));
         // Right is held transiently; the persistent focus walk starts at Left.
-        assert_eq!(model.cycle_keyboard_focus(Duration::ZERO), FocusStop::Panel(Edge::Left));
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Panel(Edge::Left)
+        );
         assert_eq!(model.focus_grant_deadline, Some(FOCUS_GRANT_TIMEOUT));
         model.escape(FOCUS_GRANT_TIMEOUT / 2).unwrap();
         assert_eq!(model.focus_grant_deadline, None);
-        model.tick(FOCUS_GRANT_TIMEOUT + Duration::from_millis(1)).unwrap();
+        model
+            .tick(FOCUS_GRANT_TIMEOUT + Duration::from_millis(1))
+            .unwrap();
         assert_eq!(model.focus_directive(), FocusDirective::Release);
-        assert_eq!(model.focus_directive().keyboard_request(Edge::Right), Some(false));
+        assert_eq!(
+            model.focus_directive().keyboard_request(Edge::Right),
+            Some(false)
+        );
         model.keyboard_focus_observed(None);
         assert_eq!(model.focus_directive(), FocusDirective::Follow);
     }
@@ -1092,7 +1107,10 @@ mod keyboard_tests {
     fn cancelled_activation_expiry_ends_the_ungranted_reveal() {
         let mut model = pending(false);
         model.request_activation_focus(Edge::Left, Duration::ZERO, true);
-        assert_eq!(model.cycle_keyboard_focus(Duration::ZERO), FocusStop::Application);
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Application
+        );
         model.tick(FOCUS_GRANT_TIMEOUT).unwrap();
         assert_eq!(model.focus_directive(), FocusDirective::Follow);
         assert!(!model.panel(Edge::Left).transient_revealed);
