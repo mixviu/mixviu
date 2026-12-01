@@ -5,6 +5,53 @@ use props::{Actor, MergeMode, RecordKey, SetOpts, Version};
 use std::time::Duration;
 
 #[tokio::test]
+async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cfg = Config {
+        remote_delivery: false,
+        database_path: tmp.path().join("mail.db").display().to_string(),
+        blob_dir: tmp.path().join("blobs").display().to_string(),
+        mds_dir: tmp.path().join("mds").display().to_string(),
+        spam_db_dir: Some(tmp.path().join("spam").display().to_string()),
+        rule_stats_dir: Some(tmp.path().join("rules").display().to_string()),
+        smtp_inbound: None,
+        smtp_smtps: None,
+        imap_imaps: None,
+        spam_enabled: Some(false),
+        ..Config::default()
+    };
+    let db = maild::db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
+    db.migrate().await?;
+    let remote = queue::enqueue_submission(&db.conn, "", &["remote@example.net".into()], [1;32], uuid::Uuid::new_v4()).await?;
+    let local = queue::enqueue_submission(&db.conn, "", &["gone@example.org".into()], [1;32], uuid::Uuid::new_v4()).await?;
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute("UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1", [remote])?;
+        conn.execute("UPDATE smtp_queue SET next_retry='2001-01-01',local_account_id=999 WHERE id=?1", [local])?;
+    }
+    let _built = build_runtime(&cfg, RuntimeOpts {
+        enable_bus: false,
+        disable_outbound_delivery: false,
+        test_mx_overrides: Default::default(),
+    }).await?;
+    // The later local row is a state-based barrier for one complete remote pass.
+    tokio::time::timeout(Duration::from_secs(45), async {
+        loop {
+            let status: String = db.conn.lock().unwrap().query_row(
+                "SELECT status FROM smtp_delivery WHERE queue_id=?1", [local], |r| r.get(0))?;
+            if status == "bounced" { return anyhow::Ok(()); }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await??;
+    let rows = queue::list(&db.conn, 50).await?;
+    assert_eq!(rows.len(), 1, "local retry must drain even with remote delivery disabled");
+    assert_eq!(rows[0].id, remote);
+    assert_eq!(rows[0].attempts, 0, "remote switch must hold without consuming attempts");
+    assert!(rows[0].last_error.is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn unknown_authoritative_recipient_bounces_without_mx() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let mx = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
