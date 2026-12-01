@@ -30,6 +30,13 @@ pub(crate) fn project(mut effective: BTreeMap<String, Effective>) -> BTreeMap<St
     }
     effective
 }
+/// The revision-1 fixture migrated to the current registry, so a store test
+/// that expects `ready` keeps passing through future registry bumps.
+pub(crate) fn current_fixture() -> Accepted {
+    let record = fixture();
+    let text = crate::store::encode(&record).unwrap();
+    crate::registry_migration::plan(record, &text).unwrap().0
+}
 pub(crate) fn fixture() -> Accepted {
     let stored = Stored::parse(include_str!(
         "../../../libraries/design/tests/fixtures/format6-revision1.conf.mix"
