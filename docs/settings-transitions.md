@@ -247,4 +247,3 @@ rewritten. Migration records an `adopted` entry from null (previously absent)
 to the empty declaration. The host appends unlisted live pages in its existing
 admission order, so adoption does not move pages. The new top page-order key
 is writable independently of the retired top control keys.
-
