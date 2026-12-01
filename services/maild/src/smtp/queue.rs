@@ -364,7 +364,6 @@ pub(crate) async fn deliver_local(
     from: &str,
     to: &str,
 ) -> Result<()> {
-    use crate::mailstore::MailStore;
     use mds::{Mds, Tags};
     let account = crate::db::account::get_by_id(&db.conn, account_id)
         .await?
@@ -372,7 +371,8 @@ pub(crate) async fn deliver_local(
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
     let data = crate::sieve::delivery::stamp_spam(&data, "UNKNOWN", 0.0);
-    let target = super::inbound::local_filter_target(db, store, account_id, from, to, &data).await?;
+    let target =
+        super::inbound::local_filter_target(db, store, account_id, from, to, &data).await?;
     crate::sieve::delivery::deliver(
         db,
         store,

@@ -1211,13 +1211,28 @@ pub(crate) async fn local_filter_target(
         .parse(data)
         .ok_or_else(|| anyhow::anyhow!("local message parse error"))?;
     let target = run_inbound_filter(
-        db.inbound_filter.as_deref(), from, to, message.subject().unwrap_or(""),
-        &render_header_from(&message), "UNKNOWN", 0.0, false, "", "",
-        message.attachment_count() as i64, data.len() as i64,
-        vec![("AUTH", "local-auth".into()), ("AUTH_USER", "".into()),
-             ("SPF", "none".into()), ("DKIM", "none".into()),
-             ("DMARC", "none".into()), ("REMOTE_IP", "".into())],
-    ).await;
+        db.inbound_filter.as_deref(),
+        from,
+        to,
+        message.subject().unwrap_or(""),
+        &render_header_from(&message),
+        "UNKNOWN",
+        0.0,
+        false,
+        "",
+        "",
+        message.attachment_count() as i64,
+        data.len() as i64,
+        vec![
+            ("AUTH", "local-auth".into()),
+            ("AUTH_USER", "".into()),
+            ("SPF", "none".into()),
+            ("DKIM", "none".into()),
+            ("DMARC", "none".into()),
+            ("REMOTE_IP", "".into()),
+        ],
+    )
+    .await;
     let store = store.clone();
     tokio::task::spawn_blocking(move || {
         if let Some(target) = target {
@@ -1226,13 +1241,16 @@ pub(crate) async fn local_filter_target(
                 return Ok(id);
             }
             if closed {
-                return store.mailbox_by_role(account, MailboxRole::Junk)?
+                return store
+                    .mailbox_by_role(account, MailboxRole::Junk)?
                     .ok_or_else(|| anyhow::anyhow!("guard target and Junk missing"));
             }
         }
-        store.mailbox_by_role(account, MailboxRole::Inbox)?
+        store
+            .mailbox_by_role(account, MailboxRole::Inbox)?
             .ok_or_else(|| anyhow::anyhow!("local recipient has no Inbox"))
-    }).await?
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -2144,25 +2162,74 @@ mod sieve_vacation_tests {
         let mut db = crate::db::Db::connect(
             tmp.path().join("mail.db").to_str().unwrap(),
             tmp.path().join("blobs").to_str().unwrap(),
-        ).await?;
+        )
+        .await?;
         let store = std::sync::Arc::new(SqliteMailStore::new(std::sync::Arc::new(
             mds::SqliteCasMds::open(tmp.path().join("mds"))?,
         )));
-        let inbox = store.create_mailbox(1, "Inbox", None, mds::ContainerAttrs {
-            special_use: Some("\\Inbox".into()), ..Default::default()
-        })?;
+        let inbox = store.create_mailbox(
+            1,
+            "Inbox",
+            None,
+            mds::ContainerAttrs {
+                special_use: Some("\\Inbox".into()),
+                subscribed: true,
+                extra: serde_json::json!({}),
+            },
+        )?;
         let path = tmp.path().join("filter.mix");
         db.inbound_filter = Some(path.to_str().unwrap().into());
         let data = b"From: sender@example.org\r\nSubject: test\r\n\r\nBody";
         std::fs::write(&path, "return \"junk-if-missing:Absent\"")?;
-        assert!(super::local_filter_target(&db, &store, 1, "sender@example.org", "bob@example.com", data).await.is_err(), "missing guard target and Junk must refuse delivery");
-        let junk = store.create_mailbox(1, "Junk", None, mds::ContainerAttrs {
-            special_use: Some("\\Junk".into()), ..Default::default()
-        })?;
+        assert!(
+            super::local_filter_target(
+                &db,
+                &store,
+                1,
+                "sender@example.org",
+                "bob@example.com",
+                data
+            )
+            .await
+            .is_err(),
+            "missing guard target and Junk must refuse delivery"
+        );
+        let junk = store.create_mailbox(
+            1,
+            "Junk",
+            None,
+            mds::ContainerAttrs {
+                special_use: Some("\\Junk".into()),
+                subscribed: true,
+                extra: serde_json::json!({}),
+            },
+        )?;
         assert_eq!(store.mailbox_by_role(1, MailboxRole::Junk)?, Some(junk));
-        assert_eq!(super::local_filter_target(&db, &store, 1, "sender@example.org", "bob@example.com", data).await?, junk);
+        assert_eq!(
+            super::local_filter_target(
+                &db,
+                &store,
+                1,
+                "sender@example.org",
+                "bob@example.com",
+                data
+            )
+            .await?,
+            junk
+        );
         std::fs::write(&path, "return \"Absent\"")?;
-        assert_eq!(super::local_filter_target(&db, &store, 1, "sender@example.org", "bob@example.com", data).await?, inbox);
+        assert_eq!(
+            super::local_filter_target(
+                &db,
+                &store,
+                1,
+                "sender@example.org",
+                "bob@example.com",
+                data
+            )
+            .await?,
+            inbox
+        );
         Ok(())
     }
 
@@ -2172,16 +2239,26 @@ mod sieve_vacation_tests {
         let db = crate::db::Db::connect(
             tmp.path().join("mail.db").to_str().unwrap(),
             tmp.path().join("blobs").to_str().unwrap(),
-        ).await?;
+        )
+        .await?;
         db.migrate().await?;
         db.conn.lock().unwrap().execute(
-            "INSERT INTO accounts(email,password) VALUES('bob@example.com','test')", [],
+            "INSERT INTO accounts(email,password) VALUES('bob@example.com','test')",
+            [],
         )?;
         // Simulate a transient schema/read failure, then recover the same row.
-        db.conn.lock().unwrap().execute_batch("ALTER TABLE accounts RENAME TO temporarily_unavailable")?;
-        assert!(!super::legacy_reply_due(&db, 1, "sender@example.org").await,
-            "guard read errors must suppress legacy replies");
-        db.conn.lock().unwrap().execute_batch("ALTER TABLE temporarily_unavailable RENAME TO accounts")?;
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE accounts RENAME TO temporarily_unavailable")?;
+        assert!(
+            !super::legacy_reply_due(&db, 1, "sender@example.org").await,
+            "guard read errors must suppress legacy replies"
+        );
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE temporarily_unavailable RENAME TO accounts")?;
         assert!(super::legacy_reply_due(&db, 1, "sender@example.org").await);
         assert!(!super::legacy_reply_due(&db, 1, "sender@example.org").await);
         Ok(())
@@ -2191,12 +2268,34 @@ mod sieve_vacation_tests {
     async fn filter_receives_all_six_computed_auth_facts() -> anyhow::Result<()> {
         use super::*;
         let tmp = tempfile::NamedTempFile::new()?;
-        std::fs::write(tmp.path(), r#"if $AUTH == "local-auth" and $AUTH_USER == "bob@example.com" and $SPF == "temperror" and $DKIM == "temperror" and $DMARC == "none" and $REMOTE_IP == "192.0.2.1" then return "Matched" end
-return "Wrong""#)?;
+        std::fs::write(
+            tmp.path(),
+            r#"if $AUTH == "local-auth" and $AUTH_USER == "bob@example.com" and $SPF == "temperror" and $DKIM == "temperror" and $DMARC == "none" and $REMOTE_IP == "192.0.2.1" then return "Matched" end
+return "Wrong""#,
+        )?;
         let ip = "192.0.2.1".parse()?;
-        let verify = synthesize_temperror_verify("mail.example.com", ip, "a@example.org", "example.org");
-        let ingress = IngressAuth::LocalAuth { account_id: 1, email: "bob@example.com".into() };
-        let result = run_inbound_filter(tmp.path().to_str(), "a@example.org", "bob@example.com", "", "", "HAM", 0.0, false, "", "", 0, 1, filter_auth(&ingress, &verify, ip)).await;
+        let verify =
+            synthesize_temperror_verify("mail.example.com", ip, "a@example.org", "example.org");
+        let ingress = IngressAuth::LocalAuth {
+            account_id: 1,
+            email: "bob@example.com".into(),
+        };
+        let result = run_inbound_filter(
+            tmp.path().to_str(),
+            "a@example.org",
+            "bob@example.com",
+            "",
+            "",
+            "HAM",
+            0.0,
+            false,
+            "",
+            "",
+            0,
+            1,
+            filter_auth(&ingress, &verify, ip),
+        )
+        .await;
         assert_eq!(result.as_deref(), Some("Matched"));
         Ok(())
     }

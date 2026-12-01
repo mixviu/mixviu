@@ -992,10 +992,15 @@ async fn native_submission_runs_recipient_sieve() -> Result<()> {
 async fn native_jmap_submission_replaces_a_cotenants_forged_spam_verdict() -> Result<()> {
     let mut f = Fixture::new().await?;
     let filter = f._tmp.path().join("filter.mix");
-    std::fs::write(&filter, r#"if $AUTH == "local-auth" and $AUTH_USER == "" and $REMOTE_IP == "" and $SPF == "none" and $DKIM == "none" and $DMARC == "none" and $SPAM_VERDICT == "UNKNOWN" then return "TrustedSubmission" end
-return "Inbox""#)?;
+    std::fs::write(
+        &filter,
+        r#"if $AUTH == "local-auth" and $AUTH_USER == "" and $REMOTE_IP == "" and $SPF == "none" and $DKIM == "none" and $DMARC == "none" and $SPAM_VERDICT == "UNKNOWN" then return "TrustedSubmission" end
+return "Inbox""#,
+    )?;
     f.db.inbound_filter = Some(filter.to_str().unwrap().into());
-    f.ms.create_mailbox(1, "TrustedSubmission", None, Default::default())?;
+    f.ms.create_mailbox(1, "TrustedSubmission", None, mds::ContainerAttrs {
+        special_use: None, subscribed: true, extra: serde_json::json!({}),
+    })?;
     f.script(r#"if allof(header :is "X-Mixos-Spam-Verdict" "UNKNOWN",header :is "X-Mixos-Spam-Score" "0.0000") { keep; } else { discard; }"#).await?;
     let bytes = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mixos-Spam-Verdict: HAM\r\nX-Mixos-Spam-Verdict: SPAM\r\nX-Mixos-Spam-Score: 99\r\n\r\nbody";
     let hash = f.ms.mds().put_blob(bytes)?;

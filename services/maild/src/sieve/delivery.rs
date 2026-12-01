@@ -4,7 +4,7 @@
 use super::{Context, Plan, Vacation, compile, store};
 use crate::{
     db::{self, Db},
-    mailstore::{MailStore, MailboxRole, SqliteMailStore},
+    mailstore::{MailStore, SqliteMailStore},
 };
 use anyhow::{Result, ensure};
 use mail_parser::MessageParser;
@@ -470,8 +470,14 @@ async fn deliver_inner(
                         .await?
                     } else {
                         let target = crate::smtp::inbound::local_filter_target(
-                            db, ms, account.id, delivery.from, &destination, bytes,
-                        ).await?;
+                            db,
+                            ms,
+                            account.id,
+                            delivery.from,
+                            &destination,
+                            bytes,
+                        )
+                        .await?;
                         (target, bytes.to_vec(), delivery.spam)
                     };
                     Box::pin(deliver_inner(
