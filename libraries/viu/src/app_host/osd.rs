@@ -143,8 +143,11 @@ impl LayerProgram for Program {
     fn service(&mut self) {
         if let Some(host) = &mut self.host {
             let before = host.model.clone();
+            let before_look = host.session.as_ref().map(|s| s.snapshot.clone());
             host.pump(&self.logic);
-            if host.model != before {
+            if host.model != before
+                || host.session.as_ref().map(|s| s.snapshot.clone()) != before_look
+            {
                 for ctx in &self.surfaces {
                     ctx.request_repaint();
                 }
@@ -155,7 +158,7 @@ impl LayerProgram for Program {
     fn setup(&mut self, ctx: &egui::Context) {
         self.surfaces.push(ctx.clone());
         crate::icons::install(ctx);
-        toolkit::install(ctx, &toolkit::Theme::embedded());
+        let _ = crate::appearance::install_theme(ctx, &toolkit::Theme::embedded());
     }
 
     fn presentation(&mut self, _ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
@@ -206,6 +209,25 @@ impl LayerProgram for Program {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
+        if let Some(host) = &mut self.host
+            && let Some(session) = &host.session
+            && session.snapshot["state"].is_object()
+        {
+            let stamp = session.snapshot["state"].clone();
+            let key = egui::Id::unique("viu-osd-look-revision");
+            if ui.ctx().data(|d| d.get_temp::<Value>(key)).as_ref() != Some(&stamp)
+                && let Ok(common) = crate::appearance::install_session(
+                    ui.ctx(),
+                    &session.snapshot,
+                    &host.app,
+                    &host.file_theme,
+                    &host.last_ui,
+                )
+            {
+                host.last_ui = common;
+                ui.ctx().data_mut(|d| d.insert_temp(key, stamp));
+            }
+        }
         let presses = ui.input(|i| {
             i.events
                 .iter()
@@ -281,12 +303,16 @@ impl LayerProgram for Program {
                 ui.new_child(egui::UiBuilder::new().max_rect(draw_rect).layer_id(layer));
             child.set_clip_rect(draw_rect);
             child.set_opacity(values.get(motion::Property::Opacity) as f32);
-            child.visuals_mut().override_text_color = Some(egui::Color32::WHITE);
+            child.visuals_mut().override_text_color =
+                Some(toolkit::chrome::Chrome::of(child.ctx()).palette.text);
             if snapshot["backing"] != "none" {
                 child.painter().rect_filled(
                     draw_rect,
                     8.,
-                    egui::Color32::from_rgba_unmultiplied(20, 24, 32, 240),
+                    toolkit::chrome::Chrome::of(child.ctx())
+                        .palette
+                        .dock
+                        .gamma_multiply(240.0 / 255.0),
                 );
             }
             let content = draw_rect.shrink(12.).intersect(draw_rect);
@@ -466,6 +492,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/osd");
         let bundle = Bundle::load(&root, &[]).expect("shipped OSD bundle and Bus surface validate");
         assert_eq!(bundle.manifest.surface, "osd");
+        assert!(bundle.manifest.follow_settings);
         for (kind, title, size) in [
             ("title", "", 30),
             ("caption", "", 22),

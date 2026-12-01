@@ -86,11 +86,14 @@ mod tests {
     use design::transitions::{Transition, chain};
     #[test]
     fn total_add_comparison_names_offenders_and_records_inert() {
-        let old = crate::resolve::values::resolve_interpreted(
+        let mut old = crate::resolve::values::resolve_interpreted(
             &Default::default(),
             crate::EMBEDDED_DEFAULT_SOURCE,
         )
         .unwrap();
+        for value in old.values_mut() {
+            value.design.non_text.remove("window_border");
+        }
         let step = Transition {
             from: 1,
             operations: vec![Operation::Add {

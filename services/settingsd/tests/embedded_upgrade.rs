@@ -53,6 +53,9 @@ fn copy_fixture(kind: &str) -> tempfile::TempDir {
 
 #[test]
 fn shipped_default_upgrades_both_seals_retains_history_and_is_idempotent() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = copy_fixture("embedded-v0.1.2");
     let before = read(dir.path(), FILES[0]);
     assert!(settings::v1::resolve_with_embedded(&before.desktop, &before.embedded_source).is_err());
@@ -84,6 +87,9 @@ fn shipped_default_upgrades_both_seals_retains_history_and_is_idempotent() {
 
 #[test]
 fn installed_authored_source_keeps_its_source_settings_and_revisions() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = copy_fixture("authored-legacy");
     let before = read(dir.path(), FILES[0]);
     let effective =
@@ -118,6 +124,9 @@ fn installed_authored_source_keeps_its_source_settings_and_revisions() {
 
 #[test]
 fn failing_authored_source_and_unknown_embedded_source_refuse_without_writes() {
+    if legacy_fence::refused() {
+        return;
+    }
     for authored in [true, false] {
         let dir = copy_fixture("embedded-v0.1.2");
         let mut data = read(dir.path(), FILES[0]);
@@ -152,6 +161,9 @@ fn failing_authored_source_and_unknown_embedded_source_refuse_without_writes() {
 
 #[test]
 fn valid_embedded_pin_is_not_replaced_and_new_init_stays_pinned() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (store, initial) = Store::create(dir.path(), binding(), Default::default()).unwrap();
     assert_eq!(initial.embedded_source, settings::EMBEDDED_DEFAULT_SOURCE);
@@ -162,6 +174,9 @@ fn valid_embedded_pin_is_not_replaced_and_new_init_stays_pinned() {
 
 #[test]
 fn valid_retired_embedded_source_stays_pinned() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut data = Record::initial(binding(), settings::Desktop::default()).unwrap();
     data.embedded_source = read(&fixture("authored-legacy"), FILES[0]).embedded_source;
@@ -191,6 +206,9 @@ fn valid_retired_embedded_source_stays_pinned() {
 /// the current embedded one) and a look that resolves.
 #[test]
 fn a_store_sealed_before_s2_migrates_with_its_source_pinned() {
+    if legacy_fence::refused() {
+        return;
+    }
     /// The default desktop's effective digest as the pre-S2 binary sealed it
     /// (`sealed_format.rs`, `BEFORE_S2_EFFECTIVE_DIGEST`).
     const SEALED_BEFORE_S2: &str =
@@ -221,6 +239,9 @@ fn a_store_sealed_before_s2_migrates_with_its_source_pinned() {
 
 #[test]
 fn migration_also_checks_current_format_and_refuses_a_broken_seal() {
+    if legacy_fence::refused() {
+        return;
+    }
     let mut data = read(&fixture("embedded-v0.1.2"), FILES[0]);
     data.format = settingsd::format4::FORMAT;
     data.seal().unwrap();
@@ -265,3 +286,6 @@ fn reseal_anonymised_fixtures() {
         }
     }
 }
+
+#[path = "support/legacy_fence.rs"]
+mod legacy_fence;

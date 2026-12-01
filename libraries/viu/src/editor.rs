@@ -254,7 +254,9 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
 
 pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
     if widget.properties["light"] == true {
-        return editor::Palette::from_theme(toolkit::content::light_theme());
+        return editor::Palette::from_theme(&toolkit::content::light_theme(
+            &crate::appearance::session_theme(ui.ctx()),
+        ));
     }
     if let Some(palette) = ui
         .ctx()
@@ -263,25 +265,5 @@ pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
         return palette;
     }
 
-    let palette = if widget.properties["light"] == true {
-        static LIGHT: std::sync::OnceLock<editor::Palette> = std::sync::OnceLock::new();
-        LIGHT
-            .get_or_init(|| {
-                let resolved = crate::appearance::resolve(
-                    &serde_json::json!({"scheme":"mixos","mode":"light"}),
-                )
-                .expect("embedded light design");
-                struct Light(std::collections::BTreeMap<String, Color32>);
-                impl editor::palette::Theme for Light {
-                    fn editor_colour(&self, role: &str) -> Color32 {
-                        self.0.get(role).copied().unwrap_or(Color32::BLACK)
-                    }
-                }
-                editor::Palette::from_theme(&Light(resolved.colours))
-            })
-            .clone()
-    } else {
-        editor::Palette::from_theme(&Theme(ui))
-    };
-    palette
+    editor::Palette::from_theme(&Theme(ui))
 }

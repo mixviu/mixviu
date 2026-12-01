@@ -73,6 +73,21 @@ fn a_copied_sealed_profile_keeps_its_format_and_digests() {
     }
     assert_eq!(record.format, format4::FORMAT);
     record.check(&record.binding).unwrap();
+    if design::INTERPRETATION_REVISION > 1 {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("desktop.conf.mix"), source).unwrap();
+        let error = store::Store::open(root.path(), &record.binding)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("desktop.conf.mix")).unwrap(),
+            source
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        return;
+    }
     record.effective().unwrap();
     // The store migrates it on open, keeping the format-4 record as it was.
     let root = tempfile::tempdir().unwrap();

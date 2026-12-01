@@ -285,6 +285,7 @@ fn pair_visuals(theme: &Theme) -> Visuals {
 /// goes in both egui theme slots: the MixViu theme, not the system
 /// preference, picks the mode.
 pub fn apply(ctx: &egui::Context, theme: &Theme) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.content-theme"), theme.clone()));
     crate::ui_scale::install(ctx, theme.ui());
     ctx.data_mut(|d| {
         d.insert_temp(

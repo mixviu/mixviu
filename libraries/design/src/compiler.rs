@@ -1429,6 +1429,19 @@ fn dictionary_provenance(
         );
     }
     for (name, colour) in &colours.non_text {
+        if name == "window_border" {
+            provenance.insert(
+                DesignValueId::NonTextColour(name.clone()),
+                authored(
+                    "derive.window_border.half_chroma_title_lightness".into(),
+                    vec![
+                        "dictionary.colours.non_text.ring".into(),
+                        "dictionary.colours.pairs.card".into(),
+                    ],
+                ),
+            );
+            continue;
+        }
         provenance.insert(
             DesignValueId::NonTextColour(name.clone()),
             authored(

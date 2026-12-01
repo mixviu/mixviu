@@ -37,7 +37,7 @@ tracing-subscriber.workspace = true
 buildinfo.workspace = true
 
 [dev-dependencies]
-design = { workspace = true, features = ["test-design"] }
+design.workspace = true
 tempfile.workspace = true
 # The broker pair's signed inventory (tests/bus.rs), as noded's own tests sign it.
 base64.workspace = true

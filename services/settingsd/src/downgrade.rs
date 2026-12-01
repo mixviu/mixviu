@@ -32,13 +32,13 @@ use std::path::Path;
 
 #[cfg(test)]
 #[test]
-fn design_transition_revision_two_fences_downgrade_before_lock_or_target_proof() {
+fn design_transition_current_design_fences_downgrade_before_lock_or_target_proof() {
     let root = tempfile::tempdir().unwrap();
     let binding = Binding {
         profile: "default".into(),
         instance: "example".into(),
     };
-    crate::test_design::revision_two(|| {
+    crate::design_transition::current_design(|| {
         let error = downgrade(root.path(), &binding, 4, false, |_, _| {
             panic!("target proof must not run")
         })
@@ -345,7 +345,11 @@ mod tests {
             instance: "fixture".into(),
             profile: "default".into(),
         };
-        check_candidate(bytes, &binding).unwrap();
+        if design::INTERPRETATION_REVISION > 1 {
+            assert!(check_candidate(bytes, &binding).is_err());
+        } else {
+            check_candidate(bytes, &binding).unwrap();
+        }
     }
 
     fn heavy_source(users: usize) -> Accepted {
@@ -380,6 +384,29 @@ mod tests {
         for users in [MAX_RECEIPTS - 3, MAX_RECEIPTS - 2, MAX_RECEIPTS] {
             let source = heavy_source(users);
             let bytes = encode(&source).unwrap();
+            if design::INTERPRETATION_REVISION > 1 {
+                let mut receipts = source.receipts.clone();
+                receipts.push(Receipt {
+                    operation_id: RECEIPT.into(),
+                    ..receipts[0].clone()
+                });
+                trim_legacy_receipts(&mut receipts);
+                assert!(
+                    receipts.len() <= MAX_RECEIPTS,
+                    "downgrade total receipt cap violated"
+                );
+                let root = tempfile::tempdir().unwrap();
+                std::fs::write(root.path().join(PRIMARY), &bytes).unwrap();
+                let error = downgrade(root.path(), &source.binding, 4, false, |_, _| {
+                    panic!("target proof must not run")
+                })
+                .unwrap_err()
+                .to_string();
+                assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
+                assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
+                assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+                continue;
+            }
             let (candidate, _) = reverse(&source, std::str::from_utf8(&bytes).unwrap()).unwrap();
             let record: Record =
                 strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
@@ -401,6 +428,17 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             for name in [PRIMARY, BACKUP] {
                 std::fs::write(root.path().join(name), &bytes).unwrap();
+            }
+            if design::INTERPRETATION_REVISION > 1 {
+                let error = downgrade(root.path(), &source.binding, 4, false, |_, _| {
+                    panic!("target proof must not run")
+                })
+                .unwrap_err()
+                .to_string();
+                assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
+                assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
+                assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+                continue;
             }
             downgrade(root.path(), &source.binding, 4, false, |stage, binding| {
                 for name in [PRIMARY, BACKUP] {
@@ -435,6 +473,20 @@ mod tests {
     #[test]
     fn incompatible_kept_candidate_is_refused_before_staging() {
         let source = heavy_source(MAX_RECEIPTS);
+        if design::INTERPRETATION_REVISION > 1 {
+            let root = tempfile::tempdir().unwrap();
+            let bytes = encode(&source).unwrap();
+            std::fs::write(root.path().join(PRIMARY), &bytes).unwrap();
+            let error = downgrade(root.path(), &source.binding, 4, true, |_, _| {
+                panic!("target proof must not run")
+            })
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
+            assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+            return;
+        }
         let (candidate, _) = reverse(&source, "example").unwrap();
         let mut record: Record =
             strict::from_str(std::str::from_utf8(&candidate).unwrap()).unwrap();
@@ -453,7 +505,11 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            error.contains("before staging") && error.contains("total receipt limit"),
+            if design::INTERPRETATION_REVISION > 1 {
+                error.contains(store::BRIDGE_RELEASE)
+            } else {
+                error.contains("before staging") && error.contains("total receipt limit")
+            },
             "{error}"
         );
         assert!(!root.path().join(STAGE).exists());

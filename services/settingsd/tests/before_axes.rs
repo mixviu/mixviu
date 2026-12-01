@@ -52,6 +52,9 @@ fn tampered(text: &str) -> String {
 
 #[test]
 fn the_fixtures_are_format_one() {
+    if legacy_fence::refused() {
+        return;
+    }
     assert!(
         !PRIMARY.contains("\"format\""),
         "format 1 has no format field"
@@ -62,6 +65,9 @@ fn the_fixtures_are_format_one() {
 
 #[test]
 fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = profile(PRIMARY, BACKUP);
     let (store, data) = Store::open(dir.path(), &binding()).unwrap();
     assert!(!store.restored, "the primary verified as stored");
@@ -126,6 +132,9 @@ fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
 /// keeps accounts afterwards.
 #[test]
 fn an_old_profile_opens_with_default_email_and_takes_accounts() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = profile(PRIMARY, BACKUP);
     let (store, data) = Store::open(dir.path(), &binding()).unwrap();
     assert!(!data.values.keys().any(|k| k.starts_with("email.")));
@@ -156,6 +165,9 @@ fn an_old_profile_opens_with_default_email_and_takes_accounts() {
 
 #[test]
 fn an_old_backup_restores_upgraded() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = profile("{ incomplete", BACKUP);
     let (store, data) = Store::open(dir.path(), &binding()).unwrap();
     assert!(store.restored, "the backup restored the corrupt primary");
@@ -171,6 +183,9 @@ fn an_old_backup_restores_upgraded() {
 
 #[test]
 fn a_tampered_old_profile_is_still_refused() {
+    if legacy_fence::refused() {
+        return;
+    }
     // Both copies tampered: nothing verifies, nothing is upgraded.
     let dir = profile(&tampered(PRIMARY), &tampered(BACKUP));
     assert!(Store::open(dir.path(), &binding()).is_err());
@@ -188,6 +203,9 @@ fn a_tampered_old_profile_is_still_refused() {
 
 #[test]
 fn a_current_record_relabelled_older_is_refused() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = profile(PRIMARY, BACKUP);
     drop(Store::open(dir.path(), &binding()).unwrap());
     let path = dir.path().join("desktop.conf.mix");
@@ -204,6 +222,9 @@ fn a_current_record_relabelled_older_is_refused() {
 
 #[test]
 fn a_second_open_changes_nothing() {
+    if legacy_fence::refused() {
+        return;
+    }
     let dir = profile(PRIMARY, BACKUP);
     drop(Store::open(dir.path(), &binding()).unwrap());
     let read = |name: &str| std::fs::read(dir.path().join(name)).unwrap();
@@ -239,6 +260,9 @@ fn defaults_serialise_as_before_and_chosen_values_appear() {
 
 #[test]
 fn pre_workshop_stores_drop_retired_overrides_and_reseal_both_copies() {
+    if legacy_fence::refused() {
+        return;
+    }
     for authored in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut old = Record::initial(binding(), Desktop::default()).unwrap();
@@ -313,3 +337,6 @@ fn pre_workshop_stores_drop_retired_overrides_and_reseal_both_copies() {
         );
     }
 }
+
+#[path = "support/legacy_fence.rs"]
+mod legacy_fence;

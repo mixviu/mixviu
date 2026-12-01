@@ -16,15 +16,6 @@ fn rgba(c: design::SrgbColour) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-fn over(top: Color32, alpha: f32, base: Color32) -> Color32 {
-    let mix = |t: u8, b: u8| (f32::from(t) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
-    Color32::from_rgb(
-        mix(top.r(), base.r()),
-        mix(top.g(), base.g()),
-        mix(top.b(), base.b()),
-    )
-}
-
 /// What the window draws with: the derived theme's roles, the density's
 /// spacing and the roundness tokens.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,8 +61,7 @@ pub struct Look {
 impl Look {
     /// The look at the supplied density and roundness values.
     pub fn of(theme: &toolkit::Theme, values: &Value) -> Self {
-        let derived = design::seeds::derived_theme(theme.context());
-        let p = &derived.palette;
+        let p = toolkit::chrome::Chrome::for_theme(theme).palette;
         let density = match values["appearance.density"].as_str() {
             Some("compact") => Density::Compact,
             Some("spacious") => Density::Spacious,
@@ -96,39 +86,32 @@ impl Look {
             }
             _ => Roundness::Round.corner_radii(),
         };
-        // The sidebar is the primary container (five steps over the
-        // window), a list card the background component (eight): spec 4
-        // measures #272727 and #2E2E2E on #1B1B1B (Fable P10).
-        let sidebar = rgba(derived.primary.base);
-        let neutral5 = rgba(p.neutral[5]);
-        let text = rgba(derived.primary.on);
+        // Prefs' three container levels use the shared dock/chrome/card roles.
+        let sidebar = p.chrome;
+        let text = p.text;
         Self {
-            dark: derived.is_dark,
-            window: rgba(derived.background.base),
+            dark: theme.mode() == design::Mode::Dark,
+            window: p.dock,
             sidebar,
-            sidebar_selected: over(neutral5, 0.2, sidebar),
-            sidebar_hover: over(neutral5, 0.1, sidebar),
-            card: rgba(derived.background.component.base),
-            card_hover: rgba(derived.background.component.hover),
-            control: derived.control(5).map_or(rgba(p.neutral[5]), rgba),
-            divider: rgba(derived.primary.divider),
+            sidebar_selected: p.row_selected,
+            sidebar_hover: p.hover,
+            card: p.card,
+            card_hover: p.hover,
+            control: p.accent_soft,
+            divider: p.separator,
             text,
-            icon: text.gamma_multiply(0.95),
-            value: rgba(derived.primary.component.on),
-            accent: rgba(derived.accent.base),
-            on_accent: rgba(derived.accent.on),
-            button: rgba(derived.button.base),
-            button_hover: rgba(derived.button.hover),
-            track_off: rgba(if derived.is_dark {
-                p.neutral[6]
-            } else {
-                p.neutral[5]
-            }),
-            knob: rgba(p.neutral[2]),
-            field: rgba(derived.primary.small_widget),
-            field_border: rgba(p.neutral[4]),
-            swatch_border: rgba(p.neutral[8]),
-            warning: rgba(derived.warning.base),
+            icon: p.icon,
+            value: p.text_dim,
+            accent: p.accent,
+            on_accent: p.accent_text,
+            button: p.field,
+            button_hover: p.hover,
+            track_off: p.field,
+            knob: p.text,
+            field: p.field,
+            field_border: p.field_border,
+            swatch_border: p.card_border,
+            warning: p.warning,
             xxs: f32::from(space.space_xxs),
             xs: f32::from(space.space_xs),
             s: f32::from(space.space_s),

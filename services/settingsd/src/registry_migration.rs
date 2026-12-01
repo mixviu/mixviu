@@ -276,6 +276,34 @@ mod tests {
     use crate::store::{BACKUP, Stored};
     use std::path::Path;
 
+    fn supported_old(values: registry::Values) -> Accepted {
+        let mut record = old(values);
+        record.format = FORMAT;
+        record.interpretation_revision = design::INTERPRETATION_REVISION;
+        record.effective_map = record.resolve().unwrap().0;
+        record.effective_digest = settings::digest(&record.effective_map).unwrap();
+        record.seal().unwrap();
+        record
+    }
+    fn legacy_refused() -> bool {
+        if design::INTERPRETATION_REVISION <= 1 {
+            return false;
+        }
+        let record = old(registry::Values::new());
+        let dir = tempfile::tempdir().unwrap();
+        let before = install(dir.path(), &record);
+        let error = Store::open(dir.path(), &record.binding)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(crate::store::BRIDGE_RELEASE), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap(),
+            before
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        true
+    }
     fn old(values: registry::Values) -> Accepted {
         let mut record = Accepted::initial(
             Binding {
@@ -314,6 +342,9 @@ mod tests {
     }
     #[test]
     fn adopt_keep_reseal_and_restore_format5_reader() {
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         let before = install(dir.path(), &record);
@@ -427,7 +458,10 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("interpretation revision 2") && error.contains("newer than supported")
+            error.contains(&format!(
+                "interpretation revision {}",
+                design::INTERPRETATION_REVISION + 1
+            )) && error.contains("newer than supported")
         );
         assert!(!error.contains("migration required"));
         assert!(!dir.path().join(crate::store::LOCK).exists());
@@ -438,22 +472,27 @@ mod tests {
         ] {
             let message = error.to_string();
             assert!(
-                message.contains("interpretation revision 2")
-                    && message.contains("current interpretation revision 1"),
+                message.contains(&format!(
+                    "interpretation revision {}",
+                    design::INTERPRETATION_REVISION + 1
+                )) && message.contains(&format!(
+                    "current interpretation revision {}",
+                    design::INTERPRETATION_REVISION
+                )),
                 "{message}"
             );
         }
     }
     #[test]
     fn explicit_auto_and_pin() {
-        let explicit = old(registry::Values::from([(
+        let explicit = supported_old(registry::Values::from([(
             "window.decorations".into(),
             "auto".into(),
         )]));
         let (next, report) = plan(explicit.clone(), &text(&explicit)).unwrap();
         assert_eq!(next.values["window.decorations"], "auto");
         assert_eq!(report["entries"], json!([]));
-        let absent = old(registry::Values::new());
+        let absent = supported_old(registry::Values::new());
         let mut table = t::declared();
         table[0].defaults[0].policy = t::Policy::Pin;
         let (next, report) = plan_with(absent.clone(), &text(&absent), 3, &table).unwrap();
@@ -464,7 +503,7 @@ mod tests {
     }
     #[test]
     fn format5_mirror_is_kept_and_rebuilt_as_a_cache_miss() {
-        let record = old(registry::Values::new());
+        let record = supported_old(registry::Values::new());
         record.effective().unwrap();
         let mut cache = crate::mirror::Cache::of(&record, "example").unwrap();
         cache.format = 5;
@@ -516,6 +555,9 @@ mod tests {
     }
     #[test]
     fn explicit_csd_opens_from_disk_as_primary_or_backup() {
+        if legacy_refused() {
+            return;
+        }
         for backup in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let record = old(registry::Values::from([(
@@ -570,6 +612,9 @@ mod tests {
     }
     #[test]
     fn migrated_backup_recovers_and_writes_without_replacing_original_rollback() {
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         let before = install(dir.path(), &record);
@@ -628,6 +673,9 @@ mod tests {
     }
     #[test]
     fn recovery_keeps_the_verified_format4_backup_before_conversion() {
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let binding = old(registry::Values::new()).binding;
         let record = crate::format4::Record::initial(binding.clone(), Desktop::default()).unwrap();
@@ -650,6 +698,9 @@ mod tests {
     }
     #[test]
     fn legacy_serialization_and_write_boundary_cannot_emit_hybrid_records() {
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         let encoded: Value =
@@ -678,7 +729,7 @@ mod tests {
     }
     #[test]
     fn explicit_csd_is_verified_then_sparsified() {
-        let record = old(registry::Values::from([(
+        let record = supported_old(registry::Values::from([(
             "window.decorations".into(),
             "csd".into(),
         )]));
@@ -695,7 +746,7 @@ mod tests {
     }
     #[test]
     fn a_user_receipt_cannot_collide_with_the_migration_receipt() {
-        let mut record = old(registry::Values::new());
+        let mut record = supported_old(registry::Values::new());
         record.receipts.push(Receipt {
             operation_id: "registry-2-3-2".into(),
             request_digest: "a".repeat(64),
@@ -712,6 +763,9 @@ mod tests {
     }
     #[test]
     fn rebinding_format5_preserves_its_original_shape_and_seal() {
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         install(dir.path(), &record);
@@ -731,7 +785,7 @@ mod tests {
     }
     #[test]
     fn corruption_and_missing_transition_refused() {
-        let mut record = old(registry::Values::new());
+        let mut record = supported_old(registry::Values::new());
         assert!(plan_with(record.clone(), &text(&record), 3, &[]).is_err());
         record
             .values
@@ -755,7 +809,7 @@ mod tests {
     }
     #[test]
     fn custom_and_embedded_sources_are_pinned_and_reported() {
-        let record = old(registry::Values::from([(
+        let record = supported_old(registry::Values::from([(
             "appearance.source".into(),
             settings::EMBEDDED_DEFAULT_SOURCE.into(),
         )]));
@@ -777,13 +831,13 @@ mod tests {
     fn newer_registry_is_fenced_before_restore() {
         let dir = tempfile::tempdir().unwrap();
         let mut record = Accepted::initial(
-            old(registry::Values::new()).binding,
+            supported_old(registry::Values::new()).binding,
             registry::Values::new(),
         )
         .unwrap();
         record.registry_version = 4;
         record.seal().unwrap();
-        let backup = old(registry::Values::new());
+        let backup = supported_old(registry::Values::new());
         backup.check(&record.binding).unwrap();
         backup.effective().unwrap();
         let backup_text = text(&backup);

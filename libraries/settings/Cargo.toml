@@ -36,7 +36,7 @@ config = { workspace = true, optional = true }
 libc = { version = "=0.2.189", optional = true }
 
 [dev-dependencies]
-design = { workspace = true, features = ["test-design"] }
+design.workspace = true
 futures-util.workspace = true
 tokio-tungstenite.workspace = true
 strict.workspace = true

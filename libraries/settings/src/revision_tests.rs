@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Isolated client/compiler specimen; production interpretation remains 1.
+//! Client revision gates using real output, with historical additions removed.
 use crate::{
     consumer::Consumer,
     fallback::PresentationKind,
@@ -22,13 +22,9 @@ pub(super) fn at_revision<T>(revision: u32, body: impl FnOnce() -> T) -> T {
 pub(super) fn project_local(
     mut effective: BTreeMap<String, Effective>,
 ) -> BTreeMap<String, Effective> {
-    if interpretation_revision() == 2 {
+    if interpretation_revision() < 2 {
         for value in effective.values_mut() {
-            let border = design::test_design::window_border(
-                value.design.non_text["ring"],
-                value.design.pairs["card"].rendered_surface,
-            );
-            value.design.non_text.insert("window_border".into(), border);
+            value.design.non_text.remove("window_border");
         }
     }
     effective
@@ -186,76 +182,81 @@ fn interpretation_mismatches_keep_last_good_or_local_fallback_without_read_loops
 #[cfg(feature = "native")]
 #[test]
 fn interpretation_native_delivery_refuses_revision_without_scheduling_recovery() {
-    let mut state = consumer();
-    let good = snapshot(1);
-    install(&mut state, good.clone());
-    for revision in [Some(2), Some(0), None] {
-        let future = snapshot(2);
-        let mut wire =
-            serde_json::to_value(compact::encode_values(&future, &future.values).unwrap()).unwrap();
-        if let Some(revision) = revision {
-            wire["interpretation_revision"] = revision.into();
-        } else {
-            wire.as_object_mut()
-                .unwrap()
-                .remove("interpretation_revision");
+    at_revision(1, || {
+        let mut state = consumer();
+        let good = snapshot(1);
+        install(&mut state, good.clone());
+        for revision in [Some(2), Some(0), None] {
+            let future = snapshot(2);
+            let mut wire =
+                serde_json::to_value(compact::encode_values(&future, &future.values).unwrap())
+                    .unwrap();
+            if let Some(revision) = revision {
+                wire["interpretation_revision"] = revision.into();
+            } else {
+                wire.as_object_mut()
+                    .unwrap()
+                    .remove("interpretation_revision");
+            }
+            let command = bus::native_client::IncomingCommand {
+                generation: 1,
+                from: "noded".into(),
+                command: topics::snapshot_topic("default"),
+                id: None,
+                args: serde_json::Value::Null,
+                body: serde_json::to_string(&wire).unwrap(),
+                headers: BTreeMap::from([
+                    ("topic".into(), topics::snapshot_topic("default")),
+                    ("broker_service".into(), "settingsd".into()),
+                ]),
+            };
+            assert!(state.native_delivery(&command).is_none());
+            assert_eq!(state.applied(), Some(&good));
+            assert!(state.pending().is_none());
+            assert!(state.retry_deadline().is_none());
+            assert_eq!(state.fault().unwrap().code, "unsupported_interpretation");
         }
-        let command = bus::native_client::IncomingCommand {
-            generation: 1,
-            from: "noded".into(),
-            command: topics::snapshot_topic("default"),
-            id: None,
-            args: serde_json::Value::Null,
-            body: serde_json::to_string(&wire).unwrap(),
-            headers: BTreeMap::from([
-                ("topic".into(), topics::snapshot_topic("default")),
-                ("broker_service".into(), "settingsd".into()),
-            ]),
-        };
-        assert!(state.native_delivery(&command).is_none());
-        assert_eq!(state.applied(), Some(&good));
-        assert!(state.pending().is_none());
-        assert!(state.retry_deadline().is_none());
-        assert_eq!(state.fault().unwrap().code, "unsupported_interpretation");
-    }
+    });
 }
 
 #[cfg(feature = "cache")]
 #[test]
 fn interpretation_refused_snapshot_is_never_written_to_cache() {
-    use std::fs;
-    for mut incoming in [snapshot(2), snapshot(1)] {
-        if incoming.interpretation_revision == 1 {
-            incoming.interpretation_revision = 0;
+    at_revision(1, || {
+        use std::fs;
+        for mut incoming in [snapshot(2), snapshot(1)] {
+            if incoming.interpretation_revision == 1 {
+                incoming.interpretation_revision = 0;
+            }
+            let directory = tempfile::tempdir().unwrap();
+            let mut state = consumer();
+            install(&mut state, snapshot(1));
+            let mut writer = cache::Writer::open(directory.path(), &state).unwrap();
+            let good = state.cache_save().unwrap();
+            writer.write(&good).unwrap();
+            let file = directory.path().join(format!(
+                "{}.json",
+                digest(&(state.binding(), "app:ced", false)).unwrap()
+            ));
+            let before = fs::read(&file).unwrap();
+            // Even an internally captured bad save cannot bypass disk validation.
+            let bad = cache::refused_save_for_test(&good, incoming.clone());
+            assert!(
+                writer.write(&bad).is_err(),
+                "refused snapshot reached cache"
+            );
+            assert_eq!(
+                fs::read(&file).unwrap(),
+                before,
+                "refused snapshot changed cache bytes"
+            );
+            let read = state.refresh().unwrap();
+            state.complete(&read, Ok(Some(incoming)));
+            assert!(state.cache_save().unwrap().same_capture(&good));
+            assert_eq!(
+                cache::load(directory.path(), &state).unwrap().snapshot(),
+                state.applied().unwrap()
+            );
         }
-        let directory = tempfile::tempdir().unwrap();
-        let mut state = consumer();
-        install(&mut state, snapshot(1));
-        let mut writer = cache::Writer::open(directory.path(), &state).unwrap();
-        let good = state.cache_save().unwrap();
-        writer.write(&good).unwrap();
-        let file = directory.path().join(format!(
-            "{}.json",
-            digest(&(state.binding(), "app:ced", false)).unwrap()
-        ));
-        let before = fs::read(&file).unwrap();
-        // Even an internally captured bad save cannot bypass disk validation.
-        let bad = cache::refused_save_for_test(&good, incoming.clone());
-        assert!(
-            writer.write(&bad).is_err(),
-            "refused snapshot reached cache"
-        );
-        assert_eq!(
-            fs::read(&file).unwrap(),
-            before,
-            "refused snapshot changed cache bytes"
-        );
-        let read = state.refresh().unwrap();
-        state.complete(&read, Ok(Some(incoming)));
-        assert!(state.cache_save().unwrap().same_capture(&good));
-        assert_eq!(
-            cache::load(directory.path(), &state).unwrap().snapshot(),
-            state.applied().unwrap()
-        );
-    }
+    });
 }

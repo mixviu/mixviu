@@ -30,6 +30,11 @@ pub struct ResolvedAppearance {
     pub frame: crate::window_frame::Metrics,
 }
 pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
+    // Scene paint may attenuate a semantic role without owning its RGB.
+    if let Some((role, alpha)) = name.split_once('@') {
+        let alpha: u8 = alpha.parse().ok()?;
+        return colour(ctx, role).map(|c| c.gamma_multiply(f32::from(alpha) / 255.0));
+    }
     if name == "selection.background" {
         return Some(ctx.global_style().visuals.selection.bg_fill);
     }
@@ -150,7 +155,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
-        editor::Palette::from_theme(toolkit::content::light_theme()).background,
+        editor::Palette::from_theme(&toolkit::content::light_theme(theme)).background,
     );
     let m = chrome.metrics;
     ctx.data_mut(|d| {
@@ -222,7 +227,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),
-        editor::Palette::from_theme(toolkit::content::light_theme()).background,
+        editor::Palette::from_theme(&toolkit::content::light_theme(&theme)).background,
     );
     ctx.data_mut(|d| {
         d.insert_temp(key, value.clone());

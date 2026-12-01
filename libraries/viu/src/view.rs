@@ -1133,7 +1133,7 @@ impl SceneView {
                     "panes"=>self.panes(ui,&key,node,nodes,route,depth,events),
                     "content"=>{
                         let content:settings::content::Content=serde_json::from_value(node.ports.get("settings").cloned().unwrap_or_else(|| json!({}))).expect("validated prose content");
-                        let fill=if node.ports.get("surface").and_then(Value::as_str)==Some("editor") {ui.ctx().data(|d|d.get_temp::<editor::Palette>(egui::Id::unique("viu-gold-editor-palette"))).map(|p|p.background).unwrap_or(ui.visuals().panel_fill)} else if content.light {toolkit::chrome::Chrome::for_theme(toolkit::content::light_theme()).palette.canvas}else{ui.visuals().panel_fill};
+                        let fill=if node.ports.get("surface").and_then(Value::as_str)==Some("editor") {ui.ctx().data(|d|d.get_temp::<editor::Palette>(egui::Id::unique("viu-gold-editor-palette"))).map(|p|p.background).unwrap_or(ui.visuals().panel_fill)} else if content.light {toolkit::chrome::Chrome::for_theme(&toolkit::content::light_theme(&crate::appearance::session_theme(ui.ctx()))).palette.canvas}else{ui.visuals().panel_fill};
                         toolkit::content::surface_filled(ui,&content,fill,|ui|{
                             let mut draw=|ui:&mut egui::Ui|for child in children(node){self.node(ui,child,nodes,route,depth+1,events);};
                             if node.ports.get("scroll")!=Some(&Value::Bool(false)){
@@ -1742,6 +1742,9 @@ impl SceneView {
                         if let Some(height)=self.stretch_heights.get(id).copied() {
                             response.rect.max.y=response.rect.max.y.max(response.rect.min.y+height);
                         }
+                        let background = if response.hovered() {
+                            color(text(node,"hover")).or_else(|| text(node,"hover").strip_prefix("design.").and_then(|role| crate::appearance::colour(ui.ctx(),role))).unwrap_or(background)
+                        } else { background };
                         if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
                         if route.is_some_and(|(_, list, _)| text(list, "row") == id)

@@ -582,6 +582,12 @@ node is first shown, restarts when its specification changes, and is removed
 when the node leaves. Disabled/reduced motion snaps to the target. Finished
 tracks request no further repaint. The compound stat and caption stay in Mix.
 
+Semantic paint names use `design.<role>` (for example `design.card`).
+A role may carry an 8-bit opacity suffix: `design.dock@242` keeps the
+selected dock RGB with 242/255 opacity. This attenuates the background only.
+Desktop notes/toast use card, notes hover uses hover, and topbar/OSD use dock
+(with 242/255 and 240/255 opacity). Text uses text/text_dim.
+
 Rows accept `activate_on_press: true` to activate `on_click` on pointer press;
 keyboard activation still uses the click route. Optional `on_leave` emits on pointer exit; `on_hover` emits a
 command on pointer entry, suppressed during a drag; release after drag-over
