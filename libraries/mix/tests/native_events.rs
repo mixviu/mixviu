@@ -64,16 +64,39 @@ async fn fs_wait_timeout_and_cancel_preserve_watch() {
 
     // Timeout leaves this same watch usable. Nil and omission wait indefinitely;
     // an enormous finite timeout stays pending until an actual event arrives.
-    for (index, source) in ["fs_wait($h, {timeout: 3})", "fs_wait($h, nil)", "fs_wait($h)", "fs_wait($h, {timeout: 1e300})"].iter().enumerate() {
-        assert!(tokio::time::timeout(Duration::from_millis(50), exec(&mut e, source)).await.is_err());
+    for (index, source) in [
+        "fs_wait($h, {timeout: 3})",
+        "fs_wait($h, nil)",
+        "fs_wait($h)",
+        "fs_wait($h, {timeout: 1e300})",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), exec(&mut e, source))
+                .await
+                .is_err()
+        );
         let path = d.0.join(format!("after-timeout-{index}"));
         let writer = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
             std::fs::write(path, "ready").unwrap();
         };
-        let (batch, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(5), exec(&mut e, source)), writer);
+        let (batch, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(5), exec(&mut e, source)),
+            writer
+        );
         e.set_global("batch", batch.unwrap().unwrap());
-        assert_eq!(exec(&mut e, "not $batch.timed_out and $batch.watch == $h and len($batch.changes) > 0").await.unwrap(), Value::Bool(true));
+        assert_eq!(
+            exec(
+                &mut e,
+                "not $batch.timed_out and $batch.watch == $h and len($batch.changes) > 0"
+            )
+            .await
+            .unwrap(),
+            Value::Bool(true)
+        );
     }
 
     // Drop a pending wait; the registration and its next batch must survive.

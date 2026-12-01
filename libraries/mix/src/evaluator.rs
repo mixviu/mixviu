@@ -13923,7 +13923,10 @@ impl Evaluator {
                         };
                         let mut batch = if let Some(ev) = &ev {
                             let batch = parse_event_args(&ev.body);
-                            debug_assert!(matches!(batch, Value::Map(_)), "filesystem batch must be a map");
+                            debug_assert!(
+                                matches!(batch, Value::Map(_)),
+                                "filesystem batch must be a map"
+                            );
                             batch
                         } else {
                             Value::map(indexmap::indexmap! {
