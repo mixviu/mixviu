@@ -7,6 +7,7 @@ use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Repair,
     Motion,
     Deliberate,
     Revoke,
@@ -26,6 +27,12 @@ thread_local! { static ACTIVE: RefCell<Option<Context>> = const { RefCell::new(N
 
 pub struct Scope(Option<Context>, std::marker::PhantomData<std::rc::Rc<()>>);
 impl Scope {
+    /// Cleanup can emulate a release, but is never a new user input event.
+    pub fn repair() -> Self {
+        let serial = serial();
+        let previous = ACTIVE.replace(Some(Context { serial, kind: Kind::Repair, preceding: None }));
+        Self(previous, std::marker::PhantomData)
+    }
     pub fn begin(comp: &mut super::super::CompState, kind: Kind) -> Self {
         let previous = ACTIVE.with_borrow(Clone::clone);
         let event = previous.clone().unwrap_or_else(|| Context {
@@ -89,4 +96,19 @@ fn nested_emulation_reuses_serial_and_cannot_promote_authority() {
     assert_eq!(serial(), first);
     drop(outer);
     assert_eq!(kind(), None);
+}
+
+#[test]
+fn cleanup_does_not_record_or_promote_emulated_releases() {
+    let mut comp = super::super::CompState::default();
+    let _physical = Scope::begin(&mut comp, Kind::Motion);
+    let recorded = comp.panels.latest_input.clone();
+    {
+        let _cleanup = Scope::repair();
+        let _release = Scope::begin(&mut comp, Kind::Deliberate);
+        super::note_routed_input(&mut comp, serial());
+        assert_eq!(kind(), Some(Kind::Repair));
+        assert_eq!(comp.panels.latest_input, recorded, "cleanup created input authority");
+    }
+    assert_eq!(kind(), Some(Kind::Motion));
 }
