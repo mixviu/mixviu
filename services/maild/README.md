@@ -60,4 +60,3 @@ exact matching. Token ingress applies opted-in sender checks before 250 and
 emits the structured `maild.token_pre250_auth` timing measurement (microseconds,
 message bytes and success), including failed verifier calls. It never keys
 this work or the measurement on token validity.
-
