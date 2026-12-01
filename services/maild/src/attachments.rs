@@ -620,8 +620,10 @@ fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Erro
         _ => &[],
     };
     // Check before allocating output; never return a silently truncated list.
-    if ids.len() > MAX_MESSAGE_IDS || ids.iter().any(|id| id.len() + 2 > MAX_MESSAGE_ID_BYTES)
-        || ids.iter().map(|id| id.len() + 2).sum::<usize>() > MAX_MESSAGE_ID_LIST_BYTES {
+    if ids.len() > MAX_MESSAGE_IDS
+        || ids.iter().any(|id| id.len() + 2 > MAX_MESSAGE_ID_BYTES)
+        || ids.iter().map(|id| id.len() + 2).sum::<usize>() > MAX_MESSAGE_ID_LIST_BYTES
+    {
         return Err(Error::TooLarge("message-id list budget"));
     }
     Ok(ids.iter().map(|id| format!("<{id}>")).collect())
@@ -802,11 +804,19 @@ mod tests {
     #[test]
     fn reply_header_projection_refuses_oversized_lists_before_copying() {
         for header in ["In-Reply-To", "References"] {
-            for ids in [vec!["<a@example.com>".to_owned(); MAX_MESSAGE_IDS + 1],
-                vec![format!("<{}@example.com>", "a".repeat(MAX_MESSAGE_ID_BYTES))],
-                vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS]] {
+            for ids in [
+                vec!["<a@example.com>".to_owned(); MAX_MESSAGE_IDS + 1],
+                vec![format!(
+                    "<{}@example.com>",
+                    "a".repeat(MAX_MESSAGE_ID_BYTES)
+                )],
+                vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS],
+            ] {
                 let raw = format!("{header}: {}\r\n\r\nbody", ids.join("\r\n "));
-                assert!(matches!(inspect(raw.as_bytes(), None, false), Err(Error::TooLarge("message-id list budget"))));
+                assert!(matches!(
+                    inspect(raw.as_bytes(), None, false),
+                    Err(Error::TooLarge("message-id list budget"))
+                ));
             }
         }
     }

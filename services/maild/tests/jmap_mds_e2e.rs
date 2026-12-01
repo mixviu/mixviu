@@ -316,38 +316,81 @@ async fn account_boundary_and_body_value_creation() -> Result<()> {
         conflict["notCreated"]["bad"]["type"], "invalidProperties",
         "{conflict}"
     );
-    assert_eq!(conflict["notCreated"]["bad"]["properties"], json!(["bodyValues"]));
+    assert_eq!(
+        conflict["notCreated"]["bad"]["properties"],
+        json!(["bodyValues"])
+    );
     // Exercise both body-value composition and blob import. Every refused
     // property must survive to the wire, independently of the error wording.
     let body_entry = json!({"mailboxIds":{mailbox:true},"textBody":[{"partId":"p","type":"text/plain"}],"bodyValues":{"p":{"value":"body"}}});
     let blob_entry = json!({"mailboxIds":{mailbox:true},"blobId":got["list"][0]["blobId"]});
     for template in [&body_entry, &blob_entry] {
         for (property, value) in [
-            ("mailboxIds", json!(null)), ("mailboxIds", json!({})),
+            ("mailboxIds", json!(null)),
+            ("mailboxIds", json!({})),
             ("mailboxIds", json!({"not-an-id":true})),
             ("mailboxIds", json!({uuid::Uuid::nil().to_string():true})),
             ("mailboxIds", json!({mailbox:false})),
-            ("keywords", json!([])), ("keywords", json!({"$seen":false})),
-            ("keywords", json!({"$unknown":true})),
-            ("receivedAt", json!(42)), ("receivedAt", json!("not-a-dateZ")),
+            ("keywords", json!([])),
+            ("keywords", json!({"$seen":false})),
+            ("keywords", json!({"invalid keyword":true})),
+            ("receivedAt", json!(42)),
+            ("receivedAt", json!("not-a-dateZ")),
             ("receivedAt", json!("2026-12-01T00:00:00+10:00")),
         ] {
             let mut entry = template.clone();
             entry[property] = value;
-            let response = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/set",json!({"accountId":account,"create":{"bad":entry}})).await?;
-            assert_eq!(response["notCreated"]["bad"]["type"], "invalidProperties", "{response}");
-            assert_eq!(response["notCreated"]["bad"]["properties"], json!([property]), "{response}");
+            let response = jmap_call(
+                &client,
+                &base,
+                "alice@example.com",
+                ACCOUNT_PASSWORD,
+                "Email/set",
+                json!({"accountId":account,"create":{"bad":entry}}),
+            )
+            .await?;
+            assert_eq!(
+                response["notCreated"]["bad"]["type"], "invalidProperties",
+                "{response}"
+            );
+            assert_eq!(
+                response["notCreated"]["bad"]["properties"],
+                json!([property]),
+                "{response}"
+            );
         }
     }
     for property in ["textBody", "htmlBody", "bodyStructure", "bodyValues"] {
         for method in ["Email/set", "Email/import"] {
             let mut entry = blob_entry.clone();
-            entry[property] = if property == "bodyValues" { json!({}) } else { json!([]) };
-            let args = if method == "Email/set" { json!({"accountId":account,"create":{"bad":entry}}) }
-                else { json!({"accountId":account,"emails":{"bad":entry}}) };
-            let response = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,method,args).await?;
-            assert_eq!(response["notCreated"]["bad"]["type"], "invalidProperties", "{response}");
-            assert_eq!(response["notCreated"]["bad"]["properties"], json!([property]), "{response}");
+            entry[property] = if property == "bodyValues" {
+                json!({})
+            } else {
+                json!([])
+            };
+            let args = if method == "Email/set" {
+                json!({"accountId":account,"create":{"bad":entry}})
+            } else {
+                json!({"accountId":account,"emails":{"bad":entry}})
+            };
+            let response = jmap_call(
+                &client,
+                &base,
+                "alice@example.com",
+                ACCOUNT_PASSWORD,
+                method,
+                args,
+            )
+            .await?;
+            assert_eq!(
+                response["notCreated"]["bad"]["type"], "invalidProperties",
+                "{response}"
+            );
+            assert_eq!(
+                response["notCreated"]["bad"]["properties"],
+                json!([property]),
+                "{response}"
+            );
         }
     }
     task.abort();

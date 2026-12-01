@@ -551,20 +551,49 @@ async fn body_value_bcc_is_stripped_before_smtp_delivery() -> Result<()> {
             "subject":"private recipient","textBody":[{"partId":"p","type":"text/plain"}],
             "bodyValues":{"p":{"value":"private recipient body"}}
         }}}), &built.app_state.classifier).await?;
-    let id = created["created"]["draft"]["id"].as_str().ok_or_else(|| anyhow::anyhow!("{created}"))?;
+    let id = created["created"]["draft"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("{created}"))?;
     let draft = ms.get_email(alice, mds::ItemId(id.parse()?))?;
     let original = ms.read_blob(draft.blob_hash)?;
-    assert!(mail_parser::MessageParser::default().parse(&original).unwrap().bcc().is_some());
-    let submitted = maild::jmap::submission::set(&built.app_state.db, ms,
-        &built.app_state.aliases_runtime, alice, json!({"create":{"s":{"emailId":id}}})).await?;
+    assert!(
+        mail_parser::MessageParser::default()
+            .parse(&original)
+            .unwrap()
+            .bcc()
+            .is_some()
+    );
+    let submitted = maild::jmap::submission::set(
+        &built.app_state.db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        json!({"create":{"s":{"emailId":id}}}),
+    )
+    .await?;
     assert!(submitted["created"]["s"]["id"].is_string(), "{submitted}");
     let messages = wait_peer(&built, peer).await??;
-    assert!(messages[0].0.contains("RCPT TO:<hidden@remote.example.net>"));
-    let wire = mail_parser::MessageParser::default().parse(messages[0].1.as_bytes()).unwrap();
+    assert!(
+        messages[0]
+            .0
+            .contains("RCPT TO:<hidden@remote.example.net>")
+    );
+    let wire = mail_parser::MessageParser::default()
+        .parse(messages[0].1.as_bytes())
+        .unwrap();
     assert!(wire.bcc().is_none(), "Bcc must not reach the SMTP wire");
-    assert!(!messages[0].1.to_ascii_lowercase().contains("hidden@remote.example.net"));
+    assert!(
+        !messages[0]
+            .1
+            .to_ascii_lowercase()
+            .contains("hidden@remote.example.net")
+    );
     assert!(messages[0].1.contains("private recipient body"));
-    assert_eq!(ms.read_blob(draft.blob_hash)?, original, "draft must retain its Bcc");
+    assert_eq!(
+        ms.read_blob(draft.blob_hash)?,
+        original,
+        "draft must retain its Bcc"
+    );
     Ok(())
 }
 

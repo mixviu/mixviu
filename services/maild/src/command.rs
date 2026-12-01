@@ -2223,10 +2223,7 @@ fn account_selector(account: &str) -> serde_json::Value {
 /// stale on a mid-apply storage failure (see
 /// `props/tls_identities.rs` projection-apply comments). Helper
 /// shape ≠ verb-level safety guarantee.
-async fn run_inspection_verb_cli(
-    verb: &'static str,
-    body: &str,
-) -> Result<()> {
+async fn run_inspection_verb_cli(verb: &'static str, body: &str) -> Result<()> {
     use std::collections::BTreeMap;
 
     let client = ::bus::client_helpers::connect_anonymous_default()
@@ -2430,11 +2427,7 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                 body["email_id"] = serde_json::json!(email_id);
                 body["message_id"] = serde_json::json!(message_id);
                 body["class"] = serde_json::json!(class);
-                run_inspection_verb_cli(
-                    "maild.bayesian.train",
-                    &body.to_string(),
-                )
-                .await?;
+                run_inspection_verb_cli("maild.bayesian.train", &body.to_string()).await?;
             }
             BayesianAction::Untrain {
                 account,
@@ -2444,11 +2437,7 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                 let mut body = account_selector(&account);
                 body["email_id"] = serde_json::json!(email_id);
                 body["message_id"] = serde_json::json!(message_id);
-                run_inspection_verb_cli(
-                    "maild.bayesian.untrain",
-                    &body.to_string(),
-                )
-                .await?;
+                run_inspection_verb_cli("maild.bayesian.untrain", &body.to_string()).await?;
             }
         },
 
