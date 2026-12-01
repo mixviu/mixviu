@@ -1044,14 +1044,18 @@ impl Store {
         // Plan before any write, and retain refused bytes and their diagnostic.
         // Persistence and interruption errors below still propagate.
         let planned = match &previous {
-            Stored::Current(record) =>
-                crate::registry_migration::plan_after_content(record.clone(), &text).map(|_| ()),
+            Stored::Current(record) => {
+                crate::registry_migration::plan_after_content(record.clone(), &text).map(|_| ())
+            }
             Stored::Format4(record) => crate::migration::plan(*record.clone(), &text).map(|_| ()),
         };
         if let Err(error) = planned {
             crate::registry_migration::preserve_interval(
                 self,
-                format!("desktop.previous.refused-{}", settings::source_digest(&text)),
+                format!(
+                    "desktop.previous.refused-{}",
+                    settings::source_digest(&text)
+                ),
                 FORMAT,
                 &text,
                 &serde_json::json!({"status":"refused", "backup":BACKUP,
@@ -1329,14 +1333,18 @@ mod tests {
     #[test]
     fn prelock_unavailable_headers_defer_but_policy_errors_refuse() {
         for errno in [libc::ENOENT, libc::EACCES] {
-            Store::prelock_bytes(Err(std::io::Error::from_raw_os_error(errno).into()))
-                .unwrap();
+            Store::prelock_bytes(Err(std::io::Error::from_raw_os_error(errno).into())).unwrap();
         }
-        let error = Store::prelock_bytes(Err(
-            std::io::Error::from_raw_os_error(libc::EPERM).into(),
-        ))
-        .unwrap_err();
-        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().raw_os_error(), Some(libc::EPERM));
+        let error =
+            Store::prelock_bytes(Err(std::io::Error::from_raw_os_error(libc::EPERM).into()))
+                .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::EPERM)
+        );
     }
     #[test]
     fn incoherent_commit_never_calls_the_writer() {
@@ -1349,9 +1357,11 @@ mod tests {
         next.values = current.values.clone();
         next.seal().unwrap();
         next.check(&binding()).unwrap();
-        let error = store.commit_using(&current, &next, |_, _, _| {
-            panic!("incoherent candidate reached the writer")
-        }).unwrap_err();
+        let error = store
+            .commit_using(&current, &next, |_, _, _| {
+                panic!("incoherent candidate reached the writer")
+            })
+            .unwrap_err();
         assert!(error.to_string().contains("interpretation changed"));
         assert_eq!(store.read(PRIMARY).unwrap(), before);
         assert!(!store.exists(BACKUP).unwrap());
