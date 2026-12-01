@@ -584,7 +584,7 @@ fn plan_move($node, $r, $ui, $data)
   if $r.kind == "dialog" then return plan($ui, "ui", [], $r.name .. " is a dialog; it has no edge") end
   -- A settings declaration can place this page away from its authored edge.
   for $current in $EDGES
-    if contains(strings(panel_of($data.props, $current).pages), $r.page) then $r.edge = $current; break end
+    if contains(strings((panel_of($data.props, $current) ?? {}).pages), $r.page) then $r.edge = $current; break end
   end
   if $r.edge == $edge then return plan($ui, "ui", [], $r.name .. " is already on the " .. $edge .. " edge") end
   $steps = [bus_step($data.svc.loader, "scenes.move", {name: $r.name, edge: $edge}, "Move " .. $r.name .. " to the " .. $edge .. " edge")]
