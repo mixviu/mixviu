@@ -13,13 +13,22 @@ pub struct Transition {
     pub operations: Vec<Operation>,
 }
 pub fn declared() -> Vec<Transition> {
-    vec![Transition {
-        from: 1,
-        operations: vec![Operation::Add {
-            map: "non_text",
-            role: "window_border",
-        }],
-    }, Transition { from: 2, operations: vec![Operation::Add { map: "pairs", role: "content" }] }]
+    vec![
+        Transition {
+            from: 1,
+            operations: vec![Operation::Add {
+                map: "non_text",
+                role: "window_border",
+            }],
+        },
+        Transition {
+            from: 2,
+            operations: vec![Operation::Add {
+                map: "pairs",
+                role: "content",
+            }],
+        },
+    ]
 }
 /// Constructed only by `chain`; references keep the validated table immutable.
 #[derive(Debug)]
