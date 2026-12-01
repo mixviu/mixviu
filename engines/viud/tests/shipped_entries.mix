@@ -35,7 +35,12 @@ fn verify($root, $tmp, $parser)
     $app = $parts[1]
     $id = replace(basename($f), ".desktop", "")
     check(len($parts) == 3, $f .. ": entry must live at apps/<app>/<id>.desktop")
-    check(contains(["dev.mixos." .. $app, "mixviu." .. $app, "dev.mix." .. $app], $id), $f .. ": id does not match app")
+    -- Match viu launch::app_id precedence; #311 keeps authored IDs intact.
+    $host = load_data($root .. "/apps/" .. $app .. "/contract.json").host
+    $bus_id = get_or($host.bus_surface ?? {}, "app_id", nil)
+    $fallback = if $host.command_namespace != nil then $host.service else $host.app ?? $host.service end
+    $expected_id = $host.app_id ?? $host.window_app_id ?? $bus_id ?? ("mixviu." .. $fallback)
+    check($id == $expected_id, $f .. ": id does not match app launch identity: " .. $expected_id)
     $keys = ini_parse(read_file($root .. "/" .. $f))["Desktop Entry"]
     check($keys.StartupWMClass == $id, $f .. ": StartupWMClass must match filename id")
     $ctx = {icon_dirs: [$share .. "/icons"], pixmaps: $tmp .. "/absent-pixmaps", cache: {}}
