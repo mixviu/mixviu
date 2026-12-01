@@ -162,16 +162,25 @@ fn run_case(case: &str) {
         // Historical top ownership is readable although its old control keys
         // are retired. Only the new pages key is writable on that record.
         let binding = settings::Binding {
-            instance: if case == "order" { "page-order" } else { "side-percent" }.into(),
+            instance: if case == "order" {
+                "page-order"
+            } else {
+                "side-percent"
+            }
+            .into(),
             profile: "default".into(),
         };
         let _seed = settingsd::store::Store::create(
             &root.path().join("profile"),
             binding,
-            if case == "order" { settings::registry::Values::from([(
-                "shell.panels.top.enabled".into(),
-                serde_json::json!(true),
-            )]) } else { Default::default() },
+            if case == "order" {
+                settings::registry::Values::from([(
+                    "shell.panels.top.enabled".into(),
+                    serde_json::json!(true),
+                )])
+            } else {
+                Default::default()
+            },
         )
         .unwrap();
     }
