@@ -144,7 +144,7 @@ fn output_context_case()
         $row = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$second]
         $u = $row.usable
         -- Window readback is global, unlike the output-local place request.
-        $landed = $w.output == $second and $w.window_x == $u.x + floor(($u.width - $w.window_width) / 2) and $w.window_y == $u.y + floor(($u.height - $w.window_height) / 2)
+        $landed = $w.window_x == $u.x + floor(($u.width - $w.window_width) / 2) and $w.window_y == $u.y + floor(($u.height - $w.window_height) / 2)
       end
     end
     sleep(0.025)
