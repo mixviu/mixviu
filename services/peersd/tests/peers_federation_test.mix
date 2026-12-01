@@ -156,6 +156,8 @@ try
         print(run_argv(["journalctl", "--no-pager", "-o", "short-monotonic", "-n", "80", "_PID=" .. to_string($p)], {timeout: 5}).stdout)
       end
       print(run_argv(["ss", "-tanp"]).stdout)
+      print(run_argv(["ss", "-xanp"]).stdout)
+      log_tail($bus.dir .. "/history/" .. $bus.name .. "/bus.jsonl")
     end
     for $j = 0 to 2
       print("peersd " .. $nodes[$j] .. " pid=" .. to_string($pids[$j]) .. " alive=" .. to_string(process_alive($pids[$j])))
