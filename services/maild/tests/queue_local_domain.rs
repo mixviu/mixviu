@@ -251,7 +251,8 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
                 [local],
                 |r| r.get(0),
             )?;
-            if status == "bounced" {
+            let retired:bool=db.conn.lock().unwrap().query_row("SELECT NOT EXISTS(SELECT 1 FROM smtp_queue WHERE id=?1)",[local],|r|r.get(0))?;
+            if status == "bounced" && retired {
                 return anyhow::Ok(());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
