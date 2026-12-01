@@ -125,7 +125,7 @@ try
   native(["ip","address","add","192.0.2.14/32","dev","lo"])
   mkdir($base .. "/private")
   chmod($base .. "/private",0o700)
-  $signer=["/opt/mix/bin/mesh-sign","--secrets-db",$base .. "/private/secrets.db","--mesh","example.internal"]
+  $signer=["/opt/mix/bin/mix","mesh","--secrets-db",$base .. "/private/secrets.db","--mesh","example.internal"]
   native(concat($signer,["genesis"]))
   $pub=trim(native(concat($signer,["pubkey"])))
   $inventory={unsigned:true,schema_version:1,mesh:"example.internal",subnet:"192.0.2.0/24",epoch:7,hub:["desk-a"],members:[{name:"desk-a",mesh_ip:"192.0.2.14",bus:true,status:"active",noded_port:4200}]}
