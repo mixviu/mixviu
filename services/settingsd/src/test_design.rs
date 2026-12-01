@@ -34,7 +34,7 @@ pub(crate) fn project(mut effective: BTreeMap<String, Effective>) -> BTreeMap<St
 /// that expects `ready` keeps passing through future registry bumps.
 pub(crate) fn current_fixture() -> Accepted {
     let record = fixture();
-    let text = crate::store::encode(&record).unwrap();
+    let text = String::from_utf8(crate::store::encode(&record).unwrap()).unwrap();
     crate::registry_migration::plan(record, &text).unwrap().0
 }
 pub(crate) fn fixture() -> Accepted {
