@@ -9048,7 +9048,7 @@ pub(crate) mod tests {
         let state = runtime.block_on(reload_test_state(reload_posture(1, vec![]), vec![]));
         let limit = std::time::Duration::from_secs(5);
         let (held_tx, held_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
         let delivery_fence = state.delivery_fence.clone();
         let reloader = std::thread::spawn(move || {
             let fence = delivery_fence.write().unwrap();
