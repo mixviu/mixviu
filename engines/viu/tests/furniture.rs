@@ -129,6 +129,55 @@ fn ticks(pid: u32) -> u64 {
     let words: Vec<_> = s.rsplit_once(')').unwrap().1.split_whitespace().collect();
     words[11].parse::<u64>().unwrap() + words[12].parse::<u64>().unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "delta lab CBC-only two-output native process fixture"]
+async fn delta_two_output_load_managed() {
+    let broker = test_broker::Broker::start();
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("two-outputs"), b"lab").unwrap();
+    let binary = PathBuf::from(std::env::var("MIX_TEST_VIUD_NATIVE_EXE").unwrap());
+    let comp = spawn(root.path(), &binary, false, &broker.url, None);
+    let client = bus::SupervisedClient::connect_options("delta-oracle", &broker.url)
+        .connect().await.unwrap();
+    ready(&client, "comp-headless", "comp.ping").await;
+    let log = root.path().join("viu.log");
+    let file = fs::File::create(&log).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_viu"))
+        .arg("--host")
+        .env("WAYLAND_DISPLAY", "wayland-furniture-test")
+        .env("XDG_RUNTIME_DIR", root.path())
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("XDG_STATE_HOME", root.path().join("state"))
+        .env("XDG_DATA_HOME", root.path().join("data"))
+        .env("HOME", root.path())
+        .env("MIX_NODED_URL", &broker.url)
+        .env("MIX_VIU_COMP_SERVICE", "comp-headless")
+        .env_remove("DISPLAY").env_remove("NOTIFY_SOCKET").env_remove("MIX_VT")
+        .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
+    let host = Owned::new(child, log);
+    ready(&client, "shell", "shell.ping").await;
+    let outputs = client.call("comp-headless", "comp.props.get", json!({"path":"outputs"})).await.unwrap();
+    println!("DELTA_OUTPUTS {outputs}");
+    assert_eq!(outputs.as_object().unwrap().len(), 2);
+    // Mix must not block this Tokio runtime while the embedded broker serves it.
+    let url = broker.url.clone();
+    let load = tokio::task::spawn_blocking(move || Command::new("/opt/mix/bin/mix")
+        .arg("tools/quoin_delta_load.mix")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .env("MIX_NODED_URL", url)
+        .output().unwrap()).await.unwrap();
+    println!("DELTA_MIX {}\n{}", String::from_utf8_lossy(&load.stdout), String::from_utf8_lossy(&load.stderr));
+    assert!(load.status.success());
+    for (stage, output) in [("bottom@A","headless-0"),("bottom@B","headless-1")] {
+        let rows = client.call("shell", "shell.scenes.list", json!({"output":output})).await.unwrap();
+        println!("DELTA_SEATS output={output} {rows}");
+        assert!(rows.as_array().unwrap().iter().any(|r| r["name"]==stage && r["registered"]==true));
+    }
+    drop(host);
+    drop(comp);
+    client.close().await;
+}
 async fn exercise(old: bool, parent: Option<&Path>) {
     let broker = test_broker::Broker::start();
     let url = format!("unix://{}", broker.endpoint.display());
