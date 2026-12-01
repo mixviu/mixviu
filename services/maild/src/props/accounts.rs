@@ -301,20 +301,20 @@ impl SqliteTableMapping for AccountsMapping {
                 let mut patterns = Vec::new();
                 for item in items {
                     let PropValue::String(pattern) = item else {
-                        return Err(rusqlite::Error::InvalidQuery);
+                        return Err(guard_error("allowed_recipients", "entries must be strings"));
                     };
                     maild_rules::glob_match::validate_sender_glob(pattern)
-                        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                        .map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
                     patterns.push(pattern);
                 }
-                Some(serde_json::to_string(&patterns).map_err(|_| rusqlite::Error::InvalidQuery)?)
+                Some(serde_json::to_string(&patterns).map_err(|e| guard_error("allowed_recipients", &e.to_string()))?)
             }
-            _ => return Err(rusqlite::Error::InvalidQuery),
+            _ => return Err(guard_error("allowed_recipients", "must be a list or null")),
         };
         let rate = match obj.get("send_rate") {
             None | Some(PropValue::Null) => None,
             Some(PropValue::Int(n)) if *n >= 0 => Some(*n),
-            _ => return Err(rusqlite::Error::InvalidQuery),
+            _ => return Err(guard_error("send_rate", "must be a non-negative integer or null")),
         };
         conn.execute(
             "UPDATE accounts SET allowed_recipients=?2, send_rate=?3 WHERE email=?1",
@@ -345,6 +345,12 @@ impl SqliteTableMapping for AccountsMapping {
     }
 }
 
+fn guard_error(field: &str, reason: &str) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput, format!("{field}: {reason}"),
+    )))
+}
+
 fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite::Result<()> {
     let (allowed, rate): (Option<String>, Option<i64>) = conn.query_row(
         "SELECT allowed_recipients, send_rate FROM accounts WHERE email=?1",
@@ -354,7 +360,7 @@ fn read_guards(conn: &Connection, key: &str, value: &mut PropValue) -> rusqlite:
     if let PropValue::Object(obj) = value {
         if let Some(allowed) = allowed {
             let patterns: Vec<String> =
-                serde_json::from_str(&allowed).map_err(|_| rusqlite::Error::InvalidQuery)?;
+                serde_json::from_str(&allowed).map_err(|e| guard_error("allowed_recipients", &e.to_string()))?;
             obj.insert(
                 "allowed_recipients".into(),
                 PropValue::List(patterns.into_iter().map(PropValue::String).collect()),
@@ -975,6 +981,25 @@ pub fn register(
 mod tests {
     use super::*;
     use ::props::record::{Actor, RecordKey, Version};
+
+    #[test]
+    fn guard_validation_names_the_field_and_reason() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::db::SCHEMA).unwrap();
+        for (field, value, reason) in [
+            ("send_rate", PropValue::Int(-1), "non-negative"),
+            ("allowed_recipients", PropValue::Bool(true), "list or null"),
+            ("allowed_recipients", PropValue::List(vec![PropValue::Int(1)]), "strings"),
+            ("allowed_recipients", PropValue::List(vec![PropValue::String("[bad".into())]), "glob"),
+        ] {
+            let mut object = std::collections::BTreeMap::new();
+            object.insert("email".into(), PropValue::String("bob@example.com".into()));
+            object.insert("password".into(), PropValue::String("hashed".into()));
+            object.insert(field.into(), value);
+            let error = AccountsMapping.upsert(&conn, "bob@example.com", &PropValue::Object(object)).unwrap_err().to_string();
+            assert!(error.contains(field) && error.contains(reason), "{error}");
+        }
+    }
 
     #[test]
     fn namespace_name_is_accounts() {
