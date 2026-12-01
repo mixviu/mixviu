@@ -40,6 +40,9 @@ send calc calc.clear body={}
 Expression input is a restricted key sequence, never evaluated as Mix code.
 It accepts decimal numbers, a leading minus, the four operators, `%` and an
 optional final equals. It has the same left-to-right semantics as the keys.
+An expression stops at its first arithmetic error; the next separate key or
+request can clear that error. Whitespace may separate tokens, but cannot split
+a number.
 Invalid requests return rc 10 with an error code and leave state unchanged.
 
 Standalone checks: `mix apps/calc/core-test.mix` and
