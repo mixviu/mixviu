@@ -1082,6 +1082,8 @@ mod keyboard_tests {
         model
             .panel_input(Edge::Right, Duration::ZERO, PanelInput::Reveal)
             .unwrap();
+        // Settle the helper's initial Left request before Right takes focus.
+        model.keyboard_focus_observed(Some(Edge::Left));
         model.keyboard_focus_observed(Some(Edge::Right));
         // Right is held transiently; the persistent focus walk starts at Left.
         assert_eq!(
