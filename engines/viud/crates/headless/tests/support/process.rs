@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
+#[path = "account.rs"]
+mod account;
+
 use std::{
     fs,
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
@@ -384,6 +387,7 @@ fn spawn_options(options: Options<'_>) -> Process {
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_CHILD).is_none() {
         command.env_remove(paths::env::test::TEST_PRE_DRAIN_FRAME);
     }
+    command.env_remove("MIX_BUS_SOCKET").env_remove("MIX_NODE_CONFIG");
     if let Some(socket) = bus.and_then(|url| url.strip_prefix("unix://")) {
         command.env("MIX_BUS_SOCKET", socket);
     }
@@ -578,5 +582,3 @@ pub fn spawn_osd(label: &str, bus: &str, size: &str) -> Process {
         ..Options::default()
     })
 }
-#[path = "account.rs"]
-mod account;

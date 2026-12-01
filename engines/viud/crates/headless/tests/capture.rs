@@ -101,6 +101,31 @@ fn capture_admission_native_and_tcp() {
 }
 
 #[test]
+fn capture_admission_tcp_recipient_fails_closed_for_native_callers() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-tcp-recipient");
+    // No native endpoint is configured in this compositor's placed run root.
+    // Its existing allow_unverified_tcp_fallback policy must remain unchanged.
+    let mut process = process::spawn(1, None, "capture-tcp-recipient", Some(&bus._owner.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["protected_recipient"], false);
+    let path = process.root.join("unprotected.png");
+    for command in ["comp.capture.frame", "comp.record.start", "comp.record.marker", "comp.record.stop"] {
+        let refusal = bus.call_rc(command, json!({"path":path}), 10);
+        assert_eq!(refusal["error"], "caller_unverified", "{command}: {refusal}");
+    }
+    assert!(!path.exists());
+    bus.call("comp.info", json!({}));
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+}
+
+#[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
     if !process::record_available() {
         return;
