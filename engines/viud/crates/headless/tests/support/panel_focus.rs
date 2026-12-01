@@ -109,6 +109,14 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let mut unknown = args(json!({"acquire":true}));
     unknown["edge"] = json!("right");
     reporter.call(&bus, "comp.panel.focus", unknown, 10);
+    // A click into a persistent OnDemand layer also needs an exact return.
+    let before = owner.state.keyboard_enters;
+    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":20,"y":700}));
+    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
+    pump_patterns(&mut [&mut owner, &mut prior, &mut top]);
+    assert!(owner.state.keyboard_enters > before, "click did not focus layer");
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     let top_row = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
