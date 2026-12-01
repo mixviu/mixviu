@@ -47,17 +47,26 @@ SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the
 configured hostname. MX delivery records the verifier's SPF, DKIM, DMARC, ARC
 and iprev results. Both remove sender-supplied Authentication-Results claiming
 that hostname before adding the trusted result; other authserv-ids are kept.
+The account pvalue is quoted and escaped unless it is a plain dot-atom address.
+The same provenance boundary runs on every new visible MailStore message
+(APPEND, JMAP create/import, local queue delivery and admin submission). Only
+a scoped store for the current verified SMTP delivery may retain its freshly
+written result. Opaque uploads are not delivered messages; filing them applies
+this boundary. Copy/move only changes memberships of already stored items.
 ARC-Authentication-Results remain part of the independently verified ARC chain.
 Local submission retains the internal DNS verification results for filtering,
 verdict diagnostics and automatic reply checks; it does not authenticate a
 From mailbox merely because the submission account authenticated.
 
 Authoritative sender domains can set `dmarc_policy: enforce` to refuse external
-mail without a DMARC aligned pass for the header From. `monitor` (default) and
+mail without a DMARC aligned pass covering each enforcing header-From domain.
+Multi-From claims conservatively require the exact evaluated domain. Temporary
+DMARC errors defer with 451; permanent evaluation errors count as no aligned
+pass. This gate does not honour ARC overrides, even a validated ARC chain. `monitor` (default) and
 `off` do not refuse mail at this sender-policy gate. `policy_subdomains: true`
 explicitly extends both SPF and DMARC sender policy to otherwise unconfigured
 subdomains; an exact domain row takes precedence. Existing rows default to
 exact matching. Token ingress applies opted-in sender checks before 250 and
 emits the structured `maild.token_pre250_auth` timing measurement (microseconds,
-message bytes and success), including failed verifier calls. It never keys
+message bytes and verifier_call_succeeded), including failed verifier calls. It never keys
 this work or the measurement on token validity.

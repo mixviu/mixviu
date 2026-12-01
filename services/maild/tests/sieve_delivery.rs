@@ -33,7 +33,7 @@ impl Fixture {
             .unwrap();
         let ms = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
             tmp.path().join("mds"),
-        )?)));
+        )?)).with_authserv_id("mail.example.com"));
         for id in [1, 2] {
             for (name, role) in [
                 ("Inbox", "\\Inbox"),
@@ -992,7 +992,7 @@ async fn native_submission_runs_recipient_sieve() -> Result<()> {
 async fn native_jmap_submission_replaces_a_cotenants_forged_spam_verdict() -> Result<()> {
     let f = Fixture::new().await?;
     f.script(r#"require ["fileinto","mailbox"]; if allof(header :is "X-Mixos-Spam-Verdict" "UNKNOWN",header :is "X-Mixos-Spam-Score" "0.0000") { fileinto :create "TrustedSubmission"; } else { discard; }"#).await?;
-    let bytes = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mixos-Spam-Verdict: HAM\r\nX-Mixos-Spam-Verdict: SPAM\r\nX-Mixos-Spam-Score: 99\r\n\r\nbody";
+    let bytes = b"Authentication-Results: mail.example.com; auth=pass smtp.auth=victim@example.org\r\nAuthentication-Results: peer.example.org; spf=pass\r\nFrom: alice@example.com\r\nTo: bob@example.com\r\nSubject: local\r\nX-Mixos-Spam-Verdict: HAM\r\nX-Mixos-Spam-Verdict: SPAM\r\nX-Mixos-Spam-Score: 99\r\n\r\nbody";
     let hash = f.ms.mds().put_blob(bytes)?;
     let drafts = f.ms.mailbox_by_role(2, MailboxRole::Drafts)?.unwrap();
     let (item, _) = f.ms.create_email(
@@ -1034,6 +1034,8 @@ async fn native_jmap_submission_replaces_a_cotenants_forged_spam_verdict() -> Re
         f.ms.list_emails_in_mailbox(1, mailbox, ListOpts::default())?;
     let bytes = f.ms.mds().get_blob(&records[0].blob_hash)?;
     let parsed = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("victim@example.org"), "JMAP retained forged own-host results");
+    assert!(String::from_utf8_lossy(&bytes).contains("Authentication-Results: peer.example.org; spf=pass"));
     assert_eq!(parsed.header_values("X-Mixos-Spam-Verdict").count(), 1);
     assert_eq!(
         parsed

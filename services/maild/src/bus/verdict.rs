@@ -97,6 +97,8 @@ pub fn auth_summary(v: &VerifyResult) -> String {
         DmarcOutcome::Pass => "pass",
         DmarcOutcome::Fail { .. } => "fail",
         DmarcOutcome::None => "none",
+        DmarcOutcome::TempError => "temperror",
+        DmarcOutcome::PermError => "permerror",
     };
     format!("spf={spf} dkim={dkim} dmarc={dmarc}")
 }

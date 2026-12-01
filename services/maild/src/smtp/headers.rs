@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 
-//! Header parsing helpers for the SMTP path. Currently exists solely
-//! to host `from_header_domain`, used by the outbound DKIM dispatch
-//! to align `d=` with the message's first `From:` address.
+//! Header parsing and authentication-result provenance for mail delivery.
 
 use maild_auth::Domain;
 
@@ -54,6 +52,33 @@ fn addr_domain(a: &mail_parser::Addr<'_>) -> Option<Domain> {
         return None;
     }
     Some(Domain::new(dom.to_ascii_lowercase()))
+}
+
+/// Use the same header-name interpretation as stored-message readers. The
+/// byte-level authserv parser still owns CFWS/quoted-id matching.
+pub(crate) fn strip_own_results(data: &[u8], host: &str) -> (Vec<u8>, u32) {
+    let Some(message) = mail_parser::MessageParser::default().parse_headers(data) else {
+        return maild_auth::ar_trim::trim_forged_authentication_results(data, host);
+    };
+    let mut out = Vec::with_capacity(data.len());
+    let mut cursor = 0;
+    let mut removed = 0;
+    for h in message.headers() {
+        if !h.name.as_str().eq_ignore_ascii_case("Authentication-Results") { continue; }
+        let start = h.offset_field as usize;
+        let end = h.offset_end as usize;
+        if let Some(colon) = data[start..end].iter().position(|c| *c == b':') {
+            let mut canonical = b"Authentication-Results:".to_vec();
+            canonical.extend_from_slice(&data[start + colon + 1..end]);
+            if maild_auth::ar_trim::trim_forged_authentication_results(&canonical, host).1 > 0 {
+                out.extend_from_slice(&data[cursor..start]);
+                cursor = end;
+                removed += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&data[cursor..]);
+    (out, removed)
 }
 
 #[cfg(test)]

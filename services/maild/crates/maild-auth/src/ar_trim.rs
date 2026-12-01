@@ -138,7 +138,8 @@ fn authserv_id_matches(
         start += 1;
         while start < scan.len() {
             if scan[start] == b'"' {
-                return id.eq_ignore_ascii_case(host_identity.as_bytes());
+                let boundary = scan.get(start + 1).is_some_and(|c| c.is_ascii_whitespace() || *c == b';' || *c == b'(');
+                return boundary && id.eq_ignore_ascii_case(host_identity.as_bytes());
             }
             if scan[start] == b'\\' {
                 start += 1;
@@ -373,6 +374,8 @@ mod tests {
             trim_forged_authentication_results(msg, "maild.example.com").0,
             msg
         );
+        let malformed = b"Authentication-Results: \"maild.example.com\"suffix; auth=pass\r\n\r\nbody";
+        assert_eq!(trim_forged_authentication_results(malformed, "maild.example.com").0, malformed);
     }
 
     #[test]

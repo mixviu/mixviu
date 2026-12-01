@@ -1668,6 +1668,8 @@ pub trait MailStore: Send + Sync {
 /// SQLite-backed `MailStore` over `mds::SqliteCasMds`.
 pub struct SqliteMailStore {
     mds: Arc<SqliteCasMds>,
+    authserv_id: String,
+    delivery_results: Option<String>,
 }
 
 impl SqliteMailStore {
@@ -1710,7 +1712,37 @@ impl SqliteMailStore {
     }
 
     pub fn new(mds: Arc<SqliteCasMds>) -> Self {
-        Self { mds }
+        Self { mds, authserv_id: "localhost".into(), delivery_results: None }
+    }
+
+    pub fn with_authserv_id(mut self, hostname: &str) -> Self {
+        self.authserv_id = hostname.into();
+        self
+    }
+
+    /// Scoped to the current verified SMTP delivery, never selected by a
+    /// protocol client. Imports, APPEND, JMAP and admin submission use None.
+    pub(crate) fn for_verified_delivery(&self, host: &str, results: String) -> Self {
+        Self { mds: self.mds.clone(), authserv_id: host.into(), delivery_results: Some(results) }
+    }
+
+    /// Final boundary for every new visible message, including raw-CAS imports.
+    fn delivery_blob(&self, blob: BlobHash) -> Result<BlobHash> {
+        let bytes = self.mds.get_blob(&blob)?;
+        let (clean, removed) = crate::smtp::headers::strip_own_results(&bytes, &self.authserv_id);
+        if let Some(results) = &self.delivery_results {
+            // Keep byte-identical SMTP output when its sole own-host header
+            // is exactly the result we wrote in this delivery, in headers
+            // (a matching string in the body is never proof).
+            if removed == 1 && mail_parser::MessageParser::default().parse_headers(&bytes).is_some_and(|m|
+                m.headers().iter().any(|h| bytes.get(h.offset_field as usize..h.offset_end as usize) == Some(results.as_bytes()))) {
+                return Ok(blob);
+            }
+            let mut data = results.as_bytes().to_vec();
+            data.extend(clean);
+            return Ok(self.mds.put_blob(&data)?);
+        }
+        if removed == 0 { Ok(blob) } else { Ok(self.mds.put_blob(&clean)?) }
     }
 
     pub fn mds(&self) -> &Arc<SqliteCasMds> {
@@ -4058,8 +4090,9 @@ impl MailStore for SqliteMailStore {
         &self,
         account: AccountId,
         mailbox: ContainerId,
-        messages: Vec<EmailImport>,
+        mut messages: Vec<EmailImport>,
     ) -> Result<Vec<(ItemId, MembershipUid)>> {
+        for message in &mut messages { message.blob = self.delivery_blob(message.blob)?; }
         let set = account_id_to_setid(account);
         let mds = &self.mds;
         let result = mds.with_set_tx(&set, |tx| {
@@ -5983,6 +6016,7 @@ impl SqliteMailStore {
         reject_duplicate: bool,
         quota: u64,
     ) -> Result<(ItemId, Vec<MembershipUid>)> {
+        let blob = self.delivery_blob(blob)?;
         // Uniform initial user keywords for every membership of the
         // fresh item (the v1.1 §3 "all memberships agree" invariant),
         // applied atomically with the create. Empty for the common case.

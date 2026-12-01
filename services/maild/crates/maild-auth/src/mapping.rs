@@ -180,6 +180,10 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
 
     let outcome = if any_pass {
         DmarcOutcome::Pass
+    } else if matches!(out.spf_result(), MaDmarcResult::TempError(_)) || matches!(out.dkim_result(), MaDmarcResult::TempError(_)) {
+        DmarcOutcome::TempError
+    } else if matches!(out.spf_result(), MaDmarcResult::PermError(_)) || matches!(out.dkim_result(), MaDmarcResult::PermError(_)) {
+        DmarcOutcome::PermError
     } else if out.dmarc_record().is_none() {
         DmarcOutcome::None
     } else {
@@ -196,7 +200,7 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     };
 
     let disposition = match (&outcome, policy_evaluated) {
-        (DmarcOutcome::Pass | DmarcOutcome::None, _) => DmarcDisposition::None,
+        (DmarcOutcome::Pass | DmarcOutcome::None | DmarcOutcome::TempError | DmarcOutcome::PermError, _) => DmarcDisposition::None,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::None) => DmarcDisposition::None,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::Quarantine) => DmarcDisposition::Quarantine,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::Reject) => DmarcDisposition::Reject,
@@ -278,6 +282,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dmarc_evaluation_errors_are_not_none_or_fail() {
+        let ip = "192.0.2.1".parse().unwrap();
+        let temp = DmarcOutput::new("example.org".into()).with_spf_result(MaDmarcResult::TempError(MaError::ParseError));
+        assert!(matches!(map_dmarc(&temp, ip, "example.org".into()).outcome, DmarcOutcome::TempError));
+        let perm = DmarcOutput::new("example.org".into()).with_dkim_result(MaDmarcResult::PermError(MaError::ParseError));
+        assert!(matches!(map_dmarc(&perm, ip, "example.org".into()).outcome, DmarcOutcome::PermError));
+    }
+
+    #[test]
     fn published_record_without_aligned_pass_is_fail_on_wire_too() {
         use mail_auth::{AuthenticationResults, common::parse::TxtRecordParser, dmarc::Dmarc};
         let output = DmarcOutput::new("example.org".into()).with_record(std::sync::Arc::new(
@@ -292,6 +305,9 @@ mod tests {
             "{}",
             AuthenticationResults::new("mail.example.org").with_dmarc_result(&output)
         );
+        // Pin mail-auth =0.11.0's rendering used by correct_dmarc_none. An
+        // upstream format change must fail here rather than silently no-op.
+        assert!(raw.contains("\tdmarc=none header.from=example.org "));
         let rendered = crate::auth_results::correct_dmarc_none(raw, &mapped);
         assert!(rendered.contains("dmarc=fail"), "{rendered}");
         assert!(!rendered.contains("\tdmarc=none "));
