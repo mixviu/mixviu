@@ -311,6 +311,7 @@ citizen: calc
   "label-0": {
     "align": "center",
     "color": "= $model.keys[\"0\"].ink",
+    "fill": true,
     "size": 23,
     "text": "0",
     "widget": "text"
@@ -318,6 +319,7 @@ citizen: calc
   "label-1": {
     "align": "center",
     "color": "= $model.keys[\"1\"].ink",
+    "fill": true,
     "size": 23,
     "text": "1",
     "widget": "text"
@@ -325,6 +327,7 @@ citizen: calc
   "label-2": {
     "align": "center",
     "color": "= $model.keys[\"2\"].ink",
+    "fill": true,
     "size": 23,
     "text": "2",
     "widget": "text"
@@ -332,6 +335,7 @@ citizen: calc
   "label-3": {
     "align": "center",
     "color": "= $model.keys[\"3\"].ink",
+    "fill": true,
     "size": 23,
     "text": "3",
     "widget": "text"
@@ -339,6 +343,7 @@ citizen: calc
   "label-4": {
     "align": "center",
     "color": "= $model.keys[\"4\"].ink",
+    "fill": true,
     "size": 23,
     "text": "4",
     "widget": "text"
@@ -346,6 +351,7 @@ citizen: calc
   "label-5": {
     "align": "center",
     "color": "= $model.keys[\"5\"].ink",
+    "fill": true,
     "size": 23,
     "text": "5",
     "widget": "text"
@@ -353,6 +359,7 @@ citizen: calc
   "label-6": {
     "align": "center",
     "color": "= $model.keys[\"6\"].ink",
+    "fill": true,
     "size": 23,
     "text": "6",
     "widget": "text"
@@ -360,6 +367,7 @@ citizen: calc
   "label-7": {
     "align": "center",
     "color": "= $model.keys[\"7\"].ink",
+    "fill": true,
     "size": 23,
     "text": "7",
     "widget": "text"
@@ -367,6 +375,7 @@ citizen: calc
   "label-8": {
     "align": "center",
     "color": "= $model.keys[\"8\"].ink",
+    "fill": true,
     "size": 23,
     "text": "8",
     "widget": "text"
@@ -374,6 +383,7 @@ citizen: calc
   "label-9": {
     "align": "center",
     "color": "= $model.keys[\"9\"].ink",
+    "fill": true,
     "size": 23,
     "text": "9",
     "widget": "text"
@@ -381,6 +391,7 @@ citizen: calc
   "label-add": {
     "align": "center",
     "color": "= $model.keys[\"add\"].ink",
+    "fill": true,
     "size": 23,
     "text": "+",
     "widget": "text"
@@ -388,6 +399,7 @@ citizen: calc
   "label-clear": {
     "align": "center",
     "color": "= $model.keys[\"clear\"].ink",
+    "fill": true,
     "size": 23,
     "text": "= $model.clear_label",
     "widget": "text"
@@ -395,6 +407,7 @@ citizen: calc
   "label-decimal": {
     "align": "center",
     "color": "= $model.keys[\"decimal\"].ink",
+    "fill": true,
     "size": 23,
     "text": ".",
     "widget": "text"
@@ -402,6 +415,7 @@ citizen: calc
   "label-divide": {
     "align": "center",
     "color": "= $model.keys[\"divide\"].ink",
+    "fill": true,
     "size": 23,
     "text": "÷",
     "widget": "text"
@@ -409,13 +423,15 @@ citizen: calc
   "label-equals": {
     "align": "center",
     "color": "= $model.keys[\"equals\"].ink",
+    "fill": true,
     "size": 23,
-    "text": "=",
+    "text": "= \"=\"",
     "widget": "text"
   },
   "label-multiply": {
     "align": "center",
     "color": "= $model.keys[\"multiply\"].ink",
+    "fill": true,
     "size": 23,
     "text": "×",
     "widget": "text"
@@ -423,6 +439,7 @@ citizen: calc
   "label-percent": {
     "align": "center",
     "color": "= $model.keys[\"percent\"].ink",
+    "fill": true,
     "size": 23,
     "text": "%",
     "widget": "text"
@@ -430,6 +447,7 @@ citizen: calc
   "label-sign": {
     "align": "center",
     "color": "= $model.keys[\"sign\"].ink",
+    "fill": true,
     "size": 23,
     "text": "±",
     "widget": "text"
@@ -437,6 +455,7 @@ citizen: calc
   "label-subtract": {
     "align": "center",
     "color": "= $model.keys[\"subtract\"].ink",
+    "fill": true,
     "size": 23,
     "text": "−",
     "widget": "text"
@@ -455,6 +474,7 @@ citizen: calc
       "pending",
       "display"
     ],
+    "fill": true,
     "gap": 8,
     "padding": 16,
     "radius": 12,
@@ -466,6 +486,7 @@ citizen: calc
     "children": [
       "key-0"
     ],
+    "fill": true,
     "grow": 2,
     "padding": 2,
     "radius": 10,
@@ -477,6 +498,7 @@ citizen: calc
     "children": [
       "key-1"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -488,6 +510,7 @@ citizen: calc
     "children": [
       "key-2"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -499,6 +522,7 @@ citizen: calc
     "children": [
       "key-3"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -510,6 +534,7 @@ citizen: calc
     "children": [
       "key-4"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -521,6 +546,7 @@ citizen: calc
     "children": [
       "key-5"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -532,6 +558,7 @@ citizen: calc
     "children": [
       "key-6"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -543,6 +570,7 @@ citizen: calc
     "children": [
       "key-7"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -554,6 +582,7 @@ citizen: calc
     "children": [
       "key-8"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -565,6 +594,7 @@ citizen: calc
     "children": [
       "key-9"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -576,6 +606,7 @@ citizen: calc
     "children": [
       "key-add"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -587,6 +618,7 @@ citizen: calc
     "children": [
       "key-clear"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -598,6 +630,7 @@ citizen: calc
     "children": [
       "key-decimal"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -609,6 +642,7 @@ citizen: calc
     "children": [
       "key-divide"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -620,6 +654,7 @@ citizen: calc
     "children": [
       "key-equals"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -631,6 +666,7 @@ citizen: calc
     "children": [
       "key-multiply"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -642,6 +678,7 @@ citizen: calc
     "children": [
       "key-percent"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -653,6 +690,7 @@ citizen: calc
     "children": [
       "key-sign"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -664,6 +702,7 @@ citizen: calc
     "children": [
       "key-subtract"
     ],
+    "fill": true,
     "grow": 1,
     "padding": 2,
     "radius": 10,
@@ -680,6 +719,7 @@ citizen: calc
       "row4",
       "hint"
     ],
+    "fill": true,
     "gap": 10,
     "padding": 18,
     "widget": "column"
@@ -691,6 +731,7 @@ citizen: calc
       "ringpercent",
       "ringdivide"
     ],
+    "cross_align": "start",
     "fill": true,
     "gap": 8,
     "widget": "row"
@@ -702,6 +743,7 @@ citizen: calc
       "ring9",
       "ringmultiply"
     ],
+    "cross_align": "start",
     "fill": true,
     "gap": 8,
     "widget": "row"
@@ -713,6 +755,7 @@ citizen: calc
       "ring6",
       "ringsubtract"
     ],
+    "cross_align": "start",
     "fill": true,
     "gap": 8,
     "widget": "row"
@@ -724,6 +767,7 @@ citizen: calc
       "ring3",
       "ringadd"
     ],
+    "cross_align": "start",
     "fill": true,
     "gap": 8,
     "widget": "row"
@@ -734,6 +778,7 @@ citizen: calc
       "ringdecimal",
       "ringequals"
     ],
+    "cross_align": "start",
     "fill": true,
     "gap": 8,
     "widget": "row"

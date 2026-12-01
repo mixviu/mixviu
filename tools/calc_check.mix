@@ -14,6 +14,11 @@ if args()==["fmt"] then
   exit(0)
 end
 checked(["cargo","build","--locked","-p","mixd"])
+checked(["cargo","fmt","-p","lib-viu"])
+print("FMT_PATCH_BEGIN")
+print(run_argv_must(["git","diff","--","libraries/viu/tests/calc.rs"]))
+print("FMT_PATCH_END")
+print(run_argv_must(["git","checkout","-q","--","libraries/viu/tests/calc.rs"]))
 for $f in ["app.mix","actions.mix","model.mix","core.mix","core-test.mix","bus-test.mix"] checked(["/opt/mix/bin/mix","lint","apps/calc/"..$f]) end
 checked(["/opt/mix/bin/mix","apps/calc/core-test.mix"])
 checked(["/opt/mix/bin/mix","apps/calc/bus-test.mix"])
