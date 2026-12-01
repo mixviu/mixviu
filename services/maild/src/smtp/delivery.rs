@@ -367,7 +367,8 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
 /// Process all ready queue entries.
 async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<usize> {
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
-    let entries = queue::fetch_ready_for_delivery(&state.db.conn, 50, !state.config.remote_delivery).await?;
+    let entries =
+        queue::fetch_ready_for_delivery(&state.db.conn, 50, !state.config.remote_delivery).await?;
     let mut delivered = 0;
 
     for entry in entries {
@@ -1705,7 +1706,11 @@ mod effective_host_tests {
             .await
             .expect_err("Unicode authoritative domain must never reach MX");
         assert!(is_permanent(&error));
-        assert!(is_permanent(&outbound_policy(&rt, true, "example.org.").await.unwrap_err()));
+        assert!(is_permanent(
+            &outbound_policy(&rt, true, "example.org.")
+                .await
+                .unwrap_err()
+        ));
         outbound_policy(&rt, true, "[192.0.2.1]").await.unwrap();
         assert!(outbound_policy(&rt, false, "[192.0.2.1]").await.is_err());
     }

@@ -215,7 +215,9 @@ pub async fn fetch_ready(conn: &Arc<Mutex<Connection>>, limit: i64) -> Result<Ve
 }
 
 pub(crate) async fn fetch_ready_for_delivery(
-    conn: &Arc<Mutex<Connection>>, limit: i64, local_only: bool,
+    conn: &Arc<Mutex<Connection>>,
+    limit: i64,
+    local_only: bool,
 ) -> Result<Vec<QueueEntry>> {
     let conn = conn.clone();
     tokio::task::spawn_blocking(move || {

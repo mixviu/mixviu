@@ -28,14 +28,14 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
     let db = maild::db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
     db.migrate().await?;
     for _ in 0..60 {
-    queue::enqueue_submission(
-        &db.conn,
-        "",
-        &["remote@example.net".into()],
-        mds::BlobHash([1; 32]),
-        uuid::Uuid::new_v4(),
-    )
-    .await?;
+        queue::enqueue_submission(
+            &db.conn,
+            "",
+            &["remote@example.net".into()],
+            mds::BlobHash([1; 32]),
+            uuid::Uuid::new_v4(),
+        )
+        .await?;
     }
     let local = queue::enqueue_submission(
         &db.conn,
@@ -79,7 +79,8 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await.expect("local retries must not starve behind held remote rows")?;
+    .await
+    .expect("local retries must not starve behind held remote rows")?;
     let rows = queue::list(&db.conn, 100).await?;
     assert_eq!(
         rows.len(),
@@ -91,7 +92,10 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
         "remote switch must hold without consuming attempts"
     );
     assert!(rows[0].last_error.is_none());
-    assert!(rows.iter().all(|row| row.attempts == 0 && row.last_error.is_none()));
+    assert!(
+        rows.iter()
+            .all(|row| row.attempts == 0 && row.last_error.is_none())
+    );
     Ok(())
 }
 
