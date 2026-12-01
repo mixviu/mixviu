@@ -384,12 +384,28 @@ fn a_top_panel_on_the_bottom_edge_is_switched_off_and_reported() {
 #[test]
 fn an_unknown_panel_id_is_dropped_and_reported() {
     let m = with(|d| {
-        d.shell.panels.insert("left".into(), panel("left"));
+        d.shell.panels.insert("unknown".into(), panel("left"));
     });
-    assert!(m.values.keys().all(|k| !k.starts_with("shell.panels.left")));
+    assert!(m.values.keys().all(|k| !k.starts_with("shell.panels.unknown")));
     assert_eq!(m.report.dropped.len(), 1);
     assert_eq!(m.report.dropped[0].code, UNKNOWN_PANEL);
-    assert_eq!(m.report.dropped[0].from, "shell.panels.left");
+    assert_eq!(m.report.dropped[0].from, "shell.panels.unknown");
+}
+
+#[test]
+fn legacy_side_pixels_become_bounded_percentages_and_are_reported() {
+    for side in ["left", "right"] {
+        for (px, pct) in [(1, 5), (96, 5), (440, 23), (960, 50), (2000, 50)] {
+            let m = with(|d| {
+                let mut p = panel(side); p.thickness = px;
+                d.shell.panels.insert(side.into(), p);
+            });
+            let key = format!("shell.panels.{side}.width_pct");
+            assert_eq!(registry::effective(&m.values, &key), Some(json!(pct)));
+            assert!(!m.values.contains_key(&format!("shell.panels.{side}.thickness")));
+            assert!(m.report.changed.iter().any(|e| e.from == format!("shell.panels.{side}.thickness") && e.to.as_deref() == Some(&key) && e.old == json!(px) && e.code == REPLACED));
+        }
+    }
 }
 
 #[test]

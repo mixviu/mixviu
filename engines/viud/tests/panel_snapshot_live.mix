@@ -293,30 +293,30 @@ fn side_percent_case()
   $until=monotonic()+10
   while true
     $props=rpc("shell","shell.props.get")
-    if $props.panels.left.settings_owner=="left" and $props.panels.left.presented_px==512 then break end
-    check(monotonic()<$until,"side percentage did not present at 40% of 1280")
+    if $props.panels.left.settings_owner=="left" and $props.panels.left.presented_px==768 then break end
+    check(monotonic()<$until,"side percentage did not present at 40% of 1920")
     sleep(0.05)
   end
-  check($props.panels.left.requested_px==512,"side requested width differs")
+  check($props.panels.left.requested_px==768,"side requested width differs")
   rpc("shell","shell.panel.order",{edges:{left:["scene-launcher","scene-uninstalled"]}})
   check(deep_eq(rpc("shell","shell.props.get").panels.left.declared,["scene-launcher","scene-uninstalled"]),"side order was not adopted")
   $before=read_file($root.."/profile/desktop.conf.mix")
-  write_file($root.."/panel-output-width","1600")
+  write_file($root.."/panel-output-width","2400")
   $until=monotonic()+10
   while true
     rpc("comp-headless","comp.capture.frame",{output:"headless-0",path:$root.."/width.ppm",format:"ppm"})
     $props=rpc("shell","shell.props.get")
-    if $props.panels.left.presented_px==640 then break end
+    if $props.panels.left.presented_px==960 then break end
     check(monotonic()<$until,"side width stayed fixed after output width changed")
     sleep(0.05)
   end
-  check($props.panels.left.requested_px==640,"resized output request is not a percentage")
+  check($props.panels.left.requested_px==960,"resized output request is not a percentage")
   check(read_file($root.."/profile/desktop.conf.mix")==$before,"output resize wrote settings")
   side_settings({"shell.panels.left.width_pct":5},"side-minimum")
   $until=monotonic()+10
   while true
     $props=rpc("shell","shell.props.get")
-    if $props.panels.left.requested_px==80 and $props.panels.left.presented_px==440 then break end
+    if $props.panels.left.requested_px==120 and $props.panels.left.presented_px==440 then break end
     check(monotonic()<$until,"active page minimum did not widen the 5% request")
     sleep(0.05)
   end
@@ -448,7 +448,8 @@ on snapshot.run async
       $outcome.value = {ok:true}
       return
     end
-    start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
+    $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
+    start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
     if $config.case == "side-percent" then
       side_percent_case()

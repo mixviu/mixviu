@@ -299,7 +299,7 @@ fn shell(b: &mut Builder, shell: &Shell) {
                 &format!("shell.panels.{id}"),
                 json!(panel),
                 UNKNOWN_PANEL,
-                "only the top and bottom panels exist",
+                "only top, bottom, left and right panel records exist",
             );
         }
     }
@@ -354,6 +354,14 @@ fn shell(b: &mut Builder, shell: &Shell) {
         b.set(&format!("{root}.mode"), json!(mode));
         b.set(&format!("{root}.autohide"), json!(autohide));
         let thickness_path = format!("{root}.thickness");
+        if matches!(*id, "left" | "right") {
+            let pct = (f64::from(panel.thickness) / 1920.0 * 100.0).round().clamp(5.0, 50.0) as u32;
+            let width_path = format!("{root}.width_pct");
+            b.changed(&thickness_path, json!(panel.thickness), Some(&width_path), REPLACED,
+                format!("legacy pixel width converted to {pct}% using a 1920 px reference, bounded to 5..50"));
+            b.set(&width_path, json!(pct));
+            continue;
+        }
         let snapped = registry::snap_panel_thickness(panel.thickness);
         if snapped != panel.thickness {
             b.changed(
