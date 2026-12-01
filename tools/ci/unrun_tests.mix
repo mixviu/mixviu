@@ -118,8 +118,10 @@ fn selectors($file, $source, $rules)
   $unknown = []
   for $raw in glob_calls($clean)
     $call = re_replace($raw, '\s+', "")
-    if not contains($call, ".mix") then continue end
     if not (contains($call, "_test.mix") or contains($call, "-test.mix") or contains($call, "tests/")) then continue end
+    -- A tests/* selector also includes Mix files. An explicit non-Mix
+    -- suffix (tests/fixtures/*.txt, for example) cannot select a candidate.
+    if not contains($call, ".mix") and re_match($call, 'tests/[^"\x27]*\.[a-zA-Z0-9]+["\x27]') then continue end
     $known = false
     for $rule in $rules
       if $rule.source == $file and $call == re_replace($rule.expression, '\s+', "") then $known = true end
@@ -140,7 +142,11 @@ fn closure($seeds, $sources, $files, $rules)
     if contains($seen, $file) then continue end
     push($seen, $file)
     if not has_key($sources, $file) or ends_with($file, ".conf.mix") or starts_with($file, "tools/ci/unrun_tests") then continue end
-    $errors = concat($errors, selectors($file, $sources[$file], $rules))
+    -- Parity applies to CI scripts and declared test runners, not arbitrary
+    -- helper/test code that enumerates its own fixture directories.
+    if contains(map($rules, fn($r) = $r.source), $file) then
+      $errors = concat($errors, selectors($file, $sources[$file], $rules))
+    end
     for $ref in references($file, $sources[$file], $files)
       if not contains($covered, $ref) then
         push($covered, $ref)

@@ -29,6 +29,8 @@ catch $message
 end
 verify($changed, "removed or changed declared selector fails")
 verify(len($u.selectors("ci", 'glob("extra/tests/*.mix")', $rules)) == 1, "new tests directory glob fails")
+verify(len($u.selectors("ci", 'glob("extra/tests/*")', $rules)) == 1, "tests directory wildcard includes Mix candidates")
+verify(len($u.selectors("ci", 'glob("tests/fs_fixtures/*.txt")', $rules)) == 0, "explicit non-Mix fixture suffix ignored")
 verify(len($u.selectors("ci", 'glob("extra/*_test.mix")', $rules)) == 1, "new underscore selector fails")
 verify(len($u.selectors("ci", 'glob("extra/*-test.mix")', $rules)) == 1, "new hyphen selector fails")
 verify(len($u.selectors("ci", $rules[0].expression .. '; glob("extra/*-test.mix")', $rules)) == 1, "second call cannot hide behind declared call")
