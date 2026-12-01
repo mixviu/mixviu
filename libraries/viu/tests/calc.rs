@@ -64,6 +64,9 @@ mod native_bus {
         });
         settle(host, |_| task.is_finished());
         let (rc, body, _) = rt.block_on(task).unwrap().unwrap();
+        if rc != 0 {
+            eprintln!("CALC_BUS_REFUSAL rc={rc} body={body}");
+        }
         (rc, serde_json::from_str(&body).unwrap())
     }
 
@@ -114,17 +117,13 @@ mod native_bus {
             call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
             "0"
         );
-        assert_eq!(
-            call(
-                &mut host,
-                &rt,
-                &client,
-                "calc.ui.click",
-                json!({"id":"key-7"})
-            )
-            .0,
-            0
-        );
+        let state = host.state();
+        let rect = &state["geometry"]["key-7"];
+        let x = (rect["min"][0].as_f64().unwrap() + rect["max"][0].as_f64().unwrap()) / 2.;
+        let y = (rect["min"][1].as_f64().unwrap() + rect["max"][1].as_f64().unwrap()) / 2.;
+        for action in ["press", "release"] {
+            assert_eq!(call(&mut host, &rt, &client, "calc.ui.pointer", json!({"action":action,"x":x,"y":y})).0, 0);
+        }
         settle(&mut host, |h| h.state()["model"]["display"] == "7");
         for (key, display) in [
             ("Enter", "7"),
@@ -264,7 +263,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
         viu::appearance::install(&ctx);
         viu::appearance::local_mode(&ctx, mode).unwrap();
         for _ in 0..3 {
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -275,7 +274,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
                 |ui| {
                     view.show(ui);
                 },
-            );
+            ).drop_without_applying_deltas();
         }
         for id in ["key-0", "key-7", "key-equals", "display"] {
             assert!(view.geometry.contains_key(id), "missing {id}");
@@ -285,7 +284,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
         assert!(view.geometry["key-equals"].bottom() <= 520.);
         let position = view.geometry["key-7"].center();
         let mut events = Vec::new();
-        let _ = ctx.run_ui(
+        ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -305,7 +304,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
             |ui| {
                 events.extend(view.show(ui));
             },
-        );
+        ).drop_without_applying_deltas();
         assert!(
             events
                 .iter()
