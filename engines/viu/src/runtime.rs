@@ -719,23 +719,32 @@ struct PanelPublish {
 }
 impl PanelPublish {
     fn new() -> Self {
-        Self { retry: None, delay: Duration::from_secs(1) }
+        Self {
+            retry: None,
+            delay: Duration::from_secs(1),
+        }
     }
 
     async fn attempt<F, R>(&mut self, state: &Shared, service: &str, publish: F)
     where
         F: FnOnce(Value) -> R,
-        R: std::future::Future<Output = Result<(i32, String), String>>,
+        R: std::future::Future<Output = Result<(u8, String), String>>,
     {
         // Mutations keep pending set, but cannot bypass a failed publish's deadline.
-        if self.retry.is_some_and(|at| Instant::now() < at) { return; }
+        if self.retry.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
         let notice = {
             let mut shared = state.lock().unwrap();
             if std::mem::take(&mut shared.panel_pending) {
                 Some(shared.resolve_output(None).map(|id| shared.panel_snapshot(&id)).unwrap_or_else(|| json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}})))
-            } else { None }
+            } else {
+                None
+            }
         };
-        let Some(notice) = notice else { return; };
+        let Some(notice) = notice else {
+            return;
+        };
         let failure = match publish(notice).await {
             Ok((0, _)) => None,
             Ok((rc, body)) => Some(format!("rc={rc}: {body}")),
@@ -788,25 +797,51 @@ mod baseline_tests {
         // Frequent mutations/wakes must not bypass the publish deadline.
         while start.elapsed() < Duration::from_millis(2300) {
             state.lock().unwrap().panel_pending = true;
-            publisher.attempt(&state, "shell", |_| {
-                attempts.push(Instant::now());
-                std::future::ready(Ok((10, "busy".into())))
-            }).await;
-            assert!(attempts.len() <= 2, "panel publish backoff must bound repeated refusals");
+            publisher
+                .attempt(&state, "shell", |_| {
+                    attempts.push(Instant::now());
+                    std::future::ready(Ok((10, "busy".into())))
+                })
+                .await;
+            assert!(
+                attempts.len() <= 2,
+                "panel publish backoff must bound repeated refusals"
+            );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(attempts.len(), 2, "initial attempt and one one-second retry");
+        assert_eq!(
+            attempts.len(),
+            2,
+            "initial attempt and one one-second retry"
+        );
         assert!(attempts[1].duration_since(attempts[0]) >= Duration::from_secs(1));
         assert!(state.lock().unwrap().panel_pending);
         tokio::time::sleep_until(publisher.retry.unwrap().into()).await;
-        publisher.attempt(&state, "shell", |_| std::future::ready(Ok((0, "ok".into())))).await;
-        assert!(!state.lock().unwrap().panel_pending, "first success must clear pending work");
+        publisher
+            .attempt(&state, "shell", |_| {
+                std::future::ready(Ok((0, "ok".into())))
+            })
+            .await;
+        assert!(
+            !state.lock().unwrap().panel_pending,
+            "first success must clear pending work"
+        );
         assert!(publisher.retry.is_none());
         // A later failure starts again at one second, not the previous four.
         state.lock().unwrap().panel_pending = true;
-        publisher.attempt(&state, "shell", |_| std::future::ready(Ok((10, "busy".into())))).await;
-        let remaining = publisher.retry.unwrap().saturating_duration_since(Instant::now());
-        assert!(remaining <= Duration::from_secs(1) && remaining > Duration::from_millis(800), "success must reset publish backoff");
+        publisher
+            .attempt(&state, "shell", |_| {
+                std::future::ready(Ok((10, "busy".into())))
+            })
+            .await;
+        let remaining = publisher
+            .retry
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining <= Duration::from_secs(1) && remaining > Duration::from_millis(800),
+            "success must reset publish backoff"
+        );
         let mut delay = Duration::from_secs(30);
         let _ = comp_retry_after(&mut delay);
         assert_eq!(delay, Duration::from_secs(30));
@@ -931,21 +966,23 @@ async fn worker_connected(
     #[cfg(test)]
     let mut outgoing_checkpoints: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
     loop {
-        panel_publish.attempt(&state, &service, |notice| {
-            let client = &client;
-            let service = &service;
-            async move {
-            let mut headers = BTreeMap::new();
-            headers.insert("name".into(), format!("{service}.panel.changed"));
-            headers.insert("retain".into(), "false".into());
-            let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
-            client
-                .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
-                .await
-                .map(|(rc, body, _)| (rc, body))
-                .map_err(|error| error.to_string())
-            }
-        }).await;
+        panel_publish
+            .attempt(&state, &service, |notice| {
+                let client = &client;
+                let service = &service;
+                async move {
+                    let mut headers = BTreeMap::new();
+                    headers.insert("name".into(), format!("{service}.panel.changed"));
+                    headers.insert("retain".into(), "false".into());
+                    let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
+                    client
+                        .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
+                        .await
+                        .map(|(rc, body, _)| (rc, body))
+                        .map_err(|error| error.to_string())
+                }
+            })
+            .await;
         // This samples the Bus epoch coherently, not settingsd availability.
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
