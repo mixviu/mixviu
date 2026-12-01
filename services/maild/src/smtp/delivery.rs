@@ -1676,7 +1676,9 @@ mod effective_host_tests {
     async fn lane_c_outbound_policy() {
         let rt = build_runtime();
         seed(&rt, "example.org", |_| {}).await;
-        let error = outbound_policy(&rt, true, "EXAMPLE.ORG").await.unwrap_err();
+        let error = outbound_policy(&rt, true, "EXAMPLE.ORG")
+            .await
+            .expect_err("authoritative recipients must never reach MX");
         assert!(
             is_permanent(&error),
             "authoritative recipients must never reach MX"
@@ -1685,7 +1687,7 @@ mod effective_host_tests {
         outbound_policy(&rt, true, "example.net").await.unwrap();
         let error = outbound_policy(&rt, false, "example.net")
             .await
-            .unwrap_err();
+            .expect_err("remote delivery switch must refuse outbound delivery");
         assert!(error.to_string().contains("Remote delivery disabled"));
         assert!(!is_permanent(&error));
         let (rt, faulty) = build_runtime_with_faulty();

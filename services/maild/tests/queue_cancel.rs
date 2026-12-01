@@ -25,13 +25,16 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
     assert!(queue::cancel(&db.conn, id, "operator").await.is_err());
     assert_eq!(queue::pending(&db.conn, id).await?.len(), 1);
     assert_eq!(queue::fetch_ready(&db.conn, 50).await?.len(), 1);
-    db.conn.lock().unwrap().execute_batch("DROP TRIGGER refuse_cancel")?;
+    db.conn
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER refuse_cancel")?;
     assert!(queue::cancel(&db.conn, id, "operator").await?);
-    assert!(!queue::cancel(&db.conn, id, "operator").await?);
     assert!(
         queue::fetch_ready(&db.conn, 50).await?.is_empty(),
         "cancelled mail must never be sent"
     );
+    assert!(!queue::cancel(&db.conn, id, "operator").await?);
     assert!(queue::pending(&db.conn, id).await?.is_empty());
     let conn = db.conn.lock().unwrap();
     let audit: (i64, String, String) = conn.query_row(
