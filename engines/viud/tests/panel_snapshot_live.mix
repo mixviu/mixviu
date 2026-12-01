@@ -91,9 +91,19 @@ fn output_context_case()
   $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Context, width: 1280, on_click: 'context.received'}\n```\n"
   rpc("shell", "shell.scene.load", {source:$source,output:$default})
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"docked",output:$default})
+  $until = monotonic() + 10
+  $panel = nil
+  while $panel == nil
+    check(monotonic() < $until, "context panel did not map")
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    for each $s in values($surfaces)
+      if $s.role == "layer" and $s.mapped == true and $s.output == $default and $s.width == 1280 then $panel = $s end
+    end
+    sleep(0.025)
+  end
   $until = monotonic() + 5
   while $context_event.value == nil and monotonic() < $until
-    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$default,x:640,y:700})
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$default,x:$panel.x + 640,y:$panel.y + $panel.height / 2})
     rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
     sleep(0.1)
   end
