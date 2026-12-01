@@ -142,18 +142,18 @@ mod tests {
             (Some(Edge::Left), Panel(Edge::Right), Release),
             (Some(Edge::Left), Release, Release),
         ] {
-                let mut focus = KeyboardFocus {
-                    current,
-                    directive,
-                    ..KeyboardFocus::default()
-                };
-                assert_eq!(
-                    focus.release_directive(),
-                    expected,
-                    "{current:?}/{directive:?}"
-                );
-                focus.release();
-                assert_eq!(focus.directive(), expected);
+            let mut focus = KeyboardFocus {
+                current,
+                directive,
+                ..KeyboardFocus::default()
+            };
+            assert_eq!(
+                focus.release_directive(),
+                expected,
+                "{current:?}/{directive:?}"
+            );
+            focus.release();
+            assert_eq!(focus.directive(), expected);
         }
     }
 
@@ -195,17 +195,17 @@ mod tests {
             (right, left, [F, l, F, R]),
             (right, right, [F, l, r, R]),
         ] {
-                for (directive, expected) in [F, l, r, R].into_iter().zip(expected) {
-                    let mut focus = KeyboardFocus {
-                        current: previous,
-                        directive,
-                        ..KeyboardFocus::default()
-                    };
-                    assert_eq!(focus.observe(next), previous != next);
-                    assert_eq!(focus.current(), next);
-                    assert!(focus.reported());
-                    assert_eq!(focus.directive(), expected);
-                }
+            for (directive, expected) in [F, l, r, R].into_iter().zip(expected) {
+                let mut focus = KeyboardFocus {
+                    current: previous,
+                    directive,
+                    ..KeyboardFocus::default()
+                };
+                assert_eq!(focus.observe(next), previous != next);
+                assert_eq!(focus.current(), next);
+                assert!(focus.reported());
+                assert_eq!(focus.directive(), expected);
+            }
         }
     }
 

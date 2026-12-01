@@ -861,7 +861,9 @@ impl ShellModel {
         // Escape/cycle cancellation retains the original grant deadline.
         // Hosts without membership reports must regain ordinary click focus.
         if self.focus.directive() == FocusDirective::Release
-            && self.focus_grant_deadline.is_some_and(|deadline| deadline <= at)
+            && self
+                .focus_grant_deadline
+                .is_some_and(|deadline| deadline <= at)
         {
             self.focus.expire_request();
             self.focus_grant_deadline = None;
@@ -969,10 +971,17 @@ mod keyboard_tests {
             Duration::ZERO,
             Duration::from_millis(800),
             Duration::from_millis(200),
-        ).unwrap();
+        )
+        .unwrap();
         model.set_carousel(Edge::Left, Carousel::new(["launcher"]).unwrap());
-        let input = if pinned { PanelInput::Pin } else { PanelInput::Reveal };
-        model.panel_input(Edge::Left, Duration::ZERO, input).unwrap();
+        let input = if pinned {
+            PanelInput::Pin
+        } else {
+            PanelInput::Reveal
+        };
+        model
+            .panel_input(Edge::Left, Duration::ZERO, input)
+            .unwrap();
         model.request_keyboard_focus(Edge::Left, Duration::ZERO);
         assert_eq!(model.focus_directive(), FocusDirective::Panel(Edge::Left));
         model
@@ -986,7 +995,10 @@ mod keyboard_tests {
         assert_eq!(model.focus_directive(), FocusDirective::Release);
         model.escape(Duration::ZERO).unwrap();
         assert_eq!(model.focus_directive(), FocusDirective::Release);
-        assert_eq!(model.cycle_keyboard_focus(Duration::ZERO), FocusStop::Application);
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Application
+        );
         assert_eq!(model.focus_directive(), FocusDirective::Release);
         model.keyboard_focus_observed(Some(Edge::Left));
         assert_eq!(model.focus_directive(), FocusDirective::Release);
@@ -995,7 +1007,10 @@ mod keyboard_tests {
 
         // Application can also be the first cancellation of a pending grant.
         let mut model = pending(true);
-        assert_eq!(model.cycle_keyboard_focus(Duration::ZERO), FocusStop::Application);
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Application
+        );
         assert_eq!(model.focus_directive(), FocusDirective::Release);
         model.escape(Duration::ZERO).unwrap();
         assert_eq!(model.focus_directive(), FocusDirective::Release);
@@ -1009,7 +1024,9 @@ mod keyboard_tests {
         model.escape(escape_at).unwrap();
         assert!(!model.focus.reported());
         assert_eq!(model.next_deadline(), Some(FOCUS_GRANT_TIMEOUT));
-        model.tick(FOCUS_GRANT_TIMEOUT - Duration::from_nanos(1)).unwrap();
+        model
+            .tick(FOCUS_GRANT_TIMEOUT - Duration::from_nanos(1))
+            .unwrap();
         assert_eq!(model.focus_directive(), FocusDirective::Release);
         model.tick(FOCUS_GRANT_TIMEOUT).unwrap();
         assert_eq!(model.focus_directive(), FocusDirective::Follow);
