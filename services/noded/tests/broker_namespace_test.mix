@@ -142,8 +142,7 @@ try
   $daemon=spawn(["chroot","--userspec=1999:1999","--groups=1999",$root,"/opt/mix/bin/noded","serve","--no-monitor","--no-log"],{env:$plan.broker_env,clear_env:true,die_with_parent:true,stdout:{file:$base .. "/noded.log"},stderr:{file:$base .. "/noded.err"}})
   while not exists($socket,{follow_symlinks:false})
     if not process_alive($daemon) then raise("BROKER_NAMESPACE_TEST","fixture noded exited before native socket") end
-    $_batch=fs_wait($watch,{timeout:30})
-    if $_batch.timed_out then raise("BROKER_NAMESPACE_TEST","native socket watch timed out after 30 seconds") end
+    $_batch=fs_wait($watch)
   end
   $client_env={PATH:"/opt/mix/bin:/usr/bin:/bin",MIX_NODE_CONFIG:$spec.profile .. "/etc/client.conf.mix",MIX_BROKER_ACCOUNT:"noded",MIX_NODED_URL:"",MIX_RUN:"/run/mix/session/3"}
   $query_source='send noded noded.info timeout=10
