@@ -355,7 +355,9 @@ fn shell(b: &mut Builder, shell: &Shell) {
         b.set(&format!("{root}.autohide"), json!(autohide));
         let thickness_path = format!("{root}.thickness");
         if matches!(*id, "left" | "right") {
-            let pct = (f64::from(panel.thickness) / 1920.0 * 100.0).round().clamp(5.0, 50.0) as u32;
+            let pct = (f64::from(panel.thickness) / 1920.0 * 100.0)
+                .round()
+                .clamp(5.0, 50.0) as u32;
             let width_path = format!("{root}.width_pct");
             b.changed(&thickness_path, json!(panel.thickness), Some(&width_path), REPLACED,
                 format!("legacy pixel width converted to {pct}% using a 1920 px reference, bounded to 5..50"));
