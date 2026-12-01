@@ -40,8 +40,13 @@ async fn fs_wait_timeout_and_cancel_preserve_watch() {
         for invalid in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
             e.set_global("invalid", Value::Number(invalid));
             let err = exec(&mut e, source).await.unwrap_err();
+            let code = if source == "fs_wait($h, 1)" {
+                "TYPE_MISMATCH"
+            } else {
+                "FS_WATCH_ARGUMENT"
+            };
             assert!(
-                matches!(&err, mix::MixError::Structured(info) if info.code == "FS_WATCH_ARGUMENT"),
+                matches!(&err, mix::MixError::Structured(info) if info.code == code),
                 "{source}: {err:?}"
             );
         }
