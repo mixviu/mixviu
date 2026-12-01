@@ -340,7 +340,8 @@ impl LayerProgram for Program {
             }
         }
         for message in messages {
-            if let Some((service, command, body)) = view::event_of(&message) {
+            if let Some((service, command, mut body)) = view::event_of(&message) {
+                stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
                     .send
                     .send(Outgoing::Fire(service.into(), command.into(), body));
@@ -1325,6 +1326,13 @@ fn dispatch(
     }
     result
 }
+// SurfaceInfo names the Wayland output; behaviours receive the stable Bus key.
+fn stamp_output(body: &mut Value, state: &State, output: &str) {
+    if let Some(key) = state.resolve_output(Some(output)) {
+        body["output"] = json!(key);
+    }
+}
+
 fn dispatch_inner(
     shared: &mut State,
     service: &str,
@@ -1341,6 +1349,9 @@ fn dispatch_inner(
         );
     }
     let resolved = shared.resolve_output(args["output"].as_str());
+    if args.get("output").is_some() && resolved.is_none() {
+        return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+    }
     let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
     // identify that same output by its Wayland name.

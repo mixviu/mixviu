@@ -40,17 +40,61 @@ write_file($root .. "/managed.pid", to_string(pid()))
 $notices = []
 $outcome = {value:nil}
 $closing = false
+$context_event = {value:nil}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
 $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
   WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
   SCENES_TEMPLATES:$repo .. "/share/scenes",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0"})
+if $config.case == "output-context" then
+  write_file($root .. "/two-outputs", "fixture")
+  $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
+end
 chmod($root, 0o700)
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
 $_deadline = timer_once(90, "deadline")
 
 fn check($ok, $why)
   if not $ok then raise("PANEL_LIVE", $why) end
+end
+
+on context.received
+  $context_event.value = $event.args
+  reply(0, "{}")
+end
+
+fn output_context_case()
+  $until = monotonic() + 5
+  $outputs = {}
+  while len(keys($outputs)) != 2
+    check(monotonic() < $until, "two headless outputs unavailable")
+    $outputs = rpc("comp-headless", "comp.props.get", {path:"outputs"})
+    sleep(0.025)
+  end
+  $default = nil
+  $second = nil
+  for each $key in keys($outputs)
+    if $outputs[$key].default == true then $default = $key else $second = $key end
+  end
+  check($default != nil and $second != nil, "missing default/second output")
+  $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, text: Context, on_click: context.received}\n```\n"
+  rpc("shell", "shell.scene.load", {source:$source,output:$default})
+  rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"docked",output:$default})
+  $until = monotonic() + 5
+  while $context_event.value == nil and monotonic() < $until
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$default,x:640,y:700})
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",action:"click"})
+    sleep(0.1)
+  end
+  -- Negative control: removing the host stamp must fail this assertion.
+  check(($context_event.value ?? {}).output == $default, "event output key did not arrive in behaviour")
+  $forwarded = rpc("shell", "shell.props.get", {output:$context_event.value.output})
+  check($forwarded.output == $default, "behaviour failed to pass output on")
+  $empty = rpc("shell", "shell.props.get", {output:$second})
+  check(all(values($empty.panels), fn($p) = len($p.pages) == 0 and not $p.visible), "second output has content")
+  send shell shell.panel.mode body=json_encode({output:"o_missing",edge:"bottom",mode:"pinned"}) timeout=3
+  check($rc == 10 and json_parse($result).error_code == "OUTPUT_NOT_READY", "unknown furniture output was accepted")
+  print("OUTPUT_CONTEXT_ARRIVED_AND_FORWARDED " .. $default)
 end
 fn start_child($name, $argv)
   global $children
@@ -406,6 +450,11 @@ on snapshot.run async
     end
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
+    if $config.case == "output-context" then
+      output_context_case()
+      $outcome.value = {ok:true}
+      return
+    end
     if $config.case == "restart" then
       ready("shell", "shell.props.get")
       native_restart()

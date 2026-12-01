@@ -99,7 +99,8 @@ impl LayerProgram for ToastProgram {
             }
         }
         for message in messages {
-            if let Some((to, command, body)) = view::event_of(&message) {
+            if let Some((to, command, mut body)) = view::event_of(&message) {
+                stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
                     .send
                     .send(Outgoing::Fire(to.into(), command.into(), body));

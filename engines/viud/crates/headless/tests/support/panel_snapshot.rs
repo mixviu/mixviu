@@ -169,6 +169,11 @@ impl Drop for Harness {
 }
 
 #[test]
+fn furniture_events_carry_output_context() {
+    run_case("output-context");
+}
+
+#[test]
 fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     run_case("normal");
 }

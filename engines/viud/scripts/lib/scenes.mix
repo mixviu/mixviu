@@ -3222,7 +3222,8 @@ fn request($s, $command, $args)
       end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
       -- Snapshot before saving the page/mode we will later restore.
-      $snapshot = panel_read($s, "shell.props.get", $s.panel_output == nil ? {} : {output:$s.panel_output})
+      $output = $args.output ?? $s.panel_output
+      $snapshot = panel_read($s, "shell.props.get", $output == nil ? {} : {output:$output})
       $s = accept_panel_snapshot($s, $snapshot)
       -- Only an explicit command retries a settled failed popup attempt.
       for each $edge in keys($s.desired.recovery)

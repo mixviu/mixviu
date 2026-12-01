@@ -911,7 +911,7 @@ check(fence($panel_source).st_vol.on_click == "volume", "the panel's volume butt
 check($models.panel({open: {volume: true}}, {}, 0).volume.background != nil and $models.panel({}, {}, 0).volume.background == nil, "the volume button tints while its popup is open")
 $panel_behaviour = read_file($root .. "/share/scenes/panel/behaviour.mix")
 check(not contains($panel_behaviour, "on vol_mute") and not contains($panel_behaviour, "wpctl\", \"set-mute"), "the panel's mute-only handler is gone: the popup owns mute")
-check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\")"), "the panel toggles the volume popup through the loader")
+check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\", $event)"), "the panel toggles the volume popup through the loader")
 
 -- pactl -f json, trimmed: two sinks (one muted above 100 %), a monitor and
 -- two inputs, two streams (one named only by node.name).
