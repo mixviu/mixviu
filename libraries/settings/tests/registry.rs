@@ -11,15 +11,36 @@ const GOLDEN: &str = include_str!("registry_describe.golden");
 fn page_order_is_bounded_unique_and_retains_uninstalled_identifiers() {
     use serde_json::json;
     use settings::registry::{Values, apply};
-    for pages in [json!(["bad page"]), json!([""]), json!(vec!["page"; 33]), json!(["same", "same"])] {
-        assert!(apply(&Values::new(), &Values::from([("shell.panels.bottom.pages".into(), pages)]), &[]).is_err());
+    for pages in [
+        json!(["bad page"]),
+        json!([""]),
+        json!(vec!["page"; 33]),
+        json!(["same", "same"]),
+    ] {
+        assert!(
+            apply(
+                &Values::new(),
+                &Values::from([("shell.panels.bottom.pages".into(), pages)]),
+                &[]
+            )
+            .is_err()
+        );
     }
     let values = Values::from([
-        ("shell.panels.top.pages".into(), json!(["scene-uninstalled"])),
-        ("shell.panels.bottom.pages".into(), json!(["scene-uninstalled"])),
+        (
+            "shell.panels.top.pages".into(),
+            json!(["scene-uninstalled"]),
+        ),
+        (
+            "shell.panels.bottom.pages".into(),
+            json!(["scene-uninstalled"]),
+        ),
     ]);
     assert!(apply(&Values::new(), &values, &[]).is_err());
-    let values = Values::from([("shell.panels.bottom.pages".into(), json!(["scene-uninstalled", "settings.appearance"]))]);
+    let values = Values::from([(
+        "shell.panels.bottom.pages".into(),
+        json!(["scene-uninstalled", "settings.appearance"]),
+    )]);
     assert_eq!(apply(&Values::new(), &values, &[]).unwrap(), values);
 }
 

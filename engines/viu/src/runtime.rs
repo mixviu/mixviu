@@ -950,12 +950,12 @@ async fn worker_connected(
                         }
                     }
                     shared.preferences = preferences;
+                    shared.settings_snapshot = Some(update.snapshot().clone());
                 }
                 shared.look = Some(Arc::new(look));
                 shared.look_revision += 1;
                 shared.panel_preferences = serde_json::to_value(&update.snapshot().values)
                     .expect("accepted preference values");
-                shared.settings_snapshot = Some(update.snapshot().clone());
                 shared.observe_panels();
                 shared.wake();
                 consumer.acknowledge(&update);

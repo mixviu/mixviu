@@ -307,7 +307,7 @@ fn the_counts_match_the_design() {
         ("wallpaper", (13, 0)),
         ("appearance", (27, 0)),
         ("window", (22, 0)),
-        ("shell", (13, 0)),
+        ("shell", (14, 0)),
         ("workspaces", (4, 0)),
         ("displays", (7, 0)),
         ("sound", (9, 7)),

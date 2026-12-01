@@ -513,7 +513,8 @@ offers `settings_revision` (a decimal string, null before settings bootstrap).
 Arrange submits this as optional `expected_revision`; other callers default
 to the host's current settings snapshot. A stale write returns rc 10 with
 `status` and `error_code` both `conflict`; refresh and retry explicitly.
-The legacy and default editors share this Arrange path. Changes publish
+The legacy editor and standalone editor adapter share this Arrange path; the
+standalone editor UI is absent from this tree. Changes publish
 `shell.panel.changed`, and settingsd restores the order after a host restart.
 
 The field and semantic reference is

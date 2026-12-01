@@ -156,10 +156,19 @@ fn run_case(case: &str) {
     if case == "order" {
         // Historical top ownership is readable although its old control keys
         // are retired. Only the new pages key is writable on that record.
-        let binding = settings::Binding { instance: "page-order".into(), profile: "default".into() };
-        let _seed = settingsd::store::Store::create(&root.path().join("profile"), binding, settings::registry::Values::from([
-            ("shell.panels.top.enabled".into(), serde_json::json!(true)),
-        ])).unwrap();
+        let binding = settings::Binding {
+            instance: "page-order".into(),
+            profile: "default".into(),
+        };
+        let _seed = settingsd::store::Store::create(
+            &root.path().join("profile"),
+            binding,
+            settings::registry::Values::from([(
+                "shell.panels.top.enabled".into(),
+                serde_json::json!(true),
+            )]),
+        )
+        .unwrap();
     }
     let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
     let viud =
