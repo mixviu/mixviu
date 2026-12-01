@@ -2277,6 +2277,9 @@ async fn create_from_blob(
     use mail_parser::MessageParser;
 
     let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
+    if entry.get("blobId").is_some() && blob_id_str.is_none() {
+        anyhow::bail!("invalidProperties: blobId must be an Id");
+    }
     let mailbox_ids_obj = entry
         .get("mailboxIds")
         .and_then(|v| v.as_object())
