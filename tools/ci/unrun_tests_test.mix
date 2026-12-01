@@ -4,6 +4,14 @@ fn verify($ok, $name)
   if not $ok then raise("UNRUN_TEST", $name) end
   print("PASS " .. $name)
 end
+fn rejected_pattern($callback)
+  try
+    $callback()
+  catch $message, $error
+    return $error.code == "UNRUN_PATTERN"
+  end
+  return false
+end
 $path = "spec/tests/one_test.mix"
 $files = [$path, "spec/tests/two_test.mix", "spec/Cargo.toml"]
 $entry = {path:$path, reason:"not selected", todo:"TODO#one"}
@@ -11,6 +19,8 @@ verify(len($u.audit([$path], [], $files, [])) == 1, "uncovered unlisted fails")
 verify(len($u.audit([$path], [$path], $files, [$entry])) == 1, "covered debt fails")
 verify(len($u.audit([], [], [], [$entry])) == 1, "missing debt fails")
 verify(len($u.audit([$path], [], $files, [$entry])) == 0, "known debt passes")
+$padding = {path:"spec/Cargo.toml",reason:"padding",todo:"TODO#padding"}
+verify(contains(join($u.audit([], [], $files, [$padding], 1), "\n"), "non-candidate debt:"), "non-candidate debt cannot pad the pin")
 verify(deep_eq($u.references("spec/runner.mix", 'run_argv(["mix", "spec/tests/one_test.mix"])', $files), [$path]), "literal coverage")
 verify(deep_eq($u.references($path, 'run_argv(["mix", "two_test.mix"])', $files), ["spec/tests/two_test.mix"]), "transitive relative coverage")
 $graph = $u.closure([$path], {"spec/tests/one_test.mix": 'run_argv(["mix", "two_test.mix"])', "spec/tests/two_test.mix": 'run_argv(["mix", "one_test.mix"])'}, $files, [])
@@ -66,9 +76,12 @@ for $comment in ['// "one_test.mix"', 'let x = 1; // "one_test.mix"', '/* "one_t
   verify(len($u.references("spec/tests/check.rs", $comment, $files)) == 0, "Rust comment cannot cover: " .. $comment)
 end
 for $comment in ["// #[test]\n", "let x = 1; // #[test]\n", "/* #[test] */\n"]
-  verify(not $u.rust_test_source("spec/src/helper.rs", $comment .. 'let x = "one_test.mix";'), "commented Rust marker is not a seed")
+  verify(not $u.rust_test_source($comment .. 'let x = "one_test.mix";'), "commented Rust marker is not a seed")
 end
-verify($u.rust_test_source("spec/src/check.rs", "#[test]\nfn check() {}"), "real Rust marker is a seed")
+verify($u.rust_test_source("#[test]\nfn check() {}"), "real Rust marker is a seed")
+for $literal in ['"#[test]"', 'r#"#[test] /* */"#', 'br##"#[test]"##', '\'#\'; \'[\'; \'t\'; \'e\'; \'s\'; \'t\'; \']\'']
+  verify(not $u.rust_test_source('const MARKER: &str = ' .. $literal .. ';'), "Rust literal is not a test marker: " .. $literal)
+end
 verify(contains($u.strip_comments("let x: &'static str = \"// keep\"; /* remove */", true), '"// keep"'), "Rust lifetime and quoted comment preserved")
 verify(contains($u.strip_comments('let x = r#"/* keep */ // keep"#; // remove', true), 'r#"/* keep */ // keep"#'), "Rust raw string comment text preserved")
 $escaped = $u.strip_comments('let s = "a\"//keep"; // remove', true)
@@ -85,6 +98,38 @@ verify(not contains($graph.covered, $path), "uninvoked debt script never seeds c
 $sources["tools/ci.mix"] = 'run_step(["mix", "tools/ci/debt_test.mix"])'
 $graph = $u.closure($u.coverage_roots($sources), $sources, concat($files,["tools/ci.mix","tools/ci/debt_test.mix"]), [])
 verify(contains($graph.covered, $path), "invoked CI script follows the same closure")
+
+$rust_sources = {"tools/ci.mix":"print(1)", "spec/tests/helper.rs":'"spec/tests/one_test.mix"', "spec/tests/real.rs":'"spec/tests/two_test.mix"', "spec/src/lib.rs":'const MARKER: &str = "#[test]"; "spec/tests/one_test.mix"', "spec/tests/one_test.mix":"print(1)", "spec/tests/two_test.mix":"print(1)"}
+$package = {id:"spec", name:"spec", features:{}, targets:[{kind:["test"],test:true,src_path:"/repo/spec/tests/real.rs"},{kind:["lib"],test:true,src_path:"/repo/spec/src/lib.rs"}]}
+$metadata = {workspace_root:"/repo",workspace_members:["spec"],packages:[$package]}
+$roots = $u.coverage_roots($rust_sources, $metadata)
+$graph = $u.closure($roots, $rust_sources, concat($files,keys($rust_sources)), [])
+verify(not contains($roots,"spec/tests/helper.rs") and not contains($graph.covered,$path), "non-target tests helper never seeds coverage")
+verify(not contains($roots,"spec/src/lib.rs"), "string marker cannot seed a Cargo lib target")
+verify(contains($graph.covered,"spec/tests/two_test.mix"), "real integration target seeds coverage")
+$rust_sources["spec/src/lib.rs"] = "mod checks;\nmod nested;\nmod absent;\n#[path = \"../tests/helper.rs\"]\nmod support;"
+$rust_sources["spec/src/checks.rs"] = "#[test]\nfn actual() {}"
+$rust_sources["spec/src/nested/mod.rs"] = "mod deeper;"
+$rust_sources["spec/src/nested/deeper.rs"] = '"spec/tests/two_test.mix"'
+$roots = $u.coverage_roots($rust_sources, $metadata)
+verify(contains($roots,"spec/src/lib.rs") and contains($roots,"spec/src/checks.rs"), "lib target follows direct mod with a real test")
+verify(contains($roots,"spec/src/nested/mod.rs") and not contains($roots,"spec/src/nested/deeper.rs"), "one-level module bound is explicit")
+verify(contains($roots,"spec/tests/helper.rs"), "path attribute makes helper reachable from a test target")
+verify(len($u.rust_modules("spec/tests/real.rs", "// mod fake;\n" .. 'const X: &str = "mod fake;"; mod inline { mod fake; }', ["spec/tests/fake.rs"])) == 0, "comment string and inline mod declarations do not bind")
+verify(deep_eq($u.rust_modules("spec/tests/real.rs", "let c = '\\u{7b}'; mod real;", ["spec/tests/real.rs"]), ["spec/tests/real.rs"]), "Unicode character braces do not hide a direct module")
+verify(rejected_pattern(fn() = $u.rust_modules("spec/tests/real.rs", '#[path = r"helper.rs"] mod helper;', ["spec/tests/helper.rs"])), "unsupported path attribute fails closed")
+verify(rejected_pattern(fn() = $u.rust_modules("spec/tests/real.rs", 'mod helper;', ["spec/tests/helper.rs","spec/tests/helper/mod.rs"])), "ambiguous module fails closed")
+$metadata.packages[0].targets[0].test = false
+verify(not contains($u.coverage_roots($rust_sources,$metadata),"spec/tests/real.rs"), "test false target never seeds")
+$metadata.packages[0].targets[0].test = true
+$metadata.packages[0].targets[0]["required-features"] = ["disabled"]
+verify(not contains($u.coverage_roots($rust_sources,$metadata),"spec/tests/real.rs"), "feature-disabled target never seeds")
+$metadata.packages[0].features = {default:["disabled"]}
+verify(contains($u.coverage_roots($rust_sources,$metadata),"spec/tests/real.rs"), "default feature enables required target")
+$metadata.workspace_members = []
+verify(deep_eq($u.coverage_roots($rust_sources,$metadata),["tools/ci.mix"]), "non-workspace package cannot seed")
+verify($u.rust_ci_selection(read_file("tools/ci.mix")), "real workspace test pool selection agrees")
+verify(rejected_pattern(fn() = $u.rust_ci_selection(join(map(split(read_file("tools/ci.mix"),"\n"),fn($line) = if contains($line,'"workspace.jsonl"') then "-- " .. $line else $line end),"\n"))), "commented workspace selection fails closed")
 
 $temp = trim(run_argv_must(["mktemp","-d"]))
 try

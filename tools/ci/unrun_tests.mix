@@ -12,12 +12,19 @@
 -- never-executed branch still counts. Rust ignore/cfg conditions are not
 -- evaluated. Comments do not count. Resolve literals at repository, source-directory and
 -- Cargo package roots; ambiguous existing paths are an error, never guessed.
--- Rust tests/ sources and sources containing #[test] seed references too.
+-- Rust roots come from Cargo metadata's workspace test targets selected by
+-- the frozen CI pool expressions below. Follow each target's src_path and
+-- top-level external mod declarations one level only (including #[path]);
+-- deeper modules and declarations inside inline modules are not followed.
+-- Lib/bin targets need a real #[test] in that bounded set, outside comments,
+-- strings, raw strings and chars. test=false/feature-disabled targets do not seed.
 -- Bare names resolve only when test-suffixed. The explicit Rust
 -- run_test_script("name.mix") harness resolves below package tests/scripts;
 -- {}/ prefixes support the CARGO_MANIFEST_DIR format used by process tests.
 -- Strict-data debt files and this check's own recogniser fixtures are never
 -- traversed: listing a path in inventory metadata cannot create coverage.
+-- The debt pin counts entries, not identities: a remove-one/add-one swap is
+-- contained by per-entry integrity checks and the visible configuration diff.
 
 fn test_suffix($path)
   return ends_with($path, "_test.mix") or ends_with($path, "-test.mix")
@@ -33,7 +40,7 @@ end
 -- Preserve strings and newlines while removing Mix or Rust comments. Rust
 -- block comments nest; lifetimes are not character literals. Raw strings
 -- keep comment-looking text. This is lexical, not a control-flow analysis.
-fn strip_comments($source, $rust = false)
+fn strip_comments($source, $rust = false, $mask_literals = false)
   -- Split once: repeatedly slicing a growing source prefix is quadratic.
   $pattern = if $rust then '//|/\*|\*/|"|\x27|\n' else '--|#|"|\x27|\n' end
   $pieces = re_split($source, $pattern); $marks = re_find($source, $pattern)
@@ -47,7 +54,7 @@ fn strip_comments($source, $rust = false)
       elif $ch == "*/" then $block = $block - 1
       elif $ch == "\n" then push($parts, "\n") end
     elif $quote != "" then
-      push($parts, $piece); push($parts, $ch)
+      push($parts, if $mask_literals then re_replace($piece .. $ch, '[^\n]', " ") else $piece .. $ch end)
       if $ch == $quote then
         if $raw != nil then
           if starts_with($pieces[$j + 1], $raw) then $quote = ""; $raw = nil end
@@ -60,20 +67,22 @@ fn strip_comments($source, $rust = false)
       push($parts, $piece); push($parts, " ")
       if $ch == "/*" then $block = 1 else $line = true end
     else
-      push($parts, $piece); push($parts, $ch)
+      $start_quote = $ch == "\""
+      if $ch == "'" then
+        $look = "'" .. substr($pieces[$j + 1], 0, 12)
+        for $k = $j + 1 to min($j + 2, len($marks) - 1)
+          $look = $look .. $marks[$k].match .. substr($pieces[$k + 1], 0, 12)
+        end
+        $start_quote = not $rust or re_match($look, "^'(?:\\\\(?:u\\{[0-9a-fA-F_]+\\}|x[0-9a-fA-F]{2}|.)|[^'\\\\\\n])'")
+      end
+      push($parts, $piece); push($parts, if $mask_literals and $start_quote then " " else $ch end)
       if $ch == "\"" then
         $quote = $ch
         if $rust then
           $r = re_find($piece, '(?:br|r)(#*)$')
           if len($r) > 0 then $raw = $r[0].groups[0] end
         end
-      elif $ch == "'" then
-        $look = "'" .. substr($pieces[$j + 1], 0, 12)
-        for $k = $j + 1 to min($j + 2, len($marks) - 1)
-          $look = $look .. $marks[$k].match .. substr($pieces[$k + 1], 0, 12)
-        end
-        if not $rust or re_match($look, "^'(?:\\\\.|[^'\\\\\\n])'") then $quote = $ch end
-      end
+      elif $start_quote then $quote = $ch end
     end
   end
   if not $line and $block == 0 then push($parts, $pieces[len($marks)]) end
@@ -258,6 +267,7 @@ fn audit($candidates, $covered, $files, $entries, $pin = nil)
     push($listed, $entry.path)
     if trim($entry.reason ?? "") == "" or trim($entry.todo ?? "") == "" then push($errors, "incomplete debt: " .. $entry.path) end
     if not contains($files, $entry.path) then push($errors, "missing debt: " .. $entry.path) end
+    if contains($files, $entry.path) and not contains($candidates, $entry.path) then push($errors, "non-candidate debt: " .. $entry.path) end
     if contains($covered, $entry.path) then push($errors, "covered debt: " .. $entry.path) end
   end
   for $path in $candidates
@@ -292,19 +302,88 @@ fn read_sources($files, $root = ".")
   return $sources
 end
 
-fn rust_test_source($file, $source)
-  if not ends_with($file, ".rs") then return false end
-  if re_match($file, '(^|/)tests/') then return true end
-  if not contains($source, "#[test]") then return false end
-  return contains(strip_comments($source, true), "#[test]")
+fn rust_test_source($source)
+  if not re_match($source, '#\s*\[\s*test\s*\]') then return false end
+  return re_match(strip_comments($source, true, true), '#\s*\[\s*test\s*\]')
 end
 
-fn coverage_roots($sources)
-  $roots = ["tools/ci.mix"]
-  for $file in keys($sources)
-    if rust_test_source($file, $sources[$file]) then push($roots, $file) end
+-- Resolve only a target's top-level external modules, never arbitrary .rs
+-- neighbours. Mask literals for syntax; retain their offsets for #[path].
+fn rust_modules($file, $source, $files)
+  if not re_match($source, '\bmod\s+[a-zA-Z_][a-zA-Z0-9_]*\s*;') then return [] end
+  $clean = strip_comments($source, true)
+  $code = strip_comments($clean, true, true)
+  $depth = 0; $found = []
+  for $m in re_find($code, '\{|\}|\bmod\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;')
+    if $m.match == "{" then $depth = $depth + 1
+    elif $m.match == "}" then $depth = $depth - 1
+    elif $depth == 0 then
+      $prefix = substr($clean, 0, $m.start)
+      $attrs = re_find($prefix, '#\s*\[\s*path\s*=\s*"([^"\n]+)"\s*\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?$')
+      $tail = re_find(substr($code, 0, $m.start), '(?:#\s*\[[^\]]*\]\s*)+(?:pub(?:\([^)]*\))?\s+)?$')
+      if len($tail) > 0 and re_match($tail[0].match, '\bpath\s*=') and (len($attrs) == 0 or len(re_find($tail[0].match, '\bpath\s*=')) != 1 or contains($attrs[0].groups[0], "\\") or starts_with($attrs[0].groups[0], "/")) then
+        raise("UNRUN_PATTERN", "unsupported Rust path attribute: " .. $file .. ": " .. $m.match)
+      end
+      if len($attrs) > 0 then
+        $paths = [normalise(dirname($file) .. "/" .. $attrs[0].groups[0])]
+      else
+        $base = dirname($file) .. "/" .. $m.groups[0]
+        $paths = [$base .. ".rs", $base .. "/mod.rs"]
+      end
+      $matches = filter($paths, fn($p) = contains($files, $p))
+      if len($matches) > 1 then raise("UNRUN_PATTERN", "ambiguous Rust module: " .. $file .. ": " .. $m.match) end
+      $found = concat($found, $matches)
+    end
   end
-  return $roots
+  return unique($found)
+end
+
+fn target_features($package)
+  $enabled = ["default"]
+  if $package.name == "mix" then push($enabled, "test-hooks") end
+  $pending = $enabled
+  while len($pending) > 0
+    $feature = $pending[0]; $pending = slice($pending, 1)
+    for $next in $package.features[$feature] ?? []
+      if not contains($enabled, $next) then push($enabled, $next); push($pending, $next) end
+    end
+  end
+  return $enabled
+end
+
+fn coverage_roots($sources, $metadata = {packages:[], workspace_members:[], workspace_root:""})
+  $roots = ["tools/ci.mix"]
+  $files = keys($sources)
+  for $package in $metadata.packages
+    if not contains($metadata.workspace_members, $package.id) then continue end
+    $features = target_features($package)
+    for $target in $package.targets
+      $integration = contains($target.kind, "test")
+      if not $target.test or (not $integration and len(filter($target.kind, fn($k) = contains(["lib","rlib","proc-macro","bin"], $k))) == 0) then continue end
+      if len(filter($target["required-features"] ?? [], fn($f) = not contains($features, $f))) > 0 then continue end
+      if not starts_with($target.src_path, $metadata.workspace_root .. "/") then continue end
+      $file = substr($target.src_path, len($metadata.workspace_root) + 1)
+      if not contains($files, $file) then continue end
+      $bounded = concat([$file], rust_modules($file, $sources[$file], $files))
+      if $integration or len(filter($bounded, fn($p) = rust_test_source($sources[$p]))) > 0 then $roots = concat($roots, $bounded) end
+    end
+  end
+  return unique($roots)
+end
+
+fn rust_ci_selection($ci)
+  -- CI selects all workspace packages, mix separately with test-hooks.
+  -- A changed selection needs a fresh survey and matching fixture updates.
+  $clean = strip_comments($ci)
+  for $expr in ['run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "mix.jsonl"), "--", "--locked", "-p", "mix", "--features", "test-hooks"], $test_env)', 'run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "workspace.jsonl"), "--", "--locked", "--workspace", "--exclude", "mix"], $test_env)']
+    if not contains($clean, $expr) then raise("UNRUN_PATTERN", "Rust CI test selection changed: " .. $expr) end
+  end
+  return true
+end
+
+fn rust_metadata($ci)
+  rust_ci_selection($ci)
+  return json_parse(run_argv_must(["cargo", "metadata", "--format-version", "1", "--no-deps"], {timeout:600, max_output:64000000}))
 end
 
 if contains(args(), "--check") or contains(args(), "--report") then
@@ -340,7 +419,7 @@ if contains(args(), "--check") or contains(args(), "--report") then
   if $app_hash != "23eac924c7ed14204a7ff3aab732e6260475bcf70967e2f31328571b40a18633" then
     raise("UNRUN_PATTERN", "Rust app test selector changed: libraries/viu/tests/app_mix.rs")
   end
-  $graph = closure(coverage_roots($sources), $sources, $files, $rules)
+  $graph = closure(coverage_roots($sources, rust_metadata($sources["tools/ci.mix"])), $sources, $files, $rules)
   $covered = $graph.covered
   $entries = load_data("tools/ci/unrun_tests.conf.mix").entries
   -- Integrity rule: growth requires an explicit reviewed change to this pin;
