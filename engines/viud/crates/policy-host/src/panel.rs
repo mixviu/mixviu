@@ -255,22 +255,50 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         let successor = current.map(SurfaceId).filter(|id| {
             layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
                 && (*id != ended || lp.inner.comp.panels.input_authority.contains_key(id))
-                && lp.inner.comp.panels.holders.values().any(|panel| panel.id == Some(*id))
+                && lp
+                    .inner
+                    .comp
+                    .panels
+                    .holders
+                    .values()
+                    .any(|panel| panel.id == Some(*id))
         });
         if let Some(successor) = successor {
             let generation = lp.inner.comp.registry.get(successor).unwrap().generation();
             // A new click from a live window supersedes the ended layer's
             // baseline. A click directly from that ended layer keeps its chain.
-            let chosen = changes.iter().rev()
+            let chosen = changes
+                .iter()
+                .rev()
                 .find(|(to, _)| *to == Some(successor.0))
                 .and_then(|(_, from)| from.map(SurfaceId))
-                .filter(|from| *from != ended && lp.inner.comp.registry.get(*from).is_some_and(|r| r.mapped()))
+                .filter(|from| {
+                    *from != ended
+                        && lp
+                            .inner
+                            .comp
+                            .registry
+                            .get(*from)
+                            .is_some_and(|r| r.mapped())
+                })
                 .map(|from| keyboard_prior(lp, successor, Some(from)));
             let prior = chosen.unwrap_or(prior);
-            handoff_return(&mut lp.inner.comp.panels.keyboard_returns, ended, prior, successor, generation);
-        } else if current == Some(ended.0) || current.is_none_or(|id| {
-            !lp.inner.comp.registry.get(SurfaceId(id)).is_some_and(|r| r.mapped())
-        }) {
+            handoff_return(
+                &mut lp.inner.comp.panels.keyboard_returns,
+                ended,
+                prior,
+                successor,
+                generation,
+            );
+        } else if current == Some(ended.0)
+            || current.is_none_or(|id| {
+                !lp.inner
+                    .comp
+                    .registry
+                    .get(SurfaceId(id))
+                    .is_some_and(|r| r.mapped())
+            })
+        {
             restore_target(lp, prior);
         }
     }
@@ -508,7 +536,13 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
             .any(|panel| panel.id == Some(current))
     {
         let generation = lp.inner.comp.registry.get(current).unwrap().generation();
-        handoff_return(&mut lp.inner.comp.panels.keyboard_returns, id, prior, current, generation);
+        handoff_return(
+            &mut lp.inner.comp.panels.keyboard_returns,
+            id,
+            prior,
+            current,
+            generation,
+        );
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
 }
@@ -522,7 +556,8 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
         .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
     let pending = lp.inner.comp.panels.ended_return;
-    let inherits_pending = pending.is_some_and(|(ended, _)| prior.is_none_or(|prior| prior == ended));
+    let inherits_pending =
+        pending.is_some_and(|(ended, _)| prior.is_none_or(|prior| prior == ended));
     if prior != Some(id) || inherits_pending {
         let prior = keyboard_prior(lp, id, prior);
         let generation = lp.inner.comp.registry.get(id).unwrap().generation();
@@ -592,7 +627,9 @@ fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option
     let panels = &lp.inner.comp.panels;
     if let Some((ended, original)) = panels.ended_return
         && prior.is_none_or(|prior| prior == ended)
-    { return original; }
+    {
+        return original;
+    }
     if let Some(previous) = prior
         && let Some((generation, original)) = panels.keyboard_returns.get(&previous)
         && lp
