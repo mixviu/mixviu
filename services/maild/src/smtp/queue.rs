@@ -75,7 +75,7 @@ pub async fn cancel(db: &crate::db::Db, store: &Arc<crate::mailstore::SqliteMail
     let conn = db.conn.clone();
     let root = store.mds().blobs_root();
     let actor = actor.to_string();
-    let cancelled = tokio::task::spawn_blocking(move || {
+    let cancelled = tokio::task::spawn_blocking(move || -> Result<bool> {
         let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
         let payload: Option<(Option<String>,Option<String>)> = tx.query_row(

@@ -107,3 +107,23 @@ async fn interrupted_cleanup_keeps_audited_retry_intent() -> anyhow::Result<()> 
     assert_eq!(db.conn.lock().unwrap().query_row("SELECT done FROM smtp_cancel_payload",[],|r|r.get::<_,i64>(0))?,1);
     Ok(())
 }
+
+#[tokio::test]
+async fn cancel_removes_legacy_payload_after_its_last_queue_reference() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().join("legacy").to_str().unwrap()).await?;
+    db.migrate().await?;
+    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+    db.conn.lock().unwrap().execute("INSERT INTO accounts(id,email,password) VALUES(1,'sender@example.org','unused')",[])?;
+    let bytes = b"legacy private content";
+    let blob = maild::db::blob::store(&db.conn,&db.blob_dir,1,bytes).await?;
+    let hash = mds::blob::hash_bytes(bytes);
+    let first = queue::enqueue(&db.conn,"",&["one@example.net".into()],hash).await?;
+    let second = queue::enqueue(&db.conn,"",&["two@example.net".into()],hash).await?;
+    db.conn.lock().unwrap().execute("UPDATE smtp_queue SET blob_hash=NULL,blob_id=?1",[blob.to_string()])?;
+    queue::cancel(&db,&store,first,"operator").await?;
+    assert_eq!(maild::db::blob::load(&db.conn,&db.blob_dir,blob).await?.as_deref(),Some(bytes.as_slice()));
+    queue::cancel(&db,&store,second,"operator").await?;
+    assert!(!mds::blob::blob_path(&db.blob_dir,&hash).exists(), "cancel must remove unshared legacy payload");
+    Ok(())
+}
