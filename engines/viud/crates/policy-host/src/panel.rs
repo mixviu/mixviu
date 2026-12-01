@@ -241,13 +241,24 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         .map(|id| id.0);
     // Teardown has already revoked the incarnation's authority and return.
     // Only the focused incarnation leaves one pending displaced target.
-    if !world::comp::session_lock::active(lp) && !world::comp::latch::active(lp)
-        && lp.state.seat.seat.get_keyboard().is_some_and(|keyboard| !keyboard.is_grabbed())
+    if !world::comp::session_lock::active(lp)
+        && !world::comp::latch::active(lp)
+        && lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_some_and(|keyboard| !keyboard.is_grabbed())
         && !lp.state.seat.seat.input_method().keyboard_grabbed()
         && let Some((ended, prior)) = lp.inner.comp.panels.ended_return.take()
-        && (current == Some(ended.0) || current.is_none_or(|id| {
-            !lp.inner.comp.registry.get(SurfaceId(id)).is_some_and(|r| r.mapped())
-        }))
+        && (current == Some(ended.0)
+            || current.is_none_or(|id| {
+                !lp.inner
+                    .comp
+                    .registry
+                    .get(SurfaceId(id))
+                    .is_some_and(|r| r.mapped())
+            }))
         && !lp.inner.comp.panels.input_authority.contains_key(&ended)
     {
         restore_target(lp, prior);
@@ -391,7 +402,11 @@ fn service_panel_focus(lp: &mut Loop) {
         };
         if world::comp::panels::concealed(&surface)
             || world::comp::latch::active(lp)
-            || !world::comp::panels::input_is_current(&surface, &lp.inner.comp, lp.state.keyboard_focus_serial)
+            || !world::comp::panels::input_is_current(
+                &surface,
+                &lp.inner.comp,
+                lp.state.keyboard_focus_serial,
+            )
         {
             continue;
         }
@@ -456,7 +471,11 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         lp.inner.comp.panels.focus_owed.remove(&key);
     }
     if request.acquire == Some(true) {
-        if !world::comp::panels::input_is_current(&surface, &lp.inner.comp, lp.state.keyboard_focus_serial) {
+        if !world::comp::panels::input_is_current(
+            &surface,
+            &lp.inner.comp,
+            lp.state.keyboard_focus_serial,
+        ) {
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         remember_keyboard(lp, id);
@@ -558,8 +577,14 @@ fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option
 
 fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
     use smithay::wayland::input_method::InputMethodSeat as _;
-    if world::comp::session_lock::active(lp) || world::comp::latch::active(lp)
-        || lp.state.seat.seat.get_keyboard().is_none_or(|keyboard| keyboard.is_grabbed())
+    if world::comp::session_lock::active(lp)
+        || world::comp::latch::active(lp)
+        || lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_none_or(|keyboard| keyboard.is_grabbed())
         || lp.state.seat.seat.input_method().keyboard_grabbed()
     {
         return;

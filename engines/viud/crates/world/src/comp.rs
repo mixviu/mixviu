@@ -553,7 +553,9 @@ impl CompState {
     fn end_panel_authority(&mut self, id: SurfaceId) {
         self.panels.input_authority.remove(&id);
         let saved = self.panels.keyboard_returns.remove(&id);
-        if self.focused == Some(id) && let Some((_, prior)) = saved {
+        if self.focused == Some(id)
+            && let Some((_, prior)) = saved
+        {
             self.panels.ended_return = Some((id, prior));
         }
     }
@@ -1026,8 +1028,11 @@ mod panel_return_tests {
         comp.panels.keyboard_returns.insert(b, (2, Some(second)));
         comp.end_panel_authority(a);
         comp.end_panel_authority(b);
-        assert_eq!(comp.panels.ended_return, Some((a, Some(first))),
-            "unfocused teardown replaced displaced window");
+        assert_eq!(
+            comp.panels.ended_return,
+            Some((a, Some(first))),
+            "unfocused teardown replaced displaced window"
+        );
         assert!(comp.panels.keyboard_returns.is_empty());
     }
 }

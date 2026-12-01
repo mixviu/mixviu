@@ -166,7 +166,8 @@ fn leave(lp: &mut Loop) {
         use smithay::reexports::wayland_server::Resource;
         surface.is_alive()
     });
-    lp.state.focus_keyboard(&keyboard, focus, SERIAL_COUNTER.next_serial());
+    lp.state
+        .focus_keyboard(&keyboard, focus, SERIAL_COUNTER.next_serial());
 }
 
 /// Locked keyboard arbitration: the keyboard is on a lock
@@ -191,7 +192,8 @@ fn keep_keyboard_on_lock(lp: &mut Loop) {
     if current == target {
         return;
     }
-    lp.state.focus_keyboard(&keyboard, target, SERIAL_COUNTER.next_serial());
+    lp.state
+        .focus_keyboard(&keyboard, target, SERIAL_COUNTER.next_serial());
 }
 
 /// The output a scene pass draws: its `output_key`, or the first output

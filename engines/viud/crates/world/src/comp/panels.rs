@@ -88,7 +88,11 @@ pub fn note_grab_input(comp: &mut super::CompState, serial: Serial) {
     comp.panels.latest_input = Some((None, serial));
 }
 
-pub fn input_is_current(surface: &WlSurface, comp: &super::CompState, focus: Option<Serial>) -> bool {
+pub fn input_is_current(
+    surface: &WlSurface,
+    comp: &super::CompState,
+    focus: Option<Serial>,
+) -> bool {
     use smithay::reexports::wayland_server::Resource;
     let elsewhere = comp
         .panels

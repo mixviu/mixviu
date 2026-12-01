@@ -96,7 +96,9 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
         if _loop.state.in_popup_grab && pointer.is_grabbed() {
             let serial = SERIAL_COUNTER.next_serial();
             let keyboard = _loop.state.seat.seat.get_keyboard();
-            let before = keyboard.as_ref().and_then(|keyboard| keyboard.current_focus());
+            let before = keyboard
+                .as_ref()
+                .and_then(|keyboard| keyboard.current_focus());
             pointer.button(
                 &mut _loop.state,
                 &ButtonEvent {
