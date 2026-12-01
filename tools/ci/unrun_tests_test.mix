@@ -82,6 +82,8 @@ verify($u.rust_test_source("#[test]\nfn check() {}"), "real Rust marker is a see
 for $literal in ['"#[test]"', 'r#"#[test] /* */"#', 'br##"#[test]"##', '\'#\'; \'[\'; \'t\'; \'e\'; \'s\'; \'t\'; \']\'']
   verify(not $u.rust_test_source('const MARKER: &str = ' .. $literal .. ';'), "Rust literal is not a test marker: " .. $literal)
 end
+verify(not $u.rust_test_source('const MARKER: &str = "#[test]"; ignore!(# "" [test]);'), "masking literals cannot join separate tokens into a test marker")
+verify(not $u.rust_test_source('ignore!(r#""#[test]);'), "raw string delimiter hashes are part of the masked literal")
 verify(contains($u.strip_comments("let x: &'static str = \"// keep\"; /* remove */", true), '"// keep"'), "Rust lifetime and quoted comment preserved")
 verify(contains($u.strip_comments('let x = r#"/* keep */ // keep"#; // remove', true), 'r#"/* keep */ // keep"#'), "Rust raw string comment text preserved")
 $escaped = $u.strip_comments('let s = "a\"//keep"; // remove', true)
@@ -116,6 +118,9 @@ verify(contains($roots,"spec/src/lib.rs") and contains($roots,"spec/src/checks.r
 verify(contains($roots,"spec/src/nested/mod.rs") and not contains($roots,"spec/src/nested/deeper.rs"), "one-level module bound is explicit")
 verify(contains($roots,"spec/tests/helper.rs"), "path attribute makes helper reachable from a test target")
 verify(len($u.rust_modules("spec/tests/real.rs", "// mod fake;\n" .. 'const X: &str = "mod fake;"; mod inline { mod fake; }', ["spec/tests/fake.rs"])) == 0, "comment string and inline mod declarations do not bind")
+for $source in ['ignore!(mod fake;);', 'ignore![mod fake;];']
+  verify(len($u.rust_modules("spec/tests/real.rs",$source,["spec/tests/fake.rs"])) == 0, "macro input does not declare a module: " .. $source)
+end
 verify(deep_eq($u.rust_modules("spec/tests/real.rs", "let c = '\\u{7b}'; mod real;", ["spec/tests/real.rs"]), ["spec/tests/real.rs"]), "Unicode character braces do not hide a direct module")
 verify(rejected_pattern(fn() = $u.rust_modules("spec/tests/real.rs", '#[path = r"helper.rs"] mod helper;', ["spec/tests/helper.rs"])), "unsupported path attribute fails closed")
 verify(rejected_pattern(fn() = $u.rust_modules("spec/tests/real.rs", 'mod helper;', ["spec/tests/helper.rs","spec/tests/helper/mod.rs"])), "ambiguous module fails closed")

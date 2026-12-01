@@ -16,6 +16,7 @@
 -- the frozen CI pool expressions below. Follow each target's src_path and
 -- top-level external mod declarations one level only (including #[path]);
 -- deeper modules and declarations inside inline modules are not followed.
+-- Macro input tokens do not declare modules.
 -- Lib/bin targets need a real #[test] in that bounded set, outside comments,
 -- strings, raw strings and chars. test=false/feature-disabled targets do not seed.
 -- Bare names resolve only when test-suffixed. The explicit Rust
@@ -40,6 +41,8 @@ end
 -- Preserve strings and newlines while removing Mix or Rust comments. Rust
 -- block comments nest; lifetimes are not character literals. Raw strings
 -- keep comment-looking text. This is lexical, not a control-flow analysis.
+-- Literal masks preserve offsets and use non-whitespace token barriers,
+-- including raw-string delimiters: removing a literal cannot join tokens.
 fn strip_comments($source, $rust = false, $mask_literals = false)
   -- Split once: repeatedly slicing a growing source prefix is quadratic.
   $pattern = if $rust then '//|/\*|\*/|"|\x27|\n' else '--|#|"|\x27|\n' end
@@ -54,10 +57,13 @@ fn strip_comments($source, $rust = false, $mask_literals = false)
       elif $ch == "*/" then $block = $block - 1
       elif $ch == "\n" then push($parts, "\n") end
     elif $quote != "" then
-      push($parts, if $mask_literals then re_replace($piece .. $ch, '[^\n]', " ") else $piece .. $ch end)
+      push($parts, if $mask_literals then re_replace($piece .. $ch, '[^\n]', "@") else $piece .. $ch end)
       if $ch == $quote then
         if $raw != nil then
-          if starts_with($pieces[$j + 1], $raw) then $quote = ""; $raw = nil end
+          if starts_with($pieces[$j + 1], $raw) then
+            if $mask_literals then $pieces[$j + 1] = re_replace($raw, '.', "@") .. substr($pieces[$j + 1], len($raw)) end
+            $quote = ""; $raw = nil
+          end
         else
           $slashes = re_find($piece, '\\\\+$')
           if len($slashes) == 0 or len($slashes[0].match) % 2 == 0 then $quote = "" end
@@ -75,12 +81,15 @@ fn strip_comments($source, $rust = false, $mask_literals = false)
         end
         $start_quote = not $rust or re_match($look, "^'(?:\\\\(?:u\\{[0-9a-fA-F_]+\\}|x[0-9a-fA-F]{2}|.)|[^'\\\\\\n])'")
       end
-      push($parts, $piece); push($parts, if $mask_literals and $start_quote then " " else $ch end)
+      push($parts, $piece); push($parts, if $mask_literals and $start_quote then "@" else $ch end)
       if $ch == "\"" then
         $quote = $ch
         if $rust then
           $r = re_find($piece, '(?:br|r)(#*)$')
-          if len($r) > 0 then $raw = $r[0].groups[0] end
+          if len($r) > 0 then
+            $raw = $r[0].groups[0]
+            if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $r[0].start) .. re_replace($r[0].match, '.', "@") end
+          end
         end
       elif $start_quote then $quote = $ch end
     end
@@ -314,9 +323,9 @@ fn rust_modules($file, $source, $files)
   $clean = strip_comments($source, true)
   $code = strip_comments($clean, true, true)
   $depth = 0; $found = []
-  for $m in re_find($code, '\{|\}|\bmod\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;')
-    if $m.match == "{" then $depth = $depth + 1
-    elif $m.match == "}" then $depth = $depth - 1
+  for $m in re_find($code, '\{|\}|\[|\]|\(|\)|\bmod\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;')
+    if contains(["{", "[", "("], $m.match) then $depth = $depth + 1
+    elif contains(["}", "]", ")"], $m.match) then $depth = $depth - 1
     elif $depth == 0 then
       $prefix = substr($clean, 0, $m.start)
       $attrs = re_find($prefix, '#\s*\[\s*path\s*=\s*"([^"\n]+)"\s*\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?$')
