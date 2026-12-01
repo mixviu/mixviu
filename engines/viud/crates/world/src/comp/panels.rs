@@ -35,9 +35,14 @@ pub struct Panels {
     /// Native furniture's one-shot pinned focus request, fenced by its reporter.
     pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.
-    pub keyboard_returns: BTreeMap<SurfaceId, Option<SurfaceId>>,
-    /// Latest keyboard focus change caused by the person's input, not a grant/restore.
-    pub user_focus_serial: Option<Serial>,
+    pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
+    pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
+    pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
+    /// Latest delivered input, including ordinary typing without a focus change.
+    pub latest_input: Option<(
+        Option<smithay::reexports::wayland_server::backend::ObjectId>,
+        Serial,
+    )>,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,
@@ -58,30 +63,62 @@ pub struct Panels {
     pub commands: Vec<(String, String, String, bool)>,
 }
 
-/// Input authority belongs to this live layer surface, never its namespace.
-struct PanelInput(Cell<Option<Serial>>);
-
-pub fn note_input(surface: &WlSurface, serial: Serial) {
-    with_states(surface, |states| {
-        if states.role != Some(smithay::wayland::shell::wlr_layer::LAYER_SURFACE_ROLE) {
-            return;
-        }
-        states
-            .data_map
-            .insert_if_missing(|| PanelInput(Cell::new(None)));
-        let input = states.data_map.get::<PanelInput>().unwrap();
-        input.0.set(Some(serial));
-    });
+/// Authority and returns are bound to the registry's current layer generation.
+pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Serial) {
+    use smithay::reexports::wayland_server::Resource;
+    comp.panels.latest_input = Some((Some(surface.id()), serial));
+    if let Some(id) = comp.id_for_surface(surface)
+        && let Some(record) = comp.registry.get(id)
+        && record.mapped()
+        && record.role() == surfaces::SurfaceRole::Layer
+    {
+        comp.panels
+            .input_authority
+            .insert(id, (record.generation(), serial));
+    }
 }
 
-pub fn input_is_current(surface: &WlSurface, focus: Option<Serial>) -> bool {
-    with_states(surface, |states| {
-        states
-            .data_map
-            .get::<PanelInput>()
-            .and_then(|input| input.0.get())
-            .is_some_and(|input| focus.is_none_or(|focus| input >= focus))
-    })
+pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
+    comp.panels.input_authority.remove(&id);
+}
+
+/// UI or grabs may consume an event before client forwarding. Treat it as
+/// elsewhere until confirmed delivery replaces this marker with the recipient.
+pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
+    comp.panels.latest_input = Some((None, serial));
+}
+
+pub fn input_is_current(
+    surface: &WlSurface,
+    comp: &super::CompState,
+    focus: Option<Serial>,
+) -> bool {
+    use smithay::reexports::wayland_server::Resource;
+    let elsewhere = comp
+        .panels
+        .latest_input
+        .as_ref()
+        .filter(|(id, _)| id.as_ref() != Some(&surface.id()))
+        .map(|(_, serial)| *serial);
+    comp.id_for_surface(surface)
+        .and_then(|id| {
+            let record = comp.registry.get(id)?;
+            let (generation, input) = comp.panels.input_authority.get(&id)?;
+            (record.mapped() && record.generation() == *generation).then_some(*input)
+        })
+        .is_some_and(|input| newer(input, focus) && newer(input, elsewhere))
+}
+
+fn newer(input: Serial, barrier: Option<Serial>) -> bool {
+    // Smithay Serial compares across u32 wrap; equality cannot rearm authority.
+    barrier.is_none_or(|barrier| input > barrier)
+}
+
+#[test]
+fn input_serial_wraps_without_accepting_equal_or_old_authority() {
+    assert!(newer(Serial::from(1), Some(Serial::from(u32::MAX))));
+    assert!(!newer(Serial::from(u32::MAX), Some(Serial::from(1))));
+    assert!(!newer(Serial::from(1), Some(Serial::from(1))));
 }
 
 impl Panels {

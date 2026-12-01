@@ -84,7 +84,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     top.wait_callback(0);
     let mut owner = Pattern::named(connect(&mut process), "focus-owner", false);
     owner.wait_callback(0);
-    let (surface, role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    let (surface, mut role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     surface.commit();
     owner.pump();
@@ -115,17 +115,135 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let before = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
+    // Unconsumed hover authority still loses to typing elsewhere.
+    let keys_before = prior.state.keys;
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(
+        prior.state.keys > keys_before,
+        "typing missed the focused window"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    hover_panel(&bus, true);
+    let fresh_top = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
+    bus.call(
+        "comp.window.focus",
+        place_args(&fresh_top, json!({"raise":false})),
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":false})),
+    );
+    hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     pump_patterns(&mut [&mut owner, &mut prior, &mut top]);
     assert!(
         owner.state.keyboard_enters > before,
         "native grant never reached layer"
     );
+    // A grant is one-shot, even while this layer still has keyboard focus.
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    let panel_keys = owner.state.keys;
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(
+        owner.state.keys > panel_keys,
+        "typing missed the focused panel"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    // This grant did not move focus: consumption itself must prevent reuse.
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         true,
         "release did not restore displaced window"
+    );
+    let keys_before = prior.state.keys;
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(
+        prior.state.keys > keys_before,
+        "typing missed the restored window"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    // A role recreated on the same wl_surface receives neither old authority
+    // nor the previous incarnation's displaced-window return.
+    hover_panel(&bus, true);
+    surface.attach(None, 0, 0);
+    surface.commit();
+    role.destroy();
+    owner.pump();
+    (_, role) = owner.layer_on(
+        Some(surface.clone()),
+        "viu-panel-bottom",
+        Layer::Top,
+        0xff213243,
+    );
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    owner.pump();
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    surface.attach(None, 0, 0);
+    surface.commit();
+    role.destroy();
+    owner.pump();
+    (_, role) = owner.layer_on(
+        Some(surface.clone()),
+        "viu-panel-bottom",
+        Layer::Top,
+        0xff213243,
+    );
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    owner.pump();
+    reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+    let top_row = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
+    bus.call(
+        "comp.window.focus",
+        place_args(&top_row, json!({"raise":false})),
+    );
+    hover_panel(&bus, true);
+    let recreated_enters = owner.state.keyboard_enters;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert!(
+        owner.state.keyboard_enters > recreated_enters,
+        "click missed recreated layer"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(
+        bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner])["focused"],
+        true,
+        "new layer inherited an old saved return"
+    );
+    // xdg activation currently records correlation only. It changes neither
+    // keyboard focus nor recency, and cannot rearm consumed panel authority.
+    let focus_path = json!({"path":"input.seats.human.keyboard_focus"});
+    let before_activation = bus.call("comp.props.get", focus_path.clone());
+    prior.self_activate_without_serial();
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    assert_eq!(
+        bus.call("comp.props.get", focus_path.clone()),
+        before_activation,
+        "xdg activation moved focus"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    hover_panel(&bus, true);
+    prior.self_activate_without_serial();
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    bus.call(
+        "comp.window.focus",
+        place_args(&prior_row, json!({"raise":false})),
     );
     bus.call_rc("comp.panel.focus", args(json!({"acquire":true})), 10);
     let mut unknown = args(json!({"acquire":true}));
@@ -166,6 +284,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
         true
     );
+    hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     let top_row = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
@@ -202,8 +321,19 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     // Change visibility before focus settlement: release must check its saved target.
     control.send(b"W").unwrap();
-    control.recv(&mut ack).unwrap();
-    assert_eq!(ack, *b"W");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let row = bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner]);
+        if row["workspace"] == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hidden workspace was not applied: {row}"
+        );
+        pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+        thread::sleep(Duration::from_millis(20));
+    }
     pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
     let hidden_enters = prior.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);

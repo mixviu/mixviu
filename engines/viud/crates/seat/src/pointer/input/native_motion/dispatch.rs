@@ -10,6 +10,8 @@ use world::surface::interface::hit::SurfaceHit;
 use world::surface::interface::hit::{self, surface_under_filtered};
 use world::window::interface::draw::visible::DrawWindow;
 
+/// Some(user_serial) requires a real delivered motion/button/tablet event.
+/// Geometry repair, warp and grab-end reconciliation must pass None.
 pub fn dispatch(
     _loop: &mut Loop,
     event_time: u32,
@@ -140,7 +142,7 @@ pub fn dispatch(
             && delivered != prev_focus
             && let Some(surface) = delivered
         {
-            world::comp::panels::note_input(&surface, serial);
+            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
     }
 

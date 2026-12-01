@@ -676,8 +676,7 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
     };
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
         let serial = SERIAL_COUNTER.next_serial();
-        lp.inner.comp.panels.user_focus_serial = Some(serial);
-        keyboard.set_focus(&mut lp.state, Some(surface), serial);
+        lp.state.focus_keyboard(&keyboard, Some(surface), serial);
     }
 }
 
@@ -1824,9 +1823,6 @@ fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
                 origin == ActivationOrigin::Operator,
             );
         }
-        if origin == ActivationOrigin::Operator {
-            lp.inner.comp.panels.user_focus_serial = Some(SERIAL_COUNTER.next_serial());
-        }
         lp.inner.request_activation(window, origin);
     }
 }
@@ -2333,7 +2329,8 @@ fn settle(lp: &mut Loop, prefer: Option<SurfaceId>) {
         None => {
             lp.inner.set_activated_exclusive(None);
             if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-                keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
             }
         }
     }
