@@ -5,7 +5,7 @@ fn checked($argv)
   print($r.stdout);print("CALC_CHILD_RC="..to_string($r.exit_code).." argv="..json_encode($argv))
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
-if args()==["fmt"] then
+if deep_eq(args(),["fmt"]) then
   checked(["cargo","fmt","-p","lib-viu"])
   print("FMT_PATCH_BEGIN")
   print(run_argv_must(["git","diff","--","libraries/viu/tests/calc.rs"]))
