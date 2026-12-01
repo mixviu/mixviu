@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$a=require("actions.mix");$c=require("core.mix")
+fn assert_equal($a,$b)
+  if not deep_eq($a,$b) then raise("TEST",json_encode({got:$a,want:$b})) end
+end
+$s=$a.execute($c.fresh(),{expression:"0.1+0.2"})
+assert_equal($s.display,"0.3")
+assert_equal($a.execute($s,{id:"calc.read"}),$s)
+assert_equal($a.execute($s,{id:"calc.press",params:{key:"="}}).display,"0.5")
+assert_equal($a.execute($s,{id:"calc.clear"}).display,"0")
+assert_equal($a.execute($s,{id:"calc.expression",params:{expression:"6*7"}}).display,"42")
+assert_equal(len($a.rows()),4)
+for $bad in [{id:"unknown"},{id:"calc.press",params:{key:"bogus"}},{expression:"1+"},{id:"calc.clear",params:{extra:1}},{expression:"2+2",id:"calc.read"}]
+  $caught=false
+  try $ignored=$a.execute($s,$bad) catch $message $caught=true end
+  assert_equal($caught,true);assert_equal($s.display,"0.3")
+end
+print("Calculator action contracts passed")

@@ -1,0 +1,80 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix");$actions=require("actions.mix");$view=require("model.mix")
+$ctx=viu_context()
+$state={calc:$core.fresh(),appearance:{scheme:"studio",mode:"dark"},mode:nil,pressed:nil,focus:nil,closed:false}
+fn publish_calc()
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.render($state)}
+end
+fn tap($id,$key)
+  $state.calc=$core.press($state.calc,$key);$state.pressed=$id;$state.focus=$id
+  viu_timer("key-release",120,{})
+  publish_calc()
+end
+publish_calc()
+on calc.actions
+  try $actions.check_fields($event.args,[]);reply(0,json_encode({actions:$actions.rows()}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.execute
+  try
+    $state.calc=$actions.execute($state.calc,$event.args);publish_calc()
+    reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.read
+  try $actions.check_fields($event.args,[]);reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.clear
+  try $actions.check_fields($event.args,[]);$state.calc=$core.fresh();publish_calc();reply(0,json_encode({display:"0",error:false}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.press
+  try $actions.check_fields($event.args,["key"]);$state.calc=$core.press($state.calc,$event.args.key);publish_calc();reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.key
+  $id=substr($event.args.node,4);$key=$view.key_value($id)
+  if $id=="clear" then $key=$view.render($state).clear_label end
+  tap($id,$key)
+end
+on viu.key
+  $a=$event.args
+  if $a.key=="Tab" then
+    $at=index_of($view.key_ids,$state.focus) ?? -1
+    $state.focus=$view.key_ids[($at+len($view.key_ids)+if $a.shift then -1 else 1 end)%len($view.key_ids)];publish_calc()
+  elif $a.key=="Space" and $state.focus!=nil then
+    $key=$view.key_value($state.focus)
+    if $state.focus=="clear" then $key=$view.render($state).clear_label end
+    tap($state.focus,$key)
+  else
+    $key=$core.keyboard($a)
+    if $key!=nil then
+      $id=filter($view.key_ids,fn($v)=$view.key_value($v)==$key)[0]
+      tap($id,$key)
+    end
+  end
+end
+on viu.timer
+  if $event.args.timer=="key-release" then $state.pressed=nil;publish_calc() end
+end
+on viu.frame.intent
+  if $event.args.value.command=="backspace" then tap(nil,"Backspace")
+  elif $event.args.value.command=="mode" then
+    $state.mode=if $state.appearance.mode=="dark" then "light" else "dark" end
+    $state.appearance.mode=$state.mode;publish_calc()
+  end
+end
+on viu.frame.close $state.closed=true;publish_calc() end
+on viu.session
+  $state.appearance=$event.args.appearance
+  if $state.mode!=nil then $state.appearance.mode=$state.mode end
+  publish_calc()
+end
+on viu.theme.changed
+  $state.appearance=$event.args
+  if $state.mode!=nil then $state.appearance.mode=$state.mode end
+  publish_calc()
+end

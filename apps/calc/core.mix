@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Text entry, 12 significant digit results, immediate (left-to-right) arithmetic.
+fn fresh()
+  return {display:"0",lhs:nil,op:nil,rhs:nil,repeat_op:nil,new_entry:true,error:false}
+end
+fn result_text($n)
+  if $n!=$n or abs($n)>1e99 then return "Error" end
+  if $n==0 then return "0" end
+  return sprintf("%.12g",$n)
+end
+fn calculate($left,$op,$right)
+  if $op=="/" and $right==0 then return "Error" end
+  if $op=="+" then return result_text($left+$right)
+  elif $op=="-" then return result_text($left-$right)
+  elif $op=="*" then return result_text($left*$right)
+  else return result_text($left/$right) end
+end
+fn press($s,$key)
+  if type($key)!="string" or not contains(concat(split("0,1,2,3,4,5,6,7,8,9",","),[".","+","-","*","/","=","AC","C","clear","±","%","Backspace"]),$key) then raise("INVALID_KEY","Unknown calculator key") end
+  if $key=="AC" or $key=="clear" then return fresh() end
+  if $s.error then $s=fresh() end
+  if $key=="C" then
+    $s.display="0";$s.new_entry=true;$s.rhs=nil;$s.repeat_op=nil
+  elif contains(split("0,1,2,3,4,5,6,7,8,9",","),$key) or $key=="." then
+    if $s.new_entry then
+      $s.display="0";$s.new_entry=false
+      if $s.op==nil then $s.lhs=nil;$s.rhs=nil;$s.repeat_op=nil end
+    end
+    if $key=="." then
+      if not contains($s.display,".") then $s.display=$s.display.."." end
+    elif len(replace(replace($s.display,"-",""),".",""))<12 then
+      $s.display=if $s.display=="0" then $key elif $s.display=="-0" then "-"..$key else $s.display..$key end
+    end
+  elif $key=="Backspace" then
+    if not $s.new_entry then
+      $s.display=substr($s.display,0,max(0,len($s.display)-1))
+      if contains(["","-"],$s.display) then $s.display="0" end
+    end
+  elif $key=="±" then
+    if $s.new_entry and $s.op!=nil then $s.display="0" end
+    if starts_with($s.display,"-") then $s.display=substr($s.display,1) else $s.display="-"..$s.display end
+    $s.new_entry=false
+  elif $key=="%" then
+    $n=to_number($s.display)/100
+    -- For addition/subtraction a percentage is relative to the pending lhs.
+    if contains(["+","-"],$s.op) then $n=$s.lhs*$n end
+    $s.display=result_text($n);$s.new_entry=false
+  elif $key=="=" then
+    $op=$s.op ?? $s.repeat_op
+    if $op!=nil then
+      $right=if $s.op!=nil then to_number($s.display) else $s.rhs end
+      $left=if $s.op!=nil then $s.lhs else to_number($s.display) end
+      $s.display=calculate($left,$op,$right);$s.rhs=$right;$s.repeat_op=$op
+    end
+    $s.op=nil;$s.new_entry=true
+  else
+    if $s.op!=nil and not $s.new_entry then $s.display=calculate($s.lhs,$s.op,to_number($s.display)) end
+    if $s.display!="Error" then $s.lhs=to_number($s.display) end
+    $s.op=$key;$s.new_entry=true;$s.repeat_op=nil;$s.rhs=nil
+  end
+  $s.error=$s.display=="Error"
+  return $s
+end
+fn expression($text)
+  if type($text)!="string" or len($text)==0 or len($text)>256 then raise("INVALID_EXPRESSION","Expected 1–256 characters") end
+  -- A bounded key sequence, never eval: the same immediate arithmetic as the UI.
+  $s=fresh();$had_digit=false;$last=""
+  for $ch in filter(split($text,""),fn($v)=$v!="")
+    if contains([" ","\t","\n"],$ch) then continue end
+    $key=({"×":"*","÷":"/","−":"-"})[$ch] ?? $ch
+    if not contains(split("0123456789.+-*/=%",""),$key) then raise("INVALID_EXPRESSION","Use digits, decimal points and arithmetic operators") end
+    if contains(["+","-","*","/"],$key) and (not $had_digit or contains(["+","-","*","/"],$last)) then
+      if $key=="-" then $s=press($s,"±");$last="sign";continue end
+      raise("INVALID_EXPRESSION","Missing operand")
+    end
+    $s=press($s,$key);$last=$key
+    if contains(split("0,1,2,3,4,5,6,7,8,9",","),$key) then $had_digit=true end
+  end
+  if not $had_digit or contains(["+","-","*","/","sign"],$last) then raise("INVALID_EXPRESSION","Missing operand") end
+  if $last!="=" then $s=press($s,"=") end
+  return $s
+end
+fn keyboard($a)
+  if ($a.ctrl ?? false) or ($a.alt ?? false) then return nil end
+  $key=$a.key
+  if ($a.shift ?? false) then
+    if $key=="Num5" then return "%" elif $key=="Num8" then return "*" elif $key=="Equals" then return "+" end
+  end
+  $names={Enter:"=",Escape:"AC",Backspace:"Backspace",Delete:"C",Period:".",Comma:".",Plus:"+",Equals:"=",Minus:"-",Slash:"/",Asterisk:"*",C:"C"}
+  if starts_with($key,"Num") then return substr($key,3) end
+  return $names[$key]
+end
