@@ -1,3 +1,4 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- The Lucide icon bundle on real files in an off-tree share: the installer's
@@ -211,16 +212,13 @@ try
     check(contains($aliases, $name), "the live app " .. $app .. " has no alias in the manifest")
     check(hit_of($name, 32) != nil, "the live app " .. $app .. " icon does not resolve")
   end
-  -- The desktop entries shipped in the tree name icons that must resolve too.
-  $desktop_found = 0
-  for each $f in glob($repo .. "/apps/*/assets/*.desktop")
-    $entry = get_or(ini_parse(read_file($f)), "Desktop Entry", {})
-    if has_key($entry, "Icon") and starts_with($entry.Icon, "dev.mixos.") then
-      $desktop_found = $desktop_found + 1
-      check(hit_of($entry.Icon, 48) != nil, $f .. " names an icon that does not resolve: " .. $entry.Icon)
-    end
+  -- Every desktop entry shipped by apps_bundle must resolve in the installed catalogue.
+  $shipped = require("shipped_entries.mix")
+  $desktop_files = $shipped.verify($repo, $tmp, $apps)
+  for $f in $desktop_files
+    $entry = ini_parse(read_file($repo .. "/" .. $f))["Desktop Entry"]
+    check(hit_of($entry.Icon, 48) != nil, $f .. " names an icon that does not resolve: " .. $entry.Icon)
   end
-  check($desktop_found >= 2, "the desktop entries for dopus and screenshot were not found")
 
   -- 4. The default theme: the bundle is selected without a desktop, and a user's
   -- own preference still wins.

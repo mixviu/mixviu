@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Shared source inventory: exactly the tracked .desktop files apps_bundle ships.
+fn entries($root)
+  return filter(lines(trim(run_argv_must(["git", "-C", $root, "ls-files", "apps"]))), fn($f) = ends_with($f, ".desktop"))
+end
+
+fn check($ok, $message)
+  if not $ok then raise("SHIPPED_ENTRY", $message) end
+end
+
+fn verify($root, $tmp, $parser)
+  $files = entries($root)
+  check(len($files) > 0, "apps_bundle has no desktop entries")
+  -- Exercise the actual bundle launcher section, without fonts, wallpapers or
+  -- design admission. Keep its boundaries explicit: a bundle refactor must
+  -- update this harness rather than silently running a different oracle.
+  $bundle = read_file($root .. "/tools/apps_bundle.mix")
+  $start = "$engines = map(load_data("
+  $stop = "for $f in [\"LICENSE-APACHE\""
+  check(contains($bundle, $start) and contains($bundle, $stop), "apps_bundle launcher section moved")
+  $section = $start .. before(after($bundle, $start), $stop)
+  $stage = $tmp .. "/launchers"
+  $source = "$stage = " .. data_encode($stage) .. "\n" ..
+    "fn tracked($dir)\n return filter(lines(trim(run_argv_must([\"git\", \"ls-files\", $dir]))), fn($f) = $f != \"\")\nend\n" ..
+    "fn place($stage, $src, $dst)\n mkdir(dirname($stage .. \"/\" .. $dst), {parents:true})\n copy($src, $stage .. \"/\" .. $dst)\nend\n" .. $section
+  $built = run_argv([realpath("/proc/self/exe"), "-"], {stdin: $source, cwd: $root, stderr: "stdout"})
+  check($built.ok, "apps_bundle launchers failed: " .. $built.stdout)
+  $aliases = map(load_data($root .. "/share/icons/manifest.conf.mix").icons, fn($i) = $i.name)
+  for $f in $files
+    $parts = split($f, "/")
+    $app = $parts[1]
+    $id = replace(basename($f), ".desktop", "")
+    check(len($parts) == 3, $f .. ": entry must live at apps/<app>/<id>.desktop")
+    check(contains(["dev.mixos." .. $app, "mixviu." .. $app, "dev.mix." .. $app], $id), $f .. ": id does not match app")
+    $keys = ini_parse(read_file($root .. "/" .. $f))["Desktop Entry"]
+    check($keys.StartupWMClass == $id, $f .. ": StartupWMClass must match filename id")
+    check(contains($aliases, $keys.Icon ?? ""), $f .. ": Icon is not a manifest alias: " .. to_string($keys.Icon))
+    $installed = $stage .. "/share/applications/" .. basename($f)
+    $entry = $parser.parse_entry($installed, $id, "", "MIXOS")
+    check($entry != nil, $f .. ": shipped entry must parse")
+    check($entry.exec == "/opt/mix/bin/" .. $app, $f .. ": Exec must name bundle launcher")
+    check($entry.try_exec == "" or $entry.try_exec == $entry.exec, $f .. ": TryExec must name bundle launcher when present")
+    check(read_file($installed) == read_file($root .. "/" .. $f), $f .. ": bundle changed desktop entry")
+    check(is_file($stage .. "/bin/" .. $app), $f .. ": bundle did not produce launcher")
+  end
+  return $files
+end
