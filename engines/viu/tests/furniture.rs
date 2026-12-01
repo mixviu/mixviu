@@ -143,8 +143,10 @@ async fn delta_two_output_load_managed() {
     fs::write(root.path().join("two-outputs"), b"lab").unwrap();
     fs::write(root.path().join("delta-identical-edid"), b"lab").unwrap();
     let binary = PathBuf::from(std::env::var("MIX_TEST_VIUD_NATIVE_EXE").unwrap());
-    let comp = spawn(root.path(), &binary, false, &broker.url, None);
+    let url = format!("unix://{}", broker.endpoint.display());
+    let comp = spawn(root.path(), &binary, false, &url, None);
     let client = bus::SupervisedClient::connect_options("delta-oracle", &broker.url)
+        .verified_unix(broker.options())
         .connect().await.unwrap();
     ready(&client, "comp-headless", "comp.ping").await;
     let log = root.path().join("viu.log");
@@ -158,6 +160,9 @@ async fn delta_two_output_load_managed() {
         .env("XDG_DATA_HOME", root.path().join("data"))
         .env("HOME", root.path())
         .env("MIX_NODED_URL", &broker.url)
+        .env("MIX_BUS_SOCKET", &broker.endpoint)
+        .env("MIX_VIU_SERVICE", "shell")
+        .env_remove("MIX_SESSION_FD")
         .env("MIX_VIU_COMP_SERVICE", "comp-headless")
         .env_remove("DISPLAY").env_remove("NOTIFY_SOCKET").env_remove("MIX_VT")
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
@@ -168,10 +173,13 @@ async fn delta_two_output_load_managed() {
     assert_eq!(outputs.as_object().unwrap().len(), 2);
     // Mix must not block this Tokio runtime while the embedded broker serves it.
     let url = broker.url.clone();
+    let endpoint = broker.endpoint.clone();
     let load = tokio::task::spawn_blocking(move || Command::new("/opt/mix/bin/mix")
         .arg("tools/quoin_delta_load.mix")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .env("MIX_NODED_URL", url)
+        .env("MIX_BUS_SOCKET", endpoint)
+        .env_remove("MIX_SESSION_FD")
         .output().unwrap()).await.unwrap();
     println!("DELTA_MIX {}\n{}", String::from_utf8_lossy(&load.stdout), String::from_utf8_lossy(&load.stderr));
     assert!(load.status.success());
