@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Total structural comparison, after the stored content and map seals verify.
-#[cfg(test)]
-use design::transitions::Operation;
 use design::transitions::Transition;
 use serde_json::Value;
 use settings::Effective;
@@ -20,28 +18,14 @@ pub(crate) fn compare(
     settings::design_transition::compare(before, after, steps, source).map_err(anyhow::Error::msg)
 }
 pub(crate) fn revision() -> u32 {
-    #[cfg(test)]
-    if crate::test_design::active() {
-        return 2;
-    }
     design::INTERPRETATION_REVISION
 }
 pub(crate) fn declared() -> Vec<Transition> {
-    #[cfg(test)]
-    if crate::test_design::active() {
-        return vec![Transition {
-            from: 1,
-            operations: vec![Operation::Add {
-                map: "non_text",
-                role: "window_border",
-            }],
-        }];
-    }
     design::transitions::declared()
 }
 #[cfg(test)]
-pub(crate) fn revision_two<T>(body: impl FnOnce() -> T) -> T {
-    crate::test_design::revision_two(body)
+pub(crate) fn current_design<T>(body: impl FnOnce() -> T) -> T {
+    body()
 }
 pub(crate) fn compile(
     values: &settings::registry::Values,
@@ -58,7 +42,5 @@ pub(crate) fn compile(
                 settings::source_digest(identity)
             )
         })?;
-    #[cfg(test)]
-    let effective = crate::test_design::project(effective);
     Ok(effective)
 }

@@ -118,9 +118,16 @@ as refused cache evidence and rebuilt from the authority, not served or migrated
 
 `libraries/design/src/transitions.rs` owns the shared declaration table. Every
 step from 1 through `INTERPRETATION_REVISION` is required exactly once. No step
-may name a future revision; each PR bumps at most one revision. This PR remains
-at revision 1. Client revision gates are a separate prerequisite before any
-revision-2 compiler ships.
+may name a future revision; each PR bumps at most one revision.
+
+| Revision | Transition |
+|---|---|
+| 1 | Bridge compiler, no design additions |
+| 2 | Add `<context>.design.non_text.window_border` in every context (#356) |
+
+Revision 2 must not merge until the bridge SHA PR lands and every desk profile
+is checked with `settingsd status` (#376). `BRIDGE_RELEASE` remains the marker
+until the separate bridge SHA PR records the shipped gold.
 
 Only `Add { map: "non_text", role: "window_border" }` and equivalent additions
 to the `pairs` map are supported. For every context the path must be absent in

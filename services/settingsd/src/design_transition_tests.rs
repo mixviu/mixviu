@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+use design::transitions::Operation;
 use crate::{
     registry_migration as migration,
     store::{self, Accepted, BACKUP, PRIMARY, Store, Stored, encode},
 };
 use settings::{registry::Values, *};
+
+fn historical_map(record: &Accepted) -> BTreeMap<String, Effective> {
+    let mut map = record.resolve().unwrap().0;
+    for value in map.values_mut() { value.design.non_text.remove("window_border"); }
+    map
+}
 
 fn old() -> Accepted {
     crate::test_design::fixture()
@@ -27,7 +34,7 @@ fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_author
     let mut record = old();
     record.registry_version = 2;
     record.values.remove("window.decorations");
-    record.effective_map = record.resolve().unwrap().0;
+    record.effective_map = historical_map(&record);
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     let stale = crate::mirror::Cache::of(&record, "example").unwrap();
@@ -42,7 +49,7 @@ fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_author
     let current =
         settings::compact::decode(serde_json::to_value(authority.snapshot_v3().unwrap()).unwrap())
             .unwrap();
-    assert_eq!(current.interpretation_revision, 1);
+    assert_eq!(current.interpretation_revision, design::INTERPRETATION_REVISION);
     let mut client = Consumer::for_shell(record.binding.clone()).unwrap();
     let subscribe = client.connected(1).unwrap();
     let read = client.complete(&subscribe, Ok(None)).unwrap();
@@ -54,26 +61,8 @@ fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_author
     let candidate = cache::load(cache_root.path(), &client).unwrap();
     assert_eq!(candidate.snapshot().effective, accepted.effective_map);
 
-    let (design_root, _) = install(&accepted);
-    let future = revision_two(|| {
-        let (_, migrated) = Store::open(design_root.path(), &record.binding).unwrap();
-        assert_eq!(migrated.interpretation_revision, 2);
-        let snapshot =
-            crate::authority::snapshot(&migrated, migrated.effective_map.clone()).unwrap();
-        settings::compact::decode(
-            serde_json::to_value(
-                settings::compact::encode_values(&snapshot, &migrated.values).unwrap(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    });
-    assert!(
-        future
-            .effective
-            .values()
-            .all(|e| e.design.non_text.contains_key("window_border"))
-    );
+    let mut future = current.clone();
+    future.interpretation_revision = design::INTERPRETATION_REVISION + 1;
     assert!(client.observe(1, future).is_none());
     assert_eq!(client.applied(), Some(&current));
     assert!(client.retry_deadline().is_none());
@@ -142,7 +131,7 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
     let record = old();
     let (root, text) = install(&record);
     let stale = crate::mirror::Cache::of(&record, "example").unwrap();
-    revision_two(|| {
+    current_design(|| {
         let preview = crate::migration::dry_run(root.path(), &record.binding, None).unwrap();
         assert_eq!(preview["status"], "would_migrate");
         assert_eq!(contents(&root, PRIMARY), text);
@@ -202,7 +191,7 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
 #[test]
 fn design_transition_total_diff_and_negative_controls() {
     let record = old();
-    revision_two(|| {
+    current_design(|| {
         let after = compile(&record.values, &record.embedded_source).unwrap();
         let table = declared();
         let steps = design::transitions::chain(1, 2, &table).unwrap();
@@ -268,7 +257,7 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
             record.seal().unwrap();
         }
         let (root, text) = install(&record);
-        revision_two(|| {
+        current_design(|| {
             let error = Store::open(root.path(), &record.binding)
                 .err()
                 .unwrap()
@@ -300,17 +289,17 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         "appearance.source".into(),
         record.embedded_source.clone().into(),
     );
-    record.effective_map = record.resolve().unwrap().0;
+    record.effective_map = historical_map(&record);
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     let mut backup_record = record.clone();
     backup_record.registry_version = 3;
-    backup_record.effective_map = backup_record.resolve().unwrap().0;
+    backup_record.effective_map = historical_map(&backup_record);
     backup_record.effective_digest = digest(&backup_record.effective_map).unwrap();
     backup_record.seal().unwrap();
     let backup_text = String::from_utf8(encode(&backup_record).unwrap()).unwrap();
     let (root, _) = install(&record);
-    revision_two(|| {
+    current_design(|| {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
         assert_eq!(
             (next.registry_version, next.interpretation_revision),
@@ -357,7 +346,7 @@ fn design_transition_crash_cuts_resume_idempotently() {
     let record = old();
     for cut in 1..=4 {
         let (root, text) = install(&record);
-        revision_two(|| {
+        current_design(|| {
             let store = Store::lock(root.path(), false).unwrap();
             assert!(
                 migration::on_open_with(&store, record.clone(), &text, |stage| {
@@ -385,7 +374,7 @@ fn design_transition_combined_backup_crash_cuts_and_write_once_evidence() {
     let mut record = old();
     record.registry_version = 2;
     record.values.remove("window.decorations");
-    record.effective_map = record.resolve().unwrap().0;
+    record.effective_map = historical_map(&record);
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.revision.0 += 2;
     record.seal().unwrap();
@@ -398,7 +387,7 @@ fn design_transition_combined_backup_crash_cuts_and_write_once_evidence() {
     for cut in 1..=12 {
         let (root, text) = install(&record);
         std::fs::write(root.path().join(BACKUP), &backup_text).unwrap();
-        revision_two(|| {
+        current_design(|| {
             let writer = Store::lock(root.path(), false).unwrap();
             assert!(
                 migration::on_open_with(&writer, record.clone(), &text, |stage| {
@@ -464,7 +453,7 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
     }
     record.seal().unwrap();
     let history = record.receipts.len();
-    revision_two(|| {
+    current_design(|| {
         let text = String::from_utf8(encode(&record).unwrap()).unwrap();
         let (mut next, _) = migration::plan(record.clone(), &text).unwrap();
         assert_eq!(&next.receipts[..history], &record.receipts);
@@ -524,12 +513,12 @@ fn design_transition_size_preflight_preserves_primary_and_writes_no_evidence() {
     record
         .values
         .insert("email.accounts".into(), accounts.into());
-    record.effective_map = record.resolve().unwrap().0;
+    record.effective_map = historical_map(&record);
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     record.check(&record.binding).unwrap();
     let (root, text) = install(&record);
-    revision_two(|| {
+    current_design(|| {
         let error = Store::open(root.path(), &record.binding)
             .err()
             .unwrap()
@@ -549,14 +538,14 @@ fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
     let mut record = old();
     record.registry_version = 2;
     record.values.remove("window.decorations");
-    record.effective_map = record.resolve().unwrap().0;
+    record.effective_map = historical_map(&record);
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     let (root, text) = install(&record);
     std::fs::write(root.path().join(BACKUP), &text).unwrap();
     let mut target = record.binding.clone();
     target.instance = "renamed".into();
-    revision_two(|| {
+    current_design(|| {
         let (identity, changed) =
             Store::rebind(root.path(), &record.binding, target.clone()).unwrap();
         assert!(changed);
@@ -582,7 +571,7 @@ fn design_transition_rebind_preflights_both_records_and_migrates_old_design() {
 fn design_transition_report_only_retry_keeps_both_reports() {
     let record = old();
     let (root, text) = install(&record);
-    revision_two(|| {
+    current_design(|| {
         let store = Store::lock(root.path(), false).unwrap();
         let stem = "desktop.format6.registry3.design1-2";
         let report_name = format!("{stem}.migration.mx");
@@ -679,7 +668,7 @@ fn design_transition_migration_receipts_are_bounded_without_losing_user_history(
         receipt.revision = old_design.revision;
     }
     old_design.seal().unwrap();
-    revision_two(|| {
+    current_design(|| {
         let text = String::from_utf8(encode(&old_design).unwrap()).unwrap();
         let next = migration::plan(old_design.clone(), &text).unwrap().0;
         assert_eq!(next.receipts.len(), store::MAX_MIGRATION_RECEIPTS + 3);
@@ -702,7 +691,7 @@ fn design_transition_legacy_fences_before_lock_restore_or_downgrade() {
     format5.effective_map.clear();
     format5.seal().unwrap();
     let five = String::from_utf8(encode(&format5).unwrap()).unwrap();
-    revision_two(|| {
+    current_design(|| {
         for (format, text) in [
             (4, legacy),
             (5, five.as_str()),

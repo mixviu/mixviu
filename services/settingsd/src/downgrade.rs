@@ -32,13 +32,13 @@ use std::path::Path;
 
 #[cfg(test)]
 #[test]
-fn design_transition_revision_two_fences_downgrade_before_lock_or_target_proof() {
+fn design_transition_current_design_fences_downgrade_before_lock_or_target_proof() {
     let root = tempfile::tempdir().unwrap();
     let binding = Binding {
         profile: "default".into(),
         instance: "example".into(),
     };
-    crate::test_design::revision_two(|| {
+    crate::design_transition::current_design(|| {
         let error = downgrade(root.path(), &binding, 4, false, |_, _| {
             panic!("target proof must not run")
         })
