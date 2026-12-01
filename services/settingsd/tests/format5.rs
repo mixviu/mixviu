@@ -78,7 +78,9 @@ fn format4_seed(stage: &Path, binding: &Binding) -> anyhow::Result<()> {
 
 #[test]
 fn mixed_binary_format4_report_resume_is_write_once() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (primary, backup) = format4_profile(dir.path());
     let original: Record = strict::from_str(&primary).unwrap();
@@ -158,7 +160,9 @@ fn apply(authority: &mut Authority, id: &str, changes: serde_json::Value) -> ser
 
 #[test]
 fn a_format4_profile_migrates_on_open_with_its_record_kept() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (primary, _) = format4_profile(dir.path());
     let (store, accepted) = Store::open(dir.path(), &binding()).unwrap();
@@ -212,7 +216,9 @@ fn a_format4_profile_migrates_on_open_with_its_record_kept() {
 
 #[test]
 fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     format4_profile(dir.path());
     let (store, accepted) = Store::open(dir.path(), &binding()).unwrap();
@@ -270,7 +276,9 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
 
 #[test]
 fn a_v2_only_value_refuses_the_reverse_route_and_from_kept_restores_the_original() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (primary, _) = format4_profile(dir.path());
     let (store, accepted) = Store::open(dir.path(), &binding()).unwrap();
@@ -309,7 +317,9 @@ fn a_v2_only_value_refuses_the_reverse_route_and_from_kept_restores_the_original
 
 #[test]
 fn the_derived_scheme_blocks_the_reverse_route() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     // A fresh format-5 profile draws `mixos`, which format 4 has not got.
     let dir = tempfile::tempdir().unwrap();
     drop(Store::create(dir.path(), binding(), Default::default()).unwrap());
@@ -329,7 +339,9 @@ fn the_derived_scheme_blocks_the_reverse_route() {
 
 #[test]
 fn a_candidate_the_target_refuses_leaves_the_profile_as_it_was() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     format4_profile(dir.path());
     drop(Store::open(dir.path(), &binding()).unwrap());
@@ -342,7 +354,9 @@ fn a_candidate_the_target_refuses_leaves_the_profile_as_it_was() {
 
 #[test]
 fn an_interrupted_migration_resumes_to_the_same_record() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let whole = tempfile::tempdir().unwrap();
     let (primary, backup) = format4_profile(whole.path());
     drop(Store::open(whole.path(), &binding()).unwrap());
@@ -414,7 +428,9 @@ fn an_interrupted_migration_resumes_to_the_same_record() {
 
 #[test]
 fn an_interrupted_downgrade_resumes_to_the_same_record() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let migrated = tempfile::tempdir().unwrap();
     format4_profile(migrated.path());
     drop(Store::open(migrated.path(), &binding()).unwrap());
@@ -539,7 +555,9 @@ fn a_mirror_serves_reads_and_refuses_writes_until_s7() {
 
 #[test]
 fn the_dry_run_writes_nothing_and_the_backdrop_imports_once() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     for _ in 0..32 {
         check_backdrop_import();
     }
@@ -636,7 +654,9 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
 
 #[test]
 fn the_command_line_migrates_and_downgrades_through_the_target_binary() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     format4_profile(dir.path());
     let run = |args: &[&str]| {
@@ -675,7 +695,9 @@ fn the_command_line_migrates_and_downgrades_through_the_target_binary() {
 /// The kept record of a migrated profile is what `Record` reads.
 #[test]
 fn the_kept_record_reads_as_format_4() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     format4_profile(dir.path());
     let (_, accepted): (Store, Accepted) = Store::open(dir.path(), &binding()).unwrap();
@@ -701,7 +723,9 @@ fn format4_seed_cli(stage: &Path, binding: &Binding, allow_create: bool) -> anyh
 /// without `--allow-create`, for both routes.
 #[test]
 fn the_staged_directory_is_one_the_format4_seed_opens() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     for from_kept in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         format4_profile(dir.path());
@@ -719,7 +743,9 @@ fn the_staged_directory_is_one_the_format4_seed_opens() {
 
 #[test]
 fn from_kept_works_when_the_format5_primary_is_damaged() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let (primary, _) = format4_profile(dir.path());
     drop(Store::open(dir.path(), &binding()).unwrap());
@@ -750,7 +776,9 @@ fn from_kept_works_when_the_format5_primary_is_damaged() {
 
 #[test]
 fn an_interrupted_from_kept_downgrade_resumes_to_the_same_record() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let migrated = tempfile::tempdir().unwrap();
     format4_profile(migrated.path());
     let (store, accepted) = Store::open(migrated.path(), &binding()).unwrap();
@@ -796,7 +824,9 @@ fn an_interrupted_from_kept_downgrade_resumes_to_the_same_record() {
 /// at its revision, and migrates on its next open.
 #[test]
 fn rebind_reports_the_stored_record() {
-    if legacy_refused() { return; }
+    if legacy_refused() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     format4_profile(dir.path());
     let renamed = Binding {
@@ -836,14 +866,23 @@ fn a_mirror_write_is_checked_against_the_mirrors_own_binding() {
 }
 
 fn legacy_refused() -> bool {
-    if design::INTERPRETATION_REVISION <= 1 { return false; }
+    if design::INTERPRETATION_REVISION <= 1 {
+        return false;
+    }
     let root = tempfile::tempdir().unwrap();
     format4_profile(root.path());
     let before = files(root.path());
-    let error = Store::open(root.path(), &binding()).err().unwrap().to_string();
+    let error = Store::open(root.path(), &binding())
+        .err()
+        .unwrap()
+        .to_string();
     assert!(error.contains(settingsd::store::BRIDGE_RELEASE), "{error}");
     assert!(settingsd::migration::dry_run(root.path(), &binding(), None).is_err());
-    let error = settingsd::downgrade::downgrade(root.path(), &binding(), 4, false, |_, _| panic!("target must not be called")).unwrap_err().to_string();
+    let error = settingsd::downgrade::downgrade(root.path(), &binding(), 4, false, |_, _| {
+        panic!("target must not be called")
+    })
+    .unwrap_err()
+    .to_string();
     assert!(error.contains(settingsd::store::BRIDGE_RELEASE), "{error}");
     assert_eq!(files(root.path()), before);
     true

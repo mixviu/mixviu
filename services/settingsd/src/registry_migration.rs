@@ -286,13 +286,21 @@ mod tests {
         record
     }
     fn legacy_refused() -> bool {
-        if design::INTERPRETATION_REVISION <= 1 { return false; }
+        if design::INTERPRETATION_REVISION <= 1 {
+            return false;
+        }
         let record = old(registry::Values::new());
         let dir = tempfile::tempdir().unwrap();
         let before = install(dir.path(), &record);
-        let error = Store::open(dir.path(), &record.binding).err().unwrap().to_string();
+        let error = Store::open(dir.path(), &record.binding)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains(crate::store::BRIDGE_RELEASE), "{error}");
-        assert_eq!(std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(PRIMARY)).unwrap(),
+            before
+        );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         true
     }
@@ -334,7 +342,9 @@ mod tests {
     }
     #[test]
     fn adopt_keep_reseal_and_restore_format5_reader() {
-        if legacy_refused() { return; }
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         let before = install(dir.path(), &record);
@@ -448,7 +458,10 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains(&format!("interpretation revision {}", design::INTERPRETATION_REVISION + 1)) && error.contains("newer than supported")
+            error.contains(&format!(
+                "interpretation revision {}",
+                design::INTERPRETATION_REVISION + 1
+            )) && error.contains("newer than supported")
         );
         assert!(!error.contains("migration required"));
         assert!(!dir.path().join(crate::store::LOCK).exists());
@@ -459,8 +472,13 @@ mod tests {
         ] {
             let message = error.to_string();
             assert!(
-                message.contains(&format!("interpretation revision {}", design::INTERPRETATION_REVISION + 1))
-                    && message.contains(&format!("current interpretation revision {}", design::INTERPRETATION_REVISION)),
+                message.contains(&format!(
+                    "interpretation revision {}",
+                    design::INTERPRETATION_REVISION + 1
+                )) && message.contains(&format!(
+                    "current interpretation revision {}",
+                    design::INTERPRETATION_REVISION
+                )),
                 "{message}"
             );
         }
@@ -537,7 +555,9 @@ mod tests {
     }
     #[test]
     fn explicit_csd_opens_from_disk_as_primary_or_backup() {
-        if legacy_refused() { return; }
+        if legacy_refused() {
+            return;
+        }
         for backup in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let record = old(registry::Values::from([(
@@ -592,7 +612,9 @@ mod tests {
     }
     #[test]
     fn migrated_backup_recovers_and_writes_without_replacing_original_rollback() {
-        if legacy_refused() { return; }
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         let before = install(dir.path(), &record);
@@ -651,7 +673,9 @@ mod tests {
     }
     #[test]
     fn recovery_keeps_the_verified_format4_backup_before_conversion() {
-        if legacy_refused() { return; }
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let binding = old(registry::Values::new()).binding;
         let record = crate::format4::Record::initial(binding.clone(), Desktop::default()).unwrap();
@@ -674,7 +698,9 @@ mod tests {
     }
     #[test]
     fn legacy_serialization_and_write_boundary_cannot_emit_hybrid_records() {
-        if legacy_refused() { return; }
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         let encoded: Value =
@@ -737,7 +763,9 @@ mod tests {
     }
     #[test]
     fn rebinding_format5_preserves_its_original_shape_and_seal() {
-        if legacy_refused() { return; }
+        if legacy_refused() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
         install(dir.path(), &record);

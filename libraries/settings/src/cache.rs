@@ -334,39 +334,39 @@ mod revision_tests {
     #[test]
     fn interpretation_fingerprint_discards_other_revision_and_refetches() {
         at_revision(1, || {
-        assert_ne!(
-            interpretation_for(1),
-            interpretation_for(2),
-            "cache fingerprint omitted interpretation revision"
-        );
-        let directory = tempfile::tempdir().unwrap();
-        let mut original = consumer();
-        install(&mut original, snapshot(1));
-        let mut writer = Writer::open(directory.path(), &original).unwrap();
-        writer.write(&original.cache_save().unwrap()).unwrap();
-        drop(writer);
-        at_revision(2, || {
-            let mut state = consumer();
-            assert_eq!(
-                load(directory.path(), &state).unwrap_err().code,
-                "unsupported_cache"
+            assert_ne!(
+                interpretation_for(1),
+                interpretation_for(2),
+                "cache fingerprint omitted interpretation revision"
             );
-            let request = state.fallback_request().unwrap();
-            let prepared = request
-                .prepare_with_cache(
-                    || load(directory.path(), &state).map(Some),
-                    |_, _, _| Ok(()),
-                )
-                .unwrap();
-            assert_eq!(prepared.kind(), crate::fallback::PresentationKind::Embedded);
-            assert!(state.complete_fallback(&request, Ok(prepared)));
-            assert!(state.acknowledge(&state.pending().unwrap().clone()));
-            let current = snapshot(2);
-            install(&mut state, current.clone());
-            let mut writer = Writer::open(directory.path(), &state).unwrap();
-            writer.write(&state.cache_save().unwrap()).unwrap();
-            assert_eq!(load(directory.path(), &state).unwrap().snapshot(), &current);
-        });
+            let directory = tempfile::tempdir().unwrap();
+            let mut original = consumer();
+            install(&mut original, snapshot(1));
+            let mut writer = Writer::open(directory.path(), &original).unwrap();
+            writer.write(&original.cache_save().unwrap()).unwrap();
+            drop(writer);
+            at_revision(2, || {
+                let mut state = consumer();
+                assert_eq!(
+                    load(directory.path(), &state).unwrap_err().code,
+                    "unsupported_cache"
+                );
+                let request = state.fallback_request().unwrap();
+                let prepared = request
+                    .prepare_with_cache(
+                        || load(directory.path(), &state).map(Some),
+                        |_, _, _| Ok(()),
+                    )
+                    .unwrap();
+                assert_eq!(prepared.kind(), crate::fallback::PresentationKind::Embedded);
+                assert!(state.complete_fallback(&request, Ok(prepared)));
+                assert!(state.acknowledge(&state.pending().unwrap().clone()));
+                let current = snapshot(2);
+                install(&mut state, current.clone());
+                let mut writer = Writer::open(directory.path(), &state).unwrap();
+                writer.write(&state.cache_save().unwrap()).unwrap();
+                assert_eq!(load(directory.path(), &state).unwrap().snapshot(), &current);
+            });
         });
     }
 }

@@ -16,15 +16,25 @@ pub fn refused() -> bool {
         let backup = root.path().join("desktop.previous.conf.mix");
         std::fs::write(&primary, text).unwrap();
         std::fs::write(&backup, text).unwrap();
-        let error = settingsd::store::Store::open(root.path(), &settings::Binding {
-            instance: "example".into(), profile: "default".into(),
-        }).err().expect("legacy open must refuse").to_string();
+        let error = settingsd::store::Store::open(
+            root.path(),
+            &settings::Binding {
+                instance: "example".into(),
+                profile: "default".into(),
+            },
+        )
+        .err()
+        .expect("legacy open must refuse")
+        .to_string();
         assert!(error.contains(settingsd::store::BRIDGE_RELEASE), "{error}");
         assert!(error.contains("format"), "{error}");
         assert_eq!(std::fs::read(&primary).unwrap(), text.as_bytes());
         assert_eq!(std::fs::read(&backup).unwrap(), text.as_bytes());
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2,
-                   "refusal must precede locks and evidence");
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            2,
+            "refusal must precede locks and evidence"
+        );
     }
     true
 }
