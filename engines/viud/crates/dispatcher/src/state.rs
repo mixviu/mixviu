@@ -228,6 +228,20 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    /// A modal policy's entry or restore remains guarded even after its latch
+    /// or grab has been unset. Preserve that cause through the queued event.
+    pub fn focus_keyboard_guarded(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        let previous = self.guarded_focus;
+        self.guarded_focus = true;
+        self.focus_keyboard(keyboard, focus, serial);
+        self.guarded_focus = previous;
+    }
+
     pub fn note_keyboard_focus(&mut self, serial: Serial) {
         // An input wrapper may observe a change later with an older event
         // serial. Keep the strongest native barrier, including across wrap.
@@ -408,7 +422,7 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        dispatch.focus_keyboard(&keyboard, grab.current_grab(), serial);
+        dispatch.focus_keyboard_guarded(&keyboard, grab.current_grab(), serial);
         keyboard.set_grab(dispatch, PopupKeyboardGrab::new(&grab), serial);
     }
     if let Some(pointer) = seat.get_pointer() {
