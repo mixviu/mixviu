@@ -217,7 +217,10 @@ async fn delta_two_output_load_managed() {
         .env("MIX_NODED_URL", url).env("MIX_BUS_SOCKET", endpoint)
         .env_remove("MIX_SESSION_FD").output().unwrap()).await.unwrap();
     println!("DELTA_LIFECYCLE_SCRIPT {}\n{}", String::from_utf8_lossy(&lifecycle.stdout),String::from_utf8_lossy(&lifecycle.stderr));
-    assert!(lifecycle.status.success());
+    if !lifecycle.status.success() {
+        println!("DELTA_EVIDENCE {}", root.keep().display());
+        panic!("native lifecycle fixture failed");
+    }
     drop(host);
     drop(comp);
     println!("DELTA_EVIDENCE {}", root.keep().display());

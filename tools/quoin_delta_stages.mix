@@ -83,23 +83,31 @@ fn refresh($s, $after_accept = nil)
       $s.loads[$id] = ($s.loads[$id] ?? 0) + 1
       $s.stages[$id].accepted = $accepted
       $s.stages[$id].fingerprint = $fingerprint
+      print({event:"stage-accepted",stage:$id,receipt:$accepted,held:$s.hold_target==$id})
       -- Deterministic acceptance/ready boundary. The behaviour fixture holds
       -- its first ready (or a publication completion) until this hook returns.
       if $after_accept != nil then $after_accept($id) end
       $s = retire($s,topology($s),"accepted-before-ready")
       if $s.stages[$id].accepted == nil then continue end
     end
+    -- A hidden edge cannot present. Realise its desired selection/mode before
+    -- waiting for the host application receipt, rather than deadlocking ready.
+    $s = drive($s,$id)
     $until = monotonic() + 5
     loop
       $watch = $s.io.rpc($s.host,"shell.scene.watch",{scene:$id,output:$d.output})
       if $watch.applied_revision >= $s.stages[$id].accepted.revision then break end
-      if monotonic() >= $until then raise("DELTA_READY","host application did not converge") end
+      if monotonic() >= $until then
+        $failure = {stage:$id,watch:$watch,accepted:$s.stages[$id].accepted,snapshots:$s.snapshots,stages:$s.stages}
+        write_file($s.root .. "/delta-ready-failure.json",json_encode($failure))
+        print(json_encode($failure))
+        raise("DELTA_READY","host application did not converge: " .. $id)
+      end
       sleep(0.03)
     end
     if not deep_eq($s.stages[$id].applied,$want) then $s.stages[$id].revision = $s.stages[$id].revision + 1 end
     $s.stages[$id].applied = $want
     $s.stages[$id].error = nil
-    $s = drive($s,$id)
   end
   return save($s)
 end
