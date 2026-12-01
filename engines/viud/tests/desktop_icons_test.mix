@@ -1,4 +1,8 @@
 -- host: viu
+-- Lint vocabulary for imported Viu-facing helpers; this headless test runs
+-- under tree-built mix, not viu. The header does not choose an executable.
+-- /proc/self/exe reuses that same mix for child fixtures and installers,
+-- including the shared bundle harness, without depending on PATH or gold.
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- The Lucide icon bundle on real files in an off-tree share: the installer's
@@ -475,7 +479,7 @@ try
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $rb], nil), "--verify after the repair")
   check(len(changed($unrelated_before)) == 0, "the repair changed an unrelated file")
 
-  print("PASS offline Lucide bundle: source checks, install and verify, native lookup, default theme, brand mark, drift repair, corrupt-source and index refusals, root and symlink refusals, real EACCES rollback")
+  print("PASS offline Lucide bundle: source checks, install and verify, native lookup, default theme, brand mark, drift repair, corrupt-source and index refusals, root and symlink refusals, real EACCES rollback; shipped entries=" .. to_string(len($desktop_files)))
 finally
   remove_dir($tmp)
 end

@@ -1,4 +1,8 @@
 -- host: viu
+-- Lint vocabulary for imported Viu-facing helpers; this headless test runs
+-- under tree-built mix, not viu. The header does not choose an executable.
+-- /proc/self/exe reuses that same mix for child fixtures and installers,
+-- including the shared bundle harness, without depending on PATH or gold.
 -- Deterministic parser and icon-resolver tests against a fixture tree under
 -- a temp dir; no Bus, no desktop effects, no fixture app is ever launched.
 $a = require("../scripts/lib/apps.mix")
@@ -268,9 +272,9 @@ try
   -- Check the inventory and real launcher output from apps_bundle.
   $root = realpath(dirname(realpath($0)) .. "/../../..")
   $shipped = require("shipped_entries.mix")
-  $_entries = $shipped.verify($root, $tmp, $a)
+  $shipped_files = $shipped.verify($root, $tmp, $a)
 
-  print("PASS apps scan filters, locale precedence, subdir ids, dir precedence, queries, Exec quoting and field codes, icon exact/closest/scaled/inherit/hicolor/pixmap/absolute resolution, theme cache, XWayland launch DISPLAY, watch placement, shipped entries")
+  print("PASS apps scan filters, locale precedence, subdir ids, dir precedence, queries, Exec quoting and field codes, icon exact/closest/scaled/inherit/hicolor/pixmap/absolute resolution, theme cache, XWayland launch DISPLAY, watch placement, shipped entries=" .. to_string(len($shipped_files)))
 finally
   if starts_with($tmp, "/tmp/mix-apps-lib-test.") then
     $_remove = run_argv_must(["rm", "-rf", "--", $tmp])

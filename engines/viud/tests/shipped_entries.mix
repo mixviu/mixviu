@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Shared source inventory: exactly the tracked .desktop files apps_bundle ships.
+-- Requires git and a real checkout: new files need staging before they count.
 fn entries($root)
   return filter(lines(trim(run_argv_must(["git", "-C", $root, "ls-files", "apps"]))), fn($f) = ends_with($f, ".desktop"))
 end
@@ -10,19 +11,31 @@ end
 
 fn verify($root, $tmp, $parser)
   $files = entries($root)
-  check(len($files) > 0, "apps_bundle has no desktop entries")
+  -- Independent roster: window contracts, not the desktop-entry inventory.
+  -- libraries/viu/src/bundle.rs:99 defaults an omitted surface to "window".
+  $contracts = filter(lines(trim(run_argv_must(["git", "-C", $root, "ls-files", "apps"]))), fn($f) = len(split($f, "/")) == 3 and ends_with($f, "/contract.json"))
+  $expected_apps = []
+  for $f in $contracts
+    $host = load_data($root .. "/" .. $f).host ?? {}
+    if ($host.surface ?? "window") == "window" then push($expected_apps, split($f, "/")[1]) end
+  end
+  $entry_apps = map($files, fn($f) = split($f, "/")[1])
+  check(len($expected_apps) > 0 and deep_eq(sort($entry_apps), sort($expected_apps)),
+    "desktop entry roster differs from window contracts: expected " .. to_string($expected_apps) .. ", found " .. to_string($entry_apps))
   -- Exercise the actual bundle launcher section, without fonts, wallpapers or
   -- design admission. Keep its boundaries explicit: a bundle refactor must
   -- update this harness rather than silently running a different oracle.
   $bundle = read_file($root .. "/tools/apps_bundle.mix")
   $start = "$engines = map(load_data("
   $stop = "for $f in [\"LICENSE-APACHE\""
-  check(contains($bundle, $start) and contains($bundle, $stop), "apps_bundle launcher section moved")
+  check(contains($bundle, $start) and contains($bundle, $stop), "apps_bundle launcher markers moved; update the marker-based extraction harness in shipped_entries.mix")
   $section = $start .. before(after($bundle, $start), $stop)
   $stage = $tmp .. "/launchers"
   $source = "$stage = " .. data_encode($stage) .. "\n" ..
     "fn tracked($dir)\n return filter(lines(trim(run_argv_must([\"git\", \"ls-files\", $dir]))), fn($f) = $f != \"\")\nend\n" ..
     "fn place($stage, $src, $dst)\n mkdir(dirname($stage .. \"/\" .. $dst), {parents:true})\n copy($src, $stage .. \"/\" .. $dst)\nend\n" .. $section
+  -- Reuse the invoking tree-built mix for the section and installers. The
+  -- callers' host: viu lint header does not select the viu executable.
   $built = run_argv([realpath("/proc/self/exe"), "-"], {stdin: $source, cwd: $root, stderr: "stdout"})
   check($built.ok, "apps_bundle launchers failed: " .. $built.stdout)
   -- The catalogue includes both Lucide aliases and the shared brand installer.
@@ -35,16 +48,18 @@ fn verify($root, $tmp, $parser)
     $app = $parts[1]
     $id = replace(basename($f), ".desktop", "")
     check(len($parts) == 3, $f .. ": entry must live at apps/<app>/<id>.desktop")
-    -- Match viu launch::app_id precedence; #311 keeps authored IDs intact.
+    -- Match libraries/viu/src/launch.rs:213, launch::app_id precedence.
+    -- This Rust function is not exported to Mix; #311 keeps authored IDs intact.
     $host = load_data($root .. "/apps/" .. $app .. "/contract.json").host
     $bus_id = get_or($host.bus_surface ?? {}, "app_id", nil)
     $fallback = if $host.command_namespace != nil then $host.service else $host.app ?? $host.service end
     $expected_id = $host.app_id ?? $host.window_app_id ?? $bus_id ?? ("mixviu." .. $fallback)
     check($id == $expected_id, $f .. ": id does not match app launch identity: " .. $expected_id)
     $keys = ini_parse(read_file($root .. "/" .. $f))["Desktop Entry"]
+    check(has_key($keys, "Icon"), $f .. ": desktop entry must contain Icon")
     check($keys.StartupWMClass == $id, $f .. ": StartupWMClass must match filename id")
     $ctx = {icon_dirs: [$share .. "/icons"], pixmaps: $tmp .. "/absent-pixmaps", cache: {}}
-    $hit = $parser.resolve_icon($ctx, $keys.Icon ?? "", 48, 1, "mixos").hit
+    $hit = $parser.resolve_icon($ctx, $keys.Icon, 48, 1, "mixos").hit
     check($hit != nil, $f .. ": Icon does not resolve in shared catalogue: " .. to_string($keys.Icon))
     $installed = $stage .. "/share/applications/" .. basename($f)
     $entry = $parser.parse_entry($installed, $id, "", "MIXOS")
