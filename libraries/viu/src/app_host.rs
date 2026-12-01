@@ -268,6 +268,7 @@ impl Host {
                     "theme_refresh_key",
                     "settings_reload",
                     "keyboard_events",
+                    "text_events",
                     "on_shortcut",
                 ]
                 .contains(&key.as_str())
@@ -2097,10 +2098,18 @@ impl Host {
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
-            if self.model["keyboard_events"] == true {
-                let keys=ui.input(|i|i.events.iter().filter_map(|e|match e{egui::Event::Key{key,pressed:true,repeat:false,modifiers,..}=>Some(json!({"key":crate::input::key_name(*key),"ctrl":modifiers.ctrl||modifiers.command,"alt":modifiers.alt,"shift":modifiers.shift,"typing":self.view.text_input_active()})),_=>None}).collect::<Vec<_>>());
-                for key in keys {
-                    self.dispatch("viu.key".into(), key, BTreeMap::new(), None);
+            if self.model["keyboard_events"] == true || self.model["text_events"] == true {
+                let events = ui.input(|i| {
+                    crate::input::owner_events(
+                        &i.events,
+                        i.modifiers,
+                        self.model["keyboard_events"] == true,
+                        self.model["text_events"] == true,
+                        self.view.text_input_active(),
+                    )
+                });
+                for (command, body) in events {
+                    self.dispatch(command.into(), body, BTreeMap::new(), None);
                 }
             }
             if self.host_macro_popup

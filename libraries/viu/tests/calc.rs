@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+use viu::{
+    bundle::Bundle,
+    runtime::{Completion, Runtime, Services},
+    view::SceneView,
+};
+
+fn completed(runtime: &mut Runtime, ready: &mpsc::Receiver<()>) -> Completion {
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let done = runtime.try_completion().unwrap();
+    assert!(done.error.is_none(), "{:?}", done.error);
+    done
+}
+
+#[cfg(feature = "test-support")]
+mod native_bus {
+    use super::*;
+    use std::{collections::BTreeMap, time::Instant};
+    use viu::app_host::test_support::Harness;
+
+    fn settle(host: &mut Harness, ready: impl Fn(&Harness) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            host.pump();
+            host.draw();
+            assert!(host.error().is_empty(), "{}", host.error());
+            if ready(host) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "calculator owner did not settle: {}",
+                host.state()
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn call(
+        host: &mut Harness,
+        rt: &tokio::runtime::Runtime,
+        client: &Arc<bus::SupervisedClient>,
+        command: &str,
+        args: Value,
+    ) -> (u8, Value) {
+        let client = client.clone();
+        let command = command.to_owned();
+        let task = rt.spawn(async move {
+            client
+                .call_with_headers_raw_within(
+                    "calc",
+                    &command,
+                    &BTreeMap::new(),
+                    &args.to_string(),
+                    Duration::from_secs(5),
+                )
+                .await
+        });
+        settle(host, |_| task.is_finished());
+        let (rc, body, _) = rt.block_on(task).unwrap().unwrap();
+        if rc != 0 {
+            eprintln!("CALC_BUS_REFUSAL rc={rc} body={body}");
+        }
+        (rc, serde_json::from_str(&body).unwrap())
+    }
+
+    #[test]
+    fn calculator_actions_and_native_input_cross_the_real_broker() {
+        let broker = test_broker::Broker::start();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = Arc::new(
+            rt.block_on(bus::SupervisedClient::connect_options("calc-test", &broker.url).connect())
+                .unwrap(),
+        );
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let mut bundle = Bundle::load(&root, &[]).unwrap();
+        bundle.manifest.bus_url = Some(broker.url.clone());
+        bundle.launch = json!({"headless":true});
+        let mut host = Harness::new(bundle);
+        settle(&mut host, |h| h.ready());
+        host.windowed();
+        settle(&mut host, |h| h.drawn());
+        let (rc, actions) = call(&mut host, &rt, &client, "calc.actions", json!({}));
+        assert_eq!(rc, 0);
+        assert_eq!(actions["actions"].as_array().unwrap().len(), 4);
+        for (args, display) in [
+            (json!({"expression":"0.1+0.2"}), "0.3"),
+            (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),
+            (json!({"id":"calc.clear"}), "0"),
+        ] {
+            let (rc, reply) = call(&mut host, &rt, &client, "calc.execute", args);
+            assert_eq!(rc, 0);
+            assert_eq!(reply["display"], display);
+        }
+        let (rc, refusal) = call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.execute",
+            json!({"expression":"1+"}),
+        );
+        assert_eq!(rc, 10);
+        assert_eq!(refusal["error_code"], "INVALID_EXPRESSION");
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "0"
+        );
+        let state = host.state();
+        let rect = &state["geometry"]["key-7"];
+        let x = (rect["min"][0].as_f64().unwrap() + rect["max"][0].as_f64().unwrap()) / 2.;
+        let y = (rect["min"][1].as_f64().unwrap() + rect["max"][1].as_f64().unwrap()) / 2.;
+        for action in ["press", "release"] {
+            assert_eq!(
+                call(
+                    &mut host,
+                    &rt,
+                    &client,
+                    "calc.ui.pointer",
+                    json!({"action":action,"x":x,"y":y})
+                )
+                .0,
+                0
+            );
+        }
+        settle(&mut host, |h| h.state()["model"]["display"] == "7");
+        for (key, display) in [
+            ("Enter", "7"),
+            ("Escape", "0"),
+            ("2", "2"),
+            ("+", "2"),
+            ("3", "3"),
+            ("Enter", "5"),
+        ] {
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                0
+            );
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"})).0,
+            0
+        );
+        settle(&mut host, |h| {
+            h.state()["model"]["keys"]["clear"]["focused"] == true
+        });
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"Space"})
+            )
+            .0,
+            0
+        );
+        settle(&mut host, |h| h.state()["model"]["display"] == "0");
+        // Native drive aliases are normalised to the same logical names as
+        // Wayland/winit input before app_host sends viu.key to Mix.
+        for (key, display) in [
+            ("Escape", "0"),
+            ("Numpad9", "9"),
+            ("NumpadDecimal", "9."),
+            ("Numpad0", "9.0"),
+            ("NumpadAdd", "9.0"),
+            ("Numpad3", "3"),
+            ("NumpadEnter", "12"),
+            ("NumpadSubtract", "12"),
+            ("Numpad4", "4"),
+            ("NumpadEnter", "8"),
+            ("NumpadDivide", "8"),
+            ("Numpad2", "2"),
+            ("NumpadEnter", "4"),
+        ] {
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                0
+            );
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "4"
+        );
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"NumLock"})
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "4"
+        );
+        // Numpad multiply has no egui Key variant: the native adapter emits
+        // Text("*"). Exercise that native input path through the real broker.
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0,
+            0
+        );
+        settle(&mut host, |h| h.state()["model"]["pending"] == "4 ×");
+        for (key, display) in [("Numpad3", "3"), ("NumpadEnter", "12")] {
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                0
+            );
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
+        // A top-row Shift+8 has both a key event and the same text. Its key
+        // half must be ignored so the multiplication is performed once.
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"8","modifiers":["shift"]})
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.read", json!({})).1["display"],
+            "12"
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.ui.type", json!({"text":"*"})).0,
+            0
+        );
+        settle(&mut host, |h| h.state()["model"]["pending"] == "12 ×");
+        for (key, display) in [("Numpad2", "2"), ("NumpadEnter", "24")] {
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                0
+            );
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
+        rt.block_on(client.close());
+    }
+}
+
+#[test]
+fn calculator_real_handlers_scene_and_keyboard() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+    let bundle = Bundle::load(&root, &[]).unwrap();
+    assert_eq!(bundle.manifest.app_id.as_deref(), Some("mixviu.calc"));
+    let (tx, ready) = mpsc::channel();
+    let mut runtime = Runtime::with_services(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+        Services {
+            timers: Some(viu::timers::Timers::default()),
+            ..Default::default()
+        },
+    );
+    runtime.load(bundle.program).unwrap();
+    let first = completed(&mut runtime, &ready);
+    let source = std::fs::read_to_string(root.join("scene.mix")).unwrap();
+    let initial = first.model.unwrap();
+    let mut document = scene::parse(&source).unwrap();
+    document.model = Some(initial.clone());
+    let diagnostics = scene::lint(&document);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let mut view = SceneView::with_model(&source, initial).unwrap();
+    let mut call = |command: &str, args: Value| {
+        runtime.event(command.into(), args).unwrap();
+        completed(&mut runtime, &ready)
+    };
+    for (shift, id) in [(true, "equals"), (false, "clear"), (true, "equals")] {
+        let model = call("viu.key", json!({"key":"Tab","shift":shift}))
+            .model
+            .unwrap();
+        assert_eq!(model["keys"][id]["focused"], true);
+    }
+    for command in ["calc.actions", "calc.read", "calc.clear"] {
+        assert_eq!(call(command, Value::Null).reply.unwrap().rc, 0);
+    }
+    let actions = call("calc.actions", json!({})).reply.unwrap();
+    assert_eq!(actions.rc, 0);
+    assert_eq!(actions.body["actions"].as_array().unwrap().len(), 4);
+    for (args, expected) in [
+        (json!({"expression":"0.1+0.2"}), "0.3"),
+        (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),
+        (json!({"id":"calc.clear"}), "0"),
+        (json!({"expression":"1/0"}), "Error"),
+        (json!({"id":"calc.press","params":{"key":"7"}}), "7"),
+    ] {
+        let done = call("calc.execute", args);
+        let reply = done.reply.unwrap();
+        assert_eq!(reply.rc, 0);
+        assert_eq!(reply.body["display"], expected);
+        view.apply_model(done.model.unwrap()).unwrap();
+    }
+    let bad = call("calc.execute", json!({"expression":"1+"}))
+        .reply
+        .unwrap();
+    assert_ne!(bad.rc, 0);
+    assert_eq!(bad.body["error_code"], "INVALID_EXPRESSION");
+    assert_eq!(
+        call("calc.read", json!({})).reply.unwrap().body["display"],
+        "7"
+    );
+    call("calc.clear", json!({}));
+    for key in [
+        egui::Key::Num2,
+        egui::Key::Plus,
+        egui::Key::Num3,
+        egui::Key::Enter,
+    ] {
+        let key = viu::input::key_name(key);
+        let done = call(
+            "viu.key",
+            json!({"key":key,"shift":false,"ctrl":false,"alt":false}),
+        );
+        view.apply_model(done.model.unwrap()).unwrap();
+    }
+    assert_eq!(view.model()["display"], "5");
+    // The compositor's internal Kp vocabulary is distinct from Viu's
+    // canonical logical names; both are explicit accepted spellings.
+    for (key, expected) in [
+        ("Escape", "0"),
+        ("Kp6", "6"),
+        ("KpMultiply", "6"),
+        ("Kp7", "7"),
+        ("KpEnter", "42"),
+        ("KpDivide", "42"),
+        ("Kp2", "2"),
+        ("KpEnter", "21"),
+        ("KpSubtract", "21"),
+        ("Kp1", "1"),
+        ("KpDecimal", "1."),
+        ("Kp5", "1.5"),
+        ("KpEnter", "19.5"),
+        ("KpAdd", "19.5"),
+        ("Kp0", "0"),
+        ("KpEnter", "19.5"),
+    ] {
+        let model = call("viu.key", json!({"key":key})).model.unwrap();
+        assert_eq!(model["display"], expected, "{key}");
+    }
+    let focused = call("viu.key", json!({"key":"Tab","shift":false}))
+        .model
+        .unwrap();
+    assert!(
+        focused["keys"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|key| key["focused"] == true)
+    );
+    call("calc.key", json!({"node":"key-clear"}));
+    call("calc.key", json!({"node":"key-9"}));
+    assert_eq!(
+        call("calc.read", json!({})).reply.unwrap().body["display"],
+        "9"
+    );
+    for mode in ["light", "dark"] {
+        let model = call("viu.theme.changed", json!({"scheme":"studio","mode":mode}))
+            .model
+            .unwrap();
+        view.apply_model(model).unwrap();
+        let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        viu::appearance::local_mode(&ctx, mode).unwrap();
+        for _ in 0..3 {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(380., 520.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.show(ui);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        for id in ["key-0", "key-7", "key-equals", "display"] {
+            assert!(view.geometry.contains_key(id), "missing {id}");
+        }
+        assert!(view.geometry["key-0"].width() > view.geometry["key-equals"].width() * 1.8);
+        assert!(view.geometry["key-7"].height() >= 50.);
+        assert!(view.geometry["key-equals"].bottom() <= 520.);
+        let position = view.geometry["key-7"].center();
+        let mut events = Vec::new();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(380., 520.),
+                )),
+                events: vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                events.extend(view.show(ui));
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.command == "calc.key" && event.body["node"] == "key-7"),
+            "native pointer press must route to the calculator key"
+        );
+    }
+}
+
+#[test]
+fn named_highlight_timer_replaces_the_previous_deadline() {
+    let timers = viu::timers::Timers::default();
+    timers
+        .arm("key-release", Some(0.), json!({"press":1}))
+        .unwrap();
+    timers
+        .arm("key-release", Some(60_000.), json!({"press":2}))
+        .unwrap();
+    assert!(
+        timers.poll().0.is_empty(),
+        "the first deadline must be replaced"
+    );
+    timers
+        .arm("key-release", Some(0.), json!({"press":3}))
+        .unwrap();
+    assert_eq!(
+        timers.poll().0,
+        vec![json!({"timer":"key-release","value":{"press":3}})]
+    );
+    assert!(timers.poll().0.is_empty());
+}
