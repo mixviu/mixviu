@@ -387,7 +387,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         for record in snapshot.value {
             match props::domains::view(&record) {
                 Ok(view) if view.role == "authoritative" => domains.push(record.key.key),
-                Ok(_) => {},
+                Ok(_) => {}
                 Err(error) => {
                     // Select this domain's work for a live policy check. A
                     // corrupt record defers only its own rows, never delivery
@@ -447,7 +447,8 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                 }
                 Err(error) if is_permanent(&error) || entry.attempts >= 9 => {
                     if !notify_failure(state, &entry, &local_pending, &error.to_string()).await? {
-                        queue::defer_held(&state.db.conn, entry.id, "Local NDR delivery failed").await?;
+                        queue::defer_held(&state.db.conn, entry.id, "Local NDR delivery failed")
+                            .await?;
                         continue;
                     }
                     queue::local_result(&state.db.conn, entry.id, "bounced", &error.to_string())
@@ -484,7 +485,8 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             std::slice::from_ref(&recipient),
                             &error.to_string(),
                         )
-                        .await? {
+                        .await?
+                        {
                             deferred = true;
                             continue;
                         }
@@ -500,14 +502,15 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                     Err(error) => {
                         tracing::warn!(queue_id=entry.id,%error,"Domain policy unavailable; holding row");
                         deferred = true;
-                    },
+                    }
                     Ok(()) => {}
                 }
             }
             if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
                 queue::mark_delivered(&state.db.conn, entry.id).await?;
             } else if deferred {
-                queue::defer_held(&state.db.conn, entry.id, "Domain policy or NDR unavailable").await?;
+                queue::defer_held(&state.db.conn, entry.id, "Domain policy or NDR unavailable")
+                    .await?;
             }
             continue;
         }
@@ -688,7 +691,8 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             std::slice::from_ref(recipient),
                             &e.to_string(),
                         )
-                        .await? {
+                        .await?
+                        {
                             deferred = true;
                             ndr_deferred = true;
                             continue;
@@ -722,7 +726,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         } else if ndr_deferred {
             // NDR failures have a separate, durable three-failure cap. Keep
             // them selectable even when the original SMTP ladder is exhausted.
-            queue::defer_held(&state.db.conn, entry.id, "Recipient delivery or NDR deferred").await?;
+            queue::defer_held(
+                &state.db.conn,
+                entry.id,
+                "Recipient delivery or NDR deferred",
+            )
+            .await?;
         } else {
             queue::retry_pending(&state.db.conn, entry.id).await?;
         }
@@ -733,7 +742,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
 
 /// Retry notification failures at most three times, then make the original
 /// recipient terminal and log the undeliverable NDR for operator attention.
-async fn notify_failure(state: &SmtpState, entry: &queue::QueueEntry, to: &[String], error: &str) -> Result<bool> {
+async fn notify_failure(
+    state: &SmtpState,
+    entry: &queue::QueueEntry,
+    to: &[String],
+    error: &str,
+) -> Result<bool> {
     match generate_bounce(state, &entry.from_addr, to, error).await {
         Ok(()) => Ok(true),
         Err(failure) => {
@@ -1808,13 +1822,23 @@ mod effective_host_tests {
     async fn lane_c_literal_authority_registration_refused() {
         let rt = build_runtime();
         let literal = "[192.0.2.1]";
-        let result = rt.set(
-            RecordKey::collection(crate::props::domains::namespace_name(),literal),
-            crate::props::domains::defaults_value(literal),
-            SetOpts { expected_version: Some(Version::zero()), merge: MergeMode::Replace,
-                actor: Actor::service("queue-test").unwrap(), cause: None, ts_ms: 0 },
-        ).await;
-        assert!(result.is_err(),"IP-literal authoritative registration must be refused");
+        let result = rt
+            .set(
+                RecordKey::collection(crate::props::domains::namespace_name(), literal),
+                crate::props::domains::defaults_value(literal),
+                SetOpts {
+                    expected_version: Some(Version::zero()),
+                    merge: MergeMode::Replace,
+                    actor: Actor::service("queue-test").unwrap(),
+                    cause: None,
+                    ts_ms: 0,
+                },
+            )
+            .await;
+        assert!(
+            result.is_err(),
+            "IP-literal authoritative registration must be refused"
+        );
     }
 
     #[tokio::test]

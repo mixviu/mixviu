@@ -20,11 +20,21 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
         mds_dir: tmp.path().join("mds").display().to_string(),
         spam_db_dir: Some(tmp.path().join("spam").display().to_string()),
         rule_stats_dir: Some(tmp.path().join("rules").display().to_string()),
-        smtp_inbound: None, smtp_smtps: None, imap_imaps: None,
-        spam_enabled: Some(false), ..Config::default()
+        smtp_inbound: None,
+        smtp_smtps: None,
+        imap_imaps: None,
+        spam_enabled: Some(false),
+        ..Config::default()
     };
-    let built = build_runtime(&cfg, RuntimeOpts { enable_bus:false,
-        disable_outbound_delivery:false, test_mx_overrides:Default::default() }).await?;
+    let built = build_runtime(
+        &cfg,
+        RuntimeOpts {
+            enable_bus: false,
+            disable_outbound_delivery: false,
+            test_mx_overrides: Default::default(),
+        },
+    )
+    .await?;
     built.accounts_runtime().set(
         RecordKey::collection(maild::props::accounts::namespace_name(), "alice@example.org"),
         serde_json::from_value(serde_json::json!({"email":"alice@example.org","password":bcrypt::hash("test-password",4)?,"spam_enabled":false}))?,
@@ -33,29 +43,79 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
     ).await?;
     let db = &built.app_state.db;
     let ms = &built.app_state.mailstore;
-    let account = maild::db::account::get_by_email(&db.conn,"alice@example.org").await?.unwrap().id;
+    let account = maild::db::account::get_by_email(&db.conn, "alice@example.org")
+        .await?
+        .unwrap()
+        .id;
     let retired_hash = ms.put_blob(b"From: sender@example.net\r\n\r\nterminal crash leftover")?;
-    let retired = queue::enqueue_submission(&db.conn,"",&["old@example.net".into()],retired_hash,uuid::Uuid::new_v4()).await?;
-    queue::recipient_result(&db.conn,retired,"old@example.net","delivered","250 done before crash").await?;
+    let retired = queue::enqueue_submission(
+        &db.conn,
+        "",
+        &["old@example.net".into()],
+        retired_hash,
+        uuid::Uuid::new_v4(),
+    )
+    .await?;
+    queue::recipient_result(
+        &db.conn,
+        retired,
+        "old@example.net",
+        "delivered",
+        "250 done before crash",
+    )
+    .await?;
     // No mark_delivered: reproduce a crash after the last terminal receipt.
-    built.app_state.domains_runtime.set(
-        RecordKey::collection(maild::props::domains::namespace_name(),"broken.example.org"),
-        maild::props::domains::defaults_value("broken.example.org"),
-        SetOpts { expected_version:Some(Version::zero()),merge:MergeMode::Replace,
-            actor:Actor::service("queue-test")?,cause:None,ts_ms:0 },
-    ).await?;
-    let bad_hash=ms.put_blob(b"From: sender@example.net\r\n\r\ncorrupt policy held content")?;
-    let bad = queue::enqueue_submission(&db.conn,"",&["unknown@broken.example.org".into()],bad_hash,uuid::Uuid::new_v4()).await?;
-    {
-        let conn=db.conn.lock().unwrap();
-        assert_eq!(conn.execute("UPDATE __props_values SET value_json=json_set(value_json,'$.role',false) WHERE namespace='domains' AND key='broken.example.org'",[])?,1);
-        conn.execute("UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1",[bad])?;
-    }
-    let mixed_hash = ms.put_blob(b"From: sender@example.net\r\nSubject: mixed\r\n\r\nlocal success")?;
-    let mixed = queue::enqueue_submission(&db.conn,"",&["alice@example.org".into(),"remote@example.net".into()],mixed_hash,uuid::Uuid::new_v4()).await?;
+    built
+        .app_state
+        .domains_runtime
+        .set(
+            RecordKey::collection(
+                maild::props::domains::namespace_name(),
+                "broken.example.org",
+            ),
+            maild::props::domains::defaults_value("broken.example.org"),
+            SetOpts {
+                expected_version: Some(Version::zero()),
+                merge: MergeMode::Replace,
+                actor: Actor::service("queue-test")?,
+                cause: None,
+                ts_ms: 0,
+            },
+        )
+        .await?;
+    let bad_hash = ms.put_blob(b"From: sender@example.net\r\n\r\ncorrupt policy held content")?;
+    let bad = queue::enqueue_submission(
+        &db.conn,
+        "",
+        &["unknown@broken.example.org".into()],
+        bad_hash,
+        uuid::Uuid::new_v4(),
+    )
+    .await?;
     {
         let conn = db.conn.lock().unwrap();
-        conn.execute("UPDATE smtp_queue SET local_account_id=?2 WHERE id=?1",rusqlite::params![mixed,account])?;
+        assert_eq!(conn.execute("UPDATE __props_values SET value_json=json_set(value_json,'$.role',false) WHERE namespace='domains' AND key='broken.example.org'",[])?,1);
+        conn.execute(
+            "UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1",
+            [bad],
+        )?;
+    }
+    let mixed_hash =
+        ms.put_blob(b"From: sender@example.net\r\nSubject: mixed\r\n\r\nlocal success")?;
+    let mixed = queue::enqueue_submission(
+        &db.conn,
+        "",
+        &["alice@example.org".into(), "remote@example.net".into()],
+        mixed_hash,
+        uuid::Uuid::new_v4(),
+    )
+    .await?;
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE smtp_queue SET local_account_id=?2 WHERE id=?1",
+            rusqlite::params![mixed, account],
+        )?;
         conn.execute("UPDATE smtp_delivery SET target='alice@example.org' WHERE queue_id=?1 AND recipient='alice@example.org'",[mixed])?;
     }
     tokio::time::timeout(Duration::from_secs(45),async {
@@ -65,15 +125,47 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await.expect("mixed local success must run through process_queue")?;
-    assert!(!queue::list(&db.conn,100).await?.iter().any(|e|e.id==retired),"terminal recovery must retire stranded row");
+    assert!(
+        !queue::list(&db.conn, 100)
+            .await?
+            .iter()
+            .any(|e| e.id == retired),
+        "terminal recovery must retire stranded row"
+    );
     // The corrupt policy row uses its own payload, so it cannot preserve the
     // terminal row's content by sharing its hash.
-    assert!(ms.mds().get_blob(&retired_hash).is_err(),"terminal recovery must release unshared payload");
-    assert!(db.conn.lock().unwrap().query_row("SELECT next_retry>datetime('now') AND attempts=0 FROM smtp_queue WHERE id=?1",[bad],|r|r.get::<_,bool>(0))?,"corrupt domain must defer its own row without aborting local delivery");
-    assert_eq!(queue::pending(&db.conn,mixed).await?,vec!["remote@example.net"],"mixed local success must preserve pending remote receipt");
-    assert!(queue::list(&db.conn,100).await?.iter().any(|e|e.id==mixed),"mixed success must not retire remote work");
-    let inbox=ms.mailbox_by_role(account,maild::mailstore::MailboxRole::Inbox)?.unwrap();
-    assert_eq!(ms.list_emails_in_mailbox(account,inbox,Default::default())?.len(),1);
+    assert!(
+        ms.mds().get_blob(&retired_hash).is_err(),
+        "terminal recovery must release unshared payload"
+    );
+    assert!(
+        db.conn.lock().unwrap().query_row(
+            "SELECT next_retry>datetime('now') AND attempts=0 FROM smtp_queue WHERE id=?1",
+            [bad],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "corrupt domain must defer its own row without aborting local delivery"
+    );
+    assert_eq!(
+        queue::pending(&db.conn, mixed).await?,
+        vec!["remote@example.net"],
+        "mixed local success must preserve pending remote receipt"
+    );
+    assert!(
+        queue::list(&db.conn, 100)
+            .await?
+            .iter()
+            .any(|e| e.id == mixed),
+        "mixed success must not retire remote work"
+    );
+    let inbox = ms
+        .mailbox_by_role(account, maild::mailstore::MailboxRole::Inbox)?
+        .unwrap();
+    assert_eq!(
+        ms.list_emails_in_mailbox(account, inbox, Default::default())?
+            .len(),
+        1
+    );
     assert!(ms.mds().get_blob(&mixed_hash).is_ok());
     Ok(())
 }

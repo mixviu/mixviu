@@ -117,7 +117,11 @@ pub(crate) async fn defer_held(conn: &Arc<Mutex<Connection>>, id: i64, error: &s
 }
 
 /// Bound failed bounce generation independently of the original SMTP attempts.
-pub(crate) async fn ndr_failed(conn: &Arc<Mutex<Connection>>, id: i64, recipients: &[String]) -> Result<bool> {
+pub(crate) async fn ndr_failed(
+    conn: &Arc<Mutex<Connection>>,
+    id: i64,
+    recipients: &[String],
+) -> Result<bool> {
     let conn = conn.clone();
     let recipients = serde_json::to_string(recipients)?;
     tokio::task::spawn_blocking(move || -> Result<bool> {
@@ -634,17 +638,29 @@ mod cleanup_regressions {
     #[tokio::test]
     async fn ndr_failure_cap_survives_database_reopen() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let path=tmp.path().join("mail.db");
-        let db=crate::db::Db::connect(path.to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        let path = tmp.path().join("mail.db");
+        let db =
+            crate::db::Db::connect(path.to_str().unwrap(), tmp.path().to_str().unwrap()).await?;
         db.migrate().await?;
-        let recipients=vec!["unknown@example.org".into()];
-        let id=enqueue_submission(&db.conn,"alice@example.org",&recipients,BlobHash([1;32]),Uuid::new_v4()).await?;
-        assert!(!ndr_failed(&db.conn,id,&recipients).await?);
-        assert!(!ndr_failed(&db.conn,id,&recipients).await?);
+        let recipients = vec!["unknown@example.org".into()];
+        let id = enqueue_submission(
+            &db.conn,
+            "alice@example.org",
+            &recipients,
+            BlobHash([1; 32]),
+            Uuid::new_v4(),
+        )
+        .await?;
+        assert!(!ndr_failed(&db.conn, id, &recipients).await?);
+        assert!(!ndr_failed(&db.conn, id, &recipients).await?);
         drop(db);
-        let db=crate::db::Db::connect(path.to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        let db =
+            crate::db::Db::connect(path.to_str().unwrap(), tmp.path().to_str().unwrap()).await?;
         db.migrate().await?;
-        assert!(ndr_failed(&db.conn,id,&recipients).await?,"NDR failures must be durably capped at three");
+        assert!(
+            ndr_failed(&db.conn, id, &recipients).await?,
+            "NDR failures must be durably capped at three"
+        );
         Ok(())
     }
     #[tokio::test]
