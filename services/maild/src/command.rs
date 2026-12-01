@@ -3102,4 +3102,3 @@ mod cli_parser_tests {
         }
     }
 }
-
