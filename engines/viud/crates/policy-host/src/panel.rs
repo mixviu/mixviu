@@ -259,6 +259,14 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         });
         if let Some(successor) = successor {
             let generation = lp.inner.comp.registry.get(successor).unwrap().generation();
+            // A new click from a live window supersedes the ended layer's
+            // baseline. A click directly from that ended layer keeps its chain.
+            let chosen = changes.iter().rev()
+                .find(|(to, _)| *to == Some(successor.0))
+                .and_then(|(_, from)| from.map(SurfaceId))
+                .filter(|from| *from != ended && lp.inner.comp.registry.get(*from).is_some_and(|r| r.mapped()))
+                .map(|from| keyboard_prior(lp, successor, Some(from)));
+            let prior = chosen.unwrap_or(prior);
             handoff_return(&mut lp.inner.comp.panels.keyboard_returns, ended, prior, successor, generation);
         } else if current == Some(ended.0) || current.is_none_or(|id| {
             !lp.inner.comp.registry.get(SurfaceId(id)).is_some_and(|r| r.mapped())
@@ -523,7 +531,9 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
             .panels
             .keyboard_returns
             .insert(id, (generation, prior));
-        if inherits_pending { lp.inner.comp.panels.ended_return = None; }
+        if inherits_pending || pending.is_some_and(|(ended, _)| ended == id) {
+            lp.inner.comp.panels.ended_return = None;
+        }
     }
 }
 
