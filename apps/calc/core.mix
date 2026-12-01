@@ -66,6 +66,9 @@ fn expression($text)
   $text=re_replace($text,'\s+',"")
   $text=replace(replace(replace($text,"×","*"),"÷","/"),"−","-")
   if not re_match($text,'^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?(?:[+*/-]-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?)*=?$') then raise("INVALID_EXPRESSION","Expected numbers separated by operators") end
+  for $number in re_find($text,"[0-9.]+")
+    if len(replace($number.match,".",""))>12 then raise("INVALID_EXPRESSION","At most 12 input digits per number") end
+  end
   -- A bounded key sequence, never eval: the same immediate arithmetic as the UI.
   $s=fresh();$had_digit=false;$last=""
   for $ch in filter(split($text,""),fn($v)=$v!="")
@@ -87,9 +90,10 @@ fn keyboard($a)
   if ($a.ctrl ?? false) or ($a.alt ?? false) then return nil end
   $key=$a.key
   if ($a.shift ?? false) then
-    if $key=="Num5" then return "%" elif $key=="Num8" then return "*" elif $key=="Equals" then return "+" end
+    if contains(["Num5","5"],$key) then return "%" elif contains(["Num8","8"],$key) then return "*" elif contains(["Equals","="],$key) then return "+" end
   end
   $names={Enter:"=",Escape:"AC",Backspace:"Backspace",Delete:"C",Period:".",Comma:".",Plus:"+",Equals:"=",Minus:"-",Slash:"/",Asterisk:"*",C:"C"}
   if starts_with($key,"Num") then return substr($key,3) end
+  if contains(split("0,1,2,3,4,5,6,7,8,9,.,+,-,*,/,%,=",","),$key) then return $key end
   return $names[$key]
 end

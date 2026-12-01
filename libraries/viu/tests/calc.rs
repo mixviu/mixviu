@@ -50,7 +50,8 @@ fn calculator_real_handlers_scene_and_keyboard() {
     assert_ne!(bad.rc, 0);
     assert_eq!(call("calc.read", json!({})).reply.unwrap().body["display"], "7");
     call("calc.clear", json!({}));
-    for key in ["Num2", "Plus", "Num3", "Enter"] {
+    for key in [egui::Key::Num2, egui::Key::Plus, egui::Key::Num3, egui::Key::Enter] {
+        let key = viu::input::key_name(key);
         let done = call("viu.key", json!({"key":key,"shift":false,"ctrl":false,"alt":false}));
         view.apply_model(done.model.unwrap()).unwrap();
     }

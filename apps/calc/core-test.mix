@@ -24,7 +24,7 @@ assert_equal(press_keys(filter(split("1234567890123",""),fn($v)=$v!="")).display
 assert_equal($c.expression("999999999999*999999999999").display,"9.99999999998e+23")
 assert_equal($c.expression("0.1+0.2+0.3").display,"0.6")
 $original=$c.fresh();$changed=$c.press($original,"9");assert_equal($original.display,"0")
-for $bad in ["","1+","x","2(3)","+3","1..2","1==2","--3"]
+for $bad in ["","1+","x","2(3)","+3","1..2","1==2","--3","1234567890123+1"]
   $refused=false
   try $s=$c.expression($bad) catch $message,$error $refused=$error.code=="INVALID_EXPRESSION" end
   assert_equal($refused,true)

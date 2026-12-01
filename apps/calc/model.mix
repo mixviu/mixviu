@@ -13,7 +13,7 @@ fn render($s)
     keys:{},keyboard_events:true,native_header:true,window_close:$s.closed,values:{}}
   for $id in $key_ids
     $operator=contains(["divide","multiply","subtract","add","equals"],$id)
-    $m.keys[$id]={background:if $s.pressed==$id then "design.accent" elif $id=="equals" then "design.primary_bg" elif $operator then "design.chrome" else "design.card" end,ink:if $s.pressed==$id then "design.primary_text" else "design.text" end,focused:$s.focus==$id}
+    $m.keys[$id]={background:if $s.pressed==$id or $id=="equals" then "design.primary_bg" elif $operator then "design.chrome" else "design.card" end,ink:if $s.pressed==$id or $id=="equals" then "design.primary_text" else "design.text" end,focused:$s.focus==$id}
   end
   return $frame.apply($m,{icon:"layout-grid",title:"Calculator",native_title:"Calculator",menus:[],toolbar:[{id:"backspace",label:"Backspace",icon:"arrow-left",icon_only:true,enabled:true},{id:"mode",label:"Toggle light/dark",icon:if $s.appearance.mode=="light" then "moon" else "sun" end,icon_only:true,enabled:true}],status:nil,status_visible:false,appearance:$s.appearance,window:{"window.decorations":"csd"}})
 end
