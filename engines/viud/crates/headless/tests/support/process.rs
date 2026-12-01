@@ -501,15 +501,34 @@ fn dump_stacks(pid: u32) {
     if let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) {
         for task in tasks.flatten() {
             for name in ["stack", "wchan", "syscall"] {
-                eprintln!("{}: {:?}", task.path().join(name).display(), fs::read_to_string(task.path().join(name)));
+                eprintln!(
+                    "{}: {:?}",
+                    task.path().join(name).display(),
+                    fs::read_to_string(task.path().join(name))
+                );
             }
         }
     }
     // Optional debugger: diagnostics must work on workers without gdb as well.
-    if let Ok(mut debugger) = Command::new("gdb").args(["-batch", "-ex", "set pagination off", "-ex", "thread apply all bt", "-p", &pid.to_string()]).stdout(Stdio::inherit()).stderr(Stdio::inherit()).spawn() {
+    if let Ok(mut debugger) = Command::new("gdb")
+        .args([
+            "-batch",
+            "-ex",
+            "set pagination off",
+            "-ex",
+            "thread apply all bt",
+            "-p",
+            &pid.to_string(),
+        ])
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            if debugger.try_wait().ok().flatten().is_some() { break; }
+            if debugger.try_wait().ok().flatten().is_some() {
+                break;
+            }
             if Instant::now() >= deadline {
                 let _ = debugger.kill();
                 let _ = debugger.wait();

@@ -3285,7 +3285,7 @@ fn role_retake_without_capture_control() {
     moved["index"] = json!(1);
     bus.call("comp.window.send_to_workspace", moved);
     pump_patterns(&mut [&mut pattern]);
-    pattern.retake_role("role-control-successor");
+    pattern.retake_role_batched("role-control-successor");
     let successor = bus.window_for("role-control-successor", &mut [&mut pattern]);
     assert_eq!(successor["id"], row["id"]);
     assert_ne!(successor["generation"], row["generation"]);

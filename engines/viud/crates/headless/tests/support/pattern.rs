@@ -675,11 +675,21 @@ impl Pattern {
     }
 
     pub fn retake_role(&mut self, name: &str) {
+        self.retake_role_inner(name, true);
+    }
+
+    pub fn retake_role_batched(&mut self, name: &str) {
+        self.retake_role_inner(name, false);
+    }
+
+    fn retake_role_inner(&mut self, name: &str, sync_destroy: bool) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self._top.destroy();
         self.xdg.destroy();
-        self.queue.roundtrip(&mut self.state).unwrap();
+        if sync_destroy {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         let qh = self.queue.handle();
         self.xdg = self.shell.get_xdg_surface(&self.surface, &qh, ());
         self._top = self.xdg.get_toplevel(&qh, ());
@@ -691,7 +701,10 @@ impl Pattern {
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
             roundtrips += 1;
-            assert!(Instant::now() < deadline, "retake_role received {roundtrips} roundtrip replies without a configure");
+            assert!(
+                Instant::now() < deadline,
+                "retake_role received {roundtrips} roundtrip replies without a configure"
+            );
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
