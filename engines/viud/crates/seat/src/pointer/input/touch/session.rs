@@ -148,6 +148,7 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
             } else if !_loop.inner.touch.pointer_glide {
                 // A glide (Hand, or Touch over empty canvas) never pressed a button, so
                 // there is nothing to release; only a real press-on-down does.
+                let _cleanup = world::comp::panels::input::Scope::repair();
                 emulate::release(_loop, time);
             }
             if !edge::maybe_begin(_loop, time) {
@@ -301,7 +302,10 @@ pub fn cancel<I: InputBackend>(_event: &I::TouchCancelEvent, _loop: &mut Loop) {
     );
     match _loop.inner.touch.role {
         Role::Client => client::cancel(_loop),
-        Role::Pointer => emulate::release(_loop, 0),
+        Role::Pointer => {
+            let _cleanup = world::comp::panels::input::Scope::repair();
+            emulate::release(_loop, 0);
+        }
         Role::Gesture => {
             let m = _loop.inner.touch.mode;
             gesture::end(_loop, m, 0, true);

@@ -567,6 +567,7 @@ physical origin through synchronous emulation; it is gone when routing returns.
 | `seat/src/pointer/input/tablet/inject.rs:42`, `:72` — bound combo/wheel emulation | Revoke only; cannot promote its physical origin |
 | `seat/src/inject.rs:204`, `:219`, `:227`, `:247`, `:255` — operator move/by/button/scroll/key | Both by design; operator-only |
 | `seat/src/delegate/main/delegate_main.rs` — lid switch | Revoke; device lifecycle and touch frame delimiters create no input authority |
+| `seat/src/pointer/input/tablet/revoke.rs`, touch gesture takeover/cancellation in `touch/session.rs` | Synthetic release cleanup: neither revoke nor grant; the real consuming event was already recorded |
 
 The current `xdg_activation_v1.activate` handler records launch-correlation tokens
 without moving keyboard focus. Accepted foreign/window activation follows the

@@ -263,7 +263,10 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         json!({"seat":"human","button":"left","action":"release"}),
     );
     // The client dismisses its popup in response to Escape, with no later button.
+    let key_events = owner.state.key_codes.len();
     bus.call("comp.input.key", json!({"seat":"human","key":"Escape"}));
+    owner.pump();
+    assert!(owner.state.key_codes[key_events..].contains(&1), "popup client missed Escape");
     popup.destroy();
     popup_surface.destroy();
     owner.pump();

@@ -162,7 +162,8 @@ pub fn dispatch(
         && (!was_constrain_locked || delta.is_some())
         && let Some(surface) = pointer.current_focus()
     {
-        if prev_focus.as_ref() != Some(&surface)
+        if (prev_focus.as_ref() != Some(&surface)
+            && world::comp::panels::input::kind() == Some(world::comp::panels::input::Kind::Motion))
             || world::comp::panels::input::kind()
                 == Some(world::comp::panels::input::Kind::Operator)
         {
