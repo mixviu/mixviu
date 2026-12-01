@@ -64,7 +64,13 @@ pub(crate) fn strip_own_results(data: &[u8], host: &str) -> (Vec<u8>, u32) {
     let mut cursor = 0;
     let mut removed = 0;
     for h in message.headers() {
-        if !h.name.as_str().eq_ignore_ascii_case("Authentication-Results") { continue; }
+        if !h
+            .name
+            .as_str()
+            .eq_ignore_ascii_case("Authentication-Results")
+        {
+            continue;
+        }
         let start = h.offset_field as usize;
         let end = h.offset_end as usize;
         if let Some(colon) = data[start..end].iter().position(|c| *c == b':') {

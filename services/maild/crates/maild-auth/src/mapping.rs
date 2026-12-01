@@ -180,9 +180,13 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
 
     let outcome = if any_pass {
         DmarcOutcome::Pass
-    } else if matches!(out.spf_result(), MaDmarcResult::TempError(_)) || matches!(out.dkim_result(), MaDmarcResult::TempError(_)) {
+    } else if matches!(out.spf_result(), MaDmarcResult::TempError(_))
+        || matches!(out.dkim_result(), MaDmarcResult::TempError(_))
+    {
         DmarcOutcome::TempError
-    } else if matches!(out.spf_result(), MaDmarcResult::PermError(_)) || matches!(out.dkim_result(), MaDmarcResult::PermError(_)) {
+    } else if matches!(out.spf_result(), MaDmarcResult::PermError(_))
+        || matches!(out.dkim_result(), MaDmarcResult::PermError(_))
+    {
         DmarcOutcome::PermError
     } else if out.dmarc_record().is_none() {
         DmarcOutcome::None
@@ -200,7 +204,13 @@ pub(crate) fn map_dmarc(out: &DmarcOutput, peer_ip: IpAddr, org_domain: String) 
     };
 
     let disposition = match (&outcome, policy_evaluated) {
-        (DmarcOutcome::Pass | DmarcOutcome::None | DmarcOutcome::TempError | DmarcOutcome::PermError, _) => DmarcDisposition::None,
+        (
+            DmarcOutcome::Pass
+            | DmarcOutcome::None
+            | DmarcOutcome::TempError
+            | DmarcOutcome::PermError,
+            _,
+        ) => DmarcDisposition::None,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::None) => DmarcDisposition::None,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::Quarantine) => DmarcDisposition::Quarantine,
         (DmarcOutcome::Fail { .. }, DmarcPolicy::Reject) => DmarcDisposition::Reject,
@@ -284,10 +294,18 @@ mod tests {
     #[test]
     fn dmarc_evaluation_errors_are_not_none_or_fail() {
         let ip = "192.0.2.1".parse().unwrap();
-        let temp = DmarcOutput::new("example.org".into()).with_spf_result(MaDmarcResult::TempError(MaError::ParseError));
-        assert!(matches!(map_dmarc(&temp, ip, "example.org".into()).outcome, DmarcOutcome::TempError));
-        let perm = DmarcOutput::new("example.org".into()).with_dkim_result(MaDmarcResult::PermError(MaError::ParseError));
-        assert!(matches!(map_dmarc(&perm, ip, "example.org".into()).outcome, DmarcOutcome::PermError));
+        let temp = DmarcOutput::new("example.org".into())
+            .with_spf_result(MaDmarcResult::TempError(MaError::ParseError));
+        assert!(matches!(
+            map_dmarc(&temp, ip, "example.org".into()).outcome,
+            DmarcOutcome::TempError
+        ));
+        let perm = DmarcOutput::new("example.org".into())
+            .with_dkim_result(MaDmarcResult::PermError(MaError::ParseError));
+        assert!(matches!(
+            map_dmarc(&perm, ip, "example.org".into()).outcome,
+            DmarcOutcome::PermError
+        ));
     }
 
     #[test]

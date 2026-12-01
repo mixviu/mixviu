@@ -59,23 +59,63 @@ fn every_message_insert_strips_untrusted_own_results() {
     let hash = mds.put_blob(raw).unwrap();
     for multiple in [false, true] {
         let id = if multiple {
-            store.create_with_memberships(TEST_ACCOUNT, &[inbox], hash, sample_envelope(), &[], Flags(0), Tags::new(), 0, false, 0).unwrap().0
+            store
+                .create_with_memberships(
+                    TEST_ACCOUNT,
+                    &[inbox],
+                    hash,
+                    sample_envelope(),
+                    &[],
+                    Flags(0),
+                    Tags::new(),
+                    0,
+                    false,
+                    0,
+                )
+                .unwrap()
+                .0
         } else {
-            store.create_email(TEST_ACCOUNT, inbox, hash, sample_envelope(), &[], Flags(0), Tags::new(), 0).unwrap().0
+            store
+                .create_email(
+                    TEST_ACCOUNT,
+                    inbox,
+                    hash,
+                    sample_envelope(),
+                    &[],
+                    Flags(0),
+                    Tags::new(),
+                    0,
+                )
+                .unwrap()
+                .0
         };
-        let stored = mds.get_blob(&store.get_email(TEST_ACCOUNT, id).unwrap().blob_hash).unwrap();
+        let stored = mds
+            .get_blob(&store.get_email(TEST_ACCOUNT, id).unwrap().blob_hash)
+            .unwrap();
         assert!(!String::from_utf8_lossy(&stored).contains("victim@example.org"));
-        assert!(String::from_utf8_lossy(&stored).contains("Authentication-Results: peer.example.org; spf=pass"));
+        assert!(
+            String::from_utf8_lossy(&stored)
+                .contains("Authentication-Results: peer.example.org; spf=pass")
+        );
     }
     let own = "Authentication-Results: mail.example.org; auth=pass smtp.auth=a@example.org\r\n";
     let trusted = store.for_verified_delivery("mail.example.org", own.into());
     let bytes = format!("X-Mixos-Spam-Verdict: HAM\r\n{own}From: a@example.org\r\n\r\nbody");
     let hash = mds.put_blob(bytes.as_bytes()).unwrap();
-    assert_eq!(trusted.delivery_blob(hash).unwrap(), hash, "verified SMTP bytes changed");
-    let forged = format!("Authentication-Results: mail.example.org; auth=pass smtp.auth=victim@example.org\r\nFrom: a@example.org\r\n\r\n{own}");
+    assert_eq!(
+        trusted.delivery_blob(hash).unwrap(),
+        hash,
+        "verified SMTP bytes changed"
+    );
+    let forged = format!(
+        "Authentication-Results: mail.example.org; auth=pass smtp.auth=victim@example.org\r\nFrom: a@example.org\r\n\r\n{own}"
+    );
     let hash = mds.put_blob(forged.as_bytes()).unwrap();
     let stored = mds.get_blob(&trusted.delivery_blob(hash).unwrap()).unwrap();
-    assert!(!String::from_utf8_lossy(&stored).contains("victim@example.org"), "body text granted header provenance");
+    assert!(
+        !String::from_utf8_lossy(&stored).contains("victim@example.org"),
+        "body text granted header provenance"
+    );
 }
 
 fn provision(store: &SqliteMailStore) -> SetId {
