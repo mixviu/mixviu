@@ -60,6 +60,8 @@ mod recipe_compiler;
 pub mod seeds;
 mod source;
 mod state;
+#[cfg(feature = "test-design")]
+pub mod test_design;
 pub mod title_band;
 #[cfg(test)]
 mod trial;
@@ -99,10 +101,10 @@ pub use context::{ActionsAlign, ActionsPlace, TitleAlign};
 pub use design_model::{
     AuthoredMetric, DesignApplyDecision, DesignApplyTransition, DesignCompileFailure,
     DesignCompileOutcome, DesignCompileResult, DesignCompileStatus, DesignCompileSuccess,
-    DesignProvenance, DesignRevision, DesignValueId, PairOverrideDisposition, PairOverrideRoute,
-    ResolvedDesign, ResolvedDictionary, ResolvedMetric, ResolvedMetricKind, ResolvedTables,
-    ResolvedTypography, ResolvedTypographyRef, SourceIdentity, UnstampedResolvedDesign,
-    ValueProvenance, apply_compiled_design,
+    DesignProvenance, DesignRevision, DesignValueId, INTERPRETATION_REVISION,
+    PairOverrideDisposition, PairOverrideRoute, ResolvedDesign, ResolvedDictionary, ResolvedMetric,
+    ResolvedMetricKind, ResolvedTables, ResolvedTypography, ResolvedTypographyRef, SourceIdentity,
+    UnstampedResolvedDesign, ValueProvenance, apply_compiled_design,
 };
 pub use diagnostic::{CompileSuccess, DesignDiagnostic, DiagnosticSeverity};
 pub use equivalence::parse_legacy_v0_hex_colour;
@@ -136,3 +138,5 @@ pub use state::{InteractionState, StyleStateKey};
 pub use typography::{
     TypographyGeneric, TypographyRole, active_typography, default_typography, family_font_weight,
 };
+
+pub mod transitions;

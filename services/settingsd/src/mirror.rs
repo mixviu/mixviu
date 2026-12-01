@@ -25,6 +25,9 @@ pub const CACHE: &str = "mirror.conf.mix";
 pub struct Cache {
     pub schema: u32,
     pub format: u32,
+    pub registry_version: u32,
+    pub interpretation_revision: u32,
+    pub effective_map: std::collections::BTreeMap<String, Effective>,
     /// The binding the mirror answers for: the authority's.
     pub binding: Binding,
     /// The node whose settingsd is the authority.
@@ -55,6 +58,9 @@ impl Cache {
         let mut cache = Self {
             schema: SCHEMA,
             format: FORMAT,
+            registry_version: accepted.registry_version,
+            interpretation_revision: accepted.interpretation_revision,
+            effective_map: accepted.effective_map.clone(),
             binding: accepted.binding.clone(),
             authority: authority.into(),
             incarnation: accepted.incarnation.clone(),
@@ -82,6 +88,9 @@ impl Cache {
                 &self.effective_digest,
             ),
             self.format,
+            self.registry_version,
+            self.interpretation_revision,
+            &self.effective_map,
         ))?)
     }
     pub fn seal(&mut self) -> anyhow::Result<()> {
@@ -94,6 +103,9 @@ impl Cache {
         let mut accepted = Accepted {
             schema: self.schema,
             format: self.format,
+            registry_version: self.registry_version,
+            interpretation_revision: self.interpretation_revision,
+            effective_map: self.effective_map.clone(),
             binding: self.binding.clone(),
             incarnation: self.incarnation.clone(),
             revision: self.revision,
@@ -112,6 +124,10 @@ impl Cache {
     /// authority, including the interpretation.
     pub fn check(&self, binding: &Binding, authority: &str) -> anyhow::Result<()> {
         anyhow::ensure!(self.schema == SCHEMA, "unsupported cache schema");
+        anyhow::ensure!(
+            self.registry_version == settings::registry::REGISTRY_VERSION,
+            "cache registry version differs from this binary"
+        );
         anyhow::ensure!(
             self.format == FORMAT,
             "cache format {} is not {FORMAT}",
@@ -180,6 +196,7 @@ pub fn open(
     let refused = match store::open_in(&dir, CACHE, libc::O_RDONLY) {
         Ok(file) => {
             let stored = store::read_bytes(file).and_then(|bytes| {
+                // Legacy shape is deliberately refused and rebuilt, never migrated.
                 let mut cache: Cache = strict::from_str(std::str::from_utf8(&bytes)?)?;
                 cache.values = canonical(std::mem::take(&mut cache.values));
                 cache.check(binding, authority)?;

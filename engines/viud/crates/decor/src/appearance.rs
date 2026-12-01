@@ -143,6 +143,7 @@ fn overlay_or_design(theme: Theme, overlay: Overlay) -> Theme {
 
 /// Build the whole look from an accepted snapshot (on the worker).
 pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
+    snapshot.check_interpretation()?;
     let profile = Profile::read(snapshot)?;
     let theme = theme_of(snapshot, &profile)?;
     let window_style = ChromeStyle::resolve(&profile.window.framing.style);
@@ -237,8 +238,9 @@ mod tests {
         desktop.appearance.mode = "light".into();
         desktop.ui.text_scale = 1.5;
         let values = settings::migrate::migrate(&desktop).unwrap().values;
-        let snapshot = Snapshot {
+        let mut snapshot = Snapshot {
             schema: settings::SCHEMA,
+            interpretation_revision: settings::interpretation_revision(),
             binding: settings::Binding {
                 instance: "test".into(),
                 profile: "test".into(),
@@ -262,6 +264,13 @@ mod tests {
             let chrome = look.chrome(style);
             assert_eq!(chrome.deco.style, style);
             assert!(chrome.deco.metrics.title_size_px > 0.0);
+        }
+        for revision in [0, design::INTERPRETATION_REVISION + 1] {
+            snapshot.interpretation_revision = revision;
+            assert_eq!(
+                build(&snapshot).unwrap_err().code,
+                "unsupported_interpretation"
+            );
         }
     }
 }

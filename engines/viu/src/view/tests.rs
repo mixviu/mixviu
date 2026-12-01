@@ -14,6 +14,59 @@ use super::*;
 use crate::templates::PreparedLists;
 
 #[test]
+fn list_row_press_routes_once_in_both_renderers() {
+    let source = "---\nscene: 1\nname: press\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"One\"]}],row:\"item\",row_height:28,on_click:\"choose\"}\nitem:{widget:\"row\",activate_on_press:true,children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
+    for library in [false, true] {
+        let mut native = SceneUi::new(content(source, None, false));
+        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        native.setup(&ctx);
+        let mut pos = egui::Pos2::ZERO;
+        for frame in 0..4 {
+            let mut raw = egui::RawInput {
+                time: Some(frame as f64),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            if frame > 1 {
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    pressed: frame == 2,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut events = Vec::new();
+            ctx.run_ui(raw, |ui| {
+                if library {
+                    events.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
+                } else {
+                    let mut messages = Vec::new();
+                    native.show(ui, &mut messages);
+                    let routes = messages.iter().filter_map(event_of);
+                    events.extend(routes.map(|(_, c, b)| (c.to_owned(), b)));
+                }
+            })
+            .drop_without_applying_deltas();
+            if frame < 2 {
+                pos = if library {
+                    view.geometry["one#item"]
+                } else {
+                    native.layout.instances["list"]["one"]
+                }
+                .center();
+            }
+            assert_eq!(events.len(), usize::from(frame == 2), "library={library}");
+            if frame == 2 {
+                assert_eq!(events[0].0, "choose");
+                assert_eq!(events[0].1["item"]["id"], "one");
+                assert_eq!(events[0].1["activation"], "pointer");
+            }
+        }
+    }
+}
+
+#[test]
 fn furniture_static_offset_and_subtree_opacity_snap_when_disabled() {
     for reduced in [false, true] {
         let source = |offset, opacity| {
@@ -1218,4 +1271,67 @@ fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar
     assert!(layout.placed.iter().all(|node| node.rect.top() >= TITLEBAR));
     assert!(rect_of(&rt, "root").top() >= TITLEBAR);
     let _ = PreparedLists::new();
+}
+
+#[test]
+fn native_topbar_press_hover_leave_and_visit_policy() {
+    let mut rt = runtime(
+        include_str!("../../../../share/scenes/topbar/scene.mix"),
+        (1920, 36),
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    rt.set_message_handler(move |message: &SceneMessage| {
+        if let Some((_, command, body)) = event_of(message) {
+            sink.lock().unwrap().push((command.to_owned(), body));
+        }
+    });
+    let apps = rect_of(&rt, "apps_btn").center();
+    let clock = rect_of(&rt, "clock").center();
+    for (at, pressed) in [
+        (apps, None),
+        (apps, Some(true)),
+        (apps, Some(false)),
+        (clock, None),
+    ] {
+        rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
+        if let Some(pressed) = pressed {
+            rt.queue_input(Input::Button {
+                code: 0x110,
+                pressed,
+            });
+        }
+        rt.tick();
+        if pressed == Some(true) {
+            assert!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(c, b)| c == "apps" && b["activation"] == "pointer")
+            );
+        }
+    }
+    let events = seen.lock().unwrap();
+    assert_eq!(events.iter().filter(|(c, _)| c == "apps").count(), 1);
+    for (command, node) in [
+        ("popup_hover", "apps_btn"),
+        ("popup_hover", "clock"),
+        ("popup_leave", "apps_btn"),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|(c, b)| c == command && b["node"] == node),
+            "{events:?}"
+        );
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../share/scenes/lib/popup-menu-test.mix");
+    let out = std::process::Command::new(
+        std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "mix".into()),
+    )
+    .arg(path)
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{out:?}");
 }
