@@ -136,6 +136,7 @@ pub fn defaults_value(domain: &str) -> PropValue {
     m.insert("cert_source".into(), PropValue::Null);
     m.insert("spf_policy".into(), PropValue::String("lenient".into()));
     m.insert("dmarc_policy".into(), PropValue::String("monitor".into()));
+    m.insert("policy_subdomains".into(), PropValue::Bool(false));
     m.insert("autoconfig_published".into(), PropValue::Bool(false));
     PropValue::Object(m)
 }
@@ -159,6 +160,7 @@ fn schema_field_names() -> &'static [&'static str] {
         "cert_source",
         "spf_policy",
         "dmarc_policy",
+        "policy_subdomains",
         "autoconfig_published",
     ]
 }
@@ -358,6 +360,16 @@ pub fn schema() -> PropertySchema {
             default: Some(PropValue::String("monitor".into())),
             secret: false,
             help: "Phase 3 inbound DMARC enforcement.".into(),
+            since: None,
+            until: None,
+            validators: Vec::new(),
+        },
+        FieldSchema {
+            name: "policy_subdomains".into(),
+            ty: FieldType::Bool,
+            default: Some(PropValue::Bool(false)),
+            secret: false,
+            help: "Apply sender SPF/DMARC policy to unconfigured subdomains (wildcard opt-in).".into(),
             since: None,
             until: None,
             validators: Vec::new(),
@@ -755,6 +767,7 @@ fn validate_shape(key: &str, value: &PropValue) -> Result<(), HookError> {
     require_enum(obj, "role", &role_variants())?;
     require_enum(obj, "spf_policy", &spf_policy_variants())?;
     require_enum(obj, "dmarc_policy", &dmarc_policy_variants())?;
+    if obj.contains_key("policy_subdomains") { require_bool(obj, "policy_subdomains")?; }
     require_bool(obj, "autoconfig_published")?;
 
     require_option_string_fqdn(obj, "primary_hostname")?;

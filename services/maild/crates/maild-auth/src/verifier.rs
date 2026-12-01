@@ -257,10 +257,11 @@ impl Verifier for MailAuthVerifier {
             }
             SpfBranch::Helo { output, .. } => ar.with_spf_ehlo_result(output, peer_ip, helo),
         };
-        ar = ar
-            .with_arc_result(&arc_out, peer_ip)
-            .with_dmarc_result(&dmarc_out);
-        let rendered = format!("Authentication-Results: {ar}\r\n");
+        ar = ar.with_arc_result(&arc_out, peer_ip).with_dmarc_result(&dmarc_out);
+        // Render the mapped outcome, rather than mail-auth's result (which can
+        // say `none` for neutral DKIM / softfail SPF despite a published policy).
+        let rendered = crate::auth_results::correct_dmarc_none(
+            format!("Authentication-Results: {ar}\r\n"), &dmarc_mapped);
 
         let dkim_fields: Vec<DkimFields> = dkim_mapped
             .signatures

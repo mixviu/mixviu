@@ -65,6 +65,25 @@ impl IngressAuth {
     }
 }
 
+/// Store only our session's authentication result under our authserv-id.
+fn ingress_message(ingress: &IngressAuth, host: &str, data: &[u8], verify: &VerifyResult) -> Vec<u8> {
+    let rendered = match ingress {
+        IngressAuth::LocalAuth { email, .. } => format!(
+            "Authentication-Results: {}; auth=pass smtp.auth={}\r\n",
+            header_value_safe(host), header_value_safe(email)
+        ),
+        IngressAuth::ExternalUnverified => verify.authentication_results_header.rendered.clone(),
+    };
+    let (clean, _) = maild_auth::ar_trim::trim_forged_authentication_results(data, host);
+    let mut out = rendered.into_bytes();
+    if ingress.is_local_auth() {
+        out.extend(clean);
+    } else {
+        out.extend(crate::sieve::delivery::strip_hop(&clean));
+    }
+    out
+}
+
 /// Strip CR / LF / NUL from a value before it is interpolated into an
 /// RFC 5322 header line, defeating header injection. The vacation
 /// auto-reply embeds attacker-influenced values — the envelope sender
@@ -193,14 +212,7 @@ pub async fn deliver(
 
     // Prepend the rendered Authentication-Results header to stored message.
     // The verifier already emits the full header line including trailing CRLF.
-    let ar_rendered = &verify_result.authentication_results_header.rendered;
-    let mut augmented_data = Vec::with_capacity(ar_rendered.len() + data.len());
-    augmented_data.extend_from_slice(ar_rendered.as_bytes());
-    if ingress.is_local_auth() {
-        augmented_data.extend_from_slice(data);
-    } else {
-        augmented_data.extend(crate::sieve::delivery::strip_hop(data));
-    }
+    let augmented_data = ingress_message(ingress, hostname, data, &verify_result);
 
     // --- Parse the message ---
     let parser = MessageParser::default();
@@ -231,6 +243,7 @@ pub async fn deliver(
         &verify_result,
     )
     .await?;
+    enforce_own_dmarc(&state.domains_runtime, ingress, data, &verify_result).await?;
 
     // F3 caps inputs (the 20-attachment lesson, email-gateway-vtoken.md §10):
     // surface attachment count + message size to the inbound filter so the
@@ -1344,7 +1357,7 @@ mod doorway_tests {
                 .await
                 .is_err()
         );
-        enforce_own_spf(&runtime, &external, "other@example.org", raw, &verify).await?;
+        assert!(enforce_own_spf(&runtime, &external, "other@example.org", raw, &verify).await.is_err());
         verify.spf = SpfCheck::MailFrom {
             result: SpfResult::Fail,
             domain: "example.org".into(),
@@ -1374,7 +1387,7 @@ mod doorway_tests {
             ("", "other.example"),
             ("mc@sub.example.com", "example.com"),
         ] {
-            token_spf_preflight(&runtime, &external, from, ehlo, || async {
+            token_spf_preflight(&runtime, &external, from, ehlo, &[], || async {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(verify.clone())
             })
@@ -1387,6 +1400,7 @@ mod doorway_tests {
             &external,
             "mc@example.com",
             "other.example",
+            &[],
             || async {
                 calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(verify.clone())
@@ -1480,14 +1494,24 @@ pub(crate) async fn strict_own_domain(
     domains: &Arc<::props::Runtime>,
     domain: &str,
 ) -> Result<bool> {
+    own_policy(domains, domain, "spf_policy", "strict").await
+}
+
+async fn own_policy(domains: &Arc<::props::Runtime>, domain: &str, field: &str, enforce: &str) -> Result<bool> {
     let Some(domain) = spf_domain(domain) else {
         return Ok(false);
     };
+    let mut candidate = domain.as_str();
+    loop {
     let key =
-        ::props::record::RecordKey::collection(crate::props::domains::namespace_name(), domain);
+        ::props::record::RecordKey::collection(crate::props::domains::namespace_name(), candidate);
     let record = match domains.store().get(&key).await {
         Ok(record) => record,
-        Err(::props::store::StoreError::NotFound) => return Ok(false),
+        Err(::props::store::StoreError::NotFound) => {
+            let Some((_, parent)) = candidate.split_once('.') else { return Ok(false) };
+            candidate = parent;
+            continue;
+        },
         Err(error) => return Err(error.into()),
     };
     let view = crate::props::domains::view(&record.value)?;
@@ -1499,12 +1523,30 @@ pub(crate) async fn strict_own_domain(
         .value
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("invalid domain policy"))?;
-    match obj.get("spf_policy") {
-        None => Ok(false),
-        Some(::props::value::PropValue::String(s)) if s == "strict" => Ok(true),
-        Some(::props::value::PropValue::String(s)) if s == "lenient" || s == "off" => Ok(false),
-        _ => anyhow::bail!("invalid domain SPF policy"),
+    if candidate != domain && obj.get("policy_subdomains") != Some(&::props::value::PropValue::Bool(true)) {
+        return Ok(false);
     }
+    return match obj.get(field) {
+        None => Ok(false),
+        Some(::props::value::PropValue::String(s)) => Ok(s == enforce),
+        _ => anyhow::bail!("invalid domain authentication policy"),
+    };
+    }
+}
+
+/// Only session authentication bypasses this check; header claims never do.
+async fn enforce_own_dmarc(domains: &Arc<::props::Runtime>, ingress: &IngressAuth, data: &[u8], verify: &VerifyResult) -> Result<()> {
+    if ingress.is_local_auth() || dmarc_aligned_pass(verify) { return Ok(()) }
+    let Some(message) = MessageParser::default().parse_headers(data) else { return Ok(()) };
+    // Inspect every From mailbox: duplicate/multi-address From cannot hide an
+    // authoritative claim behind an unrelated first address.
+    for address in message.header_values("From").filter_map(|v| v.as_address()).flat_map(|a| a.iter()).filter_map(|a| a.address()) {
+        if let Some((_, domain)) = address.rsplit_once('@')
+            && own_policy(domains, domain, "dmarc_policy", "enforce").await? {
+            return Err(crate::sieve::delivery::Rejected("ownDomainDmarcFail".into()).into());
+        }
+    }
+    Ok(())
 }
 
 /// Header From alignment belongs to DMARC, not this SPF identity check.
@@ -1539,6 +1581,10 @@ pub(crate) async fn enforce_own_spf(
         }
         SpfCheck::Helo {
             result: SpfResult::Fail,
+            ..
+        } if !from.is_empty() => anyhow::bail!("SPF verifier returned a failed HELO identity for a non-empty reverse path"),
+        SpfCheck::Helo {
+            result: SpfResult::Fail,
             domain,
         } if from.is_empty() => domain,
         _ => return Ok(()),
@@ -1558,6 +1604,7 @@ pub(crate) async fn token_spf_preflight<F, Fut>(
     ingress: &IngressAuth,
     from: &str,
     ehlo: &str,
+    data: &[u8],
     verify: F,
 ) -> Result<()>
 where
@@ -1575,11 +1622,23 @@ where
     let Some(domain) = domain else {
         return Ok(());
     };
-    if !strict_own_domain(domains, domain).await? {
+    let mut opted_in = strict_own_domain(domains, domain).await?;
+    if let Some(message) = MessageParser::default().parse_headers(data) {
+        for address in message.header_values("From").filter_map(|v| v.as_address()).flat_map(|a| a.iter()).filter_map(|a| a.address()) {
+            if let Some((_, d)) = address.rsplit_once('@') {
+                opted_in |= own_policy(domains, d, "dmarc_policy", "enforce").await?;
+            }
+        }
+    }
+    if !opted_in {
         return Ok(());
     }
+    let started = std::time::Instant::now();
     let result = verify().await?;
-    enforce_own_spf(domains, ingress, from, &[], &result).await
+    tracing::info!(metric = "maild.token_pre250_auth", elapsed_us = started.elapsed().as_micros() as u64,
+        message_bytes = data.len(), "token pre-250 DNS and signature/hash work");
+    enforce_own_spf(domains, ingress, from, data, &result).await?;
+    enforce_own_dmarc(domains, ingress, data, &result).await
 }
 
 async fn run_inbound_filter(

@@ -434,6 +434,7 @@ where
                         &ingress,
                         session.mail_from.as_deref().unwrap_or(""),
                         session.ehlo_host.as_deref().unwrap_or("unknown"),
+                        &data_buf,
                         || async {
                             Ok(session
                                 .state
@@ -450,7 +451,7 @@ where
                     .await;
                     if let Err(error) = result {
                         let reply = if error.is::<crate::sieve::delivery::Rejected>() {
-                            "550 5.7.1 ownDomainSpfFail"
+                            "550 5.7.1 Sender authentication policy failed"
                         } else {
                             "451 4.3.0 Authentication policy unavailable"
                         };
