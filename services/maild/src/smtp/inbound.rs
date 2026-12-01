@@ -1685,29 +1685,73 @@ mod lane_a_tests {
 
     #[tokio::test]
     async fn own_claim_normalisation_on_both_paths() -> Result<()> {
-        async fn check(runtime: &Arc<::props::Runtime>, domain: &str, canonical: &str) -> Result<()> {
+        async fn check(
+            runtime: &Arc<::props::Runtime>,
+            domain: &str,
+            canonical: &str,
+        ) -> Result<()> {
             let raw = format!("From: a@{domain}\r\n\r\nx");
-            let message = MessageParser::default().parse_headers(raw.as_bytes()).unwrap();
+            let message = MessageParser::default()
+                .parse_headers(raw.as_bytes())
+                .unwrap();
             let claims = from_mailboxes(&message);
-            let claimed = claims.first().unwrap().address().unwrap().rsplit_once('@').unwrap().1;
+            let claimed = claims
+                .first()
+                .unwrap()
+                .address()
+                .unwrap()
+                .rsplit_once('@')
+                .unwrap()
+                .1;
             assert_eq!(spf_domain(claimed).as_deref(), Some(canonical));
-            assert!(own_policy(runtime, claimed, "dmarc_policy", "enforce").await?, "canonical policy record not found");
+            assert!(
+                own_policy(runtime, claimed, "dmarc_policy", "enforce").await?,
+                "canonical policy record not found"
+            );
             let mut v = verify();
             v.dmarc.outcome = DmarcOutcome::None;
             let external = IngressAuth::ExternalUnverified;
-            let error = enforce_own_dmarc(runtime, &external, raw.as_bytes(), &v).await.unwrap_err();
-            assert_eq!(super::super::session::auth_policy_reply(&error), "550 5.7.1 ownDomainDmarcFail");
+            let error = enforce_own_dmarc(runtime, &external, raw.as_bytes(), &v)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                super::super::session::auth_policy_reply(&error),
+                "550 5.7.1 ownDomainDmarcFail"
+            );
             let calls = std::sync::atomic::AtomicUsize::new(0);
-            let error = token_spf_preflight(runtime, &external, "x@example.com", "example.com", raw.as_bytes(), || async {
-                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(v.clone())
-            }).await.unwrap_err();
-            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "policy did not opt in");
-            assert_eq!(super::super::session::auth_policy_reply(&error), "550 5.7.1 ownDomainDmarcFail");
+            let error = token_spf_preflight(
+                runtime,
+                &external,
+                "x@example.com",
+                "example.com",
+                raw.as_bytes(),
+                || async {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(v.clone())
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                calls.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "policy did not opt in"
+            );
+            assert_eq!(
+                super::super::session::auth_policy_reply(&error),
+                "550 5.7.1 ownDomainDmarcFail"
+            );
             Ok(())
         }
         let runtime = own_runtime("example.org", "enforce", true).await?;
-        for (domain, canonical) in [("EXAMPLE.ORG", "example.org"), ("Sub.Example.Org", "sub.example.org"), ("EXAMPLE.ORG.", "example.org"), ("Sub.Example.Org.", "sub.example.org")] { check(&runtime, domain, canonical).await?; }
+        for (domain, canonical) in [
+            ("EXAMPLE.ORG", "example.org"),
+            ("Sub.Example.Org", "sub.example.org"),
+            ("EXAMPLE.ORG.", "example.org"),
+            ("Sub.Example.Org.", "sub.example.org"),
+        ] {
+            check(&runtime, domain, canonical).await?;
+        }
         let idn = own_runtime("xn--bcher-kva.example.org", "enforce", false).await?;
         check(&idn, "bücher.example.org", "xn--bcher-kva.example.org").await?;
         let mixed = own_runtime("xn--bcher-kva.example", "enforce", false).await?;
@@ -1721,11 +1765,22 @@ mod lane_a_tests {
         let raw = b"From: a@=?UTF-8?B?ZXhhbXBsZS5vcmc=?=\r\n\r\nx";
         let message = MessageParser::default().parse_headers(raw).unwrap();
         let claims = from_mailboxes(&message);
-        assert_eq!(claims.first().unwrap().address(), Some("a@=?UTF-8?B?ZXhhbXBsZS5vcmc=?="));
+        assert_eq!(
+            claims.first().unwrap().address(),
+            Some("a@=?UTF-8?B?ZXhhbXBsZS5vcmc=?=")
+        );
         assert_eq!(spf_domain("=?UTF-8?B?ZXhhbXBsZS5vcmc=?="), None);
         let external = IngressAuth::ExternalUnverified;
         enforce_own_dmarc(&runtime, &external, raw, &verify()).await?;
-        token_spf_preflight(&runtime, &external, "x@example.com", "example.com", raw, || async { anyhow::bail!("encoded domain made a claim") }).await?;
+        token_spf_preflight(
+            &runtime,
+            &external,
+            "x@example.com",
+            "example.com",
+            raw,
+            || async { anyhow::bail!("encoded domain made a claim") },
+        )
+        .await?;
         Ok(())
     }
 
@@ -1733,8 +1788,16 @@ mod lane_a_tests {
     fn synthetic_temperror_agrees_on_wire() {
         let v = verify();
         assert!(matches!(v.dmarc.outcome, DmarcOutcome::TempError));
-        assert!(v.authentication_results_header.rendered.contains("\tdmarc=temperror "));
-        assert!(!v.authentication_results_header.rendered.contains("\tdmarc=none "));
+        assert!(
+            v.authentication_results_header
+                .rendered
+                .contains("\tdmarc=temperror ")
+        );
+        assert!(
+            !v.authentication_results_header
+                .rendered
+                .contains("\tdmarc=none ")
+        );
     }
 
     #[tokio::test]

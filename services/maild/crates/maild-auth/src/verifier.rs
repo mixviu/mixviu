@@ -333,7 +333,10 @@ mod tests {
             config::{NameServerConfig, ResolverConfig, ResolverOpts},
             proto::op::{Message, MessageType, OpCode, ResponseCode},
         };
-        use std::{sync::atomic::{AtomicUsize, Ordering}, time::Duration};
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Duration,
+        };
         for (label, code, temporary) in [
             ("SERVFAIL", Some(ResponseCode::ServFail), true),
             ("timeout", None, true),
@@ -349,18 +352,30 @@ mod tests {
                 loop {
                     let (n, peer) = socket.recv_from(&mut buf).await.unwrap();
                     let query = Message::from_vec(&buf[..n]).unwrap();
-                    let dmarc = query.queries.as_slice().iter().any(|q| q.name().to_utf8().starts_with("_dmarc."));
+                    let dmarc = query
+                        .queries
+                        .as_slice()
+                        .iter()
+                        .any(|q| q.name().to_utf8().starts_with("_dmarc."));
                     let response_code = if dmarc {
                         seen.fetch_add(1, Ordering::SeqCst);
-                        let Some(code) = code else { continue; };
+                        let Some(code) = code else {
+                            continue;
+                        };
                         code
-                    } else { ResponseCode::NXDomain };
-                    let mut answer = Message::new(query.metadata.id, MessageType::Response, OpCode::Query);
+                    } else {
+                        ResponseCode::NXDomain
+                    };
+                    let mut answer =
+                        Message::new(query.metadata.id, MessageType::Response, OpCode::Query);
                     answer.metadata.response_code = response_code;
                     answer.metadata.authoritative = true;
                     answer.metadata.recursion_available = true;
                     answer.add_queries(query.queries.as_slice().iter().cloned());
-                    socket.send_to(&answer.to_vec().unwrap(), peer).await.unwrap();
+                    socket
+                        .send_to(&answer.to_vec().unwrap(), peer)
+                        .await
+                        .unwrap();
                 }
             });
             let mut ns = NameServerConfig::udp(addr.ip());
@@ -373,23 +388,51 @@ mod tests {
                 choice: crate::resolver::ResolverChoice::System,
                 inner: MessageAuthenticator::new(config, options).unwrap(),
             };
-            let verifier = MailAuthVerifier::new(Arc::new(resolver), VerifierConfig {
-                host_identity: "mail.example.org".into(),
-                dmarc_timeout: Duration::from_secs(3),
-                ..Default::default()
-            });
-            let result = verifier.verify("192.0.2.1".parse().unwrap(), "a@example.org", "peer.example.org", b"From: a@example.org\r\n\r\nbody").await;
+            let verifier = MailAuthVerifier::new(
+                Arc::new(resolver),
+                VerifierConfig {
+                    host_identity: "mail.example.org".into(),
+                    dmarc_timeout: Duration::from_secs(3),
+                    ..Default::default()
+                },
+            );
+            let result = verifier
+                .verify(
+                    "192.0.2.1".parse().unwrap(),
+                    "a@example.org",
+                    "peer.example.org",
+                    b"From: a@example.org\r\n\r\nbody",
+                )
+                .await;
             server.abort();
             let result = result.unwrap();
-            assert!(queries.load(Ordering::SeqCst) > 0, "{label}: no DMARC query");
+            assert!(
+                queries.load(Ordering::SeqCst) > 0,
+                "{label}: no DMARC query"
+            );
             let token = if temporary {
-                assert!(matches!(result.dmarc.outcome, DmarcOutcome::TempError), "lookup {label} must remain temporary: {:?}", result.dmarc.outcome);
+                assert!(
+                    matches!(result.dmarc.outcome, DmarcOutcome::TempError),
+                    "lookup {label} must remain temporary: {:?}",
+                    result.dmarc.outcome
+                );
                 "temperror"
             } else {
-                assert!(matches!(result.dmarc.outcome, DmarcOutcome::None), "{label}: {:?}", result.dmarc.outcome);
+                assert!(
+                    matches!(result.dmarc.outcome, DmarcOutcome::None),
+                    "{label}: {:?}",
+                    result.dmarc.outcome
+                );
                 "none"
             };
-            assert!(result.authentication_results_header.rendered.contains(&format!("\tdmarc={token} ")), "{label}: {}", result.authentication_results_header.rendered);
+            assert!(
+                result
+                    .authentication_results_header
+                    .rendered
+                    .contains(&format!("\tdmarc={token} ")),
+                "{label}: {}",
+                result.authentication_results_header.rendered
+            );
         }
     }
 

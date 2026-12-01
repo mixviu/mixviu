@@ -6055,7 +6055,9 @@ impl SqliteMailStore {
         // handlers don't have to grep for "add_item_with_memberships:"
         // sentinels. Both layers reject before any write.
         #[allow(clippy::get_first)]
-        let first_mailbox = mailboxes.get(0).ok_or_else(|| anyhow!("mailboxes must be non-empty"))?;
+        let first_mailbox = mailboxes
+            .get(0)
+            .ok_or_else(|| anyhow!("mailboxes must be non-empty"))?;
         {
             let mut seen: std::collections::HashSet<ContainerId> =
                 std::collections::HashSet::with_capacity(mailboxes.len());
