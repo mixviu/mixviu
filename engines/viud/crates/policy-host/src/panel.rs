@@ -283,12 +283,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 .values()
                 .any(|panel| panel.id == Some(to))
         {
-            lp.inner
-                .comp
-                .panels
-                .keyboard_returns
-                .entry(to)
-                .or_insert(prior);
+            remember_click(&mut lp.inner.comp.panels.keyboard_returns, to, prior);
         }
         note_popup_focus(lp, to, from);
     }
@@ -512,6 +507,20 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
         let prior = keyboard_prior(lp, id, prior);
         lp.inner.comp.panels.keyboard_returns.insert(id, prior);
     }
+}
+
+fn remember_click(returns: &mut BTreeMap<SurfaceId, Option<SurfaceId>>, to: SurfaceId, prior: Option<SurfaceId>) {
+    returns.entry(to).or_insert(prior);
+}
+
+#[test]
+fn delayed_panel_enter_keeps_original_window() {
+    let (window, a, b) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+    let mut returns = BTreeMap::from([(b, Some(window))]);
+    // A's out-of-order release has removed its entry before B's enter
+    // observation arrives. That enter still names A as its previous focus.
+    remember_click(&mut returns, b, Some(a));
+    assert_eq!(returns[&b], Some(window), "delayed enter overwrote original window");
 }
 
 /// A transfer between panels retains the original target, regardless of reporter.

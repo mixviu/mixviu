@@ -53,7 +53,7 @@ impl Reporter {
                     Value::String(s) => serde_json::from_str(s).unwrap(),
                     v => v.clone(),
                 };
-                assert_eq!(forwarded["rc"], rc, "{forwarded}");
+                assert_eq!(forwarded["rc"], rc, "{command} {body}: {forwarded}");
                 return forwarded;
             }
             assert!(Instant::now() < until, "reporter readiness: {reply}");
@@ -122,7 +122,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(
         bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
-        true
+        true, "release did not restore displaced window"
     );
     bus.call_rc("comp.panel.focus", args(json!({"acquire":true})), 10);
     let mut unknown = args(json!({"acquire":true}));
