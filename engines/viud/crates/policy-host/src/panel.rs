@@ -28,8 +28,8 @@ use comp_model::observation::PanelRequest;
 use comp_model::reply::ControlReply;
 use comp_model::snapshot::EdgeCounts;
 use dispatcher::state::RedrawReason;
-use dispatcher::wire::trait_::wire_trait::WireTrait;
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use policy::panel::{
     Claim, ENFORCE_GRACE, Membership, PROBE_TIMEOUT, PanelOp, PointerHold, PopupRestore, Probe,
     apply_panel_request, panel_claim, resolve_panel_surface,
@@ -474,29 +474,28 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         );
     } else if keyboard.current_focus().as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
-    } else if let Some(prior) = lp.inner.comp.panels.keyboard_returns.remove(&id) {
-        if let Some(current) = keyboard
+    } else if let Some(prior) = lp.inner.comp.panels.keyboard_returns.remove(&id)
+        && let Some(current) = keyboard
             .current_focus()
             .as_ref()
             .and_then(|surface| lp.inner.comp.id_for_surface(surface))
-            && lp
-                .inner
-                .comp
-                .panels
-                .holders
-                .values()
-                .any(|panel| panel.id == Some(current))
-        {
-            let saved = lp
-                .inner
-                .comp
-                .panels
-                .keyboard_returns
-                .entry(current)
-                .or_insert(prior);
-            if *saved == Some(id) {
-                *saved = prior;
-            }
+        && lp
+            .inner
+            .comp
+            .panels
+            .holders
+            .values()
+            .any(|panel| panel.id == Some(current))
+    {
+        let saved = lp
+            .inner
+            .comp
+            .panels
+            .keyboard_returns
+            .entry(current)
+            .or_insert(prior);
+        if *saved == Some(id) {
+            *saved = prior;
         }
     }
     ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
