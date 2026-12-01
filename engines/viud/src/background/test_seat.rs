@@ -221,7 +221,11 @@ pub fn install(
                         );
                     } else if command[0] == b'I' {
                         let event = InputEvent::<Injected>::PointerMotionAbsolute {
-                            event: Abs { time: 1, nx: 200.0 / 1280.0, ny: 700.0 / 720.0 },
+                            event: Abs {
+                                time: 1,
+                                nx: 200.0 / 1280.0,
+                                ny: 700.0 / 720.0,
+                            },
                         };
                         seat::delegate::process_input_event(state, &event);
                     } else {
