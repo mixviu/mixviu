@@ -278,6 +278,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn published_record_without_aligned_pass_is_fail_on_wire_too() {
+        use mail_auth::{common::parse::TxtRecordParser, dmarc::Dmarc, AuthenticationResults};
+        let output = DmarcOutput::new("example.org".into())
+            .with_record(std::sync::Arc::new(Dmarc::parse(b"v=DMARC1; p=reject").unwrap()));
+        let ip = "192.0.2.1".parse().unwrap();
+        // mail-auth leaves both alignment outcomes at None for neutral DKIM
+        // and non-passing SPF. A published record still means DMARC fail.
+        let mapped = map_dmarc(&output, ip, "example.org".into());
+        assert!(matches!(mapped.outcome, DmarcOutcome::Fail { .. }));
+        let raw = format!("{}", AuthenticationResults::new("mail.example.org").with_dmarc_result(&output));
+        let rendered = crate::auth_results::correct_dmarc_none(raw, &mapped);
+        assert!(rendered.contains("dmarc=fail"), "{rendered}");
+        assert!(!rendered.contains("dmarc=none"));
+        let absent = DmarcOutput::new("example.org".into());
+        assert!(matches!(map_dmarc(&absent, ip, "example.org".into()).outcome, DmarcOutcome::None));
+        let pass = output.with_spf_result(MaDmarcResult::Pass);
+        assert!(matches!(map_dmarc(&pass, ip, "example.org".into()).outcome, DmarcOutcome::Pass));
+    }
+
+    #[test]
     fn collapse_pass_wins() {
         let sigs = vec![
             DkimSignatureResult {

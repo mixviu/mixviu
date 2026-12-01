@@ -1436,6 +1436,69 @@ mod doorway_tests {
     }
 }
 
+#[cfg(test)]
+mod lane_a_tests {
+    use super::*;
+
+    fn verify() -> VerifyResult {
+        synthesize_temperror_verify("mail.example.org", "192.0.2.1".parse().unwrap(), "a@example.org", "peer.example.org")
+    }
+    fn local(email: &str) -> IngressAuth {
+        IngressAuth::LocalAuth { account_id: 1, email: email.into() }
+    }
+    #[test]
+    fn local_auth_records_session_not_mx() {
+        let result = verify();
+        let out = ingress_message(&local("a@example.org"), "mail.example.org", b"From: a@example.org\r\n\r\nbody", &result);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.starts_with("Authentication-Results: mail.example.org; auth=pass smtp.auth=a@example.org\r\n"));
+        assert!(!out.contains("spf="));
+    }
+    #[test]
+    fn forged_results_removed_on_both_ingresses() {
+        let raw = b"Authentication-Results: MAIL.EXAMPLE.ORG; auth=pass\r\n\tsmtp.auth=other@example.org\r\nAuthentication-Results: peer.example.org; spf=pass\r\nFrom: a@example.org\r\n\r\nbody";
+        for ingress in [local("a@example.org"), IngressAuth::ExternalUnverified] {
+            let out = String::from_utf8(ingress_message(&ingress, "mail.example.org", raw, &verify())).unwrap();
+            assert!(!out.contains("other@example.org"), "forged account retained");
+            assert_eq!(out.to_ascii_lowercase().matches("authentication-results: mail.example.org;").count(), 1);
+            assert!(out.contains("Authentication-Results: peer.example.org; spf=pass\r\n"));
+        }
+    }
+    #[test]
+    fn local_account_header_sanitised_and_mx_fixture_unchanged() {
+        let raw = b"X-Mixos-Sieve-Hop: 9\r\nFrom: a@example.org\r\n\r\nbody\r\n";
+        let verify = verify();
+        let out = ingress_message(&local("a\r\n\0@example.org"), "mail.example.org", raw, &verify);
+        assert!(out.starts_with(b"Authentication-Results: mail.example.org; auth=pass smtp.auth=a@example.org\r\n"));
+        let mut old = verify.authentication_results_header.rendered.as_bytes().to_vec();
+        old.extend(crate::sieve::delivery::strip_hop(raw));
+        assert_eq!(ingress_message(&IngressAuth::ExternalUnverified, "mail.example.org", raw, &verify), old);
+    }
+    #[tokio::test]
+    async fn own_dmarc_modes_alignment_and_wildcard() -> Result<()> {
+        let external = IngressAuth::ExternalUnverified;
+        let raw = b"From: a@sub.example.org\r\n\r\nx";
+        for mode in ["enforce", "monitor", "off"] {
+            for subdomains in [false, true] {
+                let runtime = Arc::new(::props::Runtime::new("maild", crate::props::domains::spec(::props::Hooks::noop()), Arc::new(::props::MemoryStore::new("maild"))));
+                let mut value = crate::props::domains::defaults_value("example.org");
+                if let ::props::value::PropValue::Object(obj) = &mut value {
+                    obj.insert("dmarc_policy".into(), ::props::value::PropValue::String(mode.into()));
+                    obj.insert("policy_subdomains".into(), ::props::value::PropValue::Bool(subdomains));
+                }
+                runtime.set(::props::RecordKey::collection(crate::props::domains::namespace_name(), "example.org"), value, ::props::SetOpts { expected_version: Some(::props::Version::zero()), merge: ::props::MergeMode::Replace, actor: ::props::Actor::service("test")?, cause: None, ts_ms: 0 }).await?;
+                let mut v = verify();
+                assert_eq!(enforce_own_dmarc(&runtime, &external, raw, &v).await.is_err(), mode == "enforce" && subdomains);
+                assert_eq!(enforce_own_dmarc(&runtime, &external, b"From: a@example.org\r\n\r\nx", &v).await.is_err(), mode == "enforce");
+                enforce_own_dmarc(&runtime, &local("a@example.org"), raw, &v).await?;
+                v.dmarc.outcome = DmarcOutcome::Pass;
+                enforce_own_dmarc(&runtime, &external, raw, &v).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
 fn filter_auth(
     ingress: &IngressAuth,
     verify: &VerifyResult,
