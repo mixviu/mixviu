@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$u = require("unrun_tests.mix")
+fn verify($ok, $name)
+  if not $ok then raise("UNRUN_TEST", $name) end
+  print("PASS " .. $name)
+end
+$path = "spec/tests/one.mix"
+$files = [$path, "spec/tests/two.mix", "spec/Cargo.toml"]
+$entry = {path:$path, reason:"not selected", todo:"TODO#one"}
+verify(len($u.audit([$path], [], $files, [])) == 1, "uncovered unlisted fails")
+verify(len($u.audit([$path], [$path], $files, [$entry])) == 1, "covered debt fails")
+verify(len($u.audit([], [], [], [$entry])) == 1, "missing debt fails")
+verify(len($u.audit([$path], [], $files, [$entry])) == 0, "known debt passes")
+verify(deep_eq($u.references("spec/runner.mix", 'run_argv(["mix", "spec/tests/one.mix"])', $files), [$path]), "literal coverage")
+verify(deep_eq($u.references($path, 'run_argv(["mix", "two.mix"])', $files), ["spec/tests/two.mix"]), "transitive relative coverage")
+$graph = $u.closure([$path], {"spec/tests/one.mix": 'run_argv(["mix", "two.mix"])', "spec/tests/two.mix": 'run_argv(["mix", "one.mix"])'}, $files, [])
+verify(contains($graph.covered, "spec/tests/two.mix") and len($graph.covered) == 2, "transitive closure terminates cycles")
+verify(deep_eq($u.references("spec/tests/check.rs", 'include_str!("one.mix")', $files), [$path]), "Rust include coverage")
+verify(deep_eq($u.references("spec/tests/check.rs", 'format!("{}/tests/one.mix", env!("CARGO_MANIFEST_DIR"))', $files), [$path]), "Rust package format coverage")
+$rules = [{source:"ci", expression:'glob("tools/ci/*_test.mix")', patterns:["tools/ci/*_test.mix"]}]
+$selected = "tools/ci/unrun_tests_test.mix"
+verify(contains($u.glob_coverage({ci:$rules[0].expression}, $rules, [$selected]), $selected), "glob coverage")
+verify(len($u.selectors("ci", $rules[0].expression, $rules)) == 0, "declared selector agrees")
+$changed = false
+try
+  $u.glob_coverage({ci:"print(1)"}, $rules, [$selected])
+catch $message
+  $changed = contains($message, "selector changed")
+end
+verify($changed, "removed or changed declared selector fails")
+verify(len($u.selectors("ci", 'glob("extra/tests/*.mix")', $rules)) == 1, "new tests directory glob fails")
+verify(len($u.selectors("ci", 'glob("extra/*_test.mix")', $rules)) == 1, "new underscore selector fails")
+verify(len($u.selectors("ci", 'glob("extra/*-test.mix")', $rules)) == 1, "new hyphen selector fails")
+verify(len($u.selectors("ci", $rules[0].expression .. '; glob("extra/*-test.mix")', $rules)) == 1, "second call cannot hide behind declared call")
+verify(len($u.selectors("ci", "glob(\n  \"extra/*-test.mix\"\n)", $rules)) == 1, "multiline selector fails")
+verify(len($u.selectors("data", 'glob($copy.."/**/*.mix")', $rules)) == 0, "media data glob ignored")
+verify(len($u.selectors("data", read_file("tools/media_bench/episode_support.mix"), $rules)) == 0, "real media helper ignored")
+verify(not $u.candidate("a/tests/fixtures/one.mix", "print(1)"), "fixtures excluded")
+verify(not $u.candidate("a/tests/lib/one.mix", "print(1)"), "libraries excluded")
+verify(not $u.candidate("a/tests/wrapper.mix", '$helper = require("helper.mix")'), "require only wrapper excluded")
+verify($u.candidate("a/tests/check.mix", "print(1)"), "tests directory included")
