@@ -888,21 +888,25 @@ async fn dispatch_attachment(
 /// (the props contract, landed in) see the same identity. Unix peer
 /// credentials and WireGuard fields stay `None` here — those land
 /// when noded exposes its peer-identity surface to clients.
+#[derive(serde::Deserialize)]
+pub struct QueueCancelRequest {
+    pub id: i64,
+}
+
 async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db) -> (u8, String) {
     let result = async {
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
-        let id = match cmd.header("id") {
-            Some(value) => value.parse::<i64>().ok(),
-            None => args.get("id").and_then(serde_json::Value::as_i64),
-        }
-        .ok_or_else(|| anyhow::anyhow!("positive queue id required"))?;
+        let request: QueueCancelRequest = match cmd.header("id") {
+            Some(value) => QueueCancelRequest { id: value.parse()? },
+            None => serde_json::from_value(args)?,
+        };
         // The broker strips `from` on anonymous administrative CLI calls.
         let actor = if cmd.from.is_empty() {
             "anonymous-bus-peer"
         } else {
             &cmd.from
         };
-        crate::smtp::queue::cancel(&db.conn, id, actor).await
+        crate::smtp::queue::cancel(&db.conn, request.id, actor).await
     }
     .await;
     match result {
