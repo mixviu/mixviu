@@ -459,12 +459,6 @@ pub fn establish_popup_grab(
 // owns both halves. The state they read and write is still the seat's
 // (`unlock_restoration_location`).
 impl Dispatch {
-    /// Read the live popup stack: Escape and client dismissal end it without
-    /// waiting for a later button event. No seat mutex is acquired here.
-    pub fn in_popup_grab(&self) -> bool {
-        self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended())
-    }
-
     /// Deactivate any active constraint on `surface`.
     ///
     /// The unlock-restoration token is NOT returned: `deactivate` announces every

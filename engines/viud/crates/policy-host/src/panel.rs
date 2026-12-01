@@ -1088,8 +1088,6 @@ fn service_popup_restores(lp: &mut Loop) {
         let Some(surface) = surface_of(lp, SurfaceId(prior)).filter(|_| mapped) else {
             continue;
         };
-        // Eviction intentionally clears the stalled panel's return: this
-        // unguarded departure must not later restore over the settled focus.
         lp.state.focus_keyboard(
             &keyboard,
             Some(surface),
