@@ -267,9 +267,16 @@ fn popup_end_case()
     rpc("scenes", "scenes.open", {name:"launcher"})
     $opened = wait_popup("launcher", "left", true, "pinned")
     check($opened.panels.left.autofocus_allowed, "same-page open did not rearm autofocus")
+    $until = monotonic() + 5
+    while rpc("shell", "shell.props.get").panels.left.fraction < 1
+      check(monotonic() < $until, "popup entry did not settle")
+      sleep(0.025)
+    end
     rpc("comp-headless", "comp.input.pointer.move", {seat:"human",output:"headless-0",x:200,y:200})
     rpc("comp-headless", "comp.input.pointer.button", {seat:"human",button:"left",action:"click"})
     popup_focus(false)
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    check(any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped and $r.focused and $r.width == 440), "click did not focus the native popup layer")
     $before = rpc("shell", "shell.props.get")
     for $stale in [{generation:"stale",revision:$before.revision},{generation:$before.generation,revision:$before.revision - 1}]
       send shell shell.panel.popup.end body=json_encode(merge({edge:"left"},$stale)) timeout=3
