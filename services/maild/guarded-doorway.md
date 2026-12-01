@@ -58,7 +58,15 @@ strict (exact-domain) alignment to that envelope domain. A bare aggregate pass,
 HELO pass, unrelated signing domain or a supplied Authentication-Results header
 cannot authorize a reply. Authenticated local ingress remains trusted.
 Guarded reject DSNs are suppressed for one day per account/sender, independently
-of rejection text; vacation retains its interval. Proof, suppression and quota
+of rejection text. Sieve vacation honours its configured interval. Legacy vacation
+uses the fixed `guarded-legacy-vacation` handle with a one-day window for guarded
+accounts; its configured interval applies only to unguarded accounts. Both legacy
+and Sieve vacation use a null envelope reverse path (`MAIL FROM:<>`) to avoid
+reply loops. Header From remains the account address: publish aligned per-domain
+DKIM before enabling legacy vacation, since a null sender cannot provide
+MAIL FROM SPF alignment for DMARC. Guard lookup errors suppress the reply without
+skipping the unguarded account's legacy suppression stamp on a later attempt.
+Proof, suppression and quota
 commit atomically **before generating or storing reply bytes**. Forged, repeated,
 off-list or over-quota replies create no reply blob or queue entry and consume no
 send slots. Building, blob storage and enqueue happen only after reservation;
@@ -99,7 +107,23 @@ A plain mailbox name preserves the existing Inbox fallback. The explicit
 the named mailbox is absent. If both are absent, that recipient cannot be
 delivered. It never falls through to Inbox. The same policy applies to SMTP
 Sieve local redirects. Filter execution errors retain the existing behaviour.
-JMAP local delivery still runs recipient Sieve rather than the global filter.
+JMAP and native Bus local delivery, including deferred queue retries, run the
+global inbound filter before recipient Sieve. Its returned mailbox is Sieve's
+default delivery destination; an explicit Sieve filing may choose another folder.
+The missing-target policy is resolved before Sieve runs, so absent guard targets
+and Junk refuse delivery even if a recipient script would otherwise keep it.
+These queued submissions have `$AUTH=local-auth`, but `$AUTH_USER` and
+`$REMOTE_IP` are empty: the queue retains no login or socket provenance.
+They expose `$SPF`, `$DKIM` and `$DMARC` as `none`, and spam as `UNKNOWN`/0,
+never facts inferred from supplied headers or an envelope sender alias.
+
+Per-account Sieve management uses the existing RFC 5804 ManageSieve listener,
+which shares the same script store as delivery. This is smaller than a second
+JMAP Sieve API. Set `sieve_listen: ["127.0.0.1:4190"]` in the node's maild
+configuration (or use its private service address for remote access). STARTTLS
+is required before authentication or script access; `sieve_implicit_tls: true`
+instead requires TLS from connection start. A TLS identity must be configured.
+Listeners are enabled at the separately authorised production rollout.
 
 Unauthenticated SMTP mail is refused with `550 5.7.1 ownDomainSpfFail`
 when the failing SPF identity belongs to the same strict own domain: MAIL FROM

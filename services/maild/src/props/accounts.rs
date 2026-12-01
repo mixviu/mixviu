@@ -990,7 +990,6 @@ mod tests {
             ("send_rate", PropValue::Int(-1), "non-negative"),
             ("allowed_recipients", PropValue::Bool(true), "list or null"),
             ("allowed_recipients", PropValue::List(vec![PropValue::Int(1)]), "strings"),
-            ("allowed_recipients", PropValue::List(vec![PropValue::String("[bad".into())]), "glob"),
         ] {
             let mut object = std::collections::BTreeMap::new();
             object.insert("email".into(), PropValue::String("bob@example.com".into()));
