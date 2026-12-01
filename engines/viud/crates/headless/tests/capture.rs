@@ -3255,6 +3255,10 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
         bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"],
         "not_visible"
     );
+    let mut shown = window.clone();
+    shown["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", shown);
+    pump_patterns(&mut [&mut pattern]);
     pattern.retake_role("thumbnail-successor");
     let successor = bus.window_for("thumbnail-successor", &mut [&mut pattern]);
     assert_eq!(successor["id"], row["id"], "fixture must reuse surface id");
