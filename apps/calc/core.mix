@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Text entry, 12 significant digit results, immediate (left-to-right) arithmetic.
 fn fresh()
-  return {display:"0",lhs:nil,op:nil,rhs:nil,repeat_op:nil,new_entry:true,error:false}
+  return {display:"0",lhs:nil,op:nil,rhs:nil,repeat_op:nil,new_entry:true,rhs_entered:false,error:false}
 end
 fn result_text($n)
   if $n!=$n or abs($n)>1e99 then return "Error" end
@@ -20,8 +20,9 @@ fn press($s,$key)
   if $key=="AC" or $key=="clear" then return fresh() end
   if $s.error then $s=fresh() end
   if $key=="C" then
-    $s.display="0";$s.new_entry=true;$s.rhs=nil;$s.repeat_op=nil
+    $s.display="0";$s.new_entry=true;$s.rhs_entered=false;$s.rhs=nil;$s.repeat_op=nil
   elif contains(split("0,1,2,3,4,5,6,7,8,9",","),$key) or $key=="." then
+    if $s.op!=nil then $s.rhs_entered=true end
     if $s.new_entry then
       $s.display="0";$s.new_entry=false
       if $s.op==nil then $s.lhs=nil;$s.rhs=nil;$s.repeat_op=nil end
@@ -37,10 +38,12 @@ fn press($s,$key)
       if contains(["","-"],$s.display) then $s.display="0" end
     end
   elif $key=="±" then
+    if $s.op!=nil then $s.rhs_entered=true end
     if $s.new_entry and $s.op!=nil then $s.display="0" end
     if starts_with($s.display,"-") then $s.display=substr($s.display,1) else $s.display="-"..$s.display end
     $s.new_entry=contains($s.display,"e") or ($s.new_entry and $s.op==nil and $s.repeat_op!=nil)
   elif $key=="%" then
+    if $s.op!=nil then $s.rhs_entered=true end
     $n=to_number($s.display)/100
     -- For addition/subtraction a percentage is relative to the pending lhs.
     if contains(["+","-"],$s.op) then $n=$s.lhs*$n end
@@ -52,11 +55,11 @@ fn press($s,$key)
       $left=if $s.op!=nil then $s.lhs else to_number($s.display) end
       $s.display=calculate($left,$op,$right);$s.rhs=$right;$s.repeat_op=$op
     end
-    $s.op=nil;$s.new_entry=true
+    $s.op=nil;$s.new_entry=true;$s.rhs_entered=false
   else
-    if $s.op!=nil and not $s.new_entry then $s.display=calculate($s.lhs,$s.op,to_number($s.display)) end
+    if $s.op!=nil and $s.rhs_entered then $s.display=calculate($s.lhs,$s.op,to_number($s.display)) end
     if $s.display!="Error" then $s.lhs=to_number($s.display) end
-    $s.op=$key;$s.new_entry=true;$s.repeat_op=nil;$s.rhs=nil
+    $s.op=$key;$s.new_entry=true;$s.rhs_entered=false;$s.repeat_op=nil;$s.rhs=nil
   end
   $s.error=$s.display=="Error"
   return $s
