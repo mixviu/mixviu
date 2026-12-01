@@ -346,12 +346,13 @@ mod tests {
             if !migrate_primary {
                 primary = plan(primary.clone(), &text(&primary)).unwrap().0;
             }
+            let primary_text = String::from_utf8(encode(&primary).unwrap()).unwrap();
             let expected = if migrate_primary {
-                plan(primary.clone(), &text(&primary)).unwrap().0
+                plan(primary.clone(), &primary_text).unwrap().0
             } else {
                 primary.clone()
             };
-            std::fs::write(dir.path().join(PRIMARY), encode(&primary).unwrap()).unwrap();
+            std::fs::write(dir.path().join(PRIMARY), &primary_text).unwrap();
             std::fs::write(dir.path().join(BACKUP), &refused).unwrap();
             let (store, served) = Store::open(dir.path(), &primary.binding).unwrap();
             assert_eq!(served.content_digest, expected.content_digest);
