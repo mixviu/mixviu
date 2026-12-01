@@ -95,7 +95,7 @@ fn physical_input(
     loop {
         // comp.windows.list deliberately hides windows while locked. The
         // owned fixture observes its applied marker through compositor truth.
-        let row = if matches!(command, b'K' | b'r') {
+        let row = if matches!(command, b'K' | b'r' | b'z') {
             let truth = bus.call("viud.truth", json!({}));
             truth["windows"]
                 .as_array()
