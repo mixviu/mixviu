@@ -251,6 +251,7 @@ fn order_refused($body, $code)
   send shell shell.panel.order body=json_encode($body) timeout=3
   $answer = type($result) == "string" ? json_parse($result) : $result
   check($rc != 0 and $answer.error_code == $code, "order refusal " .. $code .. ": " .. json_encode($answer))
+  if $code == "conflict" then check(contains($answer.message, "refresh Arrange"), "stale order lost its conflict message") end
 end
 fn page_order_case()
   global $vars, $restart_control
@@ -310,7 +311,7 @@ fn page_order_case()
   $after = rpc("shell", "shell.props.get")
   check($after.panels.top.pages == ["scene-calendar"] and $after.panels.bottom.pages == ["scene-launcher"], "atomic cross-owner move failed")
   check(to_number($moved.panels.top.settings_revision) == to_number($before_move.revision)+1, "move was not one settings commit")
-  check(load_data($root .. "/profile/desktop.conf.mix").values == merge($stored_before,{"shell.panels.top.pages":["scene-calendar"],"shell.panels.bottom.pages":["scene-launcher"]}), "move wrote keys outside the two owners")
+  check(load_data($root .. "/profile/desktop.conf.mix").values == merge($stored_before,{"shell.panels.top.pages":["scene-calendar"],"shell.panels.bottom.pages":["scene-launcher","scene-uninstalled"]}), "move wrote keys outside the two owners")
   print("PAGE_ORDER_PERSISTED " .. json_encode($restarted))
 end
 fn finish($code)
