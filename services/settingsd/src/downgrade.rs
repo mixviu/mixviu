@@ -345,7 +345,9 @@ mod tests {
             instance: "fixture".into(),
             profile: "default".into(),
         };
-        check_candidate(bytes, &binding).unwrap();
+        if design::INTERPRETATION_REVISION > 1 {
+            assert!(check_candidate(bytes, &binding).is_err());
+        } else { check_candidate(bytes, &binding).unwrap(); }
     }
 
     fn heavy_source(users: usize) -> Accepted {
@@ -402,6 +404,13 @@ mod tests {
             for name in [PRIMARY, BACKUP] {
                 std::fs::write(root.path().join(name), &bytes).unwrap();
             }
+            if design::INTERPRETATION_REVISION > 1 {
+                let error = downgrade(root.path(), &source.binding, 4, false, |_, _| panic!("target proof must not run")).unwrap_err().to_string();
+                assert!(error.contains(store::BRIDGE_RELEASE), "{error}");
+                assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), bytes);
+                assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+                continue;
+            }
             downgrade(root.path(), &source.binding, 4, false, |stage, binding| {
                 for name in [PRIMARY, BACKUP] {
                     let staged: Record =
@@ -453,7 +462,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(
-            error.contains("before staging") && error.contains("total receipt limit"),
+            if design::INTERPRETATION_REVISION > 1 { error.contains(store::BRIDGE_RELEASE) } else { error.contains("before staging") && error.contains("total receipt limit") },
             "{error}"
         );
         assert!(!root.path().join(STAGE).exists());

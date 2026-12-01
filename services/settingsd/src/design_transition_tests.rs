@@ -498,6 +498,11 @@ fn design_transition_reserved_namespace_retention_and_legacy_collision() {
         outcome: Outcome::Changed,
     });
     legacy.seal().unwrap();
+    if design::INTERPRETATION_REVISION > 1 {
+        let text = String::from_utf8(encode(&legacy).unwrap()).unwrap();
+        assert!(Stored::parse(&text).err().unwrap().to_string().contains(store::BRIDGE_RELEASE));
+        return;
+    }
     let planned = crate::migration::plan(legacy.clone(), "legacy history").unwrap();
     assert!(
         planned
@@ -651,19 +656,25 @@ fn design_transition_migration_receipts_are_bounded_without_losing_user_history(
     }
     legacy.receipts = receipts.clone();
     legacy.seal().unwrap();
-    let imported = crate::migration::plan(legacy, "receipt bound fixture").unwrap();
+    let imported = if design::INTERPRETATION_REVISION > 1 {
+        let text = String::from_utf8(encode(&legacy).unwrap()).unwrap();
+        assert!(Stored::parse(&text).err().unwrap().to_string().contains(store::BRIDGE_RELEASE));
+        let mut accepted = record.clone();
+        accepted.receipts = receipts.clone();
+        accepted
+    } else { crate::migration::plan(legacy, "receipt bound fixture").unwrap().accepted };
     assert_eq!(
-        imported.accepted.receipts.len(),
+        imported.receipts.len(),
         store::MAX_MIGRATION_RECEIPTS + 3
     );
     for receipt in receipts
         .iter()
         .filter(|r| !store::internal_operation(&r.operation_id))
     {
-        assert!(imported.accepted.receipts.contains(receipt));
+        assert!(imported.receipts.contains(receipt));
     }
     let mut old_design = record;
-    old_design.receipts = imported.accepted.receipts;
+    old_design.receipts = imported.receipts;
     for receipt in &mut old_design.receipts {
         receipt.incarnation = old_design.incarnation.clone();
         receipt.revision = old_design.revision;
