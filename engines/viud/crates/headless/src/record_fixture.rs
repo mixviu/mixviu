@@ -10,6 +10,16 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
     let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) else {
         return;
     };
+    if let Ok(width) = std::fs::read_to_string(std::path::Path::new(&root).join("panel-output-width"))
+        && let Ok(width) = width.trim().parse::<i32>()
+        && (640..=3840).contains(&width)
+        && let Some(mut mode) = output.current_mode()
+        && mode.size.w != width
+    {
+        mode.size.w = width;
+        output.change_current_state(Some(mode), None, None, None);
+        smithay::desktop::layer_map_for_output(output).arrange();
+    }
     let mode = std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
         .unwrap_or_default();
     if mode == "fractional-park" {

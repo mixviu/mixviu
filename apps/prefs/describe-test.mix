@@ -18,6 +18,14 @@ $n=require("navigation.mix");$core=require("core.mix")
 $state=$core.initial("example");$state.catalog=$catalog
 $registry=require("catalog.mix");$custom=require("custom.mix");$gallery=require("gallery.mix")
 $captured=$state;$captured.catalog_all=$catalog
+for $side in ["left","right"]
+  $p=$n.page($side.."_panel")
+  $row=filter(filter($p.sections,fn($s)=$s.id=="style")[0].rows,fn($r)=$r.id=="size")[0]
+  $key="shell.panels."..$side..".width_pct"
+  $meta=$registry.definition($captured,$key)
+  if $row.key!=$key or $row.control.control!="slider" or $row.control.step!=1 or $meta.min!=5 or $meta.max!=50 or $meta.default!=23 then raise("SIDE_PANEL","Side width must expose a 1% control from 5 to 50") end
+  if $pages.row_blocked($captured,$p,$row)!=nil and $pages.store_blocked($captured)==nil then raise("SIDE_PANEL","Side width control is blocked") end
+end
 $captured.catalog=filter($catalog,fn($k)=not contains($k.path,"<"))
 for $key in ["shell.panels.bottom.edge","shell.panels.bottom.enabled","shell.panels.bottom.thickness","shell.panels.top.thickness","appearance.mode"]
   $expected=viu_settings("default",$key)

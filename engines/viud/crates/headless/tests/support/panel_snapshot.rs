@@ -132,6 +132,11 @@ fn page_order_persists_and_fences_managed_records() {
 }
 
 #[test]
+fn side_percent_follows_output_width_without_settings_writes() {
+    run_case("side-percent");
+}
+
+#[test]
 fn host_publishes_panel_changes_independently_of_loader_retries() {
     run_case("publication");
 }

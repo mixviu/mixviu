@@ -328,7 +328,7 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-4-2");
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-5-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx"))
                 .unwrap(),
@@ -347,6 +347,30 @@ mod tests {
                         && e["old"].is_null()
                         && e["new"] == json!([]))
             );
+        }
+    }
+
+    #[test]
+    fn registry_four_adopts_side_records_without_rewriting_authored_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let values=registry::Values::from([("shell.panels.bottom.opacity".into(),json!(0.7))]);
+        let mut record=Accepted::initial(old(registry::Values::new()).binding,values).unwrap();
+        record.registry_version=4;
+        record.effective_map=record.resolve().unwrap().0;
+        record.effective_digest=settings::digest(&record.effective_map).unwrap();
+        record.seal().unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        std::fs::write(dir.path().join(PRIMARY),encode(&record).unwrap()).unwrap();
+        let (_store,next)=Store::open(dir.path(),&record.binding).unwrap();
+        assert_eq!(next.values,record.values);
+        assert_eq!(next.interpretation_revision,1);
+        assert_eq!(next.registry_version,5);
+        assert_eq!(next.receipts.last().unwrap().operation_id,"registry-4-5-2");
+        let report:Value=strict::from_str(&std::fs::read_to_string(dir.path().join("desktop.format6.registry4.migration.mx")).unwrap()).unwrap();
+        for side in ["left","right"] {
+            let key=format!("shell.panels.{side}.width_pct");
+            assert_eq!(registry::effective(&next.values,&key),Some(json!(23)));
+            assert!(report["entries"].as_array().unwrap().iter().any(|e|e["key"]==key && e["code"]=="adopted" && e["old"].is_null() && e["new"]==json!(23)));
         }
     }
 
@@ -862,7 +886,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("registry 5") && error.contains("registry 4"),
+            error.contains("registry 6") && error.contains("registry 5"),
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
