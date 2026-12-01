@@ -30,8 +30,8 @@ async fn composed_utf8_parts_are_stored_with_charset_and_round_trip() {
     }}})).await;
     let got = f.call("Email/get",json!({"ids":[result["created"]["a"]["id"]],"fetchTextBodyValues":true,"fetchHTMLBodyValues":true})).await;
     let email = &got["list"][0];
-    let hash = maild::mailstore::parse_hash(email["blobId"].as_str().unwrap()).unwrap();
-    let bytes = f.built.app_state.mailstore.read_blob(hash).unwrap();
+    let record = f.built.app_state.mailstore.get_email(1, mds::ItemId(email["id"].as_str().unwrap().parse().unwrap())).unwrap();
+    let bytes = f.built.app_state.mailstore.read_blob(record.blob_hash).unwrap();
     let message = mail_parser::MessageParser::default().parse(&bytes).unwrap();
     for index in message.text_body.iter().chain(message.html_body.iter()) {
         assert_eq!(message.parts[*index as usize].content_type().unwrap().attribute("charset"), Some("utf-8"), "composed text must declare UTF-8");
