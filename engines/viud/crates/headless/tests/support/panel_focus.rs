@@ -60,11 +60,11 @@ impl Reporter {
 
 #[test]
 fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
-    if !process::record_available() {
+    if !inactive_fixture_available() {
         return;
     }
     let bus = Bus::start("panel-focus");
-    let mut process = process::spawn(1, None, "panel-focus", Some(&bus.url));
+    let mut process = process::spawn_transitions("panel-focus", &bus.url);
     let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
     prior.wait_callback(0);
     let mut top = Pattern::named(connect(&mut process), "focus-top", false);
@@ -76,6 +76,11 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     surface.commit();
     owner.pump();
     bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
     let prior_row = bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner]);
     let reporter = Reporter::start(&bus);
     let identity = json!({"output":"headless-0","edge":"bottom","surface":"viu-panel-bottom"});
