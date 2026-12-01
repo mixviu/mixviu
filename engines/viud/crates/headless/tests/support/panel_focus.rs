@@ -163,6 +163,13 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         "comp.window.focus",
         place_args(&prior_row, json!({"raise":false})),
     );
+    physical_input(&bus, &process, b'v', &mut [&mut prior, &mut top, &mut owner]);
+    let owed_lock = owner.lock_session();
+    physical_input(&bus, &process, b'z', &mut [&mut prior, &mut top, &mut owner]);
+    let enters = prior.state.keyboard_enters;
+    owed_lock.unlock_and_destroy();
+    owner.pump();
+    wait_keyboard_return(&mut [&mut prior, &mut top, &mut owner], enters);
     let before = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);

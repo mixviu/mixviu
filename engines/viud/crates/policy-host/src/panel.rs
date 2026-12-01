@@ -49,8 +49,7 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
-    // Protocol injections preceding this RPC must revoke before arbitration.
-    lp.flush_surface_events();
+    let _ = prepare_focus_arbitration(lp);
     if world::comp::session_lock::active(lp)
         && !(request.keyboard && request.acquire == Some(false))
     {
@@ -226,14 +225,10 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
 
 /// One pass at a stable dispatch boundary (the holders and the popup
 /// restoration after the focus edge). Returns the next deadline.
-pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
-    use smithay::wayland::input_method::InputMethodSeat as _;
-    // Layer acks and keyboard focus changes since the last pass.
-    let acks = std::mem::take(&mut lp.inner.comp.panels.layer_acks);
-    for (id, serial) in acks {
-        let client = layer_facts(lp, id).and_then(|(_, client)| client);
-        note_layer_ack(lp, id, client, serial, now);
-    }
+fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bool)> {
+    // Every arbitration (RPC grant/release or owed grant) first applies all
+    // surface events, then processes focus changes in arrival order, then decides.
+    lp.flush_surface_events();
     let changes = std::mem::take(&mut lp.inner.comp.panels.focus_changes);
     let current = lp
         .state
@@ -243,6 +238,45 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
         .map(|id| id.0);
+    for (to, from, guarded) in changes.iter().copied() {
+        let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
+        // A deliberate departure (for example click-away) owns its new
+        // target. Never restore over that target when the panel later closes.
+        if !guarded && let Some(from) = from.map(SurfaceId) {
+            lp.inner.comp.panels.keyboard_returns.remove(&from);
+            lp.inner.comp.panels.protected_returns.remove(&from);
+        }
+        // OnDemand clicks also displace a window, without an explicit grant.
+        // Ignore old enters overtaken by a release or another focus move.
+        if let Some(to) = to.filter(|to| Some(*to) == current).map(SurfaceId)
+            && lp
+                .inner
+                .comp
+                .panels
+                .holders
+                .values()
+                .any(|panel| panel.id == Some(to))
+        {
+            let Some(record) = lp.inner.comp.registry.get(to) else {
+                continue;
+            };
+            let generation = record.generation();
+            remember_click(
+                &mut lp.inner.comp.panels.keyboard_returns,
+                to,
+                generation,
+                prior,
+            );
+        }
+        note_popup_focus(lp, to, from);
+    }
+    changes
+}
+
+pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
+    use smithay::wayland::input_method::InputMethodSeat as _;
+    let changes = prepare_focus_arbitration(lp);
+    let current = lp.state.seat.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|s| lp.inner.comp.id_for_surface(&s)).map(|id| id.0);
     // Teardown has already revoked the incarnation's authority and return.
     // Only the focused incarnation leaves one pending displaced target.
     let pending = if !world::comp::session_lock::active(lp)
@@ -314,37 +348,12 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
             restore_target(lp, prior);
         }
     }
-    for (to, from, guarded) in changes {
-        let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
-        // A deliberate departure (for example click-away) owns its new
-        // target. Never restore over that target when the panel later closes.
-        if !guarded && let Some(from) = from.map(SurfaceId) {
-            lp.inner.comp.panels.keyboard_returns.remove(&from);
-            lp.inner.comp.panels.protected_returns.remove(&from);
-        }
-        // OnDemand clicks also displace a window, without an explicit grant.
-        // Ignore old enters overtaken by a release or another focus move.
-        if let Some(to) = to.filter(|to| Some(*to) == current).map(SurfaceId)
-            && lp
-                .inner
-                .comp
-                .panels
-                .holders
-                .values()
-                .any(|panel| panel.id == Some(to))
-        {
-            let Some(record) = lp.inner.comp.registry.get(to) else {
-                continue;
-            };
-            let generation = record.generation();
-            remember_click(
-                &mut lp.inner.comp.panels.keyboard_returns,
-                to,
-                generation,
-                prior,
-            );
-        }
-        note_popup_focus(lp, to, from);
+
+    // Layer acks and keyboard focus changes since the last pass.
+    let acks = std::mem::take(&mut lp.inner.comp.panels.layer_acks);
+    for (id, serial) in acks {
+        let client = layer_facts(lp, id).and_then(|(_, client)| client);
+        note_layer_ack(lp, id, client, serial, now);
     }
     if !keyboard_guarded(lp) {
         for id in std::mem::take(&mut lp.inner.comp.panels.released_returns) {
@@ -428,7 +437,8 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
 /// reports never steal focus back from an application. Lock/grabs win.
 fn service_panel_focus(lp: &mut Loop) {
     use smithay::wayland::input_method::InputMethodSeat as _;
-    if world::comp::session_lock::active(lp) {
+    let _ = prepare_focus_arbitration(lp);
+    if keyboard_guarded(lp) {
         lp.inner.comp.panels.focus_owed.clear();
         return;
     }
@@ -615,7 +625,8 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
         pending.is_some_and(|(ended, _)| prior.is_none_or(|prior| prior == ended));
     if prior != Some(id) || inherits_pending {
         let prior = keyboard_prior(lp, id, prior);
-        let generation = lp.inner.comp.registry.get(id).unwrap().generation();
+        let Some(record) = lp.inner.comp.registry.get(id) else { return; };
+        let generation = record.generation();
         lp.inner
             .comp
             .panels
