@@ -4,11 +4,16 @@ fn checked($argv)
   print("CHILD_RC=" .. to_string($r.exit_code) .. " " .. join($argv, " "))
   if not $r.ok then exit($r.exit_code) end
 end
+checked(["cargo", "fmt", "--package", "noded"])
+print("FMT_DIFF_BEGIN")
+print(run_argv_must(["git", "diff", "--", "services/noded"]))
+print("FMT_DIFF_END")
+checked(["git", "checkout", "-q", "--", "."])
 checked(["cargo", "build", "--locked", "-p", "mixd"])
 checked(["cargo", "test", "--locked", "-p", "noded", "--lib", "contending_fenced_registry_writers_keep_their_fifo_turn", "--", "--nocapture"])
 $path = "services/noded/src/noded.rs"
 $fixed = read_file($path)
-$old = run_argv_must(["git", "show", "d813a6710d8eedb89ece588d3bb238bd6ae7c6d6:" .. $path]).stdout
+$old = run_argv_must(["git", "show", "d813a6710d8eedb89ece588d3bb238bd6ae7c6d6:" .. $path])
 $begin = "async fn fenced_registry_write("
 $end = "async fn fenced_delivery_read"
 $old_fn = slice($old, index_of($old, $begin), index_of($old, $end))

@@ -115,7 +115,6 @@ try
   $up = false
   $started = monotonic()
   $deadline = $started + 20
-  $sides = [$NORTH, $SOUTH, $WEST]
   $nodes = ["north", "south", "west"]
   $last = [{exit_code: nil, stdout: "not probed"}, {exit_code: nil, stdout: "not probed"}, {exit_code: nil, stdout: "not probed"}]
   while monotonic() < $deadline
@@ -126,7 +125,10 @@ try
         $ready = false
         break
       end
-      $last[$j] = cli($sides[$j], "", ["list"], min(2, $remaining))
+      -- Readiness is local to this citizen, not the CLI's node lookup and
+      -- fan-out. A stalled neighbour must not make every side look stalled.
+      $last[$j] = run_argv([$mix, "-c", "send peers-" .. $nodes[$j] .. " peers.list timeout=1\nprint($result)\nexit($rc)"],
+        {env: $env, timeout: min(2, $remaining), stderr: "stdout"})
       if $last[$j].exit_code != 0 then $ready = false end
     end
     if $ready and monotonic() < $deadline then $up = true; break end
@@ -158,7 +160,7 @@ try
     for $j = 0 to 2
       print("peersd " .. $nodes[$j] .. " pid=" .. to_string($pids[$j]) .. " alive=" .. to_string(process_alive($pids[$j])))
       log_tail($tmp .. "/" .. $nodes[$j] .. ".log")
-      print("last list " .. $nodes[$j] .. " " .. json_encode($last[$j]))
+      print("last direct readiness " .. $nodes[$j] .. " " .. json_encode($last[$j]))
     end
     log_tail($bus.log)
   else

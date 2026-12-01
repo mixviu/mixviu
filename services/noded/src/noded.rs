@@ -4330,8 +4330,9 @@ fn reserved_name_refusal(mut response: BusMessage) -> BusMessage {
     response
 }
 
-// All fence/registry pairs take the fence first. Try the async lock only
-// while fenced; release the fence before waiting, then recheck in order.
+// Never block on the synchronous fence while holding an async lock, nor
+// await an async lock while fenced. Reads retry after waiting; writers
+// retain their FIFO registry turn and only TRY the fence while holding it.
 async fn fenced_registry_read(state: &AppState) -> FencedRegistryRead<'_> {
     loop {
         {
