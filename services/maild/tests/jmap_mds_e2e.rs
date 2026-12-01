@@ -78,14 +78,21 @@ async fn https_reload_changes_certificate_without_rebinding() -> Result<()> {
         built.tls_state().clone(),
     ));
     let mut client_config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
     for index in 0..3 {
         let cert = &certs[index.min(1)];
         if index > 0 {
-            std::fs::write(&cert_path, if index == 2 { "invalid PEM".into() } else { cert.cert.pem() })?;
+            std::fs::write(
+                &cert_path,
+                if index == 2 {
+                    "invalid PEM".into()
+                } else {
+                    cert.cert.pem()
+                },
+            )?;
             std::fs::write(&key_path, cert.key_pair.serialize_pem())?;
             let cmd = bus::native_client::IncomingCommand {
                 generation: 0,
@@ -109,7 +116,10 @@ async fn https_reload_changes_certificate_without_rebinding() -> Result<()> {
             connector.connect("mail.example.com".try_into()?, tcp),
         )
         .await?;
-        assert!(handshake.is_ok(), "HTTPS handshake must retain certificate after failed reload");
+        assert!(
+            handshake.is_ok(),
+            "HTTPS handshake must retain certificate after failed reload"
+        );
         let mut stream = handshake?;
         assert_eq!(
             stream.get_ref().1.peer_certificates().unwrap()[0],
@@ -121,15 +131,26 @@ async fn https_reload_changes_certificate_without_rebinding() -> Result<()> {
         assert_eq!(stream.get_ref().1.alpn_protocol(), None);
         stream.write_all(b"GET /.well-known/jmap HTTP/1.1\r\nHost: mail.example.com\r\nConnection: close\r\n\r\n").await?;
         let mut response = String::new();
-        tokio::time::timeout(Duration::from_secs(10), BufReader::new(stream).read_line(&mut response)).await??;
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            BufReader::new(stream).read_line(&mut response),
+        )
+        .await??;
         assert!(response.starts_with("HTTP/1.1 401"), "{response}");
     }
     task.abort();
     let tls = built.tls_state().clone();
     tls.tls_slot.store(Arc::new(None));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let refused = tokio::time::timeout(Duration::from_secs(2), maild::serve_jmap(listener, built.router.clone(), tls)).await;
-    assert!(refused.is_ok_and(|result| result.is_err()), "configured HTTPS must not start without a certificate");
+    let refused = tokio::time::timeout(
+        Duration::from_secs(2),
+        maild::serve_jmap(listener, built.router.clone(), tls),
+    )
+    .await;
+    assert!(
+        refused.is_ok_and(|result| result.is_err()),
+        "configured HTTPS must not start without a certificate"
+    );
     Ok(())
 }
 
@@ -143,7 +164,19 @@ async fn invalid_startup_pem_fails_runtime() -> Result<()> {
     std::fs::write(&key, "invalid PEM")?;
     cfg.tls_cert = Some(cert.display().to_string());
     cfg.tls_key = Some(key.display().to_string());
-    assert!(build_runtime(&cfg, RuntimeOpts {enable_bus:false, disable_outbound_delivery:true, ..Default::default()}).await.is_err(), "invalid startup PEM must fail runtime");
+    assert!(
+        build_runtime(
+            &cfg,
+            RuntimeOpts {
+                enable_bus: false,
+                disable_outbound_delivery: true,
+                ..Default::default()
+            }
+        )
+        .await
+        .is_err(),
+        "invalid startup PEM must fail runtime"
+    );
     Ok(())
 }
 
@@ -228,7 +261,10 @@ async fn account_boundary_and_body_value_creation() -> Result<()> {
     let conflict = jmap_call(&client, &base, "alice@example.com", ACCOUNT_PASSWORD, "Email/set", json!({"accountId":account,"create":{"bad":{
         "mailboxIds":{mailbox:true},"blobId":got["list"][0]["blobId"],"bodyValues":{"p":{"value":"replacement"}}
     }}})).await?;
-    assert_eq!(conflict["notCreated"]["bad"]["type"], "invalidProperties", "{conflict}");
+    assert_eq!(
+        conflict["notCreated"]["bad"]["type"], "invalidProperties",
+        "{conflict}"
+    );
     task.abort();
     Ok(())
 }

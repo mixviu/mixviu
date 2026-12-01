@@ -1656,7 +1656,9 @@ async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) 
             previous = current;
             deadline = tokio::time::Instant::now() + Duration::from_secs(65);
         }
-        if tokio::time::Instant::now() >= deadline || tokio::time::Instant::now() >= absolute_deadline {
+        if tokio::time::Instant::now() >= deadline
+            || tokio::time::Instant::now() >= absolute_deadline
+        {
             peer.abort();
             anyhow::bail!("SMTP peer stalled without delivery progress: {previous:?}");
         }

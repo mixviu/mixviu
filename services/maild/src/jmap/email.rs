@@ -2246,9 +2246,10 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
             return Err(invalid());
         }
         let part = &parts[0];
-        if part.get("charset").is_some_and(|v| {
-            !v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("utf-8"))
-        }) {
+        if part
+            .get("charset")
+            .is_some_and(|v| !v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("utf-8")))
+        {
             return Err(invalid());
         }
         if part.get("type").is_some_and(|v| v.as_str() != Some(mime)) {
@@ -2810,13 +2811,20 @@ mod tests {
         for text in ["hi\r\nBcc: x@y", "hi\nthere", "hi\rthere", "hi\0there"] {
             let mut bad = entry.clone();
             bad["subject"] = serde_json::json!(text);
-            assert!(compose_body_values(&bad).is_err(), "subject header control must be refused: {text:?}");
+            assert!(
+                compose_body_values(&bad).is_err(),
+                "subject header control must be refused: {text:?}"
+            );
             for field in ["from", "to", "cc", "bcc", "replyTo"] {
                 for property in ["name", "email"] {
                     let mut bad = entry.clone();
-                    bad[field] = serde_json::json!([{ "name":"Alice", "email":"alice@example.com" }]);
+                    bad[field] =
+                        serde_json::json!([{ "name":"Alice", "email":"alice@example.com" }]);
                     bad[field][0][property] = serde_json::json!(text);
-                    assert!(compose_body_values(&bad).is_err(), "{field}/{property}: {text:?}");
+                    assert!(
+                        compose_body_values(&bad).is_err(),
+                        "{field}/{property}: {text:?}"
+                    );
                 }
             }
         }

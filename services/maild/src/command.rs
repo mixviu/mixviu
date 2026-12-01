@@ -2554,7 +2554,10 @@ pub async fn serve_jmap(
     // Configuration, not successful certificate parsing, requires HTTPS.
     let tls_required = !tls.baseline.is_empty() || tls.tls_slot.load_full().is_some();
     if tls_required {
-        anyhow::ensure!(tls.tls_slot.load_full().is_some(), "JMAP TLS configured but no certificate available");
+        anyhow::ensure!(
+            tls.tls_slot.load_full().is_some(),
+            "JMAP TLS configured but no certificate available"
+        );
         tracing::info!("JMAP HTTPS enabled");
         loop {
             let (stream, _peer) = listener.accept().await?;
