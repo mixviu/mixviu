@@ -147,10 +147,11 @@ async fn https_reload_changes_certificate_without_rebinding() -> Result<()> {
         maild::serve_jmap(listener, built.router.clone(), tls),
     )
     .await;
-    assert!(
-        refused.is_ok_and(|result| result.is_err()),
-        "configured HTTPS must not start without a certificate"
-    );
+    assert!(refused.is_ok(), "configured HTTPS must not start without a certificate");
+    let refused = refused.unwrap();
+    assert!(refused.is_err(), "configured HTTPS must not start without a certificate");
+    let error = refused.unwrap_err();
+    assert_eq!(error.to_string(), "JMAP TLS configured but no certificate available");
     Ok(())
 }
 
@@ -164,19 +165,18 @@ async fn invalid_startup_pem_fails_runtime() -> Result<()> {
     std::fs::write(&key, "invalid PEM")?;
     cfg.tls_cert = Some(cert.display().to_string());
     cfg.tls_key = Some(key.display().to_string());
-    assert!(
-        build_runtime(
+    let result = build_runtime(
             &cfg,
             RuntimeOpts {
                 enable_bus: false,
                 disable_outbound_delivery: true,
                 ..Default::default()
             }
-        )
-        .await
-        .is_err(),
-        "invalid startup PEM must fail runtime"
-    );
+        ).await;
+    assert!(result.is_err(), "invalid startup PEM must fail runtime");
+    let error = result.err().unwrap();
+    let cause = format!("{error:#}");
+    assert!(cause.contains("parsing cert") && cause.contains("reading PEM block from cert"), "wrong startup failure: {cause}");
     Ok(())
 }
 
@@ -235,7 +235,8 @@ async fn account_boundary_and_body_value_creation() -> Result<()> {
     .await?;
     let mailbox = boxes["list"][0]["id"].as_str().unwrap();
     let created = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/set",json!({"accountId":account,"create":{"draft":{
-        "mailboxIds":{mailbox:true},"from":[{"email":"alice@example.com"}],"subject":"body values",
+        "mailboxIds":{mailbox:true},"keywords":{"$draft":true},"from":[{"email":"alice@example.com"}],"subject":"body values",
+        "inReplyTo":["<parent@example.com>"],"references":["<root@example.com>","<parent@example.com>"],
         "textBody":[{"partId":"text","type":"text/plain"}],"bodyValues":{"text":{"value":"hello body values"}}
     }}})).await?;
     let id = created["created"]["draft"]["id"]
@@ -251,6 +252,17 @@ async fn account_boundary_and_body_value_creation() -> Result<()> {
     )
     .await?;
     assert_eq!(got["list"][0]["from"][0]["email"], "alice@example.com");
+    assert_eq!(got["list"][0]["keywords"]["$draft"], true);
+    assert_eq!(got["list"][0]["mailboxIds"][mailbox], true);
+    assert_eq!(got["list"][0]["inReplyTo"], json!(["<parent@example.com>"]), "reply headers must round trip");
+    assert_eq!(got["list"][0]["references"], json!(["<root@example.com>","<parent@example.com>"]), "reply headers must round trip");
+    let headers_only = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/get",json!({"accountId":account,"ids":[id],"properties":["inReplyTo","references"]})).await?;
+    assert_eq!(headers_only["list"][0]["references"], got["list"][0]["references"]);
+    let invalid_reply = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/set",json!({"accountId":account,"create":{"bad":{
+        "mailboxIds":{mailbox:true},"references":["not-an-id"],"textBody":[{"partId":"p","type":"text/plain"}],"bodyValues":{"p":{"value":"body"}}
+    }}})).await?;
+    assert_eq!(invalid_reply["notCreated"]["bad"]["type"], "invalidProperties");
+    assert_eq!(invalid_reply["notCreated"]["bad"]["properties"], json!(["references"]));
     let part = got["list"][0]["textBody"][0]["partId"].as_str().unwrap();
     assert!(
         got["list"][0]["bodyValues"][part]["value"]

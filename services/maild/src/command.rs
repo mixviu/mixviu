@@ -2551,7 +2551,8 @@ pub async fn serve_jmap(
     app: axum::Router,
     tls: crate::bus::tls::TlsReloadState,
 ) -> Result<()> {
-    // Configuration, not successful certificate parsing, requires HTTPS.
+    // Mode is decided at listener start; enabling TLS on a plain listener needs
+    // a restart. Configuration, not certificate parsing success, requires HTTPS.
     let tls_required = !tls.baseline.is_empty() || tls.tls_slot.load_full().is_some();
     if tls_required {
         anyhow::ensure!(

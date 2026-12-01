@@ -121,6 +121,8 @@ pub struct Part {
 
 #[derive(Debug)]
 pub struct Inspection {
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
     pub parts: Vec<Part>,
     /// Only populated when a caller requests extraction of one path.
     pub extracted: Option<Vec<u8>>,
@@ -594,6 +596,8 @@ fn inspect_inner(
         selected,
         body_values,
         result: Inspection {
+            in_reply_to: message_ids(message.in_reply_to()),
+            references: message_ids(message.references()),
             parts: Vec::new(),
             extracted: None,
         },
@@ -603,6 +607,14 @@ fn inspect_inner(
         return Err(Error::NotFound);
     }
     Ok(walker.result)
+}
+
+fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Vec<String> {
+    match value {
+        mail_parser::HeaderValue::Text(id) => vec![format!("<{id}>")],
+        mail_parser::HeaderValue::TextList(ids) => ids.iter().map(|id| format!("<{id}>")).collect(),
+        _ => Vec::new(),
+    }
 }
 
 struct Walker<'a> {
