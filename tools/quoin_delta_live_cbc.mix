@@ -6,7 +6,7 @@ fn delta_run($argv)
   print($r.stderr)
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
-delta_run(["cargo","build","--locked","-p","mixd"])
+delta_run(["/opt/mix/bin/mix","tools/quoin_delta_cbc.mix"])
 delta_run(["cargo","build","--locked","-p","viud","--features","test-support"])
 $meta = json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1"]))
 delta_run(["env","MIX_TEST_VIUD_NATIVE_EXE=" .. $meta.target_directory .. "/debug/viud",
