@@ -70,9 +70,134 @@ impl FocusDirective {
     }
 }
 
+/// Shared focus membership and directives for hosts with native edge surfaces.
+/// Geometry, mapping and reveal decisions stay with the panel state machines.
+#[derive(Clone, Debug, Default)]
+pub struct KeyboardFocus {
+    pub(crate) current: Option<Edge>,
+    pub(crate) reported: bool,
+    pub(crate) directive: FocusDirective,
+}
+
+impl KeyboardFocus {
+    pub const fn current(&self) -> Option<Edge> {
+        self.current
+    }
+    pub const fn directive(&self) -> FocusDirective {
+        self.directive
+    }
+
+    /// Returns whether membership changed, for idempotent native holder reports.
+    pub fn observe(&mut self, edge: Option<Edge>) -> bool {
+        let previous = std::mem::replace(&mut self.current, edge);
+        self.reported = true;
+        self.directive = match self.directive {
+            FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => {
+                FocusDirective::Follow
+            }
+            FocusDirective::Release if edge.is_none() => FocusDirective::Follow,
+            directive => directive,
+        };
+        previous != edge
+    }
+
+    pub fn request(&mut self, edge: Edge) {
+        self.directive = FocusDirective::Panel(edge);
+    }
+    pub fn release(&mut self) {
+        self.directive = self.release_directive();
+    }
+    pub(crate) fn release_directive(&self) -> FocusDirective {
+        // Cancel an outstanding native grant even before membership lands.
+        // Otherwise Escape during entrance lets the late grant steal focus.
+        if self.current.is_some() || matches!(self.directive, FocusDirective::Panel(_)) {
+            FocusDirective::Release
+        } else {
+            FocusDirective::Follow
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_directive_table() {
+        for current in [None, Some(Edge::Left)] {
+            for directive in [
+                FocusDirective::Follow,
+                FocusDirective::Panel(Edge::Left),
+                FocusDirective::Panel(Edge::Right),
+                FocusDirective::Release,
+            ] {
+                let mut focus = KeyboardFocus {
+                    current,
+                    directive,
+                    ..KeyboardFocus::default()
+                };
+                let expected = if current.is_some()
+                    || matches!(directive, FocusDirective::Panel(_))
+                {
+                    FocusDirective::Release
+                } else {
+                    FocusDirective::Follow
+                };
+                assert_eq!(focus.release_directive(), expected, "{current:?}/{directive:?}");
+                focus.release();
+                assert_eq!(focus.directive(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn pending_grant_escape_releases_until_native_focus_leaves() {
+        let mut focus = KeyboardFocus::default();
+        focus.request(Edge::Top);
+        // The host can report no membership while the request is in flight.
+        assert!(!focus.observe(None));
+        assert_eq!(focus.directive(), FocusDirective::Panel(Edge::Top));
+        focus.release();
+        assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
+        // A late grant must not clear the cancellation.
+        assert!(focus.observe(Some(Edge::Top)));
+        assert_eq!(focus.directive(), FocusDirective::Release);
+        assert!(!focus.observe(Some(Edge::Top)));
+        assert!(focus.observe(None));
+        assert_eq!(focus.directive(), FocusDirective::Follow);
+    }
+
+    #[test]
+    fn observed_directive_table() {
+        for previous in [None, Some(Edge::Left), Some(Edge::Right)] {
+            for next in [None, Some(Edge::Left), Some(Edge::Right)] {
+                for directive in [
+                    FocusDirective::Follow,
+                    FocusDirective::Panel(Edge::Left),
+                    FocusDirective::Release,
+                ] {
+                    let mut focus = KeyboardFocus {
+                        current: previous,
+                        directive,
+                        ..KeyboardFocus::default()
+                    };
+                    let expected = match directive {
+                        FocusDirective::Panel(target)
+                            if previous == Some(target) && next != Some(target) =>
+                        {
+                            FocusDirective::Follow
+                        }
+                        FocusDirective::Release if next.is_none() => FocusDirective::Follow,
+                        other => other,
+                    };
+                    assert_eq!(focus.observe(next), previous != next);
+                    assert_eq!(focus.current(), next);
+                    assert!(focus.reported);
+                    assert_eq!(focus.directive(), expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn keyboard_targets_focused_window_output_else_pointer() {

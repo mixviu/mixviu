@@ -64,13 +64,7 @@ pub struct ShellModel {
     /// that edge is at least this thick. Never written into the remembered
     /// thickness, so the edge returns to it when another page is shown.
     page_minimums: [BTreeMap<String, f32>; 4],
-    /// The panel whose surface holds the keyboard, as the host last reported.
-    keyboard_focus: Option<Edge>,
-    /// Whether the host has ever reported keyboard focus. A host without
-    /// per-panel surfaces never does, and only then does Escape fall back to
-    /// every mapped panel.
-    focus_reported: bool,
-    focus_directive: FocusDirective,
+    focus: super::KeyboardFocus,
     /// When an ungranted cycle request gives up (see [`FOCUS_GRANT_TIMEOUT`]).
     focus_grant_deadline: Option<Duration>,
     /// The pending request came from a named activation that revealed a
@@ -116,9 +110,7 @@ impl ShellModel {
             preferences: [None; 4],
             local_baselines: [None; 4],
             page_minimums: std::array::from_fn(|_| BTreeMap::new()),
-            keyboard_focus: None,
-            focus_reported: false,
-            focus_directive: FocusDirective::Follow,
+            focus: super::KeyboardFocus::default(),
             focus_grant_deadline: None,
             focus_request_revealed: false,
             last_update: start_at,
@@ -728,29 +720,21 @@ impl ShellModel {
 
     /// The panel whose surface holds the keyboard, as the host last reported.
     pub const fn keyboard_focus(&self) -> Option<Edge> {
-        self.keyboard_focus
+        self.focus.current
     }
 
     pub const fn focus_directive(&self) -> FocusDirective {
-        self.focus_directive
+        self.focus.directive
     }
 
     /// Host report of which panel surface now holds the keyboard. A
     /// [`FocusDirective::Panel`] ends once focus has landed there and then
     /// left; a [`FocusDirective::Release`] ends once no panel holds it.
     pub fn keyboard_focus_observed(&mut self, edge: Option<Edge>) {
-        let previous = std::mem::replace(&mut self.keyboard_focus, edge);
-        self.focus_reported = true;
-        if matches!(self.focus_directive, FocusDirective::Panel(target) if edge == Some(target)) {
+        if matches!(self.focus.directive, FocusDirective::Panel(target) if edge == Some(target)) {
             self.focus_grant_deadline = None;
         }
-        self.focus_directive = match self.focus_directive {
-            FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => {
-                FocusDirective::Follow
-            }
-            FocusDirective::Release if edge.is_none() => FocusDirective::Follow,
-            directive => directive,
-        };
+        self.focus.observe(edge);
     }
 
     /// The "cycle focus through shell panels" binding: the visible pinned
@@ -759,9 +743,9 @@ impl ShellModel {
     /// that has not received the keyboard by `at` + [`FOCUS_GRANT_TIMEOUT`]
     /// stops asking for it.
     pub fn cycle_keyboard_focus(&mut self, at: Duration) -> FocusStop {
-        let current = match self.focus_directive {
+        let current = match self.focus.directive {
             FocusDirective::Panel(edge) => Some(edge),
-            _ => self.keyboard_focus,
+            _ => self.focus.current,
         };
         let stops: Vec<Edge> = Edge::ALL
             .into_iter()
@@ -774,7 +758,7 @@ impl ShellModel {
         match stop {
             FocusStop::Panel(edge) => self.request_keyboard_focus(edge, at),
             FocusStop::Application => {
-                self.focus_directive = self.release_directive();
+                self.focus.directive = self.release_directive();
                 self.focus_grant_deadline = None;
             }
         }
@@ -791,9 +775,9 @@ impl ShellModel {
         if !self.panel(edge).mapped {
             return;
         }
-        self.focus_directive = FocusDirective::Panel(edge);
+        self.focus.request(edge);
         self.focus_grant_deadline =
-            (self.keyboard_focus != Some(edge)).then_some(at + FOCUS_GRANT_TIMEOUT);
+            (self.focus.current != Some(edge)).then_some(at + FOCUS_GRANT_TIMEOUT);
         self.focus_request_revealed = false;
     }
 
@@ -815,13 +799,13 @@ impl ShellModel {
     /// the Escape to every mapped panel, as before focus was tracked; once
     /// focus is reported, "no panel holds it" addresses no panel.
     pub fn escape(&mut self, at: Duration) -> Result<Vec<(Edge, PanelUpdate)>, PanelTimeError> {
-        let focused = self.keyboard_focus.or(match self.focus_directive {
+        let focused = self.focus.current.or(match self.focus.directive {
             FocusDirective::Panel(edge) => Some(edge),
             _ => None,
         });
         let targets: Vec<Edge> = match focused {
             Some(edge) => vec![edge],
-            None if self.focus_reported => Vec::new(),
+            None if self.focus.reported => Vec::new(),
             None => Edge::ALL
                 .into_iter()
                 .filter(|&edge| self.panel(edge).mapped)
@@ -831,19 +815,14 @@ impl ShellModel {
         for edge in targets {
             updates.push((edge, self.panel_input(edge, at, PanelInput::Escape)?));
         }
-        self.focus_directive = self.release_directive();
+        self.focus.directive = self.release_directive();
         self.focus_grant_deadline = None;
         Ok(updates)
     }
 
-    /// Only a panel that holds the keyboard has anything to give back; a
-    /// release nobody observes ending would leave every panel refusing focus.
+    /// Release observed membership or cancel a native request still in flight.
     fn release_directive(&self) -> FocusDirective {
-        if self.keyboard_focus.is_some() {
-            FocusDirective::Release
-        } else {
-            FocusDirective::Follow
-        }
+        self.focus.release_directive()
     }
 
     pub fn tick(&mut self, at: Duration) -> Result<[PanelUpdate; 4], PanelTimeError> {
@@ -858,7 +837,7 @@ impl ShellModel {
         // A focus target that has finished unmapping has no surface to hold
         // the keyboard, and one the compositor has not granted it in time is
         // not being shown; either way a later reveal must never inherit the grab.
-        if let FocusDirective::Panel(edge) = self.focus_directive
+        if let FocusDirective::Panel(edge) = self.focus.directive
             && (!self.panel(edge).mapped
                 || self
                     .focus_grant_deadline
@@ -867,7 +846,7 @@ impl ShellModel {
             let lapsed = self
                 .focus_grant_deadline
                 .is_some_and(|deadline| deadline <= at);
-            self.focus_directive = FocusDirective::Follow;
+            self.focus.directive = FocusDirective::Follow;
             self.focus_grant_deadline = None;
             // An activation's reveal that never got the keyboard ends too.
             if lapsed && std::mem::take(&mut self.focus_request_revealed) {
