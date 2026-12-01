@@ -23,6 +23,12 @@ pub struct Constraint {
 
 pub const CONSTRAINTS: &[Constraint] = &[
     Constraint {
+        id: "panel_pages",
+        text: "a page is declared on at most one panel; unknown pages are retained and skipped by the host",
+        check: Some(panel_pages),
+        write_only: false,
+    },
+    Constraint {
         id: "C1",
         text: "appearance.frosted.* flags are meaningful only with appearance.frosted.thickness",
         check: None,
@@ -83,6 +89,23 @@ pub const CONSTRAINTS: &[Constraint] = &[
         write_only: false,
     },
 ];
+
+fn panel_pages(values: &Values) -> Vec<Diagnostic> {
+    let mut seen = BTreeSet::new();
+    let mut errors = Vec::new();
+    for id in super::PANELS {
+        let path = format!("shell.panels.{id}.pages");
+        for page in effective(values, &path)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+        {
+            if !seen.insert(page.as_str().unwrap_or_default().to_owned()) {
+                errors.push(refuse("panel_pages", &path, "page already declared"));
+            }
+        }
+    }
+    errors
+}
 
 fn refuse(id: &str, path: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new(

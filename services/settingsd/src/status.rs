@@ -189,7 +189,7 @@ mod tests {
             profile: "default".into(),
         };
         prove(root, &binding, "missing", 4);
-        let mut accepted = crate::test_design::fixture();
+        let mut accepted = crate::test_design::current_fixture();
         let write = |record: &Accepted| {
             std::fs::write(root.join(PRIMARY), encode(record).unwrap()).unwrap()
         };
@@ -241,7 +241,7 @@ mod tests {
     fn status_invalid_records_and_backup_are_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let accepted = crate::test_design::fixture();
+        let accepted = crate::test_design::current_fixture();
         let binding = &accepted.binding;
         let primary = root.join(PRIMARY);
         let target = tempfile::NamedTempFile::new().unwrap();
@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn status_io_errors_are_not_verdicts() {
         let dir = tempfile::tempdir().unwrap();
-        let accepted = crate::test_design::fixture();
+        let accepted = crate::test_design::current_fixture();
         for name in [PRIMARY, BACKUP] {
             std::fs::write(dir.path().join(name), encode(&accepted).unwrap()).unwrap();
         }

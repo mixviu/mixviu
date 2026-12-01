@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 3;
+pub const REGISTRY_VERSION: u32 = 4;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
@@ -62,7 +62,7 @@ pub const MAX_BATCH: usize = 64;
 
 /// Historical top-panel values remain readable, but scenes owns the bar.
 pub fn retired_panel_key(path: &str) -> bool {
-    path.starts_with("shell.panels.top.")
+    path.starts_with("shell.panels.top.") && path != "shell.panels.top.pages"
 }
 /// The bound on `tune.*` entries.
 pub const MAX_TUNE: usize = 128;
@@ -168,6 +168,8 @@ pub enum Grammar {
     DesktopId,
     /// A MixViu applet id.
     Applet,
+    /// A scene sub-panel identifier: ASCII letters, digits, dot, dash, underscore.
+    Page,
     /// A strict design source; resolution compiles it.
     Source,
     /// `#rrggbb` or `gradient:#rrggbb,#rrggbb@<deg>`.
@@ -186,6 +188,7 @@ impl Grammar {
             Self::Locale => "locale",
             Self::DesktopId => "desktop_id",
             Self::Applet => "applet_id",
+            Self::Page => "scene_page_id",
             Self::Source => "design_source",
             Self::WallpaperColour => "wallpaper_colour",
         }

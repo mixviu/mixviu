@@ -33,6 +33,16 @@ fn parse_contract(source: &str) -> Value {
 }
 
 impl State {
+    pub(super) fn declared(&self, edge: &str) -> Vec<String> {
+        shell_edge(edge)
+            .and_then(|e| self.preferences.record(e))
+            .map(|r| r.pages.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn page_edge(&self, tree: &scene::ResolvedScene) -> String {
+        mount::scene_edge(tree).as_str().to_owned()
+    }
     pub(super) fn resolve_output(&self, selector: Option<&str>) -> Option<String> {
         let rows = self.outputs.as_object()?;
         let (id, row) = if let Some(selector) = selector {
@@ -48,26 +58,36 @@ impl State {
         row["name"].as_str().map(|_| id.clone())
     }
 
-    fn page_order(&self, output: &str, edge: &str) -> Vec<String> {
+    pub(super) fn page_order(&self, output_name: &str, edge: &str) -> Vec<String> {
         let pages: Vec<_> = self
             .store
             .scenes()
             .filter_map(|(name, entry)| {
                 let tree = entry.tree();
-                if mount::is_dialog(tree)
-                    || mount::is_toast(tree)
-                    || mount::scene_edge(tree).as_str() != edge
-                {
+                if mount::is_dialog(tree) || mount::is_toast(tree) || self.page_edge(tree) != edge {
                     return None;
                 }
                 let page = mount::page_id(tree);
                 let seat = self.store.pages().seat(&page)?;
-                (seat.output == output || seat.output == comp_model::snapshot::output_key(output))
-                    .then(|| (seat.accepted_at, name.to_owned(), page))
+                (seat.output == output_name
+                    || seat.output == comp_model::snapshot::output_key(output_name))
+                .then(|| (seat.accepted_at, name.to_owned(), page))
             })
             .collect();
         // Store admission refuses collisions; dedupe also protects legacy state.
-        ordered_page_ids(pages)
+        let live = ordered_page_ids(pages);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ordered: Vec<_> = self
+            .declared(edge)
+            .into_iter()
+            .filter(|id| live.contains(id) && seen.insert(id.clone()))
+            .collect();
+        for id in live {
+            if !ordered.contains(&id) {
+                ordered.push(id);
+            }
+        }
+        ordered
     }
 
     pub(super) fn effective_page(&self, output: &str, edge: &str) -> Option<String> {
@@ -94,7 +114,8 @@ impl State {
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
             "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
-            "pages":pages,"page":page,"declared":[],
+            "pages":pages,"page":page,"declared":self.declared(edge),
+            "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
             "width_px":p.settled_thickness_px,
             "requested_px":owner.map(|r| r.preference.thickness()),"fitted_px":null,
@@ -214,6 +235,7 @@ pub(super) fn valid(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::Preferences;
 
     #[test]
     fn fractions_are_finite_before_serialisation() {
@@ -236,6 +258,11 @@ mod tests {
             "duplicate page ids must keep first ordered occurrence"
         );
         let mut state = state();
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.bottom.edge", json!("left")),
+            ("shell.panels.bottom.pages", json!(["shared", "shared"])),
+        ]))
+        .unwrap();
         let mount = SceneMount {
             output: "z",
             owner: "loader",
@@ -488,7 +515,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(themed["revision"], appearance["revision"]);
-        assert_eq!(themed["panels"], props["panels"]);
+        let mut expected = props["panels"].clone();
+        for edge in EDGES {
+            assert_eq!(expected[edge]["settings_revision"], "2");
+            expected[edge]["settings_revision"] = json!("3");
+        }
+        assert_eq!(themed["panels"], expected);
         // No dialog presenter exists in this PR: the idle seat is stable,
         // rather than a fictional dialog transition/publication oracle.
         assert_eq!(props["dialog"], json!({"occupied":false}));
