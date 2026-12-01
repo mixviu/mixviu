@@ -173,6 +173,13 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     let top_row = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
+        "comp.window.focus",
+        place_args(&top_row, json!({"raise":false})),
+    );
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    bus.call(
         "comp.input.pointer.button",
         json!({"seat":"human","window":{"id":top_row["id"],"generation":top_row["generation"]},"button":"left","action":"click","raise":false}),
     );

@@ -69,12 +69,8 @@ pub fn note_input(surface: &WlSurface, serial: Serial) {
         states
             .data_map
             .insert_if_missing(|| PanelInput(Cell::new(None)));
-        states
-            .data_map
-            .get::<PanelInput>()
-            .unwrap()
-            .0
-            .set(Some(serial));
+        let input = states.data_map.get::<PanelInput>().unwrap();
+        input.0.set(Some(serial));
     });
 }
 
