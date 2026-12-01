@@ -192,10 +192,11 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     role.destroy();
     surface.destroy();
     owner.pump();
-    assert_eq!(
-        bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
-        true
-    );
+    let until = Instant::now() + Duration::from_secs(5);
+    while bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"] != true {
+        assert!(Instant::now() < until, "destroyed layer did not restore prior focus");
+        pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    }
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     let (_replacement, _replacement_role) = top.layer("viu-panel-bottom", Layer::Top, 0xff213243);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
