@@ -371,7 +371,10 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(next.receipts.last().unwrap().request_digest, report_digest(&report).unwrap());
+        assert_eq!(
+            next.receipts.last().unwrap().request_digest,
+            report_digest(&report).unwrap()
+        );
         for side in ["left", "right"] {
             let key = format!("shell.panels.{side}.width_pct");
             assert_eq!(registry::effective(&next.values, &key), Some(json!(23)));
