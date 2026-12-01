@@ -6068,10 +6068,14 @@ impl SqliteMailStore {
         let set = account_id_to_setid(account);
         // Preserve shape/account errors before inspecting an uploaded blob.
         // No CAS write is made while holding the set transaction.
-        self.mds.with_set_read(&set, |_| Ok(())).map_err(|e| match e {
-            mds::Error::SetNotFound(_) => anyhow!("mailbox not found: {cid}", cid = mailboxes[0].0),
-            other => anyhow!(other),
-        })?;
+        self.mds
+            .with_set_read(&set, |_| Ok(()))
+            .map_err(|e| match e {
+                mds::Error::SetNotFound(_) => {
+                    anyhow!("mailbox not found: {cid}", cid = mailboxes[0].0)
+                }
+                other => anyhow!(other),
+            })?;
         let blob = self.delivery_blob(blob)?;
         let to_json = serde_json::to_string(&envelope.to)
             .map_err(|e| anyhow!("serialize envelope.to: {e}"))?;
