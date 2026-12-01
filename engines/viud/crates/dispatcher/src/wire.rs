@@ -508,7 +508,19 @@ impl<A: WireTrait + 'static> Wire<A> {
                     // its surface can. Without this, a map and its association arriving in the
                     // same drain minted a second popup node for one menu.
                     let window = match mapped {
-                        deferred::Mapped::Xdg(window) => window,
+                        deferred::Mapped::Xdg(window) => {
+                            // Buffer history belongs to this role. A predecessor
+                            // on the same wl_surface must not turn the new role's
+                            // initial commit into an unmap edge below.
+                            if let Some(surface) = window.wl_surface() {
+                                compositor::with_states(&surface, |states| {
+                                    if let Some(had) = states.data_map.get::<HadBuffer>() {
+                                        had.0.set(false);
+                                    }
+                                });
+                            }
+                            window
+                        }
                         deferred::Mapped::X11(x11) => match self.inner.owning_x11_window(&x11) {
                             // Already a live Space element: a second entry for one map, or a
                             // window that mapped anyway. Its placement, uuid and slot are correct.

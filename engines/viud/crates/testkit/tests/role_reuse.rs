@@ -36,11 +36,18 @@ fn batched_successor_gets_initial_configure_before_dead_window_refresh() {
     .unwrap();
     assert!(live.alive());
     assert_ne!(live, retired);
+    assert!(
+        live.toplevel().unwrap().is_initial_configure_sent(),
+        "retired role's buffer history must not reset the successor's configure"
+    );
     let old_event = protocols::window::find::Shell::Xdg(retired.toplevel().unwrap().clone());
     assert_eq!(
         protocols::window::find::window_of(h.wire.inner.space.state.elements(), &old_event),
         Some(retired)
     );
+    // ACK precedes attach on the wire; the successor must be allowed to map.
+    h.client.attach(&surface, 64, 48);
+    h.roundtrip();
 }
 
 #[test]
