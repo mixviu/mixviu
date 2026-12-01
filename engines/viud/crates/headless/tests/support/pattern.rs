@@ -314,6 +314,16 @@ impl Pattern {
         WlSurface,
         wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     ) {
+        self.layer_on(None, namespace, layer, colour)
+    }
+
+    pub fn layer_on(
+        &mut self,
+        surface: Option<WlSurface>,
+        namespace: &str,
+        layer: wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer,
+        colour: u32,
+    ) -> (WlSurface, wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1) {
         use wayland_protocols_wlr::layer_shell::v1::client::{
             zwlr_layer_shell_v1::ZwlrLayerShellV1, zwlr_layer_surface_v1::Anchor,
         };
@@ -326,7 +336,7 @@ impl Pattern {
             .0;
         let qh = self.queue.handle();
         let shell: ZwlrLayerShellV1 = self.registry.bind(name, 4, &qh, ());
-        let surface = self.compositor.create_surface(&qh, ());
+        let surface = surface.unwrap_or_else(|| self.compositor.create_surface(&qh, ()));
         let role = shell.get_layer_surface(&surface, None, layer, namespace.into(), &qh, ());
         if namespace == "viu-panel-bottom" {
             role.set_anchor(Anchor::Bottom | Anchor::Left | Anchor::Right);

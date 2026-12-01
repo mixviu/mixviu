@@ -84,8 +84,7 @@ fn activate_window(_loop: &mut Loop, window: Window) {
     }
     if let Some(keyboard) = _loop.state.seat.seat.get_keyboard() {
         let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        _loop.inner.comp.panels.user_focus_serial = Some(serial);
-        keyboard.set_focus(&mut _loop.state, surface, serial);
+        _loop.state.focus_keyboard(&keyboard, surface, serial);
     }
 }
 

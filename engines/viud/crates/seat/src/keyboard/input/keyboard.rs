@@ -521,7 +521,7 @@ fn exclusive_keyboard_grab(_loop: &mut Loop) {
     };
     if keyboard.current_focus().as_ref() != Some(&excl) {
         let serial = SERIAL_COUNTER.next_serial();
-        keyboard.set_focus(&mut _loop.state, Some(excl), serial);
+        _loop.state.focus_keyboard(&keyboard, Some(excl), serial);
     }
 }
 

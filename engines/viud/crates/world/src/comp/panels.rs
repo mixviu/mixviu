@@ -36,7 +36,7 @@ pub struct Panels {
     pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
-    pub ended_focus: Option<SurfaceId>,
+    pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
     /// Latest keyboard focus change caused by the person's input, not a grant/restore.
     pub user_focus_serial: Option<Serial>,

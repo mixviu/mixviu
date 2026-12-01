@@ -223,6 +223,7 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
 /// One pass at a stable dispatch boundary (the holders and the popup
 /// restoration after the focus edge). Returns the next deadline.
 pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
+    use smithay::wayland::input_method::InputMethodSeat as _;
     // Layer acks and keyboard focus changes since the last pass.
     let acks = std::mem::take(&mut lp.inner.comp.panels.layer_acks);
     for (id, serial) in acks {
@@ -238,43 +239,18 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
         .map(|id| id.0);
-    // Destruction can forget the registry's focused id before a focus event
-    // arrives. Restore that lost layer without overriding a new live target.
-    let lost: Vec<_> =
-        lp.inner
-            .comp
-            .panels
-            .keyboard_returns
-            .keys()
-            .copied()
-            .filter(|id| {
-                !layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
-                    || lp.inner.comp.registry.get(*id).is_none_or(|r| {
-                        r.generation() != lp.inner.comp.panels.keyboard_returns[id].0
-                    })
-            })
-            .collect();
-    // Only the ended focused incarnation owns a restore. Unrelated stale
-    // returns must never win by SurfaceId order.
-    let ended = lp.inner.comp.panels.ended_focus.take();
-    let owner = current
-        .map(SurfaceId)
-        .filter(|id| lost.contains(id))
-        .or(ended);
-    for id in lost {
-        if Some(id) == owner
-            && current.is_none_or(|current| {
-                !lp.inner
-                    .comp
-                    .registry
-                    .get(SurfaceId(current))
-                    .is_some_and(|r| r.mapped())
-            })
-        {
-            restore_keyboard(lp, id);
-        } else {
-            lp.inner.comp.panels.keyboard_returns.remove(&id);
-        }
+    // Teardown has already revoked the incarnation's authority and return.
+    // Only the focused incarnation leaves one pending displaced target.
+    if !world::comp::session_lock::active(lp) && !world::comp::latch::active(lp)
+        && lp.state.seat.seat.get_keyboard().is_some_and(|keyboard| !keyboard.is_grabbed())
+        && !lp.state.seat.seat.input_method().keyboard_grabbed()
+        && let Some((ended, prior)) = lp.inner.comp.panels.ended_return.take()
+        && (current == Some(ended.0) || current.is_none_or(|id| {
+            !lp.inner.comp.registry.get(SurfaceId(id)).is_some_and(|r| r.mapped())
+        }))
+        && !lp.inner.comp.panels.input_authority.contains_key(&ended)
+    {
+        restore_target(lp, prior);
     }
     for (to, from) in changes {
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
@@ -427,8 +403,8 @@ fn service_panel_focus(lp: &mut Loop) {
                 remember_keyboard(lp, id);
                 world::comp::panels::consume_input(&mut lp.inner.comp, id);
             }
-            keyboard.set_focus(
-                &mut lp.state,
+            lp.state.focus_keyboard(
+                &keyboard,
                 Some(surface),
                 smithay::utils::SERIAL_COUNTER.next_serial(),
             );
@@ -485,8 +461,8 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         }
         remember_keyboard(lp, id);
         world::comp::panels::consume_input(&mut lp.inner.comp, id);
-        keyboard.set_focus(
-            &mut lp.state,
+        lp.state.focus_keyboard(
+            &keyboard,
             Some(surface),
             smithay::utils::SERIAL_COUNTER.next_serial(),
         );
@@ -588,6 +564,10 @@ fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
         return;
     };
     world::comp::panels::consume_input(&mut lp.inner.comp, id);
+    restore_target(lp, prior);
+}
+
+fn restore_target(lp: &mut Loop, prior: Option<SurfaceId>) {
     let target = prior
         .filter(|prior| {
             lp.inner.comp.registry.get(*prior).is_some_and(|r| {
@@ -612,8 +592,8 @@ fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
         if keyboard.is_grabbed() {
             return;
         }
-        keyboard.set_focus(
-            &mut lp.state,
+        lp.state.focus_keyboard(
+            &keyboard,
             target,
             smithay::utils::SERIAL_COUNTER.next_serial(),
         );
@@ -874,8 +854,8 @@ fn apply_enforcement(lp: &mut Loop) {
             .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
             .is_some_and(|id| enforced.contains(&id))
     {
-        keyboard.set_focus(
-            &mut lp.state,
+        lp.state.focus_keyboard(
+            &keyboard,
             None,
             smithay::utils::SERIAL_COUNTER.next_serial(),
         );
@@ -997,8 +977,8 @@ fn service_popup_restores(lp: &mut Loop) {
         let Some(surface) = surface_of(lp, SurfaceId(prior)).filter(|_| mapped) else {
             continue;
         };
-        keyboard.set_focus(
-            &mut lp.state,
+        lp.state.focus_keyboard(
+            &keyboard,
             Some(surface),
             smithay::utils::SERIAL_COUNTER.next_serial(),
         );

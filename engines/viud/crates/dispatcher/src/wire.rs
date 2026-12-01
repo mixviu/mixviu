@@ -410,7 +410,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         // to clear focus when it has no live remembered window.
         let focus = self.inner.restore_focus_for_current_world();
         let serial = SERIAL_COUNTER.next_serial();
-        keyboard.set_focus(&mut self.state, focus, serial);
+        self.state.focus_keyboard(&keyboard, focus, serial);
     }
 
     pub fn apply_constraint_restoration(&mut self, token: (WlSurface, Point<f64, Logical>)) {

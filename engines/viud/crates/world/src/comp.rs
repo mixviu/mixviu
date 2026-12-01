@@ -443,6 +443,7 @@ impl CompState {
                     }
                 }
             }
+            SurfaceEvent::FocusSerial(serial) => self.panels.user_focus_serial = Some(serial),
             SurfaceEvent::Focus(handle) => {
                 let next = handle.and_then(|handle| self.registry.id_for_handle(&handle));
                 if next == self.focused {
@@ -552,8 +553,9 @@ impl CompState {
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
         self.panels.input_authority.remove(&id);
-        if self.focused == Some(id) && self.panels.keyboard_returns.contains_key(&id) {
-            self.panels.ended_focus = Some(id);
+        let saved = self.panels.keyboard_returns.remove(&id);
+        if self.focused == Some(id) && let Some((_, prior)) = saved {
+            self.panels.ended_return = Some((id, prior));
         }
     }
 
@@ -1009,5 +1011,24 @@ impl CompState {
     /// Whether a layer surface named its output.
     pub fn layer_explicit(&self, handle: &SurfaceHandle) -> bool {
         self.layer_explicit.contains(handle)
+    }
+}
+
+#[cfg(test)]
+mod panel_return_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_panel_ends_keep_only_the_focused_displaced_window() {
+        let mut comp = CompState::default();
+        let (a, b, first, second) = (SurfaceId(1), SurfaceId(2), SurfaceId(101), SurfaceId(102));
+        comp.focused = Some(a);
+        comp.panels.keyboard_returns.insert(a, (1, Some(first)));
+        comp.panels.keyboard_returns.insert(b, (2, Some(second)));
+        comp.end_panel_authority(a);
+        comp.end_panel_authority(b);
+        assert_eq!(comp.panels.ended_return, Some((a, Some(first))),
+            "unfocused teardown replaced displaced window");
+        assert!(comp.panels.keyboard_returns.is_empty());
     }
 }

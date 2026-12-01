@@ -224,6 +224,24 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    /// All future focus-moving paths must use this hook, including activation.
+    /// Record the actual serial only after a primary keyboard focus change;
+    /// no keyboard lock is held while queuing the host recency event.
+    pub fn focus_keyboard(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        let before = keyboard.current_focus();
+        keyboard.set_focus(self, focus, serial);
+        if self.seat.seat.get_keyboard().as_ref() == Some(keyboard)
+            && keyboard.current_focus() != before
+        {
+            self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::FocusSerial(serial));
+        }
+    }
+
     /// Animation continuation: keep an already-running cycle going for the next
     /// frame. Called from inside the scene build by perpetual sources — the
     /// parallax background re-arms this on EVERY composited frame, which is what
@@ -374,7 +392,7 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        keyboard.set_focus(dispatch, grab.current_grab(), serial);
+        dispatch.focus_keyboard(&keyboard, grab.current_grab(), serial);
         keyboard.set_grab(dispatch, PopupKeyboardGrab::new(&grab), serial);
     }
     if let Some(pointer) = seat.get_pointer() {
@@ -3045,7 +3063,7 @@ pub mod xwm_impls {
                 && keyboard.current_focus().is_none()
             {
                 let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                keyboard.set_focus(self, Some(surface.clone()), serial);
+                self.focus_keyboard(&keyboard, Some(surface.clone()), serial);
             }
             xwayland_focus::index(&surface, window);
             self.schedule_redraw(RedrawReason::Map);
