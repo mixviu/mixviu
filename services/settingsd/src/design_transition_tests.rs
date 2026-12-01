@@ -32,6 +32,39 @@ fn design_transition_real_compiler_adds_only_declared_paths() {
 }
 
 #[test]
+fn design_transition_revision_two_to_three_adds_only_content() {
+    let text = include_str!("../../../libraries/design/tests/fixtures/format6-revision2.conf.mix");
+    let Stored::Current(before) = Stored::parse(text).unwrap() else {
+        panic!("format 6 revision 2")
+    };
+    before.check_stored(&before.binding).unwrap();
+    assert_eq!(before.interpretation_revision, 2);
+    let after = compile(&before.values, &before.embedded_source).unwrap();
+    let table = declared();
+    let steps = design::transitions::chain(2, 3, &table)
+        .expect("transition for design.pairs.content");
+    let entries = compare(&before.effective_map, &after, &steps, "format6-revision2").unwrap();
+    assert_eq!(entries.len(), before.effective_map.len());
+    assert!(entries.iter().all(|entry| entry["path"] == "design.pairs.content"
+        && entry["status"] == "added"));
+    let mut stripped = after.clone();
+    for value in stripped.values_mut() {
+        assert!(value.design.pairs.remove("content").is_some());
+    }
+    assert_eq!(serde_json::to_vec(&stripped).unwrap(),
+               serde_json::to_vec(&before.effective_map).unwrap());
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join(PRIMARY), text).unwrap();
+    let (writer, migrated) = Store::open(root.path(), &before.binding).unwrap();
+    assert!(writer.migrated);
+    assert_eq!(migrated.interpretation_revision, 3);
+    assert_eq!(migrated.effective_map, after);
+    assert_eq!(std::fs::read(root.path().join("desktop.format6.registry3.design2-3.conf.mix")).unwrap(),
+               text.as_bytes());
+    println!("REVISION_TWO_TO_THREE_COMPARATOR={entries:?}");
+}
+
+#[test]
 fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_authority() {
     use settings::{cache, consumer::Consumer, fallback::PresentationKind};
     let mut record = old();

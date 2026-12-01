@@ -249,6 +249,15 @@ This is fixture provenance, not a shipped gold SHA. The fixture verifies under
 current types and supplies historical, non-default output for the test design.
 Format-4/5 fixtures remain byte-immutable.
 
+`libraries/design/tests/fixtures/format6-revision2.conf.mix` is the native
+`Store::open` migration of that revision-1 fixture, encoded at revision-2 head
+`bea4d3cd820126e01a9a4c768a5bf603526e5d5d`. Its SHA-256 is
+`2f0371e64ba2465cef6ef7679e4e80b15d211274d341bd44e5b0c63d1fabe11b`.
+The 2→3 test verifies its seal and compares the real compiler output against
+its stored map, admitting only the content pair and keeping the input bytes.
+This is test fixture provenance, not a shipped gold or the bridge release.
+
+
 A declared transition cannot prove that the old map was correct under the old
 compiler. It proves that the sealed bytes/map are intact and their differences
 from current output have the declared shape. Correct derivation values still
