@@ -32,6 +32,9 @@ pub fn route(l: &mut Loop, event: InputEvent) -> InputFlow {
     };
     // World systems can forward button-up through Dispatch. Apply that actual
     // delivery before another Bus command can ask for keyboard authority.
+    // World-system scopes have dropped, but the physical entry's outer scope
+    // can still be live. InputDelivered therefore confirms delivery only;
+    // it cannot create authority even if a future flush moves inside a scope.
     l.flush_surface_events();
     flow
 }

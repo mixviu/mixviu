@@ -57,6 +57,8 @@ impl SurfaceHandle {
 
 #[derive(Clone, Debug)]
 pub enum SurfaceEvent {
+    /// Revoke-only protocol injection, ordered before its client delivery.
+    InputRouted(smithay::utils::Serial),
     /// The surface took `role` (a new surface gets an id, a known one keeps
     /// it; either way a fresh generation).
     RoleTaken {
