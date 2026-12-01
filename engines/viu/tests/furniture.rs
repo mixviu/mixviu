@@ -12,6 +12,9 @@ use std::{
 #[path = "../../viud/crates/headless/tests/support/pattern.rs"]
 #[allow(dead_code)]
 mod pattern;
+#[path = "../../../tests/lib/idle_bus.rs"]
+#[allow(dead_code)]
+mod delta_idle_bus;
 struct Owned {
     child: Child,
     log: PathBuf,
@@ -134,6 +137,8 @@ fn ticks(pid: u32) -> u64 {
 #[ignore = "delta lab CBC-only two-output native process fixture"]
 async fn delta_two_output_load_managed() {
     let broker = test_broker::Broker::start();
+    let _settings = delta_idle_bus::Service::start(&broker, "settingsd").await;
+    let _scenes = delta_idle_bus::Service::start(&broker, "scenes").await;
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("two-outputs"), b"lab").unwrap();
     fs::write(root.path().join("delta-identical-edid"), b"lab").unwrap();
