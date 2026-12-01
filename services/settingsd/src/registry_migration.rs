@@ -457,7 +457,9 @@ mod tests {
         let record =
             Accepted::initial(old(registry::Values::new()).binding, Default::default()).unwrap();
         assert!(!record.values.contains_key("appearance.mode"));
-        assert!(record.effective().unwrap().contains_key("appearance.mode"));
+        let effective = record.effective().unwrap();
+        assert!(!effective.is_empty());
+        assert!(effective.values().all(|context| !context.mode.is_empty()));
         let mut table = t::declared();
         table.push(t::Transition {
             from: registry::REGISTRY_VERSION,
