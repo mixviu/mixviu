@@ -3145,6 +3145,7 @@ mod tests {
     fn body_values_require_single_addr_spec_and_encode_name_as_phrase() {
         for field in ["from", "to", "cc", "bcc", "replyTo"] {
             for email in [
+                "alice@example.com>, bob@example.com",
                 "alice@example.com, bob@example.com",
                 "Alice <alice@example.com>",
                 "group:alice@example.com;",
@@ -3159,6 +3160,9 @@ mod tests {
                 let result = compose_body_values(&entry);
                 if let Ok(bytes) = &result {
                     let message = mail_parser::MessageParser::default().parse(bytes).unwrap();
+                    if field == "from" && email == "alice@example.com>, bob@example.com" {
+                        assert_eq!(message.from().unwrap().iter().count(), 2);
+                    }
                     panic!(
                         "single addr-spec must be refused: {field} {email:?}; parsed senders: {:?}",
                         message.from()
