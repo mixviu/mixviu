@@ -944,6 +944,45 @@ fn unknown_action_body(command: &str) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn queue_cancel_uses_broker_actor_and_validates_id() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
+        db.migrate().await?;
+        let id = crate::smtp::queue::enqueue(
+            &db.conn,
+            "sender@example.org",
+            &["remote@example.net".into()],
+            [1; 32],
+        )
+        .await?;
+        let mut cmd = IncomingCommand {
+            generation: 0,
+            command: "maild.queue.cancel".into(),
+            from: "operator".into(),
+            id: None,
+            args: serde_json::json!({"id":id,"actor":"forged"}),
+            body: String::new(),
+            headers: Default::default(),
+        };
+        cmd.headers.insert("id".into(), "invalid".into());
+        assert_eq!(cancel_queue(&cmd, &db).await.0, 10);
+        assert_eq!(crate::smtp::queue::pending(&db.conn, id).await?.len(), 1);
+        cmd.headers.clear();
+        assert_eq!(cancel_queue(&cmd, &db).await.0, 0);
+        let actor: String = db.conn.lock().unwrap().query_row(
+            "SELECT actor FROM smtp_queue_audit WHERE queue_id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(actor, "operator");
+        Ok(())
+    }
+
     #[test]
     fn attachment_manifest_and_transfer_admission_match_the_wire_contract() {
         let manifest = command_manifest();
