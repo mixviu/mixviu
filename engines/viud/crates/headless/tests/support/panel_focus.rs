@@ -111,12 +111,24 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     reporter.call(&bus, "comp.panel.focus", unknown, 10);
     // A click into a persistent OnDemand layer also needs an exact return.
     let before = owner.state.keyboard_enters;
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":20,"y":700}));
-    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":20,"y":700}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"click"}),
+    );
     pump_patterns(&mut [&mut owner, &mut prior, &mut top]);
-    assert!(owner.state.keyboard_enters > before, "click did not focus layer");
+    assert!(
+        owner.state.keyboard_enters > before,
+        "click did not focus layer"
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
-    assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true);
+    assert_eq!(
+        bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
+        true
+    );
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
     let top_row = bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner]);
     bus.call(
@@ -148,14 +160,25 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     // A reporter cannot use another client's namespace as its layer.
     let (other_surface, other_role) = owner.layer("viu-panel-left", Layer::Top, 0xff213243);
     other_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-    other_surface.commit(); owner.pump();
-    let other = |extra: Value| { let mut a = args(extra); a["edge"]=json!("left"); a["surface"]=json!("viu-panel-left"); a };
-    reporter.call(&bus,"comp.panel.mode",other(json!({"mode":"docked"})),0);
-    reporter.call(&bus,"comp.panel.focus",args(json!({"acquire":true})),0);
-    reporter.call(&bus,"comp.panel.focus",other(json!({"acquire":true})),0);
-    reporter.call(&bus,"comp.panel.focus",other(json!({"acquire":false})),0);
-    assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true);
-    other_role.destroy(); other_surface.destroy(); owner.pump();
+    other_surface.commit();
+    owner.pump();
+    let other = |extra: Value| {
+        let mut a = args(extra);
+        a["edge"] = json!("left");
+        a["surface"] = json!("viu-panel-left");
+        a
+    };
+    reporter.call(&bus, "comp.panel.mode", other(json!({"mode":"docked"})), 0);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    reporter.call(&bus, "comp.panel.focus", other(json!({"acquire":true})), 0);
+    reporter.call(&bus, "comp.panel.focus", other(json!({"acquire":false})), 0);
+    assert_eq!(
+        bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"],
+        true
+    );
+    other_role.destroy();
+    other_surface.destroy();
+    owner.pump();
     let (_foreign_surface, _foreign_role) = top.layer("foreign-panel", Layer::Top, 0xff213243);
     let mut foreign = args(json!({"acquire":true}));
     foreign["surface"] = json!("foreign-panel");

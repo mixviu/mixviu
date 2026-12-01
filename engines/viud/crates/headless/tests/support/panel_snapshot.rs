@@ -147,7 +147,9 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 }
 
 #[test]
-fn real_launcher_focus_escape_and_click_away() { run_case("focus"); }
+fn real_launcher_focus_escape_and_click_away() {
+    run_case("focus");
+}
 
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
@@ -180,31 +182,73 @@ fn run_case(case: &str) {
     let mut windows = None;
     let until = Instant::now() + Duration::from_secs(150);
     let status = loop {
-        if case == "focus" && windows.is_none() && harness.root.path().join("focus-ready").exists()
-            && !harness.root.path().join("focus-checked").exists() && !harness.root.path().join("focus-stopping").exists() {
+        if case == "focus"
+            && windows.is_none()
+            && harness.root.path().join("focus-ready").exists()
+            && !harness.root.path().join("focus-checked").exists()
+            && !harness.root.path().join("focus-stopping").exists()
+        {
             let socket = harness.root.path().join("wayland-panel-snapshot");
-            let mut prior = super::pattern::Pattern::named(std::os::unix::net::UnixStream::connect(&socket).unwrap(),"focus-prior",false);
+            let mut prior = super::pattern::Pattern::named(
+                std::os::unix::net::UnixStream::connect(&socket).unwrap(),
+                "focus-prior",
+                false,
+            );
             prior.wait_callback(0);
             prior.allow_resize();
-            let mut top = super::pattern::Pattern::named(std::os::unix::net::UnixStream::connect(&socket).unwrap(),"focus-top",false);
+            let mut top = super::pattern::Pattern::named(
+                std::os::unix::net::UnixStream::connect(&socket).unwrap(),
+                "focus-top",
+                false,
+            );
             top.wait_callback(0);
             top.allow_resize();
-            windows = Some((prior,top));
-            fs::write(harness.root.path().join("focus-window-ready"),"ready").unwrap();
+            windows = Some((prior, top));
+            fs::write(harness.root.path().join("focus-window-ready"), "ready").unwrap();
         }
         if harness.root.path().join("focus-stopping").exists() {
             windows = None;
-            fs::write(harness.root.path().join("focus-stopped"),"ready").unwrap();
-        } else if let Some((prior,top)) = &mut windows { prior.pump(); top.pump(); }
-        if harness.root.path().join("focus-done").exists() && let Some((mut prior,mut top)) = windows.take() {
-            super::pump_patterns(&mut [&mut prior,&mut top]);
-            for code in [30,46,34] {
-                assert!(!prior.state.key_codes.contains(&code) && !top.state.key_codes.contains(&code),"launcher key {code} escaped to a window");
+            fs::write(harness.root.path().join("focus-stopped"), "ready").unwrap();
+        } else if let Some((prior, top)) = &mut windows {
+            prior.pump();
+            top.pump();
+        }
+        if harness.root.path().join("focus-done").exists()
+            && let Some((mut prior, mut top)) = windows.take()
+        {
+            super::pump_patterns(&mut [&mut prior, &mut top]);
+            for code in [30, 46, 34] {
+                assert!(
+                    !prior.state.key_codes.contains(&code) && !top.state.key_codes.contains(&code),
+                    "launcher key {code} escaped to a window"
+                );
             }
-            assert_eq!(prior.state.key_codes.iter().filter(|&&key|key==48).count(),2,"typing after Escape");
-            for code in [32,18,33] { assert_eq!(top.state.key_codes.iter().filter(|&&key|key==code).count(),2,"typing after click-away {code}"); }
-            assert_eq!(top.state.pointer_buttons,6,"three outside clicks delivered once each");
-            fs::write(harness.root.path().join("focus-checked"),"ready").unwrap();
+            assert_eq!(
+                prior
+                    .state
+                    .key_codes
+                    .iter()
+                    .filter(|&&key| key == 48)
+                    .count(),
+                2,
+                "typing after Escape"
+            );
+            for code in [32, 18, 33] {
+                assert_eq!(
+                    top.state
+                        .key_codes
+                        .iter()
+                        .filter(|&&key| key == code)
+                        .count(),
+                    2,
+                    "typing after click-away {code}"
+                );
+            }
+            assert_eq!(
+                top.state.pointer_buttons, 6,
+                "three outside clicks delivered once each"
+            );
+            fs::write(harness.root.path().join("focus-checked"), "ready").unwrap();
         }
         if case == "timeout" && harness.root.path().join("timeout-ready").is_file() {
             let children: serde_json::Value = serde_json::from_slice(
@@ -267,7 +311,9 @@ fn run_case(case: &str) {
     let output = fs::read_to_string(&log).unwrap();
     println!("PANEL_SNAPSHOT_CHILD_STATUS={status}\n{output}");
     assert!(status.success(), "live harness failed: {output}");
-    if case == "focus" { assert!(harness.root.path().join("focus-checked").exists()); }
+    if case == "focus" {
+        assert!(harness.root.path().join("focus-checked").exists());
+    }
     if case == "normal" {
         assert!(output.contains("NATIVE_LAUNCHER_MAPPED"));
     }

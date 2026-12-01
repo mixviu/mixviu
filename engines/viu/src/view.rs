@@ -456,7 +456,12 @@ impl SceneUi {
     }
 
     /// Install an opted-in field after layout and before this pass handles keys.
-    pub fn show_with_autofocus(&mut self, ui: &mut egui::Ui, emit: &mut Vec<SceneMessage>, request: bool) -> bool {
+    pub fn show_with_autofocus(
+        &mut self,
+        ui: &mut egui::Ui,
+        emit: &mut Vec<SceneMessage>,
+        request: bool,
+    ) -> bool {
         let ctx = ui.ctx().clone();
         let identity = self
             .look
@@ -498,7 +503,8 @@ impl SceneUi {
             &self.images,
             &measure,
         );
-        let focused = request && autofocus(&self.content.tree).is_some_and(|id| self.focus_field(&ctx,id));
+        let focused =
+            request && autofocus(&self.content.tree).is_some_and(|id| self.focus_field(&ctx, id));
         paint::paint(self, ui, emit);
         focused
     }

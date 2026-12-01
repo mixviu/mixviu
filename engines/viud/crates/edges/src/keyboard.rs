@@ -80,25 +80,39 @@ pub struct KeyboardFocus {
 }
 
 impl KeyboardFocus {
-    pub const fn current(&self) -> Option<Edge> { self.current }
-    pub const fn directive(&self) -> FocusDirective { self.directive }
+    pub const fn current(&self) -> Option<Edge> {
+        self.current
+    }
+    pub const fn directive(&self) -> FocusDirective {
+        self.directive
+    }
 
     /// Returns whether membership changed, for idempotent native holder reports.
     pub fn observe(&mut self, edge: Option<Edge>) -> bool {
         let previous = std::mem::replace(&mut self.current, edge);
         self.reported = true;
         self.directive = match self.directive {
-            FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => FocusDirective::Follow,
+            FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => {
+                FocusDirective::Follow
+            }
             FocusDirective::Release if edge.is_none() => FocusDirective::Follow,
             directive => directive,
         };
         previous != edge
     }
 
-    pub fn request(&mut self, edge: Edge) { self.directive = FocusDirective::Panel(edge); }
-    pub fn release(&mut self) { self.directive = self.release_directive(); }
+    pub fn request(&mut self, edge: Edge) {
+        self.directive = FocusDirective::Panel(edge);
+    }
+    pub fn release(&mut self) {
+        self.directive = self.release_directive();
+    }
     pub(crate) fn release_directive(&self) -> FocusDirective {
-        if self.current.is_some() { FocusDirective::Release } else { FocusDirective::Follow }
+        if self.current.is_some() {
+            FocusDirective::Release
+        } else {
+            FocusDirective::Follow
+        }
     }
 }
 

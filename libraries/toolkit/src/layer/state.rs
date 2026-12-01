@@ -253,9 +253,14 @@ pub(super) fn run<P: LayerProgram + 'static>(
 impl<P: LayerProgram + 'static> State<P> {
     fn keyboard_membership(&mut self, surface: &wl_surface::WlSurface, focused: bool) {
         let info = self.by_wl(&surface.id()).map(|s| SurfaceInfo {
-            output:s.output_name.clone(), width:s.size.0, height:s.size.1, scale:s.scale,
+            output: s.output_name.clone(),
+            width: s.size.0,
+            height: s.size.1,
+            scale: s.scale,
         });
-        if let Some(info) = info { self.program.keyboard_focus(&info, focused); }
+        if let Some(info) = info {
+            self.program.keyboard_focus(&info, focused);
+        }
     }
     fn presentations(&mut self) {
         let mut hidden = Vec::new();
