@@ -155,7 +155,9 @@ pub fn start(
             Ok(body) => ControlReply::Body(body),
             Err(reply) => reply,
         });
-    }) { return; }
+    }) {
+        return;
+    }
     lp.state.redraw.request_for(RedrawReason::Capture);
     lp.state.redraw.wake();
 }
@@ -168,10 +170,15 @@ fn enqueue_deadline<D: 'static>(
     answer: impl FnOnce(Result<serde_json::Value, ControlReply>) + 'static,
 ) -> bool {
     let id = screencopy::file::enqueue(output, spec, answer);
-    if handle.insert_source(Timer::from_deadline(admitted + DEADLINE), move |_, _, _| {
-        screencopy::file::fail(id, "capture deadline passed");
-        TimeoutAction::Drop
-    }).is_err() {
+    // Render completion and the deadline run on the compositor thread; taking
+    // the request makes the second completion a no-op, including lost outputs.
+    if handle
+        .insert_source(Timer::from_deadline(admitted + DEADLINE), move |_, _, _| {
+            screencopy::file::fail(id, "capture deadline passed");
+            TimeoutAction::Drop
+        })
+        .is_err()
+    {
         screencopy::file::fail(id, "capture deadline timer unavailable");
         return false;
     }
@@ -211,30 +218,56 @@ mod tests {
         use smithay::output::{Output, PhysicalProperties, Subpixel};
         use std::{cell::RefCell, rc::Rc};
         let mut event_loop = smithay::reexports::calloop::EventLoop::<()>::try_new().unwrap();
-        let output = Output::new("lost-thumbnail-output".into(), PhysicalProperties {
-            size: (0, 0).into(), subpixel: Subpixel::Unknown,
-            make: "test".into(), model: "test".into(), serial_number: "test".into(),
-        });
-        let target = comp_model::capture::CaptureWindow { id: 90, generation: 1 };
-        let next = comp_model::capture::CaptureWindow { id: 91, generation: 1 };
+        let output = Output::new(
+            "lost-thumbnail-output".into(),
+            PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "test".into(),
+                model: "test".into(),
+                serial_number: "test".into(),
+            },
+        );
+        let target = comp_model::capture::CaptureWindow {
+            id: 90,
+            generation: 1,
+        };
+        let next = comp_model::capture::CaptureWindow {
+            id: 91,
+            generation: 1,
+        };
         let permit = thumbnail_permit(target).unwrap();
         let answers = Rc::new(RefCell::new(Vec::new()));
         let received = answers.clone();
         let spec = comp_model::capture::parse(&json!({"window":{"id":90,"generation":1},
-            "max":{"width":64,"height":64},"path":"/tmp/unserviceable-thumbnail.ppm"})).unwrap();
-        assert!(enqueue_deadline(&output, spec, Instant::now(), &event_loop.handle(), move |result| {
-            drop(permit);
-            received.borrow_mut().push(result);
-        }));
+            "max":{"width":64,"height":64},"path":"/tmp/unserviceable-thumbnail.ppm"}))
+        .unwrap();
+        assert!(enqueue_deadline(
+            &output,
+            spec,
+            Instant::now(),
+            &event_loop.handle(),
+            move |result| {
+                drop(permit);
+                received.borrow_mut().push(result);
+            }
+        ));
         assert!(screencopy::file::pending(&output));
         drop(output); // No output exists to service the queued request.
-        assert!(thumbnail_permit(next).is_err(), "queued thumbnail holds global permit");
-        while answers.borrow().is_empty() {
+        assert!(
+            thumbnail_permit(next).is_err(),
+            "queued thumbnail holds global permit"
+        );
+        assert_eq!(DEADLINE, Duration::from_secs(3));
+        for _ in 0..2 {
+            if !answers.borrow().is_empty() {
+                break;
+            }
             event_loop.dispatch(Some(DEADLINE), &mut ()).unwrap();
         }
         let answers = answers.borrow();
         assert_eq!(answers.len(), 1);
-        let error = answers[0].as_ref().unwrap_err().wire_json();
+        let error = answers[0].as_ref().unwrap_err().clone().wire_json();
         assert_eq!(error["error"], "capture_failed");
         assert_eq!(error["message"], "capture deadline passed");
         drop(thumbnail_permit(next).expect("deadline must release global permit"));
@@ -254,10 +287,20 @@ mod tests {
         THUMB_RECENT.with_borrow_mut(Vec::clear);
         let now = Instant::now();
         let permit = thumbnail_permit_at(a, now).unwrap();
-        assert!(thumbnail_permit_at(b, now).is_err(), "global in-flight limit");
+        let busy = thumbnail_permit_at(b, now)
+            .err()
+            .expect("global in-flight limit")
+            .wire_json();
+        assert_eq!(busy["error"], "busy");
+        assert_eq!(busy["retry_after_ms"], 250);
         drop(permit);
-        assert!(thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1)).is_err(), "per-window interval");
         drop(thumbnail_permit_at(b, now).unwrap());
+        let busy = thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1))
+            .err()
+            .expect("per-window interval")
+            .wire_json();
+        assert_eq!(busy["error"], "busy");
+        assert_eq!(busy["retry_after_ms"], 1);
         drop(thumbnail_permit_at(a, now + THUMB_INTERVAL).unwrap());
         THUMB_RECENT.with_borrow_mut(Vec::clear);
     }

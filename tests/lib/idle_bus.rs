@@ -60,6 +60,7 @@ pub fn snapshot(revision: u64, incarnation: &str) -> settings::Snapshot {
 }
 
 pub struct Service {
+    #[allow(dead_code)] // Only preview capability tests override command replies.
     pub responses: Arc<Mutex<BTreeMap<String, Value>>>,
     pub client: Arc<SupervisedClient>,
     pub calls: Arc<Mutex<Vec<(String, Instant)>>>,
@@ -134,7 +135,12 @@ impl Service {
                     let snapshot = answer.lock().unwrap().clone();
                     json!({"status":"current", "snapshot":settings::compact::encode_values(&snapshot, &snapshot.values).unwrap()})
                 } else {
-                    command_responses.lock().unwrap().get(&command.command).cloned().unwrap_or_else(|| json!({}))
+                    command_responses
+                        .lock()
+                        .unwrap()
+                        .get(&command.command)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}))
                 };
                 service
                     .respond_parts(

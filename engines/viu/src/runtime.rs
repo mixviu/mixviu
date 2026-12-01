@@ -25,10 +25,18 @@ use toolkit::layer::{
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
 fn supports_window_previews(info: &Value) -> bool {
-    info["capture_window_max"]["width"].as_u64().is_some_and(|n| n >= 512)
-        && info["capture_window_max"]["height"].as_u64().is_some_and(|n| n >= 512)
-        && info["capture_window_max"]["in_flight"].as_u64().is_some_and(|n| n >= 1)
-        && info["capture_window_max"]["interval_ms"].as_u64().is_some_and(|n| n > 0)
+    info["capture_window_max"]["width"]
+        .as_u64()
+        .is_some_and(|n| n >= 512)
+        && info["capture_window_max"]["height"]
+            .as_u64()
+            .is_some_and(|n| n >= 512)
+        && info["capture_window_max"]["in_flight"]
+            .as_u64()
+            .is_some_and(|n| n >= 1)
+        && info["capture_window_max"]["interval_ms"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
 }
 fn shell_edge(edge: &str) -> Option<edges::Edge> {
     Some(match edge {
@@ -1475,7 +1483,14 @@ mod idle_tests {
             }
         });
         let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
-        let task = tokio::spawn(worker_connected(client, "shell".into(), "comp".into(), state.clone(), recv, receive));
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            receive,
+        ));
         comp.checkpoint("shell").await;
         assert!(state.lock().unwrap().window_previews);
         for (old, new, expected) in [
@@ -1484,21 +1499,44 @@ mod idle_tests {
             (json!([]), json!(["comp"]), true),
         ] {
             let before = comp.count("comp.info");
-            inject.send(bus::IncomingCommand {
-                generation, from:"noded".into(), command:"props.changed".into(), id:None, args:Value::Null,
-                body:json!({"path":"services.registered","old":old,"new":new}).to_string(),
-                headers:BTreeMap::from([("topic".into(),"noded.props.changed".into()),
-                    ("broker_service".into(),"noded".into()),("broker_origin".into(),"local".into())]),
-            }).unwrap();
+            inject
+                .send(bus::IncomingCommand {
+                    generation,
+                    from: "noded".into(),
+                    command: "props.changed".into(),
+                    id: None,
+                    args: Value::Null,
+                    body: json!({"path":"services.registered","old":old,"new":new}).to_string(),
+                    headers: BTreeMap::from([
+                        ("topic".into(), "noded.props.changed".into()),
+                        ("broker_service".into(), "noded".into()),
+                        ("broker_origin".into(), "local".into()),
+                    ]),
+                })
+                .unwrap();
             comp.checkpoint("shell").await; // Same incoming FIFO, after this event's recovery.
-            assert_eq!(state.lock().unwrap().window_previews, expected, "registration lifecycle must preserve truthful previews: old={old}, new={new}");
+            assert_eq!(
+                state.lock().unwrap().window_previews,
+                expected,
+                "registration lifecycle must preserve truthful previews: old={old}, new={new}"
+            );
             if new == json!(["comp"]) {
-                assert_eq!(comp.count("comp.info"), before + 1, "arrival must refresh capability");
+                assert_eq!(
+                    comp.count("comp.info"),
+                    before + 1,
+                    "arrival must refresh capability"
+                );
             } else {
-                assert_eq!(comp.count("comp.info"), before, "unrelated/departure must not refresh");
+                assert_eq!(
+                    comp.count("comp.info"),
+                    before,
+                    "unrelated/departure must not refresh"
+                );
             }
         }
-        task.abort(); bridge.abort(); native_forward.abort();
+        task.abort();
+        bridge.abort();
+        native_forward.abort();
     }
 
     #[test]
@@ -1507,7 +1545,8 @@ mod idle_tests {
         assert!(!supports_window_previews(&json!({"window_previews":true})));
         let mut info = json!({"capture_window_max":{"width":512,"height":512,"in_flight":1,"interval_ms":250}});
         assert!(supports_window_previews(&info));
-        info["capture_window_max"] = json!({"width":1024,"height":768,"in_flight":2,"interval_ms":500});
+        info["capture_window_max"] =
+            json!({"width":1024,"height":768,"in_flight":2,"interval_ms":500});
         assert!(supports_window_previews(&info));
         info["capture_window_max"]["in_flight"] = json!(0);
         assert!(!supports_window_previews(&info));

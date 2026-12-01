@@ -856,9 +856,15 @@ fn thumbnail_pixels(
     let (w, h) = if width <= mw && height <= mh {
         (width, height)
     } else if u64::from(mw) * u64::from(height) <= u64::from(mh) * u64::from(width) {
-        (mw, (u64::from(height) * u64::from(mw) / u64::from(width)).max(1) as u32)
+        (
+            mw,
+            (u64::from(height) * u64::from(mw) / u64::from(width)).max(1) as u32,
+        )
     } else {
-        ((u64::from(width) * u64::from(mh) / u64::from(height)).max(1) as u32, mh)
+        (
+            (u64::from(width) * u64::from(mh) / u64::from(height)).max(1) as u32,
+            mh,
+        )
     };
     if (w, h) == (width, height) {
         return Ok((width, height, pixels));
@@ -1067,14 +1073,17 @@ mod tests {
     #[test]
     fn zero_sized_thumbnails_are_structured_refusals() {
         for (w, h) in [(0, 0), (0, 5), (5, 0)] {
-            let error = super::thumbnail_pixels(Some((64, 64)), w, h, std::borrow::Cow::Borrowed(&[]))
-                .unwrap_err();
+            let error =
+                super::thumbnail_pixels(Some((64, 64)), w, h, std::borrow::Cow::Borrowed(&[]))
+                    .unwrap_err();
             let reply = super::capture_failed(error).wire_json();
             assert_eq!(reply["error"], "capture_failed");
             assert_eq!(reply["message"], "zero-sized thumbnail source");
         }
         let pixels = vec![7; 49 * 49 * 3];
-        let (w, h, _) = super::thumbnail_pixels(Some((7, 7)), 49, 49, std::borrow::Cow::Borrowed(&pixels)).unwrap();
+        let (w, h, _) =
+            super::thumbnail_pixels(Some((7, 7)), 49, 49, std::borrow::Cow::Borrowed(&pixels))
+                .unwrap();
         assert_eq!((w, h), (7, 7), "exact integer fit");
     }
     #[test]
@@ -1088,11 +1097,13 @@ mod tests {
             "no-max bytes must pass through"
         );
         for (max, expected) in [((4, 4), (4, 2)), ((8, 1), (2, 1)), ((512, 512), (8, 4))] {
-            let (w, h, p) = super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels)).unwrap();
+            let (w, h, p) =
+                super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels)).unwrap();
             assert_eq!((w, h), expected);
             assert_eq!(p.len(), (w * h * 3) as usize);
         }
-        let (_, _, p) = super::thumbnail_pixels(Some((4, 2)), 8, 4, Cow::Borrowed(&pixels)).unwrap();
+        let (_, _, p) =
+            super::thumbnail_pixels(Some((4, 2)), 8, 4, Cow::Borrowed(&pixels)).unwrap();
         assert_eq!(&p[..3], &pixels[27..30], "sample centre of first 2x2 block");
         assert_eq!(&p[p.len() - 3..], &pixels[93..96]);
     }
