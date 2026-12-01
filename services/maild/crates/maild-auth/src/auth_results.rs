@@ -10,11 +10,52 @@
 
 use crate::types::AuthResultsHeader;
 
-pub(crate) fn correct_dmarc_none(rendered: String, result: &crate::types::DmarcResult) -> String {
+pub(crate) fn correct_dmarc_none(mut rendered: String, result: &crate::types::DmarcResult) -> String {
     if matches!(result.outcome, crate::types::DmarcOutcome::Fail { .. }) {
-        rendered.replace("\tdmarc=none ", "\tdmarc=fail ")
-    } else {
-        rendered
+        // Match the method section delimiter, not a token inside ARC's
+        // chain commentary. mail-auth's delimiter is pinned by the wire test.
+        let mut depth = 0_u32;
+        let mut quoted = false;
+        let mut escaped = false;
+        for (i, c) in rendered.bytes().enumerate() {
+            if escaped { escaped = false; continue; }
+            if c == b'\\' && (quoted || depth > 0) { escaped = true; continue; }
+            if depth > 0 {
+                if c == b'(' { depth += 1; }
+                if c == b')' { depth -= 1; }
+                continue;
+            }
+            if c == b'"' { quoted = !quoted; }
+            if quoted { continue; }
+            if c == b'(' { depth = 1; continue; }
+            if c == b';' && rendered[i..].starts_with(";\r\n\tdmarc=none ") {
+                let start = i + ";\r\n\tdmarc=".len();
+                rendered.replace_range(start..start + 4, "fail");
+                break;
+            }
+        }
+    }
+    rendered
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn correction_preserves_arc_chain_results() {
+        use crate::types::*;
+        let result = crate::mapping::map_dmarc(
+            &mail_auth::DmarcOutput::new("example.org".into()).with_record(std::sync::Arc::new({
+                use mail_auth::common::parse::TxtRecordParser;
+                mail_auth::dmarc::Dmarc::parse(b"v=DMARC1; p=reject").unwrap()
+            })),
+            "192.0.2.1".parse().unwrap(), "example.org".into(),
+        );
+        assert!(matches!(result.outcome, DmarcOutcome::Fail { .. }));
+        // ARC commentary is content, even when it contains a folded-looking
+        // DMARC token. The outer DMARC method alone is corrected.
+        let arc = ";\r\n\tarc=pass (i=1;\r\n\tdmarc=none header.from=forward.example)";
+        let raw = format!("Authentication-Results: mail.example.org{arc};\r\n\tdmarc=none header.from=example.org policy.dmarc=none{arc}\r\n");
+        assert_eq!(super::correct_dmarc_none(raw, &result), format!("Authentication-Results: mail.example.org{arc};\r\n\tdmarc=fail header.from=example.org policy.dmarc=none{arc}\r\n"));
     }
 }
 

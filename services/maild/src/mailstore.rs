@@ -1711,17 +1711,17 @@ impl SqliteMailStore {
             .map_err(Into::into)
     }
 
-    pub fn new(mds: Arc<SqliteCasMds>) -> Self {
+    pub fn new(mds: Arc<SqliteCasMds>, hostname: &str) -> Self {
+        assert!(!hostname.is_empty(), "mailstore requires an authserv-id");
         Self {
             mds,
-            authserv_id: "localhost".into(),
+            authserv_id: hostname.into(),
             delivery_results: None,
         }
     }
 
-    pub fn with_authserv_id(mut self, hostname: &str) -> Self {
-        self.authserv_id = hostname.into();
-        self
+    pub(crate) fn authserv_id(&self) -> &str {
+        &self.authserv_id
     }
 
     /// Scoped to the current verified SMTP delivery, never selected by a
@@ -1754,6 +1754,8 @@ impl SqliteMailStore {
             {
                 return Ok(blob);
             }
+            // A recipient script removing our result cannot remove provenance:
+            // restore the current delivery's canonical header before storage.
             let mut data = results.as_bytes().to_vec();
             data.extend(clean);
             return Ok(self.mds.put_blob(&data)?);

@@ -226,7 +226,7 @@ async fn create_submission(
     crate::submission_guard::admit(db, account_id, &to_addrs).await?;
     let ms = mailstore.clone();
     let hash = record.blob_hash;
-    let authserv_id = db.sieve_hostname.clone();
+    let authserv_id = mailstore.authserv_id().to_owned();
     let blob_hash = tokio::task::spawn_blocking(move || -> Result<_> {
         let bytes = ms.read_blob(hash)?;
         let bytes = crate::smtp::headers::strip_own_results(&bytes, &authserv_id).0;

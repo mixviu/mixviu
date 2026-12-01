@@ -32,8 +32,7 @@ impl Fixture {
             .await?
             .unwrap();
         let ms = Arc::new(
-            SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?))
-                .with_authserv_id("mail.example.com"),
+            SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?), "mail.example.com"),
         );
         for id in [1, 2] {
             for (name, role) in [

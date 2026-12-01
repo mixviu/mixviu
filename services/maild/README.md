@@ -48,6 +48,11 @@ configured hostname. MX delivery records the verifier's SPF, DKIM, DMARC, ARC
 and iprev results. Both remove sender-supplied Authentication-Results claiming
 that hostname before adding the trusted result; other authserv-ids are kept.
 The account pvalue is quoted and escaped unless it is a plain dot-atom address.
+Non-ASCII account values are quoted strings containing raw UTF-8, not RFC 2047
+encoded words. Only top-level Authentication-Results headers are stripped:
+a nested message/rfc822 part is message content and must never supply trusted
+authentication results. If a recipient script removes the current SMTP A-R,
+the scoped store restores that delivery's canonical result before storage.
 The same provenance boundary runs on every new visible MailStore message
 (APPEND, JMAP create/import, local queue delivery and admin submission). Only
 a scoped store for the current verified SMTP delivery may retain its freshly

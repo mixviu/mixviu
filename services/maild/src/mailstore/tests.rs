@@ -45,20 +45,24 @@ const TEST_ACCOUNT: AccountId = 1;
 fn open_mailstore() -> (TempDir, Arc<SqliteCasMds>, SqliteMailStore) {
     let d = TempDir::new().unwrap();
     let mds = Arc::new(SqliteCasMds::open(d.path()).unwrap());
-    let store = SqliteMailStore::new(Arc::clone(&mds));
+    let store = SqliteMailStore::new(Arc::clone(&mds), "mail.example.org");
     (d, mds, store)
 }
 
 #[test]
 fn every_message_insert_strips_untrusted_own_results() {
     let (_d, mds, store) = open_mailstore();
-    let store = store.with_authserv_id("mail.example.org");
     let set = provision(&store);
     let inbox = mk_container(&mds, &set, "Inbox", Some("\\Inbox"));
     let raw = b"Authentication-Results: mail.example.org; auth=pass smtp.auth=victim@example.org\r\nAuthentication-Results: peer.example.org; spf=pass\r\nFrom: a@example.org\r\n\r\nbody";
     let hash = mds.put_blob(raw).unwrap();
-    for multiple in [false, true] {
-        let id = if multiple {
+    for insertion in 0..3 {
+        let id = if insertion == 2 {
+            store.append_emails(TEST_ACCOUNT, inbox, vec![super::EmailImport {
+                blob: hash, envelope: sample_envelope(), in_reply_to: vec![],
+                flags: Flags(0), tags: Tags::new(), received_at: 0,
+            }]).unwrap()[0].0
+        } else if insertion == 1 {
             store
                 .create_with_memberships(
                     TEST_ACCOUNT,

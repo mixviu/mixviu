@@ -50,7 +50,7 @@ async fn make_fixture(
     }
     let mds_dir = tmp.path().join("mds");
     let mds = Arc::new(SqliteCasMds::open(mds_dir)?);
-    let mailstore: Arc<dyn MailStore> = Arc::new(SqliteMailStore::new(Arc::clone(&mds)));
+    let mailstore: Arc<dyn MailStore> = Arc::new(SqliteMailStore::new(Arc::clone(&mds), "mail.example.org"));
     mailstore.create_mailbox(1, "INBOX", None, attrs_for(Some("\\Inbox"), true))?;
     mailstore.create_mailbox(1, "Archive", None, attrs_for(Some("\\Archive"), true))?;
     Ok((tmp, db, mds, mailstore))

@@ -880,7 +880,7 @@ mod tests {
         let store = Arc::new(SqliteStore::new("maild", props_conn).unwrap());
 
         let mds = Arc::new(mds::SqliteCasMds::open(mds_dir.to_str().unwrap()).unwrap());
-        let mailstore = Arc::new(crate::mailstore::SqliteMailStore::new(mds));
+        let mailstore = Arc::new(crate::mailstore::SqliteMailStore::new(mds, "mail.example.org"));
 
         let mut router = PropsRouter::new("maild");
         let accounts_lock = Arc::new(OnceLock::new());
@@ -1126,7 +1126,7 @@ mod tests {
         let store = Arc::new(SqliteStore::new("maild", props_conn).unwrap());
 
         let mds = Arc::new(mds::SqliteCasMds::open(mds_dir.to_str().unwrap()).unwrap());
-        let mailstore = Arc::new(crate::mailstore::SqliteMailStore::new(mds));
+        let mailstore = Arc::new(crate::mailstore::SqliteMailStore::new(mds, "mail.example.org"));
 
         let mut router = PropsRouter::new("maild");
         let accounts_lock = Arc::new(OnceLock::new());

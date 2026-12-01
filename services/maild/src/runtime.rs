@@ -351,7 +351,7 @@ pub async fn build_runtime_with_sockets(
     // MailStore over mds.
     let mds = Arc::new(mds::SqliteCasMds::open(&cfg.mds_dir)?);
     let mailstore =
-        Arc::new(mailstore::SqliteMailStore::new(mds.clone()).with_authserv_id(&cfg.hostname));
+        Arc::new(mailstore::SqliteMailStore::new(mds.clone(), &cfg.hostname));
     tracing::info!(mds_dir = %cfg.mds_dir, "MailStore opened");
 
     let _expiry_handle = mailstore::expiry::ExpiryWorker::new(mds.clone()).spawn();

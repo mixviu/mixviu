@@ -1148,7 +1148,7 @@ mod tests {
         let store = Arc::new(SqliteStore::new("maild", props_conn).unwrap());
 
         let mds = Arc::new(mds::SqliteCasMds::open(mds_dir.to_str().unwrap()).unwrap());
-        let mailstore = Arc::new(SqliteMailStore::new(mds));
+        let mailstore = Arc::new(SqliteMailStore::new(mds, "mail.example.org"));
 
         let mut router = PropsRouter::new("maild");
         // Phase 2 wiring: account_overrides must register first so we
@@ -1413,7 +1413,7 @@ mod tests {
         let db_conn = Arc::new(Mutex::new(conn));
         let mds_dir = tempfile::tempdir().unwrap();
         let mds = Arc::new(mds::SqliteCasMds::open(mds_dir.path().to_str().unwrap()).unwrap());
-        let mailstore = Arc::new(SqliteMailStore::new(mds));
+        let mailstore = Arc::new(SqliteMailStore::new(mds, "mail.example.org"));
 
         // Minimal overrides runtime backed by an in-memory store so
         // AccountsHooks::new has something to hold. The hook short-
