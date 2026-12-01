@@ -14,14 +14,18 @@ fn completed(runtime: &mut Runtime, ready: &mpsc::Receiver<()>) -> Completion {
 fn calculator_real_handlers_scene_and_keyboard() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
     let bundle = Bundle::load(&root, &[]).unwrap();
-    assert_eq!(bundle.manifest.app_id, "mixviu.calc");
+    assert_eq!(bundle.manifest.app_id.as_deref(), Some("mixviu.calc"));
     let (tx, ready) = mpsc::channel();
     let mut runtime = Runtime::with_services(8, Arc::new(move || { let _ = tx.send(()); }), None,
         Services { timers: Some(viu::timers::Timers::default()), ..Default::default() });
     runtime.load(bundle.program).unwrap();
     let first = completed(&mut runtime, &ready);
     let source = std::fs::read_to_string(root.join("scene.mix")).unwrap();
-    let mut view = SceneView::with_model(&source, first.model.unwrap()).unwrap();
+    let initial = first.model.unwrap();
+    let mut document = scene::parse(&source).unwrap();
+    document.model = initial.clone();
+    assert!(scene::lint(&document).is_empty(), "{:?}", scene::lint(&document));
+    let mut view = SceneView::with_model(&source, initial).unwrap();
     let mut call = |command: &str, args: Value| {
         runtime.event(command.into(), args).unwrap();
         completed(&mut runtime, &ready)
@@ -60,6 +64,8 @@ fn calculator_real_handlers_scene_and_keyboard() {
         let model = call("viu.theme.changed", json!({"scheme":"studio","mode":mode})).model.unwrap();
         view.apply_model(model).unwrap();
         let ctx = egui::Context::default();
+        viu::appearance::install(&ctx);
+        viu::appearance::local_mode(&ctx, mode).unwrap();
         for _ in 0..3 {
             let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380., 520.))), ..Default::default() }, |ui| { view.show(ui); });
         }

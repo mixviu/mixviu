@@ -39,12 +39,12 @@ fn press($s,$key)
   elif $key=="±" then
     if $s.new_entry and $s.op!=nil then $s.display="0" end
     if starts_with($s.display,"-") then $s.display=substr($s.display,1) else $s.display="-"..$s.display end
-    $s.new_entry=false
+    $s.new_entry=contains($s.display,"e") or ($s.new_entry and $s.op==nil and $s.repeat_op!=nil)
   elif $key=="%" then
     $n=to_number($s.display)/100
     -- For addition/subtraction a percentage is relative to the pending lhs.
     if contains(["+","-"],$s.op) then $n=$s.lhs*$n end
-    $s.display=result_text($n);$s.new_entry=false
+    $s.display=result_text($n);$s.new_entry=contains($s.display,"e")
   elif $key=="=" then
     $op=$s.op ?? $s.repeat_op
     if $op!=nil then
@@ -63,6 +63,9 @@ fn press($s,$key)
 end
 fn expression($text)
   if type($text)!="string" or len($text)==0 or len($text)>256 then raise("INVALID_EXPRESSION","Expected 1–256 characters") end
+  $text=re_replace($text,'\s+',"")
+  $text=replace(replace(replace($text,"×","*"),"÷","/"),"−","-")
+  if not re_match($text,'^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?(?:[+*/-]-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)%?)*=?$') then raise("INVALID_EXPRESSION","Expected numbers separated by operators") end
   -- A bounded key sequence, never eval: the same immediate arithmetic as the UI.
   $s=fresh();$had_digit=false;$last=""
   for $ch in filter(split($text,""),fn($v)=$v!="")
