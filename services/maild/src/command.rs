@@ -2224,7 +2224,6 @@ fn account_selector(account: &str) -> serde_json::Value {
 /// `props/tls_identities.rs` projection-apply comments). Helper
 /// shape ≠ verb-level safety guarantee.
 async fn run_inspection_verb_cli(
-    _daemon_keyword: &'static str,
     verb: &'static str,
     body: &str,
 ) -> Result<()> {
@@ -2409,17 +2408,17 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                     Some(n) => serde_json::json!({ "top_n": n }).to_string(),
                     None => String::new(),
                 };
-                run_inspection_verb_cli("rules stats", "maild.rules.stats", &body).await?;
+                run_inspection_verb_cli("maild.rules.stats", &body).await?;
             }
             RulesAction::Reload => {
-                run_inspection_verb_cli("rules reload", "maild.rules.reload", "").await?;
+                run_inspection_verb_cli("maild.rules.reload", "").await?;
             }
         },
 
         Command::Bayesian { action } => match action {
             BayesianAction::Stats { account } => {
                 let body = account_selector(&account).to_string();
-                run_inspection_verb_cli("bayesian stats", "maild.bayesian.stats", &body).await?;
+                run_inspection_verb_cli("maild.bayesian.stats", &body).await?;
             }
             BayesianAction::Train {
                 account,
@@ -2432,7 +2431,6 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                 body["message_id"] = serde_json::json!(message_id);
                 body["class"] = serde_json::json!(class);
                 run_inspection_verb_cli(
-                    "bayesian train",
                     "maild.bayesian.train",
                     &body.to_string(),
                 )
@@ -2447,7 +2445,6 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                 body["email_id"] = serde_json::json!(email_id);
                 body["message_id"] = serde_json::json!(message_id);
                 run_inspection_verb_cli(
-                    "bayesian untrain",
                     "maild.bayesian.untrain",
                     &body.to_string(),
                 )
@@ -2466,7 +2463,7 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
             // fail-loud-and-keep; substrate projection can be
             // partially stale on storage failure) are
             // documented at the verb handler, not here.
-            run_inspection_verb_cli("tls reload", "maild.tls.reload", "").await?;
+            run_inspection_verb_cli("maild.tls.reload", "").await?;
         }
 
         Command::Queue { action } => match action {

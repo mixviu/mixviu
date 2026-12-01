@@ -2076,25 +2076,16 @@ pub async fn set(
     Ok(value)
 }
 
-/// Map a `create_from_blob` failure to a JMAP [`SetError`]. The
-/// helper threads typed prefixes (`invalidProperties:`,
-/// `blobNotFound:`, `mailbox not found:`) through `anyhow` errors so
-/// the JMAP layer can re-shape them into the corresponding
-/// `SetError.type` without re-parsing the underlying source.
+/// Property refusals carry their path through anyhow, independent of error text.
 fn classify_create_error(e: &anyhow::Error) -> serde_json::Value {
     if let Some(property) = e.downcast_ref::<InvalidEmailProperty>() {
-        return serde_json::json!({"type":"invalidProperties", "properties":[property.0]});
+        return serde_json::json!({"type":"invalidProperties", "properties":[property.0], "description":e.to_string()});
+    }
+    if let Some(content) = e.downcast_ref::<InvalidEmailContent>() {
+        return serde_json::json!({"type": "invalidProperties", "description": content.reason, "properties": [content.property]});
     }
     let msg = e.to_string();
-    if let Some(rest) = msg.strip_prefix("invalidEmail: ") {
-        return serde_json::json!({"type": "invalidProperties", "description": rest, "properties": ["blobId"]});
-    }
-    let error = if let Some(rest) = msg.strip_prefix("invalidProperties: ") {
-        SetError {
-            error_type: "invalidProperties".into(),
-            description: Some(rest.to_string()),
-        }
-    } else if let Some(rest) = msg.strip_prefix("blobNotFound: ") {
+    let error = if let Some(rest) = msg.strip_prefix("blobNotFound: ") {
         SetError {
             error_type: "blobNotFound".into(),
             description: Some(rest.to_string()),
@@ -2119,16 +2110,7 @@ fn classify_create_error(e: &anyhow::Error) -> serde_json::Value {
             description: Some(msg.clone()),
         }
     };
-    let mut value = serde_json::to_value(error).expect("SetError is serialisable");
-    if value["type"] == "invalidProperties" {
-        for property in ["blobId", "mailboxIds", "keywords", "receivedAt"] {
-            if msg.contains(property) {
-                value["properties"] = serde_json::json!([property]);
-                break;
-            }
-        }
-    }
-    value
+    serde_json::to_value(error).expect("SetError is serialisable")
 }
 
 fn classify_email_not_found(e: &anyhow::Error) -> SetError {
@@ -2228,6 +2210,18 @@ impl std::fmt::Display for InvalidEmailProperty {
 }
 impl std::error::Error for InvalidEmailProperty {}
 
+#[derive(Debug)]
+struct InvalidEmailContent {
+    property: &'static str,
+    reason: String,
+}
+impl std::fmt::Display for InvalidEmailContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalidEmail: {}", self.reason)
+    }
+}
+impl std::error::Error for InvalidEmailContent {}
+
 fn invalid_property(property: &str) -> anyhow::Error {
     InvalidEmailProperty(property.to_owned()).into()
 }
@@ -2257,8 +2251,30 @@ fn optional_header<'a>(value: Option<&'a serde_json::Value>, property: &str) -> 
     }
 }
 
+fn dot_atom(value: &str) -> bool {
+    value.split('.').all(|atom| {
+        !atom.is_empty() && atom.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)
+        })
+    })
+}
+
+/// Accept the common RFC 5322 dot-atom addr-spec, never a mailbox/list/group.
+/// Unsupported quoted/obsolete forms are refused rather than rewritten.
+fn single_addr_spec(value: &str, property: &str) -> Result<()> {
+    let (local, domain) = value.split_once('@').ok_or_else(|| invalid_property(property))?;
+    if !dot_atom(local) || !dot_atom(domain) {
+        return Err(invalid_property(property));
+    }
+    Ok(())
+}
+
 /// Compose only supported properties; refuse everything else by property name.
 fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
+    compose_body_values_with_boundary(entry, mail_builder::mime::make_boundary("_"))
+}
+
+fn compose_body_values_with_boundary(entry: &serde_json::Value, boundary: String) -> Result<Vec<u8>> {
     known_properties(
         entry,
         &[
@@ -2302,7 +2318,10 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
                             .ok_or_else(|| invalid_property(&email_property))?,
                     )
                     .map_err(|_| invalid_property(&email_property))?;
+                    single_addr_spec(email, &email_property)?;
                     let name = optional_header(a.get("name"), &format!("{prefix}/name"))?;
+                    // The tuple becomes EmailAddress: name is RFC 2047 encoded
+                    // as a phrase, never interpolated into an address string.
                     Ok((name.to_owned(), email.to_owned()))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -2316,11 +2335,15 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
         }
     }
     builder = builder.subject(optional_header(entry.get("subject"), "subject")?.to_owned());
+    let mut reply_headers = Vec::new();
     for (property, header) in [("inReplyTo", "In-Reply-To"), ("references", "References")] {
         if let Some(value) = entry.get(property).filter(|v| !v.is_null()) {
-            let ids = value
-                .as_array()
-                .ok_or_else(|| invalid_property(property))?
+            let ids = value.as_array().ok_or_else(|| invalid_property(property))?;
+            if ids.len() > crate::attachments::MAX_MESSAGE_IDS {
+                return Err(invalid_property(property));
+            }
+            let mut bytes = 0;
+            let ids = ids
                 .iter()
                 .map(|id| {
                     let id = header_value(id.as_str().ok_or_else(|| invalid_property(property))?)
@@ -2334,27 +2357,24 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
                         .ok_or_else(|| invalid_property(property))?;
                     // Support the common RFC 5322 dot-atom form; refuse exotic ids
                     // rather than letting the MIME parser rewrite them.
-                    if ![left, right].iter().all(|side| {
-                        side.split('.').all(|atom| {
-                            !atom.is_empty()
-                                && atom.bytes().all(|b| {
-                                    b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)
-                                })
-                        })
-                    }) {
+                    bytes += id.len();
+                    if !dot_atom(left) || !dot_atom(right)
+                        || id.len() > crate::attachments::MAX_MESSAGE_ID_BYTES
+                        || bytes > crate::attachments::MAX_MESSAGE_ID_LIST_BYTES {
                         return Err(invalid_property(property));
                     }
                     Ok(format!("<{inner}>"))
                 })
                 .collect::<Result<Vec<_>>>()?;
             if !ids.is_empty() {
-                builder =
-                    builder.header(header, mail_builder::headers::raw::Raw::new(ids.join(" ")));
+                // Each guarded id is at most 900 bytes. Fold only between ids;
+                // the longest physical line, including its name, is <998 bytes.
+                reply_headers.extend_from_slice(format!("{header}: {}\r\n", ids.join("\r\n ")).as_bytes());
             }
         }
     }
     let mut used_values = std::collections::HashSet::new();
-    let mut has_body = false;
+    let mut bodies = Vec::new();
     for (field, mime) in [("textBody", "text/plain"), ("htmlBody", "text/html")] {
         let Some(parts) = entry.get(field).filter(|v| !v.is_null()) else {
             continue;
@@ -2396,22 +2416,34 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
             .as_str()
             .ok_or_else(|| invalid_property(&format!("{value_prefix}/value")))?
             .to_owned();
-        builder = if field == "textBody" {
-            builder.text_body(text)
+        let body = if text.contains(&boundary) {
+            // Even a body containing the actual generated delimiter is safe.
+            let mut encoded = Vec::new();
+            mail_builder::encoders::base64::base64_encode_mime(text.as_bytes(), &mut encoded, false)?;
+            mail_builder::mime::MimePart::new(mime, String::from_utf8(encoded)?)
+                .transfer_encoding("base64")
         } else {
-            builder.html_body(text)
+            mail_builder::mime::MimePart::new(mime, text)
         };
-        has_body = true;
+        bodies.push(body);
     }
     for id in values.keys() {
         if !used_values.contains(id.as_str()) {
             return Err(invalid_property(&format!("bodyValues/{id}")));
         }
     }
-    if !has_body {
+    if bodies.is_empty() {
         return Err(invalid_property("textBody"));
     }
-    Ok(builder.write_to_vec()?)
+    builder = builder.body(if bodies.len() == 1 {
+        bodies.pop().unwrap()
+    } else {
+        mail_builder::mime::MimePart::new(
+            mail_builder::headers::content_type::ContentType::new("multipart/alternative")
+                .attribute("boundary", boundary), bodies)
+    });
+    builder.write_to(&mut reply_headers)?;
+    Ok(reply_headers)
 }
 
 /// Import requires an account-owned blob; only Email/set (reject_duplicate=false)
@@ -2426,16 +2458,20 @@ async fn create_from_blob(
     use mail_parser::MessageParser;
 
     let blob_id_str = entry.get("blobId").and_then(|v| v.as_str());
-    if entry.get("blobId").is_some() && entry.get("bodyValues").is_some() {
-        anyhow::bail!("invalidProperties: blobId and bodyValues are mutually exclusive");
+    if entry.get("blobId").is_some() {
+        for property in ["bodyValues", "textBody", "htmlBody", "bodyStructure"] {
+            if entry.get(property).is_some() {
+                return Err(invalid_property(property));
+            }
+        }
     }
     if entry.get("blobId").is_some() && blob_id_str.is_none() {
-        anyhow::bail!("invalidProperties: blobId must be an Id");
+        return Err(invalid_property("blobId"));
     }
     let mailbox_ids_obj = entry
         .get("mailboxIds")
         .and_then(|v| v.as_object())
-        .ok_or_else(|| anyhow::anyhow!("invalidProperties: mailboxIds is required"))?;
+        .ok_or_else(|| invalid_property("mailboxIds"))?;
     // Strict: every key must parse as a UUID and every value must be
     // `true` (RFC 8621 §4.6 — Set-style id-keyed maps). A malformed
     // entry rejects the whole create rather than silently dropping
@@ -2444,22 +2480,18 @@ async fn create_from_blob(
     let mut mailbox_ids: Vec<ContainerId> = Vec::with_capacity(mailbox_ids_obj.len());
     for (k, val) in mailbox_ids_obj {
         if val.as_bool() != Some(true) {
-            return Err(anyhow::anyhow!(
-                "invalidProperties: mailboxIds entry {k} must map to true"
-            ));
+            return Err(invalid_property("mailboxIds"));
         }
         let uuid = k
             .parse::<Uuid>()
-            .map_err(|_| anyhow::anyhow!("invalidProperties: Invalid mailboxIds entry: {k}"))?;
+            .map_err(|_| invalid_property("mailboxIds"))?;
         if mailbox_ids.contains(&ContainerId(uuid)) {
-            anyhow::bail!("invalidProperties: mailboxIds contains a duplicate mailbox");
+            return Err(invalid_property("mailboxIds"));
         }
         mailbox_ids.push(ContainerId(uuid));
     }
     if mailbox_ids.is_empty() {
-        return Err(anyhow::anyhow!(
-            "invalidProperties: mailboxIds must contain at least one valid mailbox ID"
-        ));
+        return Err(invalid_property("mailboxIds"));
     }
 
     let ms = mailstore.clone();
@@ -2468,7 +2500,7 @@ async fn create_from_blob(
         .iter()
         .any(|id| !known.iter().any(|m| m.id == *id))
     {
-        anyhow::bail!("invalidProperties: mailboxIds contains an unknown mailbox");
+        return Err(invalid_property("mailboxIds"));
     }
     let (blob_data, alias_hash) = if blob_id_str.is_none() && !reject_duplicate {
         (compose_body_values(entry)?, None)
@@ -2483,10 +2515,10 @@ async fn create_from_blob(
         )
     } else {
         let blob_id_str =
-            blob_id_str.ok_or_else(|| anyhow::anyhow!("invalidProperties: blobId is required"))?;
+            blob_id_str.ok_or_else(|| invalid_property("blobId"))?;
         let blob_id = blob_id_str
             .parse::<Uuid>()
-            .map_err(|_| anyhow::anyhow!("invalidProperties: Invalid blobId"))?;
+            .map_err(|_| invalid_property("blobId"))?;
         use crate::mailstore::{BlobId, BlobRefLookup};
         let ms = mailstore.clone();
         let lookup = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -2508,16 +2540,20 @@ async fn create_from_blob(
             _ => anyhow::bail!("blobNotFound: {blob_id}"),
         }
     };
+    let content_property = if blob_id_str.is_some() { "blobId" } else { "bodyValues" };
     let entry = entry.clone();
     let (blob_data, envelope, in_reply_to, initial_keywords, initial_tags, received_at) =
         tokio::task::spawn_blocking(move || -> Result<_> {
+            let invalid_content = |reason: String| anyhow::Error::new(InvalidEmailContent {
+                property: content_property, reason,
+            });
             crate::attachments::structure_preflight(&blob_data)
-                .map_err(|e| anyhow::anyhow!("invalidEmail: {e}"))?;
+                .map_err(|e| invalid_content(e.to_string()))?;
             let parser = MessageParser::default();
             let message =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.parse(&blob_data)))
-                    .map_err(|_| anyhow::anyhow!("invalidEmail: MIME parser rejected the message"))?
-                    .ok_or_else(|| anyhow::anyhow!("invalidEmail: Failed to parse MIME message"))?;
+                    .map_err(|_| invalid_content("MIME parser rejected the message".into()))?
+                    .ok_or_else(|| invalid_content("Failed to parse MIME message".into()))?;
             let envelope = build_envelope(&message);
             let in_reply_to = extract_in_reply_to(&message);
 
@@ -2530,18 +2566,14 @@ async fn create_from_blob(
             let (initial_keywords, initial_tags) = match entry.get("keywords") {
                 None => (Flags(0), Tags::new()),
                 Some(v) => {
-                    let obj = v.as_object().ok_or_else(|| {
-                        anyhow::anyhow!("invalidProperties: keywords must be an object")
-                    })?;
-                    for (k, val) in obj {
+                    let obj = v.as_object().ok_or_else(|| invalid_property("keywords"))?;
+                    for val in obj.values() {
                         if val.as_bool() != Some(true) {
-                            return Err(anyhow::anyhow!(
-                                "invalidProperties: keywords entry {k} must map to true"
-                            ));
+                            return Err(invalid_property("keywords"));
                         }
                     }
                     keywords_json_to_flags_and_tags(v)
-                        .map_err(|e| anyhow::anyhow!("invalidProperties: {e}"))?
+                        .map_err(|e| invalid_property("keywords").context(e.to_string()))?
                 }
             };
 
@@ -2549,10 +2581,10 @@ async fn create_from_blob(
                 Some(v) => {
                     let valid = v.as_str().is_some_and(|s| s.ends_with('Z'));
                     if !valid {
-                        anyhow::bail!("invalidProperties: receivedAt must be a UTCDate");
+                        return Err(invalid_property("receivedAt"));
                     }
                     parse_utcdate_ms(v, "receivedAt")
-                        .map_err(|e| anyhow::anyhow!("invalidProperties: receivedAt: {e}"))?
+                        .map_err(|e| invalid_property("receivedAt").context(e.to_string()))?
                 }
                 None => message
                     .received()
@@ -2701,15 +2733,8 @@ pub async fn import(
                         value["type"] = "serverFail".into();
                         value["description"] = "Email storage operation failed".into();
                     }
-                    if value["type"] == "invalidProperties" {
-                        for property in ["blobId", "mailboxIds", "keywords", "receivedAt"] {
-                            if msg.contains(property)
-                                || (property == "blobId" && msg.starts_with("blobNotFound:"))
-                            {
-                                value["properties"] = serde_json::json!([property]);
-                                break;
-                            }
-                        }
+                    if msg.starts_with("blobNotFound:") {
+                        value["properties"] = serde_json::json!(["blobId"]);
                     }
                     value
                 };
@@ -3050,11 +3075,9 @@ mod tests {
                 .unwrap()
                 .insert(key.to_owned(), value);
             let error = compose_body_values(&bad).unwrap_err();
-            assert_eq!(
-                classify_create_error(&error),
-                serde_json::json!({"type":"invalidProperties","properties":[property]}),
-                "{pointer}: {error}"
-            );
+            let refusal = classify_create_error(&error);
+            assert_eq!(refusal["type"], "invalidProperties", "{pointer}: {error}");
+            assert_eq!(refusal["properties"], serde_json::json!([property]), "{pointer}: {error}");
         }
         let mut bad = entry.clone();
         bad["textBody"][0].as_object_mut().unwrap().remove("type");
@@ -3070,19 +3093,73 @@ mod tests {
 
     #[test]
     fn body_values_multipart_boundary_lookalikes_remain_body_text() {
-        let text =
-            "before\r\n--boundary\r\nContent-Type: text/html\r\n\r\nfake\r\n--boundary--\r\nafter";
-        let html = "<p>before</p>\r\n--boundary--\r\n<p>after</p>";
+        use mail_parser::MimeHeaders;
+        let boundary = mail_builder::mime::make_boundary("_");
+        let text = format!("before\r\n--{boundary}\r\nContent-Type: text/html\r\n\r\nfake\r\n--{boundary}--\r\nafter");
+        let html = format!("<p>before</p>\r\n--{boundary}--\r\n<p>after</p>");
         let mut entry = body_value_entry();
         entry["bodyValues"]["p"]["value"] = serde_json::json!(text);
         entry["htmlBody"] = serde_json::json!([{"partId":"h","type":"TEXT/HTML"}]);
         entry["bodyValues"]["h"] = serde_json::json!({"value":html});
-        let bytes = compose_body_values(&entry).unwrap();
+        // Pin the very boundary generated for this message, not a lookalike.
+        let bytes = compose_body_values_with_boundary(&entry, boundary.clone()).unwrap();
         let message = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+        assert_eq!(message.content_type().unwrap().attribute("boundary"), Some(boundary.as_str()));
         assert_eq!(message.text_body.len(), 1);
         assert_eq!(message.html_body.len(), 1);
-        assert!(message.body_text(0).unwrap().contains(text));
-        assert!(message.body_html(0).unwrap().contains(html));
+        assert!(message.body_text(0).unwrap().contains(text.as_str()));
+        assert!(message.body_html(0).unwrap().contains(html.as_str()));
+    }
+
+    #[test]
+    fn body_values_require_single_addr_spec_and_encode_name_as_phrase() {
+        for field in ["from", "to", "cc", "bcc", "replyTo"] {
+            for email in ["alice@example.com, bob@example.com", "Alice <alice@example.com>",
+                "group:alice@example.com;", "", "a@@example.com", "@example.com", "alice@", "alice example@example.com"] {
+                let mut entry = body_value_entry();
+                entry[field] = serde_json::json!([{"email":email}]);
+                let result = compose_body_values(&entry);
+                if let Ok(bytes) = &result {
+                    let message = mail_parser::MessageParser::default().parse(bytes).unwrap();
+                    panic!("single addr-spec must be refused: {field} {email:?}; parsed senders: {:?}", message.from());
+                }
+                let refusal = classify_create_error(&result.unwrap_err());
+                assert_eq!(refusal["type"], "invalidProperties");
+                assert_eq!(refusal["properties"], serde_json::json!([format!("{field}/0/email")]));
+            }
+        }
+        let mut entry = body_value_entry();
+        let name = "Alice, Bob <other@example.com>:; café";
+        entry["from"][0]["name"] = serde_json::json!(name);
+        let bytes = compose_body_values(&entry).unwrap();
+        let message = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+        let from = message.from().unwrap().first().unwrap();
+        assert_eq!(from.name(), Some(name));
+        assert_eq!(from.address(), Some("alice@example.com"));
+        assert_eq!(message.from().unwrap().iter().count(), 1);
+    }
+
+    #[test]
+    fn body_values_message_id_budgets_and_folding() {
+        use crate::attachments::{MAX_MESSAGE_IDS, MAX_MESSAGE_ID_BYTES};
+        for property in ["inReplyTo", "references"] {
+            let mut entry = body_value_entry();
+            for ids in [vec!["<a@example.com>".to_owned(); MAX_MESSAGE_IDS + 1],
+                vec![format!("<{}@example.com>", "a".repeat(MAX_MESSAGE_ID_BYTES))],
+                vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS]] {
+                entry[property] = serde_json::json!(ids);
+                let refusal = classify_create_error(&compose_body_values(&entry).unwrap_err());
+                assert_eq!(refusal["properties"], serde_json::json!([property]));
+            }
+            let ids: Vec<_> = (0..10).map(|n| format!("<{}-{n}@example.com>", "a".repeat(880))).collect();
+            entry[property] = serde_json::json!(ids);
+            let bytes = compose_body_values(&entry).unwrap();
+            let wire = std::str::from_utf8(&bytes).unwrap();
+            assert!(wire.contains("\r\n <"));
+            assert!(wire.split("\r\n").all(|line| line.len() <= 998));
+            let inspection = crate::attachments::inspect(&bytes, None, false).unwrap();
+            assert_eq!(if property == "references" { inspection.references } else { inspection.in_reply_to }, ids);
+        }
     }
 
     #[test]
