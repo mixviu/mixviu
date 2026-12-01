@@ -90,3 +90,5 @@ duplicate NDR on retry.
 The recipient-domain migration streams one initial pending-receipt scan inside
 the same transaction as its completion marker. Subsequent startups skip that
 scan. The supporting eligibility index is created after the initial backfill.
+
+Permanent recipient failures commit terminal results and separate smtp_ndr_intent rows in one transaction before generating notifications. Notification retries survive queue retirement and never re-attempt the original delivery. Intents are retained indefinitely, including attempts and the last error; after three failed attempts done=1 records exhaustion for operators. A crash after sending but before committing the intent result may duplicate an NDR. Domain snapshot list errors select only local-account targets and invalid recipients; snapshot-dependent recipients stay held without consuming attempts.

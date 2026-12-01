@@ -245,17 +245,22 @@ impl Db {
             if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN ndr_failures INTEGER NOT NULL DEFAULT 0", [])
                 && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_ndr_intent (id INTEGER PRIMARY KEY,queue_id INTEGER NOT NULL,recipient TEXT NOT NULL,from_addr TEXT NOT NULL,error TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,last_error TEXT,next_retry TEXT NOT NULL DEFAULT (datetime('now')),UNIQUE(queue_id,recipient)); CREATE INDEX IF NOT EXISTS idx_ndr_ready ON smtp_ndr_intent(done,next_retry)")?;
             let tx = conn.transaction()?;
             let migrated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue_migrations WHERE name='pending_domains_v2')",[],|r|r.get(0))?;
             if !migrated {
             // One startup scan, streamed within the marker transaction. The
             // eligibility index below serves later passes, not this backfill.
-            let mut stmt = tx.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE status IN ('queued','deferred')")?;
-            let recipients = stmt.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?;
-            for row in recipients {
-                let (id,recipient) = row?;
+            let mut after = 0i64;
+            loop {
+            let recipients = tx.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE rowid>?1 AND status IN ('queued','deferred') ORDER BY rowid LIMIT 256")?
+                .query_map([after],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            if recipients.is_empty() { break; }
+            for (id,recipient) in recipients {
+                after=id;
                 let domain = crate::smtp::queue::recipient_domain(&recipient);
                 tx.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",rusqlite::params![id,domain])?;
+            }
             }
             tx.execute("INSERT INTO smtp_queue_migrations(name) VALUES('pending_domains_v2')",[])?;
             }

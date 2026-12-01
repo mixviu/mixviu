@@ -11,6 +11,15 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> anyhow::Result<()> {
+    recovery_with_snapshot_failure(false).await
+}
+
+#[tokio::test]
+async fn list_failure_still_delivers_local_account() -> anyhow::Result<()> {
+    recovery_with_snapshot_failure(true).await
+}
+
+async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
     use mds::Mds;
     let tmp = tempfile::tempdir()?;
     let cfg = Config {
@@ -95,6 +104,9 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
     {
         let conn = db.conn.lock().unwrap();
         assert_eq!(conn.execute("UPDATE __props_values SET value_json=json_set(value_json,'$.role',false) WHERE namespace='domains' AND key='broken.example.org'",[])?,1);
+        if fail_list {
+            conn.execute("UPDATE __props_values SET value_json='invalid-json' WHERE namespace='domains' AND key='broken.example.org'",[])?;
+        }
         conn.execute(
             "UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1",
             [bad],
@@ -105,7 +117,7 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
     let mixed = queue::enqueue_submission(
         &db.conn,
         "",
-        &["alice@example.org".into(), "remote@example.net".into()],
+        &["alice@example.org".into(), "second@example.org".into(), "remote@example.net".into()],
         mixed_hash,
         uuid::Uuid::new_v4(),
     )
@@ -116,7 +128,7 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
             "UPDATE smtp_queue SET local_account_id=?2 WHERE id=?1",
             rusqlite::params![mixed, account],
         )?;
-        conn.execute("UPDATE smtp_delivery SET target='alice@example.org' WHERE queue_id=?1 AND recipient='alice@example.org'",[mixed])?;
+        conn.execute("UPDATE smtp_delivery SET target='alice@example.org' WHERE queue_id=?1 AND recipient IN ('alice@example.org','second@example.org')",[mixed])?;
     }
     tokio::time::timeout(Duration::from_secs(45),async {
         loop {
@@ -125,7 +137,7 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await.expect("mixed local success must run through process_queue")?;
-    assert!(
+    if !fail_list { assert!(
         !queue::list(&db.conn, 100)
             .await?
             .iter()
@@ -145,7 +157,7 @@ async fn remote_off_recovers_terminal_payload_and_preserves_mixed_success() -> a
             |r| r.get::<_, bool>(0)
         )?,
         "corrupt domain must defer its own row without aborting local delivery"
-    );
+    ); }
     assert_eq!(
         queue::pending(&db.conn, mixed).await?,
         vec!["remote@example.net"],
@@ -258,6 +270,7 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
         "remote switch must hold without consuming attempts"
     );
     assert!(rows[0].last_error.is_none());
+    assert!(queue::fetch_ready_for_delivery(&db.conn,50,Some(vec![])).await?.is_empty(),"held remote rows must be excluded from selection");
     assert!(
         rows.iter()
             .all(|row| row.attempts == 0 && row.last_error.is_none())

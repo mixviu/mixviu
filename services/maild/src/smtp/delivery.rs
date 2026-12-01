@@ -374,6 +374,9 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
     if let Err(error) = queue::cleanup_cancelled(&state.db, &state.mailstore).await {
         tracing::error!(%error, "Cancelled payload cleanup pending; continuing delivery");
     }
+    if let Err(error)=queue::retry_ndrs(&state.db.conn,|ndr| async move { generate_bounce(state,&ndr.from,&[ndr.recipient],&ndr.error).await }).await {
+        tracing::error!(%error,"NDR retry pass failed; continuing delivery");
+    }
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
     let local_domains = if state.config.remote_delivery {
         None
@@ -382,9 +385,9 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
             .domains_runtime
             .store()
             .list(&props::domains::namespace_name())
-            .await?;
+            .await;
         let mut domains = Vec::new();
-        for record in snapshot.value {
+        for record in domain_snapshot(snapshot) {
             match props::domains::view(&record) {
                 Ok(view) if view.role == "authoritative" => domains.push(record.key.key),
                 Ok(_) => {}
@@ -472,7 +475,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         }
         // Hold outbound rows without consuming attempts while the switch is off.
         if !state.config.remote_delivery {
-            let mut deferred = false;
             // Ownership refusal is local work, including envelopes that also
             // contain remote recipients. Never open an SMTP connection here.
             for recipient in queue::pending(&state.db.conn, entry.id).await? {
@@ -487,7 +489,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                         )
                         .await?
                         {
-                            deferred = true;
                             continue;
                         }
                         queue::recipient_result(
@@ -501,14 +502,13 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                     }
                     Err(error) => {
                         tracing::warn!(queue_id=entry.id,%error,"Domain policy unavailable; holding row");
-                        deferred = true;
                     }
                     Ok(()) => {}
                 }
             }
             if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
                 queue::mark_delivered(&state.db.conn, entry.id).await?;
-            } else if deferred {
+            } else {
                 queue::defer_held(&state.db.conn, entry.id, "Domain policy or NDR unavailable")
                     .await?;
             }
@@ -714,7 +714,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             &e.to_string(),
                         )
                         .await?;
-                        deferred = true;
                     }
                 }
             }
@@ -737,10 +736,13 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         }
     }
 
+    if let Err(error)=queue::retry_ndrs(&state.db.conn,|ndr| async move { generate_bounce(state,&ndr.from,&[ndr.recipient],&ndr.error).await }).await {
+        tracing::error!(%error,"NDR retry pass failed; continuing delivery");
+    }
     Ok(delivered)
 }
 
-/// Retry notification failures at most three times, then make the original
+/// Persist notification work independently of the original
 /// recipient terminal and log the undeliverable NDR for operator attention.
 async fn notify_failure(
     state: &SmtpState,
@@ -748,13 +750,14 @@ async fn notify_failure(
     to: &[String],
     error: &str,
 ) -> Result<bool> {
-    match generate_bounce(state, &entry.from_addr, to, error).await {
-        Ok(()) => Ok(true),
-        Err(failure) => {
-            let exhausted = queue::ndr_failed(&state.db.conn, entry.id, to).await?;
-            tracing::error!(queue_id=entry.id,recipients=?to,%failure,exhausted,"NDR generation failed");
-            Ok(exhausted)
-        }
+    queue::fail_with_ndr(&state.db.conn,entry.id,&entry.from_addr,to,error).await?;
+    Ok(true)
+}
+
+fn domain_snapshot(snapshot: std::result::Result<::props::store::Snapshot<Vec<::props::record::Record>>, StoreError>) -> Vec<::props::record::Record> {
+    match snapshot {
+        Ok(snapshot)=>snapshot.value,
+        Err(error)=>{ tracing::error!(%error,"Domain list unavailable; selecting only local targets and invalid recipients"); Vec::new() }
     }
 }
 
@@ -1821,7 +1824,7 @@ mod effective_host_tests {
     #[tokio::test]
     async fn lane_c_literal_authority_registration_refused() {
         let rt = build_runtime();
-        let literal = "[192.0.2.1]";
+        for literal in ["[192.0.2.1]", "[::1]", "example.org."] {
         let result = rt
             .set(
                 RecordKey::collection(crate::props::domains::namespace_name(), literal),
@@ -1839,6 +1842,7 @@ mod effective_host_tests {
             result.is_err(),
             "IP-literal authoritative registration must be refused"
         );
+        }
     }
 
     #[tokio::test]
