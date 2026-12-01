@@ -1,31 +1,57 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Protocol injection is revoke-only, never deliberate panel authority.
-use std::any::Any;
-use smithay::reexports::{wayland_server::{Client, DisplayHandle, Resource}, wayland_protocols_misc::{
-    zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1,
-    zwp_input_method_v2::server::zwp_input_method_v2,
-}};
-use smithay::wayland::{PreRequest, RequestInterposer};
 use crate::{state::Dispatch, wire::trait_::surface_event::SurfaceEvent};
+use smithay::reexports::{
+    wayland_protocols_misc::{
+        zwp_input_method_v2::server::zwp_input_method_v2,
+        zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1,
+    },
+    wayland_server::{Client, DisplayHandle, Resource},
+};
+use smithay::wayland::{PreRequest, RequestInterposer};
+use std::any::Any;
 
 fn injects_input(request: &dyn Any) -> bool {
-    request.downcast_ref::<zwp_virtual_keyboard_v1::Request>().is_some_and(|r|
-        matches!(r, zwp_virtual_keyboard_v1::Request::Key { .. } | zwp_virtual_keyboard_v1::Request::Modifiers { .. }))
-    || request.downcast_ref::<zwp_input_method_v2::Request>().is_some_and(|r|
-        matches!(r, zwp_input_method_v2::Request::CommitString { .. }
-            | zwp_input_method_v2::Request::SetPreeditString { .. }
-            | zwp_input_method_v2::Request::DeleteSurroundingText { .. }
-            | zwp_input_method_v2::Request::Commit { .. }))
+    request
+        .downcast_ref::<zwp_virtual_keyboard_v1::Request>()
+        .is_some_and(|r| {
+            matches!(
+                r,
+                zwp_virtual_keyboard_v1::Request::Key { .. }
+                    | zwp_virtual_keyboard_v1::Request::Modifiers { .. }
+            )
+        })
+        || request
+            .downcast_ref::<zwp_input_method_v2::Request>()
+            .is_some_and(|r| {
+                matches!(
+                    r,
+                    zwp_input_method_v2::Request::CommitString { .. }
+                        | zwp_input_method_v2::Request::SetPreeditString { .. }
+                        | zwp_input_method_v2::Request::DeleteSurroundingText { .. }
+                        | zwp_input_method_v2::Request::Commit { .. }
+                )
+            })
 }
 
 impl RequestInterposer for Dispatch {
-    fn pre_request<I>(&mut self, _client: &Client, _resource: &I, request: &I::Request,
-        _display: &DisplayHandle) -> PreRequest
-    where I: Resource + 'static, I::Request: 'static {
+    fn pre_request<I>(
+        &mut self,
+        _client: &Client,
+        _resource: &I,
+        request: &I::Request,
+        _display: &DisplayHandle,
+    ) -> PreRequest
+    where
+        I: Resource + 'static,
+        I::Request: 'static,
+    {
         if injects_input(request) {
             // Ordered with all other protocol events, before Smithay forwards
             // keys/text. No Scope: this cannot mint panel authority.
-            self.surface_events.push(SurfaceEvent::InputRouted(smithay::utils::SERIAL_COUNTER.next_serial()));
+            self.surface_events.push(SurfaceEvent::InputRouted(
+                smithay::utils::SERIAL_COUNTER.next_serial(),
+            ));
         }
         PreRequest::Continue
     }
@@ -33,9 +59,24 @@ impl RequestInterposer for Dispatch {
 
 #[test]
 fn virtual_and_ime_injection_is_revoke_only() {
-    assert!(injects_input(&zwp_virtual_keyboard_v1::Request::Key { time: 1, key: 30, state: 1 }));
-    assert!(injects_input(&zwp_virtual_keyboard_v1::Request::Modifiers { mods_depressed: 0, mods_latched: 0, mods_locked: 0, group: 0 }));
-    assert!(injects_input(&zwp_input_method_v2::Request::CommitString { text: "a".into() }));
-    assert!(injects_input(&zwp_input_method_v2::Request::Commit { serial: 1 }));
+    assert!(injects_input(&zwp_virtual_keyboard_v1::Request::Key {
+        time: 1,
+        key: 30,
+        state: 1
+    }));
+    assert!(injects_input(
+        &zwp_virtual_keyboard_v1::Request::Modifiers {
+            mods_depressed: 0,
+            mods_latched: 0,
+            mods_locked: 0,
+            group: 0
+        }
+    ));
+    assert!(injects_input(&zwp_input_method_v2::Request::CommitString {
+        text: "a".into()
+    }));
+    assert!(injects_input(&zwp_input_method_v2::Request::Commit {
+        serial: 1
+    }));
     assert!(!injects_input(&zwp_virtual_keyboard_v1::Request::Destroy));
 }

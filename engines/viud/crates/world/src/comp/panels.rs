@@ -120,6 +120,11 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
     comp.panels.input_authority.remove(&id);
 }
 
+/// Protocol injection is revoke-only even if drained inside synthetic cleanup.
+pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
+    note_latest(&mut comp.panels, None, serial);
+}
+
 /// UI or grabs may consume an event before client forwarding. Treat it as
 /// elsewhere until confirmed delivery replaces this marker with the recipient.
 pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {

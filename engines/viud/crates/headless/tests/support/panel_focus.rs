@@ -95,7 +95,7 @@ fn physical_input(
     loop {
         // comp.windows.list deliberately hides windows while locked. The
         // owned fixture observes its applied marker through compositor truth.
-        let row = if command == b'K' {
+        let row = if matches!(command, b'K' | b'R') {
             let truth = bus.call("viud.truth", json!({}));
             truth["windows"]
                 .as_array()
@@ -267,6 +267,29 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         true,
         "lock lost panel return"
     );
+
+    // A complete unguarded P -> W -> P queue must replace the stale return.
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    physical_input(&bus, &process, b'O', &mut [&mut prior, &mut top, &mut owner]);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(bus.window_for("focus-top", &mut [&mut prior, &mut top, &mut owner])["focused"], true, "roundtrip retained stale saved return");
+    bus.call("comp.window.focus", place_args(&prior_row, json!({"raise":false})));
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    let locked_release = owner.lock_session();
+    pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
+    assert_eq!(physical_input(&bus, &process, b'R', &mut [&mut prior, &mut top, &mut owner]), "physical-input-R", "guarded release retained authority");
+    locked_release.unlock_and_destroy();
+    owner.pump();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"] != true {
+        assert!(Instant::now() < deadline, "guarded release restore was not serviced");
+        pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
+    }
+    reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
 
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 0);

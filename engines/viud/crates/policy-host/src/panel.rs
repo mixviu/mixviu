@@ -49,6 +49,8 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
+    // Protocol injections preceding this RPC must revoke before arbitration.
+    lp.flush_surface_events();
     if world::comp::session_lock::active(lp)
         && !(request.keyboard && request.acquire == Some(false))
     {
@@ -331,7 +333,9 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 .values()
                 .any(|panel| panel.id == Some(to))
         {
-            let Some(record) = lp.inner.comp.registry.get(to) else { continue; };
+            let Some(record) = lp.inner.comp.registry.get(to) else {
+                continue;
+            };
             let generation = record.generation();
             remember_click(
                 &mut lp.inner.comp.panels.keyboard_returns,
@@ -550,15 +554,25 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
 
 fn keyboard_guarded(lp: &Loop) -> bool {
     use smithay::wayland::input_method::InputMethodSeat as _;
-    world::comp::session_lock::active(lp) || world::comp::latch::active(lp)
-        || lp.state.seat.seat.get_keyboard().is_none_or(|k| k.is_grabbed())
+    world::comp::session_lock::active(lp)
+        || world::comp::latch::active(lp)
+        || lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_none_or(|k| k.is_grabbed())
         || lp.state.seat.seat.input_method().keyboard_grabbed()
 }
 
 fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
     lp.inner.comp.panels.released_returns.remove(&id);
-    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else { return; };
-    let Some(surface) = surface_of(lp, id) else { return; };
+    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
+        return;
+    };
+    let Some(surface) = surface_of(lp, id) else {
+        return;
+    };
     if keyboard.current_focus().as_ref() == Some(&surface) {
         restore_keyboard(lp, id);
     } else if let Some((_, prior)) = lp.inner.comp.panels.keyboard_returns.remove(&id)
@@ -574,7 +588,9 @@ fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
             .values()
             .any(|panel| panel.id == Some(current))
     {
-        let Some(record) = lp.inner.comp.registry.get(current) else { return; };
+        let Some(record) = lp.inner.comp.registry.get(current) else {
+            return;
+        };
         let generation = record.generation();
         handoff_return(
             &mut lp.inner.comp.panels.keyboard_returns,

@@ -109,7 +109,7 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
                     time: event.time_msec(),
                 },
             );
-                    if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
+            if keyboard.and_then(|keyboard| keyboard.current_focus()) != before {
                 _loop.state.note_keyboard_focus(serial);
             }
             pointer.frame(&mut _loop.state);

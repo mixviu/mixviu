@@ -357,8 +357,10 @@ fn input_event<I: InputBackend>(
         );
     }
     if forward {
-        if !keyboard.is_grabbed() && !_loop.state.seat.seat.input_method().keyboard_grabbed()
-            && let Some(surface) = keyboard.current_focus() {
+        if !keyboard.is_grabbed()
+            && !_loop.state.seat.seat.input_method().keyboard_grabbed()
+            && let Some(surface) = keyboard.current_focus()
+        {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
         keyboard.input_forward(
@@ -448,8 +450,10 @@ fn inject_key_event(
             time,
             mods_changed,
         );
-        if !keyboard.is_grabbed() && !_loop.state.seat.seat.input_method().keyboard_grabbed()
-            && let Some(surface) = keyboard.current_focus() {
+        if !keyboard.is_grabbed()
+            && !_loop.state.seat.seat.input_method().keyboard_grabbed()
+            && let Some(surface) = keyboard.current_focus()
+        {
             world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
         }
     }
