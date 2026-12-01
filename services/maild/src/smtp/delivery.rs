@@ -368,8 +368,14 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
 async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<usize> {
     queue::cleanup_cancelled(&state.db, &state.mailstore).await?;
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
-    let local_domains = if state.config.remote_delivery { None } else {
-        let snapshot = state.domains_runtime.store().list(&props::domains::namespace_name()).await?;
+    let local_domains = if state.config.remote_delivery {
+        None
+    } else {
+        let snapshot = state
+            .domains_runtime
+            .store()
+            .list(&props::domains::namespace_name())
+            .await?;
         let mut domains = Vec::new();
         for record in snapshot.value {
             if props::domains::view(&record)?.role == "authoritative" {
@@ -451,11 +457,19 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
             // Ownership refusal is local work, including envelopes that also
             // contain remote recipients. Never open an SMTP connection here.
             for recipient in queue::pending(&state.db.conn, entry.id).await? {
-                let domain = recipient.rsplit_once('@').map(|(_,d)| d).unwrap_or("");
+                let domain = recipient.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
                 match outbound_policy(&state.domains_runtime, true, domain).await {
                     Err(error) if is_permanent(&error) => {
-                        queue::recipient_result(&state.db.conn, entry.id, &recipient, "bounced", &error.to_string()).await?;
-                        generate_bounce(state, &entry.from_addr, &[recipient], &error.to_string()).await?;
+                        queue::recipient_result(
+                            &state.db.conn,
+                            entry.id,
+                            &recipient,
+                            "bounced",
+                            &error.to_string(),
+                        )
+                        .await?;
+                        generate_bounce(state, &entry.from_addr, &[recipient], &error.to_string())
+                            .await?;
                     }
                     Err(error) => return Err(error),
                     Ok(()) => {}
@@ -1710,7 +1724,9 @@ mod effective_host_tests {
         assert!(error.to_string().contains("550 5.1.1"));
         outbound_policy(&rt, true, "example.net").await.unwrap();
         // Recipient ownership is exact; a child can have a delegated MX.
-        outbound_policy(&rt, true, "child.example.org").await.unwrap();
+        outbound_policy(&rt, true, "child.example.org")
+            .await
+            .unwrap();
         let error = outbound_policy(&rt, false, "example.net")
             .await
             .expect_err("remote delivery switch must refuse outbound delivery");

@@ -151,26 +151,43 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
         )
         .await?;
     built.accounts_runtime().set(
-        RecordKey::collection(maild::props::accounts::namespace_name(), "sender@example.org"),
-        serde_json::from_value(serde_json::json!({"email":"sender@example.org","password":bcrypt::hash("test-password",4)?,"spam_enabled":false}))?,
+        RecordKey::collection(maild::props::accounts::namespace_name(), "alice@example.org"),
+        serde_json::from_value(serde_json::json!({"email":"alice@example.org","password":bcrypt::hash("test-password",4)?,"spam_enabled":false}))?,
         SetOpts { expected_version: Some(Version::zero()), merge: MergeMode::Replace, actor: Actor::service("queue-test")?, cause: None, ts_ms: 0 },
     ).await?;
-    let sender = maild::db::account::get_by_email(&built.app_state.db.conn,"sender@example.org").await?.unwrap().id;
+    let sender = maild::db::account::get_by_email(&built.app_state.db.conn, "alice@example.org")
+        .await?
+        .unwrap()
+        .id;
     let hash = built
         .app_state
         .mailstore
         .put_blob(b"From: sender@example.net\r\n\r\nbody")?;
     let id = queue::enqueue_submission(
         &built.app_state.db.conn,
-        "sender@example.org",
+        "alice@example.org",
         &["unknown@example.org".into()],
         hash,
         uuid::Uuid::new_v4(),
     )
     .await?;
     let held = if !remote_delivery {
-        Some(queue::enqueue_submission(&built.app_state.db.conn,"",&["remote@example.net".into(),"remote@child.example.org".into()],hash,uuid::Uuid::new_v4()).await?)
-    } else { None };
+        Some(
+            queue::enqueue_submission(
+                &built.app_state.db.conn,
+                "",
+                &[
+                    "remote@example.net".into(),
+                    "remote@child.example.org".into(),
+                ],
+                hash,
+                uuid::Uuid::new_v4(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let outcome = async {
         loop {
             let result: (String, Option<String>) =
@@ -182,8 +199,14 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
             if result.0 == "bounced" {
                 assert!(result.1.unwrap().contains("550 5.1.1"));
                 let ms = &built.app_state.mailstore;
-                let inbox = ms.mailbox_by_role(sender,maild::mailstore::MailboxRole::Inbox)?.unwrap();
-                let messages = ms.list_emails_in_mailbox(sender,inbox,maild::mailstore::ListOpts::default())?;
+                let inbox = ms
+                    .mailbox_by_role(sender, maild::mailstore::MailboxRole::Inbox)?
+                    .unwrap();
+                let messages = ms.list_emails_in_mailbox(
+                    sender,
+                    inbox,
+                    maild::mailstore::ListOpts::default(),
+                )?;
                 if let Some(ndr) = messages.first() {
                     use mds::Mds;
                     let bytes = ms.mds().get_blob(&ndr.blob_hash)?;
@@ -201,12 +224,19 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
         result = tokio::time::timeout(Duration::from_secs(45), outcome) => result.expect("unknown authoritative recipient must receive a local NDR")?,
     }
     if let Some(held) = held {
-        let rows = queue::list(&built.app_state.db.conn,100).await?;
-        assert_eq!(rows.len(),1,"only genuinely remote recipients should remain held");
-        assert_eq!(rows[0].id,held);
-        assert_eq!(rows[0].attempts,0);
+        let rows = queue::list(&built.app_state.db.conn, 100).await?;
+        assert_eq!(
+            rows.len(),
+            1,
+            "only genuinely remote recipients should remain held"
+        );
+        assert_eq!(rows[0].id, held);
+        assert_eq!(rows[0].attempts, 0);
         assert!(rows[0].last_error.is_none());
-        assert_eq!(queue::pending(&built.app_state.db.conn,held).await?.len(),2);
+        assert_eq!(
+            queue::pending(&built.app_state.db.conn, held).await?.len(),
+            2
+        );
     }
     assert!(
         queue::pending(&built.app_state.db.conn, id)
@@ -227,29 +257,67 @@ async fn cancel_waits_for_hanging_mx_and_protects_terminal_receipts() -> anyhow:
         mds_dir: tmp.path().join("mds").display().to_string(),
         spam_db_dir: Some(tmp.path().join("spam").display().to_string()),
         rule_stats_dir: Some(tmp.path().join("rules").display().to_string()),
-        smtp_inbound: None, smtp_smtps: None, imap_imaps: None,
-        spam_enabled: Some(false), ..Config::default()
+        smtp_inbound: None,
+        smtp_smtps: None,
+        imap_imaps: None,
+        spam_enabled: Some(false),
+        ..Config::default()
     };
-    let built = build_runtime(&cfg, RuntimeOpts {
-        enable_bus: false, disable_outbound_delivery: false,
-        test_mx_overrides: [("example.net".into(),mx.local_addr()?)].into(),
-    }).await?;
+    let built = build_runtime(
+        &cfg,
+        RuntimeOpts {
+            enable_bus: false,
+            disable_outbound_delivery: false,
+            test_mx_overrides: [("example.net".into(), mx.local_addr()?)].into(),
+        },
+    )
+    .await?;
     let db = built.app_state.db.clone();
     let store = built.app_state.mailstore.clone();
-    let hash = store.put_blob(b"From: sender@example.org\r\n\r\nnever sent")?;
-    let id = queue::enqueue_submission(&db.conn,"",&["remote@example.net".into()],hash,uuid::Uuid::new_v4()).await?;
-    let (mut peer,_) = tokio::time::timeout(Duration::from_secs(45),mx.accept()).await??;
+    let hash = store.put_blob(b"From: alice@example.org\r\n\r\nnever sent")?;
+    let id = queue::enqueue_submission(
+        &db.conn,
+        "",
+        &["remote@example.net".into()],
+        hash,
+        uuid::Uuid::new_v4(),
+    )
+    .await?;
+    let (mut peer, _) = tokio::time::timeout(Duration::from_secs(45), mx.accept()).await??;
     // Holding the greeting keeps the worker inside the complete-attempt lock.
-    let cancel = queue::cancel(&db,&store,id,"operator");
+    let cancel = queue::cancel(&db, &store, id, "operator");
     tokio::pin!(cancel);
-    assert!(tokio::time::timeout(Duration::from_millis(100), &mut cancel).await.is_err(), "cancel must wait behind an active SMTP attempt");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut cancel)
+            .await
+            .is_err(),
+        "cancel must wait behind an active SMTP attempt"
+    );
     peer.write_all(b"451 4.3.0 Try later\r\n").await?;
     drop(peer);
     assert!(tokio::time::timeout(Duration::from_secs(45), &mut cancel).await??);
-    assert!(queue::list(&db.conn,50).await?.is_empty(), "cancelled row must not be retried");
-    queue::recipient_result(&db.conn,id,"remote@example.net","delivered","250 stale completion").await?;
-    let receipt: (String,String) = db.conn.lock().unwrap().query_row("SELECT status,last_reply FROM smtp_delivery WHERE queue_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    assert_eq!(receipt,("bounced".into(),"550 5.7.1 Cancelled by operator".into()), "late completion must not rewrite a bounced receipt");
-    assert!(queue::pending(&db.conn,id).await?.is_empty());
+    assert!(
+        queue::list(&db.conn, 50).await?.is_empty(),
+        "cancelled row must not be retried"
+    );
+    queue::recipient_result(
+        &db.conn,
+        id,
+        "remote@example.net",
+        "delivered",
+        "250 stale completion",
+    )
+    .await?;
+    let receipt: (String, String) = db.conn.lock().unwrap().query_row(
+        "SELECT status,last_reply FROM smtp_delivery WHERE queue_id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(
+        receipt,
+        ("bounced".into(), "550 5.7.1 Cancelled by operator".into()),
+        "late completion must not rewrite a bounced receipt"
+    );
+    assert!(queue::pending(&db.conn, id).await?.is_empty());
     Ok(())
 }

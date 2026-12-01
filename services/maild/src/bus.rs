@@ -893,7 +893,11 @@ pub struct QueueCancelRequest {
     pub id: i64,
 }
 
-async fn cancel_queue(cmd: &IncomingCommand, db: &crate::db::Db, mailstore: &Arc<SqliteMailStore>) -> (u8, String) {
+async fn cancel_queue(
+    cmd: &IncomingCommand,
+    db: &crate::db::Db,
+    mailstore: &Arc<SqliteMailStore>,
+) -> (u8, String) {
     let result = async {
         let args = try_resolve_args(cmd).map_err(anyhow::Error::msg)?;
         let request: QueueCancelRequest = match cmd.header("id") {
@@ -957,7 +961,9 @@ mod tests {
         )
         .await?;
         db.migrate().await?;
-        let mailstore = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+        let mailstore = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
+            tmp.path().join("mds"),
+        )?)));
         let id = crate::smtp::queue::enqueue(
             &db.conn,
             "sender@example.org",

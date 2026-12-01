@@ -66,7 +66,12 @@ const SELECT_COLS: &str = "id, from_addr, to_addrs, blob_id, blob_hash, attempts
 // for an active attempt; a successful cancellation guarantees no later send.
 pub(crate) static DELIVERY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub async fn cancel(db: &crate::db::Db, store: &Arc<crate::mailstore::SqliteMailStore>, id: i64, actor: &str) -> Result<bool> {
+pub async fn cancel(
+    db: &crate::db::Db,
+    store: &Arc<crate::mailstore::SqliteMailStore>,
+    id: i64,
+    actor: &str,
+) -> Result<bool> {
     anyhow::ensure!(
         id > 0 && !actor.is_empty(),
         "positive id and actor required"
@@ -101,7 +106,10 @@ pub async fn cancel(db: &crate::db::Db, store: &Arc<crate::mailstore::SqliteMail
 
 /// Retry committed cleanup after a crash. Keep the queue DB locked until unlink
 /// completes, excluding producers between the last-reference check and deletion.
-pub(crate) async fn cleanup_cancelled(db: &crate::db::Db, store: &Arc<crate::mailstore::SqliteMailStore>) -> Result<()> {
+pub(crate) async fn cleanup_cancelled(
+    db: &crate::db::Db,
+    store: &Arc<crate::mailstore::SqliteMailStore>,
+) -> Result<()> {
     let conn = db.conn.clone();
     let dir = db.blob_dir.clone();
     let mds = store.mds().clone();
@@ -286,19 +294,28 @@ pub(crate) async fn fetch_ready_for_delivery(
         let mut stmt = conn.prepare(&sql)?;
         // Apply the local filter before the batch limit: held remote rows must
         // never starve local retries or unknown authoritative recipients.
-        let rows = stmt.query_map([if local_domains.is_some() { -1 } else { limit }], row_to_entry)?;
+        let rows = stmt.query_map(
+            [if local_domains.is_some() { -1 } else { limit }],
+            row_to_entry,
+        )?;
         let mut entries = Vec::new();
         for row in rows {
             let row = row?;
             if let Some(domains) = &local_domains {
-                let local = row.local_account_id.is_some() || row.to_addrs.iter().any(|to| {
-                    to.rsplit_once('@').and_then(|(_,d)| super::envelope::dns_domain(d))
-                        .is_some_and(|d| domains.contains(&d))
-                });
-                if !local { continue; }
+                let local = row.local_account_id.is_some()
+                    || row.to_addrs.iter().any(|to| {
+                        to.rsplit_once('@')
+                            .and_then(|(_, d)| super::envelope::dns_domain(d))
+                            .is_some_and(|d| domains.contains(&d))
+                    });
+                if !local {
+                    continue;
+                }
             }
             entries.push(row);
-            if entries.len() as i64 == limit { break; }
+            if entries.len() as i64 == limit {
+                break;
+            }
         }
         Ok(entries)
     })
