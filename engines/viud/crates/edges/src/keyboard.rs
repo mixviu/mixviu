@@ -53,8 +53,11 @@ pub enum FocusDirective {
     /// Move keyboard focus into this panel and keep it there until the
     /// directive is cleared (Escape, the cycle moving on, or focus leaving).
     Panel(Edge),
-    /// Give keyboard focus back: every panel refuses it until the host
-    /// reports that no panel holds it any more.
+    /// Give keyboard focus back. Release ends only when the host confirms
+    /// the panel no longer holds the keyboard (None after an observed Some),
+    /// or when the cancelled request provably never landed. Interim None
+    /// is status quo, not confirmation. A holder's release stays sticky if
+    /// its host stops reporting; silence cannot prove the keyboard was freed.
     Release,
 }
 
@@ -98,7 +101,7 @@ impl KeyboardFocus {
             FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => {
                 FocusDirective::Follow
             }
-            FocusDirective::Release if edge.is_none() => FocusDirective::Follow,
+            FocusDirective::Release if edge.is_none() && previous.is_some() => FocusDirective::Follow,
             directive => directive,
         };
         previous != edge
@@ -110,7 +113,8 @@ impl KeyboardFocus {
     pub fn release(&mut self) {
         self.directive = self.release_directive();
     }
-    /// End a request or its cancellation when the host's grant window expires.
+    /// End an ungranted request or its cancellation at the host's deadline.
+    /// Hosts must stop that deadline once any grant is observed during Release.
     pub fn expire_request(&mut self) {
         self.directive = FocusDirective::Follow;
     }
@@ -168,6 +172,8 @@ mod tests {
         assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
         focus.release();
         assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
+        assert!(!focus.observe(None));
+        assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
         // A late grant must not clear the cancellation.
         assert!(focus.observe(Some(Edge::Top)));
         assert_eq!(focus.directive(), FocusDirective::Release);
@@ -185,7 +191,7 @@ mod tests {
         let r = Panel(Edge::Right);
         // Columns: Follow, Panel(Left), Panel(Right), Release.
         for (previous, next, expected) in [
-            (None, None, [F, l, r, F]),
+            (None, None, [F, l, r, R]),
             (None, left, [F, l, r, R]),
             (None, right, [F, l, r, R]),
             (left, None, [F, F, r, F]),
