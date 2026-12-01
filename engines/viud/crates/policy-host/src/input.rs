@@ -483,7 +483,6 @@ fn human_targeted(
         Err(reply) => reply,
         Ok(HumanTargetedPlan::Release) => payload(lp, SeatKind::Human, op, Some((id, generation))),
         Ok(HumanTargetedPlan::FocusThenDeliver) => {
-            let before = delivery_target(lp, SeatKind::Human, true);
             let focused = crate::control::window(
                 lp,
                 &WindowOp::Focus {
@@ -496,9 +495,6 @@ fn human_targeted(
                 || delivery_target(lp, SeatKind::Human, true) != Some((id, generation))
             {
                 return target_unfocusable(id, generation, "focus_refused");
-            }
-            if before != Some((id, generation)) {
-                lp.inner.comp.panels.user_focus_serial = Some(SERIAL_COUNTER.next_serial());
             }
             // No event-loop yield between the fence, the focus and the injection.
             payload(lp, SeatKind::Human, op, Some((id, generation)))
