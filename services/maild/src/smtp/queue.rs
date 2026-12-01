@@ -562,11 +562,18 @@ mod cleanup_regressions {
             let id = enqueue_submission(&db.conn,"",&["remote@example.net".into(),"unknown@example.org".into()],hash,Uuid::new_v4()).await?;
             recipient_result(&db.conn,id,"unknown@example.org","bounced","550 local").await?;
         }
-        let fresh = enqueue_submission(&db.conn,"",&["fresh@example.org".into()],mds::BlobHash([2;32]),Uuid::new_v4()).await?;
+        use crate::mailstore::{MailStore, ListOpts};
+        db.conn.lock().unwrap().execute("INSERT INTO accounts(id,email,password,spam_enabled) VALUES(1,'fresh@example.org','unused',0)",[])?;
+        let inbox = store.create_mailbox(1,"INBOX",None,mds::ContainerAttrs { special_use: Some("\\Inbox".into()), subscribed: true, extra: serde_json::json!({}) })?;
+        let fresh_hash = store.mds().put_blob(b"From: alice@example.net\r\nSubject: local\r\n\r\nbody")?;
+        let fresh = enqueue_submission(&db.conn,"",&["fresh@example.org".into()],fresh_hash,Uuid::new_v4()).await?;
+        db.conn.lock().unwrap().execute("UPDATE smtp_queue SET local_account_id=1 WHERE id=?1",[fresh])?;
         let ready = fetch_ready_for_delivery(&db.conn,50,Some(vec!["example.org".into()])).await?;
         assert_eq!(ready.iter().map(|r|r.id).collect::<Vec<_>>(),vec![fresh],"terminal local recipients must not starve fresh local work");
+        deliver_local(&db,&store,1,fresh_hash,"","fresh@example.org").await?;
         recipient_result(&db.conn,fresh,"fresh@example.org","delivered","250 local").await?;
         mark_delivered(&db.conn,fresh).await?;
+        assert_eq!(store.list_emails_in_mailbox(1,inbox,ListOpts::default())?.len(),1);
         Ok(())
     }
 }
