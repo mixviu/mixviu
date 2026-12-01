@@ -328,6 +328,7 @@ impl CompState {
         if !matches!(&event, SurfaceEvent::InputDelivered { .. }) {
             self.revision = self.revision.wrapping_add(1);
         }
+        let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
         match event {
             SurfaceEvent::InputDelivered { surface, serial } => {
                 panels::note_input(self, &surface, serial)
@@ -449,7 +450,7 @@ impl CompState {
                     }
                 }
             }
-            SurfaceEvent::Focus(handle) => {
+            SurfaceEvent::Focus(handle) | SurfaceEvent::GuardedFocus(handle) => {
                 let next = handle.and_then(|handle| self.registry.id_for_handle(&handle));
                 if next == self.focused {
                     return;
@@ -461,7 +462,7 @@ impl CompState {
                 }
                 if !self.panels.is_empty() {
                     let change = (next.map(|id| id.0), self.focused.map(|id| id.0));
-                    self.panels.focus_changes.push(change);
+                    self.panels.focus_changes.push((change.0, change.1, guarded_focus));
                     self.panels.last_focus_change = Some(change);
                 }
                 if let Some(previous) = self.focused.take() {

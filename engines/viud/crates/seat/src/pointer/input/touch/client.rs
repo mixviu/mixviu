@@ -136,6 +136,7 @@ pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) 
             focus = Some((surface, origin));
         }
     }
+    let serial = SERIAL_COUNTER.next_serial();
     touch.motion(
         &mut _loop.state,
         focus,
@@ -145,6 +146,9 @@ pub fn motion(_loop: &mut Loop, id: i32, world: Point<f64, Logical>, time: u32) 
             time,
         },
     );
+    if let Some((surface, _)) = touch.current_focus(slot(id)) {
+        world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
+    }
 }
 
 pub fn up(_loop: &mut Loop, id: i32, time: u32) {
