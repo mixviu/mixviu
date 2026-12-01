@@ -13,7 +13,8 @@ use world::state::Loop;
 
 pub(super) const DEADLINE: Duration = Duration::from_secs(3);
 
-const THUMB_INTERVAL: Duration = Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS);
+const THUMB_INTERVAL: Duration =
+    Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS);
 thread_local! {
     static THUMB_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static THUMB_RECENT: std::cell::RefCell<Vec<(comp_model::capture::CaptureWindow, Instant)>> = const { std::cell::RefCell::new(Vec::new()) };

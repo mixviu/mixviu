@@ -6,6 +6,7 @@ use crate::reply::ControlReply;
 use crate::request::invalid_argument;
 use serde_json::{Value, json};
 
+
 /// Bounded window-capture contract, shared by parsing, discovery and admission.
 pub const WINDOW_THUMB_MAX: u32 = 512;
 pub const WINDOW_THUMB_INTERVAL_MS: u64 = 250;
@@ -48,10 +49,6 @@ pub struct OutputSignature {
 }
 
 /// Output-local displayed logical pixels, matching `comp.region.select`.
-/// Bounded window-capture contract, shared by parsing, discovery and admission.
-pub const WINDOW_THUMB_MAX: u32 = 512;
-pub const WINDOW_THUMB_INTERVAL_MS: u64 = 250;
-pub const WINDOW_THUMB_IN_FLIGHT: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureRegion {
@@ -61,10 +58,6 @@ pub struct CaptureRegion {
     pub height: i32,
 }
 
-/// Bounded window-capture contract, shared by parsing, discovery and admission.
-pub const WINDOW_THUMB_MAX: u32 = 512;
-pub const WINDOW_THUMB_INTERVAL_MS: u64 = 250;
-pub const WINDOW_THUMB_IN_FLIGHT: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureWindow {
@@ -455,10 +448,6 @@ pub fn parse(args: &Value) -> Result<CaptureFrameSpec, ControlReply> {
     })
 }
 
-/// Bounded window-capture contract, shared by parsing, discovery and admission.
-pub const WINDOW_THUMB_MAX: u32 = 512;
-pub const WINDOW_THUMB_INTERVAL_MS: u64 = 250;
-pub const WINDOW_THUMB_IN_FLIGHT: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureSource {

@@ -804,8 +804,10 @@ fn complete_timed(
     let scale = output.current_scale().fractional_scale();
     // max is logical; readback and encoded image dimensions are physical.
     let physical_max = spec.max.map(|(w, h)| {
-        ((f64::from(w) * scale).floor().max(1.0) as u32,
-         (f64::from(h) * scale).floor().max(1.0) as u32)
+        (
+            (f64::from(w) * scale).floor() as u32,
+            (f64::from(h) * scale).floor() as u32,
+        )
     });
     let (width, height, cropped) = thumbnail_pixels(physical_max, width, height, cropped)?;
     let answer = if raw {
@@ -853,6 +855,9 @@ fn thumbnail_pixels(
     };
     if width == 0 || height == 0 {
         return Err("zero-sized thumbnail source".into());
+    }
+    if mw == 0 || mh == 0 {
+        return Err("thumbnail box below one physical pixel".into());
     }
     let (w, h) = if width <= mw && height <= mh {
         (width, height)
