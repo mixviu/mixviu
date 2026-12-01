@@ -10,6 +10,8 @@ for $side in ["left","right"]
   $p.sections=filter($p.sections,fn($sec)=$sec.id!="configuration")
   for $i=0 to len($p.sections)-1
     for $j=0 to len($p.sections[$i].rows)-1
+      if $p.sections[$i].rows[$j].id=="enabled" then $p.sections[$i].rows[$j].title=$p.title end
+      $p.sections[$i].rows[$j].title=replace($p.sections[$i].rows[$j].title ?? "","dock","panel")
       if $p.sections[$i].rows[$j].id=="size" then
         $key="shell.panels."..$side..".width_pct"
         $p.sections[$i].rows[$j]={id:"size",key:$key,title:"Width (%)",control:{control:"slider",key:$key,min:5,max:50,step:1,scale:1,show_value:true}}
