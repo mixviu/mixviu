@@ -247,6 +247,62 @@ fn native_restart()
   check($reads == $restart_control.reads, "older native notice triggered a redundant read")
   print("NATIVE_RESTART_RECOVERED " .. json_encode({before:$old,after:{generation:$s.panel_generation,revision:$s.panel_revision},mode:$s.panels.left.mode}))
 end
+fn order_refused($body, $code)
+  send shell shell.panel.order body=json_encode($body) timeout=3
+  $answer = type($result) == "string" ? json_parse($result) : $result
+  check($rc != 0 and $answer.error_code == $code, "order refusal " .. $code .. ": " .. json_encode($answer))
+end
+fn page_order_case()
+  global $vars, $restart_control
+  $vars["MIX_SETTINGS_INSTANCE"] = "page-order"
+  start_child("settingsd", [$config.mixd,"settingsd","serve","--instance","page-order","--root",$root .. "/profile"])
+  ready("settingsd", "HELP")
+  start_child("host", [$viu,"--host"])
+  $until = monotonic() + 12
+  while true
+    $props = ready("shell", "shell.props.get")
+    if $props.panels.bottom.settings_revision != nil then break end
+    check(monotonic() < $until, "settings snapshot not adopted")
+    sleep(0.05)
+  end
+  start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes", "scenes.list")
+  for $name in ["launcher","calendar"]
+    rpc("scenes", "scenes.install", {template:$name,enable:true})
+    wait_scene_ready($name)
+  end
+  -- Two real loader pages initially live on their authored, unmanaged edges.
+  $before = rpc("shell", "shell.props.get")
+  check($before.panels.left.pages == ["scene-launcher"] and $before.panels.right.pages == ["scene-calendar"], "upgrade moved default pages")
+  order_refused({edges:{left:["scene-launcher"]}}, "PANEL_NOT_MANAGED")
+  $first = rpc("shell", "shell.panel.order", {edges:{bottom:["scene-calendar","scene-launcher","scene-uninstalled"]}})
+  $ordered = rpc("shell", "shell.props.get")
+  check($ordered.panels.bottom.pages == ["scene-calendar","scene-launcher"], "order or unknown-page skipping failed")
+  check($ordered.panels.top.declared == [], "single-edge write changed another owner")
+  wait_notice($ordered, "page order")
+  order_refused({edges:{bottom:["scene-launcher"]},expected_revision:$before.panels.bottom.settings_revision}, "conflict")
+  order_refused({edges:{top:["same"],bottom:["same"]}}, "INVALID_ARGUMENT")
+  $too_many = []
+  for $i=0 to 32 push($too_many,"page-" .. to_string($i)) end
+  order_refused({edges:{bottom:$too_many}}, "INVALID_ARGUMENT")
+  $moved = rpc("shell", "shell.panel.order", {edges:{top:["scene-calendar"],bottom:["scene-launcher"]}})
+  $after = rpc("shell", "shell.props.get")
+  check($after.panels.top.pages == ["scene-calendar"] and $after.panels.bottom.pages == ["scene-launcher"], "atomic cross-owner move failed")
+  check(to_number($moved.revision) == to_number($first.revision)+1, "move was not one settings commit")
+  $restart_control.expected_exit = $children.host
+  kill($children.host,9)
+  $until = monotonic()+5
+  while process_alive($children.host) and monotonic() < $until sleep(0.01) end
+  start_child("host", [$viu,"--host"])
+  $until = monotonic()+15
+  while true
+    $restarted = ready("shell", "shell.props.get")
+    if $restarted.panels.top.pages == ["scene-calendar"] and $restarted.panels.bottom.pages == ["scene-launcher"] then break end
+    check(monotonic() < $until, "order did not survive native host restart")
+    sleep(0.05)
+  end
+  print("PAGE_ORDER_PERSISTED " .. json_encode($restarted))
+end
 fn finish($code)
   global $closing
   $closing = true
@@ -286,6 +342,11 @@ on snapshot.run async
     end
     start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
+    if $config.case == "order" then
+      page_order_case()
+      $outcome.value = {ok:true}
+      return
+    end
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
     if $config.case == "restart" then

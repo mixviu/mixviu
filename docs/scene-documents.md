@@ -485,13 +485,36 @@ compositor outputs at one-second ticks. (`engines/viu/src/runtime.rs`,
 functions `worker_connected` and `topic`.)
 
 Current host limits matter to consumers: scene.layout returns
-SCENE_NOT_RENDERED; dialog, menu and panel.order paths fall through to
+SCENE_NOT_RENDERED; dialog and menu paths fall through to
 NOT_IMPLEMENTED.
 Registration does not imply those operations work.
 (`engines/viu/src/runtime.rs`, `dispatch_inner`;
 `engines/viud/scripts/lib/scenes.mix`, `request`.)
 
 ## Shell panel snapshots
+
+Page order is stored in `shell.panels.<panel>.pages` in settingsd. Each list
+contains at most 32 scene page identifiers (ASCII letters, digits, `.`, `_`,
+`-`, at most 256 bytes). A page can be declared on only one panel. Unknown
+identifiers remain stored but do not render; newly installed pages become
+available without rewriting the declaration. The default `[]` preserves the
+host's current admission order: declared live pages first, then unlisted live
+pages in admission order. A declaration can move a page to another managed edge.
+
+`shell.panel.order {edges:{bottom:["scene-panel"]}}` resolves each named
+edge's `settings_owner` and writes exactly those records' page keys in one
+`settings.apply`. An unmanaged edge returns `PANEL_NOT_MANAGED`. The fence is
+on the destination record, not caller identity. Existing broker locality
+checks remain in force. Top's new `pages` key is active; its retired control
+keys stay retired. Order is global; per-output routing remains separate.
+
+The reply contains the applied settings `revision`. Each panel snapshot also
+offers `settings_revision` (a decimal string, null before settings bootstrap).
+Arrange submits this as optional `expected_revision`; other callers default
+to the host's current settings snapshot. A stale write returns rc 10 with
+`status` and `error_code` both `conflict`; refresh and retry explicitly.
+The legacy and default editors share this Arrange path. Changes publish
+`shell.panel.changed`, and settingsd restores the order after a host restart.
 
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).

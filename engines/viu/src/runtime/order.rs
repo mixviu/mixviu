@@ -33,7 +33,7 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
     Ok(settings::ApplyRequest {
         binding: snapshot.binding.clone(),
         expected_incarnation: snapshot.incarnation.clone(),
-        expected_revision: snapshot.revision,
+        expected_revision,
         operation_id: format!(
             "page-order-{}-{}",
             shared.panel_generation,
@@ -110,4 +110,8 @@ pub(super) async fn apply(
         0,
         json!({"applied":true,"revision":reply["receipt"]["revision"]}),
     )
-}
+}    let expected_revision = match args.get("expected_revision") {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| json!({"error_code":"INVALID_ARGUMENT","message":"expected_revision must be a settings revision"}))?,
+        None => snapshot.revision,
+    };
+

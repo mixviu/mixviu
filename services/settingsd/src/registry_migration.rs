@@ -313,6 +313,27 @@ mod tests {
         text
     }
     #[test]
+    fn registry_three_adopts_empty_page_declarations_without_rewriting_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = Accepted::initial(old(registry::Values::new()).binding, registry::Values::new()).unwrap();
+        record.registry_version = 3;
+        record.seal().unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        let before = encode(&record).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), &before).unwrap();
+        let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(next.values, record.values);
+        assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-4-2");
+        let report: Value = strict::from_str(&std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx")).unwrap()).unwrap();
+        for panel in ["top", "bottom"] {
+            let key = format!("shell.panels.{panel}.pages");
+            assert_eq!(registry::effective(&next.values, &key), Some(json!([])));
+            assert!(report["entries"].as_array().unwrap().iter().any(|e| e["key"] == key && e["code"] == "adopted" && e["old"].is_null() && e["new"] == json!([])));
+        }
+    }
+
+    #[test]
     fn adopt_keep_reseal_and_restore_format5_reader() {
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());

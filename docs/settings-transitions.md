@@ -239,3 +239,12 @@ Kept bytes equal the pre-migration primary byte-for-byte. Real rollback uses the
 gold snapshot and old binary, losing settings changes made after that snapshot.
 An upgraded binary re-migrating kept bytes is a forward-recovery test, not proof
 of rollback under the old binary.
+# Registry 4: shell page order
+
+Registry 3 → 4 adds `shell.panels.top.pages` and
+`shell.panels.bottom.pages`. Each absent key adopts `[]`; no stored choice is
+rewritten. Migration records an `adopted` entry from null (previously absent)
+to the empty declaration. The host appends unlisted live pages in its existing
+admission order, so adoption does not move pages. The new top page-order key
+is writable independently of the retired top control keys.
+
