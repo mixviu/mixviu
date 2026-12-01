@@ -166,6 +166,41 @@ verify($u.rust_ci_selection($real_ci), "today's real CI test-pool calls count")
 verify($u.call_present($real_ci,'glob("apps/term/*-test.mix")'), "today's real term glob counts")
 verify(not $u.rust_test_source("#[tokio::test]\nasync fn test_only() {}"), "tokio-only marker safely does not seed lib targets")
 
+-- Integrity rules: only whole calls and whole literal tokens count.
+for $expression in $u.code_calls($real_ci,"run_step")
+  if not (contains($expression,'"mix.jsonl"') or contains($expression,'"workspace.jsonl"')) then continue end
+  $wrapped = replace($real_ci,$expression,"run_step('" .. $expression .. "')")
+  verify(rejected_pattern(fn() = $u.rust_ci_selection($wrapped)), "same-name string wrapper fails pool parity")
+  verify(rejected_pattern(fn() = $u.rust_ci_selection(replace($real_ci,$expression,"$" .. $expression))), "variable call fails pool parity")
+  verify(rejected_pattern(fn() = $u.rust_ci_selection(replace($real_ci,$expression,"$run_step = fn($a, $b) end"))), "variable declaration fails pool parity")
+end
+verify(not $u.call_present('ends_with("-test.mix")','.ends_with("-test.mix")',true), "method contract requires the dot")
+verify(not $u.call_present('obj.glob("tools/ci/*_test.mix")',$rules[0].expression), "method cannot satisfy a bare call contract")
+verify($u.call_present("glob(\n  \"tools/ci/*_test.mix\"\n)",$rules[0].expression), "code whitespace normalises for whole-call equality")
+verify(not $u.call_present('glob("tools/c i/*_test.mix")',$rules[0].expression) and len($u.selectors("ci",'glob("tools/c i/*_test.mix")',$rules)) > 0, "whitespace inside a literal cannot alias a selector")
+$unicode = 'print("é😀"); ' .. $rules[0].expression
+verify(deep_eq($u.glob_calls($unicode),[$rules[0].expression]) and $u.call_present($unicode,$rules[0].expression), "Unicode before a real call preserves extraction offsets")
+verify(len($u.source_pair($unicode).clean) == len($u.source_pair($unicode).code), "Unicode masks preserve character length")
+verify(rejected_pattern(fn() = $u.checked_pair("é😀","@")), "offset mismatch trips UNRUN_PATTERN")
+$real_services = read_file("tools/mix_services_test.mix")
+$service_decoy = "print('for $svc in [\"fake\"]')\n"
+verify(deep_eq($u.service_names($service_decoy .. $real_services),["agentd","peersd","releasesd","daylight","toolsd"]), "quoted service loop cannot widen real service selection")
+verify(rejected_pattern(fn() = $u.service_names($service_decoy)), "quoted-only service loop fails closed")
+$harness_files = ["spec/Cargo.toml","spec/tests/scripts/plain.mix"]
+verify(len($u.references("spec/tests/integration.rs",'let text = r#"format!("tests/scripts/{}", name); run_test_script("plain.mix")"#;',$harness_files)) == 0, "raw-string harness text cannot cover a script")
+for $source in ['r#""spec/tests/one_test.mix""#', 'r###"text "spec/tests/one_test.mix" text"###', '"text \"spec/tests/one_test.mix\""', 'b"text \"spec/tests/one_test.mix\""']
+  verify(len($u.references("spec/tests/check.rs",$source,$files)) == 0, "embedded quotes are not nested Rust references: " .. $source)
+end
+verify(len($u.references("spec/runner.mix","print('run_step([\"spec/tests/one_test.mix\"])')",$files)) == 0, "nested path inside Mix string is not a reference")
+verify(len($u.references("spec/runner.mix",'print("text \"spec/tests/one_test.mix\"")',$files)) == 0, "escaped quotes do not create a Mix reference")
+for $source in ['"spec/tests/one_test.mix"','r"spec/tests/one_test.mix"','r####"spec/tests/one_test.mix"####','b"spec/tests/one_test.mix"','br##"spec/tests/one_test.mix"##']
+  verify(deep_eq($u.references("spec/tests/check.rs",$source,$files),[$path]), "whole Rust string interior remains reference evidence: " .. $source)
+end
+verify(deep_eq($u.references("spec/runner.mix",'"spec/tests/one_test.mix"',$files),[$path]), "whole Mix string interior remains reference evidence")
+verify(len($u.references("spec/tests/check.rs",'concat!("spec/tests/", "one_", "test.mix")',$files)) == 0, "concat split path is not assembled")
+verify(len($u.references("spec/tests/check.rs",'/* "spec/tests/one_test.mix" */',$files)) == 0, "comment path is not a literal token")
+verify(deep_eq($u.rust_modules("spec/tests/real.rs",'const X: &str = r#"#[path = "fake.rs"]"#; mod real;', ["spec/tests/real.rs","spec/tests/fake.rs"]),["spec/tests/real.rs"]), "quoted path attribute cannot redirect a real module")
+
 $temp = trim(run_argv_must(["mktemp","-d"]))
 try
   $expr = 'glob("apps/term/*-test.mix")'
