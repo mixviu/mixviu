@@ -158,20 +158,20 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
-    if case == "order" {
+    if matches!(case, "order" | "side-percent") {
         // Historical top ownership is readable although its old control keys
         // are retired. Only the new pages key is writable on that record.
         let binding = settings::Binding {
-            instance: "page-order".into(),
+            instance: if case == "order" { "page-order" } else { "side-percent" }.into(),
             profile: "default".into(),
         };
         let _seed = settingsd::store::Store::create(
             &root.path().join("profile"),
             binding,
-            settings::registry::Values::from([(
+            if case == "order" { settings::registry::Values::from([(
                 "shell.panels.top.enabled".into(),
                 serde_json::json!(true),
-            )]),
+            )]) } else { Default::default() },
         )
         .unwrap();
     }
