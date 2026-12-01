@@ -210,6 +210,15 @@ fn key_trace_enabled() -> bool {
 
 pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop) {
     let serial = SERIAL_COUNTER.next_serial();
+    let keyboard = _loop.state.seat.seat.get_keyboard().unwrap();
+    let before = keyboard.current_focus();
+    input_event::<I>(event, _loop, serial);
+    if keyboard.current_focus() != before {
+        _loop.inner.comp.panels.user_focus_serial = Some(serial);
+    }
+}
+
+fn input_event<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, serial: smithay::utils::Serial) {
     let time = Event::time_msec(event);
     let key_state = event.state();
     let key_code = event.key_code();
@@ -332,6 +341,9 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
         );
     }
     if forward {
+        if !keyboard.is_grabbed() && let Some(surface) = keyboard.current_focus() {
+            world::comp::panels::note_input(&surface, serial);
+        }
         keyboard.input_forward(
             &mut _loop.state,
             key_code,
@@ -394,6 +406,9 @@ pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32)
             time,
             mods_changed,
         );
+        if !keyboard.is_grabbed() && let Some(surface) = keyboard.current_focus() {
+            world::comp::panels::note_input(&surface, serial);
+        }
     }
 }
 

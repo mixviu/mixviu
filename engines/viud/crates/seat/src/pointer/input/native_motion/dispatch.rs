@@ -133,6 +133,10 @@ pub fn dispatch(
                 time: event_time,
             },
         );
+        let delivered = pointer.current_focus();
+        if !hand && delivered != prev_focus && let Some(surface) = delivered {
+            world::comp::panels::note_input(&surface, serial);
+        }
     }
 
     // Not under the hand tool: the deltas are the canvas pan, and a game that was

@@ -397,7 +397,8 @@ fn service_panel_focus(lp: &mut Loop) {
             lp.inner.comp.panels.focus_owed.insert(key, claim);
             continue;
         };
-        if world::comp::panels::concealed(&surface) || world::comp::latch::active(lp) {
+        if world::comp::panels::concealed(&surface) || world::comp::latch::active(lp)
+            || !world::comp::panels::input_is_current(&surface, lp.inner.comp.panels.user_focus_serial) {
             continue;
         }
         if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
@@ -460,6 +461,9 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         lp.inner.comp.panels.focus_owed.remove(&key);
     }
     if request.acquire == Some(true) {
+        if !world::comp::panels::input_is_current(&surface, lp.inner.comp.panels.user_focus_serial) {
+            return ControlReply::refused("panel_input_superseded", json!({}));
+        }
         remember_keyboard(lp, id);
         keyboard.set_focus(
             &mut lp.state,
