@@ -1055,7 +1055,7 @@ impl SeatHandler for Dispatch {
 // the handler bodies are INLINED here, depending only on the per-protocol state
 // (`*.base`) crates this crate already owns + leaf helpers (no `*.dispatch`
 // crate, which would form a cycle).
-smithay::delegate_dispatch2!(Dispatch);
+smithay::delegate_dispatch2!(@interpose Dispatch);
 
 mod color_impls {
     use super::Dispatch;

@@ -40,6 +40,8 @@ pub struct Panels {
     pub keyboard_returns: BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
     /// Saved returns temporarily displaced by lock/latch/grab policy.
     pub protected_returns: BTreeSet<SurfaceId>,
+    /// Authenticated releases awaiting the end of lock/latch/grab policy.
+    pub released_returns: BTreeSet<SurfaceId>,
     pub ended_return: Option<(SurfaceId, Option<SurfaceId>)>,
     pub input_authority: BTreeMap<SurfaceId, (u64, Serial)>,
     /// Latest delivered input, including ordinary typing without a focus change.
