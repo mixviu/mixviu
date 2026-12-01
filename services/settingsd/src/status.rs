@@ -100,14 +100,15 @@ mod tests {
                 let path = entry.unwrap().path();
                 let metadata = std::fs::symlink_metadata(&path).unwrap();
                 let bytes = if metadata.is_symlink() {
-                    std::fs::read_link(&path).unwrap().as_os_str().as_encoded_bytes().to_vec()
+                    std::fs::read_link(&path)
+                        .unwrap()
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .to_vec()
                 } else {
                     std::fs::read(&path).unwrap()
                 };
-                (
-                    path.clone(),
-                    (bytes, metadata.modified().unwrap()),
-                )
+                (path.clone(), (bytes, metadata.modified().unwrap()))
             })
             .collect()
     }
@@ -121,8 +122,11 @@ mod tests {
             before,
             "status changed file set, bytes or mtime"
         );
-        assert_eq!(std::fs::metadata(root).unwrap().modified().unwrap(), root_mtime,
-            "status changed root directory mtime");
+        assert_eq!(
+            std::fs::metadata(root).unwrap().modified().unwrap(),
+            root_mtime,
+            "status changed root directory mtime"
+        );
         assert!(!root.join(LOCK).exists(), "status created writer.lock");
         assert_eq!(report["verdict"], verdict, "{report}");
         assert_eq!(exit_code(&report), code);
@@ -195,18 +199,41 @@ mod tests {
         let primary = root.join(PRIMARY);
         let target = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(target.path(), encode(&accepted).unwrap()).unwrap();
-        let target_before = (std::fs::read(target.path()).unwrap(), target.as_file().metadata().unwrap().modified().unwrap());
+        let target_before = (
+            std::fs::read(target.path()).unwrap(),
+            target.as_file().metadata().unwrap().modified().unwrap(),
+        );
         std::os::unix::fs::symlink(target.path(), &primary).unwrap();
         let report = prove(root, binding, "fenced", 3);
-        assert_eq!(report["primary"]["format"], Value::Null, "symlink must not be followed");
-        assert_eq!((std::fs::read(target.path()).unwrap(), target.as_file().metadata().unwrap().modified().unwrap()), target_before);
+        assert_eq!(
+            report["primary"]["format"],
+            Value::Null,
+            "symlink must not be followed"
+        );
+        assert_eq!(
+            (
+                std::fs::read(target.path()).unwrap(),
+                target.as_file().metadata().unwrap().modified().unwrap()
+            ),
+            target_before
+        );
         std::fs::remove_file(&primary).unwrap();
         std::fs::write(&primary, vec![b' '; MAX_STORE_BYTES as usize + 1]).unwrap();
         let report = prove(root, binding, "fenced", 3);
-        assert!(report["primary"]["error"].as_str().unwrap().contains("limit exceeded"));
+        assert!(
+            report["primary"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("limit exceeded")
+        );
         std::fs::write(&primary, [0xff]).unwrap();
         let report = prove(root, binding, "fenced", 3);
-        assert!(report["primary"]["error"].as_str().unwrap().contains("utf-8"));
+        assert!(
+            report["primary"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("utf-8")
+        );
         std::fs::write(&primary, encode(&accepted).unwrap()).unwrap();
         std::fs::write(root.join(BACKUP), "broken").unwrap();
         let report = prove(root, binding, "ready", 0);
