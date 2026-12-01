@@ -85,6 +85,7 @@ impl State {
             .unwrap_or_else(|| Self::fresh_panel(&self.preferences, edge).snapshot());
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
+            "autofocus_allowed":!self.popup_ended.contains(&(output.clone(), edge.into())),
             "visible":p.mapped && page.is_some(),"fraction":p.visible_fraction.clamp(0.0, 1.0),
             "pages":pages,"page":page,"declared":[],
             "settings_owner":owner.map(|r| &r.id),

@@ -39,6 +39,8 @@ pub enum SceneCommand {
     PanelMode,
     /// `shell.panel.page.set {edge, id}`.
     PanelPageSet,
+    /// End loader popup ownership, fenced by the current snapshot.
+    PanelPopupEnd,
     /// `shell.panel.order {edges}`: conf.mix's declared page order (N2b).
     PanelOrder,
     /// `shell.panel.resize {edge, thickness_px}` (N2b).
@@ -115,6 +117,7 @@ impl SceneCommand {
             "panel.state" => Self::PanelState,
             "panel.mode" => Self::PanelMode,
             "panel.page.set" => Self::PanelPageSet,
+            "panel.popup.end" => Self::PanelPopupEnd,
             "panel.order" => Self::PanelOrder,
             "panel.resize" => Self::PanelResize,
             "corner.menu.open" => Self::MenuOpen,
@@ -183,6 +186,7 @@ impl SceneCommand {
                 | Self::ToastHide
                 | Self::PanelMode
                 | Self::PanelPageSet
+                | Self::PanelPopupEnd
                 | Self::PanelOrder
                 | Self::PanelResize
                 | Self::MenuOpen
@@ -216,6 +220,7 @@ impl SceneCommand {
             "panel.state",
             "panel.mode",
             "panel.page.set",
+            "panel.popup.end",
             "panel.order",
             "panel.resize",
             "panel.show",

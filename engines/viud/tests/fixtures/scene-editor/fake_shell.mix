@@ -20,7 +20,7 @@ $EDGES = ["left", "right", "top", "bottom"]
 $st = {generation:uuid(), revision:1, counter:0, published:"", scenes:{}, dialog:nil, panels:{}, refuse_writes:false, read_validations:0, write_validations:0}
 $loss = {hold:false,drop:false,dropped:0,edge:nil,final_mapped:false}
 for each $edge in $EDGES
-  $st.panels[$edge] = {edge:$edge,mapped:false,fraction:0,settings_owner:nil,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
+  $st.panels[$edge] = {edge:$edge,mapped:false,fraction:0,settings_owner:nil,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,autofocus_allowed:true,visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
 end
 
 fn note($command)
@@ -205,6 +205,10 @@ on shell.panel.state
   reply(0, json_encode($snapshot))
 end
 
+on shell.panel.popup.end
+  note("shell.panel.popup.end")
+  reply {accepted:true,applied:true}
+end
 on shell.panel.page.set
   note("shell.panel.page.set")
   $a = req()

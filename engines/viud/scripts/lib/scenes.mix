@@ -1841,6 +1841,9 @@ fn drive_popups_inner($s)
       $s.desired.recovery[$edge].phase = "restoring"
       $s = persist($s)
     end
+    -- End ownership before restoring a baseline that may stay mapped.
+    -- Retry is safe: an unchanged snapshot denotes the same lifecycle.
+    $s = panel_command($s, $edge, "shell.panel.popup.end", {edge:$edge, generation:$s.panel_generation, revision:$s.panel_revision})
     if $p.page != $previous and contains($p.pages, $previous) then
       $s = panel_command($s, $edge, "shell.panel.page.set", {edge:$edge, id:$previous})
       $p = $s.panels[$edge]
@@ -1868,6 +1871,9 @@ fn drive_popups_inner($s)
   if $s.desired.recovery[$e.edge] == nil then
     $s.desired.recovery[$e.edge] = {name:$s.open, page:$e.page, previous:$p.page, mode:$p.mode, phase:"select"}
     $s = persist($s)
+    -- Explicit open also rearms autofocus when this is already the same page.
+    $s = panel_command($s, $e.edge, "shell.panel.page.set", {edge:$e.edge, id:$e.page, activate:true})
+    $p = $s.panels[$e.edge]
   end
   if $p.page != $e.page then
     $s = panel_command($s, $e.edge, "shell.panel.page.set", {edge:$e.edge, id:$e.page})
