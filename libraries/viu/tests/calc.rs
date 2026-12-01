@@ -122,7 +122,17 @@ mod native_bus {
         let x = (rect["min"][0].as_f64().unwrap() + rect["max"][0].as_f64().unwrap()) / 2.;
         let y = (rect["min"][1].as_f64().unwrap() + rect["max"][1].as_f64().unwrap()) / 2.;
         for action in ["press", "release"] {
-            assert_eq!(call(&mut host, &rt, &client, "calc.ui.pointer", json!({"action":action,"x":x,"y":y})).0, 0);
+            assert_eq!(
+                call(
+                    &mut host,
+                    &rt,
+                    &client,
+                    "calc.ui.pointer",
+                    json!({"action":action,"x":x,"y":y})
+                )
+                .0,
+                0
+            );
         }
         settle(&mut host, |h| h.state()["model"]["display"] == "7");
         for (key, display) in [
@@ -274,7 +284,8 @@ fn calculator_real_handlers_scene_and_keyboard() {
                 |ui| {
                     view.show(ui);
                 },
-            ).drop_without_applying_deltas();
+            )
+            .drop_without_applying_deltas();
         }
         for id in ["key-0", "key-7", "key-equals", "display"] {
             assert!(view.geometry.contains_key(id), "missing {id}");
@@ -304,7 +315,8 @@ fn calculator_real_handlers_scene_and_keyboard() {
             |ui| {
                 events.extend(view.show(ui));
             },
-        ).drop_without_applying_deltas();
+        )
+        .drop_without_applying_deltas();
         assert!(
             events
                 .iter()

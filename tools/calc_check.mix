@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Focused CBC entry point, never a desktop Rust build.
-fn checked($argv)
-  $r=run_argv($argv,{timeout:1800,stderr:"stdout",max_output:16000000})
-  print($r.stdout);print("CALC_CHILD_RC="..to_string($r.exit_code).." argv="..json_encode($argv))
+fn checked($argv,$timeout=1800)
+  $r=run_argv($argv,{timeout:$timeout,stderr:"stdout",max_output:16000000})
+  print($r.stdout);print("CALC_CHILD_RC="..to_string($r.exit_code).." duration_ms="..to_string($r.duration_ms).." argv="..json_encode($argv))
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
 if deep_eq(args(),["fmt"]) then
@@ -20,7 +20,7 @@ print(run_argv_must(["git","diff","--","libraries/viu/tests/calc.rs"]))
 print("FMT_PATCH_END")
 print(run_argv_must(["git","checkout","-q","--","libraries/viu/tests/calc.rs"]))
 for $f in ["app.mix","actions.mix","model.mix","core.mix","core-test.mix","bus-test.mix"] checked(["/opt/mix/bin/mix","lint","apps/calc/"..$f]) end
-checked(["/opt/mix/bin/mix","apps/calc/core-test.mix"])
+checked(["/opt/mix/bin/mix","apps/calc/core-test.mix"],5)
 checked(["/opt/mix/bin/mix","apps/calc/bus-test.mix"])
 checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","--","--nocapture"])
 checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"])

@@ -50,3 +50,5 @@ Standalone checks: `mix apps/calc/core-test.mix` and
 The `lib-viu` integration test `calc` exercises actual handlers, native key
 names, scene lint and light/dark layout. Run Rust checks through CBC using
 `mix tools/calc_check.mix` on the worker.
+That script also enables `test-support` for the real-broker/native-input test
+and enforces the standalone core suite's five-second limit.
