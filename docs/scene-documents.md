@@ -503,7 +503,9 @@ or foreign layers, stale reporters and unavailable keyboards are refused without
 moving focus. Session lock and grabs retain authority.
 
 viud remembers the focus displaced by a grant (including the existing pinned
-transition). Release or unmapping restores that surface if it remains mapped,
+transition). Transfers between the same reporter's edges preserve the original
+window, so opening a popup from a panel button returns to the application.
+Release or unmapping restores that surface if it remains mapped,
 otherwise the normal highest-visible-window fallback applies. A deliberate focus
 move to another window cancels the saved return; later panel closure cannot steal
 focus from that window. Toolkit layer presentation carries one-shot requests to

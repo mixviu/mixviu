@@ -232,6 +232,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
     let current = lp.state.seat.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface)).map(|id| id.0);
     for (to, from) in changes {
+        let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
         if let Some(from) = from.filter(|from| Some(*from) != current).map(SurfaceId) {
@@ -246,7 +247,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         if let Some(to) = to.filter(|to| Some(*to) == current).map(SurfaceId)
             && lp.inner.comp.panels.holders.values().any(|panel| panel.id == Some(to))
         {
-            lp.inner.comp.panels.keyboard_returns.insert(to, from.map(SurfaceId));
+            lp.inner.comp.panels.keyboard_returns.insert(to, prior);
         }
         note_popup_focus(lp, to, from);
     }
@@ -438,13 +439,21 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
         .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
     if prior != Some(id) {
-        lp.inner
-            .comp
-            .panels
-            .keyboard_returns
-            .entry(id)
-            .or_insert(prior);
+        let prior = keyboard_prior(lp, id, prior);
+        lp.inner.comp.panels.keyboard_returns.insert(id, prior);
     }
+}
+
+/// A transfer between this reporter's edges retains the original window.
+fn keyboard_prior(lp: &Loop, id: SurfaceId, prior: Option<SurfaceId>) -> Option<SurfaceId> {
+    let panels = &lp.inner.comp.panels;
+    let reporter = panels.holders.values().find(|panel| panel.id == Some(id))
+        .and_then(|panel| panel.reporter.as_ref());
+    if let Some(previous) = prior
+        && reporter.is_some()
+        && panels.holders.values().any(|panel| panel.id == Some(previous) && panel.reporter.as_ref() == reporter)
+        && let Some(original) = panels.keyboard_returns.get(&previous)
+    { *original } else { prior }
 }
 
 fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
