@@ -166,6 +166,14 @@ fn successor_with_recycled_numeric_toplevel_id_has_distinct_resource_identity() 
             assert_eq!(
                 protocols::window::find::window_of(
                     h.wire.inner.space.state.elements(),
+                    &protocols::window::find::Shell::Xdg(live.toplevel().unwrap().clone()),
+                ),
+                Some(live.clone()),
+                "recycled numeric id must route the successor event past the retired resource"
+            );
+            assert_eq!(
+                protocols::window::find::window_of(
+                    h.wire.inner.space.state.elements(),
                     &protocols::window::find::Shell::Xdg(retired.toplevel().unwrap().clone()),
                 ),
                 Some(retired)
