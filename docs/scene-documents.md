@@ -502,9 +502,9 @@ live mapped layer, owned by the same Wayland client. Unknown identities, dead
 or foreign layers, stale reporters and unavailable keyboards are refused without
 moving focus. Session lock and grabs retain authority.
 
-The compositor keeps ownership and recency rules. A grant requires a pointer
-enter, button, key or touch delivered to the current layer incarnation. Its
-input serial must be strictly newer than input delivered elsewhere and the
+The compositor keeps ownership and recency rules. A grant requires pointer
+motion, a button, key or touch delivered to the current layer incarnation. Its
+input serial must be strictly newer than input elsewhere and the
 latest primary keyboard focus change, whatever the activation origin. A grant
 consumes that authority even when focus was already in the layer; a restore
 also requires fresh input before another grant. This gates pinned-transition
@@ -518,11 +518,20 @@ only the incarnation that held keyboard focus leaves a pending displaced-window
 return; other saved returns are dropped. Lock, latch and keyboard grabs defer
 restoration without discarding that pending return.
 
-Native `wl_touch` taps are delivered by the seat touch path; pointer-emulated
-touch uses the button path. Operator `comp.input.*` commands deliberately create
-input authority, so those commands must remain operator-only.
+Native `wl_touch` events record input before a gesture or grab can consume them;
+confirmed ungrabbed delivery creates authority for the recipient panel. Real
+device motion also records input without a new enter, over no surface, and when
+the hand tool consumes it. Geometry repair, warps and cursor restores record
+nothing. Input and authority serials advance with Smithay's wrap-aware ordering
+and never rewind. Pointer-emulated touch uses pointer and button routing.
+Operator `comp.input.*` commands deliberately create input authority, so those
+commands must remain operator-only.
 
-Panel returns retain the provenance of a lock, latch or grab departure even when that guard ends before the service pass. Once the mechanism itself restores a live window, an ended panel’s deferred return is discarded to preserve that settled focus; a return to the panel retains its original displaced window for release.
+Panel returns retain the provenance of a lock, latch or grab departure even
+when that guard ends before the service pass. Once the mechanism itself restores
+a live window, an ended panel's deferred return is discarded to preserve that
+settled focus; a return to the panel retains its original displaced window for
+release.
 
 The current `xdg_activation_v1.activate` handler records launch-correlation tokens
 without moving keyboard focus. Accepted foreign/window activation follows the
