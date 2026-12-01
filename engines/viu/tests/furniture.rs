@@ -184,6 +184,16 @@ async fn delta_two_output_load_managed() {
     println!("DELTA_MIX {}\n{}", String::from_utf8_lossy(&load.stdout), String::from_utf8_lossy(&load.stderr));
     assert!(load.status.success());
     for (stage, output) in [("bottom@A","headless-0"),("bottom@B","headless-1")] {
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            let watch = client.call("shell", "shell.scene.watch", json!({"scene":stage,"output":output})).await.unwrap();
+            if watch["applied_revision"].as_u64().unwrap_or(0) > 0 {
+                println!("DELTA_APPLIED stage={stage} {watch}");
+                break;
+            }
+            assert!(Instant::now()<until, "stage never applied: {watch}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
         let rows = client.call("shell", "shell.scenes.list", json!({"output":output})).await.unwrap();
         println!("DELTA_SEATS output={output} {rows}");
         assert!(rows.as_array().unwrap().iter().any(|r| r["name"]==stage && r["registered"]==true));
