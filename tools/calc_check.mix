@@ -22,5 +22,5 @@ print(run_argv_must(["git","checkout","-q","--","libraries/viu/tests/calc.rs"]))
 for $f in ["app.mix","actions.mix","model.mix","core.mix","core-test.mix","bus-test.mix"] checked(["/opt/mix/bin/mix","lint","apps/calc/"..$f]) end
 checked(["/opt/mix/bin/mix","apps/calc/core-test.mix"])
 checked(["/opt/mix/bin/mix","apps/calc/bus-test.mix"])
-checked(["cargo","test","--locked","-p","lib-viu","--test","calc","--","--nocapture"])
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","--","--nocapture"])
 checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"])

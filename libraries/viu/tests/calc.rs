@@ -10,6 +10,77 @@ fn completed(runtime: &mut Runtime, ready: &mpsc::Receiver<()>) -> Completion {
     done
 }
 
+#[cfg(feature = "test-support")]
+mod native_bus {
+    use super::*;
+    use std::{collections::BTreeMap, time::Instant};
+    use viu::app_host::test_support::Harness;
+
+    fn settle(host: &mut Harness, ready: impl Fn(&Harness) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            host.pump();
+            host.draw();
+            assert!(host.error().is_empty(), "{}", host.error());
+            if ready(host) { return; }
+            assert!(Instant::now() < deadline, "calculator owner did not settle: {}", host.state());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn call(host: &mut Harness, rt: &tokio::runtime::Runtime, client: &Arc<bus::SupervisedClient>, command: &str, args: Value) -> (u8, Value) {
+        let client = client.clone();
+        let command = command.to_owned();
+        let task = rt.spawn(async move {
+            client.call_with_headers_raw_within("calc", &command, &BTreeMap::new(), &args.to_string(), Duration::from_secs(5)).await
+        });
+        settle(host, |_| task.is_finished());
+        let (rc, body, _) = rt.block_on(task).unwrap().unwrap();
+        (rc, serde_json::from_str(&body).unwrap())
+    }
+
+    #[test]
+    fn calculator_actions_and_native_input_cross_the_real_broker() {
+        let broker = test_broker::Broker::start();
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let client = Arc::new(rt.block_on(bus::SupervisedClient::connect_options("calc-test", &broker.url).connect()).unwrap());
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let mut bundle = Bundle::load(&root, &[]).unwrap();
+        bundle.manifest.bus_url = Some(broker.url.clone());
+        bundle.launch = json!({"headless":true});
+        let mut host = Harness::new(bundle);
+        settle(&mut host, |h| h.ready());
+        host.windowed();
+        settle(&mut host, |h| h.drawn());
+        let (rc, actions) = call(&mut host, &rt, &client, "calc.actions", json!({}));
+        assert_eq!(rc, 0);
+        assert_eq!(actions["actions"].as_array().unwrap().len(), 4);
+        for (args, display) in [
+            (json!({"expression":"0.1+0.2"}), "0.3"),
+            (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),
+            (json!({"id":"calc.clear"}), "0"),
+        ] {
+            let (rc, reply) = call(&mut host, &rt, &client, "calc.execute", args);
+            assert_eq!(rc, 0);
+            assert_eq!(reply["display"], display);
+        }
+        assert_ne!(call(&mut host, &rt, &client, "calc.execute", json!({"expression":"1+"})).0, 0);
+        assert_eq!(call(&mut host, &rt, &client, "calc.read", json!({})).1["display"], "0");
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.click", json!({"id":"key-7"})).0, 0);
+        settle(&mut host, |h| h.state()["model"]["display"] == "7");
+        for (key, display) in [("Enter", "7"), ("Escape", "0"), ("2", "2"), ("+", "2"), ("3", "3"), ("Enter", "5")] {
+            assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+            settle(&mut host, |h| h.state()["model"]["display"] == display);
+        }
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"})).0, 0);
+        settle(&mut host, |h| h.state()["model"]["keys"]["clear"]["focused"] == true);
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Space"})).0, 0);
+        settle(&mut host, |h| h.state()["model"]["display"] == "0");
+        assert_eq!(call(&mut host, &rt, &client, "calc.read", json!({})).1["display"], "0");
+        rt.block_on(client.close());
+    }
+}
+
 #[test]
 fn calculator_real_handlers_scene_and_keyboard() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
