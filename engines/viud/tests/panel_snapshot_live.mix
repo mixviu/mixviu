@@ -40,17 +40,180 @@ write_file($root .. "/managed.pid", to_string(pid()))
 $notices = []
 $outcome = {value:nil}
 $closing = false
+$context_event = {value:nil}
+$popup_calls = {args:nil, installs:0}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
 $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
   XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
   WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
   SCENES_TEMPLATES:$repo .. "/share/scenes",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0"})
+if $config.case == "output-context" then
+  write_file($root .. "/two-outputs", "fixture")
+  $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
+end
 chmod($root, 0o700)
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
 $_deadline = timer_once(90, "deadline")
 
 fn check($ok, $why)
   if not $ok then raise("PANEL_LIVE", $why) end
+end
+
+on context.received
+  global $context_event
+  $context_event.value = $event.args
+  reply(0, "{}")
+end
+
+-- This case owns the behaviour's model sink; actions still use the real host
+-- and compositor. There is no fake compositor reply or rewritten behaviour.
+on scenes.model
+  reply(0, "{}")
+end
+on scenes.ready
+  reply(0, "{}")
+end
+-- Observe the real panel behaviour's Bus call; loader refusal semantics are
+-- exercised separately by scenes_test against the real request implementation.
+on scenes.toggle
+  global $popup_calls
+  $popup_calls.args = $event.args
+  if $event.args.output == "o_missing" then
+    reply(10, {error_code:"OUTPUT_NOT_READY"})
+  else
+    reply(0, {open:false})
+  end
+end
+on scenes.install
+  global $popup_calls
+  $popup_calls.installs = $popup_calls.installs + 1
+  reply(10, {error_code:"UNEXPECTED_INSTALL"})
+end
+
+fn output_context_case()
+  global $vars
+  $until = monotonic() + 5
+  $outputs = {}
+  while len(keys($outputs)) != 2
+    check(monotonic() < $until, "two headless outputs unavailable")
+    $outputs = rpc("comp-headless", "comp.props.get", {path:"outputs"})
+    sleep(0.025)
+  end
+  $default = nil
+  $second = nil
+  for each $key in keys($outputs)
+    if $outputs[$key].default == true then $default = $key else $second = $key end
+  end
+  check($default != nil and $second != nil, "missing default/second output")
+  $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Context, width: 1280, on_click: 'context.received'}\n```\n"
+  rpc("shell", "shell.scene.load", {source:$source,output:$default})
+  rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"docked",output:$default})
+  $until = monotonic() + 10
+  $panel = nil
+  while $panel == nil
+    check(monotonic() < $until, "context panel did not map")
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    for each $s in values($surfaces)
+      if $s.role == "layer" and $s.mapped == true and $s.output == $default and $s.width == 1280 then $panel = $s end
+    end
+    sleep(0.025)
+  end
+  $until = monotonic() + 5
+  while $context_event.value == nil and monotonic() < $until
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$default,x:$panel.x + 640,y:$panel.y + $panel.height / 2})
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+    sleep(0.1)
+  end
+  -- Negative control: removing the host stamp must fail this assertion.
+  check(($context_event.value ?? {}).output == $default, "event output key did not arrive in behaviour")
+  $forwarded = rpc("shell", "shell.props.get", {output:$context_event.value.output})
+  check($forwarded.output == $default, "behaviour failed to pass output on")
+  $empty = rpc("shell", "shell.props.get", {output:$second})
+  check(all(values($empty.panels), fn($p) = len($p.pages) == 0 and not $p.visible), "second output has content")
+  send shell shell.panel.mode body=json_encode({output:"o_missing",edge:"bottom",mode:"pinned"}) timeout=3
+  $refusal = type($result) == "string" ? json_parse($result) : $result
+  check($rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY", "unknown furniture output was accepted")
+  $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
+  $vars.SCENES_SERVICE = "panel-snapshot-gate"
+  $vars.SCENE_GENERATION = "1"
+  $vars.SCENE_DIR = $root
+  $vars.COMP_SERVICE = "comp-headless"
+  start_child("panel", [$mix,"--serve",$repo .. "/share/scenes/panel/behaviour.mix","--name","scene-panel"])
+  ready("scene-panel", "panel.refresh")
+  rpc("scene-panel", "volume", {output:$default})
+  check($popup_calls.args.output == $default, "toggle_popup dropped output before scenes.toggle")
+  send scene-panel volume body=json_encode({output:"o_missing"}) timeout=3
+  check($rc != 0 and $popup_calls.args.output == "o_missing" and $popup_calls.installs == 0, "output refusal triggered popup install")
+  rpc("shell", "shell.props.get", {output:nil})
+  $switched = rpc("scene-panel", "ws", {item:{index:2},output:$second})
+  check($switched.output == $default and $switched.to == 2, "panel ws did not switch default output")
+  check(rpc("comp-headless","comp.props.get",{path:"workspaces.current"}) == 2, "real workspace did not change")
+  rpc("scene-panel", "ws", {item:{index:1}})
+  check(rpc("comp-headless","comp.props.get",{path:"workspaces.current"}) == 1, "workspace did not restore")
+  print("WORKSPACE_SWITCH_AND_POPUP_FORWARDING_CONFIRMED")
+  $until = monotonic() + 10
+  $window = nil
+  while $window == nil
+    check(monotonic() < $until, "owned test window unavailable")
+    $windows = rpc("comp-headless", "comp.windows.list").windows
+    for each $w in $windows
+      if $w.app_id == "output-context-window" then $window = $w end
+    end
+    sleep(0.025)
+  end
+  rpc("scene-panel", "task_here", {output:$second,item:{window:$window.id,generation:$window.generation}})
+  $until = monotonic() + 5
+  $landed = false
+  while not $landed
+    check(monotonic() < $until, "bring here did not reach second output work area: " .. json_encode($windows))
+    $windows = rpc("comp-headless", "comp.windows.list").windows
+    for each $w in $windows
+      if $w.id == $window.id then
+        $row = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$second]
+        $u = $row.usable
+        -- Window readback is global, unlike the output-local place request.
+        $landed = $w.window_x == $u.x + floor(($u.width - $w.window_width) / 2) and $w.window_y == $u.y + floor(($u.height - $w.window_height) / 2)
+      end
+    end
+    sleep(0.025)
+  end
+  send scene-panel task_here body=json_encode({output:"o_missing",item:{window:$window.id,generation:$window.generation}}) timeout=3
+  $refusal = type($result) == "string" ? json_parse($result) : $result
+  check($rc != 0 and $refusal.error_code == "OUTPUT_NOT_READY", "bring here accepted unknown output")
+  print("OUTPUT_CONTEXT_ARRIVED_AND_FORWARDED " .. $default)
+  write_file($root .. "/context-window-stop", "done")
+  $until = monotonic() + 10
+  while any(rpc("comp-headless", "comp.windows.list").windows, fn($w) = $w.id == $window.id)
+    check(monotonic() < $until, "owned window did not close before empty-output unplug")
+    sleep(0.025)
+  end
+  $before = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+  $primary = filter(keys($before), fn($id) = $before[$id].role == "layer" and $before[$id].mapped == true and $before[$id].output == $default)
+  check(len($primary) > 0, "unplug must retain a real default-output panel")
+  write_file($root .. "/remove-second-output", "remove")
+  $until = monotonic() + 10
+  while len(keys(rpc("comp-headless", "comp.props.get", {path:"outputs"}))) != 1
+    check(monotonic() < $until, "secondary output did not retire")
+    sleep(0.025)
+  end
+  $gone = false
+  while not $gone
+    check(monotonic() < $until, "unplug stranded a surface on the removed output")
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    $gone = not any(values($surfaces), fn($s) = $s.output == $second)
+    sleep(0.025)
+  end
+  check(all($primary, fn($id) = $surfaces[$id].mapped == true and $surfaces[$id].output == $default), "unplug disturbed default-output furniture")
+  check(rpc("shell", "shell.props.get", {output:$default}).panels.bottom.visible, "default panel lost content after unplug")
+  $host_gone = false
+  while not $host_gone
+    check(monotonic() < $until, "host retained removed output")
+    send shell shell.props.get body=json_encode({output:$second}) timeout=3
+    $refusal = type($result) == "string" ? json_parse($result) : $result
+    $host_gone = $rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY"
+    if not $host_gone then sleep(0.025) end
+  end
+  print("EMPTY_SECOND_OUTPUT_UNPLUGGED_WITHOUT_STRANDED_SURFACES")
 end
 fn start_child($name, $argv)
   global $children
@@ -406,6 +569,11 @@ on snapshot.run async
     end
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
+    if $config.case == "output-context" then
+      output_context_case()
+      $outcome.value = {ok:true}
+      return
+    end
     if $config.case == "restart" then
       ready("shell", "shell.props.get")
       native_restart()

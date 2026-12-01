@@ -400,7 +400,12 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
-        for output in [json!(7), Value::Null, json!([])] {
+        let default_props = observer
+            .call("shell", "shell.props.get", json!({"output":null}))
+            .await
+            .unwrap();
+        assert_eq!(default_props["output"], props["output"]);
+        for output in [json!(7), json!([])] {
             let error = observer
                 .call("shell", "shell.props.get", json!({"output":output}))
                 .await

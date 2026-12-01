@@ -340,7 +340,8 @@ impl LayerProgram for Program {
             }
         }
         for message in messages {
-            if let Some((service, command, body)) = view::event_of(&message) {
+            if let Some((service, command, mut body)) = view::event_of(&message) {
+                stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
                     .send
                     .send(Outgoing::Fire(service.into(), command.into(), body));
@@ -1295,7 +1296,9 @@ fn dispatch(
     }
     if SceneCommand::parse(service, &command.command) == Some(SceneCommand::Stats) {
         if !args.is_object()
-            || args.get("output").is_some_and(|v| !v.is_string())
+            || args
+                .get("output")
+                .is_some_and(|v| !v.is_null() && !v.is_string())
             || args.get("viewport").is_some_and(|v| v != "root")
         {
             return (10, json!({"error_code":"ARGUMENT"}));
@@ -1325,6 +1328,18 @@ fn dispatch(
     }
     result
 }
+// SurfaceInfo names the Wayland output; behaviours receive the stable Bus key.
+fn stamp_output(body: &mut Value, state: &State, output: &str) {
+    if let Some(body) = body.as_object_mut() {
+        // Surface identity owns this field; never trust a widget-supplied key,
+        // including when the surface output has just disappeared.
+        body.remove("output");
+        if let Some(key) = state.resolve_output(Some(output)) {
+            body.insert("output".into(), json!(key));
+        }
+    }
+}
+
 fn dispatch_inner(
     shared: &mut State,
     service: &str,
@@ -1334,13 +1349,19 @@ fn dispatch_inner(
     let Some(kind) = SceneCommand::parse(service, &command.command) else {
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };
-    if args.get("output").is_some_and(|value| !value.is_string()) {
+    if args
+        .get("output")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
         return (
             10,
             json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}),
         );
     }
     let resolved = shared.resolve_output(args["output"].as_str());
+    if args.get("output").is_some_and(|value| !value.is_null()) && resolved.is_none() {
+        return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+    }
     let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
     // identify that same output by its Wayland name.
