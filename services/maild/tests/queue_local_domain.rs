@@ -117,7 +117,11 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
     let mixed = queue::enqueue_submission(
         &db.conn,
         "",
-        &["alice@example.org".into(), "second@example.org".into(), "remote@example.net".into()],
+        &[
+            "alice@example.org".into(),
+            "second@example.org".into(),
+            "remote@example.net".into(),
+        ],
         mixed_hash,
         uuid::Uuid::new_v4(),
     )
@@ -137,27 +141,29 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }).await.expect("mixed local success must run through process_queue")?;
-    if !fail_list { assert!(
-        !queue::list(&db.conn, 100)
-            .await?
-            .iter()
-            .any(|e| e.id == retired),
-        "terminal recovery must retire stranded row"
-    );
-    // The corrupt policy row uses its own payload, so it cannot preserve the
-    // terminal row's content by sharing its hash.
-    assert!(
-        ms.mds().get_blob(&retired_hash).is_err(),
-        "terminal recovery must release unshared payload"
-    );
-    assert!(
-        db.conn.lock().unwrap().query_row(
-            "SELECT next_retry>datetime('now') AND attempts=0 FROM smtp_queue WHERE id=?1",
-            [bad],
-            |r| r.get::<_, bool>(0)
-        )?,
-        "corrupt domain must defer its own row without aborting local delivery"
-    ); }
+    if !fail_list {
+        assert!(
+            !queue::list(&db.conn, 100)
+                .await?
+                .iter()
+                .any(|e| e.id == retired),
+            "terminal recovery must retire stranded row"
+        );
+        // The corrupt policy row uses its own payload, so it cannot preserve the
+        // terminal row's content by sharing its hash.
+        assert!(
+            ms.mds().get_blob(&retired_hash).is_err(),
+            "terminal recovery must release unshared payload"
+        );
+        assert!(
+            db.conn.lock().unwrap().query_row(
+                "SELECT next_retry>datetime('now') AND attempts=0 FROM smtp_queue WHERE id=?1",
+                [bad],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "corrupt domain must defer its own row without aborting local delivery"
+        );
+    }
     assert_eq!(
         queue::pending(&db.conn, mixed).await?,
         vec!["remote@example.net"],
@@ -251,7 +257,11 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
                 [local],
                 |r| r.get(0),
             )?;
-            let retired:bool=db.conn.lock().unwrap().query_row("SELECT NOT EXISTS(SELECT 1 FROM smtp_queue WHERE id=?1)",[local],|r|r.get(0))?;
+            let retired: bool = db.conn.lock().unwrap().query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM smtp_queue WHERE id=?1)",
+                [local],
+                |r| r.get(0),
+            )?;
             if status == "bounced" && retired {
                 return anyhow::Ok(());
             }
@@ -271,7 +281,12 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
         "remote switch must hold without consuming attempts"
     );
     assert!(rows[0].last_error.is_none());
-    assert!(queue::fetch_ready_for_delivery(&db.conn,50,Some(vec![])).await?.is_empty(),"held remote rows must be excluded from selection");
+    assert!(
+        queue::fetch_ready_for_delivery(&db.conn, 50, Some(vec![]))
+            .await?
+            .is_empty(),
+        "held remote rows must be excluded from selection"
+    );
     assert!(
         rows.iter()
             .all(|row| row.attempts == 0 && row.last_error.is_none())

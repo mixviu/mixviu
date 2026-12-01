@@ -77,10 +77,16 @@ normal backup process; automatic age-based retention is not implemented.
 Registered service peers cannot cancel: cancellation is restricted to
 administrative CLI peers admitted by the broker socket boundary.
 
-Permanent failures become terminal together with separate durable NDR intents. Notification retries never retry original delivery; the cap, retention and crash window are described below.
+The recipient-domain migration collects pages of 256 rowids and recipients,
+then updates each page after closing its SELECT. All pages and the completion
+marker share one transaction. Subsequent startups skip the backfill. The
+supporting eligibility index is created after the initial backfill.
 
-The recipient-domain migration streams one initial pending-receipt scan inside
-the same transaction as its completion marker. Subsequent startups skip that
-scan. The supporting eligibility index is created after the initial backfill.
-
-Permanent recipient failures commit terminal results and separate smtp_ndr_intent rows in one transaction before generating notifications. Notification retries survive queue retirement and never re-attempt the original delivery. Intents are retained indefinitely, including attempts and the last error; after three failed attempts done=1 records exhaustion for operators. A crash after sending but before committing the intent result may duplicate an NDR. Domain snapshot list errors select only local-account targets and invalid recipients; snapshot-dependent recipients stay held without consuming attempts.
+Permanent recipient failures commit terminal results and separate
+`smtp_ndr_intent` rows in one transaction before generating notifications.
+Notification retries survive queue retirement and never re-attempt the original
+delivery. Intents are retained indefinitely, including attempts and the last
+error; after three failed attempts `done=1` records exhaustion for operators.
+A crash after sending but before committing the intent result may duplicate an
+NDR. Domain snapshot list errors select only local-account targets and invalid
+recipients; snapshot-dependent recipients stay held without consuming attempts.

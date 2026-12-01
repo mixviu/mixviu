@@ -374,7 +374,11 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
     if let Err(error) = queue::cleanup_cancelled(&state.db, &state.mailstore).await {
         tracing::error!(%error, "Cancelled payload cleanup pending; continuing delivery");
     }
-    if let Err(error)=queue::retry_ndrs(&state.db.conn,|ndr| async move { generate_bounce(state,&ndr.from,&[ndr.recipient],&ndr.error).await }).await {
+    if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
+        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+    })
+    .await
+    {
         tracing::error!(%error,"NDR retry pass failed; continuing delivery");
     }
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
@@ -715,28 +719,39 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         }
     }
 
-    if let Err(error)=queue::retry_ndrs(&state.db.conn,|ndr| async move { generate_bounce(state,&ndr.from,&[ndr.recipient],&ndr.error).await }).await {
+    if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
+        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+    })
+    .await
+    {
         tracing::error!(%error,"NDR retry pass failed; continuing delivery");
     }
     Ok(delivered)
 }
 
-/// Persist notification work independently of the original
-/// recipient terminal and log the undeliverable NDR for operator attention.
+/// Commit terminal failure and independent notification ownership together.
 async fn notify_failure(
     state: &SmtpState,
     entry: &queue::QueueEntry,
     to: &[String],
     error: &str,
 ) -> Result<()> {
-    queue::fail_with_ndr(&state.db.conn,entry.id,&entry.from_addr,to,error).await?;
+    queue::fail_with_ndr(&state.db.conn, entry.id, &entry.from_addr, to, error).await?;
     Ok(())
 }
 
-fn domain_snapshot(snapshot: std::result::Result<::props::store::Snapshot<Vec<::props::record::Record>>, StoreError>) -> Vec<::props::record::Record> {
+fn domain_snapshot(
+    snapshot: std::result::Result<
+        ::props::store::Snapshot<Vec<::props::record::Record>>,
+        StoreError,
+    >,
+) -> Vec<::props::record::Record> {
     match snapshot {
-        Ok(snapshot)=>snapshot.value,
-        Err(error)=>{ tracing::error!(%error,"Domain list unavailable; selecting only local targets and invalid recipients"); Vec::new() }
+        Ok(snapshot) => snapshot.value,
+        Err(error) => {
+            tracing::error!(%error,"Domain list unavailable; selecting only local targets and invalid recipients");
+            Vec::new()
+        }
     }
 }
 
@@ -1804,23 +1819,23 @@ mod effective_host_tests {
     async fn lane_c_literal_authority_registration_refused() {
         let rt = build_runtime();
         for literal in ["[192.0.2.1]", "[::1]", "example.org."] {
-        let result = rt
-            .set(
-                RecordKey::collection(crate::props::domains::namespace_name(), literal),
-                crate::props::domains::defaults_value(literal),
-                SetOpts {
-                    expected_version: Some(Version::zero()),
-                    merge: MergeMode::Replace,
-                    actor: Actor::service("queue-test").unwrap(),
-                    cause: None,
-                    ts_ms: 0,
-                },
-            )
-            .await;
-        assert!(
-            result.is_err(),
-            "IP-literal authoritative registration must be refused"
-        );
+            let result = rt
+                .set(
+                    RecordKey::collection(crate::props::domains::namespace_name(), literal),
+                    crate::props::domains::defaults_value(literal),
+                    SetOpts {
+                        expected_version: Some(Version::zero()),
+                        merge: MergeMode::Replace,
+                        actor: Actor::service("queue-test").unwrap(),
+                        cause: None,
+                        ts_ms: 0,
+                    },
+                )
+                .await;
+            assert!(
+                result.is_err(),
+                "IP-literal authoritative registration must be refused"
+            );
         }
     }
 

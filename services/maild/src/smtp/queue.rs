@@ -824,8 +824,19 @@ pub(crate) struct NdrIntent {
 
 /// Terminal result and notification ownership commit together, before any NDR
 /// work. No foreign key to the queue: retirement cannot erase notification work.
-pub(crate) async fn fail_with_ndr(conn: &Arc<Mutex<Connection>>, id: i64, from: &str, to: &[String], error: &str) -> Result<()> {
-    let (conn,from,to,error)=(conn.clone(),from.to_string(),to.to_vec(),error.to_string());
+pub(crate) async fn fail_with_ndr(
+    conn: &Arc<Mutex<Connection>>,
+    id: i64,
+    from: &str,
+    to: &[String],
+    error: &str,
+) -> Result<()> {
+    let (conn, from, to, error) = (
+        conn.clone(),
+        from.to_string(),
+        to.to_vec(),
+        error.to_string(),
+    );
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut conn=conn.lock().map_err(|e|anyhow::anyhow!("{e}"))?;
         let tx=conn.transaction()?;
@@ -840,20 +851,25 @@ pub(crate) async fn fail_with_ndr(conn: &Arc<Mutex<Connection>>, id: i64, from: 
     }).await?
 }
 
-pub(crate) async fn retry_ndrs<F,Fut>(conn: &Arc<Mutex<Connection>>, mut send: F) -> Result<()>
-where F: FnMut(NdrIntent)->Fut, Fut: std::future::Future<Output=Result<()>> {
-    let rows={
-        let conn=conn.lock().map_err(|e|anyhow::anyhow!("{e}"))?;
+pub(crate) async fn retry_ndrs<F, Fut>(conn: &Arc<Mutex<Connection>>, mut send: F) -> Result<()>
+where
+    F: FnMut(NdrIntent) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let rows = {
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.prepare("SELECT id,from_addr,recipient,error FROM smtp_ndr_intent WHERE done=0 AND next_retry<=datetime('now') ORDER BY id LIMIT 50")?
             .query_map([],|r|Ok(NdrIntent{id:r.get(0)?,from:r.get(1)?,recipient:r.get(2)?,error:r.get(3)?}))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for row in rows {
-        let id=row.id;
-        let failure=send(row).await.err().map(|e|e.to_string());
-        let conn=conn.lock().map_err(|e|anyhow::anyhow!("{e}"))?;
+        let id = row.id;
+        let failure = send(row).await.err().map(|e| e.to_string());
+        let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute("UPDATE smtp_ndr_intent SET attempts=attempts+1,done=(?2 IS NULL OR attempts+1>=3),last_error=?2,next_retry=datetime('now','+1 minute') WHERE id=?1",params![id,failure])?;
-        if let Some(error)=failure { tracing::error!(ndr_id=id,%error,"NDR intent delivery failed; inspect attempts and done for exhaustion"); }
+        if let Some(error) = failure {
+            tracing::error!(ndr_id=id,%error,"NDR intent delivery failed; inspect attempts and done for exhaustion");
+        }
     }
     Ok(())
 }
@@ -863,23 +879,58 @@ mod ndr_intent_tests {
     use super::*;
     #[tokio::test]
     async fn permanent_failure_separates_ndr_from_original() -> Result<()> {
-        let tmp=tempfile::tempdir()?;
-        let db=crate::db::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
         db.migrate().await?;
-        let to=vec!["remote@example.net".to_string()];
-        let id=enqueue_submission(&db.conn,"sender@example.org",&to,BlobHash([1;32]),Uuid::new_v4()).await?;
+        let to = vec!["remote@example.net".to_string()];
+        let id = enqueue_submission(
+            &db.conn,
+            "sender@example.org",
+            &to,
+            BlobHash([1; 32]),
+            Uuid::new_v4(),
+        )
+        .await?;
         // The permanent SMTP result creates the intent before notification.
-        fail_with_ndr(&db.conn,id,"sender@example.org",&to,"550 permanent remote failure").await?;
-        assert!(pending(&db.conn,id).await?.is_empty(),"permanent original must never be retried for a failed NDR");
-        mark_delivered(&db.conn,id).await?;
-        let mut calls=0;
+        fail_with_ndr(
+            &db.conn,
+            id,
+            "sender@example.org",
+            &to,
+            "550 permanent remote failure",
+        )
+        .await?;
+        assert!(
+            pending(&db.conn, id).await?.is_empty(),
+            "permanent original must never be retried for a failed NDR"
+        );
+        mark_delivered(&db.conn, id).await?;
+        let mut calls = 0;
         for _ in 0..5 {
-            db.conn.lock().unwrap().execute("UPDATE smtp_ndr_intent SET next_retry='2000-01-01'",[])?;
-            retry_ndrs(&db.conn,|_| { calls+=1; async { anyhow::bail!("permanent generate_bounce failure") } }).await?;
+            db.conn
+                .lock()
+                .unwrap()
+                .execute("UPDATE smtp_ndr_intent SET next_retry='2000-01-01'", [])?;
+            retry_ndrs(&db.conn, |_| {
+                calls += 1;
+                async { anyhow::bail!("permanent generate_bounce failure") }
+            })
+            .await?;
         }
-        assert_eq!(calls,3,"NDR retries must stop at the cap independently of original delivery");
-        let row:(i64,i64,String)=db.conn.lock().unwrap().query_row("SELECT attempts,done,last_error FROM smtp_ndr_intent",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        assert_eq!((row.0,row.1),(3,1));
+        assert_eq!(
+            calls, 3,
+            "NDR retries must stop at the cap independently of original delivery"
+        );
+        let row: (i64, i64, String) = db.conn.lock().unwrap().query_row(
+            "SELECT attempts,done,last_error FROM smtp_ndr_intent",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!((row.0, row.1), (3, 1));
         assert!(row.2.contains("generate_bounce failure"));
         Ok(())
     }
