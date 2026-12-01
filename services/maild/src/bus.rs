@@ -326,15 +326,15 @@ pub fn command_manifest() -> Vec<::bus::CommandDescriptor> {
     vec![
         CommandDescriptor::new("HELP", &[], "List all commands this service accepts", true),
         CommandDescriptor::new(
-            "maild.queue.cancel",
-            &["id"],
-            "Cancel a queued message with an audit row",
-            false,
-        ),
-        CommandDescriptor::new(
             "maild.submit",
             &["operation_id", "account", "from", "to", "subject", "text"],
             "Submit typed plain-text mail once through the existing mail pipeline",
+            false,
+        ),
+        CommandDescriptor::new(
+            "maild.queue.cancel",
+            &["id"],
+            "Cancel a queued message with an audit row",
             false,
         ),
         CommandDescriptor::new(
