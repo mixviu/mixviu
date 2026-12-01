@@ -72,7 +72,11 @@ fn panel(r: &Reader, id: &str) -> Panel {
         gap: r.bool(&key("gap")),
         extend: r.bool(&key("extend")),
         appearance: r.text(&key("appearance")),
-        thickness: if matches!(id, "left" | "right") { 0 } else { r.uint(&key("thickness")) },
+        thickness: if matches!(id, "left" | "right") {
+            0
+        } else {
+            r.uint(&key("thickness"))
+        },
         width_pct: matches!(id, "left" | "right").then(|| r.uint(&key("width_pct"))),
         opacity: r.number(&key("opacity")),
         applets: Applets {

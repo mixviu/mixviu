@@ -62,13 +62,25 @@ struct State {
 }
 impl State {
     fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
-        let row = self.outputs.as_object()?.values().find(|r| r["name"] == output)?;
-        edges::LogicalSize::new(row["width"].as_f64()? as f32, row["height"].as_f64()? as f32).ok()
+        let row = self
+            .outputs
+            .as_object()?
+            .values()
+            .find(|r| r["name"] == output)?;
+        edges::LogicalSize::new(
+            row["width"].as_f64()? as f32,
+            row["height"].as_f64()? as f32,
+        )
+        .ok()
     }
 
     fn requested_px(&self, output: &str, edge: &str) -> Option<f32> {
         let record = self.preferences.record(shell_edge(edge)?)?;
-        Some(record.preference.requested_px(self.output_geometry(output)?))
+        Some(
+            record
+                .preference
+                .requested_px(self.output_geometry(output)?),
+        )
     }
     fn new() -> Self {
         use settings::view::View;
@@ -122,13 +134,15 @@ impl State {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
-        let thickness = pref.map(|p| p.requested_px(edges::LogicalSize::new(1920.0, 1080.0).unwrap())).unwrap_or_else(|| {
-            if edge == "left" || edge == "right" {
-                440.0
-            } else {
-                40.0
-            }
-        });
+        let thickness = pref
+            .map(|p| p.requested_px(edges::LogicalSize::new(1920.0, 1080.0).unwrap()))
+            .unwrap_or_else(|| {
+                if edge == "left" || edge == "right" {
+                    440.0
+                } else {
+                    40.0
+                }
+            });
         // Preferences are validated at admission; keep read-time fallback
         // construction safe even if an older preference escaped that boundary.
         let thickness = if thickness.is_finite() {

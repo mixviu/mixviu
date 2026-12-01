@@ -29,7 +29,12 @@ fn unsupported(path: &str, message: &str) -> Diagnostic {
 impl Preferences {
     pub fn prepare(panels: &Panels) -> Result<Self, Diagnostic> {
         let mut policy = Self::default();
-        for (id, panel) in [("top", &panels.top), ("bottom", &panels.bottom), ("left", &panels.left), ("right", &panels.right)] {
+        for (id, panel) in [
+            ("top", &panels.top),
+            ("bottom", &panels.bottom),
+            ("left", &panels.left),
+            ("right", &panels.right),
+        ] {
             if panel.enabled {
                 policy.add(id, panel)?;
             }
@@ -59,7 +64,9 @@ impl Preferences {
             ("overlay", false) => PanelMode::Pinned,
             _ => return Err(unsupported(&path("mode"), "Unknown panel mode")),
         };
-        if panel.width_pct.is_none() && !settings::registry::PANEL_THICKNESS_STEPS.contains(&i64::from(panel.thickness)) {
+        if panel.width_pct.is_none()
+            && !settings::registry::PANEL_THICKNESS_STEPS.contains(&i64::from(panel.thickness))
+        {
             return Err(unsupported(
                 &path("thickness"),
                 "Invalid requested thickness",
@@ -70,7 +77,7 @@ impl Preferences {
         } else {
             PanelPreference::new(mode, panel.thickness as f32)
         }
-            .map_err(|error| unsupported(&path("thickness"), &error.to_string()))?;
+        .map_err(|error| unsupported(&path("thickness"), &error.to_string()))?;
         self.records[edge.index()] = Some(Record {
             id: id.into(),
             pages: panel.pages.clone(),

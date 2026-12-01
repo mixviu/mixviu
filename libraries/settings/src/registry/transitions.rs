@@ -53,7 +53,7 @@ pub fn declared() -> Vec<Transition> {
                 ("shell.panels.left.gap", serde_json::json!(false)),
                 ("shell.panels.left.extend", serde_json::json!(true)),
                 ("shell.panels.left.appearance", serde_json::json!("match")),
-                ("shell.panels.left.opacity", serde_json::json!(1)),
+                ("shell.panels.left.opacity", serde_json::json!(1.0)),
                 ("shell.panels.left.pages", serde_json::json!([])),
                 ("shell.panels.left.width_pct", serde_json::json!(23)),
                 ("shell.panels.right.enabled", serde_json::json!(false)),
@@ -64,7 +64,7 @@ pub fn declared() -> Vec<Transition> {
                 ("shell.panels.right.gap", serde_json::json!(false)),
                 ("shell.panels.right.extend", serde_json::json!(true)),
                 ("shell.panels.right.appearance", serde_json::json!("match")),
-                ("shell.panels.right.opacity", serde_json::json!(1)),
+                ("shell.panels.right.opacity", serde_json::json!(1.0)),
                 ("shell.panels.right.pages", serde_json::json!([])),
                 ("shell.panels.right.width_pct", serde_json::json!(23)),
             ].into_iter().map(|(key,new)| DefaultChange {

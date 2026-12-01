@@ -27,7 +27,9 @@ $test_env={MIX_TEST_MIX_EXE:realpath("target/debug/mix"),MIX_TEST_E2E_EXE:realpa
 if args()[0]=="broken" then
   $path="engines/viu/src/runtime.rs";$original=read_file($path)
   try
-    write_file($path,replace($original,"record.preference.requested_px(self.output_geometry(output)?)","record.preference.requested_px(edges::LogicalSize::new(1280.0,720.0).unwrap())"))
+    $mutated=replace($original,".requested_px(self.output_geometry(output)?)",".requested_px(edges::LogicalSize::new(1280.0,720.0).unwrap())")
+    if $mutated==$original then raise("NEGATIVE_CONTROL","Mutation did not apply") end
+    write_file($path,$mutated)
     checked(["cargo","build","--locked","-p","viu","--bin","viu"])
     $r=run_argv(["cargo","test","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","side_percent_follows_output_width_without_settings_writes","--","--nocapture"],{timeout:300,max_output:16000000,stderr:"stdout",env:$test_env})
     print($r.stdout);print({broken_width_child_rc:$r.exit_code})

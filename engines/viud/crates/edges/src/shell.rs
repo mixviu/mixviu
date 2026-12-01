@@ -297,9 +297,12 @@ impl ShellModel {
     /// without an authored extent.
     fn wanted_thickness(&self, edge: Edge, remembered: &PanelSnapshot) -> Option<f32> {
         let range = self.preference_range(edge);
-        let minimum = self
-            .active_page_minimum(edge)?
-            .clamp(*range.start(), *range.end());
+        let minimum = self.active_page_minimum(edge)?;
+        let minimum = if self.preference(edge).is_some_and(|p| p.width_pct.is_some()) {
+            minimum
+        } else {
+            minimum.clamp(*range.start(), *range.end())
+        };
         Some(if self.thickness_set[edge.index()] || self.preference(edge).is_some() {
             remembered.thickness_px.max(minimum)
         } else {
