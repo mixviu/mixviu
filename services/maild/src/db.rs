@@ -237,6 +237,9 @@ impl Db {
                 );
                 CREATE INDEX IF NOT EXISTS idx_smtp_cancel_hash ON smtp_cancel_payload(blob_hash);
             "#)?;
+            if let Err(e) = conn.execute("ALTER TABLE smtp_cancel_payload ADD COLUMN last_attempt INTEGER NOT NULL DEFAULT 0",[])
+                && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_cancel_pending_attempt ON smtp_cancel_payload(done,last_attempt,audit_id)")?;
             if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN recipient_domain TEXT", [])
                 && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;

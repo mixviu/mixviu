@@ -146,7 +146,7 @@ async fn interrupted_cleanup_keeps_audited_retry_intent() -> anyhow::Result<()> 
     )?)));
     let hash = store.mds().put_blob(b"recover cleanup")?;
     let id = queue::enqueue(&db.conn, "", &["one@example.net".into()], hash).await?;
-    db.conn.lock().unwrap().execute_batch("CREATE TRIGGER interrupt_cleanup BEFORE UPDATE ON smtp_cancel_payload BEGIN SELECT RAISE(ABORT,'crash after unlink'); END;")?;
+    db.conn.lock().unwrap().execute_batch("CREATE TRIGGER interrupt_cleanup BEFORE UPDATE OF done ON smtp_cancel_payload BEGIN SELECT RAISE(ABORT,'crash after unlink'); END;")?;
     assert!(queue::cancel(&db, &store, id, "operator").await?);
     {
         let conn = db.conn.lock().unwrap();

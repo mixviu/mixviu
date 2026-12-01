@@ -124,11 +124,17 @@ pub(crate) async fn cleanup_cancelled(
     let dir = db.blob_dir.clone();
     let mds = store.mds().clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let rows = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?.prepare("SELECT audit_id,blob_hash,blob_id FROM smtp_cancel_payload WHERE done=0")?
+        let rows = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?.prepare("SELECT audit_id,blob_hash,blob_id FROM smtp_cancel_payload WHERE done=0 ORDER BY last_attempt,audit_id LIMIT 50")?
             .query_map([], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (audit,hash,id) in rows {
             let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
+            // Rotate even failed payloads behind other pending work. This
+            // scheduling update commits independently of the cleanup transaction.
+            if let Err(error) = conn.execute("UPDATE smtp_cancel_payload SET last_attempt=(SELECT COALESCE(MAX(last_attempt),0)+1 FROM smtp_cancel_payload WHERE done=0) WHERE audit_id=?1",[audit]) {
+                tracing::error!(audit_id=audit,%error,"Cleanup scheduling failed; retry next pass");
+                continue;
+            }
             let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
                 Ok(tx) => tx,
                 Err(error) => { tracing::error!(audit_id=audit,%error,"Cleanup transaction unavailable; retry next pass"); continue; }
@@ -566,6 +572,27 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
 #[cfg(test)]
 mod cleanup_regressions {
     use super::*;
+    #[tokio::test]
+    async fn cleanup_batches_rotate_past_poison_backlog() -> Result<()> {
+        use mds::Mds;
+        let dir = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(dir.path().join("mail.db").to_str().unwrap(),dir.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(dir.path().join("mds"))?)));
+        for id in 1..=60 {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO smtp_queue_audit(id,queue_id,actor,action) VALUES(?1,?1,'test','cancel')",[id])?;
+            conn.execute("INSERT INTO smtp_cancel_payload(audit_id,blob_hash) VALUES(?1,'poison')",[id])?;
+        }
+        let hash = store.mds().put_blob(b"after poison backlog")?;
+        let id = enqueue(&db.conn,"",&["remote@example.net".into()],hash).await?;
+        assert!(cancel(&db,&store,id,"test").await?);
+        assert_eq!(db.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM smtp_cancel_payload WHERE last_attempt>0",[],|r|r.get::<_,i64>(0))?,50,"cleanup must bound each pass");
+        assert!(store.mds().get_blob(&hash).is_ok());
+        cleanup_cancelled(&db,&store).await?;
+        assert!(store.mds().get_blob(&hash).is_err(),"failed intents must rotate behind unattempted cleanup");
+        Ok(())
+    }
     #[tokio::test]
     async fn poison_cleanup_does_not_block_other_cleanup_or_local_work() -> Result<()> {
         let dir = tempfile::tempdir()?;

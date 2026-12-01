@@ -42,3 +42,5 @@ Audit and payload-intent rows are retained indefinitely. Completed intents also 
 Held remote receipts are excluded by the per-receipt SQL predicate, without advancing retries or consuming attempts. A row-level local account does not make its remaining remote receipts local. Invalid or trailing-dot recipient domains are refused locally even with remote delivery disabled; valid IP literals remain held. Domain registration requires lowercase ASCII A-label keys (Unicode or uppercase keys are rejected); lookup canonicalises recipient domains to the same representation. Domain listing is unpaginated.
 
 Local failure notifications are generated before receipts become terminal. If notification delivery fails, the receipt remains pending for retry. A crash after sending the NDR but before committing the result may produce a duplicate NDR on retry.
+
+Each cleanup pass attempts at most 50 payloads and releases the queue DB mutex between them. A committed attempt-order counter rotates failures behind other pending intents, so a poison backlog cannot starve later cleanup. Content deletion and completion still use their own transaction.
