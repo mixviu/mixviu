@@ -308,16 +308,19 @@ mod tests {
         let _clear = ClearFault;
         for name in [PRIMARY, BACKUP] {
             for stage in ["open", "read"] {
-                for errno in [libc::EACCES, libc::EPERM, libc::EMFILE, libc::EIO] {
+                for errno in [libc::EACCES, libc::EPERM, libc::EMFILE, libc::EIO, libc::ELOOP] {
                     IO_FAILURE.with(|fault| fault.set(Some((name, stage, errno))));
-                    let report = prove(dir.path(), &accepted.binding, "error", 1);
+                    let verdict = if errno == libc::ELOOP { "fenced" } else { "error" };
+                    let overall = if errno == libc::ELOOP && name == BACKUP { "ready" } else { verdict };
+                    let code = if overall == "ready" { 0 } else if overall == "fenced" { 3 } else { 1 };
+                    let report = prove(dir.path(), &accepted.binding, overall, code);
                     let (failed, other) = if name == PRIMARY {
                         ("primary", "backup")
                     } else {
                         ("backup", "primary")
                     };
                     assert_eq!(
-                        report[failed]["verdict"], "error",
+                        report[failed]["verdict"], verdict,
                         "I/O is not a fenced verdict: {report}"
                     );
                     assert_eq!(report[failed]["can_open"], false);
