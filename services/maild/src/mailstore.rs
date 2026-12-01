@@ -4354,8 +4354,9 @@ impl MailStore for SqliteMailStore {
         id: ItemId,
         mailboxes: &[ContainerId],
     ) -> Result<Vec<MembershipUid>> {
-        #[allow(clippy::get_first)]
-        let first_mailbox = mailboxes.get(0).ok_or_else(|| anyhow!("mailboxes must be non-empty"))?;
+        if mailboxes.is_empty() {
+            return Err(anyhow!("mailboxes must be non-empty"));
+        }
         {
             let mut seen: std::collections::HashSet<ContainerId> =
                 std::collections::HashSet::with_capacity(mailboxes.len());
