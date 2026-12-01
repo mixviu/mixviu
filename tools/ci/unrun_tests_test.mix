@@ -20,6 +20,9 @@ verify(deep_eq($u.references("spec/tests/check.rs", 'format!("{}/tests/one_test.
 $rules = [{source:"ci", expression:'glob("tools/ci/*_test.mix")', patterns:["tools/ci/*_test.mix"]}]
 $selected = "tools/ci/unrun_tests_test.mix"
 verify(contains($u.glob_coverage({ci:$rules[0].expression}, $rules, [$selected]), $selected), "glob coverage")
+$pure_rule = {source:"ci",expression:'glob("uncreated/*_test.mix")',patterns:["uncreated/*_test.mix"]}
+$pure = $u.glob_coverage({ci:$pure_rule.expression}, [$pure_rule], ["uncreated/one_test.mix","uncreated/nested/two_test.mix","uncreated/bad_testXmix"])
+verify(deep_eq($pure,["uncreated/one_test.mix"]), "selectors match tracked paths without filesystem walking")
 verify(len($u.selectors("ci", $rules[0].expression, $rules)) == 0, "declared selector agrees")
 verify(len($u.selectors("ci", "print(1)", $rules)) >= 1 and len($u.glob_coverage({ci:"print(1)"}, $rules, [$selected])) == 0, "removed or changed declared selector fails without coverage")
 verify(len($u.selectors("ci", 'glob("extra/tests/*.mix")', $rules)) >= 1, "new tests directory glob fails")
@@ -50,6 +53,8 @@ $hidden_link = $u.tracked_inventory("120000 abc 0\ttests/fixtures/hidden-test.mi
 verify(len($hidden_link.errors) == 1 and len($hidden_link.files) == 0, "fixture location cannot hide a test symlink")
 $conflict = $u.tracked_inventory("100644 abc 1\thidden_test.mix\0" .. "120000 def 2\thidden_test.mix\0")
 verify(len($conflict.files) == 0 and len($conflict.errors) == 1, "symlink mode wins over a regular conflicted index stage")
+$dir_conflict = $u.tracked_inventory("120000 abc 2\tapp\0" .. "100644 def 3\tapp/hidden_test.mix\0")
+verify(len($dir_conflict.files) == 0, "symlink directory excludes tracked descendants before reads")
 verify(len($u.literals("\"bad_test.mix'")) == 0, "mismatched quotes ignored")
 verify(deep_eq($u.literals('"{}/one_test.mix" "a{}/one_test.mix"'), ["one_test.mix","a{}/one_test.mix"]), "format prefix stripped only at literal start")
 verify(len($u.references("spec/runner.mix", '"plain.mix"', ["spec/plain.mix"])) == 0, "bare non-test name does not bind")

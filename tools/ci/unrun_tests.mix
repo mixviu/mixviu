@@ -156,8 +156,15 @@ fn glob_coverage($source, $expressions, $files)
     $clean = strip_comments($source[$rule.source], ends_with($rule.source, ".rs"))
     if not contains($clean, $rule.expression) then continue end
     for $pattern in $rule.patterns
-      for $file in glob($pattern)
-        if contains($files, $file) then push($found, $file) end
+      -- Match Git's regular-file inventory, never walk a directory symlink.
+      -- Today's declared selectors use single-component stars only. A new
+      -- syntax must gain an explicit matcher before it can claim coverage.
+      if contains($pattern, "**") or not re_match($pattern, '^[a-zA-Z0-9_./*-]+$') then
+        raise("UNRUN_PATTERN", "unsupported declared selector: " .. $pattern)
+      end
+      $regex = "^" .. replace(replace($pattern, ".", "\\."), "*", "[^/]*") .. "$"
+      for $file in $files
+        if re_match($file, $regex) then push($found, $file) end
       end
     end
   end
@@ -274,7 +281,7 @@ fn tracked_inventory($index)
   end
   -- A conflicted index can list several modes for one path. A symlink mode
   -- always excludes that path from reads, even beside a regular-file stage.
-  return {files:filter(unique($files), fn($p) = not contains($symlinks, $p)), symlinks:unique($symlinks), errors:$errors}
+  return {files:filter(unique($files), fn($p) = len(filter($symlinks, fn($link) = $p == $link or starts_with($p, $link .. "/"))) == 0), symlinks:unique($symlinks), errors:$errors}
 end
 
 fn read_sources($files, $root = ".")
