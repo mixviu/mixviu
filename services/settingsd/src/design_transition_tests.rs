@@ -11,6 +11,17 @@ fn old() -> Accepted {
 }
 
 #[test]
+fn design_transition_real_compiler_adds_only_declared_paths() {
+    let record = old();
+    let after = compile(&record.values, &record.embedded_source).unwrap();
+    let table = design::transitions::declared();
+    let steps = design::transitions::chain(1, design::INTERPRETATION_REVISION, &table).unwrap();
+    let entries = compare(&record.effective_map, &after, &steps, "format6-revision1").unwrap();
+    assert_eq!(entries.len(), record.effective_map.len());
+    println!("REAL_COMPARATOR={entries:?}");
+}
+
+#[test]
 fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_authority() {
     use settings::{cache, consumer::Consumer, fallback::PresentationKind};
     let mut record = old();
