@@ -1,6 +1,4 @@
--- Run by scenes_test.mix in a child with a whole-call deadline: fs_wait has
--- no timeout argument, so the parent's kill is the only bound. A missing
--- notification must fail there, never hang CI.
+-- Run by scenes_test.mix with per-wait and whole-child deadlines.
 $l = require("../scripts/lib/scenes.mix")
 $anchor = args()[0]
 
@@ -14,7 +12,8 @@ end
 -- (the loader rescans on it), so an overflow-only batch counts here.
 fn invalidated($watch, $path)
   while true
-    $batch = fs_wait($watch)
+    $batch = fs_wait($watch, {timeout:10})
+      if $batch.timed_out then raise("SCENES_WATCH_TIMEOUT", "no filesystem notification within 10 seconds for " .. $path) end
     if $batch.overflow then return $batch end
     for $change in $batch.changes
       if touches($change, $path) or starts_with($path, $change.path .. "/") then return $batch end
@@ -33,7 +32,8 @@ fn edit_observed($watch, $file, $text)
     write_file($file, $text .. " " .. to_string($n) .. "\n")
     $settled = false
     while not $settled
-      $batch = fs_wait($watch)
+      $batch = fs_wait($watch, {timeout:10})
+      if $batch.timed_out then raise("SCENES_WATCH_TIMEOUT", "no filesystem notification within 10 seconds for " .. $file) end
       for $change in $batch.changes
         if $change.path == $file and $change.kind == "modified" then return {batch: $batch, writes: $n} end
       end
