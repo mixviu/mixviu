@@ -878,7 +878,9 @@ async fn worker_connected(
             if let Some(error) = failure {
                 eprintln!("{service}: panel notice publish failed: {error}");
                 // Preserve any newer mutation too; rebuild the hint next tick.
-                state.lock().unwrap().panel_pending = true;
+                let mut shared = state.lock().unwrap();
+                shared.panel_pending = true;
+                shared.bus_wake.notify_one();
             }
         }
         // This samples the Bus epoch coherently, not settingsd availability.

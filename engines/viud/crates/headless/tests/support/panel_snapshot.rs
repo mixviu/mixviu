@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! CI's scoped compositor-fixtures pass supplies all four exact binaries.
 use std::os::unix::process::CommandExt;
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     path::PathBuf,
@@ -17,6 +18,29 @@ fn kill_group(pid: u32) {
     }
 }
 
+struct BoundedChild {
+    child: Child,
+    active: bool,
+}
+impl BoundedChild {
+    fn stop(&mut self) {
+        if self.active {
+            kill_group(self.child.id());
+            let _ = self.child.wait();
+            self.active = false;
+        }
+    }
+}
+impl Drop for BoundedChild {
+    fn drop(&mut self) { self.stop(); }
+}
+
+fn live_process(pid: u64) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit_once(") ").is_some_and(|(_, state)| !state.starts_with('Z'))
+    })
+}
+
 fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::Output> {
     let logs = tempfile::tempdir()?;
     let stdout = logs.path().join("stdout.log");
@@ -25,19 +49,20 @@ fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::
         .process_group(0)
         .stdout(fs::File::create(&stdout)?)
         .stderr(fs::File::create(&stderr)?);
-    let mut child = command.spawn()?;
+    let mut child = BoundedChild { child: command.spawn()?, active: true };
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(std::process::Output {
+        if let Some(status) = child.child.try_wait()? {
+            let output = std::process::Output {
                 status,
                 stdout: fs::read(&stdout)?,
                 stderr: fs::read(&stderr)?,
-            });
+            };
+            child.active = false;
+            return Ok(output);
         }
         if Instant::now() >= until {
-            kill_group(child.id());
-            let _ = child.wait();
+            child.stop();
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 format!(
@@ -59,6 +84,13 @@ fn loader_panel_snapshot_read_fence_survives_restart_and_failed_reads() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_test.mix");
     let mut command = Command::new(mix);
     command.arg(script);
+    let root = tempfile::tempdir().unwrap();
+    for (key, name) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "run")] {
+        let path = root.path().join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        command.env(key, path);
+    }
     let output = bounded(command, 30).expect("bounded fence runner");
     println!(
         "PANEL_FENCE_CHILD_STATUS={}\n{}",
@@ -186,6 +218,11 @@ fn run_case(case: &str) {
                 .trim()
                 .parse()
                 .unwrap();
+            assert!(harness.child.try_wait().unwrap().is_none() && live_process(managed), "timeout requires a live managed harness");
+            for name in ["compositor", "host", "loader"] {
+                let pid = children[name].as_u64().expect("timeout requires named native children");
+                assert!(live_process(pid), "timeout requires live {name}");
+            }
             let mut pids: Vec<_> = children
                 .as_object()
                 .unwrap()

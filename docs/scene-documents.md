@@ -6,7 +6,7 @@ Design source admission and runtime context errors follow
 Baseline: `881e405162dc42a20361cce53a68ffe1f7225c39` (2026-11-09).
 This describes the parser, loader and generic `viu --host` separately: accepting
 a port does not prove that every renderer implements it. The schema is in
-`libraries/scene/src/schema.rs:89`; the current host dispatch is in
+`libraries/scene/src/schema.rs`, function `schema`; the current host dispatch is in
 `engines/viu/src/runtime.rs`, function `dispatch_inner`. Later parity phases must update this baseline.
 
 ## Directory and lifecycle
@@ -490,6 +490,9 @@ NOT_IMPLEMENTED.
 Registration does not imply those operations work.
 (`engines/viu/src/runtime.rs`, `dispatch_inner`;
 `engines/viud/scripts/lib/scenes.mix`, `request`.)
+
+Every scene command rejects a present non-string `edge` or `output` with
+`BAD_ARGUMENT`, including commands that otherwise do not use those selectors.
 
 ## Shell panel snapshots
 

@@ -358,6 +358,7 @@ on snapshot.run async
     rpc("scenes", "scenes.close", {name:"calendar"})
     wait_popup("calendar", "right", false, $before.panels.right.mode)
     $settle = monotonic() + 5
+    check(is_file($root .. "/config/mix/scenes/state.conf.mix"), "recovery state file must exist before drain check")
     while len(keys(load_data($root .. "/config/mix/scenes/state.conf.mix").recovery)) != 0
       check(monotonic() < $settle, "close retained recovery state")
       sleep(0.025)
