@@ -1487,3 +1487,6 @@
 -- A zero-width/height thumbnail source is refused as capture_failed with
 -- message "zero-sized thumbnail source" at admission before rendering/allocation, and again before encoding or writing a file.
 -- window_previews denotes bounded capture availability; drawing follows in 10b.
+
+-- A logical max smaller than one physical pixel at the output scale is refused
+-- with capture_failed (thumbnail box below one physical pixel).

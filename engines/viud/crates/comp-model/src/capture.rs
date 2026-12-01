@@ -6,7 +6,6 @@ use crate::reply::ControlReply;
 use crate::request::invalid_argument;
 use serde_json::{Value, json};
 
-
 /// Bounded window-capture contract, shared by parsing, discovery and admission.
 pub const WINDOW_THUMB_MAX: u32 = 512;
 pub const WINDOW_THUMB_INTERVAL_MS: u64 = 250;
@@ -57,7 +56,6 @@ pub struct CaptureRegion {
     pub width: i32,
     pub height: i32,
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureWindow {
@@ -447,7 +445,6 @@ pub fn parse(args: &Value) -> Result<CaptureFrameSpec, ControlReply> {
         format,
     })
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureSource {
