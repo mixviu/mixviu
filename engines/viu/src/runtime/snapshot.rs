@@ -6,7 +6,11 @@ const CONTRACT: &str = include_str!("../../../../share/scenes/panel-snapshot.mix
 const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
 
 fn finite_fraction(fraction: f32) -> f32 {
-    if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.0 }
+    if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn ordered_page_ids(mut pages: Vec<(u64, String, String)>) -> Vec<String> {
@@ -376,9 +380,23 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
-        let oversized = observer.call("shell", "shell.panel.resize", json!({"edge":"left","thickness_px":1e300})).await;
-        assert!(matches!(&oversized, Err(error) if error.to_string().contains("PANEL_RESIZE_REJECTED")), "huge finite resize must be refused: {oversized:?}");
-        assert!(valid(&observer.call("shell", "shell.props.get", json!({})).await.unwrap()));
+        let oversized = observer
+            .call(
+                "shell",
+                "shell.panel.resize",
+                json!({"edge":"left","thickness_px":1e300}),
+            )
+            .await;
+        assert!(
+            matches!(&oversized, Err(error) if error.to_string().contains("PANEL_RESIZE_REJECTED")),
+            "huge finite resize must be refused: {oversized:?}"
+        );
+        assert!(valid(
+            &observer
+                .call("shell", "shell.props.get", json!({}))
+                .await
+                .unwrap()
+        ));
         let before = state.lock().unwrap().panel_revision;
         observer
             .call(

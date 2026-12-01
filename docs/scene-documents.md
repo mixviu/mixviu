@@ -491,8 +491,10 @@ Registration does not imply those operations work.
 (`engines/viu/src/runtime.rs`, `dispatch_inner`;
 `engines/viud/scripts/lib/scenes.mix`, `request`.)
 
-Every scene command rejects a present non-string `edge` or `output` with
-`BAD_ARGUMENT`, including commands that otherwise do not use those selectors.
+The common scene dispatch (`dispatch_inner`) rejects a present non-string
+`edge` or `output` with `BAD_ARGUMENT`, including commands that otherwise do
+not use those selectors. `shell.ui.stats` has separate validation: a non-string
+`output` returns `ARGUMENT`, and `edge` is ignored.
 
 ## Shell panel snapshots
 
