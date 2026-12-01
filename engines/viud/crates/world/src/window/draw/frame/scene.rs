@@ -870,6 +870,20 @@ pub fn capture_window(
 /// A single window at output scale, independent of its viewport and occlusion.
 /// The content slot, server-side frame and owned popup trees define its physical
 /// extent; an outlying popup is included without fitting the window to a monitor.
+pub fn thumbnail_window(
+    state: &Loop,
+    target: comp_model::capture::CaptureWindow,
+) -> Result<Window, comp_model::reply::ControlReply> {
+    let window = capture_window(state, target.id, target.generation).map_err(|error|
+        comp_model::reply::ControlReply::WindowTarget { id: target.id, error })?;
+    // Current policy, never the last rendered texture or exit animation.
+    if !window.visible(state) || !state.inner.space_state().state.elements().any(|w| w == &window) {
+        return Err(comp_model::reply::ControlReply::refused("not_visible",
+            serde_json::json!({"window":{"id":target.id,"generation":target.generation}})));
+    }
+    Ok(window)
+}
+
 pub fn capture<R>(renderer: &mut R, window: &Window, scale: f64) -> Result<WindowCapture<R>, String>
 where
     R: Renderer + ImportAll + ImportMem + dispatcher::frame::SceneDispatch,

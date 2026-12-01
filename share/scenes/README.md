@@ -25,8 +25,12 @@ running panel. See [the loader manual](../../docs/scene-documents.md) and
 [quoin-panel](panel/).
 
 The panel's buttons are icon-only; names and details are in their tooltips
-(`lib/models.mix`). A task's tooltip also shows a live thumbnail of its
-window, which viud draws into the card while it is up.
+(`lib/models.mix`). The furniture host preserves window thumbnail metadata
+only when viud advertises `capture_window_max` in `comp.info` (reported as
+`window_previews` in shell queries). `comp.capture.frame` supplies bounded
+images of current mapped, visible windows; minimised and hidden-workspace
+windows are refused. Loading and drawing those images in task tooltips follows
+in Quoin 10b; this capability alone does not display an image.
 
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
 Quoin's declared page `settings.appearance`, so `{template:"settings"}`

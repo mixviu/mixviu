@@ -76,7 +76,10 @@ pub fn capture_offscreen(state: &mut Loop, context: &mut WinitRenderContext) {
     screencopy::offscreen::capture_windows(
         context.winit_backend.renderer(),
         &context.output,
-        |renderer, target, recording| {
+        |renderer, target, recording, thumbnail| {
+            if thumbnail {
+                world::window::draw::frame::scene::thumbnail_window(state, target)?;
+            }
             let window = world::window::draw::frame::scene::capture_window(
                 state,
                 target.id,

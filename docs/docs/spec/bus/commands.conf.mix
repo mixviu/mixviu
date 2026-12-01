@@ -654,7 +654,7 @@
     {name:"screenshot.debug", owner:"screenshot", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
     {name:"screenshot.debug.recent", owner:"screenshot", version:"0.1.0", status:"accepted", class:"query", schema:"logging::debug::RecentRequest"},
     {name:"screenshot.debug.set", owner:"screenshot", version:"0.1.0", status:"accepted", class:"intent", schema:"logging::debug::SetRequest"},
-    {name:"comp.capture.frame", owner:"viud", version:"0.1.3", status:"accepted", class:"query", schema:"pending"},
+    {name:"comp.capture.frame", owner:"viud", version:"0.1.4", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.record.start", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.record.marker", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.record.status", owner:"viud", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
@@ -981,12 +981,12 @@
   },
   "shell.info": {
     "params": {},
-    "reply": "{service:string,engine:viu,commands:string[],pending:string[],window_previews:false}",
+    "reply": "{service:string,engine:viu,commands:string[],pending:string[],window_previews:bool (true only after comp.info advertises capture_window_max)}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.props.get": {
     "params": {},
-    "reply": "{panels:{output:string,edge:string,mode:string,mapped:bool,settings_owner:string|null}[],corner_events:JSON,corner_phases:JSON,window_previews:false}; path is ignored",
+    "reply": "{panels:{output:string,edge:string,mode:string,mapped:bool,settings_owner:string|null}[],corner_events:JSON,corner_phases:JSON,window_previews:bool (true only after comp.info advertises capture_window_max)}; path is ignored",
     "source": "engines/viu/src/runtime.rs:933"
   },
   "shell.panel.state": {
@@ -1454,3 +1454,17 @@
   "BackdropFill": "exactly one of colour:#RRGGBB, image:absolute-path, slideshow:{folder?:absolute-path,images?:absolute-path[],interval_s?:integer>=5,shuffle?:bool}; image/slideshow allow fallback:#RRGGBB and fit:fill|fit|centre|tile|stretch; apps/backdrop/document.mix:24"
 }
 }
+
+-- comp.capture.frame v0.1.4: window:{id,generation} accepts optional
+-- max:{width,height}, integer logical dimensions 1..512, window target only.
+-- Downscale to fit preserving aspect ratio (floor, minimum 1 px), no upscale;
+-- nearest-neighbour pixel centres, image/reply scale 1 for thumbnails.
+-- Reply includes window:{id,generation}, width and height. No max retains
+-- existing capture/encoding semantics. Admission and window ownership unchanged.
+-- max refuses current minimised/hidden-workspace targets with not_visible;
+-- closed/reused targets retain unknown_window/not_mapped/stale_target errors.
+-- Global limit: one max capture in flight across all callers, 250 ms minimum
+-- between admissions for each (id,generation). Extra requests: busy with
+-- retry_after_ms (positive integer); no capture queued and no file written.
+-- Limits trade fairness between callers for identity-independent bounds.
+-- comp.info.capture_window_max:{width:512,height:512,interval_ms:250,in_flight:1}.

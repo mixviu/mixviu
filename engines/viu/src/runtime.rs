@@ -34,6 +34,7 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
     })
 }
 struct State {
+    window_previews: bool,
     panel_generation: String,
     panel_revision: u64,
     panel_signature: Value,
@@ -62,6 +63,7 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            window_previews: false,
             panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
                 .expect("random host incarnation token")
                 .trim()
@@ -531,10 +533,10 @@ impl LayerProgram for TooltipProgram {
         } else {
             shared.tips.get(output).map(|(edge, at)| {
                 let mut at = at.clone();
-                if at.tip.thumbnail.take().is_some() {
+                if !shared.window_previews && at.tip.thumbnail.take().is_some() {
                     at.tip
                         .lines
-                        .push("Window previews unavailable until B7".into());
+                        .push("Window previews unavailable".into());
                     let laid = measure(&at.tip);
                     at.size = laid.size;
                     at.thumb = None;
@@ -897,13 +899,17 @@ async fn worker_connected(
             consumer.disconnected();
         }
         if client.is_connected() && comp_dirty && comp_retry.is_none_or(|at| Instant::now() >= at) {
+            state.lock().unwrap().window_previews = false;
             let synced = async {
                 client.subscribe_topic("noded.props.changed").await?;
                 client.call(&comp, "comp.props.watch", json!({})).await?;
                 let outputs = client
                     .call(&comp, "comp.props.get", json!({"path":"outputs"}))
                     .await?;
+                let info = client.call(&comp, "comp.info", json!({})).await?;
                 let mut shared = state.lock().unwrap();
+                shared.window_previews = info["capture_window_max"]["width"] == 512
+                    && info["capture_window_max"]["height"] == 512;
                 shared.outputs = outputs;
                 shared.observe_panels();
                 Ok::<_, bus::SupervisedError>(())
@@ -1262,7 +1268,7 @@ fn dispatch_inner(
         SceneCommand::Stats => unreachable!("passive query handled before locking"),
         SceneCommand::Ping => json!({"service":service,"status":"ok","engine":"viu"}),
         SceneCommand::Info => {
-            json!({"service":service,"engine":"viu","commands":SceneCommand::names(service),"pending":["dialogs","corner menus"],"window_previews":false})
+            json!({"service":service,"engine":"viu","commands":SceneCommand::names(service),"pending":["dialogs","corner menus"],"window_previews":shared.window_previews})
         }
         SceneCommand::List => shared
             .store
@@ -1274,7 +1280,7 @@ fn dispatch_inner(
             let mut snapshot = shared.panel_snapshot(&id);
             snapshot["corner_events"] = json!(shared.corner_events);
             snapshot["corner_phases"] = json!(shared.corner_phases);
-            snapshot["window_previews"] = json!(false);
+            snapshot["window_previews"] = json!(shared.window_previews);
             if let Some(path) = args["path"].as_str().filter(|path| !path.is_empty()) {
                 for part in path.split('.') {
                     snapshot = snapshot.get(part).cloned().unwrap_or(Value::Null);

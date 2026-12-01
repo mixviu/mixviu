@@ -285,13 +285,14 @@ pub(crate) fn service_windows(
     mut capture: impl FnMut(
         CaptureWindow,
         bool,
+        bool,
     ) -> Result<(Readback, std::sync::Arc<Vec<u8>>), ControlReply>,
 ) {
     for request in take(|request| request.output == output.name() && request.spec.window.is_some())
     {
         let target = request.spec.window.expect("window request");
         let started = std::time::Instant::now();
-        let result = capture(target, request.raw).and_then(|(readback, pixels)| {
+        let result = capture(target, request.raw, request.spec.max.is_some()).and_then(|(readback, pixels)| {
             complete_timed(
                 &request.spec,
                 readback,
@@ -798,6 +799,8 @@ fn complete_timed(
         pixels,
         output.current_scale().fractional_scale(),
     )?;
+    // Thumbnail pixels use logical resolution (reply scale 1), with no upscale.
+    let (width, height, cropped) = thumbnail_pixels(spec.max, width, height, cropped);
     let answer = if raw {
         PIXEL_ANSWERS.with_borrow_mut(|answers| answers.remove(&spec.path))
     } else {
@@ -825,11 +828,32 @@ fn complete_timed(
         &spec.path,
         width,
         height,
-        output.current_scale().fractional_scale(),
+        if spec.max.is_some() { 1.0 } else { output.current_scale().fractional_scale() },
         &output.name(),
         spec.window,
         kind,
     ))
+}
+
+fn thumbnail_pixels(
+    max: Option<(u32, u32)>, width: u32, height: u32, pixels: std::borrow::Cow<'_, [u8]>,
+) -> (u32, u32, std::borrow::Cow<'_, [u8]>) {
+    let Some((mw, mh)) = max else { return (width, height, pixels); };
+    let factor = (mw as f64 / width as f64).min(mh as f64 / height as f64).min(1.0);
+    let w = ((width as f64 * factor).floor() as u32).max(1);
+    let h = ((height as f64 * factor).floor() as u32).max(1);
+    if (w, h) == (width, height) { return (width, height, pixels); }
+    // Nearest neighbour at pixel centres: deterministic for PNG and PPM alike.
+    let mut scaled = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = ((2 * x as u64 + 1) * width as u64 / (2 * w as u64)) as usize;
+            let sy = ((2 * y as u64 + 1) * height as u64 / (2 * h as u64)) as usize;
+            let at = (sy * width as usize + sx) * 3;
+            scaled.extend_from_slice(&pixels[at..at + 3]);
+        }
+    }
+    (w, h, std::borrow::Cow::Owned(scaled))
 }
 
 pub fn output_signature(output: &Output) -> comp_model::capture::OutputSignature {
@@ -1248,7 +1272,7 @@ mod tests {
         let spec =
             comp_model::capture::parse(&serde_json::json!({"path": "/tmp/output.png"})).unwrap();
         let output_id = enqueue(&output, spec, move |answer| got.borrow_mut().push(answer));
-        service_windows(&output, |target, _| {
+        service_windows(&output, |target, _, _| {
             assert_eq!(
                 target,
                 CaptureWindow {

@@ -2691,6 +2691,7 @@ pub fn dispatch_read_with_limit(
                         "version": snapshot.info.version,
                         "backend": snapshot.info.backend,
                         "engine": snapshot.info.engine,
+                        "capture_window_max": {"width":512,"height":512,"interval_ms":250,"in_flight":1},
                         "output_count": snapshot.outputs.len(),
                         "surface_count": snapshot.surfaces.len(),
                         "event_seq": snapshot.port.event_seq,

@@ -302,7 +302,10 @@ fn capture_windows_offscreen(ctx_rc: &Rc<RefCell<NativeRenderContext>>, state: &
         screencopy::offscreen::capture_windows(
             renderer,
             &pipe.output,
-            |renderer, target, recording| {
+            |renderer, target, recording, thumbnail| {
+                if thumbnail {
+                    world::window::draw::frame::scene::thumbnail_window(state, target)?;
+                }
                 let window = world::window::draw::frame::scene::capture_window(
                     state,
                     target.id,

@@ -3170,6 +3170,78 @@ fn pump_patterns(patterns: &mut [&mut Pattern]) {
         thread::sleep(Duration::from_millis(5));
     }
 }
+#[test]
+fn window_thumbnail_bounds_visibility_rate_and_generation() {
+    if !process::record_available() { return; }
+    let bus = Bus::start("window-thumbnails");
+    let mut process = process::spawn_size("window-thumbnails", &bus.url, "640x480");
+    let mut pattern = Pattern::new(connect(&mut process));
+    bus.ready();
+    let row = bus.window(&mut pattern);
+    let window = target(&row);
+    let (fw, fh, full) = ppm(&bus, &process, "full", Some(window.clone()));
+    let again = ppm(&bus, &process, "full-again", Some(window.clone()));
+    assert_eq!((fw, fh, full.clone()), again, "no-max capture changed");
+    assert_eq!(fs::read(process.root.join("full.ppm")).unwrap(),
+        fs::read(process.root.join("full-again.ppm")).unwrap());
+    let path = process.root.join("thumb.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm","max":{"width":96,"height":64},"cursor":false});
+    let started = Instant::now();
+    let reply = bus.call("comp.capture.frame", args.clone());
+    assert_eq!(reply["window"], window);
+    assert_eq!(reply["scale"], 1.0);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(w <= 96 && h <= 64, "thumbnail must fit max: {reply}");
+    let factor = (96.0 / fw as f64).min(64.0 / fh as f64).min(1.0);
+    assert_eq!((w,h), ((fw as f64 * factor).floor() as usize, (fh as f64 * factor).floor() as usize));
+    let bytes = fs::read(&path).unwrap();
+    let header = format!("P6\n{w} {h}\n255\n");
+    assert!(bytes.starts_with(header.as_bytes()));
+    let thumb = &bytes[header.len()..];
+    assert_eq!(thumb.len(), w*h*3);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (2*x+1)*fw/(2*w);
+            let sy = (2*y+1)*fh/(2*h);
+            for c in 0..3 {
+                assert!(thumb[(y*w+x)*3+c].abs_diff(full[(sy*fw+sx)*3+c]) <= 1,
+                    "thumbnail pixel at {x},{y},{c}");
+            }
+        }
+    }
+    // This fixture must finish quickly enough to witness the interval itself.
+    assert!(started.elapsed() < Duration::from_millis(250), "thumbnail fixture too slow for rate witness");
+    let mut refused = args.clone();
+    refused["path"] = json!(process.root.join("busy.ppm"));
+    let busy = bus.call_rc("comp.capture.frame", refused.clone(), 10);
+    assert_eq!(busy["error"], "busy", "thumbnail interval must refuse");
+    assert!(busy["retry_after_ms"].as_u64().unwrap() > 0);
+    assert!(!process.root.join("busy.ppm").exists(), "busy must not queue/write");
+    thread::sleep(Duration::from_millis(260));
+    bus.call("comp.capture.frame", args.clone());
+    bus.call("comp.window.minimize", window.clone());
+    let hidden = bus.call_rc("comp.capture.frame", refused.clone(), 10);
+    assert_eq!(hidden["error"], "not_visible", "minimised window must be refused");
+    assert!(!process.root.join("busy.ppm").exists());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut move_args = window.clone(); move_args["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", move_args);
+    assert_eq!(bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"], "not_visible");
+    pattern.retake_role("thumbnail-successor");
+    let successor = bus.window_for("thumbnail-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"], "fixture must reuse surface id");
+    assert_ne!(successor["generation"], row["generation"]);
+    assert_eq!(bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"], "stale_target");
+    pattern.destroy_window();
+    pump_patterns(&mut [&mut pattern]);
+    let mut closed = refused;
+    closed["window"] = target(&successor);
+    let error = bus.call_rc("comp.capture.frame", closed, 10);
+    assert!(matches!(error["error"].as_str(), Some("unknown_window" | "not_mapped")), "{error}");
+}
+
 fn ppm(
     bus: &Bus,
     process: &process::Process,

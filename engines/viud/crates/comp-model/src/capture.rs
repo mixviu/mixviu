@@ -17,6 +17,8 @@ pub struct CaptureFrameSpec {
     pub output: Option<String>,
     pub output_generation: Option<u64>,
     pub window: Option<CaptureWindow>,
+    /// Window-only thumbnail box in logical pixels; never upscale.
+    pub max: Option<(u32, u32)>,
     /// Output-sized recording allowlist. None retains ordinary capture semantics.
     pub listed_windows: Option<Vec<CaptureWindow>>,
     /// Internal recording identity and first-frame fence, never caller supplied.
@@ -268,6 +270,7 @@ pub fn parse(args: &Value) -> Result<CaptureFrameSpec, ControlReply> {
             "output",
             "output_generation",
             "window",
+            "max",
             "region",
             "cursor",
             "path",
@@ -281,6 +284,7 @@ pub fn parse(args: &Value) -> Result<CaptureFrameSpec, ControlReply> {
                 "output",
                 "output_generation",
                 "window",
+                "max",
                 "region",
                 "cursor",
                 "path",
@@ -313,6 +317,15 @@ pub fn parse(args: &Value) -> Result<CaptureFrameSpec, ControlReply> {
             Ok(CaptureWindow { id, generation })
         })
         .transpose()?;
+    let max = object.get("max").map(|value| {
+        let fields = value.as_object().filter(|f| f.len() == 2)
+            .ok_or_else(|| invalid_argument("max", "window thumbnail box", "{width,height}: 1..=512"))?;
+        let dimension = |key| fields.get(key).and_then(Value::as_u64)
+            .filter(|n| (1..=512).contains(n)).map(|n| n as u32)
+            .ok_or_else(|| invalid_argument("max", "integer dimensions", "1..=512"));
+        if window.is_none() { return Err(invalid_argument("max", "window target", "requires window")); }
+        Ok((dimension("width")?, dimension("height")?))
+    }).transpose()?;
     let region = object
         .get("region")
         .map(|value| {
@@ -408,6 +421,7 @@ pub fn parse(args: &Value) -> Result<CaptureFrameSpec, ControlReply> {
         output,
         output_generation,
         window,
+        max,
         region,
         cursor,
         path: path.to_owned(),
@@ -441,6 +455,21 @@ pub fn reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_box_is_strict_and_window_only() {
+        let args = json!({"path":"/tmp/thumb.ppm","window":{"id":1,"generation":2},"max":{"width":512,"height":1}});
+        assert_eq!(parse(&args).unwrap().max, Some((512, 1)));
+        for max in [json!(null), json!({}), json!({"width":0,"height":1}),
+            json!({"width":513,"height":1}), json!({"width":1.5,"height":1}),
+            json!({"width":1,"height":1,"extra":true})] {
+            let mut bad = args.clone(); bad["max"] = max;
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+        let mut bad = args;
+        bad.as_object_mut().unwrap().remove("window");
+        assert!(parse(&bad).is_err());
+    }
 
     #[test]
     fn listed_output_arguments_have_typed_field_refusals() {
@@ -619,6 +648,7 @@ mod tests {
                 output: None,
                 output_generation: None,
                 window: None,
+                max: None,
                 region: None,
                 cursor: true,
                 path: "/tmp/frame.png".into(),

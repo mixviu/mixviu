@@ -460,7 +460,10 @@ fn compose(
     frames::scene::listed::service(state, renderer, &ctx.output);
     // Window jobs use the owning window's scene (including parked worlds),
     // just as nested does. They never consume the output framebuffer.
-    screencopy::offscreen::capture_windows(renderer, &ctx.output, |renderer, target, recording| {
+    screencopy::offscreen::capture_windows(renderer, &ctx.output, |renderer, target, recording, thumbnail| {
+        if thumbnail {
+            world::window::draw::frame::scene::thumbnail_window(state, target)?;
+        }
         let window =
             world::window::draw::frame::scene::capture_window(state, target.id, target.generation)
                 .map_err(|error| screencopy::file::ControlReply::WindowTarget {
