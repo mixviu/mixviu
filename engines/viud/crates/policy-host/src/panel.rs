@@ -381,7 +381,9 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     let Some(id) = id.filter(|id| panel.id == Some(*id)) else {
         return ControlReply::refused("unknown_panel_surface", json!({}));
     };
-    if !layer_facts(lp, id).is_some_and(|(mapped, owner)| mapped && owner.is_some() && owner == panel.owner) {
+    if !layer_facts(lp, id)
+        .is_some_and(|(mapped, owner)| mapped && owner.is_some() && owner == panel.owner)
+    {
         return ControlReply::refused("panel_owner_mismatch", json!({}));
     }
     let Some(surface) = surface_of(lp, id) else {
@@ -390,14 +392,20 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
     let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
         return ControlReply::refused("no_keyboard", json!({}));
     };
-    if world::comp::panels::concealed(&surface) || world::comp::latch::active(lp)
-        || keyboard.is_grabbed() || lp.state.seat.seat.input_method().keyboard_grabbed()
+    if world::comp::panels::concealed(&surface)
+        || world::comp::latch::active(lp)
+        || keyboard.is_grabbed()
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
     {
         return ControlReply::refused("keyboard_unavailable", json!({}));
     }
     if request.acquire == Some(true) {
         remember_keyboard(lp, id);
-        keyboard.set_focus(&mut lp.state, Some(surface), smithay::utils::SERIAL_COUNTER.next_serial());
+        keyboard.set_focus(
+            &mut lp.state,
+            Some(surface),
+            smithay::utils::SERIAL_COUNTER.next_serial(),
+        );
     } else if keyboard.current_focus().as_ref() == Some(&surface) {
         lp.inner.comp.panels.focus_owed.remove(&key);
         restore_keyboard(lp, id);
@@ -408,10 +416,20 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
 }
 
 fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
-    let prior = lp.state.seat.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus())
+    let prior = lp
+        .state
+        .seat
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
     if prior != Some(id) {
-        lp.inner.comp.panels.keyboard_returns.entry(id).or_insert(prior);
+        lp.inner
+            .comp
+            .panels
+            .keyboard_returns
+            .entry(id)
+            .or_insert(prior);
     }
 }
 

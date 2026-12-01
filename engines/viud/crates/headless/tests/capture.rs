@@ -8,11 +8,11 @@ mod fullscreen_security;
 mod osd;
 #[path = "support/owned_bus.rs"]
 mod owned_bus;
+#[path = "support/panel_focus.rs"]
+mod panel_focus;
 #[cfg(feature = "compositor-fixtures")]
 #[path = "support/panel_snapshot.rs"]
 mod panel_snapshot;
-#[path = "support/panel_focus.rs"]
-mod panel_focus;
 #[path = "support/pattern.rs"]
 mod pattern;
 #[path = "support/process.rs"]

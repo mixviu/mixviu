@@ -144,7 +144,8 @@ impl PanelRequest {
                 return Err(invalid(name));
             }
         }
-        let mut request: Self = serde_json::from_value(args.clone()).map_err(|_| invalid("args"))?;
+        let mut request: Self =
+            serde_json::from_value(args.clone()).map_err(|_| invalid("args"))?;
         request.keyboard = command_name == "comp.panel.focus";
         let hold = command_name == "comp.panel.hold";
         let bounded = |value: &str| !value.is_empty() && value.len() <= 256;
@@ -166,7 +167,10 @@ impl PanelRequest {
                     request.holder.is_none()
                 },
             ),
-            ("acquire", request.acquire.is_some() == (hold || request.keyboard)),
+            (
+                "acquire",
+                request.acquire.is_some() == (hold || request.keyboard),
+            ),
             (
                 "mode",
                 if hold || request.keyboard {
