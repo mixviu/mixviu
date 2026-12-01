@@ -88,6 +88,8 @@ pub enum SurfaceEvent {
     /// The PRIMARY seat's keyboard focus moved (`None`: nothing focused,
     /// which smithay now reports too), resolved with [`SurfaceHandle::resolve`].
     Focus(Option<SurfaceHandle>),
+    /// Focus moved while lock/latch/grab policy owned the departure.
+    GuardedFocus(Option<SurfaceHandle>),
     /// A real input event forwarded by a world input system to this surface.
     InputDelivered {
         surface: WlSurface,

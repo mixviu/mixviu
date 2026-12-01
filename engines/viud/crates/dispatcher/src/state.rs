@@ -169,6 +169,8 @@ pub struct Dispatch {
     pub surface_events: Vec<crate::wire::trait_::surface_event::SurfaceEvent>,
     /// Newest serial used for a primary keyboard focus change.
     pub keyboard_focus_serial: Option<Serial>,
+    /// Scoped provenance for focus moved by an active grab.
+    pub guarded_focus: bool,
     /// Deferred world effects — window map/destroy/fullscreen, layer map/destroy,
     /// pointer-constraint restoration — in ARRIVAL order. See `state.deferred`: one
     /// queue, because separate ones can only be drained in a fixed sequence and that
@@ -226,6 +228,20 @@ pub struct Dispatch {
 
 // ── Redraw scheduling (inlined; handlers call these on Dispatch) ──────────────
 impl Dispatch {
+    /// A modal policy's entry or restore remains guarded even after its latch
+    /// or grab has been unset. Preserve that cause through the queued event.
+    pub fn focus_keyboard_guarded(
+        &mut self,
+        keyboard: &smithay::input::keyboard::KeyboardHandle<Self>,
+        focus: Option<WlSurface>,
+        serial: Serial,
+    ) {
+        let previous = self.guarded_focus;
+        self.guarded_focus = true;
+        self.focus_keyboard(keyboard, focus, serial);
+        self.guarded_focus = previous;
+    }
+
     pub fn note_keyboard_focus(&mut self, serial: Serial) {
         // An input wrapper may observe a change later with an older event
         // serial. Keep the strongest native barrier, including across wrap.
@@ -243,8 +259,13 @@ impl Dispatch {
         focus: Option<WlSurface>,
         serial: Serial,
     ) {
+        use smithay::wayland::input_method::InputMethodSeat as _;
+        let guarded = self.guarded_focus;
+        self.guarded_focus |=
+            keyboard.is_grabbed() || self.seat.seat.input_method().keyboard_grabbed();
         let before = keyboard.current_focus();
         keyboard.set_focus(self, focus, serial);
+        self.guarded_focus = guarded;
         if self.seat.seat.get_keyboard().as_ref() == Some(keyboard)
             && keyboard.current_focus() != before
         {
@@ -402,7 +423,7 @@ pub fn establish_popup_grab(
             grab.ungrab(PopupUngrabStrategy::All);
             return;
         }
-        dispatch.focus_keyboard(&keyboard, grab.current_grab(), serial);
+        dispatch.focus_keyboard_guarded(&keyboard, grab.current_grab(), serial);
         keyboard.set_grab(dispatch, PopupKeyboardGrab::new(&grab), serial);
     }
     if let Some(pointer) = seat.get_pointer() {
@@ -911,9 +932,18 @@ impl SeatHandler for Dispatch {
             protocols::window::ident::set_keyboard_focused(surface, true);
         }
         self.seat.fullscreen_focus_root = root;
-        self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Focus(
-            focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve),
-        ));
+        let target = focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve);
+        // Capture provenance now: a grab may end before the world drains this event.
+        let event = if self.guarded_focus
+            || self.session_lock.phase().active()
+            || self.exclusive_latch.is_some()
+            || self.in_popup_grab
+        {
+            crate::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(target)
+        } else {
+            crate::wire::trait_::surface_event::SurfaceEvent::Focus(target)
+        };
+        self.push_surface_event(event);
         // The X11 half of focus. `KeyboardFocus` here is the plain `WlSurface`, so
         // smithay's `KeyboardTarget for X11Surface` — which does this for a compositor
         // whose focus target is an enum — is never reached, and without it the X server

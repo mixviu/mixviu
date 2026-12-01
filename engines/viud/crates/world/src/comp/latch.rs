@@ -112,14 +112,17 @@ pub fn service(lp: &mut Loop) {
     match target {
         Some(surface) => {
             if keyboard.current_focus().as_ref() != Some(&surface) {
-                lp.state
-                    .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
+                lp.state.focus_keyboard_guarded(
+                    &keyboard,
+                    Some(surface),
+                    SERIAL_COUNTER.next_serial(),
+                );
             }
         }
         None if was.is_some() && !super::session_lock::active(lp) => {
             let back = fallback(lp);
             lp.state
-                .focus_keyboard(&keyboard, back, SERIAL_COUNTER.next_serial());
+                .focus_keyboard_guarded(&keyboard, back, SERIAL_COUNTER.next_serial());
         }
         None => {}
     }

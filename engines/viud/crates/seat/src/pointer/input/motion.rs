@@ -13,6 +13,11 @@ pub fn absolute<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionAbsoluteEvent,
     _loop: &mut Loop,
 ) {
+    world::comp::panels::note_routed_input(
+        &mut _loop.inner.comp,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
+
     // Absolute devices bypass confinement; discard any relative edge claim.
     world::comp::fullscreen::reveal::absolute(_loop);
     // Compute the physical screen position (`raw_pos`) and the normalized world
@@ -267,6 +272,11 @@ pub fn relative<I: InputBackend>(
     event: &<I as InputBackend>::PointerMotionEvent,
     _loop: &mut Loop,
 ) {
+    world::comp::panels::note_routed_input(
+        &mut _loop.inner.comp,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+    );
+
     // Full-output context for the physical-accumulator clamp bounds.
     let screen = _loop.size_ctx_all();
 
