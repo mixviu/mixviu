@@ -367,7 +367,7 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
 /// Process all ready queue entries.
 async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<usize> {
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
-    let entries = queue::fetch_ready(&state.db.conn, 50).await?;
+    let entries = queue::fetch_ready_for_delivery(&state.db.conn, 50, !state.config.remote_delivery).await?;
     let mut delivered = 0;
 
     for entry in entries {

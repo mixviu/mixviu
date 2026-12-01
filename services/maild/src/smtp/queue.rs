@@ -211,6 +211,12 @@ pub async fn recipient_result(
 
 /// Fetch messages ready for delivery (next_retry <= now, attempts < 10).
 pub async fn fetch_ready(conn: &Arc<Mutex<Connection>>, limit: i64) -> Result<Vec<QueueEntry>> {
+    fetch_ready_for_delivery(conn, limit, false).await
+}
+
+pub(crate) async fn fetch_ready_for_delivery(
+    conn: &Arc<Mutex<Connection>>, limit: i64, local_only: bool,
+) -> Result<Vec<QueueEntry>> {
     let conn = conn.clone();
     tokio::task::spawn_blocking(move || {
         let conn = conn
@@ -219,10 +225,11 @@ pub async fn fetch_ready(conn: &Arc<Mutex<Connection>>, limit: i64) -> Result<Ve
         let sql = format!(
             "SELECT {SELECT_COLS} FROM smtp_queue \
              WHERE next_retry <= datetime('now') AND attempts < 10 \
+             AND (?2=0 OR local_account_id IS NOT NULL) \
              ORDER BY next_retry LIMIT ?1"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![limit], row_to_entry)?;
+        let rows = stmt.query_map(params![limit, local_only], row_to_entry)?;
         let mut entries = Vec::new();
         for row in rows {
             entries.push(row?);

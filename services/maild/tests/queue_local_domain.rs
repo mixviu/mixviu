@@ -27,7 +27,8 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
     };
     let db = maild::db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
     db.migrate().await?;
-    let remote = queue::enqueue_submission(
+    for _ in 0..60 {
+    queue::enqueue_submission(
         &db.conn,
         "",
         &["remote@example.net".into()],
@@ -35,6 +36,7 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
         uuid::Uuid::new_v4(),
     )
     .await?;
+    }
     let local = queue::enqueue_submission(
         &db.conn,
         "",
@@ -46,8 +48,8 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
     {
         let conn = db.conn.lock().unwrap();
         conn.execute(
-            "UPDATE smtp_queue SET next_retry='2000-01-01' WHERE id=?1",
-            [remote],
+            "UPDATE smtp_queue SET next_retry='2000-01-01' WHERE local_account_id IS NULL",
+            [],
         )?;
         conn.execute(
             "UPDATE smtp_queue SET next_retry='2001-01-01',local_account_id=999 WHERE id=?1",
@@ -77,19 +79,19 @@ async fn remote_off_holds_queue_while_local_retries_run() -> anyhow::Result<()> 
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
-    .await??;
-    let rows = queue::list(&db.conn, 50).await?;
+    .await.expect("local retries must not starve behind held remote rows")?;
+    let rows = queue::list(&db.conn, 100).await?;
     assert_eq!(
         rows.len(),
-        1,
+        60,
         "local retry must drain even with remote delivery disabled"
     );
-    assert_eq!(rows[0].id, remote);
     assert_eq!(
         rows[0].attempts, 0,
         "remote switch must hold without consuming attempts"
     );
     assert!(rows[0].last_error.is_none());
+    assert!(rows.iter().all(|row| row.attempts == 0 && row.last_error.is_none()));
     Ok(())
 }
 
