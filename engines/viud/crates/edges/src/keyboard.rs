@@ -86,6 +86,9 @@ impl KeyboardFocus {
     pub const fn directive(&self) -> FocusDirective {
         self.directive
     }
+    pub const fn reported(&self) -> bool {
+        self.reported
+    }
 
     /// Returns whether membership changed, for idempotent native holder reports.
     pub fn observe(&mut self, edge: Option<Edge>) -> bool {
@@ -107,10 +110,14 @@ impl KeyboardFocus {
     pub fn release(&mut self) {
         self.directive = self.release_directive();
     }
+    /// End a request or its cancellation when the host's grant window expires.
+    pub fn expire_request(&mut self) {
+        self.directive = FocusDirective::Follow;
+    }
     pub(crate) fn release_directive(&self) -> FocusDirective {
         // Cancel an outstanding native grant even before membership lands.
         // Otherwise Escape during entrance lets the late grant steal focus.
-        if self.current.is_some() || matches!(self.directive, FocusDirective::Panel(_)) {
+        if self.current.is_some() || self.directive != FocusDirective::Follow {
             FocusDirective::Release
         } else {
             FocusDirective::Follow
@@ -124,23 +131,21 @@ mod tests {
 
     #[test]
     fn release_directive_table() {
-        for current in [None, Some(Edge::Left)] {
-            for directive in [
-                FocusDirective::Follow,
-                FocusDirective::Panel(Edge::Left),
-                FocusDirective::Panel(Edge::Right),
-                FocusDirective::Release,
-            ] {
+        use FocusDirective::{Follow, Panel, Release};
+        for (current, directive, expected) in [
+            (None, Follow, Follow),
+            (None, Panel(Edge::Left), Release),
+            (None, Panel(Edge::Right), Release),
+            (None, Release, Release),
+            (Some(Edge::Left), Follow, Release),
+            (Some(Edge::Left), Panel(Edge::Left), Release),
+            (Some(Edge::Left), Panel(Edge::Right), Release),
+            (Some(Edge::Left), Release, Release),
+        ] {
                 let mut focus = KeyboardFocus {
                     current,
                     directive,
                     ..KeyboardFocus::default()
-                };
-                let expected = if current.is_some() || matches!(directive, FocusDirective::Panel(_))
-                {
-                    FocusDirective::Release
-                } else {
-                    FocusDirective::Follow
                 };
                 assert_eq!(
                     focus.release_directive(),
@@ -149,7 +154,6 @@ mod tests {
                 );
                 focus.release();
                 assert_eq!(focus.directive(), expected);
-            }
         }
     }
 
@@ -162,6 +166,8 @@ mod tests {
         assert_eq!(focus.directive(), FocusDirective::Panel(Edge::Top));
         focus.release();
         assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
+        focus.release();
+        assert_eq!(focus.directive().keyboard_request(Edge::Top), Some(false));
         // A late grant must not clear the cancellation.
         assert!(focus.observe(Some(Edge::Top)));
         assert_eq!(focus.directive(), FocusDirective::Release);
@@ -172,33 +178,34 @@ mod tests {
 
     #[test]
     fn observed_directive_table() {
-        for previous in [None, Some(Edge::Left), Some(Edge::Right)] {
-            for next in [None, Some(Edge::Left), Some(Edge::Right)] {
-                for directive in [
-                    FocusDirective::Follow,
-                    FocusDirective::Panel(Edge::Left),
-                    FocusDirective::Release,
-                ] {
+        use FocusDirective::{Follow as F, Panel, Release as R};
+        let left = Some(Edge::Left);
+        let right = Some(Edge::Right);
+        let l = Panel(Edge::Left);
+        let r = Panel(Edge::Right);
+        // Columns: Follow, Panel(Left), Panel(Right), Release.
+        for (previous, next, expected) in [
+            (None, None, [F, l, r, F]),
+            (None, left, [F, l, r, R]),
+            (None, right, [F, l, r, R]),
+            (left, None, [F, F, r, F]),
+            (left, left, [F, l, r, R]),
+            (left, right, [F, F, r, R]),
+            (right, None, [F, l, F, F]),
+            (right, left, [F, l, F, R]),
+            (right, right, [F, l, r, R]),
+        ] {
+                for (directive, expected) in [F, l, r, R].into_iter().zip(expected) {
                     let mut focus = KeyboardFocus {
                         current: previous,
                         directive,
                         ..KeyboardFocus::default()
                     };
-                    let expected = match directive {
-                        FocusDirective::Panel(target)
-                            if previous == Some(target) && next != Some(target) =>
-                        {
-                            FocusDirective::Follow
-                        }
-                        FocusDirective::Release if next.is_none() => FocusDirective::Follow,
-                        other => other,
-                    };
                     assert_eq!(focus.observe(next), previous != next);
                     assert_eq!(focus.current(), next);
-                    assert!(focus.reported);
+                    assert!(focus.reported());
                     assert_eq!(focus.directive(), expected);
                 }
-            }
         }
     }
 
