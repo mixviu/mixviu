@@ -635,4 +635,3 @@ outputs are refused with `OUTPUT_NOT_READY`. Content remains on the default
 output: second-output panels and popups arrive with theatre-owned stages (P3),
 as decided on 2026-11-09. This context plumbing does not change scene mounting,
 the compositor's workspace policy or popup recovery keys.
-

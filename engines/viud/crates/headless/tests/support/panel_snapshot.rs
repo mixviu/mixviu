@@ -242,6 +242,30 @@ fn run_case(case: &str) {
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
             "viud":viud,"viu":viu,"noded":noded,"settingsd":super::binary("settingsd"),"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
+    let stop_window = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let window_thread = (case == "output-context").then(|| {
+        let root = root.path().to_owned();
+        let stop = stop_window.clone();
+        thread::spawn(move || {
+            let socket = root.join("wayland-panel-snapshot");
+            let until = Instant::now() + Duration::from_secs(30);
+            while !socket.exists() {
+                assert!(Instant::now() < until, "context compositor socket deadline");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let mut window = super::Pattern::named(
+                std::os::unix::net::UnixStream::connect(socket).unwrap(),
+                "output-context-window",
+                false,
+            );
+            while !stop.load(std::sync::atomic::Ordering::Relaxed)
+                && Instant::now() < until + Duration::from_secs(90)
+            {
+                window.pump();
+                thread::sleep(Duration::from_millis(10));
+            }
+        })
+    });
     let mut harness = Harness {
         child,
         root,
@@ -318,6 +342,13 @@ fn run_case(case: &str) {
         );
         thread::sleep(Duration::from_millis(25));
     };
+    stop_window.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(window) = window_thread {
+        // The harness has stopped its compositor by now; a disconnect during
+        // final pumping is immaterial, while the Bus assertions above decide
+        // whether the owned window was placed correctly.
+        let _ = window.join();
+    }
     let output = fs::read_to_string(&log).unwrap();
     println!("PANEL_SNAPSHOT_CHILD_STATUS={status}\n{output}");
     assert!(status.success(), "live harness failed: {output}");
