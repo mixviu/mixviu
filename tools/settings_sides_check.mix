@@ -22,6 +22,7 @@ if args()[0]=="prepare" then
 end
 checked(["cargo","build","--locked","-p","mixd","--bin","mixd"])
 if args()[0]=="followup" then
+  checked(["cargo","build","--locked","-p","mix","-p","noded","--bins"])
   checked(["cargo","fmt","--all","--check"])
   checked(["cargo","test","--locked","-p","viu","--all-targets"],{env:{MIX_TEST_MIX_EXE:realpath("target/debug/mix")}})
   checked(["cargo","clippy","--locked","-p","viu","--all-targets"])
