@@ -509,6 +509,15 @@ or keyboard focus change elsewhere refuses the grant and leaves focus alone.
 Grants and restores supply no user-input authority. This also gates the pinned
 transition's one-shot grant; interactivity stays OnDemand.
 
+Native `wl_touch` taps are delivered by the seat touch path; pointer-emulated
+touch uses the button path. Operator `comp.input.*` commands deliberately create
+input authority, so those commands must remain operator-only.
+
+The current `xdg_activation_v1.activate` handler records launch-correlation tokens
+without moving keyboard focus. Accepted foreign/window activation follows the
+native activation lifecycle instead. Adding xdg-activation focus grants needs an
+explicit activation policy; token recording alone is not a focus grant.
+
 viud remembers the focus displaced by a grant (including the existing pinned
 transition). Transfers between reporters' edges preserve the original
 window, so opening a popup from a panel button returns to the application.

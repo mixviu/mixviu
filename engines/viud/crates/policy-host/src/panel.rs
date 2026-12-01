@@ -240,24 +240,37 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         .map(|id| id.0);
     // Destruction can forget the registry's focused id before a focus event
     // arrives. Restore that lost layer without overriding a new live target.
-    let lost: Vec<_> = lp
-        .inner
-        .comp
-        .panels
-        .keyboard_returns
-        .keys()
-        .copied()
-        .filter(|id| !layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
-            || lp.inner.comp.registry.get(*id).is_none_or(|r| r.generation() != lp.inner.comp.panels.keyboard_returns[id].0))
-        .collect();
+    let lost: Vec<_> =
+        lp.inner
+            .comp
+            .panels
+            .keyboard_returns
+            .keys()
+            .copied()
+            .filter(|id| {
+                !layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
+                    || lp.inner.comp.registry.get(*id).is_none_or(|r| {
+                        r.generation() != lp.inner.comp.panels.keyboard_returns[id].0
+                    })
+            })
+            .collect();
     // Only the ended focused incarnation owns a restore. Unrelated stale
     // returns must never win by SurfaceId order.
     let ended = lp.inner.comp.panels.ended_focus.take();
-    let owner = current.map(SurfaceId).filter(|id| lost.contains(id)).or(ended);
+    let owner = current
+        .map(SurfaceId)
+        .filter(|id| lost.contains(id))
+        .or(ended);
     for id in lost {
-        if Some(id) == owner && current.is_none_or(|current| {
-            !lp.inner.comp.registry.get(SurfaceId(current)).is_some_and(|r| r.mapped())
-        }) {
+        if Some(id) == owner
+            && current.is_none_or(|current| {
+                !lp.inner
+                    .comp
+                    .registry
+                    .get(SurfaceId(current))
+                    .is_some_and(|r| r.mapped())
+            })
+        {
             restore_keyboard(lp, id);
         } else {
             lp.inner.comp.panels.keyboard_returns.remove(&id);
@@ -286,7 +299,12 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 .any(|panel| panel.id == Some(to))
         {
             let generation = lp.inner.comp.registry.get(to).unwrap().generation();
-            remember_click(&mut lp.inner.comp.panels.keyboard_returns, to, generation, prior);
+            remember_click(
+                &mut lp.inner.comp.panels.keyboard_returns,
+                to,
+                generation,
+                prior,
+            );
         }
         note_popup_focus(lp, to, from);
     }
@@ -397,10 +415,7 @@ fn service_panel_focus(lp: &mut Loop) {
         };
         if world::comp::panels::concealed(&surface)
             || world::comp::latch::active(lp)
-            || !world::comp::panels::input_is_current(
-                &surface,
-                &lp.inner.comp,
-            )
+            || !world::comp::panels::input_is_current(&surface, &lp.inner.comp)
         {
             continue;
         }
@@ -410,7 +425,7 @@ fn service_panel_focus(lp: &mut Loop) {
             }
             if let Some(id) = panel.id {
                 remember_keyboard(lp, id);
-        world::comp::panels::consume_input(&mut lp.inner.comp, id);
+                world::comp::panels::consume_input(&mut lp.inner.comp, id);
             }
             keyboard.set_focus(
                 &mut lp.state,
@@ -465,8 +480,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         lp.inner.comp.panels.focus_owed.remove(&key);
     }
     if request.acquire == Some(true) {
-        if !world::comp::panels::input_is_current(&surface, &lp.inner.comp)
-        {
+        if !world::comp::panels::input_is_current(&surface, &lp.inner.comp) {
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         remember_keyboard(lp, id);
@@ -517,7 +531,11 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
     if prior != Some(id) {
         let prior = keyboard_prior(lp, id, prior);
         let generation = lp.inner.comp.registry.get(id).unwrap().generation();
-        lp.inner.comp.panels.keyboard_returns.insert(id, (generation, prior));
+        lp.inner
+            .comp
+            .panels
+            .keyboard_returns
+            .insert(id, (generation, prior));
     }
 }
 
@@ -549,7 +567,12 @@ fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option
     let panels = &lp.inner.comp.panels;
     if let Some(previous) = prior
         && let Some((generation, original)) = panels.keyboard_returns.get(&previous)
-        && lp.inner.comp.registry.get(previous).is_some_and(|r| r.generation() == *generation)
+        && lp
+            .inner
+            .comp
+            .registry
+            .get(previous)
+            .is_some_and(|r| r.generation() == *generation)
     {
         *original
     } else {

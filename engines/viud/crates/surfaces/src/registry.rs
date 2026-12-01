@@ -228,7 +228,9 @@ impl<H: Clone + Eq + Hash> Registry<H> {
     /// generation never repeats across surfaces either).
     fn next_role_generation(&mut self) -> u64 {
         let generation = self.next_role_generation;
-        self.next_role_generation = generation.checked_add(1).expect("surface role generation space exhausted");
+        self.next_role_generation = generation
+            .checked_add(1)
+            .expect("surface role generation space exhausted");
         generation
     }
 

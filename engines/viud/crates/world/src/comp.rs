@@ -594,7 +594,9 @@ impl CompState {
     /// The mapped flag, stamping the workspace on the false→true edge.
     /// Returns whether it changed.
     fn set_mapped(&mut self, id: SurfaceId, mapped: bool) -> bool {
-        if !mapped { self.end_panel_authority(id); }
+        if !mapped {
+            self.end_panel_authority(id);
+        }
         let was_mapped = self.registry.get(id).is_some_and(|record| record.mapped());
         let changed = self.registry.set_mapped(id, mapped).unwrap_or(false);
         if changed {

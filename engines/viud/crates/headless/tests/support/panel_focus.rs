@@ -210,8 +210,13 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let row = bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner]);
-        if row["workspace"] == 2 { break; }
-        assert!(Instant::now() < deadline, "hidden workspace was not applied: {row}");
+        if row["workspace"] == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "hidden workspace was not applied: {row}"
+        );
         pump_patterns(&mut [&mut prior, &mut top, &mut owner]);
         thread::sleep(Duration::from_millis(20));
     }

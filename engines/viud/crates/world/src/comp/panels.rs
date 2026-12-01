@@ -41,7 +41,10 @@ pub struct Panels {
     /// Latest keyboard focus change caused by the person's input, not a grant/restore.
     pub user_focus_serial: Option<Serial>,
     /// Latest delivered input, including ordinary typing without a focus change.
-    pub latest_input: Option<(smithay::reexports::wayland_server::backend::ObjectId, Serial)>,
+    pub latest_input: Option<(
+        smithay::reexports::wayland_server::backend::ObjectId,
+        Serial,
+    )>,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,
@@ -71,7 +74,9 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
         && record.mapped()
         && record.role() == surfaces::SurfaceRole::Layer
     {
-        comp.panels.input_authority.insert(id, (record.generation(), serial));
+        comp.panels
+            .input_authority
+            .insert(id, (record.generation(), serial));
     }
 }
 
@@ -81,13 +86,19 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
 
 pub fn input_is_current(surface: &WlSurface, comp: &super::CompState) -> bool {
     use smithay::reexports::wayland_server::Resource;
-    let elsewhere = comp.panels.latest_input.as_ref()
-        .filter(|(id, _)| *id != surface.id()).map(|(_, serial)| *serial);
-    comp.id_for_surface(surface).and_then(|id| {
-        let record = comp.registry.get(id)?;
-        let (generation, input) = comp.panels.input_authority.get(&id)?;
-        (record.mapped() && record.generation() == *generation).then_some(*input)
-    }).is_some_and(|input| newer(input, comp.panels.user_focus_serial) && newer(input, elsewhere))
+    let elsewhere = comp
+        .panels
+        .latest_input
+        .as_ref()
+        .filter(|(id, _)| *id != surface.id())
+        .map(|(_, serial)| *serial);
+    comp.id_for_surface(surface)
+        .and_then(|id| {
+            let record = comp.registry.get(id)?;
+            let (generation, input) = comp.panels.input_authority.get(&id)?;
+            (record.mapped() && record.generation() == *generation).then_some(*input)
+        })
+        .is_some_and(|input| newer(input, comp.panels.user_focus_serial) && newer(input, elsewhere))
 }
 
 fn newer(input: Serial, barrier: Option<Serial>) -> bool {
