@@ -25,6 +25,15 @@ fn parse_contract(source: &str) -> Value {
 }
 
 impl State {
+    pub(super) fn declared(&self, edge: &str) -> Vec<String> {
+        shell_edge(edge).and_then(|e| self.preferences.record(e)).map(|r| r.pages.clone()).unwrap_or_default()
+    }
+
+    pub(super) fn page_edge(&self, tree: &scene::ResolvedScene) -> String {
+        let page = mount::page_id(tree);
+        EDGES.into_iter().find(|edge| self.declared(edge).contains(&page))
+            .unwrap_or(mount::scene_edge(tree).as_str()).to_owned()
+    }
     pub(super) fn resolve_output(&self, selector: Option<&str>) -> Option<String> {
         let rows = self.outputs.as_object()?;
         let (id, row) = if let Some(selector) = selector {
@@ -40,7 +49,7 @@ impl State {
         row["name"].as_str().map(|_| id.clone())
     }
 
-    fn page_order(&self, output: &str, edge: &str) -> Vec<String> {
+    pub(super) fn page_order(&self, output: &str, edge: &str) -> Vec<String> {
         let pages: Vec<_> = self
             .store
             .scenes()
@@ -48,7 +57,7 @@ impl State {
                 let tree = entry.tree();
                 if mount::is_dialog(tree)
                     || mount::is_toast(tree)
-                    || mount::scene_edge(tree).as_str() != edge
+                    || self.page_edge(tree) != edge
                 {
                     return None;
                 }
@@ -59,7 +68,10 @@ impl State {
             })
             .collect();
         // Store admission refuses collisions; dedupe also protects legacy state.
-        ordered_page_ids(pages)
+        let live = ordered_page_ids(pages);
+        let mut ordered: Vec<_> = self.declared(edge).into_iter().filter(|id| live.contains(id)).collect();
+        for id in live { if !ordered.contains(&id) { ordered.push(id); } }
+        ordered
     }
 
     pub(super) fn effective_page(&self, output: &str, edge: &str) -> Option<String> {
@@ -86,7 +98,8 @@ impl State {
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
             "visible":p.mapped && page.is_some(),"fraction":p.visible_fraction.clamp(0.0, 1.0),
-            "pages":pages,"page":page,"declared":[],
+            "pages":pages,"page":page,"declared":self.declared(edge),
+            "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
             "width_px":p.settled_thickness_px,
             "requested_px":owner.map(|r| r.preference.thickness()),"fitted_px":null,

@@ -51,6 +51,12 @@ pub fn declared() -> Vec<Transition> {
         }],
         remaps: vec![],
         retired: vec![],
+    }, Transition {
+        from: 3,
+        defaults: ["shell.panels.top.pages", "shell.panels.bottom.pages"].into_iter().map(|key| DefaultChange {
+            key, old: Value::Null, new: serde_json::json!([]), policy: Policy::Adopt,
+        }).collect(),
+        remaps: vec![], retired: vec![],
     }]
 }
 /// Require every intervening version, exactly once and in order.

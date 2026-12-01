@@ -263,6 +263,7 @@ fn string(grammar: Grammar, given: &str) -> Option<Value> {
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         }),
         Grammar::Applet => crate::keymap::valid_action(given),
+        Grammar::Page => !given.is_empty() && given.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
         // Compiled by `check` before it gets here; refuse rather than pass.
         Grammar::Source => false,
         Grammar::WallpaperColour => return wallpaper_colour(given).map(Value::String),

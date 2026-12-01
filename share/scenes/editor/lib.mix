@@ -109,7 +109,7 @@ fn strings($v)
   return $out
 end
 
--- Arrange shows declared (conf.mix) order first, then live pages not
+-- Arrange shows declared (settingsd) order first, then live pages not
 -- declared (plan §6).
 fn edge_pages($props, $edge)
   $panel = panel_of($props, $edge)
@@ -592,7 +592,7 @@ fn plan_move($node, $r, $ui, $data)
     $order = {}
     $order[$r.edge] = $old
     $order[$edge] = $new
-    push($steps, bus_step($data.svc.host, "shell.panel.order", {edges: $order}, "Save the page order"))
+    push($steps, bus_step($data.svc.host, "shell.panel.order", {edges: $order, expected_revision: $data.props.panels[$r.edge].settings_revision}, "Save the page order"))
   end
   $p = plan($ui, "move", $steps, "")
   $p.subject = {name: $r.name, edge: $edge}
@@ -665,7 +665,7 @@ fn plan_order($node, $ui, $data)
   end
   $order = {}
   $order[$edge] = $out
-  $p = plan($ui, "order", [bus_step($data.svc.host, "shell.panel.order", {edges: $order}, edge_label($edge) .. " edge order")], "")
+  $p = plan($ui, "order", [bus_step($data.svc.host, "shell.panel.order", {edges: $order, expected_revision: $data.props.panels[$edge].settings_revision}, edge_label($edge) .. " edge order")], "")
   $p.subject = {edge: $edge}
   return $p
 end

@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
 mod snapshot;
+mod order;
 mod toast;
 use crate::{
     appearance,
@@ -38,6 +39,7 @@ struct State {
     panel_revision: u64,
     panel_signature: Value,
     panel_preferences: Value,
+    settings_snapshot: Option<settings::Snapshot>,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -69,6 +71,7 @@ impl State {
             panel_revision: 0,
             panel_signature: Value::Null,
             panel_preferences: Value::Null,
+            settings_snapshot: None,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -158,7 +161,7 @@ impl State {
                 let tree = entry.tree();
                 if mount::is_dialog(tree)
                     || mount::is_toast(tree)
-                    || mount::scene_edge(tree).as_str() != edge
+                    || self.page_edge(tree) != edge
                 {
                     return None;
                 }
@@ -955,6 +958,7 @@ async fn worker_connected(
                 shared.look_revision += 1;
                 shared.panel_preferences = serde_json::to_value(&update.snapshot().values)
                     .expect("accepted preference values");
+                shared.settings_snapshot = Some(update.snapshot().clone());
                 shared.observe_panels();
                 shared.wake();
                 consumer.acknowledge(&update);
@@ -1080,7 +1084,9 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
-                let (rc,body)=dispatch(&state,&service,&command,&args);
+                let (rc,body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
+                    order::apply(&state, &client, &command, &args).await
+                } else { dispatch(&state,&service,&command,&args) };
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
@@ -1298,10 +1304,7 @@ fn dispatch_inner(
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
-            let known = shared.store.pages().seat(id).is_some_and(|seat| {
-                (seat.output == output || seat.output == comp_model::snapshot::output_key(&output))
-                    && seat.edge.as_str() == edge
-            });
+            let known = shared.page_order(&output, edge).iter().any(|page| page == id);
             if !known {
                 return (10, json!({"error_code":"UNKNOWN_PAGE"}));
             }
