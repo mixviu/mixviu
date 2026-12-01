@@ -121,7 +121,10 @@ pub(crate) async fn cleanup_cancelled(
             .query_map([], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (audit,hash,id) in rows {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+                Ok(tx) => tx,
+                Err(error) => { tracing::error!(audit_id=audit,%error,"Cleanup transaction unavailable; retry next pass"); continue; }
+            };
             let result = (|| -> Result<()> {
             let mut hashes: Vec<String> = hash.into_iter().collect();
             if let Some(id) = id {
@@ -145,7 +148,7 @@ pub(crate) async fn cleanup_cancelled(
             Ok(())
             })();
             match result {
-                Ok(()) => tx.commit()?,
+                Ok(()) => if let Err(error) = tx.commit() { tracing::error!(audit_id=audit,%error,"Cleanup commit failed; retry next pass"); },
                 Err(error) => tracing::error!(audit_id=audit, %error, "Cancelled payload cleanup pending; retry next pass"),
             }
         }
