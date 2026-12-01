@@ -569,7 +569,13 @@ pub async fn get(
             p.iter().any(|p| {
                 matches!(
                     p.as_str(),
-                    "hasAttachment" | "attachments" | "textBody" | "htmlBody" | "bodyValues" | "inReplyTo" | "references"
+                    "hasAttachment"
+                        | "attachments"
+                        | "textBody"
+                        | "htmlBody"
+                        | "bodyValues"
+                        | "inReplyTo"
+                        | "references"
                 )
             })
         });
@@ -2227,9 +2233,17 @@ fn invalid_property(property: &str) -> anyhow::Error {
 }
 
 fn known_properties(value: &serde_json::Value, allowed: &[&str], prefix: &str) -> Result<()> {
-    for key in value.as_object().ok_or_else(|| invalid_property(prefix))?.keys() {
+    for key in value
+        .as_object()
+        .ok_or_else(|| invalid_property(prefix))?
+        .keys()
+    {
         if !allowed.contains(&key.as_str()) {
-            return Err(invalid_property(&if prefix.is_empty() { key.clone() } else { format!("{prefix}/{key}") }));
+            return Err(invalid_property(&if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}/{key}")
+            }));
         }
     }
     Ok(())
@@ -2245,26 +2259,58 @@ fn optional_header<'a>(value: Option<&'a serde_json::Value>, property: &str) -> 
 
 /// Compose only supported properties; refuse everything else by property name.
 fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
-    known_properties(entry, &["from", "to", "cc", "bcc", "replyTo", "subject", "inReplyTo", "references",
-        "mailboxIds", "keywords", "receivedAt", "textBody", "htmlBody", "bodyValues"], "")?;
-    let values = entry["bodyValues"].as_object().ok_or_else(|| invalid_property("bodyValues"))?;
+    known_properties(
+        entry,
+        &[
+            "from",
+            "to",
+            "cc",
+            "bcc",
+            "replyTo",
+            "subject",
+            "inReplyTo",
+            "references",
+            "mailboxIds",
+            "keywords",
+            "receivedAt",
+            "textBody",
+            "htmlBody",
+            "bodyValues",
+        ],
+        "",
+    )?;
+    let values = entry["bodyValues"]
+        .as_object()
+        .ok_or_else(|| invalid_property("bodyValues"))?;
     let mut builder = mail_builder::MessageBuilder::new();
     for field in ["from", "to", "cc", "bcc", "replyTo"] {
         if let Some(value) = entry.get(field).filter(|value| !value.is_null()) {
             let list = value.as_array().ok_or_else(|| invalid_property(field))?;
-            if field == "from" && list.len() > 1 { return Err(invalid_property("from")); }
-            let addresses = list.iter().enumerate().map(|(index, a)| {
-                let prefix = format!("{field}/{index}");
-                known_properties(a, &["name", "email"], &prefix)?;
-                let email_property = format!("{prefix}/email");
-                let email = header_value(a["email"].as_str().ok_or_else(|| invalid_property(&email_property))?)
+            if field == "from" && list.len() > 1 {
+                return Err(invalid_property("from"));
+            }
+            let addresses = list
+                .iter()
+                .enumerate()
+                .map(|(index, a)| {
+                    let prefix = format!("{field}/{index}");
+                    known_properties(a, &["name", "email"], &prefix)?;
+                    let email_property = format!("{prefix}/email");
+                    let email = header_value(
+                        a["email"]
+                            .as_str()
+                            .ok_or_else(|| invalid_property(&email_property))?,
+                    )
                     .map_err(|_| invalid_property(&email_property))?;
-                let name = optional_header(a.get("name"), &format!("{prefix}/name"))?;
-                Ok((name.to_owned(), email.to_owned()))
-            }).collect::<Result<Vec<_>>>()?;
+                    let name = optional_header(a.get("name"), &format!("{prefix}/name"))?;
+                    Ok((name.to_owned(), email.to_owned()))
+                })
+                .collect::<Result<Vec<_>>>()?;
             builder = match field {
-                "from" => builder.from(addresses), "to" => builder.to(addresses),
-                "cc" => builder.cc(addresses), "bcc" => builder.bcc(addresses),
+                "from" => builder.from(addresses),
+                "to" => builder.to(addresses),
+                "cc" => builder.cc(addresses),
+                "bcc" => builder.bcc(addresses),
                 _ => builder.reply_to(addresses),
             };
         }
@@ -2272,57 +2318,99 @@ fn compose_body_values(entry: &serde_json::Value) -> Result<Vec<u8>> {
     builder = builder.subject(optional_header(entry.get("subject"), "subject")?.to_owned());
     for (property, header) in [("inReplyTo", "In-Reply-To"), ("references", "References")] {
         if let Some(value) = entry.get(property).filter(|v| !v.is_null()) {
-            let ids = value.as_array().ok_or_else(|| invalid_property(property))?.iter().map(|id| {
-                let id = header_value(id.as_str().ok_or_else(|| invalid_property(property))?)
-                    .map_err(|_| invalid_property(property))?;
-                let inner = id.strip_prefix('<').and_then(|id| id.strip_suffix('>'))
-                    .ok_or_else(|| invalid_property(property))?;
-                let (left, right) = inner.split_once('@').ok_or_else(|| invalid_property(property))?;
-                // Support the common RFC 5322 dot-atom form; refuse exotic ids
-                // rather than letting the MIME parser rewrite them.
-                if ![left, right].iter().all(|side| side.split('.').all(|atom| !atom.is_empty() && atom.bytes().all(|b|
-                    b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)))) {
-                    return Err(invalid_property(property));
-                }
-                Ok(format!("<{inner}>"))
-            }).collect::<Result<Vec<_>>>()?;
+            let ids = value
+                .as_array()
+                .ok_or_else(|| invalid_property(property))?
+                .iter()
+                .map(|id| {
+                    let id = header_value(id.as_str().ok_or_else(|| invalid_property(property))?)
+                        .map_err(|_| invalid_property(property))?;
+                    let inner = id
+                        .strip_prefix('<')
+                        .and_then(|id| id.strip_suffix('>'))
+                        .ok_or_else(|| invalid_property(property))?;
+                    let (left, right) = inner
+                        .split_once('@')
+                        .ok_or_else(|| invalid_property(property))?;
+                    // Support the common RFC 5322 dot-atom form; refuse exotic ids
+                    // rather than letting the MIME parser rewrite them.
+                    if ![left, right].iter().all(|side| {
+                        side.split('.').all(|atom| {
+                            !atom.is_empty()
+                                && atom.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~".contains(&b)
+                                })
+                        })
+                    }) {
+                        return Err(invalid_property(property));
+                    }
+                    Ok(format!("<{inner}>"))
+                })
+                .collect::<Result<Vec<_>>>()?;
             if !ids.is_empty() {
-                builder = builder.header(header, mail_builder::headers::raw::Raw::new(ids.join(" ")));
+                builder =
+                    builder.header(header, mail_builder::headers::raw::Raw::new(ids.join(" ")));
             }
         }
     }
     let mut used_values = std::collections::HashSet::new();
     let mut has_body = false;
     for (field, mime) in [("textBody", "text/plain"), ("htmlBody", "text/html")] {
-        let Some(parts) = entry.get(field).filter(|v| !v.is_null()) else { continue };
+        let Some(parts) = entry.get(field).filter(|v| !v.is_null()) else {
+            continue;
+        };
         let parts = parts.as_array().ok_or_else(|| invalid_property(field))?;
-        if parts.is_empty() { continue; }
-        if parts.len() != 1 { return Err(invalid_property(field)); }
+        if parts.is_empty() {
+            continue;
+        }
+        if parts.len() != 1 {
+            return Err(invalid_property(field));
+        }
         let prefix = format!("{field}/0");
         let part = &parts[0];
         known_properties(part, &["partId", "type", "charset"], &prefix)?;
-        if part.get("charset").is_some_and(|v| !v.is_null() && !v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("utf-8"))) {
+        if part.get("charset").is_some_and(|v| {
+            !v.is_null() && !v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("utf-8"))
+        }) {
             return Err(invalid_property(&format!("{prefix}/charset")));
         }
-        if !part["type"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(mime)) {
+        if !part["type"]
+            .as_str()
+            .is_some_and(|s| s.eq_ignore_ascii_case(mime))
+        {
             return Err(invalid_property(&format!("{prefix}/type")));
         }
-        let id = part["partId"].as_str().ok_or_else(|| invalid_property(&format!("{prefix}/partId")))?;
+        let id = part["partId"]
+            .as_str()
+            .ok_or_else(|| invalid_property(&format!("{prefix}/partId")))?;
         used_values.insert(id);
         let value_prefix = format!("bodyValues/{id}");
-        let value = values.get(id).ok_or_else(|| invalid_property(&value_prefix))?;
+        let value = values
+            .get(id)
+            .ok_or_else(|| invalid_property(&value_prefix))?;
         known_properties(value, &["value", "isEncoding"], &value_prefix)?;
         if value.get("isEncoding").is_some_and(|v| !v.is_null()) {
             return Err(invalid_property(&format!("{value_prefix}/isEncoding")));
         }
-        let text = value["value"].as_str().ok_or_else(|| invalid_property(&format!("{value_prefix}/value")))?.to_owned();
-        builder = if field == "textBody" { builder.text_body(text) } else { builder.html_body(text) };
+        let text = value["value"]
+            .as_str()
+            .ok_or_else(|| invalid_property(&format!("{value_prefix}/value")))?
+            .to_owned();
+        builder = if field == "textBody" {
+            builder.text_body(text)
+        } else {
+            builder.html_body(text)
+        };
         has_body = true;
     }
     for id in values.keys() {
-        if !used_values.contains(id.as_str()) { return Err(invalid_property(&format!("bodyValues/{id}"))); }
+        if !used_values.contains(id.as_str()) {
+            return Err(invalid_property(&format!("bodyValues/{id}")));
+        }
     }
-    if !has_body { return Err(invalid_property("textBody")); }
+    if !has_body {
+        return Err(invalid_property("textBody"));
+    }
     Ok(builder.write_to_vec()?)
 }
 
@@ -2906,27 +2994,74 @@ mod tests {
         for (pointer, value, property) in [
             ("/subject", serde_json::json!(42), "subject"),
             ("/from/0/name", serde_json::json!({}), "from/0/name"),
-            ("/textBody/0/headers", serde_json::json!([]), "textBody/0/headers"),
-            ("/textBody/0/keywords", serde_json::json!({}), "textBody/0/keywords"),
-            ("/textBody/0/type", serde_json::Value::Null, "textBody/0/type"),
-            ("/bodyValues/p/isEncoding", serde_json::json!("base64"), "bodyValues/p/isEncoding"),
-            ("/bodyValues/p/isEncoding", serde_json::json!(false), "bodyValues/p/isEncoding"),
-            ("/bodyValues/p/isTruncated", serde_json::json!(false), "bodyValues/p/isTruncated"),
-            ("/messageId", serde_json::json!(["<id@example.com>"]), "messageId"),
-            ("/from", serde_json::json!([{"email":"a@example.com"},{"email":"b@example.com"}]), "from"),
-            ("/references", serde_json::json!(["<id@example.com>\r\nBcc: x@y"]), "references"),
+            (
+                "/textBody/0/headers",
+                serde_json::json!([]),
+                "textBody/0/headers",
+            ),
+            (
+                "/textBody/0/keywords",
+                serde_json::json!({}),
+                "textBody/0/keywords",
+            ),
+            (
+                "/textBody/0/type",
+                serde_json::Value::Null,
+                "textBody/0/type",
+            ),
+            (
+                "/bodyValues/p/isEncoding",
+                serde_json::json!("base64"),
+                "bodyValues/p/isEncoding",
+            ),
+            (
+                "/bodyValues/p/isEncoding",
+                serde_json::json!(false),
+                "bodyValues/p/isEncoding",
+            ),
+            (
+                "/bodyValues/p/isTruncated",
+                serde_json::json!(false),
+                "bodyValues/p/isTruncated",
+            ),
+            (
+                "/messageId",
+                serde_json::json!(["<id@example.com>"]),
+                "messageId",
+            ),
+            (
+                "/from",
+                serde_json::json!([{"email":"a@example.com"},{"email":"b@example.com"}]),
+                "from",
+            ),
+            (
+                "/references",
+                serde_json::json!(["<id@example.com>\r\nBcc: x@y"]),
+                "references",
+            ),
             ("/inReplyTo", serde_json::json!(["invalid"]), "inReplyTo"),
         ] {
             let mut bad = entry.clone();
             // JSON-pointer insertion (including a new final key) for the table.
             let (parent, key) = pointer.rsplit_once('/').unwrap();
-            bad.pointer_mut(parent).unwrap().as_object_mut().unwrap().insert(key.to_owned(), value);
+            bad.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(key.to_owned(), value);
             let error = compose_body_values(&bad).unwrap_err();
-            assert_eq!(classify_create_error(&error), serde_json::json!({"type":"invalidProperties","properties":[property]}), "{pointer}: {error}");
+            assert_eq!(
+                classify_create_error(&error),
+                serde_json::json!({"type":"invalidProperties","properties":[property]}),
+                "{pointer}: {error}"
+            );
         }
         let mut bad = entry.clone();
         bad["textBody"][0].as_object_mut().unwrap().remove("type");
-        assert_eq!(classify_create_error(&compose_body_values(&bad).unwrap_err())["properties"], serde_json::json!(["textBody/0/type"]));
+        assert_eq!(
+            classify_create_error(&compose_body_values(&bad).unwrap_err())["properties"],
+            serde_json::json!(["textBody/0/type"])
+        );
         let mut valid = entry;
         valid["textBody"][0]["type"] = serde_json::json!("TEXT/PLAIN");
         valid["bodyValues"]["p"]["isEncoding"] = serde_json::Value::Null;
@@ -2935,7 +3070,8 @@ mod tests {
 
     #[test]
     fn body_values_multipart_boundary_lookalikes_remain_body_text() {
-        let text = "before\r\n--boundary\r\nContent-Type: text/html\r\n\r\nfake\r\n--boundary--\r\nafter";
+        let text =
+            "before\r\n--boundary\r\nContent-Type: text/html\r\n\r\nfake\r\n--boundary--\r\nafter";
         let html = "<p>before</p>\r\n--boundary--\r\n<p>after</p>";
         let mut entry = body_value_entry();
         entry["bodyValues"]["p"]["value"] = serde_json::json!(text);
