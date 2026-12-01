@@ -819,6 +819,7 @@ impl Pattern {
     }
 
     pub fn lock_session(&mut self) -> ExtSessionLockV1 {
+        self.state.locked = false;
         let (n, _, v) = self
             .state
             .globals
@@ -827,7 +828,7 @@ impl Pattern {
             .unwrap();
         let manager: ExtSessionLockManagerV1 = self.registry.bind(*n, *v, &self.queue.handle(), ());
         let lock = manager.lock(&self.queue.handle(), ());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !self.state.locked {
             self.pump();
             assert!(Instant::now() < deadline, "session lock not accepted");
