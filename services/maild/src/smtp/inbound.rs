@@ -2919,7 +2919,7 @@ mod sieve_vacation_tests {
         let tmp = tempfile::NamedTempFile::new()?;
         std::fs::write(
             tmp.path(),
-            r#"if $AUTH == "local-auth" and $AUTH_USER == "bob@example.com" and $SPF == "temperror" and $DKIM == "temperror" and $DMARC == "none" and $REMOTE_IP == "192.0.2.1" then return "Matched" end
+            r#"if $AUTH == "local-auth" and $AUTH_USER == "bob@example.com" and $SPF == "temperror" and $DKIM == "temperror" and $DMARC == "temperror" and $REMOTE_IP == "192.0.2.1" then return "Matched" end
 return "Wrong""#,
         )?;
         let ip = "192.0.2.1".parse()?;
