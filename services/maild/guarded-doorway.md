@@ -60,7 +60,7 @@ cannot authorize a reply. Authenticated local ingress remains trusted.
 Guarded reject DSNs are suppressed for one day per account/sender, independently
 of rejection text. Sieve vacation honours its configured interval. Legacy vacation
 uses the fixed `guarded-legacy-vacation` handle with a one-day window for guarded
-accounts; its configured interval applies only to unguarded accounts. Both legacy
+accounts; unguarded legacy accounts retain their fixed seven-day window. Both legacy
 and Sieve vacation use a null envelope reverse path (`MAIL FROM:<>`) to avoid
 reply loops. Header From remains the account address: publish aligned per-domain
 DKIM before enabling legacy vacation, since a null sender cannot provide

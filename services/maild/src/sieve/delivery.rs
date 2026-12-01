@@ -459,9 +459,6 @@ async fn deliver_inner(
             let bytes = delivery.data;
             let result = async {
                 if let Some(account) = local {
-                    let inbox = ms
-                        .mailbox_by_role(account.id, MailboxRole::Inbox)?
-                        .ok_or_else(|| anyhow::anyhow!("redirect recipient has no Inbox"))?;
                     let (target, routed_data, spam) = if let Some(routing) = delivery.routing {
                         crate::smtp::inbound::route_sieve_redirect(
                             routing,
@@ -472,7 +469,10 @@ async fn deliver_inner(
                         )
                         .await?
                     } else {
-                        (inbox, bytes.to_vec(), delivery.spam)
+                        let target = crate::smtp::inbound::local_filter_target(
+                            db, ms, account.id, delivery.from, &destination, bytes,
+                        ).await?;
+                        (target, bytes.to_vec(), delivery.spam)
                     };
                     Box::pin(deliver_inner(
                         db,
