@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-use maild::{db::Db, mailstore::SqliteMailStore, smtp::queue};
+use maild::{db::Db, mailstore::{MailStore, SqliteMailStore}, smtp::queue};
 use mds::Mds;
 use std::sync::Arc;
 
@@ -51,6 +51,8 @@ async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
             .is_err(),
         "a producer must not enqueue content cancelled after its put"
     );
+    store.ensure_account_set(1)?;
+    assert!(store.create_blob_ref(1, hash, 22, i64::MAX).is_err(), "an upload must not reference content cancelled after its put");
     assert!(!queue::cancel(&db, &store, id, "operator").await?);
     assert!(queue::pending(&db.conn, id).await?.is_empty());
     let conn = db.conn.lock().unwrap();
