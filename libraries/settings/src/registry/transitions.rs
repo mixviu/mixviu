@@ -43,6 +43,31 @@ pub struct Entry {
 pub fn declared() -> Vec<Transition> {
     vec![
         Transition {
+            from: 2,
+            defaults: vec![DefaultChange {
+                key: "window.decorations",
+                old: "auto".into(),
+                new: "csd".into(),
+                policy: Policy::Adopt,
+            }],
+            remaps: vec![],
+            retired: vec![],
+        },
+        Transition {
+            from: 3,
+            defaults: ["shell.panels.top.pages", "shell.panels.bottom.pages"]
+                .into_iter()
+                .map(|key| DefaultChange {
+                    key,
+                    old: Value::Null,
+                    new: serde_json::json!([]),
+                    policy: Policy::Adopt,
+                })
+                .collect(),
+            remaps: vec![],
+            retired: vec![],
+        },
+        Transition {
             from: 4,
             defaults: [
                 ("shell.panels.left.enabled", serde_json::json!(false)),
@@ -73,31 +98,6 @@ pub fn declared() -> Vec<Transition> {
                 new,
                 policy: Policy::Adopt,
             }).collect(),
-            remaps: vec![],
-            retired: vec![],
-        },
-        Transition {
-            from: 2,
-            defaults: vec![DefaultChange {
-                key: "window.decorations",
-                old: "auto".into(),
-                new: "csd".into(),
-                policy: Policy::Adopt,
-            }],
-            remaps: vec![],
-            retired: vec![],
-        },
-        Transition {
-            from: 3,
-            defaults: ["shell.panels.top.pages", "shell.panels.bottom.pages"]
-                .into_iter()
-                .map(|key| DefaultChange {
-                    key,
-                    old: Value::Null,
-                    new: serde_json::json!([]),
-                    policy: Policy::Adopt,
-                })
-                .collect(),
             remaps: vec![],
             retired: vec![],
         },

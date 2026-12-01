@@ -956,6 +956,13 @@ async fn worker_connected(
                 let mut shared = state.lock().unwrap();
                 if let Ok(preferences) = preferences {
                     let now = shared.started.elapsed();
+                    for ((_, edge), panel) in &mut shared.panels {
+                        if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
+                            && record.preference.thickness() > 0.0
+                        {
+                            let _ = panel.restore_thickness(record.preference.thickness());
+                        }
+                    }
                     if shared.preferences.values() != preferences.values() {
                         for ((_, edge), panel) in &mut shared.panels {
                             if let Some(record) =
