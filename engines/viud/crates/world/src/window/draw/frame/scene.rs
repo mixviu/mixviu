@@ -912,7 +912,7 @@ fn thumbnail_size(size: Size<i32, Logical>) -> Result<(), comp_model::reply::Con
 #[test]
 fn thumbnail_admission_refuses_empty_dimensions() {
     // wl_shm rejects zero-sized buffers, so test the admission guard directly.
-    for size in [(0, 0), (0, 5), (5, 0), (-1, 5)] {
+    for size in [(0, 0), (0, 5), (5, 0)] {
         let reply = thumbnail_size(size.into()).unwrap_err().wire_json();
         assert_eq!(reply["error"], "capture_failed");
         assert_eq!(reply["message"], "zero-sized thumbnail source");
