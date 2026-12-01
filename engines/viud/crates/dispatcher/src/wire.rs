@@ -196,7 +196,7 @@ pub fn new_dispatch(
         exclusive_latch: None,
         geometries: std::collections::HashMap::new(),
         outputs_snapshot: vec![],
-        in_popup_grab: false,
+        popup_grab: None,
         agent_popup_grab: None,
         pending_constraint_activation: None,
         pending_blockers: vec![],

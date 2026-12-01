@@ -50,9 +50,13 @@ fn resync(_loop: &mut Loop, time: u32) {
 }
 
 pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        world::comp::panels::input::serial(),
     );
     let id = i32::from(event.slot());
     let (nx, ny) = emulate::fraction::<I, _>(event);
@@ -144,6 +148,7 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
             } else if !_loop.inner.touch.pointer_glide {
                 // A glide (Hand, or Touch over empty canvas) never pressed a button, so
                 // there is nothing to release; only a real press-on-down does.
+                let _cleanup = world::comp::panels::input::Scope::repair();
                 emulate::release(_loop, time);
             }
             if !edge::maybe_begin(_loop, time) {
@@ -174,9 +179,13 @@ pub fn down<I: InputBackend>(event: &I::TouchDownEvent, _loop: &mut Loop) {
 }
 
 pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        world::comp::panels::input::serial(),
     );
     let id = i32::from(event.slot());
     if _loop.inner.touch.contacts.iter().all(|c| c.slot != id) {
@@ -216,9 +225,13 @@ pub fn motion<I: InputBackend>(event: &I::TouchMotionEvent, _loop: &mut Loop) {
 }
 
 pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Deliberate,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        world::comp::panels::input::serial(),
     );
     let id = i32::from(event.slot());
     let time = event.time_msec();
@@ -279,13 +292,20 @@ pub fn up<I: InputBackend>(event: &I::TouchUpEvent, _loop: &mut Loop) {
 }
 
 pub fn cancel<I: InputBackend>(_event: &I::TouchCancelEvent, _loop: &mut Loop) {
+    let _input = world::comp::panels::input::Scope::begin(
+        &mut _loop.inner.comp,
+        world::comp::panels::input::Kind::Revoke,
+    );
     world::comp::panels::note_routed_input(
         &mut _loop.inner.comp,
-        smithay::utils::SERIAL_COUNTER.next_serial(),
+        world::comp::panels::input::serial(),
     );
     match _loop.inner.touch.role {
         Role::Client => client::cancel(_loop),
-        Role::Pointer => emulate::release(_loop, 0),
+        Role::Pointer => {
+            let _cleanup = world::comp::panels::input::Scope::repair();
+            emulate::release(_loop, 0);
+        }
         Role::Gesture => {
             let m = _loop.inner.touch.mode;
             gesture::end(_loop, m, 0, true);

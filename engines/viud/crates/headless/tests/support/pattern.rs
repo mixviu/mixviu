@@ -85,6 +85,7 @@ pub struct State {
     pub pointer_buttons: u64,
     pub pointer_positions: Vec<(f64, f64)>,
     pub pointer_motions: u64,
+    pub pointer_axes: u64,
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
@@ -1191,6 +1192,9 @@ impl Dispatch<WlPointer, WlSeat> for State {
                 state.pointer_positions.push((*surface_x, *surface_y));
             }
             _ => {}
+        }
+        if matches!(event, wl_pointer::Event::Axis { .. }) {
+            state.pointer_axes += 1;
         }
         if matches!(event, wl_pointer::Event::Motion { .. }) {
             state.pointer_motions += 1;
