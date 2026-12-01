@@ -106,7 +106,7 @@ end
 
 mkdir($tmp, {parents: true})
 try
-  $bus = $pb.start({dir: $tmp .. "/bus", name: "peers-fed", noded: $noded})
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "peers-fed", noded: $noded, log: env("PEERS_FED_DEBUG", "") == "1"})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", XDG_STATE_HOME: $tmp .. "/state", XDG_CONFIG_HOME: $tmp .. "/config"})
   mkdir($tmp .. "/home", {parents: true})
   push($pids, peersd("north"))
@@ -137,6 +137,22 @@ try
   print("READINESS " .. json_encode({test: "peers_federation", seconds: monotonic() - $started, ok: $up}))
   check("all three peersd answer", $up)
   if not $up then
+    if env("PEERS_FED_DEBUG", "") == "1" then
+      for $target in ["peers-north", "peers-south", "peers-west", "noded"]
+        $command = if $target == "noded" then "noded.info" else "peers.list" end
+        $probe = run_argv([$mix, "-c", "send " .. $target .. " " .. $command .. " timeout=1\nprint({rc: $rc, result: $result})"], {env: $env, timeout: 3})
+        print("DIRECT " .. $target .. " " .. json_encode($probe))
+      end
+      for $p in concat($pids, [$bus.pid])
+        print("PROCESS " .. to_string($p))
+        for $file in ["status", "wchan", "stack"]
+          print(run_argv(["cat", "/proc/" .. to_string($p) .. "/" .. $file]).stdout)
+        end
+        print(run_argv(["ps", "-T", "-p", to_string($p), "-o", "pid,tid,stat,wchan:32,comm"]).stdout)
+        print(run_argv(["ls", "-l", "/proc/" .. to_string($p) .. "/fd"]).stdout)
+      end
+      print(run_argv(["ss", "-tanp"]).stdout)
+    end
     for $j = 0 to 2
       print("peersd " .. $nodes[$j] .. " pid=" .. to_string($pids[$j]) .. " alive=" .. to_string(process_alive($pids[$j])))
       log_tail($tmp .. "/" .. $nodes[$j] .. ".log")

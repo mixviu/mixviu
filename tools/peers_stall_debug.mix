@@ -1,0 +1,17 @@
+-- Temporary CBC diagnostic driver; removed after diagnosis.
+$r = run_argv(["cargo", "build", "-p", "mixd", "-p", "mix"], {stdout: "inherit", stderr: "inherit", timeout: 1800})
+if not $r.ok then exit($r.exit_code) end
+$mix = realpath("target/debug/mix")
+$noded = realpath("target/debug/mixd")
+-- mixd selects noded by argv[0].
+symlink($noded, "target/debug/noded")
+$hits = 0
+for $i = 1 to 90
+  print("ROUND " .. to_string($i))
+  $r = run_argv([$mix, "services/peersd/tests/peers_federation_test.mix"], {timeout: 180, env: {MIX_TEST_MIX_EXE: $mix, MIX_TEST_NODED_EXE: realpath("target/debug/noded"), PEERS_FED_DEBUG: "1"}, max_output: 2000000})
+  print($r.stdout .. $r.stderr)
+  print("CHILD_RC=" .. to_string($r.exit_code))
+  if not $r.ok then $hits = $hits + 1 end
+  if $hits >= 2 then break end
+end
+print("HITS=" .. to_string($hits))
