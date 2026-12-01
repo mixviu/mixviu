@@ -201,6 +201,8 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     popup.destroy();
     popup_surface.destroy();
     owner.pump();
+    // Smithay services an ended popup keyboard grab on the next input.
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
     wait_keyboard_return(&mut [&mut owner, &mut prior, &mut top], restore_enters);
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":false})), 0);
     assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut top, &mut owner])["focused"], true, "popup grab lost panel return");
