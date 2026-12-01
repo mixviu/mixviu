@@ -10,8 +10,9 @@ fn key_value($id)
   if not contains($key_ids,$id) then raise("INVALID_KEY","Unknown key id") end
   return $key_values[$id] ?? $id
 end
--- Explicit nils prevent the multiply key from becoming a wildcard fallback.
-$key_scene_ids={AC:nil,Backspace:nil}
+-- Mix reads missing keys through "*": seed every key so multiply cannot catch a miss.
+$key_scene_ids={}
+for $key in $keys $key_scene_ids[$key]=nil end
 for $id in $key_ids $key_scene_ids[key_value($id)]=$id end
 fn fresh()
   return {display:"0",value:0,lhs:nil,op:nil,rhs:nil,repeat_op:nil,new_entry:true,is_result:false,rhs_entered:false,error:false}
@@ -37,6 +38,7 @@ fn press($s,$key)
   if type($key)!="string" or not contains($keys,$key) then raise("INVALID_KEY","Unknown calculator key") end
   if $key=="AC" then return fresh() end
   if $s.error then $s=fresh() end
+  -- A result stays a result through sign, Backspace and =; any other key starts a new entry.
   if not contains(["±","Backspace","="],$key) then $s.is_result=false end
   if $key=="C" then
     $s=with_value($s,0);$s.new_entry=true;$s.rhs_entered=false;$s.rhs=nil;$s.repeat_op=nil
