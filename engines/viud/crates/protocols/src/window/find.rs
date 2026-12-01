@@ -16,8 +16,8 @@
 
 use smithay::desktop::{Space, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::wayland::seat::WaylandFocus;
 use smithay::utils::IsAlive;
+use smithay::wayland::seat::WaylandFocus;
 use smithay::xwayland::X11Surface;
 
 /// Is `surface` this window's own surface?
@@ -103,9 +103,13 @@ where
         // Queued events name a role instance, including dead roles at teardown.
         // ToplevelSurface's PartialEq compares only wl_surface, so use the
         // protocol resource explicitly rather than is_surface/alive here.
-        Shell::Xdg(toplevel) => windows.into_iter().find(|w| {
-            w.toplevel().is_some_and(|t| t.xdg_toplevel() == toplevel.xdg_toplevel())
-        }).cloned(),
+        Shell::Xdg(toplevel) => windows
+            .into_iter()
+            .find(|w| {
+                w.toplevel()
+                    .is_some_and(|t| t.xdg_toplevel() == toplevel.xdg_toplevel())
+            })
+            .cloned(),
         Shell::X11(surface) => by_x11(windows, surface),
     }
 }

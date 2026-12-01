@@ -4424,7 +4424,9 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
 
 #[test]
 fn role_retake_without_capture_control() {
-    if !process::record_available() { return; }
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("role-retake-control");
     let mut process = process::spawn_size("role-retake-control", &bus.url, "640x480");
     let mut pattern = Pattern::named(connect(&mut process), "role-control-original", false);
@@ -4445,4 +4447,3 @@ fn role_retake_without_capture_control() {
     assert_eq!(successor["id"], row["id"]);
     assert_ne!(successor["generation"], row["generation"]);
 }
-

@@ -22,17 +22,25 @@ fn batched_successor_gets_initial_configure_before_dead_window_refresh() {
     assert!(!retired.alive());
     assert!(h.wire.inner.space.state.elements().any(|w| w == &retired));
     assert!(
-        h.client.state.xdg_configures.iter().any(|(id, _)| *id == protocol_id(&successor)),
+        h.client
+            .state
+            .xdg_configures
+            .iter()
+            .any(|(id, _)| *id == protocol_id(&successor)),
         "successor must receive its own initial configure while retired Window remains"
     );
     let live = protocols::window::find::in_space(
         &h.wire.inner.space.state,
         retired.toplevel().unwrap().wl_surface(),
-    ).unwrap();
+    )
+    .unwrap();
     assert!(live.alive());
     assert_ne!(live, retired);
     let old_event = protocols::window::find::Shell::Xdg(retired.toplevel().unwrap().clone());
-    assert_eq!(protocols::window::find::window_of(h.wire.inner.space.state.elements(), &old_event), Some(retired));
+    assert_eq!(
+        protocols::window::find::window_of(h.wire.inner.space.state.elements(), &old_event),
+        Some(retired)
+    );
 }
 
 #[test]
@@ -51,7 +59,11 @@ fn batched_layer_successor_gets_initial_configure() {
     h.client.commit(&surface);
     h.roundtrip();
     assert!(
-        h.client.state.layer_configures.iter().any(|(id, _)| *id == protocol_id(&successor)),
+        h.client
+            .state
+            .layer_configures
+            .iter()
+            .any(|(id, _)| *id == protocol_id(&successor)),
         "successor layer role must receive its own initial configure"
     );
 }
