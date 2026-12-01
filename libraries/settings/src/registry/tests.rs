@@ -46,7 +46,7 @@ pub(crate) fn concrete(pattern: &str) -> String {
         .split('.')
         .map(|part| match part {
             "<connector>" => "HDMI-A-1",
-            "<panel>" => "top",
+            "<panel>" | "<horizontal_panel>" => "top",
             "<tablet>" => "pen",
             "<app>" => "term",
             "<action>" => "nav.back",

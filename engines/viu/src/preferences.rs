@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Prepare the global profile once; each output fits it in its existing model.
 //!
-//! Each enabled `shell.panels.<panel>` (`top`, `bottom`) owns its edge: `dock`
+//! Each enabled `shell.panels.<panel>` record owns its edge: `dock`
 //! reserves it, `overlay` pins it over the windows, and `autohide` (with
 //! either mode) conceals it until summoned. A disabled panel leaves its edge
 //! to Quoin's own model.

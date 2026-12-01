@@ -469,6 +469,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "a DRM connector: 1-32 ASCII letters, digits or -",
     ),
     ("<panel>", "top, bottom, left or right"),
+    ("<horizontal_panel>", "top or bottom"),
     ("<tablet>", "a scoped identifier"),
     ("<app>", "a scoped identifier"),
     ("<name>", "a scoped identifier"),
@@ -519,6 +520,7 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
     match placeholder {
         "<connector>" => connector(value),
         "<panel>" => PANELS.contains(&value),
+        "<horizontal_panel>" => ["top", "bottom"].contains(&value),
         "<tablet>" | "<app>" | "<name>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),

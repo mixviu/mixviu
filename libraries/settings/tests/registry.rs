@@ -25,6 +25,7 @@ fn side_records_use_whole_percentages_and_keep_common_defaults() {
         assert_eq!(effective(&Values::new(), &format!("shell.panels.{side}.enabled")),Some(json!(false)));
         assert_eq!(effective(&Values::new(), &format!("shell.panels.{side}.edge")),Some(json!(side)));
         assert_eq!(effective(&Values::new(), &format!("shell.panels.{side}.pages")),Some(json!([])));
+        assert!(lookup(&format!("shell.panels.{side}.thickness")).is_err());
     }
 }
 

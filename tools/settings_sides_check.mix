@@ -45,4 +45,4 @@ checked(["/opt/mix/bin/mix","tools/settings_design_check.mix","--negative-only"]
 for $path in glob("apps/prefs/*-test.mix")
   checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:merge($test_env,{MIX_TEST_VIU_APP_SCRIPT:realpath($path)})})
 end
-checked(["/opt/mix/bin/mix","tools/mix_services_test.mix","--service","scenes","--mix",realpath("target/debug/mix"),"--bin-dir",realpath("target/debug")])
+checked(["/opt/mix/bin/mix","tools/mix_services_test.mix","--service","scenes","--mix",realpath("target/debug/mix"),"--bin",realpath("target/debug")])
