@@ -1,0 +1,15 @@
+#!/usr/bin/env mix
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- version: 0.1.0
+-- Focused native agent-pointer regression checks. Run on a CBC worker only.
+$packages = ["-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "viud", "-p", "headless", "-p", "comp-service"]
+fn check($argv, $timeout)
+  $r = run_argv($argv, {timeout: $timeout, stdout: "inherit", stderr: "inherit"})
+  if not $r.ok then exit($r.exit_code ?? 1) end
+end
+-- Keep the binaries and tests in the same worker job/checkout.
+check(["cargo", "build", "--locked", "-p", "mixd", "-p", "viud", "-p", "testkit", "--bins"], 3600)
+check(concat(["cargo", "clippy", "--locked"], $packages, ["--all-targets"]), 3600)
+check(concat(["cargo", "test", "--locked"], $packages, ["--all-targets"]), 3600)
+check(["cargo", "test", "--locked", "-p", "headless", "--test", "input", "--", "--ignored", "--test-threads=1"], 1200)
