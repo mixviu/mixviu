@@ -17,7 +17,7 @@ try
     if not $refused then raise("LAUNCH","invalid CLI accepted") end
   end
   $s=$states.initial("comp",path_join($tmp,"saved"),path_join($tmp,"raw"))
-  $missing=path_join($tmp,"missing","export.png")
+  $missing=path_join($tmp,"missing/export.png")
   $refused=false
   try $states.export_path($missing)
   catch $message,$error
