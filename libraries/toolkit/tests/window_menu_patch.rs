@@ -36,10 +36,11 @@ fn xkb_actions_are_taken_before_the_physical_key_fallback() {
         include_str!("../../../vendor/eframe/src/native/wgpu_integration.rs"),
         include_str!("../../../vendor/eframe/src/native/glow_integration.rs"),
     ] {
+        let renderer = renderer.split_whitespace().collect::<String>();
         let call = renderer
             .split("integration.on_window_event(")
             .nth(1)
-            .unwrap();
+            .expect("renderer must pass its viewport to the shared input bridge");
         assert!(call.split("event,").next().unwrap().contains("viewport_id"));
     }
 }
