@@ -375,9 +375,24 @@ on proc.exited
   $name = ($exit.tag ?? {}).name
   $e = $state.scenes[$name]
   $state = panel_progress($state)
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   if $e != nil and $e.enabled and contains(["backoff", "handover"], $e.status) then
     task_start("scenes.restart", json_encode({name:$name, generation:$e.generation}))
   end
+end
+
+-- One local deadline per launch, with PID + generation fences. Ready,
+-- disabled, retired and replaced children make an old deadline a no-op.
+on scenes.ready.deadline async
+  if len(keys($event.headers)) != 0 then return end
+  sleep(max(0, $event.args.at - monotonic()))
+end
+
+on scenes.ready.deadline
+  if len(keys($event.headers)) != 0 then return end
+  $a = $event.args
+  $state = $loader.ready_timeout($state, $a.name, $a.generation, $a.pid)
+  $state = panel_progress($state)
 end
 
 -- The runtime's post-swap handover (SPEC 18 hot-reload). Native-only: the
@@ -433,6 +448,7 @@ on scenes.restart
     end
   end
   $state = panel_progress($state)
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
 end
 
 on scenes.handover async
@@ -532,7 +548,7 @@ end
 on scenes.ready desc "Behaviour ready {name,generation}; reply requests complete model publication"
   $state = $loader.request($state, "ready", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = schedule_upgrade($state)
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   $state = panel_progress($state)
 end
 

@@ -393,6 +393,29 @@ try
   $s = $l.request($s, "enable", {name:"probe"})
   check($s.rc == 0 and $s.scenes.probe.mounted and $s.scenes.probe.pid != nil, "enable loads then launches: " .. json_encode($s.response))
   check(deep_eq(data_parse(read_file($s.root .. "/state.conf.mix")).enabled, ["probe"]), "enable persisted")
+  $waiting = $s
+  $e = $waiting.scenes.probe
+  $stops = len(calls("stop"))
+  $waiting = $l.ready_timeout($waiting, "probe", $e.generation, $e.pid)
+  check(len(calls("stop")) == $stops, "readiness deadline never fires early")
+  $waiting.scenes.probe.started = monotonic() - 21
+  $ready = $waiting
+  $ready.scenes.probe.ready = true
+  $ready = $l.ready_timeout($ready, "probe", $e.generation, $e.pid)
+  check(len(calls("stop")) == $stops, "ready child survives its expired deadline")
+  $waiting = $l.ready_timeout($waiting, "probe", $e.generation + 1, $e.pid)
+  $waiting = $l.ready_timeout($waiting, "probe", $e.generation, $e.pid + 1)
+  check(len(calls("stop")) == $stops, "readiness deadline fences stale generation and PID")
+  for $i = 1 to 5
+    $e = $waiting.scenes.probe
+    $waiting.scenes.probe.started = monotonic() - 21
+    $waiting = $l.ready_timeout($waiting, "probe", $e.generation, $e.pid)
+    check(len(calls("stop")) == $stops + $i and $waiting.scenes.probe.pid == $e.pid, "timeout stops without retiring ownership")
+    $waiting = $l.exited($waiting, {pid:$e.pid, tag:{name:"probe",generation:$e.generation},exit_code:nil,signal:9})
+    check($waiting.scenes.probe.crashes == $i, "readiness failure uses normal crash accounting")
+    if $i < 5 then $waiting = deadline($waiting, "probe", $e.generation) end
+  end
+  check($waiting.scenes.probe.status == "crash_loop", "never-ready children reach normal crash-loop cap")
   $gen = $s.scenes.probe.generation
   $_ = refused($s, "ready", {name:"probe", generation:"stale"}, "SCENES_STALE_GENERATION")
   $_ = refused($s, "model", {name:"probe", generation:"stale", value:{}}, "SCENES_STALE_GENERATION")
