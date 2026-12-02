@@ -59,7 +59,10 @@ for $p in $ps
   if len($files) == 0 then
     if len($exceptions) != 1 then raise("CRATE_TEXT", $key .. " needs exactly one documented fallback") end
     $e = $exceptions[0]
-    if $e.spdx != replace($p.license ?? "", "/", " OR ") or $e.copyright == "" or $e.reason == "" or $e.upstream == "" or $e.evidence == "" then raise("FALLBACK_FIELDS", $key) end
+    for $field in ["spdx", "copyright", "reason", "upstream", "evidence"]
+      if type($e[$field]) != "string" or trim($e[$field]) == "" then raise("FALLBACK_FIELDS", $key .. ": " .. $field) end
+    end
+    if $e.spdx != replace($p.license ?? "", "/", " OR ") then raise("FALLBACK_FIELDS", $key .. ": SPDX differs from manifest") end
     if not deep_eq(spdx_ids($e.spdx), sort(unique(map($e.texts, fn($t) = $t.id)))) then raise("SPDX_TEXT_COVERAGE", $key) end
     push($used, $key)
     for $t in $e.texts
