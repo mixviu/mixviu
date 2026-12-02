@@ -1,0 +1,28 @@
+-- Throwaway soak for PR #399 (never merged): build the tree binaries, run the
+-- unrun-tests check in CI mode, then each registered behaviour test 10 times.
+fn must($argv)
+  $r = run_argv($argv, {timeout: 3600, stdout: "inherit", stderr: "inherit"})
+  if not $r.ok then
+    print("SOAK_STEP_FAIL " .. json_encode($argv))
+    exit(1)
+  end
+end
+must(["cargo", "build", "--locked", "-p", "mix"])
+must(["cargo", "build", "--locked", "-p", "mixd", "-p", "noded", "-p", "settingsd"])
+$meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
+$bin = $meta.target_directory .. "/debug"
+$mix = $bin .. "/mix"
+must([$mix, "tools/ci/unrun_tests_test.mix"])
+must([$mix, "tools/ci/unrun_tests.mix", "--check"])
+$cases = ["engines/viud/tests/panel_idle_test.mix", "engines/viud/tests/volume_behaviour_test.mix", "engines/viud/tests/network_behaviour_test.mix"]
+$fails = 0
+for $round in range(1, 10)
+  for $case in $cases
+    $r = run_argv([$mix, $case], {timeout: 120, stdout: "null", stderr: "null",
+      env: {MIX_TEST_MIX_EXE: $mix, MIX_TEST_NODED_EXE: $bin .. "/noded", MIX_TEST_SETTINGSD_EXE: $bin .. "/settingsd", MIX_STATS: "off", TZ: "UTC"}})
+    print("SOAK " .. json_encode({round: $round, case: $case, rc: $r.exit_code, ms: $r.duration_ms}))
+    if not $r.ok then $fails = $fails + 1 end
+  end
+end
+print("SOAK_FAILS " .. $fails)
+if $fails > 0 then exit(1) end
