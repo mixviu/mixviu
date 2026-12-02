@@ -161,6 +161,7 @@ pub fn program<R: SceneDispatch>(renderer: &mut R) -> Option<TexProgram> {
 /// A content element drawn through the rounded clip.
 pub struct Clipped<E> {
     inner: E,
+    id: std::sync::OnceLock<Id>,
     program: Option<TexProgram>,
     /// In the inner element's space: the corners `opaque_regions` cuts.
     clip: Clip,
@@ -210,6 +211,7 @@ impl<E> Clipped<E> {
     pub fn new(inner: E, program: Option<TexProgram>, clip: Clip) -> Self {
         Clipped {
             inner,
+            id: Default::default(),
             program,
             clip,
             drawn: clip,
@@ -253,7 +255,10 @@ impl<E> Clipped<E> {
 
 impl<E: Element> Element for Clipped<E> {
     fn id(&self) -> &Id {
-        self.inner.id()
+        // Enabling/disabling the clip changes damage-counter domains too.
+        // A wrapper stamp must never compare equal to an unwrapped buffer's
+        // counter and accidentally suppress the first square/rounded draw.
+        self.id.get_or_init(|| self.inner.id().namespaced(0x6373_6463))
     }
 
     fn current_commit(&self) -> CommitCounter {
@@ -462,6 +467,7 @@ mod tests {
         };
         let rect = inner.geometry(scale);
         let mut clipped = Clipped::new(inner, None, Clip { rect, radius: 12.0 });
+        assert_ne!(clipped.id(), clipped.inner.id());
         let before = clipped.current_commit();
         clipped.inner.buffer.increment();
         assert_eq!(
