@@ -280,6 +280,9 @@ impl<E: Element> Element for Clipped<E> {
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
         let current = self.commit();
+        if commit == Some(current.stamp) {
+            return DamageSet::default();
+        }
         let previous = COMMITS.with_borrow(|histories| {
             histories.entries.get(&self.id().downgrade())?.iter()
                 .find(|entry| Some(entry.stamp) == commit).copied()
