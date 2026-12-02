@@ -85,14 +85,14 @@ the final pass and log once per viewport at debug. Radius zero removes the
 mask when maximised/fullscreen. Offscreen capture applies the same pass when
 the viewport supports alpha, before its GPU readback copy.
 
-Guards: toolkit's `window_frame_patch` and `window_frame` unit tests, and
-`rounded_native_frame_fills_unpainted_gaps_and_masks_only_corners`
-in the existing headless GPU suite. The GPU test checks both RGBA/BGRA, scales
-1 and 2, antialiasing, premultiplication, border pixels, opaque fallback,
-radius-zero restore, viewport isolation, and an unpainted central gap whose
-pixels match the opaque fill while the corner cuts have zero alpha. It also
-checks that disabled/unsupported rounding keeps the opaque chrome fill and
-unregistered callers retain their previous clear. No dependencies were added.
+Guards: toolkit's `window_frame_patch` and `window_frame` unit tests, plus
+the real Vulkan client/compositor ownership comparison in viud headless tests.
+The historical private-test include at `tests/desktop/offscreen_gpu.rs` was
+missing from this source tree. Its compatibility shim now includes the
+renderer-owned `src/window_frame_tests.rs`: actual RGBA GPU readback checks
+that releasing the mask preserves all source pixels, enabling it cuts the
+corners, and partial coverage multiplies premultiplied half-alpha colour.
+The test helper uses the standard library; no dependencies were added.
 
 Corner ownership under viud: toolkit also supplies the viewport-scoped
 `("egui-wgpu.window-mask", viewport_id)` boolean. False skips only the
