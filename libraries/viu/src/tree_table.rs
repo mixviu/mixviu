@@ -669,15 +669,15 @@ pub fn validate(value: &Value) -> Result<(), String> {
     }
     let mut column_keys = BTreeSet::new();
     for column in columns {
-        if let Some(samples) = column.get("samples") {
-            if samples.as_array().is_none_or(|samples| {
+        if let Some(samples) = column.get("samples")
+            && samples.as_array().is_none_or(|samples| {
                 samples.len() > 64
                     || samples
                         .iter()
                         .any(|s| s.as_str().is_none_or(|s| s.len() > 4096))
-            }) {
-                return Err("invalid column measurement samples".into());
-            }
+            })
+        {
+            return Err("invalid column measurement samples".into());
         }
         if !column["fraction"].is_null()
             && column["fraction"]
@@ -709,7 +709,7 @@ pub fn validate(value: &Value) -> Result<(), String> {
         }
         if row["depth"]
             .as_f64()
-            .is_none_or(|d| !d.is_finite() || d < 0.0 || d > 256.0 || d.fract() != 0.0)
+            .is_none_or(|d| !d.is_finite() || !(0.0..=256.0).contains(&d) || d.fract() != 0.0)
         {
             return Err("invalid tree-table depth".into());
         }
@@ -720,10 +720,10 @@ pub fn validate(value: &Value) -> Result<(), String> {
         {
             return Err("tree-table flags must be bool".into());
         }
-        if let Some(icon) = row["icon"].as_str() {
-            if crate::icons::Icon::from_name(icon).is_none() {
-                return Err("unknown tree-table icon".into());
-            }
+        if let Some(icon) = row["icon"].as_str()
+            && crate::icons::Icon::from_name(icon).is_none()
+        {
+            return Err("unknown tree-table icon".into());
         }
     }
     if let Some(selected) = value.get("selected_keys") {
@@ -738,10 +738,11 @@ pub fn validate(value: &Value) -> Result<(), String> {
             }
         }
     }
-    if let Some(focused) = value.get("focused_key") {
-        if !focused.is_null() && focused.as_str().is_none_or(|key| !keys.contains(key)) {
-            return Err("unknown focus key".into());
-        }
+    if let Some(focused) = value.get("focused_key")
+        && !focused.is_null()
+        && focused.as_str().is_none_or(|key| !keys.contains(key))
+    {
+        return Err("unknown focus key".into());
     }
     Ok(())
 }
@@ -763,14 +764,14 @@ fn focused(value: &Value, row: &Value) -> bool {
 
 pub fn validate_properties(properties: &Value) -> Result<(), String> {
     for key in ["height", "row_height", "name_min", "metadata_scale"] {
-        if let Some(value) = properties.get(key) {
-            if value.as_f64().is_none_or(|v| {
+        if let Some(value) = properties.get(key)
+            && value.as_f64().is_none_or(|v| {
                 !v.is_finite()
                     || v < 0.0
                     || (["row_height", "metadata_scale"].contains(&key) && v == 0.0)
-            }) {
-                return Err(format!("invalid tree-table {key}"));
-            }
+            })
+        {
+            return Err(format!("invalid tree-table {key}"));
         }
     }
     Ok(())
@@ -1167,18 +1168,18 @@ pub(crate) fn draw(
         });
         drop_target(ui,&background,text(value,"key"),id,events);
     });
-    if let Some(payload) = egui::DragAndDrop::payload::<DragRows>(ui.ctx()) {
-        if let Some(pos) = ui.ctx().pointer_hover_pos() {
-            egui::Area::new(Id::unique((ui.ctx().viewport_id(), id, "drag-label")))
-                .order(egui::Order::Tooltip)
-                .fixed_pos(pos + vec2(12.0, 12.0))
-                .interactable(false)
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.label(&payload.label);
-                    });
+    if let Some(payload) = egui::DragAndDrop::payload::<DragRows>(ui.ctx())
+        && let Some(pos) = ui.ctx().pointer_hover_pos()
+    {
+        egui::Area::new(Id::unique((ui.ctx().viewport_id(), id, "drag-label")))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(pos + vec2(12.0, 12.0))
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.label(&payload.label);
                 });
-        }
+            });
     }
     result.response
 }
@@ -1496,10 +1497,8 @@ fn draw_outline(
                 true
             }
         });
-        if changed {
-            if let Some(name) = widget.properties["saved_scroll"].as_str() {
-                toolkit::saved::widgets::forget_scroll(ui.ctx(), name);
-            }
+        if changed && let Some(name) = widget.properties["saved_scroll"].as_str() {
+            toolkit::saved::widgets::forget_scroll(ui.ctx(), name);
         }
     }
     let area = egui::ScrollArea::vertical()
@@ -1687,15 +1686,14 @@ fn draw_counted_outline(
                     emit(events, id, "navigate", json!({"key":format!("{key:?}")}));
                 }
             }
-            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-                if let Some(row) = rows
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                && let Some(row) = rows
                     .iter()
                     .find(|r| focused(value, r))
                     .or_else(|| rows.iter().find(|r| selected(value, r)))
                     .or(rows.first())
-                {
-                    emit(events, id, "select", json!({"key":row["key"]}));
-                }
+            {
+                emit(events, id, "select", json!({"key":row["key"]}));
             }
         }
     }

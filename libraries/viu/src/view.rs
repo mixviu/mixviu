@@ -1139,8 +1139,8 @@ impl SceneView {
                             if node.ports.get("scroll")!=Some(&Value::Bool(false)){
                                 let marker=egui::Id::unique((&key,"keyboard-scroll"));
                                 let mut scroll=egui::ScrollArea::vertical().id_salt((&key,"body")).auto_shrink(false);
-                                if let Some(target)=node.ports.get("keyboard_scroll").and_then(|v|v["focus"].as_str()) {
-                                    if ui.memory(|m|m.has_focus(egui::Id::unique(target))) {
+                                if let Some(target)=node.ports.get("keyboard_scroll").and_then(|v|v["focus"].as_str())
+                                    && ui.memory(|m|m.has_focus(egui::Id::unique(target))) {
                                         let line=node.ports["keyboard_scroll"]["line"].as_f64().unwrap_or(48.0) as f32;
                                         let page=ui.available_height()*node.ports["keyboard_scroll"]["page_fraction"].as_f64().unwrap_or(0.9) as f32;
                                         let step=ui.input_mut(|i|{
@@ -1150,13 +1150,10 @@ impl SceneView {
                                             }
                                             step
                                         });
-                                        if step!=0.0 {
-                                            if let Some(id)=ui.ctx().data(|d|d.get_temp::<egui::Id>(marker)) {
-                                                if let Some(state)=egui::scroll_area::State::load(ui.ctx(),id){scroll=scroll.vertical_scroll_offset((state.clamped_offset().y+step).max(0.0));}
-                                            }
-                                        }
+                                        if step!=0.0
+                                            && let Some(id)=ui.ctx().data(|d|d.get_temp::<egui::Id>(marker))
+                                                && let Some(state)=egui::scroll_area::State::load(ui.ctx(),id){scroll=scroll.vertical_scroll_offset((state.clamped_offset().y+step).max(0.0));}
                                     }
-                                }
                                 let shown=scroll.show(ui,|ui|draw(ui));
                                 ui.ctx().data_mut(|d|d.insert_temp(marker,shown.id));
                             }else{draw(ui);}
@@ -1192,11 +1189,10 @@ impl SceneView {
                             if let Some(command)=node.ports.get("on_action").and_then(Value::as_str) {
                                 for action in actions {events.push(Event{command:command.into(),body:json!({"id":action,"origin":"panel"})});}
                             }
-                            if shown.handle.drag_stopped() {
-                                if let Some(command)=node.ports.get("on_change").and_then(Value::as_str) {
+                            if shown.handle.drag_stopped()
+                                && let Some(command)=node.ports.get("on_change").and_then(Value::as_str) {
                                     events.push(Event{command:command.into(),body:json!({"id":key,"selected":shown.state.selected,"collapsed":shown.state.collapsed})});
                                 }
-                            }
                         };
                         if text(node,"frame")=="dock" {
                             let focused=node.ports.get("focused")==Some(&Value::Bool(true));
@@ -1231,11 +1227,10 @@ impl SceneView {
                         let context=node.ports.get("scroll_key").and_then(Value::as_str).filter(|s|!s.is_empty());
                         let ready=node.ports.get("scroll_ready").and_then(Value::as_bool)!=Some(false);
                         let after=if node.ports.get("reserve_panel_after").and_then(Value::as_bool)==Some(true){toolkit::chrome::Chrome::of(ui.ctx()).style.panel_card_after as f32}else{0.};
-                        let rect=toolkit::saved::widgets::scroll(ui,&key,context,ready,egui::ScrollArea::vertical().auto_shrink(false).max_height(height),|ui|{
+                        toolkit::saved::widgets::scroll(ui,&key,context,ready,egui::ScrollArea::vertical().auto_shrink(false).max_height(height),|ui|{
                             ui.set_max_height((height-after).max(0.));
                             for child in children(node){self.node(ui,child,nodes,route,depth+1,events);}
-                        }).inner_rect;
-                        rect
+                        }).inner_rect
                         };
                         let frame = if node.ports.get("native_frame")==Some(&Value::Bool(true)) {
                             toolkit::bars::dock_frame(ui.ctx())
@@ -1795,16 +1790,16 @@ impl SceneView {
         if let Some(height) = self.stretch_heights.get(id).copied() {
             response.rect.max.y = response.rect.max.y.max(response.rect.min.y + height);
         }
-        if matches!(node.family.as_str(), "column" | "row") {
-            if let Some(width) = num(node, "width").or_else(|| {
+        if matches!(node.family.as_str(), "column" | "row")
+            && let Some(width) = num(node, "width").or_else(|| {
                 (node.ports.get("fill") == Some(&Value::Bool(true))
                     || num(node, "grow").unwrap_or(0.) > 0.
                     || num(node, "shrink").unwrap_or(0.) > 0.
                     || num(node, "basis").unwrap_or(0.) > 0.)
                     .then(|| allocated.width().max(num(node, "min_width").unwrap_or(0.)))
-            }) {
-                response.rect.max.x = response.rect.min.x + constrained_width(node, width);
-            }
+            })
+        {
+            response.rect.max.x = response.rect.min.x + constrained_width(node, width);
         }
         if node.family != "dock" {
             paint_outline(ui, node, response.rect);
@@ -1871,18 +1866,18 @@ impl SceneView {
     ) {
         self.regions
             .insert(id.into(), rect.intersect(ui.clip_rect()));
-        if let Some(node) = nodes.get(id) {
-            if let Some(background) = color(text(node, "background")).or_else(|| {
+        if let Some(node) = nodes.get(id)
+            && let Some(background) = color(text(node, "background")).or_else(|| {
                 text(node, "background")
                     .strip_prefix("design.")
                     .and_then(|role| crate::appearance::colour(ui.ctx(), role))
-            }) {
-                ui.painter().rect_filled(
-                    rect.intersect(ui.clip_rect()),
-                    num(node, "radius").unwrap_or(0.0),
-                    background,
-                );
-            }
+            })
+        {
+            ui.painter().rect_filled(
+                rect.intersect(ui.clip_rect()),
+                num(node, "radius").unwrap_or(0.0),
+                background,
+            );
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(id), |ui| {
             if nodes.get(id).is_none_or(|node| {
@@ -1935,13 +1930,13 @@ impl SceneView {
                 d.insert_temp(marker, model_focus.to_owned());
                 previous
             });
-            if previous_model.is_some_and(|previous| previous != model_focus) {
-                if let Some(target) = targets[model_focus].as_str() {
-                    if let Some(id) = target.strip_prefix("table:") {
-                        toolkit::datatable::focus(ui.ctx(), id);
-                    } else {
-                        ui.memory_mut(|m| m.request_focus(egui::Id::unique(target)));
-                    }
+            if previous_model.is_some_and(|previous| previous != model_focus)
+                && let Some(target) = targets[model_focus].as_str()
+            {
+                if let Some(id) = target.strip_prefix("table:") {
+                    toolkit::datatable::focus(ui.ctx(), id);
+                } else {
+                    ui.memory_mut(|m| m.request_focus(egui::Id::unique(target)));
                 }
             }
             let names = ["left", "center", "right"];
@@ -2204,20 +2199,20 @@ impl SceneView {
                 json!(0.5f64.clamp(min as f64, max as f64)),
                 events,
             );
-        } else if response.dragged() {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                let offset = if horizontal {
-                    pointer.x - area.left()
-                } else {
-                    pointer.y - area.top()
-                };
-                self.layout_change(
-                    node,
-                    key,
-                    json!((offset / (length - divider).max(1.0)).clamp(min, max)),
-                    events,
-                );
-            }
+        } else if response.dragged()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let offset = if horizontal {
+                pointer.x - area.left()
+            } else {
+                pointer.y - area.top()
+            };
+            self.layout_change(
+                node,
+                key,
+                json!((offset / (length - divider).max(1.0)).clamp(min, max)),
+                events,
+            );
         }
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         if horizontal {
@@ -2646,24 +2641,24 @@ impl SceneView {
                         egui::CursorIcon::ResizeVertical
                     });
                 }
-                if response.dragged() {
-                    if let Some(pointer) = response.interact_pointer_pos() {
-                        let pixels = match edge {
-                            "left" => pointer.x - rect.left(),
-                            "right" => rect.right() - pointer.x,
-                            "top" => pointer.y - rect.top(),
-                            _ => rect.bottom() - pointer.y,
-                        };
-                        let min = placement["min_fraction"].as_f64().unwrap_or(0.05) as f32;
-                        let max = placement["max_fraction"].as_f64().unwrap_or(0.8) as f32;
-                        let fraction = (pixels / dimension.max(1.0)).clamp(min, max);
-                        self.layout_change(
-                            node,
-                            key,
-                            json!({"child":child,"fraction":fraction}),
-                            events,
-                        );
-                    }
+                if response.dragged()
+                    && let Some(pointer) = response.interact_pointer_pos()
+                {
+                    let pixels = match edge {
+                        "left" => pointer.x - rect.left(),
+                        "right" => rect.right() - pointer.x,
+                        "top" => pointer.y - rect.top(),
+                        _ => rect.bottom() - pointer.y,
+                    };
+                    let min = placement["min_fraction"].as_f64().unwrap_or(0.05) as f32;
+                    let max = placement["max_fraction"].as_f64().unwrap_or(0.8) as f32;
+                    let fraction = (pixels / dimension.max(1.0)).clamp(min, max);
+                    self.layout_change(
+                        node,
+                        key,
+                        json!({"child":child,"fraction":fraction}),
+                        events,
+                    );
                 }
                 if horizontal {
                     ui.painter().vline(
@@ -3312,10 +3307,11 @@ fn measure_put<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id, v
     ui.ctx().data_mut(|d| {
         let cache =
             d.get_temp_mut_or_default::<MeasurementCache<T>>(egui::Id::new("scene-measurements"));
-        if cache.values.len() >= 4096 && !cache.values.contains_key(&key) {
-            if let Some(old) = cache.order.pop_front() {
-                cache.values.remove(&old);
-            }
+        if cache.values.len() >= 4096
+            && !cache.values.contains_key(&key)
+            && let Some(old) = cache.order.pop_front()
+        {
+            cache.values.remove(&old);
         }
         if !cache.values.contains_key(&key) {
             cache.order.push_back(key);

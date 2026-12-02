@@ -288,31 +288,30 @@ impl Sessions {
             }
         }
         let handle = native.supervisor.as_ref().map(|s| s.handle.clone());
-        if native.control.is_none() {
-            if let Some(handle) = &handle {
-                let state = Arc::downgrade(&self.state);
-                let pane = Arc::new(move |id| {
-                    let state = state.upgrade()?;
-                    let state = state.lock().ok()?;
-                    let (key, _) = state
-                        .pane_ids
-                        .iter()
-                        .find(|(_, existing)| **existing == id)?;
-                    state.sessions.get(key).cloned()
-                });
-                let state = Arc::downgrade(&self.state);
-                let metadata =
-                    Arc::new(move || Some(state.upgrade()?.lock().ok()?.metadata.clone()));
-                let control: Arc<dyn super::session_actor::ControlLane> =
-                    Arc::new(super::recipient::Recipient::new(
-                        handle.clone(),
-                        pane,
-                        metadata,
-                        self.layout.clone(),
-                    ));
-                handle.install_control(&control);
-                native.control = Some(control);
-            }
+        if native.control.is_none()
+            && let Some(handle) = &handle
+        {
+            let state = Arc::downgrade(&self.state);
+            let pane = Arc::new(move |id| {
+                let state = state.upgrade()?;
+                let state = state.lock().ok()?;
+                let (key, _) = state
+                    .pane_ids
+                    .iter()
+                    .find(|(_, existing)| **existing == id)?;
+                state.sessions.get(key).cloned()
+            });
+            let state = Arc::downgrade(&self.state);
+            let metadata = Arc::new(move || Some(state.upgrade()?.lock().ok()?.metadata.clone()));
+            let control: Arc<dyn super::session_actor::ControlLane> =
+                Arc::new(super::recipient::Recipient::new(
+                    handle.clone(),
+                    pane,
+                    metadata,
+                    self.layout.clone(),
+                ));
+            handle.install_control(&control);
+            native.control = Some(control);
         }
         handle
     }

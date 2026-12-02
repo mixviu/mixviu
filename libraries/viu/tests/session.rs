@@ -324,10 +324,7 @@ fn scene_authored_caption_groups_share_native_controls_and_retire_when_detached(
         output.textures_delta.clear();
         assert!(!view.geometry.contains_key("caption.caption.close"));
         assert!(viu::window_frame::apply_control(&ctx, "unknown").is_err());
-        assert_eq!(
-            viu::window_frame::apply_control(&ctx, "close").unwrap(),
-            true
-        );
+        assert!(viu::window_frame::apply_control(&ctx, "close").unwrap());
     }
     let disabled = Widget::new(
         "caption",

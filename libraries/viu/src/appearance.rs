@@ -198,7 +198,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     let choice = toolkit::theme::Choice {
         scheme: value["theme"].as_str().and_then(design::Scheme::from_name),
         mode: value["mode"].as_str().and_then(design::Mode::from_name),
-        style: value["style"].as_str().map(|s| design::Style::from_name(s)),
+        style: value["style"].as_str().map(design::Style::from_name),
         decorations: value["decorations"]
             .as_str()
             .and_then(design::RequestedDecorations::from_name),

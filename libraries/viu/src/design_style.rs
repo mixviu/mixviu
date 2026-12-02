@@ -159,14 +159,14 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             .entry(name.clone())
             .or_insert_with(|| colour(*value));
     }
-    if tokens.widgets == Widgets::Chrome {
-        if let Some(chrome) = &dictionary.chrome {
-            colours.extend(
-                chrome
-                    .iter()
-                    .map(|(name, value)| (name.to_owned(), colour(value))),
-            );
-        }
+    if tokens.widgets == Widgets::Chrome
+        && let Some(chrome) = &dictionary.chrome
+    {
+        colours.extend(
+            chrome
+                .iter()
+                .map(|(name, value)| (name.to_owned(), colour(value))),
+        );
     }
     let (mut body_weight, mut heading_weight) = if tokens.faces
         == design::family::style::Faces::Fixed

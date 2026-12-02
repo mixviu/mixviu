@@ -201,13 +201,12 @@ impl Facilities {
             self.events
                 .push(format!("{}.macros.finished", self.service), body, 0);
         }
-        if self.publishing.is_none() {
-            if let Some((topic, body)) = self.events.front() {
-                if bus.hint(topic.clone(), body.clone()).is_ok() {
-                    self.events.accepted();
-                    self.publishing = Some((topic, body));
-                }
-            }
+        if self.publishing.is_none()
+            && let Some((topic, body)) = self.events.front()
+            && bus.hint(topic.clone(), body.clone()).is_ok()
+        {
+            self.events.accepted();
+            self.publishing = Some((topic, body));
         }
         if self.ui {
             self.answers(ctx, toolkit::drive::logic(ctx));
@@ -292,27 +291,26 @@ impl Facilities {
             ));
             return None;
         }
-        if r.command == format!("{}.execute", self.app) {
-            if let Some(id) = r.args["id"]
+        if r.command == format!("{}.execute", self.app)
+            && let Some(id) = r.args["id"]
                 .as_str()
                 .and_then(|id| crate::native_menu::application_id(ctx, id))
-            {
-                r.args["id"] = json!(id);
-                r.body = r.args.to_string();
-            }
+        {
+            r.args["id"] = json!(id);
+            r.body = r.args.to_string();
         }
-        if (r.command == "app.describe" && !self.mix_describe) || r.command == "HELP" {
-            if let Some(surface) = &self.surface {
-                let _ = r.reply.send((
-                    0,
-                    if r.command == "HELP" || surface["describe_list"] == true {
-                        surface["commands"].clone()
-                    } else {
-                        surface.clone()
-                    },
-                ));
-                return None;
-            }
+        if ((r.command == "app.describe" && !self.mix_describe) || r.command == "HELP")
+            && let Some(surface) = &self.surface
+        {
+            let _ = r.reply.send((
+                0,
+                if r.command == "HELP" || surface["describe_list"] == true {
+                    surface["commands"].clone()
+                } else {
+                    surface.clone()
+                },
+            ));
+            return None;
         }
         let prefix = format!("{}.", self.app);
         if let Some(suffix) = r.command.strip_prefix(&prefix) {
@@ -354,16 +352,16 @@ impl Facilities {
                 }
             }
         }
-        if self.debug {
-            if let Some(answer) = toolkit::debug::request_for(
+        if self.debug
+            && let Some(answer) = toolkit::debug::request_for(
                 &self.service,
                 &self.app,
                 &r.command,
                 &r.args.to_string(),
-            ) {
-                let _ = r.reply.send(answer);
-                return None;
-            }
+            )
+        {
+            let _ = r.reply.send(answer);
+            return None;
         }
         Some(r)
     }

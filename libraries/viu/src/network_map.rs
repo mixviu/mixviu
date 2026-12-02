@@ -436,7 +436,7 @@ pub fn draw(
         GeometryKey {
             rect,
             unit,
-            chrome: chrome.clone(),
+            chrome: chrome,
             ids: nodes.iter().map(|n| text(n, "id").to_owned()).collect(),
             nodes: nodes
                 .iter()
@@ -496,29 +496,31 @@ pub fn draw(
             emit(events, id, "edge", json!({"id":node["id"],"out":curve.out}));
         }
     }
-    if !activated && ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.primary_clicked()) {
-        if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()).filter(|pointer| {
+    if !activated
+        && ui.rect_contains_pointer(rect)
+        && ui.input(|i| i.pointer.primary_clicked())
+        && let Some(pointer) = ui.input(|i| i.pointer.interact_pos()).filter(|pointer| {
             !positions
                 .iter()
                 .any(|p| p.at.distance(*pointer) < p.radius * 1.25 || p.label.contains(*pointer))
-        }) {
-            let nearest = curves
-                .iter()
-                .map(|c| {
-                    (
-                        c,
-                        c.points
-                            .iter()
-                            .map(|p| p.distance(pointer))
-                            .fold(f32::INFINITY, f32::min),
-                    )
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((curve, distance)) = nearest.filter(|(_, d)| *d < unit * 0.55) {
-                let _ = distance;
-                let node = nodes.iter().find(|n| n["id"] == curve.peer).unwrap();
-                emit(events, id, "edge", json!({"id":node["id"],"out":curve.out}));
-            }
+        })
+    {
+        let nearest = curves
+            .iter()
+            .map(|c| {
+                (
+                    c,
+                    c.points
+                        .iter()
+                        .map(|p| p.distance(pointer))
+                        .fold(f32::INFINITY, f32::min),
+                )
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((curve, distance)) = nearest.filter(|(_, d)| *d < unit * 0.55) {
+            let _ = distance;
+            let node = nodes.iter().find(|n| n["id"] == curve.peer).unwrap();
+            emit(events, id, "edge", json!({"id":node["id"],"out":curve.out}));
         }
     }
     let frame = ui.input(|i| i.time);
@@ -550,28 +552,28 @@ pub fn draw(
                     unit * (1.3 + k as f32 * 1.3),
                     Stroke::new(unit * 0.1, colour.gamma_multiply((1. - k) as f32 * 0.8)),
                 ));
-            } else if let Some(node) = nodes.iter().find(|n| n["id"] == e["peer"]) {
-                if let Some(curve) = geometry.curve(text(node, "id"), e["out"] == true) {
-                    let eased = if k < 0.5 {
-                        2. * k * k
-                    } else {
-                        1. - (-2. * k + 2.).powi(2) / 2.
-                    };
-                    let at = point_at(&curve.points, eased as f32);
-                    let radius = unit
-                        * (0.16 + ((1. + u64_value(&e["size"]) as f32).log2() / 50.).min(0.27));
-                    let alpha = (k * 10.).min((1. - k) * 10.).min(1.) as f32;
-                    shapes.push(Shape::circle_filled(
-                        at,
-                        radius,
-                        colour.gamma_multiply(alpha),
-                    ));
-                    shapes.push(Shape::circle_filled(
-                        at,
-                        radius * 0.45,
-                        p.text.gamma_multiply(alpha),
-                    ));
-                }
+            } else if let Some(node) = nodes.iter().find(|n| n["id"] == e["peer"])
+                && let Some(curve) = geometry.curve(text(node, "id"), e["out"] == true)
+            {
+                let eased = if k < 0.5 {
+                    2. * k * k
+                } else {
+                    1. - (-2. * k + 2.).powi(2) / 2.
+                };
+                let at = point_at(&curve.points, eased as f32);
+                let radius =
+                    unit * (0.16 + ((1. + u64_value(&e["size"]) as f32).log2() / 50.).min(0.27));
+                let alpha = (k * 10.).min((1. - k) * 10.).min(1.) as f32;
+                shapes.push(Shape::circle_filled(
+                    at,
+                    radius,
+                    colour.gamma_multiply(alpha),
+                ));
+                shapes.push(Shape::circle_filled(
+                    at,
+                    radius * 0.45,
+                    p.text.gamma_multiply(alpha),
+                ));
             }
         }
         (shapes, moving, next)
@@ -579,11 +581,11 @@ pub fn draw(
     painter.extend(shapes);
     if moving && ui.is_visible() {
         ui.ctx().request_repaint();
-    } else if ui.is_visible() {
-        if let Some(next) = next {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs_f64((next - frame).max(0.)));
-        }
+    } else if ui.is_visible()
+        && let Some(next) = next
+    {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64((next - frame).max(0.)));
     }
     for (i, node) in nodes.iter().enumerate() {
         let Placement {

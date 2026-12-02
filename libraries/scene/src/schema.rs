@@ -491,10 +491,10 @@ pub(crate) fn check_port_value(
             "sample_time must be finite within +/-3600 seconds",
         ));
     }
-    if k == "shadow" {
-        if let Err(message) = crate::drawing::validate_shadow(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "shadow"
+        && let Err(message) = crate::drawing::validate_shadow(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "paint_effect" {
         let valid = v.as_object().is_some_and(|o| o.len() == 2)
@@ -519,10 +519,10 @@ pub(crate) fn check_port_value(
             "letter spacing must be within +/-100",
         ));
     }
-    if k == "primitives" {
-        if let Err(message) = crate::drawing::validate(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "primitives"
+        && let Err(message) = crate::drawing::validate(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "background_radials" {
         let valid = v.as_array().is_some_and(|a| {

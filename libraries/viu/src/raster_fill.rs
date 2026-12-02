@@ -173,13 +173,13 @@ impl Fill {
             self.current = None;
             self.previous = None;
         }
-        if let Some(slot) = &mut self.current {
-            if slot.base != colour || slot.fit != fit {
-                slot.texture
-                    .set(upload(&slot.pixels.decoded, colour), options(fit));
-                slot.base = colour;
-                slot.fit = fit;
-            }
+        if let Some(slot) = &mut self.current
+            && (slot.base != colour || slot.fit != fit)
+        {
+            slot.texture
+                .set(upload(&slot.pixels.decoded, colour), options(fit));
+            slot.base = colour;
+            slot.fit = fit;
         }
         let shows = if let Some(slot) = &self.current {
             if let Some(previous) = self.previous.as_ref().filter(|_| progress < 1.0) {

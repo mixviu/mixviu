@@ -683,18 +683,17 @@ pub(crate) fn draw(
                         emit(events, id, "query", json!(""));
                         ui.memory_mut(|m| m.surrender_focus(r.id));
                     }
-                    if !query.is_empty() {
-                        if ui
+                    if !query.is_empty()
+                        && ui
                             .add(
                                 toolkit::button::IconButton::new(toolkit::Icon::X)
                                     .size(16.0)
                                     .tooltip(text(value, "search_clear")),
                             )
                             .clicked()
-                        {
-                            search_edited(ui.ctx(), query_key, accepted_query, "");
-                            emit(events, id, "query", json!(""));
-                        }
+                    {
+                        search_edited(ui.ctx(), query_key, accepted_query, "");
+                        emit(events, id, "query", json!(""));
                     }
                 });
             });
@@ -1263,10 +1262,10 @@ fn cards(
         if quiet {
             let mut said = BTreeSet::new();
             for row in &visible {
-                if let Some(reason) = row.get("reason").unwrap_or(&row["blocked"]).as_str() {
-                    if said.insert(reason) {
-                        browser_notice(ui, look, reason);
-                    }
+                if let Some(reason) = row.get("reason").unwrap_or(&row["blocked"]).as_str()
+                    && said.insert(reason)
+                {
+                    browser_notice(ui, look, reason);
                 }
             }
         }
@@ -3207,7 +3206,7 @@ fn cosmic_slider(
     let width = if rtl {
         250.0_f32.min(ui.available_width() * 0.5).max(120.0)
     } else {
-        let end_width = end.map_or(0.0, |e| text_width(ui, &e.to_owned(), 14.0) + look.xs);
+        let end_width = end.map_or(0.0, |e| text_width(ui, e, 14.0) + look.xs);
         (ui.available_width() - end_width).max(60.0)
     };
 
