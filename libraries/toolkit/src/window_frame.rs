@@ -6,16 +6,25 @@ use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 mod owner;
 
 #[cfg(target_os = "linux")]
-pub(crate) fn native(ctx: &Context, window: &std::sync::Arc<impl raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle + Send + Sync + 'static>) {
+pub(crate) fn native(
+    ctx: &Context,
+    window: &std::sync::Arc<
+        impl raw_window_handle::HasWindowHandle
+        + raw_window_handle::HasDisplayHandle
+        + Send
+        + Sync
+        + 'static,
+    >,
+) {
     owner::install(ctx, window);
 }
 
 fn compositor_owns(ctx: &Context) -> bool {
     #[cfg(target_os = "linux")]
     {
-        return ctx
+        ctx
             .data(|d| d.get_temp::<bool>(owner::key(ctx)))
-            .unwrap_or(false);
+            .unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -34,8 +43,8 @@ pub(crate) fn rounded(ctx: &Context) -> bool {
         && ctx.input(|i| {
             !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
         })
-    // egui 0.37 / winit 0.30 expose no tiled-edge state. Maximised is the
-    // supported square-corner fallback; do not guess tiling from window size.
+    // Tiled-edge state is absent from egui. Under viud the applied native
+    // report above supplies the shared constrained predicate.
 }
 
 #[cfg(any(test, target_os = "linux"))]

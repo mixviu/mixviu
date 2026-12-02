@@ -1348,7 +1348,11 @@ macro_rules! volatile {
 use PatternSegment::{Literal as L, OutputKey as O, SeatKey as K, SourceKey as C, SurfaceKey as S};
 
 pub static DESCRIPTORS: &[DescribeEntry] = &[
-    descriptor!(&[L("info"), L("wayland_server_pid")], Number, "viud process id; clients match their Wayland peer credentials before using window clip ownership"),
+    descriptor!(
+        &[L("info"), L("wayland_server_pid")],
+        Number,
+        "viud process id; clients match their Wayland peer credentials before using window clip ownership"
+    ),
     descriptor!(
         &[L("display"), L("inhibited")],
         Bool,

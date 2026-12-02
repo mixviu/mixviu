@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
 use bus::native_client::SupervisedClient;
-use raw_window_handle::{HasWindowHandle, HasDisplayHandle, RawWindowHandle, RawDisplayHandle};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +23,10 @@ fn decision(windows: &Value, pid: u32, surface: u32) -> bool {
         })
 }
 
-pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + HasDisplayHandle + Send + Sync + 'static>) {
+pub(super) fn install(
+    ctx: &egui::Context,
+    window: &Arc<impl HasWindowHandle + HasDisplayHandle + Send + Sync + 'static>,
+) {
     let Ok(handle) = window.window_handle() else {
         return;
     };
@@ -42,14 +45,23 @@ pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + H
         return;
     };
     let surface = surface.protocol_id();
-    let Ok(display) = window.display_handle() else { return; };
-    let RawDisplayHandle::Wayland(display) = display.as_raw() else { return; };
+    let Ok(display) = window.display_handle() else {
+        return;
+    };
+    let RawDisplayHandle::Wayland(display) = display.as_raw() else {
+        return;
+    };
     // Borrow winit’s display only to duplicate its poll fd for SO_PEERCRED.
     // Never read or dispatch this connection, including socket hand-offs.
-    let backend = unsafe { wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast()) };
-    let Ok(socket) = backend.poll_fd().try_clone_to_owned() else { return; };
+    let backend = unsafe {
+        wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())
+    };
+    let Ok(socket) = backend.poll_fd().try_clone_to_owned() else {
+        return;
+    };
     let ctx = ctx.clone();
     let key = key(&ctx);
+    let viewport = ctx.viewport_id();
     let window = Arc::downgrade(window);
     let _ = std::thread::Builder::new()
         .name("corner-owner".into())
@@ -62,8 +74,12 @@ pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + H
             };
             runtime.block_on(async move {
                 let socket = std::os::unix::net::UnixStream::from(socket);
-                let Ok(socket) = tokio::net::UnixStream::from_std(socket) else { return; };
-                let Some(server_pid) = socket.peer_cred().ok().and_then(|peer| peer.pid()) else { return; };
+                let Ok(socket) = tokio::net::UnixStream::from_std(socket) else {
+                    return;
+                };
+                let Some(server_pid) = socket.peer_cred().ok().and_then(|peer| peer.pid()) else {
+                    return;
+                };
                 drop(socket); // duplicated fd only; winit still owns its display
 
                 let client = SupervisedClient::connect_options(
@@ -92,32 +108,42 @@ pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + H
                             )
                             .await;
                         }
-                        let info = tokio::time::timeout(Duration::from_secs(2), client.call(&comp, "comp.props.get", json!({"path":"info.wayland_server_pid"}))).await;
-                        let same_display = info.ok().and_then(Result::ok).is_some_and(|path| path.as_u64() == Some(server_pid as u64));
+                        let info = tokio::time::timeout(
+                            Duration::from_secs(2),
+                            client.call(
+                                &comp,
+                                "comp.props.get",
+                                json!({"path":"info.wayland_server_pid"}),
+                            ),
+                        )
+                        .await;
+                        let same_display = info
+                            .ok()
+                            .and_then(Result::ok)
+                            .is_some_and(|path| path.as_u64() == Some(server_pid as u64));
                         let reply = tokio::time::timeout(
                             Duration::from_secs(2),
                             client.call(&comp, "comp.props.get", json!({"path":"windows"})),
                         )
                         .await;
                         let reply_ok = matches!(&reply, Ok(Ok(_)));
-                        let clipped = reply
-                            .ok()
-                            .and_then(Result::ok)
-                            .is_some_and(|rows| same_display && decision(&rows, std::process::id(), surface));
+                        let clipped = reply.ok().and_then(Result::ok).is_some_and(|rows| {
+                            same_display && decision(&rows, std::process::id(), surface)
+                        });
                         let changed = ctx.data_mut(|d| {
                             let changed = d.get_temp::<bool>(key) != Some(clipped);
                             d.insert_temp(key, clipped);
                             changed
                         });
                         if changed {
-                            ctx.request_repaint();
+                            ctx.request_repaint_of(viewport);
                         }
                         refresh = !reply_ok;
                     }
                     connected = client.is_connected();
                     if !connected {
                         ctx.data_mut(|d| d.insert_temp(key, false));
-                        ctx.request_repaint();
+                        ctx.request_repaint_of(viewport);
                     }
                     tokio::select! {
                         event = incoming.recv() => {
