@@ -33,6 +33,8 @@ use surfaces::SeatKind;
 
 use crate::state::Loop;
 
+pub const AGENT_POINTER_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Input policy selected by the backend, per compositor instance. Session
 /// backends retain VT/host authority and strict absolute-coordinate bounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,7 +132,7 @@ impl Injection {
         if pressed || grabbed {
             return None;
         }
-        Some(self.agent_pointer_input_at? + std::time::Duration::from_secs(10))
+        Some(self.agent_pointer_input_at? + AGENT_POINTER_IDLE)
     }
     /// The one mint for `input_seq`: never taken from a caller, so it is
     /// strictly increasing by construction.
