@@ -105,7 +105,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     }
     let bus = Bus::start("csd-live");
     let _settings = settings(&bus);
-    let mut process = process::spawn_size("csd-live", &bus.url, "1600x900");
+    let mut process = process::spawn_native_size("csd-live", &bus.url, &bus.root, "1600x900");
     process.extend_watchdog(Duration::from_secs(90));
     drop(connect(&mut process));
     bus.ready();
