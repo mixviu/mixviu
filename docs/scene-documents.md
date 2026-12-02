@@ -251,6 +251,11 @@ Additional ports (no defaults unless shown):
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:360` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:366` |
 
+SceneView rows with visible descendants outside the measurable families (text,
+image, drawing, spacer, field, button, control, row, column and grid) use native
+layout fallback: the row's `cross_align` and its children's `shrink` and `basis`
+are ignored.
+
 `equal_height: true` on a SceneView row or grid opts into natural row-height
 stretch. Each grid row is independent; row children are top aligned. Put
 `stretch_last: true` on a column cell to grow its last visible child into the
