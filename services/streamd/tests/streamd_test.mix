@@ -326,6 +326,18 @@ try
   check("the stream waits for its stuck agent", $c7.v.state == "closing")
   call("agent", "fake.kill", {session: $a7.v.session})
   check("a missed agent end is recovered by the next status", stream("stream.status", {stream: $s6}).v.state == "closed" and not exists($n6.v.path))
+
+  -- Closing was recorded but the stop never sent (streamd stopped in
+  -- between): recovery asks the live agent to stop, then finishes.
+  $n8 = stream("stream.new", {title: "Eighth"})
+  $s8 = $n8.v.stream
+  $a8 = stream("stream.agent", {stream: $s8})
+  $db8 = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($db8, "UPDATE streams SET state = 'closing', close_force = 0 WHERE id = ?", [$s8])
+  sqlclose($db8)
+  $c8 = stream("stream.close", {stream: $s8})
+  check("an interrupted close sends the stop it never sent", $c8.rc == 0 and $c8.v.state == "closing")
+  check("and finishes once the agent ends", saw($s8, "closed") and not exists($n8.v.path))
 finally
   for each $k in keys($pids)
     try

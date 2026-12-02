@@ -557,7 +557,15 @@ end
 -- raises when agentd cannot be asked, leaving the stream closing.
 fn resume_close($r)
   if $r.state != "closing" then return nil end
-  if live_session($r) != nil then return nil end
+  $live = live_session($r)
+  if $live != nil then
+    -- The stop may never have been sent (streamd stopped between recording
+    -- closing and asking agentd). Asking again is harmless; the end still
+    -- has to be confirmed by agentd before anything is removed.
+    send $AGENT "agent.session.close" body={session: $live} timeout=15
+    if $rc != 0 then raise("UNAVAILABLE", $AGENT .. " refused agent.session.close: " .. to_string($result)) end
+    return nil
+  end
   finish_close(row($r.id))
 end
 
