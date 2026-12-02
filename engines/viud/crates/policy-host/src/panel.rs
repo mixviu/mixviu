@@ -241,10 +241,7 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
-        if !guarded && let Some(from) = from.map(SurfaceId) {
-            lp.inner.comp.panels.keyboard_returns.remove(&from);
-            lp.inner.comp.panels.protected_returns.remove(&from);
-        }
+        lp.inner.comp.panels.note_departure(from,guarded);
         // OnDemand clicks also displace a window, without an explicit grant.
         // Ignore old enters overtaken by a release or another focus move.
         if let Some(to) = to.filter(|to| Some(*to) == current).map(SurfaceId)
@@ -255,10 +252,8 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
                 .holders
                 .values()
                 .any(|panel| panel.id == Some(to))
+            && let Some(record) = lp.inner.comp.registry.get(to)
         {
-            let Some(record) = lp.inner.comp.registry.get(to) else {
-                continue;
-            };
             let generation = record.generation();
             remember_click(
                 &mut lp.inner.comp.panels.keyboard_returns,
@@ -274,7 +269,6 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
 
 /// Service holders and deferred restoration at a stable dispatch boundary.
 pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
-    use smithay::wayland::input_method::InputMethodSeat as _;
     let changes = prepare_focus_arbitration(lp);
     let current = lp
         .state
@@ -286,16 +280,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
         .map(|id| id.0);
     // Teardown has already revoked the incarnation's authority and return.
     // Only the focused incarnation leaves one pending displaced target.
-    let pending = if !world::comp::session_lock::active(lp)
-        && !world::comp::latch::active(lp)
-        && lp
-            .state
-            .seat
-            .seat
-            .get_keyboard()
-            .is_some_and(|keyboard| !keyboard.is_grabbed())
-        && !lp.state.seat.seat.input_method().keyboard_grabbed()
-    {
+    let pending = if !keyboard_guarded(lp) {
         lp.inner.comp.panels.ended_return.take()
     } else {
         None
@@ -489,7 +474,7 @@ fn service_panel_focus(lp: &mut Loop) {
             }
             if let Some(id) = panel.id {
                 remember_keyboard(lp, id);
-                world::comp::panels::consume_input(&mut lp.inner.comp, id);
+                world::comp::panels::consume_grant(&mut lp.inner.comp, id);
             }
             lp.state.focus_keyboard(
                 &keyboard,
@@ -559,7 +544,7 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         remember_keyboard(lp, id);
-        world::comp::panels::consume_input(&mut lp.inner.comp, id);
+        world::comp::panels::consume_grant(&mut lp.inner.comp, id);
         lp.state.focus_keyboard(
             &keyboard,
             Some(surface),

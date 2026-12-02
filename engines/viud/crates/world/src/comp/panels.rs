@@ -116,6 +116,24 @@ pub fn note_delivery(comp: &mut super::CompState, surface: &WlSurface, serial: S
     note_latest(&mut comp.panels, Some(surface.id()), serial);
 }
 
+/// A fresh grant supersedes an older deferred release, never a later release.
+pub fn consume_grant(comp: &mut super::CompState, id: SurfaceId) {
+    comp.panels.released_returns.remove(&id);
+    consume_input(comp,id);
+}
+
+#[test]
+fn grant_supersedes_only_an_earlier_release() {
+    let mut comp=super::CompState::default();
+    let (a,b)=(SurfaceId(1),SurfaceId(2));
+    comp.panels.released_returns.extend([a,b]);
+    consume_grant(&mut comp,a);
+    assert!(!comp.panels.released_returns.contains(&a), "grant retained older release");
+    assert!(comp.panels.released_returns.contains(&b));
+    comp.panels.released_returns.insert(a);
+    assert!(comp.panels.released_returns.contains(&a), "grant cancelled later release");
+}
+
 pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
     comp.panels.input_authority.remove(&id);
 }
@@ -242,6 +260,28 @@ fn input_serial_wraps_without_accepting_equal_or_old_authority() {
 }
 
 impl Panels {
+    /// End only this incarnation's side; preserve the other endpoint and FIFO order.
+    pub fn forget_focus_endpoint(&mut self, id: SurfaceId) {
+        for (to,from,_) in &mut self.focus_changes {
+            if *to==Some(id.0) { *to=None; }
+            if *from==Some(id.0) { *from=None; }
+        }
+        self.focus_changes.retain(|(to,from,_)| to.is_some() || from.is_some());
+        if let Some((to,from))=&mut self.last_focus_change {
+            if *to==Some(id.0) { *to=None; }
+            if *from==Some(id.0) { *from=None; }
+            if to.is_none() && from.is_none() { self.last_focus_change=None; }
+        }
+    }
+
+    /// Shared with arbitration: only an unguarded departure cancels its return.
+    pub fn note_departure(&mut self, from: Option<u64>, guarded: bool) {
+        if !guarded && let Some(from)=from.map(SurfaceId) {
+            self.keyboard_returns.remove(&from);
+            self.protected_returns.remove(&from);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.holders.is_empty()
     }

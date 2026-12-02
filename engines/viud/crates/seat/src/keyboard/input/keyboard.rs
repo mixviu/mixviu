@@ -1,6 +1,6 @@
-use smithay::wayland::input_method::InputMethodSeat as _;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
+use smithay::wayland::input_method::InputMethodSeat as _;
 use smithay::backend::input::{Event, InputBackend, KeyState, KeyboardKeyEvent};
 use smithay::desktop::layer_map_for_output;
 use smithay::input::keyboard::{FilterResult, Keycode, Keysym};
