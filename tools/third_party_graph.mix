@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Release binaries currently ship for this target only (release_set.mix).
+fn closure($root)
+  $packages = {}
+  for $target in ["x86_64-unknown-linux-gnu"]
+    $meta = json_parse(run_argv_must(["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", $target, "--manifest-path", $root .. "/Cargo.toml"], {timeout:900, max_output:268435456}))
+    $by_id = {}
+    $nodes = {}
+    for $p in $meta.packages $by_id[$p.id] = $p end
+    for $n in $meta.resolve.nodes $nodes[$n.id] = $n end
+    $todo = []
+    for $b in load_data($root .. "/tools/release-set.conf.mix").binaries
+      $found = filter($meta.packages, fn($p) = $p.name == $b.package and contains($meta.workspace_members, $p.id))
+      if len($found) != 1 then raise("RELEASE_ROOT", $b.package) end
+      push($todo, $found[0].id)
+    end
+    $seen = {}
+    while len($todo) > 0
+      $id = pop($todo)
+      if $seen[$id] == true then continue end
+      $seen[$id] = true
+      $p = $by_id[$id]
+      if not (contains($meta.workspace_members, $id) and starts_with($p.manifest_path, $root .. "/") and not contains($p.manifest_path, "/vendor/") and $p.license == "MIT OR Apache-2.0") then
+        $packages[$id] = $p
+      end
+      for $d in $nodes[$id].deps
+        if any($d.dep_kinds, fn($k) = $k.kind == nil or $k.kind == "build") then push($todo, $d.pkg) end
+      end
+    end
+  end
+  return map(sort(keys($packages)), fn($id) = $packages[$id])
+end
+
+fn texts($p)
+  $base = dirname($p.manifest_path)
+  $files = []
+  for $pattern in ["LICENSE*", "LICENCE*", "COPYING*", "NOTICE*", "UNLICENSE*", "LICENSES/*"]
+    for $f in glob($base .. "/" .. $pattern)
+      if is_file($f) then push($files, $f) end
+    end
+  end
+  if $p.license_file != nil then
+    $f = realpath($base .. "/" .. $p.license_file)
+    if $f == nil or not is_file($f) then raise("LICENSE_FILE", $p.name) end
+    if not starts_with($f, realpath($base) .. "/") then raise("LICENSE_PATH", $p.name .. ": license-file escapes crate") end
+    push($files, $f)
+  end
+  return sort(unique($files))
+end
+
+return {closure: closure, texts: texts}
