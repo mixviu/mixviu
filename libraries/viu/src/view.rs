@@ -3323,8 +3323,8 @@ fn measure_get<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id) -
 }
 fn measure_put<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id, value: T) {
     ui.ctx().data_mut(|d| {
-        let cache =
-            d.get_temp_mut_or_default::<MeasurementCache<T>>(egui::Id::unique("scene-measurements"));
+        let cache = d
+            .get_temp_mut_or_default::<MeasurementCache<T>>(egui::Id::unique("scene-measurements"));
         if cache.values.len() >= 4096
             && !cache.values.contains_key(&key)
             && let Some(old) = cache.order.pop_front()

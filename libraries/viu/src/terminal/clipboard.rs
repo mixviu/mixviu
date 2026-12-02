@@ -12,7 +12,7 @@
 use super::selection_worker::{Answer, ReadError, Request, WRITE_ANSWER};
 use smithay_client_toolkit as sctk;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 
 /// A finished read: the pane it was for and its text, or why there is none.
 pub type Pasted = (u64, Result<String, ReadError>);
@@ -73,7 +73,7 @@ impl Clipboard {
     #[cfg(test)]
     pub fn with_worker(
         worker: sctk::reexports::calloop::channel::Sender<Request>,
-    ) -> (Self, Sender<Answer>) {
+    ) -> (Self, std::sync::mpsc::Sender<Answer>) {
         let (tx, rx) = channel();
         let mut clipboard = Self::none();
         clipboard.worker = Some(worker);
