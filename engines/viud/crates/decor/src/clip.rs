@@ -232,7 +232,9 @@ impl<E: Element> Element for Clipped<E> {
         // drawn clip because subpixel changes need not move integer geometry.
         let mut stamp = std::collections::hash_map::DefaultHasher::new();
         (
-            self.inner.current_commit().distance(Some(CommitCounter::default())),
+            self.inner
+                .current_commit()
+                .distance(Some(CommitCounter::default())),
             self.program.is_some(),
             self.drawn.rect.loc.x,
             self.drawn.rect.loc.y,
@@ -240,7 +242,8 @@ impl<E: Element> Element for Clipped<E> {
             self.drawn.rect.size.h,
             self.drawn.radius.to_bits(),
             self.inner.alpha().to_bits(),
-        ).hash(&mut stamp);
+        )
+            .hash(&mut stamp);
         CommitCounter::from(stamp.finish() as usize)
     }
 
@@ -356,10 +359,14 @@ mod tests {
             [1.0; 4],
             Kind::Unspecified,
         );
-        let clipped = Clipped::new(inner, None, Clip { rect, radius: 12.0 })
-            .rescaled(0.5, (0, 0).into());
+        let clipped =
+            Clipped::new(inner, None, Clip { rect, radius: 12.0 }).rescaled(0.5, (0, 0).into());
         let commit = clipped.current_commit();
-        assert!(clipped.damage_since(Scale::from(1.0), Some(commit)).is_empty());
+        assert!(
+            clipped
+                .damage_since(Scale::from(1.0), Some(commit))
+                .is_empty()
+        );
         let drawn_rect = clipped.drawn.rect;
         let clipped = clipped.rescaled(0.5001, (0, 0).into());
         assert_eq!(clipped.drawn.rect, drawn_rect);
