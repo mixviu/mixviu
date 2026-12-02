@@ -2041,11 +2041,11 @@ fn pointer_off_is_agent_only_and_has_a_closed_schema() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|a| a["name"] == "comp.input.pointer.off")
+        .find(|a| a["id"] == "comp.input.pointer.off")
         .unwrap();
     assert_eq!(off["schema"]["additionalProperties"], false);
     assert_eq!(
-        off["schema"]["properties"]["seat"]["enum"],
+        off["schema"]["$defs"]["AgentPointerSeat"]["enum"],
         json!(["agent"])
     );
 }

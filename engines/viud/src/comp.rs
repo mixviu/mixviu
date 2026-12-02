@@ -536,13 +536,6 @@ impl Bus {
         self.paused = paused;
         // Sequence runs a delay timer or a yield made ready.
         self.sequences.service(lp, &self.handle);
-        policy_host::input::expire_agent_pointer(lp);
-        let pointer_deadline = policy_host::input::pointer_idle_deadline(lp);
-        self.agent_pointer_timer.rearm(
-            &self.handle,
-            pointer_deadline,
-            policy_host::input::expire_agent_pointer,
-        );
         // The clients' own maximise / minimise requests, queued by the drain.
         policy_host::control::apply_client_requests(lp);
         // The interactive move/resize grab's latest step.
@@ -627,6 +620,15 @@ impl Bus {
                 .offer_next(move |event_seq| record.with_event_seq(event_seq));
         }
         lp.inner.comp.causes.clear();
+        // Arm after direct commands as well as sequence steps: a quiet loop
+        // must still wake to clear the last hover.
+        policy_host::input::expire_agent_pointer(lp);
+        let pointer_deadline = policy_host::input::pointer_idle_deadline(lp);
+        self.agent_pointer_timer.rearm(
+            &self.handle,
+            pointer_deadline,
+            policy_host::input::expire_agent_pointer,
+        );
         self.service_pointer(lp);
         // The region selection, once decided (or its caller gone).
         if let Some(reply) = self.region_reply.take() {

@@ -121,7 +121,8 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
 /// Registry queries, including commands that wait, capture or observe rather
 /// than reading the current snapshot. This is discovery metadata, not routing.
 pub fn read_only(command: &str) -> bool {
-    command == "comp.record.status"
+    command == "comp.actions"
+        || command == "comp.record.status"
         || command == "comp.callers"
         || READ_COMMANDS.contains(&command)
         || matches!(
@@ -138,7 +139,7 @@ pub fn read_only(command: &str) -> bool {
         )
 }
 
-/// The 26 commands the port answers directly (not a window or input
+/// The 27 commands the port answers directly (not a window or input
 /// family member).
 pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.actions",
@@ -214,10 +215,12 @@ pub const INPUT_COMMANDS: &[&str] = &[
 pub fn actions() -> serde_json::Value {
     use serde_json::json;
     json!({"actions": all_commands().map(|name| json!({
-        "name": name,
+        "id": name,
+        "label": name,
+        "enabled": true,
         "class": if read_only(name) { "query" } else if INPUT_COMMANDS.contains(&name) { "input" } else { "intent" },
         "schema": if name == "comp.input.pointer.off" {
-            json!({"type":"object","properties":{"seat":{"type":"string","enum":["agent"]}},"additionalProperties":false})
+            serde_json::to_value(schemars::schema_for!(crate::request::PointerOffArgs)).expect("JSON schema")
         } else { serde_json::Value::Null }
     })).collect::<Vec<_>>()})
 }

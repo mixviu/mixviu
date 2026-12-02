@@ -538,6 +538,21 @@ pub enum InputOp {
     ReleaseAll,
 }
 
+/// Closed wire contract for pointer-only agent cleanup.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PointerOffArgs {
+    #[serde(default)]
+    pub seat: AgentPointerSeat,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPointerSeat {
+    #[default]
+    Agent,
+}
+
 impl InputOp {
     /// The most seat events this op can inject. `release_all` releases what
     /// is held, which earlier (capped) commands bounded.

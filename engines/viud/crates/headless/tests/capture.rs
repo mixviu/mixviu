@@ -322,14 +322,21 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     bus.ready();
     let capture = |label: &str| {
         let path = process.root.join(format!("{label}.ppm"));
-        bus.call("comp.capture.frame", json!({"output":"headless-0","path":path,"format":"ppm","cursor":true}));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":path,"format":"ppm","cursor":true}),
+        );
         fs::read(path).unwrap()
     };
     let fresh = capture("fresh");
     bus.call("comp.input.pointer.off", json!({}));
     assert_eq!(capture("already-off"), fresh);
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
-    assert_ne!(capture("on"), fresh, "positive control: arrow must be drawn");
+    assert_ne!(
+        capture("on"),
+        fresh,
+        "positive control: arrow must be drawn"
+    );
     bus.call("comp.input.pointer.off", json!({}));
     assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
