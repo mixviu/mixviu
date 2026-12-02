@@ -84,14 +84,18 @@ void main() {
     vec4 color = texture2D(tex, v_coords);
 
 #if defined(NO_ALPHA)
-    color = vec4(color.rgb, 1.0) * alpha;
-#else
-    color = color * alpha;
+    color = vec4(color.rgb, 1.0);
 #endif
 
     vec2 p = (u_frag_to_phys * vec3(gl_FragCoord.xy, 1.0)).xy;
     float coverage = clamp(0.5 - rounded_box(p, u_clip, u_radius), 0.0, 1.0);
-    color = color * coverage;
+    // Intersect coverage, rather than multiplying a client's matching corner
+    // mask a second time. Source alpha below the clip ceiling is preserved;
+    // opaque clients receive the full rounded coverage. Keep RGB premultiplied.
+    if (color.a > coverage)
+        color *= coverage / color.a;
+    // Composition opacity is independent of either mask and applies once.
+    color *= alpha;
     if (u_debug > 0.5)
         color = vec4(fract(p.x / 256.0), fract(p.y / 256.0), coverage, 1.0);
 
