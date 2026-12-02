@@ -110,6 +110,10 @@ fn launch($dir, $name, $generation, $host, $me)
       SCENE_GENERATION:to_string($generation), SCENE_DIR:$dir}})
 end
 
+fn ready_deadline($name, $generation, $pid, $at)
+  task_start("scenes.ready.deadline", json_encode({name:$name, generation:$generation, pid:$pid, at:$at}))
+end
+
 fn stop($pid, $tag)
   -- The caller fences the tag before entering this adapter. W1 routes kill
   -- through the registry's retained pidfd (including queued exit records).
