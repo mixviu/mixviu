@@ -64,6 +64,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     let bus = Bus::start("csd-live");
     let _settings = settings(&bus);
     let mut process = process::spawn_size("csd-live", &bus.url, "1600x900");
+    process.extend_watchdog(Duration::from_secs(90));
     drop(connect(&mut process));
     bus.ready();
     let mut opaque = Pattern::named(connect(&mut process), "csd-live-opaque", false);
@@ -99,19 +100,31 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
         .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap());
     let row = bus.window_for("mixviu.calc", &mut []);
     assert!(viu.0.try_wait().unwrap().is_none());
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    for roundness in ["square", "round"] {
+        apply(&bus, json!({"appearance.roundness":roundness}));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let (w, _, pixels) = ppm(&bus, &process, &format!("viu-{roundness}"), None);
+            let corner = &pixels[(y*w+x)*3..][..3];
+            if (roundness == "round" && corner == [18,20,25]) ||
+                (roundness == "square" && corner.iter().all(|c| *c > 80)) { break; }
+            assert!(Instant::now() < deadline, "running viu {roundness} corner: {corner:?}");
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
     thread::sleep(Duration::from_millis(300));
     let (w, _, clipped) = ppm(&bus, &process, "viu-double-mask", None);
     apply(&bus, json!({"window.clip_floating":false}));
     thread::sleep(Duration::from_millis(500));
     let (_, _, single) = ppm(&bus, &process, "viu-single-mask", None);
-    let x = row["window_x"].as_u64().unwrap() as usize;
-    let y = row["window_y"].as_u64().unwrap() as usize;
     let width = row["width"].as_u64().unwrap() as usize;
     let height = row["height"].as_u64().unwrap() as usize;
     let mut maximum = 0;
     let mut edge_samples = 0;
-    for (cx,cy) in [(x,y),(x+width-12,y),(x,y+height-12),(x+width-12,y+height-12)] {
-        for py in cy..cy+12 { for px in cx..cx+12 {
+    for (cx,cy) in [(x,y),(x+width-20,y),(x,y+height-20),(x+width-20,y+height-20)] {
+        for py in cy..cy+20 { for px in cx..cx+20 {
             let i = (py*w+px)*3;
             if single[i] > 35 && single[i] < 180 { edge_samples += 1; }
             for channel in 0..3 { maximum = maximum.max(clipped[i+channel].abs_diff(single[i+channel])); }
@@ -121,7 +134,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     assert!(edge_samples >= 4, "reference must contain partially covered high-contrast edge pixels");
     if let Some(dir) = std::env::var_os("MIX_TEST_CSD_CAPTURE_DIR") {
         fs::create_dir_all(&dir).unwrap();
-        for name in ["square", "round", "viu-double-mask", "viu-single-mask"] {
+        for name in ["square", "round", "viu-square", "viu-round", "viu-double-mask", "viu-single-mask"] {
             fs::copy(process.root.join(format!("{name}.ppm")), Path::new(&dir).join(format!("{name}.ppm"))).unwrap();
         }
     }
