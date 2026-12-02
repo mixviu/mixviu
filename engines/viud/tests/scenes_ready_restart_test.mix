@@ -1,0 +1,190 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real Bus, shipped child and loader; no desktop, retry timers or supervisor.
+$repo = realpath(dirname(script_path()) .. "/../../..")
+$pb = require("../../../tests/lib/private_bus.mix")
+$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scenes-ready.XXXXXXXX"]))
+$bus = nil
+$pids = {host:nil, loader:nil, child:nil, notice:nil}
+$vars = {}
+
+fn check($ok, $message)
+  if not $ok then raise("SCENES_READY_TEST", $message .. "; evidence: " .. $tmp) end
+end
+fn start($name, $script)
+  return spawn([$mix, "--serve", $script, "--name", $name], {detach:true, clear_env:true, env:$vars,
+    stdout:{file:$tmp .. "/" .. $name .. ".log"}, stderr:"stdout"})
+end
+fn stop($child)
+  if $child == nil or not process_alive($child) then return end
+  $_ = kill($child, 15)
+  $until = monotonic() + 5
+  while process_alive($child) and monotonic() < $until sleep(0.05) end
+  if process_alive($child) then $_ = kill($child, 9) end
+end
+fn call($target, $command, $body = {})
+  $r = run_argv([$mix, $tmp .. "/client.mix", $target, $command, json_encode($body)],
+    {clear_env:true, env:$vars, timeout:30})
+  check($r.ok, "client: " .. $r.stderr)
+  return json_parse($r.stdout)
+end
+fn wait_file($path)
+  $until = monotonic() + 20
+  while monotonic() < $until
+    if is_file($path) then return end
+    sleep(0.05)
+  end
+  check(false, "missing " .. $path)
+end
+fn wait_service($name)
+  $until = monotonic() + 30
+  while monotonic() < $until
+    if call($name, "INFO").rc == 0 then return end
+    sleep(0.05)
+  end
+  check(false, "missing service " .. $name)
+end
+fn ready_children()
+  $until = monotonic() + 30
+  while monotonic() < $until
+    $r = call("scenes", "fixture.children")
+    if $r.rc == 0 and len($r.value) == 4 then
+      $all = true
+      for $row in $r.value
+        if not $row.ready or not process_alive($row.pid) or $row.crashes != 0 then $all = false end
+      end
+      if $all then return $r.value end
+    end
+    sleep(0.05)
+  end
+  check(false, "all four original children must become ready without a crash/restart")
+end
+
+try
+  write_file($tmp .. "/client.mix", 'send $1 $2 body=$3 timeout=25
+print(json_encode({rc:$rc, value:$result}))
+')
+  $bus = $pb.start({dir:$tmp .. "/bus", name:"scenes-ready-test", noded:$noded})
+  $vars = merge($pb.client_env($bus), {PATH:env("PATH"), HOME:$tmp .. "/home", MIX_STATS:"off",
+    FIXTURE_DIR:$tmp, SCENE_HOST:"fakeshell", SCENES_SERVICE:"scenes", SCENE_NAME:"calendar",
+    SCENE_GENERATION:"1", SCENES_LIB:$repo .. "/share/scenes/lib", SCENES_FIRST_RUN:"0",
+    SCENES_EDITOR_APP:"0", SCENES_DIR:$tmp .. "/scenes", SCENES_TEMPLATES:$tmp .. "/templates"})
+  $host = read_file($repo .. "/engines/viud/tests/fixtures/scene-editor/fake_shell.mix")
+  $host = replace($host, 'require("../../../scripts/lib/scenes.mix")', 'require("' .. $repo .. '/engines/viud/scripts/lib/scenes.mix")')
+  $host = $host .. '
+on shell.scene.describe
+  reply(0, [{path:"flow", enum:["horizontal"]}, {path:"hidden", type:"bool"}])
+end
+'
+  write_file($tmp .. "/host.mix", $host)
+  $pids.host = start("fakeshell", $tmp .. "/host.mix")
+  wait_service("fakeshell")
+  -- The first handshake really exceeds runtime.mix's five-second send bound.
+  -- Later attempts refuse until a fresh registration is deliberately emitted.
+  write_file($tmp .. "/slow.mix", '$first = true
+on scenes.ready
+  if $first then
+    $first = false
+    write_file(env("FIXTURE_DIR") .. "/entered", "yes")
+    sleep(6)
+    write_file(env("FIXTURE_DIR") .. "/timed-out", "yes")
+  end
+  if not is_file(env("FIXTURE_DIR") .. "/accept") then reply(10, "not yet"); return end
+  write_file(env("FIXTURE_DIR") .. "/accepted", "yes")
+  reply(0, {})
+end
+on scenes.model
+  reply(0, {})
+end
+')
+  $pids.loader = start("scenes", $tmp .. "/slow.mix")
+  wait_service("scenes")
+  $pids.child = start("scene-calendar", $repo .. "/share/scenes/calendar/behaviour.mix")
+  wait_file($tmp .. "/timed-out")
+  wait_service("scene-calendar")
+  check(process_alive($pids.child), "startup timeout killed the shipped calendar")
+  write_file($tmp .. "/accept", "yes")
+  write_file($tmp .. "/notice.mix", 'on ping
+  reply(0, {})
+end
+')
+  $pids.notice = start("registration-notice", $tmp .. "/notice.mix")
+  wait_file($tmp .. "/accepted")
+  check(process_alive($pids.child), "registration must recover the same child PID")
+  print("PASS first scenes.ready exceeded 5s; shipped child survived and registration recovered it")
+  stop($pids.child)
+  $pids.child = nil
+  stop($pids.loader)
+  $pids.loader = nil
+
+  mkdir($tmp .. "/templates")
+  for $name in ["alpha", "beta", "gamma", "omega"]
+    mkdir($tmp .. "/templates/" .. $name)
+    write_file($tmp .. "/templates/" .. $name .. "/scene.mix", "---\nscene: 1\nname: " .. $name .. "\ncitizen: scene-" .. $name .. "\nwindow: {\"kind\":\"edge\",\"edge\":\"right\"}\n---\n```mix\nroot: {widget: text, text: 'Ready'}\n```\n")
+    write_file($tmp .. "/templates/" .. $name .. "/template.conf.mix", "{title:'Test'}\n")
+    write_file($tmp .. "/templates/" .. $name .. "/behaviour.mix", read_file($repo .. "/share/scenes/calendar/behaviour.mix"))
+  end
+  $script = $repo .. "/engines/viud/scripts/scenes.mix"
+  $loader = replace(read_file($script), 'require("lib/', 'require("' .. dirname($script) .. '/lib/')
+  if env("SCENES_READY_LOADER_LIB", "") != "" then
+    $loader = replace($loader, dirname($script) .. "/lib/scenes.mix", env("SCENES_READY_LOADER_LIB"))
+  end
+  -- Deliberately slow the last validation only during restart. This is longer
+  -- than a child's handshake deadline, so early spawns fail deterministically.
+  $loader = replace($loader, '$io.panel_contract_spec =', '$native_check = $io.check
+$io.check = fn($path, $opts)
+  if is_file(env("FIXTURE_DIR") .. "/slow-check") and contains($path, "/omega/") then sleep(6) end
+  append_file(env("FIXTURE_DIR") .. "/order", "check\n")
+  return $native_check($path, $opts)
+end
+$native_launch = $io.launch
+$io.launch = fn($a,$b,$c,$d,$e)
+  append_file(env("FIXTURE_DIR") .. "/order", "launch\n")
+  return $native_launch($a,$b,$c,$d,$e)
+end
+$io.panel_contract_spec =')
+  $loader = $loader .. '
+on fixture.children
+  $rows = []
+  for $name in ["alpha", "beta", "gamma", "omega"]
+    $e = $state.scenes[$name]
+    if $e != nil and $e.enabled then push($rows, {name:$name,pid:$e.pid,ready:$e.ready,crashes:$e.crashes,generation:$e.generation}) end
+  end
+  reply(0, $rows)
+end
+'
+  write_file($tmp .. "/loader.mix", $loader)
+  $pids.loader = start("scenes", $tmp .. "/loader.mix")
+  wait_service("scenes")
+  for $name in ["alpha", "beta", "gamma", "omega"]
+    check(call("scenes", "scenes.install", {template:$name, enable:true}).rc == 0, "install " .. $name)
+  end
+  $before = ready_children()
+  stop($pids.loader)
+  -- Loader-owned processes retire with their parent by design. Each new
+  -- generation must then stay alive, with no supervisor recovery needed.
+  write_file($tmp .. "/order", "")
+  write_file($tmp .. "/slow-check", "yes")
+  $pids.loader = start("scenes", $tmp .. "/loader.mix")
+  wait_service("scenes")
+  $after = ready_children()
+  $order = read_lines($tmp .. "/order")
+  check(index_of($order, "launch") >= 4, "children launched before all validations completed: " .. json_encode($order))
+  sleep(6)
+  $stable = ready_children()
+  check(deep_eq($after, $stable), "a restarted child needed supervisor recovery")
+  for $old in $before
+    for $new in $after
+      if $old.name == $new.name then check($new.generation > $old.generation, "restart generation fence") end
+    end
+  end
+  print("PASS real loader restart: four children ready, unchanged PIDs/generations after startup, zero crashes; checks precede launches")
+catch $message, $error
+  for $path in glob($tmp .. "/*.log") eprint($path .. "\n" .. read_file($path)) end
+  raise($error.code, $message, $error.details)
+finally
+  for $child in values($pids) stop($child) end
+  if $bus != nil then $pb.stop($bus) end
+  if env("SCENES_READY_KEEP", "0") != "1" then remove_dir($tmp) end
+end

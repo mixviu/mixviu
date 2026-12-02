@@ -524,6 +524,15 @@ fn invalidate($s, $name)
 end
 
 fn start($s, $name)
+  -- A rescan validates every scene before starting any children. Otherwise
+  -- the first child waits on scenes.ready behind all remaining lint/host RPCs
+  -- while the serial loader handler still owns the writer permit.
+  if $s.defer_starts == true then
+    if not contains($s.deferred_starts ?? [], $name) then
+      $s.deferred_starts = push($s.deferred_starts ?? [], $name)
+    end
+    return $s
+  end
   $e = $s.scenes[$name]
   if $e == nil or not $e.enabled or not $e.mounted or $e.pid != nil or $s.retiring[$name] != nil or $e.retiring != nil then return $s end
   if $e.status == "backoff" and $e.restart_at != nil and monotonic() < $e.restart_at then return $s end
@@ -941,8 +950,25 @@ fn rescan($s, $force)
     end
   end
   if len($names) > 129 then fail("SCENES_LIMIT", "at most 128 installed scenes", {}) end
+  $deferred = $s.defer_starts == true
+  if not $deferred then $s.deferred_starts = [] end
+  $s.defer_starts = true
   for each $n in $names
     $s = reconcile_safe($s, $n, $force)
+  end
+  $s.defer_starts = $deferred
+  if not $deferred then
+    $starts = $s.deferred_starts
+    $s.deferred_starts = []
+    for each $n in $starts
+      if $s.scenes[$n] != nil then
+        try
+          $s = start($s, $n)
+        catch $message, $error
+          $s.scenes[$n].diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+        end
+      end
+    end
   end
   return $s
 end
