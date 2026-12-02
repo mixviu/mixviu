@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Usage: mix tools/third_party_notices.mix [--check] [--dest STAGE]
+-- Without --dest, --check validates sources and renders into a private temp dir.
+$root = dirname(dirname(realpath($0)))
+$o = getopt(args(), {check:{}, dest:{arg:true}, policy:{arg:true}})
+if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices.mix [--check] [--dest STAGE]") end
+$graph = require("third_party_graph.mix")
+$ps = $graph.closure($root)
+$conf = load_data($o.opts.policy ?? ($root .. "/tools/third-party.conf.mix"))
+$fallback = $conf.fallback ?? []
+$bundled = $conf.bundled ?? {}
+$used = []
+$items = []
+$blocks = {}
+fn safe($path)
+  if starts_with($path, "/") or contains(split($path, "/"), "..") then raise("LICENSE_PATH", $path) end
+  return $path
+end
+fn item($src, $rel)
+  if not is_file($src) then raise("LICENSE_SOURCE", $src) end
+  return {src:$src, rel:safe($rel), sha256:hash_file($src, "sha256"), bytes:stat($src).size}
+end
+fn permitted($expression, $id)
+  $expr = replace(replace(replace($expression, "/", " OR "), "(", ""), ")", "")
+  return $expression == $id or (not contains($expr, " AND ") and contains(map(split($expr, " OR "), fn($v) = trim($v)), $id))
+end
+-- Required even when a bundled package is absent on this release target.
+$foreign = load_data($root .. "/tools/foreign.conf.mix").foreign
+$required = ["libsqlite3-sys", "ring", "rav1e", "rav1d"]
+for $list in [$foreign.allow, $foreign.debt, $foreign.admitted]
+  for $name in keys($list)
+    if $list[$name].kind == "vendored" then push($required, $name) end
+  end
+end
+for $name in unique($required)
+  if len($bundled[$name] ?? []) == 0 then raise("BUNDLED_ENTRY", $name) end
+end
+for $p in $ps
+  $key = $p.name .. "-" .. $p.version
+  $base = dirname($p.manifest_path)
+  $files = $graph.texts($p)
+  for $f in $bundled[$p.name] ?? []
+    safe($f)
+    if not is_file($base .. "/" .. $f) then raise("BUNDLED_TEXT", $key .. "/" .. $f) end
+    push($files, $base .. "/" .. $f)
+  end
+  $exceptions = filter($fallback, fn($e) = $e.crate == $p.name and $e.version == $p.version)
+  $copyright = ""
+  if len($files) == 0 then
+    if len($exceptions) != 1 then raise("CRATE_TEXT", $key .. " needs exactly one documented fallback") end
+    $e = $exceptions[0]
+    if not permitted($p.license ?? "", $e.spdx) or $e.copyright == "" or $e.reason == "" or $e.text != "share/licenses/spdx/" .. $e.spdx .. ".txt" then raise("FALLBACK_FIELDS", $key) end
+    push($used, $key)
+    push($items, item($root .. "/" .. safe($e.text), "licenses/" .. $key .. "/" .. basename($e.text)))
+    $copyright = "Copyright: " .. $e.copyright .. "\nReason: " .. $e.reason .. "\n"
+  else
+    for $f in sort(unique($files))
+      push($items, item($f, "licenses/" .. $key .. "/" .. slice($f, len($base) + 1)))
+    end
+  end
+  $source = $p.source ?? replace($base, $root .. "/", "")
+  if starts_with($source, "/") then raise("SOURCE_PATH", $key) end
+  $rows = filter($items, fn($i) = starts_with($i.rel, "licenses/" .. $key .. "/"))
+  $blocks[$key] = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\nSPDX: " .. ($p.license ?? "see licence-file") .. "\nSource: " .. $source .. "\n" .. $copyright .. "Files:\n" .. join(map($rows, fn($i) = "  " .. $i.rel .. " sha256=" .. $i.sha256), "\n") .. "\n"
+end
+for $e in $fallback
+  if not contains($used, $e.crate .. "-" .. $e.version) then raise("STALE_FALLBACK", $e.crate .. "-" .. $e.version) end
+end
+for $f in $conf.extra
+  push($items, item($root .. "/" .. safe($f), "licenses/incorporated/" .. $f))
+end
+$notice = "MixViu third-party notices\nNormal and build dependency union of the release set; no dev dependencies.\n\n" .. join(map(sort(keys($blocks)), fn($k) = $blocks[$k]), "\n") .. "\nIncorporated code:\n" .. join(map($conf.extra, fn($f) = "  licenses/incorporated/" .. $f), "\n") .. "\n"
+$temporary = $o.opts.dest == nil
+if $temporary and not $o.opts.check then raise("USAGE", "supply --dest STAGE or --check") end
+$dest = $o.opts.dest ?? trim(run_argv_must(["mktemp", "-d", "/tmp/third-party-XXXXXXXX"]))
+$base = $dest .. "/share/mixviu"
+if not $o.opts.check or $temporary then
+  mkdir($base, {parents:true})
+  for $i in $items
+    mkdir(dirname($base .. "/" .. $i.rel), {parents:true})
+    copy($i.src, $base .. "/" .. $i.rel)
+  end
+  write_file($base .. "/THIRD-PARTY-NOTICES", $notice)
+end
+if not is_file($base .. "/THIRD-PARTY-NOTICES") or read_file($base .. "/THIRD-PARTY-NOTICES") != $notice then raise("NOTICES_BYTES", "notices differ") end
+for $i in $items
+  if not is_file($base .. "/" .. $i.rel) or hash_file($base .. "/" .. $i.rel, "sha256") != $i.sha256 then raise("LICENSE_BYTES", $i.rel) end
+end
+$bytes = len($notice)
+for $i in $items $bytes = $bytes + $i.bytes end
+print({third_party_crates:len($ps), fallback_entries:len($used), files:len($items), bytes:$bytes})
+if $temporary then remove_dir($dest) end

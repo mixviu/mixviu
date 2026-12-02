@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$mix = which("mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/third-party-test-XXXXXXXX"]))
+fn assertion($ok, $name)
+  if not $ok then raise($name, "third-party notices test") end
+  print("PASS " .. $name)
+end
+fn generate($extra)
+  return run_argv(concat([$mix, "tools/third_party_notices.mix"], $extra), {timeout:1800, max_output:8000000})
+end
+fn fails($extra, $name)
+  $r = generate($extra)
+  assertion(not $r.ok and contains($r.stderr, $name), $name)
+end
+try
+  $a = $tmp .. "/a"
+  $b = $tmp .. "/b"
+  $r = generate(["--dest", $a])
+  assertion($r.ok, "CLOSURE_TEXT_COVERAGE: " .. $r.stderr)
+  print($r.stdout)
+  assertion(generate(["--dest", $b]).ok, "SECOND_GENERATION")
+  assertion(run_argv(["diff", "-r", $a, $b]).ok, "DETERMINISTIC_BYTES")
+  for $name in ["Apache-2.0.txt", "MIT.txt"]
+    assertion(hash_file($a .. "/share/mixviu/licenses/mail-parser-0.11.5/LICENSES/" .. $name, "sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name, "sha256"), "MAIL_PARSER_" .. $name)
+  end
+  $policy = load_data("tools/third-party.conf.mix")
+  $broken = $policy
+  $broken.bundled = {}
+  write_file($tmp .. "/policy.mix", data_encode($broken))
+  fails(["--check", "--policy", $tmp .. "/policy.mix"], "BUNDLED_ENTRY")
+  $broken = $policy
+  $broken.fallback = concat($broken.fallback, [{crate:"nonexistent-stale-fixture", version:"0.0.0", spdx:"MIT", text:"share/licenses/spdx/MIT.txt", copyright:"fixture", reason:"fixture"}])
+  write_file($tmp .. "/policy.mix", data_encode($broken))
+  fails(["--check", "--policy", $tmp .. "/policy.mix"], "STALE_FALLBACK")
+  if len($policy.fallback) > 0 then
+    $broken = $policy
+    $broken.fallback = slice($policy.fallback, 1)
+    write_file($tmp .. "/policy.mix", data_encode($broken))
+    fails(["--check", "--policy", $tmp .. "/policy.mix"], "CRATE_TEXT")
+  end
+  $file = $a .. "/share/mixviu/licenses/mail-parser-0.11.5/LICENSES/MIT.txt"
+  write_file($file, read_file($file) .. "x")
+  fails(["--check", "--dest", $a], "LICENSE_BYTES")
+catch $e
+  remove_dir($tmp)
+  raise("NOTICES_TEST", to_string($e))
+end
+remove_dir($tmp)

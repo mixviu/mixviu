@@ -2,6 +2,9 @@ mixviu
 Copyright (c) 2026 Mark Constable <mc@mixos.dev>
 Licensed MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE).
 
+Binary bundles ship dependency texts in share/mixviu/licenses/ and their
+index in share/mixviu/THIRD-PARTY-NOTICES.
+
 Incorporated and third-party code and assets are listed here as each component
 enters the tree. Per-file licensing is recorded in REUSE.toml.
 
