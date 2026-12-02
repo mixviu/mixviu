@@ -357,6 +357,7 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         thread::sleep(Duration::from_millis(10));
     }
     bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    let leaves = probe.text().matches("PROBE seat \"agent\" leave").count();
     bus.call(SERVICE, "comp.input.release_all", json!({}));
     assert!(
         !seats()["agent"]["pointer"].is_null(),
@@ -368,7 +369,11 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(seats()["agent"]["pointer_focus"].is_null());
-    probe.wait_for("PROBE seat \"agent\" leave");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.text().matches("PROBE seat \"agent\" leave").count() == leaves {
+        assert!(Instant::now() < deadline, "idle-off leave must arrive");
+        thread::sleep(Duration::from_millis(10));
+    }
     let before = probe.text();
     for (command, args) in [
         ("comp.input.pointer.button", json!({"button":"left"})),
