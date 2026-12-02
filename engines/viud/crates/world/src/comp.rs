@@ -1098,6 +1098,21 @@ mod panel_return_tests {
     }
 
     #[test]
+    fn click_from_ended_panel_to_survivor_in_one_flush_uses_fallback() {
+        let mut comp = CompState::default();
+        let (a, b, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+        comp.focused = Some(a);
+        comp.panels.keyboard_returns.insert(b, (1, Some(window)));
+        comp.panels.focus_changes.push((Some(a.0), Some(b.0), false));
+        // B ends before arbitration consumes the click observation. Its saved
+        // window is discarded: the surviving enter has no prior to chain.
+        comp.end_panel_authority(b);
+        assert_eq!(comp.panels.ended_return, None);
+        assert!(!comp.panels.keyboard_returns.contains_key(&b));
+        assert_eq!(comp.panels.focus_changes, vec![(Some(a.0), None, false)]);
+    }
+
+    #[test]
     fn interrupted_end_keeps_a_return_without_overriding_the_focused_end() {
         let mut comp = CompState::default();
         let a = SurfaceId(1);

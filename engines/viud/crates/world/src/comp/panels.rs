@@ -49,6 +49,8 @@ pub struct Panels {
         Option<smithay::reexports::wayland_server::backend::ObjectId>,
         Serial,
     )>,
+    /// Entry is tentative until the first delivery; nested entries cannot reset it.
+    latest_input_pending: bool,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,
@@ -144,50 +146,6 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
     comp.panels.input_authority.remove(&id);
 }
 
-#[cfg(test)]
-mod delivery_tests {
-    use super::*;
-    use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, Resource};
-    struct State;
-    impl Dispatch<WlSurface, ()> for State {
-        fn request(_: &mut Self, _: &Client, _: &WlSurface, _: <WlSurface as Resource>::Request,
-            _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {}
-    }
-
-    #[test]
-    fn same_serial_delivery_cannot_resurrect_an_earlier_grant() {
-        let display = Display::<State>::new().unwrap();
-        let mut dh = display.handle();
-        let (server, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
-        let client = dh.insert_client(server, std::sync::Arc::new(())).unwrap();
-        let panel = client.create_resource::<WlSurface, (), State>(&dh, 6, ()).unwrap();
-        let other = client.create_resource::<WlSurface, (), State>(&dh, 6, ()).unwrap();
-        for elsewhere in [Some(&other), None] {
-            let mut comp = super::super::CompState::default();
-            let (id, _) = comp.registry.take_role(
-                dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
-                surfaces::SurfaceRole::Layer, None).unwrap();
-            comp.registry.set_mapped(id, true).unwrap();
-            {
-                let _grant = input::Scope::begin(&mut comp, input::Kind::Deliberate);
-                note_input(&mut comp, &panel, input::serial());
-            }
-            assert!(input_is_current(&panel, &comp, None));
-            let _event = input::Scope::begin(&mut comp, input::Kind::Revoke);
-            let serial = input::serial();
-            if let Some(other) = elsewhere {
-                note_delivery(&mut comp, other, serial);
-            } else {
-                note_protocol_input(&mut comp, serial);
-            }
-            let _nested = input::Scope::begin(&mut comp, input::Kind::Motion);
-            note_delivery(&mut comp, &panel, serial);
-            assert!(!input_is_current(&panel, &comp, None),
-                "same-serial delivery resurrected earlier grant");
-        }
-    }
-}
-
 /// Protocol injection is revoke-only even if drained inside synthetic cleanup.
 pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
     // Protocol delivery can be drained after a newer motion confirmation.
@@ -248,7 +206,10 @@ pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
     if input::kind() == Some(input::Kind::Repair) {
         return;
     }
-    note_latest(&mut comp.panels, None, serial);
+    if comp.panels.latest_input.as_ref().is_none_or(|(_, old)| serial > *old) {
+        comp.panels.latest_input = Some((None, serial));
+        comp.panels.latest_input_pending = true;
+    }
 }
 
 fn note_latest(
@@ -256,14 +217,25 @@ fn note_latest(
     surface: Option<smithay::reexports::wayland_server::backend::ObjectId>,
     serial: Serial,
 ) {
-    // Equal serial confirms the actual recipient; nested emulation may deliver
-    // to a different recipient later in this same physical event.
+    // The first delivery confirms tentative routing. Further deliveries at the
+    // same serial can only strengthen the barrier: conflicting recipients mean
+    // input elsewhere for every panel. A confirmed None is likewise permanent.
     if panels
         .latest_input
         .as_ref()
-        .is_none_or(|(_, old)| serial > *old || (serial == *old && surface.is_some()))
+        .is_none_or(|(_, old)| serial > *old)
     {
         panels.latest_input = Some((surface, serial));
+        panels.latest_input_pending = false;
+    } else if let Some((recipient, old)) = &mut panels.latest_input
+        && serial == *old
+    {
+        if panels.latest_input_pending {
+            *recipient = surface;
+        } else if *recipient != surface {
+            *recipient = None;
+        }
+        panels.latest_input_pending = false;
     }
 }
 

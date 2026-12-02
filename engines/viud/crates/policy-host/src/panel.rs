@@ -238,7 +238,7 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
         .map(|id| id.0);
     for (to, from, guarded) in changes.iter().copied() {
-        let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
+        let prior = to.and_then(|_| keyboard_prior(lp, from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
         lp.inner.comp.panels.note_departure(from, guarded);
@@ -319,7 +319,7 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
                             .get(*from)
                             .is_some_and(|r| r.mapped())
                 })
-                .map(|from| keyboard_prior(lp, successor, Some(from)));
+                .map(|from| keyboard_prior(lp, Some(from)));
             let prior = chosen.unwrap_or(prior);
             handoff_return(
                 &mut lp.inner.comp.panels.keyboard_returns,
@@ -616,7 +616,7 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
     let inherits_pending =
         pending.is_some_and(|(ended, _)| prior.is_none_or(|prior| prior == ended));
     if prior != Some(id) || inherits_pending {
-        let prior = keyboard_prior(lp, id, prior);
+        let prior = keyboard_prior(lp, prior);
         let Some(record) = lp.inner.comp.registry.get(id) else {
             return;
         };
@@ -683,7 +683,7 @@ fn delayed_panel_enter_keeps_original_window() {
 }
 
 /// A transfer between panels retains the original target, regardless of reporter.
-fn keyboard_prior(lp: &Loop, _id: SurfaceId, prior: Option<SurfaceId>) -> Option<SurfaceId> {
+fn keyboard_prior(lp: &Loop, prior: Option<SurfaceId>) -> Option<SurfaceId> {
     let panels = &lp.inner.comp.panels;
     if let Some((ended, original)) = panels.ended_return
         && prior.is_none_or(|prior| prior == ended)
