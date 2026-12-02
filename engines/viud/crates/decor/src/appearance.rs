@@ -272,9 +272,12 @@ mod tests {
             assert!(chrome.deco.metrics.title_size_px > 0.0);
         }
         for roundness in ["square", "round"] {
-            snapshot
-                .values
-                .insert("appearance.roundness".into(), roundness.into());
+            snapshot.values.remove("appearance.roundness");
+            if roundness != "round" {
+                snapshot
+                    .values
+                    .insert("appearance.roundness".into(), roundness.into());
+            }
             snapshot
                 .values
                 .insert("window.clip_floating".into(), false.into());

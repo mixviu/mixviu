@@ -44,7 +44,7 @@ fn floating_csd_is_clipped_and_maximized_content_is_square() {
     let mut process = process::spawn_size("csd-corners", &bus.url, "1600x900");
     // No decoration object and an opaque buffer: the client cannot supply
     // rounded alpha. Only viud's content clip can remove these pixels.
-    let mut client = Pattern::named(connect(&mut process), "csd-corners", false);
+    let mut client = Pattern::named(connect(&mut process), "headless-pattern", false);
     client.wait_callback(0);
     bus.ready();
     let row = bus.window(&mut client);
