@@ -1254,6 +1254,7 @@ async fn worker_loop<F, Fut, C>(
                     let verdict = crate::capture_admission::admit(
                         class, delivery.principal(), delivery.protected_recipient(), own_uid);
                     tracing::info!(
+                        target: "viud::comp::capture",
                         uid = ?delivery.principal().map(|p| p.unix_uid),
                         pid = ?delivery.principal().map(|p| p.peer_pid),
                         command = %delivery.command().command,

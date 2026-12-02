@@ -109,6 +109,22 @@ fn capture_admission_native_and_tcp() {
     let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
     assert_eq!(refusal["error"], "locked");
     assert!(!locked_path.exists());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let log = fs::read_to_string(process.root.join("viud.log")).unwrap();
+        let audit: Vec<_> = log.lines().filter(|line| line.contains("capture admission")).collect();
+        if audit.len() == 10 {
+            for line in audit {
+                for field in ["uid=", "pid=", "command=", "verdict="] {
+                    assert!(line.contains(field), "{line}");
+                }
+                assert!(!line.contains(process.root.to_str().unwrap()), "{line}");
+            }
+            break;
+        }
+        assert!(Instant::now() < deadline, "expected ten capture audit lines: {log}");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
