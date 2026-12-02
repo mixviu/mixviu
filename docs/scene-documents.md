@@ -601,6 +601,8 @@ move to another window cancels the saved return; later panel closure cannot stea
 focus from that window. LayerPresentation can carry one-shot requests to
 the host's authenticated Bus bridge without changing keyboard interactivity.
 
+Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation drops its queued focus observations too. The viu runtime on this base still sets `keyboard_request` to `None`; forwarding shared `FocusDirective` requests into presentation remains separate runtime wiring. This contract specifies the native carrier, not a claim that viu already forwards it.
+
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
 The host embeds that data file; the loader reads its installed copy from the
@@ -701,4 +703,3 @@ RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
 repeated presses and keyboard activation toggle. Ordinary handlers serialize
 visit updates across RPCs; guarded hover-open cannot close a pressed popup.
 
-Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation drops its queued focus observations too. The viu runtime on this base still sets keyboard_request to None; wiring shared FocusDirective requests into presentation belongs to the stacked focus-core PR.
