@@ -468,6 +468,19 @@ try
   $st12 = stream("stream.status", {stream: $n12.v.stream})
   check("a vanished base leaves behind_base unknown instead of failing status", $st12.rc == 0 and $st12.v.facts.present and $st12.v.facts.behind_base == nil)
   check("and the stream can still close", stream("stream.close", {stream: $n12.v.stream}).v.state == "closed")
+
+  -- A crashed build attempt buildd took and finished, then the stream was
+  -- closed (worktree gone): the original id still gets its answer.
+  $n13 = stream("stream.new", {title: "Thirteenth"})
+  $s13 = $n13.v.stream
+  $head13 = trim(git($n13.v.path, ["rev-parse", "HEAD"]).stdout)
+  $reqz = crashed_build($s13, "z1", $head13, ["cargo", "udeps"], "check")
+  call("buildd", "buildd.submit", $reqz)
+  call("buildd", "fake.finish", {op: $reqz.job})
+  check("the stream closes once its build has ended", stream("stream.close", {stream: $s13}).v.state == "closed" and not exists($n13.v.path))
+  $rz = stream("stream.build", {stream: $s13, command: ["cargo", "udeps"], id: "z1"})
+  check("a retry of a recorded attempt is answered after the stream closed", $rz.rc == 0 and $rz.v.op == $reqz.job and $rz.v.sha == $head13 and $rz.v.replayed == true)
+  check("while a new build on a closed stream is still refused", code(stream("stream.build", {stream: $s13, command: ["cargo", "udeps"]}).v) == "CLOSED")
 finally
   for each $k in keys($pids)
     try

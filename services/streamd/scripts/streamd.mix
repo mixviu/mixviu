@@ -408,17 +408,10 @@ on stream.build desc "build the stream's HEAD on the farm {stream, command, kind
   $a = body()
   $r = row($a.stream)
   if $r == nil then return fail("UNKNOWN_STREAM", "no such stream") end
-  if $r.state != "open" then return fail("CLOSED", "the stream is " .. $r.state) end
-  try
-    $b = $st.check_build($a)
-    $f = facts($r)
-  catch $m, $err
-    return fail($err.code, $m)
-  end
-  if not $f.present then return fail("USAGE", "the worktree is gone") end
-  -- A retried attempt (same id) is answered from its record: the build it
-  -- made, or its stored request sent again. Never a fresh request built
-  -- from a HEAD that may have moved since.
+  -- A retried attempt (same id) is answered from its record first, before
+  -- anything about the stream now: the build it made, or its stored
+  -- request sent again. Neither needs the worktree, the stream may since
+  -- have closed, and HEAD may have moved; the record alone answers.
   $key = "stream-" .. $r.id .. "-" .. ($a.id ?? slice(replace(uuid(), "-", ""), 0, 12))
   $prior = sqlexec($DB, "SELECT op, sha, accepted, ended FROM builds WHERE stream = ? AND attempt = ?", [$r.id, $key])
   if len($prior) > 0 then
@@ -428,6 +421,15 @@ on stream.build desc "build the stream's HEAD on the farm {stream, command, kind
     if $s.status == "unknown" then return fail("UNAVAILABLE", "buildd's answer was lost again; build " .. $key .. " stays recorded") end
     return fail("UNAVAILABLE", $BUILD .. " did not take the build: " .. $s.why)
   end
+  -- A new attempt: now the stream and its worktree must be fit to build.
+  if $r.state != "open" then return fail("CLOSED", "the stream is " .. $r.state) end
+  try
+    $b = $st.check_build($a)
+    $f = facts($r)
+  catch $m, $err
+    return fail($err.code, $m)
+  end
+  if not $f.present then return fail("USAGE", "the worktree is gone") end
   if $f.dirty > 0 then return fail("DIRTY", "commit first: the farm builds commits, not working trees") end
   -- One build at a time per stream (a retried attempt is answered above).
   reconcile($r.id)
