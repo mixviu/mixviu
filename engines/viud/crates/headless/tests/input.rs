@@ -392,6 +392,7 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         thread::sleep(Duration::from_millis(10));
     }
     bus.call(SERVICE, "comp.input.pointer.scroll", json!({"dy":12}));
+    probe.wait_for("PROBE seat \"agent\" axis Value(VerticalScroll) 12");
 }
 
 #[test]
