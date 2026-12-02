@@ -11,7 +11,10 @@ fn check($argv, $timeout)
 end
 $test_env = {}
 -- Keep the binaries and tests in the same worker job/checkout.
-check(["cargo", "build", "--locked", "-p", "mixd", "-p", "mix", "-p", "viud", "-p", "viu", "-p", "testkit", "--bins", "--features", "viud/test-support"], 3600)
+check(["cargo", "build", "--locked", "-p", "mixd"], 3600)
+-- The shell must be built separately to avoid service-feature unification.
+check(["cargo", "build", "--locked", "-p", "mix"], 3600)
+check(["cargo", "build", "--locked", "-p", "viud", "-p", "viu", "-p", "testkit", "--bins", "--features", "viud/test-support"], 3600)
 -- Match CI: observers use this tree's interpreter and sibling mixd, never
 -- the worker's installed shell, whose prefix may omit the service engine.
 $mix_exe = realpath("target/debug/mix")
