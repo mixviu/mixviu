@@ -703,6 +703,8 @@
     {name:"comp.workspaces.list", owner:"viud", version:"0.2.0", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.workspaces.set_count", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.workspace.rename", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.input.pointer.off", owner:"viud", version:"0.1.0", status:"accepted", class:"input", schema:"pending"},
+    {name:"comp.actions", owner:"viud", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.input.pointer.move", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.input.pointer.button", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.input.pointer.scroll", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},

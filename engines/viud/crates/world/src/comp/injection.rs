@@ -277,3 +277,21 @@ pub fn human_input<I: InputBackend>(lp: &mut Loop, event: &InputEvent<I>) -> boo
     }
     true
 }
+
+#[cfg(test)]
+mod pointer_idle_tests {
+    use super::*;
+    #[test]
+    fn fresh_pointer_is_off_and_only_idle_unpressed_ungrabbed_pointer_expires() {
+        let mut injection = Injection::default();
+        assert!(injection.agent_pointer.is_none());
+        assert!(injection.agent_pointer_deadline(false, false).is_none());
+        let at = std::time::Instant::now();
+        injection.agent_pointer = Some((20.0, 30.0));
+        injection.agent_pointer_input_at = Some(at);
+        assert_eq!(injection.agent_pointer_deadline(false, false), Some(at + std::time::Duration::from_secs(10)));
+        assert!(injection.agent_pointer_deadline(true, false).is_none());
+        assert!(injection.agent_pointer_deadline(false, true).is_none());
+        assert!(injection.agent_pointer_deadline(true, true).is_none());
+    }
+}

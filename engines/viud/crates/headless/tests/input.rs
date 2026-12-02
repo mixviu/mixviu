@@ -129,6 +129,51 @@ fn target(row: &Value) -> Value {
 }
 
 #[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
+    let bus = Bus::start("pointer-off");
+    let mut process = process::spawn(1, None, "pointer-off", Some(&bus.url));
+    let mut probe = Probe::start(&mut process, "headless-pointer-off");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-pointer-off");
+    let seats = || bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert!(seats()["agent"]["pointer"].is_null());
+    assert!(seats()["agent"]["pointer_focus"].is_null());
+    let move_args = json!({"window":target(&row),"x":40,"y":50});
+    bus.call(SERVICE, "comp.input.pointer.move", move_args.clone());
+    probe.wait_for("PROBE seat \"agent\" enter 40 50");
+    bus.call(SERVICE, "comp.input.key", json!({"window":target(&row),"key":"a","action":"press"}));
+    probe.wait_for("PROBE seat \"agent\" key 30 1");
+    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
+    probe.wait_for("PROBE seat \"agent\" leave");
+    let off = seats();
+    assert!(off["agent"]["pointer"].is_null());
+    assert!(off["agent"]["pointer_focus"].is_null());
+    assert!(!off["agent"]["keyboard_focus"].is_null());
+    assert!(!probe.text().contains("PROBE seat \"agent\" key 30 0"));
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    assert_eq!(seats()["agent"], off["agent"]);
+    assert_ne!(bus.request(SERVICE,"comp.input.pointer.off",json!({"x":1}))["rc"], 0);
+    bus.call(SERVICE, "comp.input.key", json!({"key":"a","action":"release"}));
+    bus.call(SERVICE, "comp.input.pointer.move", move_args.clone());
+    assert!(!seats()["agent"]["pointer"].is_null());
+    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    thread::sleep(Duration::from_secs(11));
+    assert!(!seats()["agent"]["pointer"].is_null(), "held click grab must survive");
+    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"release"}));
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !seats()["agent"]["pointer"].is_null() {
+        assert!(Instant::now() < deadline, "idle pointer stayed on");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(seats()["agent"]["pointer_focus"].is_null());
+    bus.call(SERVICE, "comp.input.pointer.move", move_args);
+    assert!(!seats()["agent"]["pointer"].is_null());
+}
+
+#[test]
 #[ignore = "needs a GPU render node and built viud, noded and testkit-input-probe"]
 fn unapproved_client_sees_one_seat_and_agent_input_is_refused() {
     let bus = Bus::start("seat-denied");

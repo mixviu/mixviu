@@ -207,6 +207,19 @@ pub const INPUT_COMMANDS: &[&str] = &[
     "comp.input.release_all",
 ];
 
+/// Native discovery derived from the command catalogue. Older commands retain
+/// their pending schema; pointer.off has a closed, agent-only argument object.
+pub fn actions() -> serde_json::Value {
+    use serde_json::json;
+    json!({"actions": all_commands().map(|name| json!({
+        "name": name,
+        "class": if read_only(name) { "query" } else if INPUT_COMMANDS.contains(&name) { "input" } else { "intent" },
+        "schema": if name == "comp.input.pointer.off" {
+            json!({"type":"object","properties":{"seat":{"type":"string","enum":["agent"]}},"additionalProperties":false})
+        } else { serde_json::Value::Null }
+    })).collect::<Vec<_>>()})
+}
+
 /// Which family a command belongs to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandFamily {

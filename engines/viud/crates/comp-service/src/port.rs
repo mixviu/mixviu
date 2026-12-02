@@ -74,6 +74,7 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
     [
         CommandDescriptor::new("HELP", &[], "List every command", true),
         CommandDescriptor::new("app.describe", &[], "Describe the service commands", true),
+        CommandDescriptor::new("comp.actions", &[], "List compositor actions and schemas", true),
         CommandDescriptor::new(
             TRUTH_COMMAND,
             &[],
@@ -1564,6 +1565,14 @@ fn dispatch_incoming(
             reply_sender,
             reply_timeouts,
             PendingReply::new(command, (0, Arc::from(json!(manifest()).to_string()))),
+        );
+        return;
+    }
+    if command.command == "comp.actions" {
+        queue_reply(
+            reply_sender,
+            reply_timeouts,
+            PendingReply::new(command, (0, Arc::from(comp_model::catalogue::actions().to_string()))),
         );
         return;
     }
