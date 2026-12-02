@@ -184,7 +184,7 @@ verify(len($u.source_pair($unicode).clean) == len($u.source_pair($unicode).code)
 verify(rejected_pattern(fn() = $u.checked_pair("é😀","@")), "offset mismatch trips UNRUN_PATTERN")
 $real_services = read_file("tools/mix_services_test.mix")
 $service_decoy = "print('for $svc in [\"fake\"]')\n"
-verify(deep_eq($u.service_names($service_decoy .. $real_services),["agentd","peersd","releasesd","daylight","toolsd"]), "quoted service loop cannot widen real service selection")
+verify(deep_eq($u.service_names($service_decoy .. $real_services),["agentd","streamd","peersd","releasesd","daylight","toolsd"]), "quoted service loop cannot widen real service selection")
 verify(rejected_pattern(fn() = $u.service_names($service_decoy)), "quoted-only service loop fails closed")
 $harness_files = ["spec/Cargo.toml","spec/tests/scripts/plain.mix"]
 verify(len($u.references("spec/tests/integration.rs",'let text = r#"format!("tests/scripts/{}", name); run_test_script("plain.mix")"#;',$harness_files)) == 0, "raw-string harness text cannot cover a script")
