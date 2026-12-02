@@ -131,10 +131,10 @@ mod window_menu_tests {
             )
             .unwrap();
             let mut state = xkb::State::new(&map);
-            state.update_key(64.into(), xkb::KeyDirection::Down); // Left Alt
-            let sym = state.key_get_one_sym(65.into()).raw(); // Space
-            state.update_key(65.into(), xkb::KeyDirection::Down);
-            state.update_key(65.into(), xkb::KeyDirection::Up);
+            state.update_key(64_u32.into(), xkb::KeyDirection::Down); // Left Alt
+            let sym = state.key_get_one_sym(65_u32.into()).raw(); // Space
+            state.update_key(65_u32.into(), xkb::KeyDirection::Down);
+            state.update_key(65_u32.into(), xkb::KeyDirection::Up);
             assert_eq!(
                 sym,
                 if switch == LayoutSwitch::AltSpace {
