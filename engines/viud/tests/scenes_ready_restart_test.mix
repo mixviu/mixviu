@@ -123,7 +123,12 @@ end
     mkdir($tmp .. "/templates/" .. $name)
     write_file($tmp .. "/templates/" .. $name .. "/scene.mix", "---\nscene: 1\nname: " .. $name .. "\ncitizen: scene-" .. $name .. "\nwindow: {\"kind\":\"edge\",\"edge\":\"right\"}\n---\n```mix\nroot: {widget: text, text: 'Ready'}\n```\n")
     write_file($tmp .. "/templates/" .. $name .. "/template.conf.mix", "{title:'Test'}\n")
-    write_file($tmp .. "/templates/" .. $name .. "/behaviour.mix", read_file($repo .. "/share/scenes/calendar/behaviour.mix"))
+    $behaviour = read_file($repo .. "/share/scenes/calendar/behaviour.mix")
+    $behaviour = replace($behaviour,
+      "-- A failed startup handshake waits for the next registration/connection event.\n$state.ready = $ready.ok",
+      "-- A failed startup handshake waits for the next registration/connection event.\n$state.ready = $ready.ok\n" ..
+      'if not $ready.ok then append_file(env("FIXTURE_DIR") .. "/handshake-failed", json_encode($ready) .. "\n") end')
+    write_file($tmp .. "/templates/" .. $name .. "/behaviour.mix", $behaviour)
   end
   $script = $repo .. "/engines/viud/scripts/scenes.mix"
   $loader = replace(read_file($script), 'require("lib/', 'require("' .. dirname($script) .. '/lib/')
@@ -169,6 +174,7 @@ end
   $pids.loader = start("scenes", $tmp .. "/loader.mix")
   wait_service("scenes")
   $after = ready_children()
+  check(not is_file($tmp .. "/handshake-failed"), "first handshake failed: " .. (is_file($tmp .. "/handshake-failed") ? read_file($tmp .. "/handshake-failed") : ""))
   $order = read_lines($tmp .. "/order")
   check(index_of($order, "launch") >= 4, "children launched before all validations completed: " .. json_encode($order))
   sleep(6)
