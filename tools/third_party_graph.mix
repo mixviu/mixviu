@@ -20,7 +20,7 @@ fn closure($root)
       if $seen[$id] == true then continue end
       $seen[$id] = true
       $p = $by_id[$id]
-      if not (contains($meta.workspace_members, $id) and starts_with($p.manifest_path, $root .. "/") and not contains($p.manifest_path, "/vendor/") and $p.license == "MIT OR Apache-2.0") then
+      if not (contains($meta.workspace_members, $id) and starts_with($p.manifest_path, $root .. "/") and not contains($p.manifest_path, "/vendor/") and contains(["MIT", "MIT OR Apache-2.0"], $p.license)) then
         $packages[$id] = $p
       end
       for $d in $nodes[$id].deps
@@ -48,4 +48,3 @@ fn texts($p)
   return sort(unique($files))
 end
 
-return {closure: closure, texts: texts}
