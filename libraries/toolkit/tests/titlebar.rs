@@ -238,7 +238,7 @@ fn alt_space_release_does_not_open_the_application_menu() {
 #[cfg(all(target_os = "linux", feature = "shadow"))]
 #[test]
 fn xkb_group_action_opens_neither_menu_and_never_falls_back_to_space() {
-    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+    use winit::keyboard::{Key, KeyCode, NamedKey, NativeKey, PhysicalKey};
     let mut h = harness();
     toolkit::install(&h.ctx, &Theme::embedded()
         .framed(design::Decorations::Client, design::CaptionSide::Right)
@@ -257,11 +257,18 @@ fn xkb_group_action_opens_neither_menu_and_never_falls_back_to_space() {
     h.run();
     assert!(!toolkit::menu::is_open(&h.ctx));
     assert_eq!(h.query_all_by_label("Menus").count(), 0);
-    assert!(!native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Named(NamedKey::Space), space, true));
+    assert!(!native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Character(" ".into()), space, true));
     // A stale press cannot swallow Space after focus leaves the window.
     native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Named(NamedKey::GroupNext), space, true);
     native_keyboard::focus_lost(&h.ctx, ViewportId::ROOT);
     assert!(!native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Character(" ".into()), space, false));
+    h.run();
+    h.get_by_label("File").click();
+    h.run();
+    assert!(toolkit::menu::is_open(&h.ctx));
+    native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Unidentified(NativeKey::Xkb(0xfe08)), space, true);
+    h.run();
+    assert!(toolkit::menu::is_open(&h.ctx), "changing layout preserves an already open app menu");
 }
 
 #[test]

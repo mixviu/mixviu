@@ -698,6 +698,10 @@ fn take_keyboard(ctx: &Context) {
 pub(crate) fn window_menu_keyboard(ctx: &Context) {
     close(ctx);
     take_keyboard(ctx);
+    cancel_alt_gesture(ctx);
+}
+
+pub(crate) fn cancel_alt_gesture(ctx: &Context) {
     let key = state_id(ctx);
     ctx.data_mut(|d| {
         let mut state: State = d.get_temp(key).unwrap_or_default();

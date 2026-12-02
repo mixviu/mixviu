@@ -45,7 +45,7 @@ fn restore(ctx: &Context, state: &mut State) {
 fn keyboard(ctx: &Context) {
     let group = Id::unique(("eframe.xkb-group-action", ctx.viewport_id()));
     if ctx.data_mut(|d| d.remove_temp::<bool>(group)).unwrap_or(false) {
-        crate::menu::window_menu_keyboard(ctx);
+        crate::menu::cancel_alt_gesture(ctx);
     }
     if crate::chrome::Chrome::of(ctx).decorations != design::Decorations::Client
         || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
