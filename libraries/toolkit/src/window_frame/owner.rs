@@ -78,6 +78,8 @@ fn bind(ctx: &egui::Context, viewport: egui::ViewportId, window: RawWindowHandle
     let key = egui::Id::unique(("toolkit.viud-content-clip", viewport));
     let live = Arc::new(AtomicBool::new(true));
     let running = live.clone();
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     std::thread::Builder::new()
         .name("corner-owner".into())
         .spawn(move || {
@@ -89,7 +91,7 @@ fn bind(ctx: &egui::Context, viewport: egui::ViewportId, window: RawWindowHandle
             };
             runtime.block_on(async move {
                 let client = SupervisedClient::connect_options(
-                    &format!("toolkit-corners-{}", uuid::Uuid::now_v7()),
+                    &format!("csd-{}-{sequence}", std::process::id()),
                     &bus::client_helpers::resolve_noded_url(),
                 )
                 .bounded_incoming(32)
