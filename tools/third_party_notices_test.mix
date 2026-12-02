@@ -24,6 +24,7 @@ try
   assertion(generate(["--check"]).ok, "STANDALONE_CHECK")
   assertion(generate(["--dest", $b]).ok, "SECOND_GENERATION")
   assertion(run_argv(["diff", "-r", $a, $b]).ok, "DETERMINISTIC_BYTES")
+  assertion(not is_dir($a .. "/share/mixviu/licenses/mail-parser-0.11.5/resources"), "NO_FIXTURE_LICENCES")
   for $name in ["Apache-2.0.txt", "MIT.txt"]
     assertion(hash_file($a .. "/share/mixviu/licenses/mail-parser-0.11.5/LICENSES/" .. $name, "sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name, "sha256"), "MAIL_PARSER_" .. $name)
   end

@@ -1,4 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+-- fallback: exactly one entry for each release-closure crate without root text.
+-- texts covers every ID in its manifest expression, including OR alternatives.
+-- copyright quotes upstream or records the manifest authors; no inferred holder.
+-- Pinned upstream/canonical files and byte hashes: share/licenses/sources.conf.mix.
+-- bundled files include licence-bearing headers when no separate text exists.
+-- bundled fallback refers to the same crate's documented no-text exception.
 {
   "fallback": [
     {

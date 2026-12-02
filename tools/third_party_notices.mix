@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Usage: mix tools/third_party_notices.mix [--check] [--dest STAGE]
 -- Without --dest, --check validates sources and renders into a private temp dir.
+-- --policy FILE is a strict-data policy override, used by the broken-build tests.
 $root = dirname(dirname(realpath($0)))
 $o = getopt(args(), {check:{}, dest:{arg:true}, policy:{arg:true}})
 if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices.mix [--check] [--dest STAGE]") end
@@ -80,6 +81,7 @@ for $p in $ps
   for $t in $native.texts ?? []
     push($items, checked_text($t, $key))
   end
+  if $native.upstream != nil then $copyright = $copyright .. "Bundled upstream: " .. $native.upstream .. "\n" end
   for $f in sort(unique($files))
     push($items, item($f, "licenses/" .. $key .. "/" .. slice($f, len($base) + 1)))
   end
