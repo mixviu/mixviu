@@ -878,16 +878,6 @@ async fn dispatch_attachment(
     attachments::dispatch(&cmd.command, args, db, ms, &lane, client).await
 }
 
-/// Bridge an [`IncomingCommand`] into the [`PropsRouter`]'s
-/// [`BusMessage`] + [`PeerIdentity`] dispatch surface and project the
-/// returned [`::props::bus::PropsResponse`] to the `(rc, body)`
-/// tuple `NodedClient::respond` expects.
-///
-/// PeerIdentity carries the registered sender as `service_name` so the
-/// substrate's auth policy and the broker-side reservation gate
-/// (the props contract, landed in) see the same identity. Unix peer
-/// credentials and WireGuard fields stay `None` here — those land
-/// when noded exposes its peer-identity surface to clients.
 #[derive(serde::Deserialize)]
 pub struct QueueCancelRequest {
     pub id: i64,
@@ -922,6 +912,16 @@ async fn cancel_queue(
     }
 }
 
+/// Bridge an [`IncomingCommand`] into the [`PropsRouter`]'s
+/// [`BusMessage`] + [`PeerIdentity`] dispatch surface and project the
+/// returned [`::props::bus::PropsResponse`] to the `(rc, body)`
+/// tuple `NodedClient::respond` expects.
+///
+/// PeerIdentity carries the registered sender as `service_name` so the
+/// substrate's auth policy and the broker-side reservation gate
+/// (the props contract, landed in) see the same identity. Unix peer
+/// credentials and WireGuard fields stay `None` here — those land
+/// when noded exposes its peer-identity surface to clients.
 async fn dispatch_props(router: &PropsRouter, suffix: &str, cmd: &IncomingCommand) -> (u8, String) {
     let mut msg = ::bus::bus::BusMessage::new();
     for (k, v) in &cmd.headers {

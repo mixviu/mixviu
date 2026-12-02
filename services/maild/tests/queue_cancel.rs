@@ -8,6 +8,59 @@ use mds::Mds;
 use std::sync::Arc;
 
 #[tokio::test]
+async fn stale_worker_after_cancel_preserves_terminal_receipts() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Db::connect(tmp.path().join("mail.db").to_str().unwrap(), tmp.path().to_str().unwrap()).await?;
+    db.migrate().await?;
+    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+    let hash = store.mds().put_blob(b"cancel before worker lock")?;
+    // No submission id: these are exactly the receipts mark_delivered cleans.
+    let id = queue::enqueue(&db.conn, "", &["earlier@example.net".into(), "pending@example.net".into()], hash).await?;
+    queue::recipient_result(&db.conn, id, "earlier@example.net", "delivered", "250 already sent").await?;
+    let snapshot = queue::fetch_ready_for_delivery(&db.conn, 50, None).await?;
+    assert_eq!(snapshot.len(), 1);
+    assert!(queue::cancel(&db, &store, id, "operator").await?);
+    // Deterministically resume the worker's stale-snapshot/empty-pending step
+    // after cancel has won DELIVERY_LOCK and committed retirement.
+    for entry in snapshot {
+        assert!(queue::pending(&db.conn, entry.id).await?.is_empty());
+        queue::mark_delivered(&db.conn, entry.id).await?;
+        queue::mark_delivered(&db.conn, entry.id).await?;
+    }
+    let conn = db.conn.lock().unwrap();
+    let receipts = conn.prepare("SELECT recipient,status,last_reply FROM smtp_delivery WHERE queue_id=?1 ORDER BY recipient")?
+        .query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(receipts, vec![
+        ("earlier@example.net".into(), "delivered".into(), "250 already sent".into()),
+        ("pending@example.net".into(), "bounced".into(), "550 5.7.1 Cancelled by operator".into()),
+    ], "stale worker must preserve cancelled and previously delivered receipts");
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM smtp_queue_audit WHERE queue_id=?1 AND actor='operator' AND action='cancel'", [id], |r| r.get::<_, i64>(0))?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn corrupt_hash_cancel_is_durable_with_pending_cleanup() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Db::connect(tmp.path().join("mail.db").to_str().unwrap(), tmp.path().to_str().unwrap()).await?;
+    db.migrate().await?;
+    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+    let hash = store.mds().put_blob(b"corrupt queue hash")?;
+    let id = queue::enqueue(&db.conn, "", &["pending@example.net".into()], hash).await?;
+    db.conn.lock().unwrap().execute("UPDATE smtp_queue SET blob_hash='corrupt' WHERE id=?1", [id])?;
+    assert!(queue::cancel(&db, &store, id, "operator").await?, "corrupt payload metadata must not prevent durable cancel");
+    assert!(queue::fetch_ready(&db.conn, 50).await?.is_empty());
+    assert!(!queue::cancel(&db, &store, id, "operator").await?);
+    let conn = db.conn.lock().unwrap();
+    let payload: (String, Option<String>, i64) = conn.query_row("SELECT blob_hash,cas_path,done FROM smtp_cancel_payload", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    assert_eq!(payload, ("corrupt".into(), None, 0));
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM smtp_queue_audit WHERE queue_id=?1 AND action='cancel'", [id], |r| r.get::<_, i64>(0))?, 1);
+    assert_eq!(conn.query_row("SELECT status FROM smtp_delivery WHERE queue_id=?1", [id], |r| r.get::<_, String>(0))?, "bounced");
+    assert!(store.mds().get_blob(&hash).is_ok());
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_preserves_symlinked_cas_root() -> anyhow::Result<()> {
     cancel_preserves_alias(true).await
 }

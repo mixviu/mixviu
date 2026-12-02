@@ -98,6 +98,8 @@ including bytes previously held only by a legacy row. Republishing identical
 bytes to CAS permits re-enqueue. If the directories resolve to the same root,
 MDS reference checks protect the shared file rather than treating it as an
 independent legacy copy.
+An operator-created same-inode hard link can remain in the legacy directory
+after CAS collection; this conservatively retains bytes rather than losing content.
 
 Local mailbox append and queue receipt settlement use separate stores. A crash
 between them can repeat local delivery; the update settling all covered local

@@ -476,11 +476,12 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         // Hold outbound rows without consuming attempts while the switch is off.
         if !state.config.remote_delivery {
             let mut hold_reason = "remote delivery disabled; held".to_string();
+            let ownership_check_only = true;
             // Ownership refusal is local work, including envelopes that also
             // contain remote recipients. Never open an SMTP connection here.
             for recipient in queue::pending(&state.db.conn, entry.id).await? {
                 let domain = recipient.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
-                match outbound_policy(&state.domains_runtime, true, domain).await {
+                match outbound_policy(&state.domains_runtime, ownership_check_only, domain).await {
                     Err(error) if is_permanent(&error) => {
                         notify_failure(
                             state,

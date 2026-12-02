@@ -151,10 +151,11 @@ pub async fn cancel(
             "SELECT COALESCE(blob_hash,(SELECT hash FROM blobs WHERE id=smtp_queue.blob_id)),blob_id FROM smtp_queue WHERE id=?1", [id],
             |r| Ok((r.get(0)?,r.get(1)?))).optional()?;
         let Some((hash,blob_id)) = payload else { return Ok(false); };
-        let path = hash.as_deref().map(|h| {
-            let parsed = mds::blob::from_hex(h).ok_or_else(|| anyhow::anyhow!("invalid queue blob hash"))?;
-            Ok::<_,anyhow::Error>(mds::blob::blob_path(&root,&parsed).display().to_string())
-        }).transpose()?;
+        if hash.as_deref().is_some_and(|h| mds::blob::from_hex(h).is_none()) {
+            tracing::error!(queue_id=id,blob_hash=?hash,"Corrupt cancelled payload hash; durable cleanup pending and will retry");
+        }
+        let path = hash.as_deref().and_then(mds::blob::from_hex)
+            .map(|parsed| mds::blob::blob_path(&root,&parsed).display().to_string());
         if tx.execute("DELETE FROM smtp_queue WHERE id=?1", [id])? == 0 {
             return Ok(false);
         }
@@ -424,6 +425,12 @@ pub async fn mark_delivered(conn: &Arc<Mutex<Connection>>, id: i64) -> Result<()
             .lock()
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.unchecked_transaction()?;
+        // A stale worker snapshot may outlive cancellation. Preserve every
+        // terminal receipt when cancellation already removed the queue row.
+        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue WHERE id=?1)", [id], |r| r.get(0))?;
+        if !exists {
+            return Ok(());
+        }
         tx.execute(
             "DELETE FROM smtp_delivery WHERE queue_id=?1 AND submission_id IS NULL",
             [id],
