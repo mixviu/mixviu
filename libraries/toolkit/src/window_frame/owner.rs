@@ -105,6 +105,10 @@ pub(super) fn install(
                         if !connected {
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(2),
+                                client.subscribe_topic(&format!("{comp}.props.changed")),
+                            ).await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(2),
                                 client.subscribe_topic("noded.props.changed"),
                             )
                             .await;
