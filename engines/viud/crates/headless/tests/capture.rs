@@ -107,6 +107,10 @@ fn capture_admission_native_and_tcp() {
     // Inspect tracing through the native debug lane, independent of whether
     // the worker's normal sink is journald or stderr.
     bus.call("comp.debug.set", json!({"level":"debug"}));
+    let audit_path = process.root.join("audit-denied.png");
+    let denied = bus.tcp_request("comp.capture.frame", json!({"path":audit_path}));
+    assert_eq!(denied["rc"], 10);
+    assert!(!audit_path.exists());
     let _lock = p.lock_session();
     let locked_path = process.root.join("locked.png");
     let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
@@ -119,14 +123,18 @@ fn capture_admission_native_and_tcp() {
         .iter()
         .filter(|event| event["message"] == "capture admission")
         .collect();
-    assert_eq!(audit.len(), 1, "{log}");
-    let fields = audit[0]["fields"].as_object().unwrap();
-    assert_eq!(fields.len(), 4);
-    for field in ["uid", "pid", "command", "verdict"] {
-        assert!(fields.contains_key(field), "{log}");
+    assert_eq!(audit.len(), 2, "{log}");
+    for event in &audit {
+        assert_eq!(event["target"], "viud::comp::capture");
+        let fields = event["fields"].as_object().unwrap();
+        assert_eq!(fields.len(), 4);
+        for field in ["uid", "pid", "command", "verdict"] {
+            assert!(fields.contains_key(field), "{log}");
+        }
+        assert_eq!(fields["command"], "comp.capture.frame");
     }
-    assert_eq!(fields["command"], "comp.capture.frame");
-    assert_eq!(fields["verdict"], "admit");
+    assert_eq!(audit[0]["fields"]["verdict"], "caller_unverified");
+    assert_eq!(audit[1]["fields"]["verdict"], "admit");
     bus.call("comp.debug.set", json!({"on":false}));
 }
 

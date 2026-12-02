@@ -423,6 +423,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         // Deliberately request XWayland: --headless must keep it off.
         .env("MIX_VIUD_XWAYLAND", "1")
         .env_remove("NOTIFY_SOCKET")
+        .env_remove("RUST_LOG")
         .env_remove("MIX_VT")
         .stdout(Stdio::from(stderr.try_clone().unwrap()))
         .stderr(stderr);
