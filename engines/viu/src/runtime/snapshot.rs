@@ -110,7 +110,9 @@ impl State {
             .panels
             .get(&(output.clone(), edge.into()))
             .map(|panel| panel.snapshot())
-            .unwrap_or_else(|| Self::fresh_panel(&self.preferences, edge, self.output_geometry(&output)).snapshot());
+            .unwrap_or_else(|| {
+                Self::fresh_panel(&self.preferences, edge, self.output_geometry(&output)).snapshot()
+            });
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
             "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
@@ -626,7 +628,11 @@ mod tests {
     #[test]
     fn unknown_side_geometry_has_null_request() {
         let mut state = state();
-        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[("shell.panels.left.enabled", json!(true))])).unwrap();
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[(
+            "shell.panels.left.enabled",
+            json!(true),
+        )]))
+        .unwrap();
         assert!(state.panel_snapshot("o_z")["panels"]["left"]["requested_px"].is_null());
     }
 

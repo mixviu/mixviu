@@ -292,8 +292,10 @@ impl ShellModel {
     }
 
     /// The smallest size a resize of `edge` may leave while its active page
-    /// declares an authored extent: that extent within the resize range and
-    /// the output budget. [`Self::resize_thickness`] refuses anything smaller
+    /// declares an authored extent: that extent within the output budget.
+    /// Fixed panels also apply their pixel range; percentage bounds constrain
+    /// the request, never the page minimum. [`Self::resize_thickness`] refuses
+    /// anything smaller
     /// (`PageMinimum`); steppers read it to step from what is shown.
     pub fn resize_floor(&self, edge: Edge) -> Option<f32> {
         let range = self.preference_range(edge);
