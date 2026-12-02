@@ -539,7 +539,9 @@ impl Bus {
         policy_host::input::expire_agent_pointer(lp);
         let pointer_deadline = policy_host::input::pointer_idle_deadline(lp);
         self.agent_pointer_timer.rearm(
-            &self.handle, pointer_deadline, policy_host::input::expire_agent_pointer,
+            &self.handle,
+            pointer_deadline,
+            policy_host::input::expire_agent_pointer,
         );
         // The clients' own maximise / minimise requests, queued by the drain.
         policy_host::control::apply_client_requests(lp);

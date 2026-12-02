@@ -121,7 +121,11 @@ impl Default for Injection {
 impl Injection {
     /// Ten seconds allows inspection without leaving a permanent hover.
     /// Keyboard input does not move this deadline.
-    pub fn agent_pointer_deadline(&self, pressed: bool, grabbed: bool) -> Option<std::time::Instant> {
+    pub fn agent_pointer_deadline(
+        &self,
+        pressed: bool,
+        grabbed: bool,
+    ) -> Option<std::time::Instant> {
         self.agent_pointer?;
         if pressed || grabbed {
             return None;
@@ -289,7 +293,10 @@ mod pointer_idle_tests {
         let at = std::time::Instant::now();
         injection.agent_pointer = Some((20.0, 30.0));
         injection.agent_pointer_input_at = Some(at);
-        assert_eq!(injection.agent_pointer_deadline(false, false), Some(at + std::time::Duration::from_secs(10)));
+        assert_eq!(
+            injection.agent_pointer_deadline(false, false),
+            Some(at + std::time::Duration::from_secs(10))
+        );
         assert!(injection.agent_pointer_deadline(true, false).is_none());
         assert!(injection.agent_pointer_deadline(false, true).is_none());
         assert!(injection.agent_pointer_deadline(true, true).is_none());

@@ -203,8 +203,7 @@ pub fn pointer_idle_deadline(lp: &Loop) -> Option<std::time::Instant> {
 }
 
 pub fn expire_agent_pointer(lp: &mut Loop) {
-    if pointer_idle_deadline(lp).is_some_and(|deadline| deadline <= std::time::Instant::now())
-    {
+    if pointer_idle_deadline(lp).is_some_and(|deadline| deadline <= std::time::Instant::now()) {
         pointer_off(lp);
     }
 }
@@ -432,8 +431,13 @@ fn payload(
             false
         }
     };
-    if seat == SeatKind::Agent && matches!(op,
-        InputOp::PointerMove { .. } | InputOp::PointerButton { .. } | InputOp::PointerScroll { .. })
+    if seat == SeatKind::Agent
+        && matches!(
+            op,
+            InputOp::PointerMove { .. }
+                | InputOp::PointerButton { .. }
+                | InputOp::PointerScroll { .. }
+        )
     {
         lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     }

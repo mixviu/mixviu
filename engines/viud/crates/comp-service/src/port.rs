@@ -1571,7 +1571,10 @@ fn dispatch_incoming(
         queue_reply(
             reply_sender,
             reply_timeouts,
-            PendingReply::new(command, (0, Arc::from(comp_model::catalogue::actions().to_string()))),
+            PendingReply::new(
+                command,
+                (0, Arc::from(comp_model::catalogue::actions().to_string())),
+            ),
         );
         return;
     }

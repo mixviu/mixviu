@@ -547,7 +547,10 @@ impl InputOp {
             Self::Targeted { op, .. } => {
                 op.event_bound() + usize::from(matches!(op.as_ref(), Self::PointerButton { .. }))
             }
-            Self::PointerOff | Self::PointerMove { .. } | Self::PointerScroll { .. } | Self::ReleaseAll => 1,
+            Self::PointerOff
+            | Self::PointerMove { .. }
+            | Self::PointerScroll { .. }
+            | Self::ReleaseAll => 1,
             Self::PointerButton { .. } => 2,
             Self::Key { modifiers, .. } => 2 * (modifiers.len() + 2),
             Self::Text(text) => 4 * text.chars().count(),

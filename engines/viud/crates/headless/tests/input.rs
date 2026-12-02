@@ -142,9 +142,17 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
     let move_args = json!({"window":target(&row),"x":40,"y":50});
     bus.call(SERVICE, "comp.input.pointer.move", move_args.clone());
     probe.wait_for("PROBE seat \"agent\" enter 40 50");
-    bus.call(SERVICE, "comp.input.key", json!({"window":target(&row),"key":"a","action":"press"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"window":target(&row),"key":"a","action":"press"}),
+    );
     probe.wait_for("PROBE seat \"agent\" key 30 1");
-    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
     bus.call(SERVICE, "comp.input.pointer.off", json!({}));
     probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
     probe.wait_for("PROBE seat \"agent\" leave");
@@ -155,14 +163,32 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
     assert!(!probe.text().contains("PROBE seat \"agent\" key 30 0"));
     bus.call(SERVICE, "comp.input.pointer.off", json!({}));
     assert_eq!(seats()["agent"], off["agent"]);
-    assert_ne!(bus.request(SERVICE,"comp.input.pointer.off",json!({"x":1}))["rc"], 0);
-    bus.call(SERVICE, "comp.input.key", json!({"key":"a","action":"release"}));
+    assert_ne!(
+        bus.request(SERVICE, "comp.input.pointer.off", json!({"x":1}))["rc"],
+        0
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"key":"a","action":"release"}),
+    );
     bus.call(SERVICE, "comp.input.pointer.move", move_args.clone());
     assert!(!seats()["agent"]["pointer"].is_null());
-    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
     thread::sleep(Duration::from_secs(11));
-    assert!(!seats()["agent"]["pointer"].is_null(), "held click grab must survive");
-    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"release"}));
+    assert!(
+        !seats()["agent"]["pointer"].is_null(),
+        "held click grab must survive"
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"release"}),
+    );
     let deadline = Instant::now() + Duration::from_secs(12);
     while !seats()["agent"]["pointer"].is_null() {
         assert!(Instant::now() < deadline, "idle pointer stayed on");
