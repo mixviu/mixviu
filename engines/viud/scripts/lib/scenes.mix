@@ -3092,10 +3092,10 @@ fn request($s, $command, $args)
     if $command == "promote" then return promote($s, $args) end
     if $command == "move" then return move($s, $args) end
     if contains(["install", "remove", "enable", "disable", "reset", "open", "close", "toggle"], $command) then require_state($s) end
-    if $command == "open" and has_key($args, "expected_open") then
+    if contains(["open", "close"], $command) and has_key($args, "expected_open") then
       if type($args.name) != "string" then fail("SCENES_ARGUMENT", "open requires a string name", {}) end
       known($s, $args.name)
-      -- Guard only stale hover switches. A press/toggle after Escape is a new
+      -- Guard stale hover switches and focus-loss closes. A press/toggle after Escape is a new
       -- user action and deliberately opens the popup again.
       if type($args.expected_open) != "string" then fail("SCENES_ARGUMENT", "expected_open must name the previously open popup", {}) end
       if $s.open != $args.expected_open then

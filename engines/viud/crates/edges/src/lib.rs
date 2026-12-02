@@ -29,7 +29,9 @@ pub use corner::{
     CornerDetector, CornerDetectorConfig, CornerDetectorError, CornerDiagnostics, CornerEvent,
     CornerTrigger, PointerSample,
 };
-pub use keyboard::{FocusDirective, FocusStop, keyboard_target_output, next_focus_stop};
+pub use keyboard::{
+    FocusDirective, FocusStop, KeyboardFocus, keyboard_target_output, next_focus_stop,
+};
 pub use motion::{MotionError, PanelMotion};
 pub use panel::{
     ConcealReason, HORIZONTAL_RESIZE_RANGE, PanelConfig, PanelConfigError, PanelEffect, PanelInput,

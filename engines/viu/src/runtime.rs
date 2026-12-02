@@ -41,6 +41,7 @@ struct State {
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
+    focus: BTreeMap<String, edges::KeyboardFocus>,
     contexts: BTreeMap<Key, egui::Context>,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
@@ -72,6 +73,7 @@ impl State {
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
+            focus: BTreeMap::new(),
             contexts: BTreeMap::new(),
             wakes: Vec::new(),
             started: Instant::now(),
@@ -192,20 +194,69 @@ enum Outgoing {
     Checkpoint(tokio::sync::oneshot::Sender<()>),
     Fire(String, String, Value),
     Register(String, String),
+    #[cfg(test)]
     Mode(String, String, String),
     Presented(String, String, u64),
     Frame(String, u32),
+    Keyboard(String, String, bool),
+    Hold(String, String, bool),
+}
+#[derive(Default, PartialEq)]
+enum Autofocus {
+    #[default]
+    Fresh,
+    Ready,
+    Requested,
+    Done,
 }
 struct Program {
     edge: String,
     state: Shared,
     send: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    views: BTreeMap<String, (String, SceneUi, u64)>,
+    views: BTreeMap<String, (String, SceneUi, u64, Autofocus, bool)>,
     last: BTreeMap<String, (String, u64)>,
     cold: bool,
     cold_frame: bool,
 }
+impl Program {
+    fn observe_focus(&mut self, output: &str, focused: bool) {
+        let edge = shell_edge(&self.edge).unwrap();
+        let mut state = self.state.lock().unwrap();
+        let core = state.focus.entry(output.into()).or_default();
+        let changed = if focused {
+            core.observe(Some(edge))
+        } else if core.current() == Some(edge) {
+            core.observe(None)
+        } else {
+            false
+        };
+        if !focused && let Some(view) = self.views.get_mut(output) {
+            view.3 = Autofocus::Done;
+            let _ = self.send.send(Outgoing::Fire(
+                crate::dev_loop::scenes_service(),
+                "scenes.close".into(),
+                json!({"name":view.0,"expected_open":view.0}),
+            ));
+        }
+        let _ = self
+            .send
+            .send(Outgoing::Hold(output.into(), self.edge.clone(), focused));
+        if changed {
+            state.wake();
+        }
+    }
+}
 impl LayerProgram for Program {
+    fn keyboard_focus(&mut self, info: &SurfaceInfo, focused: bool) {
+        self.observe_focus(info.output.as_deref().unwrap_or("default"), focused);
+    }
+    fn keyboard_request(&mut self, info: &SurfaceInfo, acquire: bool) {
+        let _ = self.send.send(Outgoing::Keyboard(
+            info.output.as_deref().unwrap_or("default").into(),
+            self.edge.clone(),
+            acquire,
+        ));
+    }
     fn set_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
         self.state.lock().unwrap().wakes.push(wake);
     }
@@ -256,6 +307,13 @@ impl LayerProgram for Program {
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();
+        let shown = snap.mode != PanelMode::Hidden || snap.transient_revealed;
+        if let Some(view) = self.views.get_mut(output) {
+            if !shown || !view.4 {
+                view.3 = Autofocus::Fresh;
+            }
+            view.4 = shown;
+        }
         let mode_changed = before != snap.mode;
         if model.wake() == PanelWake::Animate {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -266,6 +324,9 @@ impl LayerProgram for Program {
             state.bus_wake.notify_one();
         }
         if !has_content || !snap.mapped {
+            if let Some(view) = self.views.get_mut(output) {
+                view.3 = Autofocus::Fresh;
+            }
             if state
                 .tips
                 .get(output)
@@ -282,7 +343,11 @@ impl LayerProgram for Program {
             _ => (0, 0, -offset, 0),
         };
         LayerPresentation {
-            keyboard_request: None,
+            keyboard_request: state.focus.get(output).and_then(|focus| {
+                focus
+                    .directive()
+                    .keyboard_request(shell_edge(&self.edge).unwrap())
+            }),
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
@@ -299,12 +364,19 @@ impl LayerProgram for Program {
     }
     fn show(&mut self, ui: &mut egui::Ui, info: &SurfaceInfo) {
         let output = info.output.as_deref().unwrap_or("default").to_owned();
-        let (content, look, look_revision) = {
+        let (content, look, look_revision, shown) = {
             let state = self.state.lock().unwrap();
             (
                 state.content(&output, &self.edge),
                 state.look.clone(),
                 state.look_revision,
+                state
+                    .panels
+                    .get(&(output.clone(), self.edge.clone()))
+                    .is_some_and(|panel| {
+                        let snap = panel.snapshot();
+                        snap.mode != PanelMode::Hidden || snap.transient_revealed
+                    }),
             )
         };
         let Some((name, content)) = content else {
@@ -313,12 +385,12 @@ impl LayerProgram for Program {
         let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            (name.clone(), view, 0)
+            (name.clone(), view, 0, Autofocus::Fresh, shown)
         });
         if entry.0 != name {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
-            *entry = (name.clone(), view, 0);
+            *entry = (name.clone(), view, 0, Autofocus::Fresh, shown);
         }
         if entry.1.revision() != content.revision {
             entry.1.update(SceneMessage::Replace(content.clone()));
@@ -330,7 +402,15 @@ impl LayerProgram for Program {
             entry.2 = look_revision;
         }
         let mut messages = Vec::new();
-        entry.1.show(ui, &mut messages);
+        let autofocus =
+            entry.4 && entry.3 != Autofocus::Done && view::autofocus(&content.tree).is_some();
+        if entry.1.show_with_autofocus(ui, &mut messages, autofocus) {
+            if ui.input(|input| input.focused) {
+                entry.3 = Autofocus::Done;
+            } else if entry.3 == Autofocus::Fresh {
+                entry.3 = Autofocus::Ready;
+            }
+        }
         if let Some(error) = self.state.lock().unwrap().errors.get(&name) {
             if crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor")) {
                 let _ = self.send.send(Outgoing::Fire(
@@ -340,6 +420,7 @@ impl LayerProgram for Program {
                 ));
             }
         }
+        let mut focused = None;
         for message in messages {
             if let Some((service, command, body)) = view::event_of(&message) {
                 let _ = self
@@ -347,11 +428,21 @@ impl LayerProgram for Program {
                     .send(Outgoing::Fire(service.into(), command.into(), body));
             }
             if matches!(message, SceneMessage::EscapeEdge) {
-                let _ = self.send.send(Outgoing::Mode(
-                    output.clone(),
-                    self.edge.clone(),
-                    "hidden".into(),
+                let mut state = self.state.lock().unwrap();
+                state.input(&output, &self.edge, PanelInput::Escape);
+                state.focus.entry(output.clone()).or_default().release();
+                entry.3 = Autofocus::Done;
+                let _ = self
+                    .send
+                    .send(Outgoing::Hold(output.clone(), self.edge.clone(), false));
+                let _ = self.send.send(Outgoing::Fire(
+                    crate::dev_loop::scenes_service(),
+                    "scenes.close".into(),
+                    json!({"name":name,"expected_open":name}),
                 ));
+            }
+            if let SceneMessage::EdgeFocus(value) = &message {
+                focused = Some(*value);
             }
             if let SceneMessage::Tooltip(tip) = &message {
                 let mut state = self.state.lock().unwrap();
@@ -365,6 +456,9 @@ impl LayerProgram for Program {
                 state.wake();
             }
             entry.1.update(message);
+        }
+        if let Some(focused) = focused {
+            self.observe_focus(&output, focused);
         }
         self.last.insert(output, (name, content.revision));
     }
@@ -387,6 +481,17 @@ impl LayerProgram for Program {
     }
     fn frame(&mut self, info: &SurfaceInfo, time_ms: u32) {
         let output = info.output.as_deref().unwrap_or("default");
+        if let Some(view) = self.views.get_mut(output)
+            && view.3 == Autofocus::Ready
+        {
+            view.3 = Autofocus::Requested;
+            let mut state = self.state.lock().unwrap();
+            let focus = state.focus.entry(output.into()).or_default();
+            if focus.current() != shell_edge(&self.edge) {
+                focus.request(shell_edge(&self.edge).unwrap());
+            }
+            state.wake();
+        }
         if let Some((name, _)) = self.last.get(output) {
             let _ = self.send.send(Outgoing::Frame(name.clone(), time_ms));
             if !self.cold_frame {
@@ -1043,7 +1148,19 @@ async fn worker_connected(
                     Outgoing::Checkpoint(checkpoint)=>{outgoing_checkpoints.push(checkpoint);}
                     Outgoing::Fire(to,command,body)=>{let _=client.send(&to,&command,body).await;}
                     Outgoing::Register(output,edge)=>{state.lock().unwrap().panel(&output,&edge);reported.remove(&(output,edge));}
+                    #[cfg(test)]
                     Outgoing::Mode(output,edge,mode)=>{if let Some(mode)=PanelMode::parse(&mode) {state.lock().unwrap().input(&output,&edge,PanelInput::SetMode(mode));}}
+                    Outgoing::Hold(output,edge,acquire)=>{
+                        let _=client.send(&comp,"comp.panel.hold",json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"holder":"focus","acquire":acquire})).await;
+                    }
+                    Outgoing::Keyboard(output,edge,acquire)=>{
+                        let reply=client.call(&comp,"comp.panel.focus",json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"generation":client.connection_generation(),"acquire":acquire})).await;
+                        if acquire && reply.is_err() {
+                            let mut shared=state.lock().unwrap();
+                            if let Some(focus)=shared.focus.get_mut(&output) && focus.directive()==edges::FocusDirective::Panel(shell_edge(&edge).unwrap()) {focus.release();}
+                            shared.wake();
+                        }
+                    }
                     Outgoing::Presented(name,_output,revision)=>{state.lock().unwrap().store.set_mounted(&name,Some(Mounted {handle:revision,revision}));}
                     Outgoing::Frame(name,time)=>{
                         let event=state.lock().unwrap().store.frame_event(&name,true,f64::from(time)/1000.0,1.0/60.0);
