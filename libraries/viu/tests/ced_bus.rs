@@ -572,6 +572,7 @@ fn action_inventory_and_execute_share_native_editor_semantics() {
     );
     assert_eq!(rc, 10);
     assert_eq!(bad["reason"], "unknown_param");
+    assert_eq!(bad["message"], "Unknown params key misspelt; accepted keys: tab, buffer, args; put action arguments in params.args");
     let (rc, result) = app.answered("ced.execute", json!({"id":"edit.select_all"}));
     assert_eq!(rc, 0);
     assert_eq!(
