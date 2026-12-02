@@ -47,4 +47,3 @@ fn texts($p)
   end
   return sort(unique($files))
 end
-
