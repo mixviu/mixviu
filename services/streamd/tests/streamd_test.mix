@@ -286,6 +286,46 @@ try
   check("the stream can close now", stream("stream.close", {stream: $s2}).v.state == "closed")
   -- A receipt is the first answer (closing), not the state now (closed).
   check("a receipt survives the restart", stream("stream.close", {stream: $s, id: "close-1"}).v.state == "closing" and stream("stream.status", {stream: $s}).v.state == "closed")
+  check("a closed stream's title cannot be reused while its branch is kept", contains(to_string(stream("stream.new", {title: "Fix the thing!"}).v.message), "already exists"))
+
+  -- A submission whose answer was lost: recorded before buildd was asked,
+  -- then settled from buildd on the next look at the stream.
+  $n6 = stream("stream.new", {title: "Sixth"})
+  $s6 = $n6.v.stream
+  $head6 = trim(git($n6.v.path, ["rev-parse", "HEAD"]).stdout)
+  fn lost_submit($stream, $key, $sha)
+    $req = {repo: "demo", commit: $sha, command: ["cargo", "fmt"], kind: "fmt", job: $key, label: "stream " .. $stream,
+      session: "stream-" .. $stream, owner: "stream-" .. $stream, detach: true}
+    $db6 = sqlopen($tmp .. "/state/streams.db", "rw")
+    sqlexec($db6, "INSERT INTO builds (op, stream, sha, kind, command, submitted, request, accepted) VALUES (?, ?, ?, 'fmt', ?, ?, ?, 0)",
+      [$key, $stream, $sha, json_encode($req.command), time(), json_encode($req)])
+    sqlclose($db6)
+    return $req
+  end
+  -- (a) buildd took it, the answer never came back
+  $reqa = lost_submit($s6, "stream-" .. $s6 .. "-lost-a", $head6)
+  call("buildd", "buildd.submit", $reqa)
+  $st6 = stream("stream.status", {stream: $s6}).v
+  check("a lost answer for a job buildd has is settled as accepted, not resubmitted",
+    $st6.running == 1 and $st6.build.op == $reqa.job and len(filter(keys(call("buildd", "fake.jobs", {}).v.jobs), fn($k) = $k == $reqa.job)) == 1)
+  check("and it blocks a close until it ends", code(stream("stream.close", {stream: $s6}).v) == "BUSY")
+  call("buildd", "fake.finish", {op: $reqa.job})
+  check("its end reaches the stream", saw($s6, "build.done"))
+  -- (b) buildd never got it: the same request is sent again
+  $reqb = lost_submit($s6, "stream-" .. $s6 .. "-lost-b", $head6)
+  $st6b = stream("stream.status", {stream: $s6}).v
+  check("a submission buildd never got is sent again from the record", $st6b.running == 1 and call("buildd", "fake.jobs", {}).v.jobs[$reqb.job] != nil)
+  call("buildd", "fake.finish", {op: $reqb.job})
+  saw($s6, "build.done")
+
+  -- A closing stream whose agent ended without any event: a status (or a
+  -- second close) asks agentd again and finishes the close.
+  $a7 = stream("stream.agent", {stream: $s6})
+  call("agent", "fake.stuck_on_close", {session: $a7.v.session})
+  $c7 = stream("stream.close", {stream: $s6})
+  check("the stream waits for its stuck agent", $c7.v.state == "closing")
+  call("agent", "fake.kill", {session: $a7.v.session})
+  check("a missed agent end is recovered by the next status", stream("stream.status", {stream: $s6}).v.state == "closed" and not exists($n6.v.path))
 finally
   for each $k in keys($pids)
     try

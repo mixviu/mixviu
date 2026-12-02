@@ -47,6 +47,9 @@ check($s.streams.read_ticket!=nil and $s.streams.read_ticket!=$t2,"more means re
 $s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$s.streams.read_ticket,acting:false},reply_of(0,{events:[],next:3,more:false}))
 check($s.streams.read_ticket==nil,"and stops when streamd has no more")
 check($st.badge({state:"closing",build:nil})=="closing","a closing stream says so")
+$q0=len($s.queue);$s.row_key="stream:s-a";$s=$ui.intent($s,{id:"stream-force-close"},{})
+$fc=filter($s.queue,fn($t)=$t.owner=="streams" and $t.command=="stream.close")
+check(len($fc)>=1 and $fc[len($fc)-1].body.force==true,"force close asks streamd with force")
 -- another stream's event only refreshes the list
 $before=$s.streams.seq;$s=$st.topic($s,{stream:"s-b",seq:1,kind:"x"});check($s.streams.seq==$before,"other stream ignored")
 -- projection

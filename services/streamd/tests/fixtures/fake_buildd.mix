@@ -43,7 +43,8 @@ on buildd.submit
     end
   end
   $n = $n + 1
-  $op = "job-" .. to_string($n) .. "-" .. slice(replace(uuid(), "-", ""), 0, 6)
+  -- A caller-chosen job id is used, as buildd does.
+  $op = if type($a.job) == "string" and $jobs[$a.job] == nil then $a.job else "job-" .. to_string($n) .. "-" .. slice(replace(uuid(), "-", ""), 0, 6) end
   $jobs[$op] = {state: "running", command: $a.command, commit: $a.commit, repo: $a.repo, kind: $a.kind, label: $a.label}
   reply(0, {job: $op, position: 1, estimate_s: 1, owner: $a.owner, joined: false})
   if not $hold then timer_once(0.3, $op) end

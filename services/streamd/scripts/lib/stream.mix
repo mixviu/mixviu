@@ -64,7 +64,9 @@ fn check_new($conf, $args)
   if $s == "" then _usage("title has no letters or digits") end
   $r = $conf.repos[$repo]
   $base = $args.base ?? $r.base
-  if type($base) != "string" or not re_match($base, "^[A-Za-z0-9._/-]{1,200}$") or contains($base, "..") then _usage("base must be a plain ref") end
+  -- Every path segment starts with a letter, digit or underscore: a ref that
+  -- reaches git argv can never be read as an option (origin/--prune-tags).
+  if type($base) != "string" or not re_match($base, "^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$") or len($base) > 200 or contains($base, "..") then _usage("base must be a plain ref") end
   return {repo: $repo, title: trim($args.title), slug: $s, base: $base, branch: "ws/" .. $s,
     path: path_join($r.worktree_root, $r.prefix .. $s)}
 end

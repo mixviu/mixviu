@@ -51,6 +51,7 @@ fn project($s)
     stream_build_command:{id:"stream-build-command",kind:"field",label:"Build command",initial:$t.build_command,properties:{placeholder:"cargo check -p <crate>",width:260}},
     stream_build:{id:"stream-build",kind:"button",label:"Build on farm",initial:"",properties:{text:if $building then "Building…" else "Build on farm" end,style:"primary",enabled:$can_build}},
     stream_close:{id:"stream-close",kind:"button",label:"Close",initial:"",properties:{text:"Close stream",style:"secondary",enabled:$open and not $building}},
+    stream_force_close:{id:"stream-force-close",kind:"button",label:"Close, discarding files",initial:"",properties:{text:"Close, discarding uncommitted and ignored files",style:"secondary",enabled:$open and not $building}},
     stream_events:{id:"stream-events",kind:"block-list",label:"Timeline",initial:$blocks,properties:{document:$sel ?? "",stick_to_bottom:true}},
     stream_composer:{id:"stream-composer",kind:"editor",label:"Ask this stream's agent… (Ctrl+Enter sends)",initial:$t.draft,properties:{rows:3,plain:true,enabled:$open and $r.session!=nil,placeholder:"Ask this stream's agent… (Ctrl+Enter sends)",submit_chord:"Ctrl+Enter"}},
     stream_send:{id:"stream-send",kind:"button",label:"Send",initial:"",properties:{text:"Send",style:"primary",enabled:$can_send}}
@@ -72,6 +73,8 @@ fn intent($s,$a,$headers)
     if len($argv)==0 then return $s end
     return $streams.act($s,"build",{stream:$sel,command:$argv})
   elif $a.id=="stream-close" then return $streams.act($s,"close",{stream:$sel})
+  -- Unpushed commits are never discarded: streamd refuses those even forced.
+  elif $a.id=="stream-force-close" then return $streams.act($s,"close",{stream:$sel,force:true})
   elif $a.id=="stream-send" or ($a.id=="stream-composer" and $a.action=="submit") then
     $text=trim($s.streams.draft)
     if $text=="" then return $s end
