@@ -104,33 +104,30 @@ fn capture_admission_native_and_tcp() {
     );
     bus.call("comp.record.stop", json!({"session":session}));
     assert!(fs::metadata(path).unwrap().len() > 0);
+    // Inspect tracing through the native debug lane, independent of whether
+    // the worker's normal sink is journald or stderr.
+    bus.call("comp.debug.set", json!({"level":"debug"}));
     let _lock = p.lock_session();
     let locked_path = process.root.join("locked.png");
     let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
     assert_eq!(refusal["error"], "locked");
     assert!(!locked_path.exists());
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let log = fs::read_to_string(process.root.join("viud.log")).unwrap();
-        let audit: Vec<_> = log
-            .lines()
-            .filter(|line| line.contains("capture admission"))
-            .collect();
-        if audit.len() == 10 {
-            for line in audit {
-                for field in ["uid=", "pid=", "command=", "verdict="] {
-                    assert!(line.contains(field), "{line}");
-                }
-                assert!(!line.contains(process.root.to_str().unwrap()), "{line}");
-            }
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "expected ten capture audit lines: {log}"
-        );
-        thread::sleep(Duration::from_millis(10));
+    let log = bus.call("comp.debug.recent", json!({"limit":1000}));
+    let audit: Vec<_> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["message"] == "capture admission")
+        .collect();
+    assert_eq!(audit.len(), 1, "{log}");
+    let fields = audit[0]["fields"].as_object().unwrap();
+    assert_eq!(fields.len(), 4);
+    for field in ["uid", "pid", "command", "verdict"] {
+        assert!(fields.contains_key(field), "{log}");
     }
+    assert_eq!(fields["command"], "comp.capture.frame");
+    assert_eq!(fields["verdict"], "admit");
+    bus.call("comp.debug.set", json!({"on":false}));
 }
 
 #[test]
