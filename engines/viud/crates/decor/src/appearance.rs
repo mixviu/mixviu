@@ -155,6 +155,11 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
         title.weight
     };
     let size_ratio = theme.interface_size_scale();
+    // settingsd seals runtime geometry inputs into each effective context.
+    // Its values view (followed by toolkit) resolves this same authored key.
+    let roundness = snapshot.effective.get(CONTEXT)
+        .and_then(|effective| design::geometry::Roundness::from_name(&effective.roundness))
+        .ok_or_else(|| unsupported("appearance.roundness", "Unknown roundness"))?;
     let family = match title.generic {
         TypographyGeneric::Monospace => DecoFontFamily::Monospace,
         _ if title.family.is_empty() || title.family == "Inter" => DecoFontFamily::SystemUi,
@@ -177,11 +182,6 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             chrome.action_style = theme.style();
             // Use the same geometry token as the toolkit's client frame.
             // The dictionary alone does not contain the session's overlays.
-            // settingsd seals geometry inputs into each effective context.
-            // The toolkit's values follower resolves the same authored key.
-            let roundness = snapshot.effective.get(CONTEXT)
-                .and_then(|effective| design::geometry::Roundness::from_name(&effective.roundness))
-                .expect("accepted desktop roundness");
             chrome.deco.metrics.corner_radius =
                 design::geometry::round(theme.style(), roundness).radius_lg as f32;
             chrome.clip_floating = profile.window.clip_floating;
