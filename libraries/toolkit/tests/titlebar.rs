@@ -96,6 +96,41 @@ fn registry() -> Registry<()> {
     r
 }
 
+#[test]
+fn tab_and_shift_tab_cycle_only_through_content() {
+    for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
+        let registry = registry();
+        let strings = Strings::new(FTL);
+        let mut h = test_harness::configure(Harness::builder())
+            .with_size(egui::vec2(640.0, 240.0))
+            .with_context_setup(move |ctx| {
+                toolkit::install(ctx, &Theme::embedded()
+                    .framed(design::Decorations::Client, design::CaptionSide::Right)
+                    .with_menus(style, design::MenuSide::Left));
+            })
+            .build_ui(move |ui| {
+                titlebar::show(ui, "Demo", Some(Icon::Server), &registry, &(), &strings);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    for index in 0..3 {
+                        ui.add(egui::Button::new(format!("Content {index}")));
+                    }
+                });
+            });
+        h.run();
+        h.get_by_label("Content 0").click();
+        h.run();
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..24 {
+                h.key_press_modifiers(modifiers, egui::Key::Tab);
+                h.run();
+                if let Some(focus) = h.ctx.memory(|m| m.focused()) { seen.insert(focus); }
+            }
+            assert_eq!(seen.len(), 3, "header entered traversal: {style:?}, {modifiers:?}: {seen:?}");
+        }
+    }
+}
+
 fn harness() -> Harness<'static> {
     let registry = registry();
     let strings = Strings::new(FTL);

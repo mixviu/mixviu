@@ -110,6 +110,21 @@ pub fn show<T: AsRef<str>>(
         });
     }
     let text = options.get(*selected).map_or("", AsRef::as_ref);
+    if !crate::titlebar::sense(ui, egui::Sense::click()).is_focusable() {
+        let response = ui.add_sized(
+            [width.unwrap_or(ui.spacing().combo_width), ui.spacing().interact_size.y],
+            egui::Button::new(format!("{text} ▾")).sense(egui::Sense::CLICK),
+        );
+        egui::Popup::menu(&response).show(|ui| {
+            for (index, option) in options.iter().enumerate() {
+                if ui.add(egui::Button::new(option.as_ref()).selected(index == *selected).sense(egui::Sense::CLICK)).clicked() {
+                    *selected = index;
+                    ui.close();
+                }
+            }
+        });
+        return response;
+    }
     let mut combo = ComboBox::from_id_salt(id_salt)
         .selected_text(WidgetText::from(text))
         .height(crate::chrome::Chrome::of(ui.ctx()).style.combo_list_height as f32)
