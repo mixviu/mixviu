@@ -8,6 +8,9 @@ mod bus;
 mod process;
 #[path = "support/seats.rs"]
 mod seats;
+#[path = "support/pattern.rs"]
+#[allow(dead_code)]
+mod pattern;
 
 use bus::{Bus, binary};
 use comp_model::catalogue::{FOCUS_TOPIC_SUFFIX, topic_name};
@@ -126,6 +129,68 @@ fn window(bus: &Bus, service: &str, app: &str) -> Value {
 
 fn target(row: &Value) -> Value {
     json!({"id":row["id"],"generation":row["generation"]})
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
+    let bus = Bus::start("pointer-off-popup");
+    let mut process = process::spawn(1, None, "pointer-off-popup", Some(&bus.url));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let stream = loop {
+        if let Ok(stream) = std::os::unix::net::UnixStream::connect(
+            process.root.join("wayland-headless-test"),
+        ) {
+            break stream;
+        }
+        process.assert_running();
+        assert!(Instant::now() < deadline, "Wayland socket timeout");
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut app = pattern::Pattern::named(stream, "pointer-off-popup", false);
+    app.wait_callback(0);
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "pointer-off-popup");
+    bus.call(SERVICE, "comp.input.key", json!({"window":target(&row),"key":"a","action":"press"}));
+    bus.call(SERVICE, "comp.input.pointer.move", json!({"window":target(&row),"x":40,"y":50}));
+    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.state.pointer_buttons == 0 {
+        app.pump();
+        assert!(Instant::now() < deadline, "press not delivered");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let (surface, popup) = app.popup(true);
+    let seats = || bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    let before = seats();
+    assert!(!before["agent"]["keyboard_focus"].is_null(), "{before}");
+    assert_ne!(before["agent"]["keyboard_focus"]["id"], row["id"], "popup must hold keyboard grab");
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.state.popup_done == 0 || app.state.keyboard_focus.as_ref() != Some(&app.surface) {
+        app.pump();
+        assert!(Instant::now() < deadline, "popup_done or parent keyboard enter missing");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let after = seats();
+    assert!(after["agent"]["pointer"].is_null(), "{after}");
+    assert!(after["agent"]["pointer_focus"].is_null(), "{after}");
+    assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"], "{after}");
+    // Untargeted typing must reach the parent, without a focus-repair command.
+    let keys = app.state.keys;
+    bus.call(SERVICE, "comp.input.key", json!({"key":"b"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.state.keys < keys + 2 {
+        app.pump();
+        assert!(Instant::now() < deadline, "parent keyboard stranded");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.state.keyboard_focus.as_ref(), Some(&app.surface));
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    bus.call(SERVICE, "comp.input.key", json!({"key":"a","action":"release"}));
+    popup.destroy();
+    surface.destroy();
+    app.pump();
 }
 
 #[test]

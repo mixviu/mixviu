@@ -158,6 +158,9 @@ pub fn clear_agent(lp: &mut Loop) {
 
 /// Release only the agent pointer. Keyboard focus, keys and run ownership survive.
 pub fn pointer_off(lp: &mut Loop) {
+    // Popup grabs need protocol dismissal before removing their pointer and
+    // keyboard halves. Agent-seat DnD is refused by can_start_drag.
+    dismiss_agent_popups(lp);
     let time = now_ms(lp);
     if let Some(pointer) = agent_pointer(lp)
         && (lp.inner.comp.injection.agent_pointer.is_some()
@@ -1543,9 +1546,9 @@ fn release_injected(lp: &mut Loop, seat: SeatKind) {
 
 /// End the agent seat's popup grab and dismiss its popups.
 fn dismiss_agent_popups(lp: &mut Loop) {
-    if let Some(mut grab) = lp.state.agent_popup_grab.take() {
-        grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
-    }
+    let root = lp.state.agent_popup_grab.take().and_then(|mut grab| {
+        grab.ungrab(smithay::desktop::PopupUngrabStrategy::All)
+    });
     let Some(agent) = lp.state.seat.agent.clone() else {
         return;
     };
@@ -1555,6 +1558,9 @@ fn dismiss_agent_popups(lp: &mut Loop) {
             .unwrap_or(false)
     {
         keyboard.unset_grab(&mut lp.state);
+        // PopupKeyboardGrab::unset does not restore focus. Match Smithay's
+        // normal popup dismissal, returning it to the parent without keys up.
+        keyboard.set_focus(&mut lp.state, root, SERIAL_COUNTER.next_serial());
     }
     if let Some(pointer) = agent.get_pointer()
         && pointer
