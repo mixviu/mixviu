@@ -6,7 +6,7 @@
       "commands": [
         {
           "args": [],
-          "description": "HELP",
+          "description": "List calculator Bus commands and their arguments",
           "name": "HELP",
           "read_only": true
         },

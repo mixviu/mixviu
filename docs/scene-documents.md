@@ -313,7 +313,7 @@ expression; `=` alone is an empty expression error. `=foo` and a leading
 space before `=` are literals. A bare `=` is also a literal (for an equals
 key label); `= ` still refuses as an empty expression.
 `== text` escapes the literal `= text`.
-(`libraries/scene/src/bindings.rs:151`.)
+(`libraries/scene/src/bindings.rs`.)
 `children`, `row`, `widget` cannot bind. Only `$model` and template-only
 `$item` roots are allowed. There is no `$src`, `$instance`, sources declaration
 or structural `repeat`. The nineteen-family schema has no repeater.
