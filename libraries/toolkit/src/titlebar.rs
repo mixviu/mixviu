@@ -223,14 +223,35 @@ pub fn show_with<S>(
     strings: &Strings,
     controls: &mut [Control<'_>],
 ) -> Vec<(&'static str, Origin)> {
-    window_menu::show(ui);
+    let mut fired = Vec::new();
+    let mut entries = Vec::new();
+    for (index, control) in controls.iter().enumerate() {
+        match control {
+            Control::Icon { command, .. } | Control::Link { command, .. } => {
+                if let Some(action) = registry.get(command) && registry.enabled(command, state) {
+                    entries.push((crate::action::label_text(strings, action.label), index, None));
+                }
+            }
+            Control::Combo { label, options, .. } => {
+                for (option, text) in options.iter().enumerate() {
+                    entries.push((format!("{label}: {text}"), index, Some(option)));
+                }
+            }
+        }
+    }
+    if let Some(picked) = window_menu::show(ui, &entries.iter().map(|entry| entry.0.clone()).collect::<Vec<_>>())
+        && let Some((_, control, option)) = entries.get(picked) {
+        match &mut controls[*control] {
+            Control::Icon { command, .. } | Control::Link { command, .. } => fired.push((*command, Origin::Ui)),
+            Control::Combo { selected, .. } => { if let Some(option) = option { **selected = *option; } }
+        }
+    }
     crate::menu::anchored_keyboard(ui.ctx());
     crate::macros::keyboard(ui.ctx());
     let chrome = Chrome::of(ui.ctx());
     let (p, m) = (chrome.palette, chrome.metrics);
     let server = chrome.decorations == Decorations::Server;
     request_decorations(ui.ctx(), server);
-    let mut fired = Vec::new();
     let height = if server
         && controls.is_empty()
         && crate::menu::effective(ui.ctx()) == design::MenuStyle::Titlebar
@@ -244,7 +265,7 @@ pub fn show_with<S>(
         .show_separator_line(!seamless_of(ui.ctx()))
         .frame(Frame::new().fill(p.chrome));
     panel.show(ui, |ui| {
-        header_scope(ui.ctx(), true);
+        header_scope(ui.ctx(), !server);
         use design::title_band::{Alignment, Group};
 
         let bar = ui.max_rect();

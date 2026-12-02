@@ -9,6 +9,7 @@ struct State {
     selected: usize,
     previous: Option<Id>,
     activate: bool,
+    count: usize,
 }
 
 fn id(ctx: &Context) -> Id {
@@ -80,8 +81,8 @@ fn keyboard(ctx: &Context) {
                 ..
             } if modifiers.is_none() => {
                 match key {
-                    Key::ArrowDown | Key::ArrowRight => state.selected = (state.selected + 1) % 4,
-                    Key::ArrowUp | Key::ArrowLeft => state.selected = (state.selected + 3) % 4,
+                    Key::ArrowDown | Key::ArrowRight => state.selected = (state.selected + 1) % state.count.max(4),
+                    Key::ArrowUp | Key::ArrowLeft => state.selected = (state.selected + state.count.max(4) - 1) % state.count.max(4),
                     Key::Enter | Key::Space => state.activate = true,
                     Key::Escape => restore(ctx, &mut state),
                     _ => {}
@@ -99,17 +100,19 @@ fn keyboard(ctx: &Context) {
     ctx.data_mut(|d| d.insert_temp(key, state));
 }
 
-pub(super) fn show(ui: &mut Ui) {
+pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
     let ctx = ui.ctx().clone();
     let key = id(&ctx);
     let mut state = ctx
         .data(|d| d.get_temp::<State>(key))
         .unwrap_or_default();
+    state.count = 4 + extra.len();
     if !state.open {
-        return;
+        ctx.data_mut(|d| d.insert_temp(key, state));
+        return None;
     }
     let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let labels = [
+    let labels: Vec<String> = [
         "window-menu",
         "window-minimize",
         if max {
@@ -118,7 +121,7 @@ pub(super) fn show(ui: &mut Ui) {
             "window-maximize"
         },
         "window-close",
-    ];
+    ].into_iter().map(super::label).chain(extra.iter().cloned()).collect();
     let mut picked = state.activate.then_some(state.selected);
     state.activate = false;
     let area = egui::Area::new(id(&ctx))
@@ -139,7 +142,7 @@ pub(super) fn show(ui: &mut Ui) {
                 );
                 for (index, key) in labels.iter().enumerate() {
                     let response = ui.add(
-                        egui::Button::new(super::label(key))
+                        egui::Button::new(key)
                             .selected(index == state.selected)
                             .sense(Sense::CLICK),
                     );
@@ -167,17 +170,18 @@ pub(super) fn show(ui: &mut Ui) {
             1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
             2 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!max)),
             3 => ctx.send_viewport_cmd(ViewportCommand::Close),
-            _ => unreachable!(),
+            _ => {},
         }
     }
     ctx.data_mut(|d| d.insert_temp(key, state));
+    picked.filter(|index| *index >= 4).map(|index| index - 4)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn key(key: Key, modifiers: egui::Modifiers) -> Event {
+    fn event_key(key: Key, modifiers: egui::Modifiers) -> Event {
         Event::Key {
             key,
             physical_key: Some(key),
@@ -204,7 +208,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    show(ui);
+                    show(ui, &[]);
                     ui.interact(
                         egui::Rect::from_min_size(egui::pos2(10.0, 100.0), egui::vec2(100.0, 30.0)),
                         content,
@@ -222,17 +226,17 @@ mod tests {
             egui::Modifiers::MAC_CMD,
             egui::Modifiers::COMMAND,
         ] {
-            let _ = pass(vec![key(Key::Space, egui::Modifiers::ALT | extra)]);
+            let _ = pass(vec![event_key(Key::Space, egui::Modifiers::ALT | extra)]);
             assert!(!ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         }
         let _ = pass(vec![
-            key(Key::Space, egui::Modifiers::ALT),
+            event_key(Key::Space, egui::Modifiers::ALT),
             Event::Text(" ".into()),
         ]);
         assert!(ctx.input(|i| i.events.is_empty()));
         assert!(ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         assert_eq!(ctx.memory(|m| m.focused()), Some(id(&ctx)));
-        let _ = pass(vec![key(Key::Escape, egui::Modifiers::NONE)]);
+        let _ = pass(vec![event_key(Key::Escape, egui::Modifiers::NONE)]);
         assert!(!ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         assert_eq!(ctx.memory(|m| m.focused()), Some(content));
     }
@@ -253,19 +257,19 @@ mod tests {
                 );
                 let _ = ctx.run_ui(
                     egui::RawInput {
-                        events: vec![key(Key::Space, egui::Modifiers::ALT)],
+                        events: vec![event_key(Key::Space, egui::Modifiers::ALT)],
                         ..Default::default()
                     },
-                    show,
+                    |ui| { show(ui, &[]); },
                 );
-                let mut events = vec![key(Key::ArrowDown, egui::Modifiers::NONE); steps];
-                events.push(key(activation, egui::Modifiers::NONE));
+                let mut events = vec![event_key(Key::ArrowDown, egui::Modifiers::NONE); steps];
+                events.push(event_key(activation, egui::Modifiers::NONE));
                 let out = ctx.run_ui(
                     egui::RawInput {
                         events,
                         ..Default::default()
                     },
-                    show,
+                    |ui| { show(ui, &[]); },
                 );
                 assert!(
                     out.viewport_output[&egui::ViewportId::ROOT]
