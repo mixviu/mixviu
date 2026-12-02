@@ -596,6 +596,8 @@ impl Painter {
         }
 
         let offscreen = window.is_none();
+        let mask_key = egui::Id::unique(("egui-wgpu.window-mask", viewport_id));
+        let self_mask = self.context.data_mut(|data| data.remove_temp::<bool>(mask_key)).unwrap_or(true);
         let frame_key = egui::Id::unique(("egui-wgpu.window-frame", viewport_id));
         let frame = self
             .context
@@ -871,6 +873,7 @@ impl Painter {
                     &target_view,
                     size,
                     (request.0, request.1, request.2),
+                    self_mask,
                 );
             }
 

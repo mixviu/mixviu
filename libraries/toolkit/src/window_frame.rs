@@ -38,8 +38,7 @@ pub(crate) fn install(ctx: &Context) {
 }
 
 pub(crate) fn rounded(ctx: &Context) -> bool {
-    !compositor_owns(ctx)
-        && crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client
+    crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client
         && ctx.input(|i| {
             !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
         })
@@ -77,6 +76,8 @@ impl Plugin for WindowFrame {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(i.focused));
         let scale = ctx.input(|i| i.viewport().native_pixels_per_point.unwrap_or(1.0));
         let active = rounded(ctx);
+        let self_mask = !compositor_owns(ctx);
+        ctx.data_mut(|d| d.insert_temp(Id::unique(("egui-wgpu.window-mask", viewport)), self_mask));
         let client = chrome.decorations == design::Decorations::Client
             && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let key = Id::unique(("egui-wgpu.window-frame", viewport));
@@ -118,7 +119,8 @@ mod tests {
         assert!(rounded(&ctx)); // Other compositors have no viud report.
         for clipped in [true, false, true, false] {
             ctx.data_mut(|d| d.insert_temp(owner, clipped));
-            assert_eq!(rounded(&ctx), !clipped);
+            assert_eq!(!compositor_owns(&ctx), !clipped);
+            assert!(rounded(&ctx), "border geometry must stay rounded");
         }
     }
     #[test]
