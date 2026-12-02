@@ -20,6 +20,10 @@ fn verify($root, $tmp, $parser)
     if ($host.surface ?? "window") == "window" then push($expected_apps, split($f, "/")[1]) end
   end
   $entry_apps = map($files, fn($f) = split($f, "/")[1])
+  -- Absolute floor: the roster and the entries both come from `git ls-files
+  -- apps`, so a dropped app directory shrinks both together. Raise or lower
+  -- this deliberately when adding or removing a window app (12 on 2026-12-02).
+  check(len($expected_apps) >= 12, "window-app roster shrank below the floor of 12: " .. to_string($expected_apps))
   check(len($expected_apps) > 0 and deep_eq(sort($entry_apps), sort($expected_apps)),
     "desktop entry roster differs from window contracts: expected " .. to_string($expected_apps) .. ", found " .. to_string($entry_apps))
   -- Exercise the actual bundle launcher section, without fonts, wallpapers or
