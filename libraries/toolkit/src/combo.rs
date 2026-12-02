@@ -111,13 +111,20 @@ pub fn show<T: AsRef<str>>(
     }
     let text = options.get(*selected).map_or("", AsRef::as_ref);
     if !crate::titlebar::sense(ui, egui::Sense::click()).is_focusable() {
-        let response = ui.add_sized(
-            [
-                width.unwrap_or(ui.spacing().combo_width),
-                ui.spacing().interact_size.y,
-            ],
-            egui::Button::new(format!("{text} ▾")).sense(egui::Sense::CLICK),
-        );
+        use egui::AtomExt as _;
+        // Keep the native combo's atom layout and vector icon. Only its
+        // interaction sense differs in the CSD header.
+        let classes = egui::class::Classes::default().with_class(ComboBox::CLASS);
+        let style: egui::widget_style::ButtonStyle = ui.widget_style(button, &classes);
+        let visuals = ui.ctx().read_response(button).map_or(ui.visuals().widgets.inactive, |r| *ui.style().interact(&r));
+        let icon = egui::Atom::paint(egui::Vec2::splat(ui.spacing().icon_width), move |ui, args| {
+            chevron(ui, args.rect.expand(visuals.expansion), &visuals, false);
+        }).atom_grow(true).atom_align(egui::Align2::RIGHT_CENTER);
+        let response = style.atom_layout.apply(
+            egui::WidgetAtom::new((text, icon)).id(button).sense(egui::Sense::CLICK)
+                .fallback_font(egui::TextStyle::Button).wrap_mode(Some(egui::TextWrapMode::Truncate)),
+        ).min_size(egui::vec2(width.unwrap_or(ui.spacing().combo_width), 0.0)).show(ui).response;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), text));
         egui::Popup::menu(&response).show(|ui| {
             for (index, option) in options.iter().enumerate() {
                 if ui
