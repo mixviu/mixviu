@@ -159,7 +159,12 @@ pub fn clear_agent(lp: &mut Loop) {
 /// Release only the agent pointer. Keyboard focus, keys and run ownership survive.
 pub fn pointer_off(lp: &mut Loop) {
     let time = now_ms(lp);
-    if let Some(pointer) = agent_pointer(lp) {
+    if let Some(pointer) = agent_pointer(lp)
+        && (lp.inner.comp.injection.agent_pointer.is_some()
+            || pointer.current_focus().is_some()
+            || !pointer.current_pressed().is_empty()
+            || pointer.is_grabbed())
+    {
         pointer.unset_grab_without_focus_restore(&mut lp.state, SERIAL_COUNTER.next_serial(), time);
         for button in pointer.current_pressed() {
             pointer.button(

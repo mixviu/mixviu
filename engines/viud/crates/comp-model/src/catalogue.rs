@@ -199,7 +199,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.workspace.rename",
 ];
 
-/// The 5 single-step input commands (also the only commands a sequence step may
+/// The 6 single-step input commands (also the only commands a sequence step may
 /// name).
 pub const INPUT_COMMANDS: &[&str] = &[
     "comp.input.pointer.off",
@@ -218,7 +218,7 @@ pub fn actions() -> serde_json::Value {
         "id": name,
         "label": name,
         "enabled": true,
-        "class": if read_only(name) { "query" } else if INPUT_COMMANDS.contains(&name) { "input" } else { "intent" },
+        "class": if read_only(name) { "query" } else if command_class(name) == Some(CommandClass::Input) { "input" } else { "intent" },
         "schema": if name == "comp.input.pointer.off" {
             serde_json::to_value(schemars::schema_for!(crate::request::PointerOffArgs)).expect("JSON schema")
         } else { serde_json::Value::Null }

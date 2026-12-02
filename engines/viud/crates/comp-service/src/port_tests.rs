@@ -18,16 +18,30 @@ async fn pointer_off_is_discoverable_with_its_derived_schema() {
     let permits = Arc::new(Semaphore::new(PORT_QUEUE_CAPACITY));
     let (sender, mut replies) = tokio_mpsc::channel(2);
     let timeouts = Arc::new(AtomicU64::new(0));
-    handle_incoming(&ingress, &mut responders, &permits, &sender, &timeouts,
-        "comp-nested", command("comp.actions", 1));
+    handle_incoming(
+        &ingress,
+        &mut responders,
+        &permits,
+        &sender,
+        &timeouts,
+        "comp-nested",
+        command("comp.actions", 1),
+    );
     let reply = replies.recv().await.unwrap();
     assert_eq!(reply.rc, 0);
     let body: Value = serde_json::from_str(&reply.body).unwrap();
-    let off = body["actions"].as_array().unwrap().iter()
-        .find(|row| row["id"] == "comp.input.pointer.off").unwrap();
+    let off = body["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "comp.input.pointer.off")
+        .unwrap();
     assert_eq!(off["class"], "input");
     assert_eq!(off["schema"]["additionalProperties"], false);
-    assert!(source.try_recv().is_err(), "discovery must not inject input");
+    assert!(
+        source.try_recv().is_err(),
+        "discovery must not inject input"
+    );
 }
 
 #[tokio::test]
