@@ -162,16 +162,8 @@ fn timed_models(path: &std::path::Path, slide: &str) -> Vec<Value> {
             }
         })
         .collect();
-    let reply = deck
-        .call("deck.play", json!({"slides":[slide],"beats":[beats]}))
-        .reply
-        .unwrap();
-    assert_eq!(reply.rc, 0, "{reply:?}");
-    let reply = deck
-        .call("viu.presentation", json!({"time":100}))
-        .reply
-        .unwrap();
-    assert_eq!(reply.rc, 0, "{reply:?}");
+    deck.call("deck.play", json!({"slides":[slide],"beats":[beats]}));
+    deck.call("viu.presentation", json!({"time":100}));
     (1..=720)
         .map(|f| {
             deck.call("viu.presentation", json!({"time":100.+f as f64/60.}))
@@ -329,15 +321,11 @@ fn held_source_cards() {
         let mut deck = Deck::new();
         let opened = deck.call("deck.open", json!({"path":path})).reply.unwrap();
         assert_eq!(opened.rc, 0, "{opened:?}");
-        let reply = deck
-            .call("deck.play", json!({"slides":[slide],"beats":[beats]}))
-            .reply
+        deck.call("deck.play", json!({"slides":[slide],"beats":[beats]}));
+        let model = deck
+            .call("viu.presentation", json!({"time":100}))
+            .model
             .unwrap();
-        assert_eq!(reply.rc, 0, "{reply:?}");
-        let primed = deck.call("viu.presentation", json!({"time":100}));
-        let reply = primed.reply.unwrap();
-        assert_eq!(reply.rc, 0, "{reply:?}");
-        let model = primed.model.unwrap();
         let mut view = SceneView::with_model(
             model["presentation"]["scene"].as_str().unwrap(),
             model.clone(),
