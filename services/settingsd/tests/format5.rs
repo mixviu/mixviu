@@ -586,8 +586,9 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
         let (parent, child) = std::os::unix::net::UnixStream::pair().unwrap();
         let child_fd = child.as_raw_fd();
         // Model another test's Command::spawn paused between fork and exec.
-        // Only async-signal-safe libc calls are allowed in the child. poll's
-        // deadline also bounds the child if the parent panics.
+        // Keep the child to direct libc calls, with no Rust allocation or locks.
+        // On Linux, poll's deadline bounds it if the parent panics; poll is not
+        // guaranteed async-signal-safe by POSIX.
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0, "fork: {}", std::io::Error::last_os_error());
         if pid == 0 {
@@ -597,7 +598,7 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                libc::poll(&mut fd, 1, 10_000);
+                libc::poll(&mut fd, 1, 60_000);
                 libc::_exit(0);
             }
         }
@@ -605,7 +606,9 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
         drop(store);
         let reopened = Store::open(dir.path(), &binding());
         // Reap before asserting, including when the unfixed open fails.
-        std::io::Write::write_all(&mut &parent, &[1]).unwrap();
+        // This write only wakes the child. A slow open under worker load may
+        // outlast even its panic-safety deadline, leaving no reader to wake.
+        let wake = std::io::Write::write_all(&mut &parent, &[1]);
         let mut status = 0;
         loop {
             let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
@@ -618,6 +621,9 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
             );
         }
         assert_eq!(status, 0);
+        if let Err(error) = wake {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
         let (store, _) =
             reopened.expect("drop must unlock even while a child holds the inherited fd");
         assert!(Store::open(dir.path(), &binding()).is_err());
