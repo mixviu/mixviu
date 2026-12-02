@@ -30,8 +30,18 @@ fn _error($id, $code, $message) return {jsonrpc: "2.0", id: $id, error: {code: $
 fn _update($st, $u) return {jsonrpc: "2.0", method: "session/update", params: {sessionId: $st.thread, update: $u}} end
 fn _line($v) return json_encode($v) .. "\n" end
 
+-- nil when the mode is unknown: an unknown mode is refused, never widened
+-- to auto. No mode at all means auto.
 fn mode_settings($mode)
-  return $MODES[$mode ?? "auto"] ?? $MODES.auto
+  return $MODES[$mode ?? "auto"]
+end
+
+fn known_mode($mode)
+  return $MODES[$mode] != nil
+end
+
+fn _unknown_mode($st, $id)
+  return {state: $st, lines: [], inject: [_error($id, -32602, "unknown codex mode " .. to_string($st.mode) .. "; one of " .. join(sort(keys($MODES)), ", "))]}
 end
 
 fn argv($c, $resume)
@@ -88,9 +98,11 @@ fn egress($st, $f)
     $c = _call($st, "initialize", {clientInfo: {name: "mixviu-agentd", version: "0.1.0"}}, $id, "initialize")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == "session/new" then
+    if mode_settings($st.mode) == nil then return _unknown_mode($st, $id) end
     $c = _call($st, "thread/start", _thread_params($st, $p), $id, "new")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == "session/resume" then
+    if mode_settings($st.mode) == nil then return _unknown_mode($st, $id) end
     $params = merge(_thread_params($st, $p), {threadId: $p.sessionId})
     $c = _call($st, "thread/resume", $params, $id, "resume")
     return {state: $c.state, lines: [$c.line], inject: []}

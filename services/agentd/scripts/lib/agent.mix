@@ -31,6 +31,8 @@ end
 --   env?: {K: V}, mode?: string, close_on_done?: bool}}, max_live?, log_keep_days?}.
 --   close_on_done is listed only; its behaviour comes later. Returns the normalised conf
 --   or raises USAGE.
+$CODEX = require("driver_codex.mix")
+
 fn check_conf($conf)
   if type($conf) != "map" or type($conf.agents) != "map" then _usage("conf needs an agents map") end
   $out = {agents: {}, max_live: $conf.max_live ?? 4, log_keep_days: $conf.log_keep_days ?? 30}
@@ -66,6 +68,9 @@ fn check_conf($conf)
     -- app-server), translated to ACP at the pipe by lib/driver_<name>.mix.
     $driver = $a.driver ?? "acp"
     if not contains(["acp", "claude", "codex"], $driver) then _usage("agent " .. $name .. " driver must be acp, claude or codex") end
+    if $driver == "codex" and $a.mode != nil and not $CODEX.known_mode($a.mode) then
+      _usage("agent " .. $name .. " mode " .. to_string($a.mode) .. " is not a codex mode (read-only, auto, full-access)")
+    end
     $out.agents[$name] = {argv: $a.argv, roots: $roots, policy: $policy, permission_timeout_s: $timeout, env: $env,
       mode: $a.mode, close_on_done: $a.close_on_done ?? false, driver: $driver}
   end

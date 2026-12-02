@@ -212,6 +212,16 @@ try
   end
   check("codex: and back to read-only takes the write access away", $back)
   sleep(0.3)
+  -- An unknown mode asked for at start is refused before any thread, and a
+  -- prompt queued behind it never runs.
+  $bad = agent("agent.session.new", {agent: "codex", cwd: $tmp .. "/ws", mode: "plan"})
+  agent("agent.session.prompt", {session: $bad.v.session, content: "SANDBOX"})
+  check("codex: an unknown requested mode ends the session", saw("ended " .. $bad.v.session, ""))
+  $bad_err = filter(agent("agent.session.read", {session: $bad.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
+  check("codex: with an error naming the mode", len($bad_err) == 1 and contains(json_encode($bad_err[0].error), "plan"))
+  sleep(0.5)
+  check("codex: and its queued prompt never ran",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $bad.v.session .. " ") and (contains($l, "sandbox:") or contains($l, " stop ")))) == 0)
   agent("agent.session.prompt", {session: $sx, content: "FAIL"})
   check("codex: a failed turn is an error event", saw("updated " .. $sx .. " ", " error "))
   sleep(0.3)
