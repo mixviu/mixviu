@@ -19,7 +19,9 @@
 //! draws into (the nested window's flipped surface, a KMS buffer, an offscreen
 //! screencopy texture).
 
-use smithay::backend::renderer::element::{Element, Id, WeakId, Kind, RenderElement, UnderlyingStorage};
+use smithay::backend::renderer::element::{
+    Element, Id, Kind, RenderElement, UnderlyingStorage, WeakId,
+};
 use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::backend::renderer::{ImportAll, ImportMem, Renderer};
@@ -284,12 +286,17 @@ impl<E: Element> Element for Clipped<E> {
             return DamageSet::default();
         }
         let previous = COMMITS.with_borrow(|histories| {
-            histories.entries.get(&self.id().downgrade())?.iter()
-                .find(|entry| Some(entry.stamp) == commit).copied()
+            histories
+                .entries
+                .get(&self.id().downgrade())?
+                .iter()
+                .find(|entry| Some(entry.stamp) == commit)
+                .copied()
         });
         match previous {
-            Some(previous) if previous.composition == current.composition =>
-                self.inner.damage_since(scale, Some(previous.buffer)),
+            Some(previous) if previous.composition == current.composition => {
+                self.inner.damage_since(scale, Some(previous.buffer))
+            }
             _ => DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)]),
         }
     }
@@ -326,21 +333,35 @@ impl<E: Element> Clipped<E> {
             if !histories.entries.contains_key(&id) {
                 histories.entries.retain(|id, _| id.upgrade().is_some());
                 if histories.entries.len() >= 1024 {
-                    let oldest = histories.entries.iter()
+                    let oldest = histories
+                        .entries
+                        .iter()
                         .min_by_key(|(_, history)| history.back().map(|entry| entry.stamp))
-                        .map(|(id, _)| id.clone()).unwrap();
+                        .map(|(id, _)| id.clone())
+                        .unwrap();
                     histories.entries.remove(&oldest);
                 }
             }
-            if let Some(last) = histories.entries.get(&id).and_then(|history| history.back())
-                && last.buffer == buffer && last.composition == composition {
+            if let Some(last) = histories
+                .entries
+                .get(&id)
+                .and_then(|history| history.back())
+                && last.buffer == buffer
+                && last.composition == composition
+            {
                 return *last;
             }
             histories.next.increment();
-            let entry = Commit { stamp: histories.next, buffer, composition };
+            let entry = Commit {
+                stamp: histories.next,
+                buffer,
+                composition,
+            };
             let history = histories.entries.entry(id).or_default();
             history.push_back(entry);
-            if history.len() > 64 { history.pop_front(); }
+            if history.len() > 64 {
+                history.pop_front();
+            }
             entry
         })
     }
@@ -400,34 +421,65 @@ mod tests {
 
     #[test]
     fn buffer_damage_stays_local_but_composition_damage_is_full() {
-        struct Client { id: Id, buffer: CommitCounter, alpha: f32 }
+        struct Client {
+            id: Id,
+            buffer: CommitCounter,
+            alpha: f32,
+        }
         impl Element for Client {
-            fn id(&self) -> &Id { &self.id }
-            fn current_commit(&self) -> CommitCounter { self.buffer }
-            fn src(&self) -> Rectangle<f64, Buffer> { Rectangle::from_size((200.0, 160.0).into()) }
+            fn id(&self) -> &Id {
+                &self.id
+            }
+            fn current_commit(&self) -> CommitCounter {
+                self.buffer
+            }
+            fn src(&self) -> Rectangle<f64, Buffer> {
+                Rectangle::from_size((200.0, 160.0).into())
+            }
             fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
                 Rectangle::new((100, 50).into(), (200, 160).into())
             }
-            fn alpha(&self) -> f32 { self.alpha }
-            fn damage_since(&self, _: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
-                if commit == Some(self.buffer) { DamageSet::default() }
-                else { DamageSet::from_slice(&[Rectangle::new((20, 30).into(), (4, 5).into())]) }
+            fn alpha(&self) -> f32 {
+                self.alpha
+            }
+            fn damage_since(
+                &self,
+                _: Scale<f64>,
+                commit: Option<CommitCounter>,
+            ) -> DamageSet<i32, Physical> {
+                if commit == Some(self.buffer) {
+                    DamageSet::default()
+                } else {
+                    DamageSet::from_slice(&[Rectangle::new((20, 30).into(), (4, 5).into())])
+                }
             }
         }
         let scale = Scale::from(1.0);
-        let inner = Client { id: Id::new(), buffer: CommitCounter::default(), alpha: 1.0 };
+        let inner = Client {
+            id: Id::new(),
+            buffer: CommitCounter::default(),
+            alpha: 1.0,
+        };
         let rect = inner.geometry(scale);
         let mut clipped = Clipped::new(inner, None, Clip { rect, radius: 12.0 });
         let before = clipped.current_commit();
         clipped.inner.buffer.increment();
-        assert_eq!(clipped.damage_since(scale, Some(before)).as_ref(),
-            &[Rectangle::new((20, 30).into(), (4, 5).into())]);
+        assert_eq!(
+            clipped.damage_since(scale, Some(before)).as_ref(),
+            &[Rectangle::new((20, 30).into(), (4, 5).into())]
+        );
         let before = clipped.current_commit();
         clipped.set_rescale(0.5001, (0, 0).into());
-        assert_eq!(clipped.damage_since(scale, Some(before)).as_ref(), &[Rectangle::from_size(rect.size)]);
+        assert_eq!(
+            clipped.damage_since(scale, Some(before)).as_ref(),
+            &[Rectangle::from_size(rect.size)]
+        );
         let before = clipped.current_commit();
         clipped.inner.alpha = 0.5;
-        assert_eq!(clipped.damage_since(scale, Some(before)).as_ref(), &[Rectangle::from_size(rect.size)]);
+        assert_eq!(
+            clipped.damage_since(scale, Some(before)).as_ref(),
+            &[Rectangle::from_size(rect.size)]
+        );
     }
 
     #[test]
