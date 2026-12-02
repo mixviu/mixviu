@@ -29,6 +29,11 @@ check(not allowed(["unknown/file.mix"], "settingsd"), "unknown outside path must
 check(allowed(["README.md", "unknown/notes.md"], "settingsd"), "Markdown exemption changed")
 check(not allowed(["docs/mix/foo.md"], "mix"), "mapped Markdown must touch mix")
 check(not allowed(["docs/mix/foo.md"], "mix-shell"), "mapped Markdown must touch mix-shell")
+check(not allowed(["provenance/panel-embedded-icons.md"], "viu"), "panel provenance must touch viu")
+check(not allowed(["docs/ui-drive-contract.md"], "toolkit"), "drive contract must touch toolkit")
+check(not allowed(["docs/portald/README.md"], "portald"), "portal contract must touch portald")
+check(not allowed(["docs/mix/errors.md"], "lib-mix"), "errors manual must touch lib-mix")
+check(allowed(["docs/mix/foo.md"], "lib-mix"), "other man pages must not touch lib-mix")
 check(not allowed(["apps/osd/panel.mix"], "lib-viu") and not allowed(["apps/osd/panel.mix"], "headless"), "overlapping entries must both apply")
 check(not allowed(["etc/env.conf.mix"], "paths") and not allowed(["etc/env.conf.mix"], "mix-mcp"), "exact file consumers must both apply")
 check(not allowed(["etc/env.conf.mix.bak"], "settingsd"), "file entries must not match suffixes")
@@ -45,4 +50,4 @@ catch $message
   $rejected = contains($message, "apps/") and contains($message, "lib-viuu")
 end
 check($rejected, "misspelt package must fail with its entry named")
-print("retry scope: PASS (16 policy assertions; real workspace names; misspelling rejected)")
+print("retry scope: PASS (21 policy assertions; real workspace names; misspelling rejected)")

@@ -19,6 +19,10 @@
     {prefix: "share/layout/templates.mx", packages: ["settings"], evidence: ["libraries/settings/tests/seat_unit.rs:27"]},
     {prefix: "etc/env.conf.mix", packages: ["paths", "mix-mcp"], evidence: ["libraries/paths/src/env_tests.rs:44", "services/mix-mcp/tests/empty_session.rs:8"]},
     {prefix: "docs/mix/", packages: ["mix", "mix-shell"], evidence: ["engines/mix/tests/man_pages.rs:35", "libraries/mix-shell/build.rs:21"]},
-    {prefix: "docs/_build/", packages: ["mix"], evidence: ["engines/mix/tests/script_version.rs:500", "engines/mix/tests/man_pages.rs:264"]}
+    {prefix: "docs/_build/", packages: ["mix"], evidence: ["engines/mix/tests/script_version.rs:500", "engines/mix/tests/man_pages.rs:264"]},
+    {prefix: "provenance/panel-embedded-icons.md", packages: ["viu"], evidence: ["engines/viu/src/images.rs:449"]},
+    {prefix: "docs/ui-drive-contract.md", packages: ["toolkit"], evidence: ["libraries/toolkit/src/drive/contract_tests.rs:6"]},
+    {prefix: "docs/portald/README.md", packages: ["portald"], evidence: ["services/portald/src/filechooser/regression.rs:511"]},
+    {prefix: "docs/mix/errors.md", packages: ["lib-mix"], evidence: ["libraries/mix/tests/run_argv.rs:451"]}
   ]
 }
