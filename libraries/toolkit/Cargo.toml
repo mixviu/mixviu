@@ -78,6 +78,7 @@ portal = ["dep:zbus", "dep:futures-util"]
 layer = ["dep:smithay-client-toolkit", "dep:wgpu", "dep:egui-wgpu", "dep:futures", "dep:xkbcommon"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 zbus = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 

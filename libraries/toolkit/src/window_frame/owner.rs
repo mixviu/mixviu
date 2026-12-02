@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, BorrowedFd};
 
 // Read-only SO_PEERCRED: do not register winit’s blocking fd in Tokio or
 // change O_NONBLOCK on a duplicate (the status flags would affect winit too).
-fn peer_pid(fd: BorrowedFd<\u0027_>) -> Option<u32> {
+fn peer_pid(fd: BorrowedFd<'_>) -> Option<u32> {
     let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
     let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: the live borrowed socket and correctly sized writable ucred
