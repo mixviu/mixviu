@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, VecDeque};
 
 const RECENT: usize = 128;
 
-#[derive(Default)]
 pub struct CallerAudit {
     total: u64,
     legacy: u64,
@@ -17,6 +16,19 @@ pub struct CallerAudit {
     classes: BTreeMap<&'static str, u64>,
     commands: BTreeMap<&'static str, u64>,
     recent: VecDeque<Value>,
+}
+
+impl Default for CallerAudit {
+    fn default() -> Self {
+        Self {
+            total: 0,
+            legacy: 0,
+            capture_refusals: BTreeMap::from([("caller_unverified", 0), ("caller_uid", 0)]),
+            classes: BTreeMap::new(),
+            commands: BTreeMap::new(),
+            recent: VecDeque::new(),
+        }
+    }
 }
 
 impl CallerAudit {
@@ -63,9 +75,7 @@ impl CallerAudit {
 
     pub fn snapshot(&self, protected_recipient: bool) -> Value {
         json!({"mode": "observe", "protected_recipient": protected_recipient,
-            "capture_admission": "enforce", "capture_refusals": {
-                "caller_unverified": self.capture_refusals.get("caller_unverified").copied().unwrap_or(0),
-                "caller_uid": self.capture_refusals.get("caller_uid").copied().unwrap_or(0)},
+            "capture_admission": "enforce", "capture_refusals": self.capture_refusals,
             "total": self.total, "legacy": self.legacy, "classes": self.classes,
             "commands": self.commands, "recent_capacity": RECENT, "recent": self.recent})
     }

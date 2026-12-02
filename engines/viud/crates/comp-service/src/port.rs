@@ -1246,11 +1246,11 @@ async fn worker_loop<F, Fut, C>(
                     break;
                 };
                 callers.record(&delivery);
-                if !delivery.protected_recipient() {
-                    tracing::warn!("COMP CAPTURE DISABLED: unprotected recipient; capture admission fails closed");
-                }
                 let class = comp_model::catalogue::command_class(&delivery.command().command);
                 if class == Some(comp_model::catalogue::CommandClass::Capture) {
+                    if !delivery.protected_recipient() {
+                        tracing::warn!("COMP CAPTURE DISABLED: unprotected recipient; capture admission fails closed");
+                    }
                     let verdict = crate::capture_admission::admit(
                         class, delivery.principal(), delivery.protected_recipient(), own_uid);
                     tracing::info!(

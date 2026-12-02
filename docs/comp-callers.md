@@ -331,8 +331,22 @@ placement after expiry first persists the run's endpoints.
 recipient and a broker-verified LocalUnix or SessionBound principal with the
 same uid as viud. Missing principals and TCP recipients return
 `caller_unverified`; other uids (including root) return `caller_uid`. A TCP
-fallback disables all capture and logs a warning. Connection options remain
+fallback disables all capture and logs an error. Connection options remain
 unchanged. `comp.record.status` and `comp.callers` remain Read.
+
+Only `LocalUnix` and `SessionBound` assurances qualify. The bus enum currently
+contains just those two; foreign wire assurances are rejected by decoding,
+and the admission predicate explicitly refuses any future assurance variant.
+Viud uses its effective uid: when it runs as root, only uid 0 can capture;
+the session user's taskbar is refused. Broker Unix credentials come from the
+kernel peer credentials; normal viud sessions use identical real/effective uids.
+
+`mode: observe` describes the general caller inventory; it does not override
+the Capture class's separate `capture_admission: enforce` policy.
+
+There is no `comp.execute` dispatcher or unqualified capture alias. The
+classifier accepts the literal Capture command names only; execute envelopes
+and unqualified action ids return `UNKNOWN_COMMAND` without capture work.
 
 `comp.callers` reports `capture_admission: enforce` and `capture_refusals`
 counts for both refusal reasons. Each Capture call logs uid, pid, command

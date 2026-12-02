@@ -49,6 +49,18 @@ fn capture_admission_native_and_tcp() {
     let audit = bus.call("comp.callers", json!({}));
     assert_eq!(audit["capture_admission"], "enforce");
     assert_eq!(audit["protected_recipient"], true);
+    // comp has no action-id dispatcher. Pin both transports so a future
+    // comp.execute implementation cannot silently bypass Capture admission.
+    for id in ["capture.frame", "record.start", "record.marker", "record.stop"] {
+        let args = json!({"id":id,"args":{"path":process.root.join("execute-denied.png")}});
+        let native = bus.call_rc("comp.execute", args.clone(), 10);
+        assert_eq!(native["error_code"], "UNKNOWN_COMMAND");
+        let tcp = bus.tcp_request("comp.execute", args);
+        assert_eq!(tcp["rc"], 10);
+        let body: Value = serde_json::from_str(tcp["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+    }
+    assert!(!process.root.join("execute-denied.png").exists());
     for (name, target_args) in [
         ("output", json!({"output":"headless-0"})),
         ("window", json!({"window":target(&row)})),
@@ -153,22 +165,56 @@ fn capture_admission_tcp_recipient_fails_closed_for_native_callers() {
     let audit = bus.call("comp.callers", json!({}));
     assert_eq!(audit["protected_recipient"], false);
     let path = process.root.join("unprotected.png");
-    for command in [
-        "comp.capture.frame",
-        "comp.record.start",
-        "comp.record.marker",
-        "comp.record.stop",
+    let record_path = process.root.join("unprotected.vfl");
+    let session = "00000000-0000-4000-8000-000000000001";
+    for (command, args) in [
+        ("comp.capture.frame", json!({"path":path})),
+        ("comp.record.start", json!({"path":record_path,"request_id":"denied","target":{"output":"headless-0"},"max_seconds":10})),
+        ("comp.record.marker", json!({"session":session,"label":"denied"})),
+        ("comp.record.stop", json!({"session":session})),
     ] {
-        let refusal = bus.call_rc(command, json!({"path":path}), 10);
+        // These arguments must remain valid independently of admission.
+        assert!(comp_model::request::classify(command, &args, false).is_ok());
+        let refusal = bus.call_rc(command, args, 10);
         assert_eq!(
             refusal["error"], "caller_unverified",
             "{command}: {refusal}"
         );
     }
     assert!(!path.exists());
+    assert!(!record_path.exists());
     bus.call("comp.info", json!({}));
     let audit = bus.call("comp.callers", json!({}));
     assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+}
+
+#[test]
+fn capture_admission_record_started_while_locked_is_black() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("admission-locked-record");
+    let mut process = process::spawn(1, None, "admission-locked-record", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let _lock = p.lock_session();
+    let path = process.root.join("locked.vfl");
+    let start = bus.call("comp.record.start", json!({"request_id":"locked","path":path,"target":{"output":"headless-0"},"max_seconds":10}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = bus.call("comp.record.status", json!({"session":start["session"]}));
+        if status["frames"].as_u64().unwrap() >= 2 { break; }
+        assert!(Instant::now() < deadline, "locked recording did not advance: {status}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    bus.call("comp.record.stop", json!({"session":start["session"]}));
+    let mut frames = 0;
+    vfl_visit(&path, |pixels| {
+        assert!(pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 255]), "locked recording leaked pixels");
+        frames += 1;
+    });
+    assert!(frames >= 2);
 }
 
 #[test]

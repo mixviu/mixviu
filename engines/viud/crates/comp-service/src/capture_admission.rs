@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Capture authority until native session roles and grants are defined.
-use bus::native_session::BrokerPrincipal;
+use bus::native_session::{Assurance, BrokerPrincipal};
 use comp_model::catalogue::CommandClass;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,9 @@ impl Refusal {
 }
 
 /// The principal must come from SupervisedDelivery, never caller headers.
+/// Bus currently defines exactly LocalUnix (kernel-attested Unix peer) and
+/// SessionBound (that peer bound to a native session). Only these local
+/// assurances qualify; a future mesh/foreign assurance must fail closed.
 pub fn admit(
     class: Option<CommandClass>,
     principal: Option<&BrokerPrincipal>,
@@ -31,6 +35,11 @@ pub fn admit(
     let principal = principal
         .filter(|_| protected_recipient)
         .ok_or(Refusal::CallerUnverified)?;
+    #[allow(unreachable_patterns)] // Both current variants are local; retain the future refusal.
+    match principal.assurance {
+        Assurance::LocalUnix | Assurance::SessionBound => {}
+        _ => return Err(Refusal::CallerUnverified),
+    }
     if principal.unix_uid != own_uid {
         return Err(Refusal::CallerUid);
     }
@@ -111,7 +120,12 @@ mod tests {
 
     #[test]
     fn only_the_four_mutating_capture_commands_are_gated() {
-        use comp_model::catalogue::command_class;
+        use comp_model::catalogue::{all_commands, command_class};
+        let mut actual: Vec<_> = all_commands()
+            .filter(|name| command_class(name) == Some(CommandClass::Capture))
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, ["comp.capture.frame", "comp.record.marker", "comp.record.start", "comp.record.stop"]);
         for name in [
             "comp.capture.frame",
             "comp.record.start",
@@ -142,5 +156,30 @@ mod tests {
             admit(Some(CommandClass::Capture), Some(&other), false, 1000),
             Err(Refusal::CallerUnverified)
         );
+    }
+
+    #[test]
+    fn foreign_wire_assurances_are_not_broker_principals() {
+        // There are no other Rust variants today. Do not invent an invalid
+        // enum discriminant: wire values outside the closed enum are rejected.
+        for wire in ["mesh", "forwarded", "remote", "unverified"] {
+            assert!(serde_json::from_value::<Assurance>(serde_json::json!(wire)).is_err());
+        }
+    }
+
+    #[test]
+    fn execute_and_unqualified_aliases_cannot_dispatch_capture() {
+        use comp_model::request::classify;
+        for id in ["capture.frame", "record.start", "record.marker", "record.stop"] {
+            let args = serde_json::json!({"id":id,"args":{"path":"/tmp/execute-denied.png"}});
+            for command in ["comp.execute", id] {
+                let Err((rc, body)) = classify(command, &args, false) else {
+                    panic!("unexpected capture dispatcher: {command} {id}");
+                };
+                assert_eq!(rc, 10);
+                let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+            }
+        }
     }
 }
