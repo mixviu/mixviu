@@ -155,6 +155,13 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
         title.weight
     };
     let size_ratio = theme.interface_size_scale();
+    // settingsd seals runtime geometry inputs into each effective context.
+    // Its values view (followed by toolkit) resolves this same authored key.
+    let roundness = snapshot
+        .effective
+        .get(CONTEXT)
+        .and_then(|effective| design::geometry::Roundness::from_name(&effective.roundness))
+        .ok_or_else(|| unsupported("appearance.roundness", "Unknown roundness"))?;
     let family = match title.generic {
         TypographyGeneric::Monospace => DecoFontFamily::Monospace,
         _ if title.family.is_empty() || title.family == "Inter" => DecoFontFamily::SystemUi,
@@ -175,6 +182,11 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             chrome.band = theme.band();
             chrome.captions = theme.captions();
             chrome.action_style = theme.style();
+            // Use the same geometry token as the toolkit's client frame.
+            // The dictionary alone does not contain the session's overlays.
+            chrome.deco.metrics.corner_radius =
+                design::geometry::round(theme.style(), roundness).radius_lg as f32;
+            chrome.clip_floating = profile.window.clip_floating;
             chrome.action_stroke = snapshot
                 .effective
                 .get(CONTEXT)
@@ -264,6 +276,31 @@ mod tests {
             let chrome = look.chrome(style);
             assert_eq!(chrome.deco.style, style);
             assert!(chrome.deco.metrics.title_size_px > 0.0);
+        }
+        for roundness in ["square", "round"] {
+            snapshot.values.remove("appearance.roundness");
+            if roundness != "round" {
+                snapshot
+                    .values
+                    .insert("appearance.roundness".into(), roundness.into());
+            }
+            snapshot
+                .values
+                .insert("window.clip_floating".into(), false.into());
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let look = build(&snapshot).unwrap();
+            for style in ChromeStyle::ALL {
+                let chrome = look.chrome(style);
+                assert_eq!(
+                    chrome.deco.metrics.corner_radius > 0.0,
+                    roundness == "round"
+                );
+                assert!(!chrome.clip_floating);
+            }
         }
         for revision in [0, design::INTERPRETATION_REVISION + 1] {
             snapshot.interpretation_revision = revision;
