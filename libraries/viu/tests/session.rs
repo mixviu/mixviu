@@ -7,6 +7,24 @@ use std::{
 use viu::runtime::{Program, Runtime};
 
 #[test]
+fn running_session_installs_live_roundness_without_recreating_the_context() {
+    let ctx = egui::Context::default();
+    let file = toolkit::Theme::embedded();
+    let mut ui = Default::default();
+    for (revision, roundness) in [(1, "round"), (2, "square"), (3, "round")] {
+        let snapshot = json!({"state":{"lost":false,"revision":revision.to_string(),
+            "values":{"appearance.roundness":roundness,"window.decorations":"csd"}}});
+        ui = viu::appearance::install_session(&ctx, &snapshot, "prefs", &file, &ui).unwrap();
+        let rounded = roundness == "round";
+        assert_eq!(toolkit::field::Style::of(&ctx).radius > 0, rounded);
+        assert_eq!(
+            toolkit::chrome::Chrome::of(&ctx).frame.radius > 0.0,
+            rounded
+        );
+    }
+}
+
+#[test]
 fn mix_session_revisions_retarget_refusals_and_appearance_are_not_f64_state() {
     let source = r#"
 $s=require("session.mix")
