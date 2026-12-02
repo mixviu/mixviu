@@ -74,6 +74,14 @@ pub(crate) fn recipient_domain(recipient: &str) -> Option<String> {
         .or_else(|| super::envelope::address_literal(domain).then(String::new))
 }
 
+fn canonical_if_present(path: &std::path::Path) -> std::io::Result<Option<std::path::PathBuf>> {
+    match path.canonicalize() {
+        Ok(path) => Ok(Some(path)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Recover crashes between the final receipt and queue retirement. Keep this
 /// separate from pending-work selection, including while remote mail is held.
 pub(crate) async fn retire_terminal(
@@ -203,8 +211,12 @@ pub(crate) async fn cleanup_cancelled(
                 let legacy_shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE hash=?1)",[&hash],|r|r.get(0))?;
                 let legacy_path = mds::blob::blob_path(&dir, &parsed);
                 let cas_path = mds::blob::blob_path(&mds.blobs_root(), &parsed);
-                if !legacy_shared && legacy_path.canonicalize().ok().is_some_and(|p| Some(p) != cas_path.canonicalize().ok()) {
-                    std::fs::remove_file(&legacy_path)?;
+                if !legacy_shared {
+                    let legacy_real = canonical_if_present(&legacy_path)?;
+                    let cas_real = canonical_if_present(&cas_path)?;
+                    if legacy_real.is_some() && legacy_real != cas_real {
+                        std::fs::remove_file(&legacy_path)?;
+                    }
                 }
                 if !shared && mds.collect_unreferenced_blob(&parsed)? {
                     // Legacy and CAS stores may have different roots.
