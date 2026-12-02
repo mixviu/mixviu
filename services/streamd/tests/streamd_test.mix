@@ -152,6 +152,12 @@ try
   $forged_stop = publish("agent.session.updated", json_encode({session: $a1.v.session, seq: 99, kind: "stop", turn: 99, stop: "end_turn"}), {command: "agent.session.updated"})
   sleep(0.8)
   check("a forged agent stop is not recorded", not any(events(), fn($l) = starts_with($l, $s .. " ") and contains($l, "\"turn\":99")))
+  -- Re-publishing a real stop (seq 1) with an invented turn and reason
+  -- adds nothing: once per (session, seq), and the fields come from agentd.
+  $forged_again = publish("agent.session.updated", json_encode({session: $a1.v.session, seq: 1, kind: "stop", turn: 42, stop: "forged"}), {command: "agent.session.updated"})
+  sleep(0.8)
+  check("a re-published stop is not recorded twice, nor with forged fields",
+    len(filter(events(), fn($l) = starts_with($l, $s .. " ") and contains($l, " turn.done "))) == 1 and not any(events(), fn($l) = contains($l, "\"stop\":\"forged\"")))
   -- A forged end for a live session does not unbind it.
   $forged_end = publish("agent.session.ended", json_encode({session: $a1.v.session, exit_code: 0}), {command: "agent.session.ended"})
   sleep(0.8)
@@ -200,6 +206,7 @@ try
   check("a closed stream does not build", code(stream("stream.build", {stream: $s, command: ["x"]}).v) == "CLOSED")
   $rd = stream("stream.read", {stream: $s, since: 0, limit: 3})
   check("read pages the stream's events", len($rd.v.events) == 3 and $rd.v.more == true and $rd.v.events[0].kind == "created")
+  check("a negative limit reads one event, never all", len(stream("stream.read", {stream: $s, since: 0, limit: -1}).v.events) == 1)
 
   -- No agentd to ask: the close cannot be made safe, so it is refused.
   $n4 = stream("stream.new", {title: "Fourth"})
@@ -242,12 +249,22 @@ try
   check("and is still running", stream("stream.status", {stream: $s2}).v.running == 1)
   $b3 = stream("stream.build", {stream: $s3, command: ["false"]})
   check("an identical build from another stream joins the same job", $b3.rc == 0 and $b3.v.op == $b2.v.op)
+  $busy2 = stream("stream.build", {stream: $s2, command: ["cargo", "fmt"], kind: "fmt"})
+  check("a second build while one runs is refused", $busy2.rc == 15 and code($busy2.v) == "BUSY")
   -- A forged end from someone other than buildd changes nothing: streamd
   -- asks buildd, which says the job is still running.
   $forged = publish("buildd.op.done", json_encode({op: $b2.v.op, job: $b2.v.op, state: "done", rc: 0, log: "/forged"}), {retain: false})
   sleep(1)
   check("a forged buildd.op.done does not end the build", stream("stream.status", {stream: $s2}).v.running == 1)
+  $n9 = stream("stream.new", {title: "Ninth"})
+  $s9 = $n9.v.stream
+  $a9 = stream("stream.agent", {stream: $s9})
   $stopped = kill($pids.streamd, 15) and $stopped
+  -- Closing recorded, stop never sent, then a restart: start-up recovery
+  -- itself must send the stop and finish the close (no request needed).
+  $db9 = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($db9, "UPDATE streams SET state = 'closing', close_force = 0 WHERE id = ?", [$s9])
+  sqlclose($db9)
   sleep(1)
   call("buildd", "fake.finish", {op: $b2.v.op})
   -- An agent start whose answer was lost (streamd went down after agentd
@@ -263,6 +280,7 @@ try
   call("buildd", "fake.offline", {on: true})
   $pids.streamd = citizen($streamd, "stream", $senv, "streamd.log")
   check("streamd comes back", up("stream", "stream.list"))
+  check("start-up recovery sends the stop an interrupted close never sent, and finishes it", saw($s9, "closed") and not exists($n9.v.path))
   sleep(1)
   check("with buildd unable to answer, the build is still open", stream("stream.status", {stream: $s2}).v.running == 1)
   check("a lost agent start is bound to the agent agentd started", stream("stream.status", {stream: $s3}).v.session == $orphan)
@@ -338,6 +356,40 @@ try
   $c8 = stream("stream.close", {stream: $s8})
   check("an interrupted close sends the stop it never sent", $c8.rc == 0 and $c8.v.state == "closing")
   check("and finishes once the agent ends", saw($s8, "closed") and not exists($n8.v.path))
+
+  -- A build attempt whose answer was lost, retried with the same id after
+  -- HEAD moved: the stored request is sent again (its commit, not the new
+  -- HEAD), and a later retry replays the recorded build.
+  $n10 = stream("stream.new", {title: "Tenth"})
+  $s10 = $n10.v.stream
+  $old10 = trim(git($n10.v.path, ["rev-parse", "HEAD"]).stdout)
+  $key10 = "stream-" .. $s10 .. "-r1"
+  $req10 = {repo: "demo", commit: $old10, command: ["cargo", "check"], kind: "check", job: $key10, label: "stream " .. $s10,
+    session: "stream-" .. $s10, owner: "stream-" .. $s10, detach: true}
+  $db10 = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($db10, "INSERT INTO builds (op, stream, sha, kind, command, submitted, request, accepted, attempt) VALUES (?, ?, ?, 'check', ?, ?, ?, 0, ?)",
+    [$key10, $s10, $old10, json_encode($req10.command), time(), json_encode($req10), $key10])
+  sqlclose($db10)
+  write_file($n10.v.path .. "/moved.txt", "m\n")
+  git($n10.v.path, ["add", "moved.txt"])
+  git($n10.v.path, ["commit", "-q", "-m", "moved"])
+  $r10 = stream("stream.build", {stream: $s10, command: ["cargo", "check"], id: "r1"})
+  check("a retried attempt resends its stored request, reporting its own commit", $r10.rc == 0 and $r10.v.sha == $old10 and
+    call("buildd", "fake.jobs", {}).v.jobs[$r10.v.op].commit == $old10)
+  $r10b = stream("stream.build", {stream: $s10, command: ["cargo", "check"], id: "r1"})
+  check("a later retry gets the same answer (its receipt)", $r10b.rc == 0 and $r10b.v.op == $r10.v.op and $r10b.v.sha == $old10)
+  -- An attempt buildd accepted (settled by a status) whose own answer was
+  -- lost, so no receipt exists: the retry answers from the build record.
+  $key11 = "stream-" .. $s10 .. "-r2"
+  $req11 = merge($req10, {job: $key11, command: ["cargo", "fmt"], kind: "fmt"})
+  $db11 = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($db11, "INSERT INTO builds (op, stream, sha, kind, command, submitted, request, accepted, attempt) VALUES (?, ?, ?, 'fmt', ?, ?, ?, 0, ?)",
+    [$key11, $s10, $old10, json_encode($req11.command), time(), json_encode($req11), $key11])
+  sqlclose($db11)
+  call("buildd", "buildd.submit", $req11)
+  stream("stream.status", {stream: $s10})
+  $r11 = stream("stream.build", {stream: $s10, command: ["cargo", "fmt"], kind: "fmt", id: "r2"})
+  check("a retry of an accepted attempt with no receipt answers from the record", $r11.rc == 0 and $r11.v.op == $key11 and $r11.v.sha == $old10 and $r11.v.replayed == true)
 finally
   for each $k in keys($pids)
     try

@@ -81,7 +81,8 @@ end
 
 -- Events of $scope after $since, oldest first. more: true means read again from next.
 fn read($h, $scope, $since, $limit)
-  $n = $limit ?? 500
+  -- At least one row: SQLite reads a negative LIMIT as no limit at all.
+  $n = max(1, $limit ?? 500)
   $rows = sqlexec($h, "SELECT seq, body FROM events WHERE scope = ? AND seq > ? ORDER BY seq LIMIT ?", [$scope, $since ?? 0, $n + 1])
   $more = len($rows) > $n
   if $more then $rows = slice($rows, 0, $n) end

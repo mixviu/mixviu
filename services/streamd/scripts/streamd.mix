@@ -45,9 +45,12 @@ for each $sql in [
   "CREATE UNIQUE INDEX IF NOT EXISTS streams_live_path ON streams(path) WHERE state != 'closed'",
   -- One row per (op, stream): buildd joins identical jobs, so two streams
   -- can share an op, and each gets its own end. request is the submit
-  -- body; accepted 0 means buildd's answer is not yet known.
-  "CREATE TABLE IF NOT EXISTS builds (op TEXT NOT NULL, stream TEXT NOT NULL, sha TEXT NOT NULL, kind TEXT NOT NULL, command TEXT NOT NULL, submitted REAL NOT NULL, ended REAL, state TEXT, rc INTEGER, log TEXT, request TEXT, accepted INTEGER NOT NULL DEFAULT 1, PRIMARY KEY (op, stream))",
-  "CREATE INDEX IF NOT EXISTS builds_stream ON builds(stream, submitted)"]
+  -- body; accepted 0 means buildd's answer is not yet known; attempt is the
+  -- stream.build attempt that made it (its job id as first asked).
+  "CREATE TABLE IF NOT EXISTS builds (op TEXT NOT NULL, stream TEXT NOT NULL, sha TEXT NOT NULL, kind TEXT NOT NULL, command TEXT NOT NULL, submitted REAL NOT NULL, ended REAL, state TEXT, rc INTEGER, log TEXT, request TEXT, accepted INTEGER NOT NULL DEFAULT 1, attempt TEXT, PRIMARY KEY (op, stream))",
+  "CREATE INDEX IF NOT EXISTS builds_stream ON builds(stream, submitted)",
+  -- Turn ends already recorded, one per (stream, session, agentd seq).
+  "CREATE TABLE IF NOT EXISTS turns (stream TEXT NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (stream, session, seq))"]
   sqlexec($DB, $sql)
 end
 $j.expire($DB, time() - 30 * 86400)
@@ -211,7 +214,7 @@ on stream.new desc "new stream {repo?, title, base?, id?}: worktree <prefix><slu
   $repo = $CONF.repos[$n.repo]
   -- A closed stream keeps its branch: say so, instead of git's error.
   if git($repo.path, ["rev-parse", "--verify", "--quiet", "refs/heads/" .. $n.branch]).ok then
-    return fail("USAGE", "branch " .. $n.branch .. " already exists (a closed stream keeps its branch); choose another title")
+    return fail("USAGE", "branch " .. $n.branch .. " already exists (kept by a closed stream, or left by one that failed to start); choose another title or delete the branch")
   end
   $id = $st.mint_id()
   -- The row comes first, as creating: a crash after git made the worktree
@@ -302,21 +305,29 @@ end
 
 -- A turn's end wakes its stream. An unattributed stop is only a hint: it is
 -- recorded once agentd's own log shows that stop at that seq.
-fn stop_confirmed($e)
-  if type($e.seq) != "number" or $e.seq < 1 then return false end
+-- The stop at (session, seq) as agentd's own log has it, or nil.
+fn logged_stop($e)
+  if type($e.seq) != "number" or $e.seq < 1 then return nil end
   send $AGENT "agent.session.read" body={session: $e.session, since: $e.seq - 1, limit: 1} timeout=10
-  if $rc != 0 or type($result) != "map" then return false end
-  return any($result.events ?? [], fn($x) = $x.seq == $e.seq and $x.kind == "stop")
+  if $rc != 0 or type($result) != "map" then return nil end
+  $m = filter($result.events ?? [], fn($x) = $x.seq == $e.seq and $x.kind == "stop")
+  return if len($m) > 0 then $m[0] else nil end
 end
 
 on agent.session.updated
   $e = body()
-  if $e.kind != "stop" then return nil end
+  if $e.kind != "stop" or type($e.seq) != "number" then return nil end
   $rows = sqlexec($DB, "SELECT id FROM streams WHERE session = ?", [to_string($e.session)])
   if len($rows) == 0 then return nil end
-  if not from_agent($event.headers) and not stop_confirmed($e) then return nil end
+  -- An unattributed stop counts only as agentd logged it: the turn and
+  -- reason come from agentd's log, never from the publication.
+  $stop = if from_agent($event.headers) then $e else logged_stop($e) end
+  if $stop == nil then return nil end
   for each $r in $rows
-    note($r.id, "turn.done", {session: $e.session, turn: $e.turn, stop: $e.stop})
+    -- Once per (session, seq): a re-publication or replay is not a new turn.
+    sqlexec($DB, "INSERT OR IGNORE INTO turns (stream, session, seq) VALUES (?, ?, ?)", [$r.id, to_string($e.session), $e.seq])
+    if sqlexec($DB, "SELECT changes() AS n", [])[0].n == 0 then continue end
+    note($r.id, "turn.done", {session: $e.session, turn: $stop.turn, stop: $stop.stop, agent_seq: $e.seq})
   end
 end
 
@@ -358,7 +369,22 @@ on stream.build desc "build the stream's HEAD on the farm {stream, command, kind
     return fail($err.code, $m)
   end
   if not $f.present then return fail("USAGE", "the worktree is gone") end
+  -- A retried attempt (same id) is answered from its record: the build it
+  -- made, or its stored request sent again. Never a fresh request built
+  -- from a HEAD that may have moved since.
+  $key = "stream-" .. $r.id .. "-" .. ($a.id ?? slice(replace(uuid(), "-", ""), 0, 12))
+  $prior = sqlexec($DB, "SELECT op, sha, accepted FROM builds WHERE stream = ? AND attempt = ?", [$r.id, $key])
+  if len($prior) > 0 then
+    if $prior[0].accepted == 1 then return answer(0, {stream: $r.id, op: $prior[0].op, sha: $prior[0].sha, replayed: true}) end
+    $s = submit($r.id, $key)
+    if $s.status == "accepted" then return answer(0, {stream: $r.id, op: $s.op, sha: $prior[0].sha, position: $s.position}) end
+    if $s.status == "unknown" then return fail("UNAVAILABLE", "buildd's answer was lost again; build " .. $key .. " stays recorded") end
+    return fail("UNAVAILABLE", $BUILD .. " did not take the build: " .. $s.why)
+  end
   if $f.dirty > 0 then return fail("DIRTY", "commit first: the farm builds commits, not working trees") end
+  -- One build at a time per stream (a retried attempt is answered above).
+  reconcile($r.id)
+  if len(running_builds($r.id)) > 0 then return fail("BUSY", "a build is already running for this stream") end
   $repo = $CONF.repos[$r.repo]
   -- The farm fetches by SHA, so the commit must be on the remote first.
   if $f.unpushed > 0 then
@@ -369,11 +395,10 @@ on stream.build desc "build the stream's HEAD on the farm {stream, command, kind
   -- asked: an answer lost to a timeout still leaves a known op, which
   -- buildd.op.get settles; buildd joins a resubmitted identical request
   -- (same owner, session and payload) to the same job, never a second one.
-  $key = "stream-" .. $r.id .. "-" .. ($a.id ?? slice(replace(uuid(), "-", ""), 0, 12))
   $request = {repo: $repo.buildd_repo, commit: $f.head, command: $b.command, kind: $b.kind, job: $key,
     label: "stream " .. $r.id, session: "stream-" .. $r.id, owner: "stream-" .. $r.id, detach: true}
-  sqlexec($DB, "INSERT OR IGNORE INTO builds (op, stream, sha, kind, command, submitted, request, accepted) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
-    [$key, $r.id, $f.head, $b.kind, json_encode($b.command), time(), json_encode($request)])
+  sqlexec($DB, "INSERT OR IGNORE INTO builds (op, stream, sha, kind, command, submitted, request, accepted, attempt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+    [$key, $r.id, $f.head, $b.kind, json_encode($b.command), time(), json_encode($request), $key])
   $s = submit($r.id, $key)
   if $s.status == "accepted" then return answer(0, {stream: $r.id, op: $s.op, sha: $f.head, position: $s.position}) end
   if $s.status == "unknown" then return fail("UNAVAILABLE", "buildd's answer was lost; build " .. $key .. " is kept and settled with buildd before anything else builds or closes") end
@@ -385,7 +410,7 @@ end
 -- was delivered, or buildd refused, so the row is dropped; unknown: no
 -- answer (timeout, transport), so the row stays to be settled.
 fn submit($stream, $key)
-  $rows = sqlexec($DB, "SELECT request FROM builds WHERE op = ? AND stream = ? AND accepted = 0", [$key, $stream])
+  $rows = sqlexec($DB, "SELECT request FROM builds WHERE stream = ? AND accepted = 0 AND (attempt = ? OR (attempt IS NULL AND op = ?))", [$stream, $key, $key])
   if len($rows) == 0 then return {status: "refused", why: "no pending submission " .. $key} end
   send $BUILD "buildd.submit" body=json_parse($rows[0].request) timeout=30
   if $rc >= 0 and $rc < 10 and type($result) == "map" and type($result.job) == "string" then
@@ -396,17 +421,17 @@ fn submit($stream, $key)
     $req = json_parse($rows[0].request)
     if $op != $key and len(sqlexec($DB, "SELECT 1 AS x FROM builds WHERE op = ? AND stream = ?", [$op, $stream])) > 0 then
       -- This stream already follows that job: the new row is redundant.
-      sqlexec($DB, "DELETE FROM builds WHERE op = ? AND stream = ?", [$key, $stream])
+      sqlexec($DB, "DELETE FROM builds WHERE stream = ? AND accepted = 0 AND (attempt = ? OR op = ?)", [$stream, $key, $key])
     else
       -- Joined to another id, or taken as asked: the row follows buildd's id.
-      sqlexec($DB, "UPDATE builds SET op = ?, accepted = 1 WHERE op = ? AND stream = ?", [$op, $key, $stream])
+      sqlexec($DB, "UPDATE builds SET op = ?, accepted = 1, attempt = COALESCE(attempt, ?) WHERE stream = ? AND accepted = 0 AND (attempt = ? OR op = ?)", [$op, $key, $stream, $key, $key])
     end
     note($stream, "build.started", {op: $op, sha: $req.commit, build_kind: $req.kind, joined: $joined})
     return {status: "accepted", op: $op, position: $position}
   end
   if $rc == -1 or $rc == -2 then return {status: "unknown"} end
   $why = to_string($result)
-  sqlexec($DB, "DELETE FROM builds WHERE op = ? AND stream = ? AND accepted = 0", [$key, $stream])
+  sqlexec($DB, "DELETE FROM builds WHERE stream = ? AND accepted = 0 AND (attempt = ? OR op = ?)", [$stream, $key, $key])
   return {status: "refused", why: $why}
 end
 
@@ -495,7 +520,7 @@ fn catch_up()
   end
   for each $r in sqlexec($DB, "SELECT * FROM streams WHERE state = 'closing'", [])
     try
-      if live_session($r) == nil then finish_close(row($r.id)) end
+      resume_close($r)
     catch $m
       eprint("streamd: " .. $r.id .. ": closing, but agentd could not be asked: " .. $m)
     end
