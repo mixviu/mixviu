@@ -546,3 +546,50 @@ async fn cancel_waits_for_hanging_mx_and_protects_terminal_receipts() -> anyhow:
     assert!(queue::pending(&db.conn, id).await?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn transient_local_delivery_exhausts_attempts() -> anyhow::Result<()> {
+    let tmp=tempfile::tempdir()?;
+    let cfg=Config { remote_delivery:false,
+        database_path:tmp.path().join("mail.db").display().to_string(),
+        blob_dir:tmp.path().join("blobs").display().to_string(),
+        mds_dir:tmp.path().join("mds").display().to_string(),
+        spam_db_dir:Some(tmp.path().join("spam").display().to_string()),
+        rule_stats_dir:Some(tmp.path().join("rules").display().to_string()),
+        smtp_inbound:None,smtp_smtps:None,imap_imaps:None,spam_enabled:Some(false),..Config::default() };
+    let built=build_runtime(&cfg,RuntimeOpts {enable_bus:false,disable_outbound_delivery:false,test_mx_overrides:Default::default()}).await?;
+    built.accounts_runtime().set(
+        RecordKey::collection(maild::props::accounts::namespace_name(),"retry@example.org"),
+        serde_json::from_value(serde_json::json!({"email":"retry@example.org","password":bcrypt::hash("test-password",4)?,"spam_enabled":false}))?,
+        SetOpts {expected_version:Some(Version::zero()),merge:MergeMode::Replace,actor:Actor::service("queue-test")?,cause:None,ts_ms:0}).await?;
+    let db=&built.app_state.db;
+    let account=maild::db::account::get_by_email(&db.conn,"retry@example.org").await?.unwrap().id;
+    // A real account with a missing CAS payload produces a transient local
+    // error, rather than the permanent missing-account refusal.
+    let id=queue::enqueue_submission(&db.conn,"",&["retry@example.org".into()],mds::BlobHash([7;32]),uuid::Uuid::new_v4()).await?;
+    {
+        let conn=db.conn.lock().unwrap();
+        conn.execute("UPDATE smtp_queue SET attempts=8,local_account_id=?2 WHERE id=?1",rusqlite::params![id,account])?;
+        conn.execute("UPDATE smtp_delivery SET target='retry@example.org' WHERE queue_id=?1",[id])?;
+    }
+    tokio::time::timeout(Duration::from_secs(75),async {
+        loop {
+            let rows=queue::list(&db.conn,10).await?;
+            if rows.first().is_some_and(|row| row.attempts==9) {
+                assert!(db.conn.lock().unwrap().query_row("SELECT next_retry>datetime('now') FROM smtp_queue WHERE id=?1",[id],|r|r.get::<_,bool>(0))?,"local retry must set backoff");
+                queue::flush(&db.conn).await?;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        loop {
+            if queue::list(&db.conn,10).await?.is_empty() {
+                let status:String=db.conn.lock().unwrap().query_row("SELECT status FROM smtp_delivery WHERE queue_id=?1",[id],|r|r.get(0))?;
+                assert_eq!(status,"bounced","transient local failure must terminate at exhaustion");
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("transient local retries must consume attempts and exhaust")?;
+    Ok(())
+}

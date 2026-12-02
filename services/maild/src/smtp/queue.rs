@@ -119,23 +119,6 @@ pub(crate) async fn defer_held(conn: &Arc<Mutex<Connection>>, id: i64, error: &s
     }).await?
 }
 
-/// Bound failed bounce generation independently of the original SMTP attempts.
-pub(crate) async fn ndr_failed(
-    conn: &Arc<Mutex<Connection>>,
-    id: i64,
-    recipients: &[String],
-) -> Result<bool> {
-    let conn = conn.clone();
-    let recipients = serde_json::to_string(recipients)?;
-    tokio::task::spawn_blocking(move || -> Result<bool> {
-        let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
-        let tx = conn.transaction()?;
-        tx.execute("UPDATE smtp_delivery SET ndr_failures=ndr_failures+1 WHERE queue_id=?1 AND recipient IN (SELECT value FROM json_each(?2)) AND status IN ('queued','deferred')",params![id,recipients])?;
-        let exhausted = tx.query_row("SELECT COALESCE(MIN(ndr_failures),3)>=3 FROM smtp_delivery WHERE queue_id=?1 AND recipient IN (SELECT value FROM json_each(?2)) AND status IN ('queued','deferred')",params![id,recipients],|r|r.get(0))?;
-        tx.commit()?;
-        Ok(exhausted)
-    }).await?
-}
 
 pub async fn cancel(
     db: &crate::db::Db,
@@ -215,6 +198,14 @@ pub(crate) async fn cleanup_cancelled(
             for hash in hashes {
                 let shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue WHERE blob_hash=?1 OR blob_id IN (SELECT id FROM blobs WHERE hash=?1)) OR EXISTS(SELECT 1 FROM blobs WHERE hash=?1)", [&hash], |r| r.get(0))?;
                 let parsed = mds::blob::from_hex(&hash).ok_or_else(|| anyhow::anyhow!("invalid cleanup hash"))?;
+                // A separate legacy copy is owned by legacy rows, not MDS
+                // references to the CAS copy. Never unlink the CAS path here.
+                let legacy_shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE hash=?1)",[&hash],|r|r.get(0))?;
+                let legacy_path = mds::blob::blob_path(&dir, &parsed);
+                let cas_path = mds::blob::blob_path(&mds.blobs_root(), &parsed);
+                if !legacy_shared && legacy_path.canonicalize().ok().is_some_and(|p| Some(p) != cas_path.canonicalize().ok()) {
+                    std::fs::remove_file(&legacy_path)?;
+                }
                 if !shared && mds.collect_unreferenced_blob(&parsed)? {
                     // Legacy and CAS stores may have different roots.
                     match std::fs::remove_file(mds::blob::blob_path(&dir,&parsed)) {
@@ -306,7 +297,7 @@ async fn enqueue_entry(
             .map_err(|e| anyhow::anyhow!("lock error: {e}"))?;
         let tx = conn.transaction()?;
         let retired_path: Option<String> = tx.query_row(
-            "SELECT cas_path FROM smtp_cancel_payload WHERE blob_hash=?1 AND cas_path IS NOT NULL LIMIT 1",
+            "SELECT cas_path FROM smtp_cancel_payload WHERE blob_hash=?1 AND cas_path IS NOT NULL ORDER BY audit_id DESC LIMIT 1",
             [&blob_hash_hex], |r| r.get(0)).optional()?;
         anyhow::ensure!(retired_path.is_none_or(|p| std::path::Path::new(&p).is_file()), "payload cancelled before enqueue; store it again");
         tx.execute(
@@ -639,34 +630,6 @@ pub async fn sweep_receipts(conn: &Arc<Mutex<Connection>>, days: u32) -> Result<
 mod cleanup_regressions {
     use super::*;
     #[tokio::test]
-    async fn ndr_failure_cap_survives_database_reopen() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let path = tmp.path().join("mail.db");
-        let db =
-            crate::db::Db::connect(path.to_str().unwrap(), tmp.path().to_str().unwrap()).await?;
-        db.migrate().await?;
-        let recipients = vec!["unknown@example.org".into()];
-        let id = enqueue_submission(
-            &db.conn,
-            "alice@example.org",
-            &recipients,
-            BlobHash([1; 32]),
-            Uuid::new_v4(),
-        )
-        .await?;
-        assert!(!ndr_failed(&db.conn, id, &recipients).await?);
-        assert!(!ndr_failed(&db.conn, id, &recipients).await?);
-        drop(db);
-        let db =
-            crate::db::Db::connect(path.to_str().unwrap(), tmp.path().to_str().unwrap()).await?;
-        db.migrate().await?;
-        assert!(
-            ndr_failed(&db.conn, id, &recipients).await?,
-            "NDR failures must be durably capped at three"
-        );
-        Ok(())
-    }
-    #[tokio::test]
     async fn cleanup_batches_rotate_past_poison_backlog() -> Result<()> {
         use mds::Mds;
         let dir = tempfile::tempdir()?;
@@ -838,17 +801,26 @@ pub(crate) async fn fail_with_ndr(
         error.to_string(),
     );
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut conn=conn.lock().map_err(|e|anyhow::anyhow!("{e}"))?;
-        let tx=conn.transaction()?;
+        let mut conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tx = conn.transaction()?;
         for recipient in to {
-            let changed=tx.execute("UPDATE smtp_delivery SET status='bounced',last_reply=?3,updated_at=datetime('now') WHERE queue_id=?1 AND recipient=?2 AND status IN ('queued','deferred')",params![id,recipient,error])?;
-            if changed>0 && !from.is_empty() {
-                tx.execute("INSERT OR IGNORE INTO smtp_ndr_intent(queue_id,recipient,from_addr,error) VALUES(?1,?2,?3,?4)",params![id,recipient,from,error])?;
+            let changed = tx.execute(
+                "UPDATE smtp_delivery SET status='bounced',last_reply=?3,updated_at=datetime('now') \
+                 WHERE queue_id=?1 AND recipient=?2 AND status IN ('queued','deferred')",
+                params![id, recipient, error],
+            )?;
+            if changed > 0 && !from.is_empty() {
+                tx.execute(
+                    "INSERT OR IGNORE INTO smtp_ndr_intent(queue_id,recipient,from_addr,error) \
+                     VALUES(?1,?2,?3,?4)",
+                    params![id, recipient, from, error],
+                )?;
             }
         }
         tx.commit()?;
         Ok(())
-    }).await?
+    })
+    .await?
 }
 
 pub(crate) async fn retry_ndrs<F, Fut>(conn: &Arc<Mutex<Connection>>, mut send: F) -> Result<()>
@@ -858,15 +830,27 @@ where
 {
     let rows = {
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        conn.prepare("SELECT id,from_addr,recipient,error FROM smtp_ndr_intent WHERE done=0 AND next_retry<=datetime('now') ORDER BY id LIMIT 50")?
-            .query_map([],|r|Ok(NdrIntent{id:r.get(0)?,from:r.get(1)?,recipient:r.get(2)?,error:r.get(3)?}))?
+        conn.prepare(
+            "SELECT id,from_addr,recipient,error FROM smtp_ndr_intent \
+             WHERE done=0 AND next_retry<=datetime('now') ORDER BY id LIMIT 50",
+        )?
+            .query_map([], |r| Ok(NdrIntent {
+                id: r.get(0)?,
+                from: r.get(1)?,
+                recipient: r.get(2)?,
+                error: r.get(3)?,
+            }))?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for row in rows {
         let id = row.id;
         let failure = send(row).await.err().map(|e| e.to_string());
         let conn = conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        conn.execute("UPDATE smtp_ndr_intent SET attempts=attempts+1,done=(?2 IS NULL OR attempts+1>=3),last_error=?2,next_retry=datetime('now','+1 minute') WHERE id=?1",params![id,failure])?;
+        conn.execute(
+            "UPDATE smtp_ndr_intent SET attempts=attempts+1,done=(?2 IS NULL OR attempts+1>=3), \
+             last_error=?2,next_retry=datetime('now','+1 minute') WHERE id=?1",
+            params![id, failure],
+        )?;
         if let Some(error) = failure {
             tracing::error!(ndr_id=id,%error,"NDR intent delivery failed; inspect attempts and done for exhaustion");
         }
@@ -932,6 +916,43 @@ mod ndr_intent_tests {
         )?;
         assert_eq!((row.0, row.1), (3, 1));
         assert!(row.2.contains("generate_bounce failure"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod round7_tests {
+    use super::*;
+    #[tokio::test]
+    async fn retired_ids_never_attach_old_receipts() -> Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let db=crate::db::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().join("blobs").to_str().unwrap()).await?;
+        db.migrate().await?;
+        let store=Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
+        let to=vec!["same@example.net".into()];
+        let old=enqueue_submission(&db.conn,"",&to,BlobHash([1;32]),Uuid::new_v4()).await?;
+        recipient_result(&db.conn,old,&to[0],"delivered","250 old").await?;
+        retire_terminal(&db,&store).await?;
+        let new=enqueue_submission(&db.conn,"",&to,BlobHash([2;32]),Uuid::new_v4()).await?;
+        assert!(new>old,"retired queue ids must never be reused");
+        assert_eq!(pending(&db.conn,new).await?,to,"new message must retain pending work");
+        let conn=db.conn.lock().unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM smtp_delivery WHERE queue_id=?1",[new],|r|r.get::<_,i64>(0))?,1);
+        assert_eq!(conn.query_row("SELECT status FROM smtp_delivery WHERE queue_id=?1",[old],|r|r.get::<_,String>(0))?,"delivered");
+        Ok(())
+    }
+    #[tokio::test]
+    async fn obsolete_cap_drop_preserves_populated_receipts() -> Result<()> {
+        let tmp=tempfile::tempdir()?;
+        let db=crate::db::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        db.migrate().await?;
+        let id=enqueue_submission(&db.conn,"",&["one@example.net".into()],BlobHash([1;32]),Uuid::new_v4()).await?;
+        db.conn.lock().unwrap().execute_batch("ALTER TABLE smtp_delivery ADD COLUMN ndr_failures INTEGER NOT NULL DEFAULT 0; UPDATE smtp_delivery SET ndr_failures=2;")?;
+        db.migrate().await?;
+        db.migrate().await?;
+        let conn=db.conn.lock().unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM pragma_table_info('smtp_delivery') WHERE name='ndr_failures'",[],|r|r.get::<_,i64>(0))?,0);
+        assert_eq!(conn.query_row("SELECT status FROM smtp_delivery WHERE queue_id=?1",[id],|r|r.get::<_,String>(0))?,"queued");
         Ok(())
     }
 }

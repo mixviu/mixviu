@@ -242,27 +242,39 @@ impl Db {
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_cancel_pending_attempt ON smtp_cancel_payload(done,last_attempt,audit_id)")?;
             if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN recipient_domain TEXT", [])
                 && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
-            if let Err(e) = conn.execute("ALTER TABLE smtp_delivery ADD COLUMN ndr_failures INTEGER NOT NULL DEFAULT 0", [])
-                && !e.to_string().contains("duplicate column name") { return Err(e.into()); }
+            let obsolete_cap = conn.prepare("PRAGMA table_info(smtp_delivery)")?
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "ndr_failures");
+            if obsolete_cap {
+                conn.execute("ALTER TABLE smtp_delivery DROP COLUMN ndr_failures", [])?;
+            }
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_ndr_intent (id INTEGER PRIMARY KEY,queue_id INTEGER NOT NULL,recipient TEXT NOT NULL,from_addr TEXT NOT NULL,error TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,last_error TEXT,next_retry TEXT NOT NULL DEFAULT (datetime('now')),UNIQUE(queue_id,recipient)); CREATE INDEX IF NOT EXISTS idx_ndr_ready ON smtp_ndr_intent(done,next_retry)")?;
             let tx = conn.transaction()?;
             let migrated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue_migrations WHERE name='pending_domains_v2')",[],|r|r.get(0))?;
             if !migrated {
-            // One startup scan, streamed within the marker transaction. The
-            // eligibility index below serves later passes, not this backfill.
-            let mut after = 0i64;
-            loop {
-            let recipients = tx.prepare("SELECT rowid,recipient FROM smtp_delivery WHERE rowid>?1 AND status IN ('queued','deferred') ORDER BY rowid LIMIT 256")?
-                .query_map([after],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            if recipients.is_empty() { break; }
-            for (id,recipient) in recipients {
-                after=id;
-                let domain = crate::smtp::queue::recipient_domain(&recipient);
-                tx.execute("UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",rusqlite::params![id,domain])?;
-            }
-            }
-            tx.execute("INSERT INTO smtp_queue_migrations(name) VALUES('pending_domains_v2')",[])?;
+                // Collect each page before updating, in the marker transaction.
+                let mut after = 0i64;
+                loop {
+                    let recipients = tx.prepare(
+                        "SELECT rowid,recipient FROM smtp_delivery WHERE rowid>?1 \
+                         AND status IN ('queued','deferred') ORDER BY rowid LIMIT 256",
+                    )?
+                        .query_map([after], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    if recipients.is_empty() {
+                        break;
+                    }
+                    for (id, recipient) in recipients {
+                        after = id;
+                        let domain = crate::smtp::queue::recipient_domain(&recipient);
+                        tx.execute(
+                            "UPDATE smtp_delivery SET recipient_domain=?2 WHERE rowid=?1",
+                            rusqlite::params![id, domain],
+                        )?;
+                    }
+                }
+                tx.execute("INSERT INTO smtp_queue_migrations(name) VALUES('pending_domains_v2')", [])?;
             }
             tx.commit()?;
             conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_delivery_pending_domain ON smtp_delivery(queue_id,status,recipient_domain)")?;
