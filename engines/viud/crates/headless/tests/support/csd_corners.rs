@@ -161,6 +161,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             .unwrap(),
     );
     let row = bus.window_for("mixviu.calc", &mut []);
+    eprintln!("CSD_VIU_INITIAL {row}");
     assert!(viu.0.try_wait().unwrap().is_none());
     let x = row["window_x"].as_u64().unwrap() as usize;
     let y = row["window_y"].as_u64().unwrap() as usize;
@@ -187,6 +188,8 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     apply(&bus, json!({"window.clip_floating":false}));
     thread::sleep(Duration::from_millis(500));
     let (_, _, single) = ppm(&bus, &process, "viu-single-mask", None);
+    eprintln!("CSD_VIU_FINAL {}", bus.window_for("mixviu.calc", &mut []));
+    bus.call("comp.capture.frame", json!({"path":process.root.join("viu-single-mask.png"),"format":"png","output":"headless-0","cursor":false}));
     let width = row["width"].as_u64().unwrap() as usize;
     let height = row["height"].as_u64().unwrap() as usize;
     let mut maximum = 0;
