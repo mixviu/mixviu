@@ -52,6 +52,7 @@ if $config.case == "output-context" then
   $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
 end
 chmod($root, 0o700)
+if $config.case == "side-percent" then $vars.MIX_TEST_RECORD_FIXTURE=$root end
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
 $_deadline = timer_once(90, "deadline")
 
@@ -434,6 +435,56 @@ fn execute_move($h, $p, $fail_move=false)
   end
   return $p
 end
+fn side_settings($changes,$operation)
+  $binding={instance:"side-percent",profile:"default"}
+  $status=rpc("settingsd","settings.status",{binding:$binding})
+  return rpc("settingsd","settings.apply",{binding:$binding,expected_incarnation:$status.incarnation,expected_revision:$status.revision,operation_id:$operation,changes:$changes})
+end
+fn side_percent_case()
+  global $vars
+  $vars.MIX_SETTINGS_INSTANCE="side-percent"
+  start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+  ready("settingsd","HELP")
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+  -- Native settings writes, never a host-local width cache.
+  side_settings({"shell.panels.left.enabled":true,"shell.panels.left.width_pct":40},"side-enabled")
+  start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes","scenes.list")
+  rpc("scenes","scenes.install",{template:"launcher",enable:true})
+  wait_scene_ready("launcher")
+  $until=monotonic()+10
+  while true
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.settings_owner=="left" and $props.panels.left.presented_px==768 then break end
+    check(monotonic()<$until,"side percentage did not present at 40% of 1920")
+    sleep(0.05)
+  end
+  check($props.panels.left.requested_px==768,"side requested width differs")
+  rpc("shell","shell.panel.order",{edges:{left:["scene-launcher","scene-uninstalled"]}})
+  check(deep_eq(rpc("shell","shell.props.get").panels.left.declared,["scene-launcher","scene-uninstalled"]),"side order was not adopted")
+  $before=read_file($root.."/profile/desktop.conf.mix")
+  write_file($root.."/panel-output-width","2400")
+  $until=monotonic()+10
+  while true
+    rpc("comp-headless","comp.capture.frame",{output:"headless-0",path:$root.."/width.ppm",format:"ppm"})
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.presented_px==960 then break end
+    check(monotonic()<$until,"side width stayed fixed after output width changed")
+    sleep(0.05)
+  end
+  check($props.panels.left.requested_px==960,"resized output request is not a percentage")
+  check(read_file($root.."/profile/desktop.conf.mix")==$before,"output resize wrote settings")
+  side_settings({"shell.panels.left.width_pct":5},"side-minimum")
+  $until=monotonic()+10
+  while true
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.requested_px==120 and $props.panels.left.presented_px==440 then break end
+    check(monotonic()<$until,"active page minimum did not widen the 5% request")
+    sleep(0.05)
+  end
+end
+
 fn page_order_case()
   global $vars, $restart_control
   $vars["MIX_SETTINGS_INSTANCE"] = "page-order"
@@ -560,8 +611,14 @@ on snapshot.run async
       $outcome.value = {ok:true}
       return
     end
-    start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
+    $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
+    start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
+    if $config.case == "side-percent" then
+      side_percent_case()
+      $outcome.value={ok:true}
+      return
+    end
     if $config.case == "order" then
       page_order_case()
       $outcome.value = {ok:true}

@@ -184,6 +184,11 @@ fn page_order_persists_and_fences_managed_records() {
 }
 
 #[test]
+fn side_percent_follows_output_width_without_settings_writes() {
+    run_case("side-percent");
+}
+
+#[test]
 fn host_publishes_panel_changes_independently_of_loader_retries() {
     run_case("publication");
 }
@@ -205,23 +210,35 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
-    if case == "order" {
+    if matches!(case, "order" | "side-percent") {
         // Historical top ownership is readable although its old control keys
         // are retired. Only the new pages key is writable on that record.
         let binding = settings::Binding {
-            instance: "page-order".into(),
+            instance: if case == "order" {
+                "page-order"
+            } else {
+                "side-percent"
+            }
+            .into(),
             profile: "default".into(),
         };
         let _seed = settingsd::store::Store::create(
             &root.path().join("profile"),
             binding,
-            settings::registry::Values::from([(
-                "shell.panels.top.enabled".into(),
-                serde_json::json!(true),
-            )]),
+            if case == "order" {
+                settings::registry::Values::from([(
+                    "shell.panels.top.enabled".into(),
+                    serde_json::json!(true),
+                )])
+            } else {
+                Default::default()
+            },
         )
         .unwrap();
     }
+    // Use the freshly built multi-call service host, never a stale standalone.
+    let settingsd = root.path().join("settingsd");
+    std::os::unix::fs::symlink(super::binary("mixd"), &settingsd).unwrap();
     let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
     let viud =
         PathBuf::from(std::env::var_os("MIX_TEST_VIUD_EXE").expect("CI supplies native viud"));
@@ -240,7 +257,7 @@ fn run_case(case: &str) {
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).process_group(0).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
-            "viud":viud,"viu":viu,"noded":noded,"settingsd":super::binary("settingsd"),"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
+            "viud":viud,"viu":viu,"noded":noded,"settingsd":settingsd,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let stop_window = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let window_thread = (case == "output-context").then(|| {

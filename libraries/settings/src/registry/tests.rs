@@ -46,7 +46,7 @@ pub(crate) fn concrete(pattern: &str) -> String {
         .split('.')
         .map(|part| match part {
             "<connector>" => "HDMI-A-1",
-            "<panel>" => "top",
+            "<panel>" | "<horizontal_panel>" => "top",
             "<tablet>" => "pen",
             "<app>" => "term",
             "<action>" => "nav.back",
@@ -286,7 +286,7 @@ fn live_keys_are_refused_by_set_and_reset() {
 }
 
 /// §2.18 as corrected: `apps_default.<category>` is one pattern, so its row
-/// is 6; agent_seat adds three applied keys. Desktop totals 168 (153 non-live).
+/// is 6; agent_seat adds three applied keys. Desktop totals 171 (156 non-live).
 #[test]
 fn the_counts_match_the_design() {
     let group = |path: &'static str| -> &'static str {
@@ -307,7 +307,7 @@ fn the_counts_match_the_design() {
         ("wallpaper", (13, 0)),
         ("appearance", (27, 0)),
         ("window", (22, 0)),
-        ("shell", (14, 0)),
+        ("shell", (16, 0)),
         ("workspaces", (4, 0)),
         ("displays", (7, 0)),
         ("sound", (9, 7)),
@@ -336,10 +336,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 169);
+    assert_eq!(desktop.len(), 171);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 154);
-    assert_eq!(keys().len(), 208);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 156);
+    assert_eq!(keys().len(), 210);
 }
 
 #[test]
@@ -523,7 +523,7 @@ fn kinds_refuse_what_they_do_not_accept() {
 #[test]
 fn placeholders_are_typed_and_unknown_paths_refused() {
     for path in [
-        "shell.panels.left.enabled",
+        "shell.panels.unknown.enabled",
         "displays.HDMI A.enabled",
         "apps_default.browser",
         "apps.bad app.mode",
