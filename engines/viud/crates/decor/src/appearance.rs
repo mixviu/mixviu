@@ -177,9 +177,13 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             chrome.action_style = theme.style();
             // Use the same geometry token as the toolkit's client frame.
             // The dictionary alone does not contain the session's overlays.
-            let look = settings::view::Look::of(&snapshot.values);
+            // settingsd seals geometry inputs into each effective context.
+            // The toolkit's values follower resolves the same authored key.
+            let roundness = snapshot.effective.get(CONTEXT)
+                .and_then(|effective| design::geometry::Roundness::from_name(&effective.roundness))
+                .expect("accepted desktop roundness");
             chrome.deco.metrics.corner_radius =
-                design::geometry::round(theme.style(), look.geometry().roundness).radius_lg as f32;
+                design::geometry::round(theme.style(), roundness).radius_lg as f32;
             chrome.clip_floating = profile.window.clip_floating;
             chrome.action_stroke = snapshot
                 .effective
@@ -281,6 +285,8 @@ mod tests {
             snapshot
                 .values
                 .insert("window.clip_floating".into(), false.into());
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
             let look = build(&snapshot).unwrap();
             for style in ChromeStyle::ALL {
                 let chrome = look.chrome(style);

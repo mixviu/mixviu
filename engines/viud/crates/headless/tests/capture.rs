@@ -13,6 +13,8 @@ mod owned_bus;
 mod panel_snapshot;
 #[path = "support/pattern.rs"]
 mod pattern;
+#[path = "support/csd_corners.rs"]
+mod csd_corners;
 #[path = "support/process.rs"]
 mod process;
 #[path = "support/window_motion.rs"]

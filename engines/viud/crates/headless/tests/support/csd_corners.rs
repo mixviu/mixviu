@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Real settingsd, live compositor follower and a real viu/egui alpha surface.
+use super::*;
+use std::os::unix::process::CommandExt;
+
+struct Child(std::process::Child);
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn request(bus: &Bus, command: &str, args: Value) -> Value {
+    let output = helper("call", &bus.root, &[command, &args.to_string(), "settingsd"], Some(&bus.url));
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["rc"], 0, "{command}: {reply}");
+    match &reply["body"] {
+        Value::String(body) => serde_json::from_str(body).unwrap(),
+        body => body.clone(),
+    }
+}
+
+fn apply(bus: &Bus, changes: Value) {
+    let binding = json!({"instance":"headless-test","profile":"default"});
+    let snapshot = request(bus, "settings.get", json!({"binding":binding,"view":"values"}));
+    let reply = request(bus, "settings.apply", json!({"binding":binding,
+        "expected_incarnation":snapshot["incarnation"], "expected_revision":snapshot["revision"],
+        "operation_id":format!("csd-{}", snapshot["revision"].as_str().unwrap()),
+        "changes":changes,"reset":[]}));
+    assert_eq!(reply["status"], "current", "{reply}");
+}
+
+fn settings(bus: &Bus) -> Child {
+    let root = bus.root.join("profile");
+    drop(settingsd::store::Store::create(&root, settings::Binding {
+        instance: "headless-test".into(), profile:"default".into(),
+    }, settings::registry::Values::from([
+        ("appearance.mode".into(), json!("light")),
+        ("appearance.scheme".into(), json!("breeze")),
+    ])).unwrap());
+    let log = fs::File::create(bus.root.join("settingsd.log")).unwrap();
+    let mut command = Command::new(binary("mixd"));
+    command.arg0("settingsd").args(["serve","--instance","headless-test","--root"])
+        .arg(root).env("MIX_NODED_URL", format!("unix://{}",bus.root.join("run/noded/bus.sock").display()))
+        .env("MIX_RUN",bus.root.join("run")).env("MIX_ETC",bus.root.join("etc"))
+        .env("MIX_VAR",bus.root.join("var")).env("MIX_NODE_CONFIG",bus.root.join("etc/node.conf.mix"))
+        .stdout(log.try_clone().unwrap()).stderr(log);
+    let mut child = Child(command.spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = helper("call", &bus.root, &["HELP", "{}", "settingsd"], Some(&bus.url));
+        if serde_json::from_slice::<Value>(&output.stdout).is_ok_and(|r| r["rc"] == 0) { break; }
+        assert!(child.0.try_wait().unwrap().is_none() && Instant::now() < deadline,
+            "settingsd startup: {}", fs::read_to_string(bus.root.join("settingsd.log")).unwrap());
+        thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+#[test]
+fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
+    if !process::record_available() { return; }
+    let bus = Bus::start("csd-live");
+    let _settings = settings(&bus);
+    let mut process = process::spawn_size("csd-live", &bus.url, "1600x900");
+    drop(connect(&mut process));
+    bus.ready();
+    let mut opaque = Pattern::named(connect(&mut process), "csd-live-opaque", false);
+    opaque.wait_callback(0);
+    let row = bus.window_for("csd-live-opaque", &mut [&mut opaque]);
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    // Same already-running compositor and client throughout both applies.
+    for roundness in ["square", "round"] {
+        apply(&bus, json!({"appearance.roundness":roundness}));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            opaque.pump();
+            let (w, _, pixels) = ppm(&bus, &process, roundness, None);
+            let corner = &pixels[(y*w+x)*3..][..3];
+            if (roundness == "round" && corner == [18,20,25]) ||
+                (roundness == "square" && corner == rgb(COLOURS[0])) { break; }
+            assert!(Instant::now() < deadline, "live {roundness} corner: {corner:?}");
+            thread::sleep(Duration::from_millis(30));
+        }
+    }
+    drop(opaque);
+    let log = fs::File::create(process.root.join("viu.log")).unwrap();
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/calc");
+    let mut viu = Child(Command::new(binary("viu")).arg("run").arg(app)
+        .env("XDG_RUNTIME_DIR", &process.root).env("WAYLAND_DISPLAY","wayland-headless-test")
+        .env("XDG_CONFIG_HOME",process.root.join("config")).env("XDG_STATE_HOME",process.root.join("state"))
+        .env("MIX_NODED_URL",format!("unix://{}",bus.root.join("run/noded/bus.sock").display()))
+        .env("MIX_RUN",bus.root.join("run")).env("MIX_ETC",bus.root.join("etc"))
+        .env("MIX_VAR",bus.root.join("var")).env("MIX_NODE_CONFIG",bus.root.join("etc/node.conf.mix"))
+        .env("MIX_VIU_COMP_SERVICE","comp-headless")
+        .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap());
+    let row = bus.window_for("mixviu.calc", &mut []);
+    assert!(viu.0.try_wait().unwrap().is_none());
+    thread::sleep(Duration::from_millis(300));
+    let (w, _, clipped) = ppm(&bus, &process, "viu-double-mask", None);
+    apply(&bus, json!({"window.clip_floating":false}));
+    thread::sleep(Duration::from_millis(500));
+    let (_, _, single) = ppm(&bus, &process, "viu-single-mask", None);
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    let width = row["width"].as_u64().unwrap() as usize;
+    let height = row["height"].as_u64().unwrap() as usize;
+    let mut maximum = 0;
+    for (cx,cy) in [(x,y),(x+width-12,y),(x,y+height-12),(x+width-12,y+height-12)] {
+        for py in cy..cy+12 { for px in cx..cx+12 {
+            let i = (py*w+px)*3;
+            for channel in 0..3 { maximum = maximum.max(clipped[i+channel].abs_diff(single[i+channel])); }
+        }}
+    }
+    // 3/255 permits integer blend/colour conversion rounding, not a second
+    // half-coverage pass (which darkens high-contrast edges by ~50 levels).
+    assert!(maximum <= 3, "double-mask edge differs from single mask by {maximum}/255; artifacts: {}", process.root.display());
+}
