@@ -64,7 +64,7 @@ mod tests {
                 pane_id: None,
                 pane_generation: None,
                 binding_generation: DecimalU64(1),
-                capabilities: vec![],
+                capabilities: vec![bus::native_session::Capability::ReadState],
                 lease_remaining_ms: DecimalU64(1000),
             }),
         }
