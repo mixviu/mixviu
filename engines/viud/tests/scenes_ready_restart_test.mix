@@ -170,7 +170,7 @@ end
   -- Loader-owned processes retire with their parent by design. Each new
   -- generation must then stay alive, with no supervisor recovery needed.
   write_file($tmp .. "/order", "")
-  if is_file($tmp .. "/handshake-failed") then remove_file($tmp .. "/handshake-failed") end
+  if is_file($tmp .. "/handshake-failed") then remove($tmp .. "/handshake-failed") end
   write_file($tmp .. "/slow-check", "yes")
   $pids.loader = start("scenes", $tmp .. "/loader.mix")
   wait_service("scenes")
