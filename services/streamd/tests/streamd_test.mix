@@ -214,6 +214,19 @@ try
   $c4b = stream("stream.close", {stream: $s4})
   check("once agentd says the session is gone, the close goes through", $c4b.rc == 0 and $c4b.v.state == "closed" and not exists($n4.v.path))
 
+  -- While closing, a forged end must not let the removal through.
+  $n5 = stream("stream.new", {title: "Fifth"})
+  $s5 = $n5.v.stream
+  $a6 = stream("stream.agent", {stream: $s5})
+  call("agent", "fake.stuck_on_close", {session: $a6.v.session})
+  $c5 = stream("stream.close", {stream: $s5})
+  check("a stuck agent leaves the stream closing", $c5.v.state == "closing")
+  $forged_close = publish("agent.session.ended", json_encode({session: $a6.v.session, exit_code: 0}), {command: "agent.session.ended"})
+  sleep(1)
+  check("a forged end of a closing stream's agent removes nothing", is_dir($n5.v.path) and stream("stream.status", {stream: $s5}).v.state == "closing")
+  call("agent", "fake.end", {session: $a6.v.session})
+  check("agentd's own end lets the close finish", saw($s5, "closed") and not exists($n5.v.path))
+
   -- A build that ends while streamd is down is caught up at start.
   $stopped = kill($pids.buildd, 15)
   sleep(0.5)
@@ -237,6 +250,14 @@ try
   $stopped = kill($pids.streamd, 15) and $stopped
   sleep(1)
   call("buildd", "fake.finish", {op: $b2.v.op})
+  -- An agent start whose answer was lost (streamd went down after agentd
+  -- started the agent): the stored attempt is settled at start, binding
+  -- the agent that exists instead of starting a second one.
+  $lost_key = "stream-" .. $s3 .. "-lost1"
+  $db = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($db, "UPDATE streams SET agent_attempt = ?, agent_name = 'claude' WHERE id = ?", [$lost_key, $s3])
+  sqlclose($db)
+  $orphan = call("agent", "agent.session.new", {agent: "claude", cwd: $n3.v.path, id: $lost_key}).v.session
   -- buildd cannot answer when streamd starts: the start-up catch-up fails,
   -- and the build must not stay running for ever.
   call("buildd", "fake.offline", {on: true})
@@ -244,6 +265,10 @@ try
   check("streamd comes back", up("stream", "stream.list"))
   sleep(1)
   check("with buildd unable to answer, the build is still open", stream("stream.status", {stream: $s2}).v.running == 1)
+  check("a lost agent start is bound to the agent agentd started", stream("stream.status", {stream: $s3}).v.session == $orphan)
+  $again3 = stream("stream.agent", {stream: $s3})
+  check("and no second agent is started in its worktree", $again3.v.session == $orphan and $again3.v.existing == true and
+    len(filter(call("agent", "agent.session.list", {}).v.sessions, fn($x) = $x.cwd == $n3.v.path)) == 1)
   check("and the stream cannot close while it is", code(stream("stream.close", {stream: $s2}).v) == "BUSY")
   call("buildd", "fake.offline", {on: false})
   $caught = false

@@ -64,13 +64,28 @@ end
 on timer.tick
   $id = $event.args.tag
   $s = $sessions[$id]
-  if $s == nil or $s.status == "ended" then return nil end
+  if $s == nil or $s.status == "ended" or $s.stuck == true then return nil end
   if $s.commit_on_close then
     write_file(path_join($s.cwd, "late.txt"), "written after the close was asked for\n")
     $added = run_argv_must(["git", "-C", $s.cwd, "add", "late.txt"])
     $committed = run_argv_must(["git", "-C", $s.cwd, "-c", "user.name=Agent", "-c", "user.email=agent@example.invalid", "commit", "-q", "-m", "late"])
   end
   $sessions[$id].status = "ended"
+  publish("agent.session.ended", json_encode({session: $id, exit_code: 0}), {command: "agent.session.ended"})
+end
+
+on fake.stuck_on_close
+  $s = to_string(body().session)
+  if $sessions[$s] != nil then $sessions[$s].stuck = true end
+  reply(0, {})
+end
+
+-- End a stuck session now, as agentd would once its agent exits.
+on fake.end
+  $id = to_string(body().session)
+  if $sessions[$id] == nil then return reply(14, {}) end
+  $sessions[$id].status = "ended"
+  reply(0, {})
   publish("agent.session.ended", json_encode({session: $id, exit_code: 0}), {command: "agent.session.ended"})
 end
 

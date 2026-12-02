@@ -38,8 +38,10 @@ $CONF = $st.check_conf(load_data(env("MIX_STREAMD_CONF", mix_path("etc", "stream
 $DB = $j.open(env("MIX_STREAMD_DB", mix_path("var", "streamd/streams.db")))
 for each $sql in [
   -- state: creating (worktree being made) | open | closing (waiting for its
-  -- agent to stop) | closed. close_force is the force a close was asked with.
-  "CREATE TABLE IF NOT EXISTS streams (id TEXT PRIMARY KEY, repo TEXT NOT NULL, title TEXT NOT NULL, slug TEXT NOT NULL, branch TEXT NOT NULL, path TEXT NOT NULL, base TEXT NOT NULL, base_sha TEXT, session TEXT, state TEXT NOT NULL, created REAL NOT NULL, closed REAL, close_force INTEGER)",
+  -- agent to stop) | closed. close_force is the force a close was asked
+  -- with. agent_attempt is the agentd command id of an agent start whose
+  -- answer is not yet recorded (agent_name the agent it asked for).
+  "CREATE TABLE IF NOT EXISTS streams (id TEXT PRIMARY KEY, repo TEXT NOT NULL, title TEXT NOT NULL, slug TEXT NOT NULL, branch TEXT NOT NULL, path TEXT NOT NULL, base TEXT NOT NULL, base_sha TEXT, session TEXT, state TEXT NOT NULL, created REAL NOT NULL, closed REAL, close_force INTEGER, agent_attempt TEXT, agent_name TEXT)",
   "CREATE UNIQUE INDEX IF NOT EXISTS streams_live_path ON streams(path) WHERE state != 'closed'",
   -- One row per (op, stream): buildd joins identical jobs, so two streams
   -- can share an op, and each gets its own end.
@@ -143,6 +145,11 @@ end
 -- is unbound (with an event) and nil returned. A live session is never
 -- replaced; a dead one is never handed back.
 fn live_session($r)
+  -- An agent start whose answer was lost may own a session: settle it first.
+  if $r.agent_attempt != nil then
+    resolve_attempt($r)
+    $r = row($r.id)
+  end
   if $r.session == nil then return nil end
   send $AGENT "agent.session.list" body={} timeout=15
   if $rc != 0 then raise("UNAVAILABLE", $AGENT .. " did not answer agent.session.list: " .. to_string($result)) end
@@ -151,6 +158,34 @@ fn live_session($r)
   sqlexec($DB, "UPDATE streams SET session = NULL WHERE id = ?", [$r.id])
   note($r.id, "agent.ended", {session: $r.session, reason: "not live in " .. $AGENT})
   return nil
+end
+
+-- Settle a stored agent start: ask agentd again with the same key. A
+-- started agent's receipt is replayed (no second agent); an attempt agentd
+-- says was cut off never ran to an answer, and is dropped. Returns the
+-- bound session or nil; raises UNAVAILABLE when agentd cannot be asked.
+fn resolve_attempt($r)
+  if $r.agent_attempt == nil then return $r.session end
+  send $AGENT "agent.session.new" body={agent: $r.agent_name ?? $CONF.agent, cwd: $r.path, id: $r.agent_attempt} timeout=30
+  if $rc == 0 and type($result) == "map" and type($result.session) == "string" then
+    -- Read the reply before note(): publish() sets $result too.
+    $session = $result.session
+    sqlexec($DB, "UPDATE streams SET session = ?, agent_attempt = NULL, agent_name = NULL WHERE id = ?", [$session, $r.id])
+    note($r.id, "agent", {session: $session})
+    return $session
+  end
+  if $rc == 15 and type($result) == "map" and $result.error_code == "COMMAND_INTERRUPTED" then
+    sqlexec($DB, "UPDATE streams SET agent_attempt = NULL, agent_name = NULL WHERE id = ?", [$r.id])
+    return nil
+  end
+  if $rc >= 10 and $rc < 20 then
+    -- agentd answered and refused (bad agent, cwd outside its roots): this
+    -- attempt never started anything.
+    $why = to_string($result)
+    sqlexec($DB, "UPDATE streams SET agent_attempt = NULL, agent_name = NULL WHERE id = ?", [$r.id])
+    raise("UNAVAILABLE", $AGENT .. " refused agent.session.new: " .. $why)
+  end
+  raise("UNAVAILABLE", $AGENT .. " did not answer agent.session.new; the attempt is kept and asked again: " .. to_string($result))
 end
 
 on stream.list desc "streams, newest first {repo?}: id, repo, title, branch, path, state, session, last build"
@@ -217,14 +252,18 @@ on stream.agent desc "start the stream's agent session {stream, agent?, id?}: cw
   end
   if $live != nil then return answer(0, {stream: $r.id, session: $live, existing: true}) end
   -- The key names this attempt, never the stream: a retry of this command
-  -- replays, a new attempt after a dead session starts a new one.
-  $attempt = body().id ?? slice(replace(uuid(), "-", ""), 0, 12)
-  send $AGENT "agent.session.new" body={agent: body().agent ?? $CONF.agent, cwd: $r.path, id: "stream-" .. $r.id .. "-" .. $attempt} timeout=30
-  if $rc != 0 then return fail("UNAVAILABLE", $AGENT .. " refused agent.session.new: " .. to_string($result)) end
-  -- Read the reply before note(): publish() sets $result too.
-  $session = $result.session
-  sqlexec($DB, "UPDATE streams SET session = ? WHERE id = ?", [$session, $r.id])
-  note($r.id, "agent", {session: $session})
+  -- replays, a new attempt after a dead session starts a new one. It is
+  -- stored before agentd is asked, so an answer lost to a crash or a
+  -- timeout is recovered by asking again with the same key (agentd replays
+  -- its receipt) instead of starting a second agent in the worktree.
+  $key = "stream-" .. $r.id .. "-" .. (body().id ?? slice(replace(uuid(), "-", ""), 0, 12))
+  sqlexec($DB, "UPDATE streams SET agent_attempt = ?, agent_name = ? WHERE id = ?", [$key, body().agent ?? $CONF.agent, $r.id])
+  try
+    $session = resolve_attempt(row($r.id))
+  catch $m, $err
+    return fail($err.code ?? "UNAVAILABLE", $m)
+  end
+  if $session == nil then return fail("UNAVAILABLE", $AGENT .. " did not start the agent") end
   answer(0, {stream: $r.id, session: $session})
 end
 
@@ -278,13 +317,17 @@ on agent.session.ended
       sqlexec($DB, "UPDATE streams SET session = NULL WHERE id = ?", [$r.id])
       note($r.id, "agent.ended", {session: $e.session, exit_code: $e.exit_code})
     else
+      -- Unattributed: only agentd's own answer may unbind the session. A
+      -- live answer, or no answer, leaves everything as it was.
       try
-        live_session($r)
+        if live_session($r) != nil then continue end
       catch $m
         eprint("streamd: " .. $r.id .. ": could not check session " .. to_string($e.session) .. ": " .. $m)
+        continue
       end
     end
-    -- A close that was waiting for this agent to stop can go on now.
+    -- A close that was waiting for this agent to stop can go on now
+    -- (finish_close itself refuses while a session is still bound).
     finish_close(row($r.id))
   end
 end
@@ -383,6 +426,13 @@ end
 fn catch_up()
   reconcile(nil)
   recover_creating()
+  for each $r in sqlexec($DB, "SELECT * FROM streams WHERE agent_attempt IS NOT NULL", [])
+    try
+      resolve_attempt($r)
+    catch $m
+      eprint("streamd: " .. $r.id .. ": agent start still unresolved: " .. $m)
+    end
+  end
   for each $r in sqlexec($DB, "SELECT * FROM streams WHERE state = 'closing'", [])
     try
       if live_session($r) == nil then finish_close(row($r.id)) end
@@ -421,6 +471,9 @@ end
 -- (close.refused). Returns nil when closed, else {code, message}.
 fn finish_close($r)
   if $r == nil or $r.state != "closing" then return nil end
+  -- Never while an agent may still be bound or starting: only agentd's
+  -- confirmed end (which unbinds it) lets a close go on.
+  if $r.session != nil or $r.agent_attempt != nil then return nil end
   try
     $f = facts($r)
   catch $m
