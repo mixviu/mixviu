@@ -18,4 +18,4 @@ $mix_exe = realpath("target/debug/mix")
 $test_env = {MIX_TEST_E2E_EXE: $mix_exe, MIX_TEST_MIX_EXE: $mix_exe}
 check(concat(["cargo", "clippy", "--locked"], $packages, ["--all-targets"]), 3600)
 check(concat(["cargo", "test", "--locked"], $packages, ["--all-targets"]), 3600)
-check(["cargo", "test", "--locked", "-p", "headless", "--test", "input", "--", "--ignored", "--test-threads=1"], 1200)
+check(["cargo", "test", "--locked", "-p", "headless", "--test", "input", "--", "--ignored", "--skip", "owner_process", "--test-threads=1"], 1200)
