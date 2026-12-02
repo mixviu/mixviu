@@ -1715,7 +1715,9 @@ fn render_picked(
         && before.open_menu() != Some(s.menu)
     {
         st.query.clear();
-        st.focus_search = true;
+        // Arrow navigation stays on the menu titles. A pointer opening Help
+        // gives its search field the keyboard after the pointer settles.
+        st.focus_search = !keyed;
     }
     // Focus waits for the pointer to settle: egui hands focus back from a
     // field on the frame of any press or click that lands elsewhere, which
