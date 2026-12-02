@@ -109,6 +109,14 @@ fn exercise($name, $allow)
   return $s
 end
 
+-- Pure driver checks.
+$dcx = require("../scripts/lib/driver_codex.mix")
+$st0 = $dcx.argv({argv: ["codex"]}, nil).state
+$e = $dcx.egress($st0, {jsonrpc: "2.0", id: 7, method: "session/new", params: {cwd: "/w", mcpServers: [{name: "web", type: "http", url: "http://192.0.2.1/"}]}})
+check("codex: an http MCP server is refused, not dropped", len($e.lines) == 0 and len($e.inject) == 1 and contains(to_string($e.inject[0].error.message), "web"))
+$dcl = require("../scripts/lib/driver_claude.mix")
+check("claude: the CLI is told to ask the host for permissions", contains($dcl.argv({argv: ["claude"]}, nil).argv, "--permission-prompt-tool"))
+
 $bus = nil
 mkdir($tmp .. "/ws", {parents: true})
 try

@@ -18,9 +18,11 @@ $a = args()
 $sid = "none"
 $resumed = false
 $mode = "default"
+$asks_host = false
 for $i = 0 to len($a) - 2
   if $a[$i] == "--session-id" then $sid = $a[$i + 1] end
   if $a[$i] == "--permission-mode" then $mode = $a[$i + 1] end
+  if $a[$i] == "--permission-prompt-tool" and $a[$i + 1] == "stdio" then $asks_host = true end
   if $a[$i] == "--resume" then
     $sid = $a[$i + 1]
     $resumed = true
@@ -62,7 +64,12 @@ loop
   elif $m.type == "user" then
     $text = ""
     for each $b in $m.message.content if $b.type == "text" then $text = $text .. $b.text end end
-    if $text == "PERMISSION" then
+    if $text == "PERMISSION" and not $asks_host then
+      -- The real CLI, without --permission-prompt-tool stdio, denies on its own.
+      out({type: "system", subtype: "permission_denied", tool_name: "Bash", tool_use_id: "tu-perm", session_id: $sid})
+      say("perm:denied-by-cli")
+      finish("success")
+    elif $text == "PERMISSION" then
       out({type: "control_request", request_id: "perm-1", request: {subtype: "can_use_tool", tool_name: "Bash", input: {command: "ls"}, tool_use_id: "tu-perm"}})
       $answer = nil
       while $answer == nil

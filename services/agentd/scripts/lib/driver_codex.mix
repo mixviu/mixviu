@@ -58,7 +58,12 @@ fn _call($st, $method, $params, $acp_id, $kind)
   return {state: $st, line: _line({jsonrpc: "2.0", id: $st.next, method: $method, params: $params})}
 end
 
--- ACP mcpServers -> codex config overrides (stdio servers only).
+-- ACP mcpServers -> codex config overrides (stdio servers only; see
+-- unsupported_mcp: anything else is refused, never silently dropped).
+fn unsupported_mcp($list)
+  return map(filter($list ?? [], fn($s) = type($s) != "map" or type($s.command) != "string"), fn($s) = to_string(if type($s) == "map" then $s.name else "?" end))
+end
+
 fn mcp_config($list)
   $out = {}
   for each $s in $list ?? []
@@ -97,6 +102,8 @@ fn egress($st, $f)
   if $m == "initialize" then
     $c = _call($st, "initialize", {clientInfo: {name: "mixviu-agentd", version: "0.1.0"}}, $id, "initialize")
     return {state: $c.state, lines: [$c.line], inject: []}
+  elif ($m == "session/new" or $m == "session/resume") and len(unsupported_mcp($p.mcpServers)) > 0 then
+    return {state: $st, lines: [], inject: [_error($id, -32602, "the codex driver runs stdio MCP servers only; not: " .. join(unsupported_mcp($p.mcpServers), ", "))]}
   elif $m == "session/new" then
     if mode_settings($st.mode) == nil then return _unknown_mode($st, $id) end
     $c = _call($st, "thread/start", _thread_params($st, $p), $id, "new")

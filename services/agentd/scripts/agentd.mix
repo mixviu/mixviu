@@ -1112,7 +1112,9 @@ on proc.line
       if $d != nil then
         $r = $d.ingress($S.sessions[$id].drv, $event.args.line)
         $S.sessions[$id].drv = $r.state
-        for each $line in $r.lines pipe_write($S.sessions[$id].watch, $line) end
+        for each $line in $r.lines
+          if not pipe_write($S.sessions[$id].watch, $line) then eprint("agentd: " .. $id .. ": stdin refused a driver answer (closed or full)") end
+        end
         for each $msg in $r.msgs
           if $S.sessions[$id] != nil then handle_message($id, $msg, $event.args.line) end
         end

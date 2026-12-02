@@ -26,7 +26,7 @@ fn _control($request_id, $request) return _line({type: "control_request", reques
 fn argv($c, $resume)
   $session = $resume ?? uuid()
   $out = concat($c.argv, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-    "--permission-prompts", "host"])
+    "--permission-prompts", "host", "--permission-prompt-tool", "stdio"])
   if type($c.mode) == "string" and $c.mode != "" then $out = concat($out, ["--permission-mode", $c.mode]) end
   $out = concat($out, if $resume != nil then ["--resume", $resume] else ["--session-id", $session] end)
   return {argv: $out, state: {session: $session, prompt: nil, cancelling: false, ctl: 0, perms: {}, waiting: {}}}
