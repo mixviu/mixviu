@@ -324,3 +324,24 @@ Human pointer movement cancels pointer and window geometry runs, including
 combined geometry/visual runs. Visual-only runs continue when the human pointer
 moves. Explicit hide holds the last presented visual sample for a later show;
 placement after expiry first persists the run's endpoints.
+
+### Agent pointer resting state
+
+The agent pointer starts off, without an arrow or surface hover.
+`comp.input.pointer.off {}` releases its buttons, drops its pointer grab,
+sends a surface leave and redraws without the arrow. Repeating it succeeds.
+It preserves keyboard focus, pressed keys and the running input sequence.
+The optional `seat` argument accepts only `agent`; other fields are refused.
+`comp.actions` derives discovery rows from the command catalogue and includes
+the closed argument schema for this command.
+
+A successful pointer move turns it on again. After ten seconds without agent
+pointer input, an unpressed pointer without a grab turns off automatically.
+Keyboard traffic does not extend that deadline. Ten seconds allows time to
+inspect the result while avoiding a persistent hover.
+
+An active agent input sequence suspends pointer idle expiry, including its
+delays and keyboard steps. Normal expiry resumes when the run ends. Every
+pointer-off call, including a sequence step or repeated off, returns a fresh
+`input_seq` and the standard input reply fields. `release_all` starts a fresh
+idle window after releasing a long-held button.

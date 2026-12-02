@@ -293,6 +293,7 @@ pub struct Bus {
     /// The running `comp.motion.run` glides, and the timer that steps them.
     motions: Vec<MotionRun>,
     motion_timer: OneShot,
+    agent_pointer_timer: OneShot,
     motion_clock: motion_clock::MotionClock,
     sequences: sequence::Sequences,
     pointer: PointerWatch,
@@ -427,6 +428,7 @@ impl Bus {
             region_timer: OneShot::default(),
             motions: Vec::new(),
             motion_timer: OneShot::default(),
+            agent_pointer_timer: OneShot::default(),
             motion_clock: motion_clock::MotionClock::default(),
             sequences: sequence::Sequences::new(wake),
             pointer: PointerWatch {
@@ -618,6 +620,18 @@ impl Bus {
                 .offer_next(move |event_seq| record.with_event_seq(event_seq));
         }
         lp.inner.comp.causes.clear();
+        // Arm after direct commands as well as sequence steps: a quiet loop
+        // must still wake to clear the last hover.
+        let pointer_deadline = if self.sequences.uses_agent() {
+            None
+        } else {
+            policy_host::input::expire_agent_pointer(lp);
+            policy_host::input::pointer_idle_deadline(lp)
+        };
+        // Only wake the loop: expiry must consult the sequence set above,
+        // including a run admitted after this timer was armed.
+        self.agent_pointer_timer
+            .rearm(&self.handle, pointer_deadline, |_| {});
         self.service_pointer(lp);
         // The region selection, once decided (or its caller gone).
         if let Some(reply) = self.region_reply.take() {
