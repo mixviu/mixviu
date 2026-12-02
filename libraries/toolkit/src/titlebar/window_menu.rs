@@ -49,9 +49,7 @@ fn keyboard(ctx: &Context) {
         return;
     }
     let key = id(ctx);
-    let mut state = ctx
-        .data(|d| d.get_temp::<State>(key))
-        .unwrap_or_default();
+    let mut state = ctx.data(|d| d.get_temp::<State>(key)).unwrap_or_default();
     let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
     events.retain(|event| {
         if let Event::Key {
@@ -83,8 +81,13 @@ fn keyboard(ctx: &Context) {
                 ..
             } if modifiers.is_none() => {
                 match key {
-                    Key::ArrowDown | Key::ArrowRight => state.selected = (state.selected + 1) % state.count.max(4),
-                    Key::ArrowUp | Key::ArrowLeft => state.selected = (state.selected + state.count.max(4) - 1) % state.count.max(4),
+                    Key::ArrowDown | Key::ArrowRight => {
+                        state.selected = (state.selected + 1) % state.count.max(4)
+                    }
+                    Key::ArrowUp | Key::ArrowLeft => {
+                        state.selected =
+                            (state.selected + state.count.max(4) - 1) % state.count.max(4)
+                    }
                     Key::Enter | Key::Space => state.activate = true,
                     Key::Escape => restore(ctx, &mut state),
                     _ => {}
@@ -105,9 +108,7 @@ fn keyboard(ctx: &Context) {
 pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
     let ctx = ui.ctx().clone();
     let key = id(&ctx);
-    let mut state = ctx
-        .data(|d| d.get_temp::<State>(key))
-        .unwrap_or_default();
+    let mut state = ctx.data(|d| d.get_temp::<State>(key)).unwrap_or_default();
     state.count = 4 + extra.len();
     state.selected = state.selected.min(state.count - 1);
     if !state.open {
@@ -124,7 +125,11 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
             "window-maximize"
         },
         "window-close",
-    ].into_iter().map(super::label).chain(extra.iter().cloned()).collect();
+    ]
+    .into_iter()
+    .map(super::label)
+    .chain(extra.iter().cloned())
+    .collect();
     let mut picked = state.activate.then_some(state.selected);
     state.activate = false;
     let area = egui::Area::new(id(&ctx))
@@ -173,7 +178,7 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
             1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
             2 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!max)),
             3 => ctx.send_viewport_cmd(ViewportCommand::Close),
-            _ => {},
+            _ => {}
         }
     }
     ctx.data_mut(|d| d.insert_temp(key, state));
@@ -263,7 +268,9 @@ mod tests {
                         events: vec![event_key(Key::Space, egui::Modifiers::ALT)],
                         ..Default::default()
                     },
-                    |ui| { show(ui, &[]); },
+                    |ui| {
+                        show(ui, &[]);
+                    },
                 );
                 let mut events = vec![event_key(Key::ArrowDown, egui::Modifiers::NONE); steps];
                 events.push(event_key(activation, egui::Modifiers::NONE));
@@ -272,7 +279,9 @@ mod tests {
                         events,
                         ..Default::default()
                     },
-                    |ui| { show(ui, &[]); },
+                    |ui| {
+                        show(ui, &[]);
+                    },
                 );
                 assert!(
                     out.viewport_output[&egui::ViewportId::ROOT]

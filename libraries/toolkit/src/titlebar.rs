@@ -228,8 +228,14 @@ pub fn show_with<S>(
     for (index, control) in controls.iter().enumerate() {
         match control {
             Control::Icon { command, .. } | Control::Link { command, .. } => {
-                if let Some(action) = registry.get(command) && registry.enabled(command, state) {
-                    entries.push((crate::action::label_text(strings, action.label), index, None));
+                if let Some(action) = registry.get(command)
+                    && registry.enabled(command, state)
+                {
+                    entries.push((
+                        crate::action::label_text(strings, action.label),
+                        index,
+                        None,
+                    ));
                 }
             }
             Control::Combo { label, options, .. } => {
@@ -239,11 +245,23 @@ pub fn show_with<S>(
             }
         }
     }
-    if let Some(picked) = window_menu::show(ui, &entries.iter().map(|entry| entry.0.clone()).collect::<Vec<_>>())
-        && let Some((_, control, option)) = entries.get(picked) {
+    if let Some(picked) = window_menu::show(
+        ui,
+        &entries
+            .iter()
+            .map(|entry| entry.0.clone())
+            .collect::<Vec<_>>(),
+    ) && let Some((_, control, option)) = entries.get(picked)
+    {
         match &mut controls[*control] {
-            Control::Icon { command, .. } | Control::Link { command, .. } => fired.push((*command, Origin::Ui)),
-            Control::Combo { selected, .. } => { if let Some(option) = option { **selected = *option; } }
+            Control::Icon { command, .. } | Control::Link { command, .. } => {
+                fired.push((*command, Origin::Ui))
+            }
+            Control::Combo { selected, .. } => {
+                if let Some(option) = option {
+                    **selected = *option;
+                }
+            }
         }
     }
     crate::menu::anchored_keyboard(ui.ctx());
@@ -499,20 +517,12 @@ pub fn show_with<S>(
 
 fn header_scope(ctx: &egui::Context, active: bool) {
     let key = crate::window_id(ctx.viewport_id(), "header-pointer-only");
-    ctx.data_mut(|d| {
-        d.insert_temp(key, active)
-    });
+    ctx.data_mut(|d| d.insert_temp(key, active));
 }
 
 pub(crate) fn sense(ui: &Ui, sense: Sense) -> Sense {
     let key = crate::window_id(ui.ctx().viewport_id(), "header-pointer-only");
-    if ui
-        .ctx()
-        .data(|d| {
-            d.get_temp::<bool>(key)
-        })
-        .unwrap_or(false)
-    {
+    if ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
         sense - Sense::FOCUSABLE
     } else {
         sense

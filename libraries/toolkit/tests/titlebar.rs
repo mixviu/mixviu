@@ -114,10 +114,27 @@ fn tab_and_shift_tab_cycle_only_through_content() {
                 );
             })
             .build_ui(move |ui| {
-                titlebar::show_with(ui, "Demo", Some(Icon::Server), &registry, &(), &strings, &mut [
-                    titlebar::Control::Icon { command: "file.quit", icon: Icon::X, selected: false },
-                    titlebar::Control::Combo { id: "workspace", label: "Workspace", selected: &mut selected, options: &options },
-                ]);
+                titlebar::show_with(
+                    ui,
+                    "Demo",
+                    Some(Icon::Server),
+                    &registry,
+                    &(),
+                    &strings,
+                    &mut [
+                        titlebar::Control::Icon {
+                            command: "file.quit",
+                            icon: Icon::X,
+                            selected: false,
+                        },
+                        titlebar::Control::Combo {
+                            id: "workspace",
+                            label: "Workspace",
+                            selected: &mut selected,
+                            options: &options,
+                        },
+                    ],
+                );
                 egui::CentralPanel::default().show(ui, |ui| {
                     for index in 0..3 {
                         ui.add(egui::Button::new(format!("Content {index}")));
@@ -133,7 +150,11 @@ fn tab_and_shift_tab_cycle_only_through_content() {
                 h.key_press_modifiers(modifiers, egui::Key::Tab);
                 h.run();
                 if h.ctx.memory(|m| m.focused()).is_some() {
-                    assert!((0..3).any(|index| h.get_by_label(&format!("Content {index}")).is_focused()), "Tab focused a header control");
+                    assert!(
+                        (0..3)
+                            .any(|index| h.get_by_label(&format!("Content {index}")).is_focused()),
+                        "Tab focused a header control"
+                    );
                 }
                 if let Some(focus) = h.ctx.memory(|m| m.focused()) {
                     seen.insert(focus);
