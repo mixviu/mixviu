@@ -39,7 +39,7 @@ fn texts($p)
   $files = []
   for $pattern in ["LICENSE*", "LICENCE*", "COPYING*", "NOTICE*", "UNLICENSE*", "LICENSES/*"]
     for $f in glob($base .. "/" .. $pattern)
-      if is_file($f) or exists($f,{follow_symlinks:false}) and stat($f,{follow_symlinks:false}).is_symlink then
+      if is_file($f) then
         $checked = $paths.contained($f,$base,$p.name)
         if is_file($checked) then push($files,$f) end
       end
