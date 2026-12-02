@@ -50,6 +50,7 @@ pub struct Panels {
         Serial,
     )>,
     /// Entry is tentative until the first delivery; nested entries cannot reset it.
+    /// Only one physical input is in flight at a time, routed synchronously.
     latest_input_pending: bool,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
