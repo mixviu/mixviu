@@ -16,6 +16,8 @@
 -- the frozen CI pool expressions below. Follow each target's src_path and
 -- top-level external mod declarations one level only (including #[path]);
 -- deeper modules and declarations inside inline modules are not followed.
+-- Known limit: #[path] followed by another string-valued attribute fails
+-- closed: path extraction requires exactly one string across the attributes.
 -- Macro input tokens do not declare modules.
 -- Lib/bin targets need a real #[test] in that bounded set, outside comments,
 -- strings, raw strings and chars. test=false/feature-disabled targets do not seed.
@@ -124,7 +126,10 @@ fn lex_text($source, $rust = false, $mask_literals = false)
             -- A closing char/byte-char quote ('a'r"x") does not.
             $lifetime = false
             if $j > 0 then
-              if $prefix_start == 0 then $lifetime = $lifetime_quote == $j - 1 end
+              -- groups[0] is the captured raw prefix, without its boundary.
+              -- The whole piece must be that prefix: no lifetime identifier
+              -- or separator may precede it.
+              if $piece == $r[0].groups[0] then $lifetime = $lifetime_quote == $j - 1 end
             end
             if not $lifetime then
               $raw = $r[0].groups[1]
@@ -213,7 +218,11 @@ fn reference_scan($file, $source, $files)
     -- Decide containment after resolving dot components against the package.
     if $manifest then
       $normal = normalise($pkg .. "/" .. $literal)
-      if $normal == "" or ($pkg != "." and not starts_with($normal, $pkg .. "/")) then
+      if $normal == $pkg then
+        push($skipped, "NOT_REFERENCED " .. $file .. ": manifest path does not name a file in the package: {}/" .. $literal)
+        continue
+      end
+      if $normal == "" or starts_with($normal, "../") or starts_with($normal, "/") or ($pkg != "." and not starts_with($normal, $pkg .. "/")) then
         push($skipped, "NOT_REFERENCED " .. $file .. ": manifest path escapes package: {}/" .. $literal)
         continue
       end
