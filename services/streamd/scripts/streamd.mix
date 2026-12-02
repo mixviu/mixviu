@@ -49,6 +49,9 @@ for each $sql in [
   -- stream.build attempt that made it (its job id as first asked).
   "CREATE TABLE IF NOT EXISTS builds (op TEXT NOT NULL, stream TEXT NOT NULL, sha TEXT NOT NULL, kind TEXT NOT NULL, command TEXT NOT NULL, submitted REAL NOT NULL, ended REAL, state TEXT, rc INTEGER, log TEXT, request TEXT, accepted INTEGER NOT NULL DEFAULT 1, attempt TEXT, PRIMARY KEY (op, stream))",
   "CREATE INDEX IF NOT EXISTS builds_stream ON builds(stream, submitted)",
+  -- Every resolved agent start: its key (one attempt) and the session it
+  -- got, so a retry of that attempt is answered with that session.
+  "CREATE TABLE IF NOT EXISTS agent_attempts (key TEXT PRIMARY KEY, stream TEXT NOT NULL, session TEXT, at REAL NOT NULL)",
   -- Turn ends already recorded, one per (stream, session, agentd seq).
   "CREATE TABLE IF NOT EXISTS turns (stream TEXT NOT NULL, session TEXT NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (stream, session, seq))"]
   sqlexec($DB, $sql)
@@ -111,8 +114,27 @@ fn begin($command, $scope)
   return true
 end
 
-fn note($stream, $kind, $fields)
-  $e = $j.event($DB, $stream, $kind, $fields)
+-- Record one event of $stream, together with the state writes that go
+-- with it, in one transaction: a crash keeps both or neither. Each write
+-- is [sql, params] or [sql, params, "guard"]; a guard that changes no row
+-- abandons the whole change (nothing written, no event, nil returned),
+-- which is how "once" is kept. The wake-up is published after commit.
+fn note($stream, $kind, $fields, $writes = [])
+  sqlexec($DB, "BEGIN IMMEDIATE")
+  try
+    for each $w in $writes
+      sqlexec($DB, $w[0], $w[1])
+      if len($w) > 2 and $w[2] == "guard" and sqlexec($DB, "SELECT changes() AS n", [])[0].n == 0 then
+        sqlexec($DB, "ROLLBACK")
+        return nil
+      end
+    end
+    $e = $j.event($DB, $stream, $kind, $fields)
+    sqlexec($DB, "COMMIT")
+  catch $m, $err
+    sqlexec($DB, "ROLLBACK")
+    raise($err.code ?? "JOURNAL", $m)
+  end
   $wire = merge($e, {stream: $stream})
   $rc = publish("stream.updated", json_encode($wire), {command: "stream.updated"})
   if $rc != 0 then eprint("streamd: " .. $stream .. ": publish seq " .. to_string($e.seq) .. " refused rc " .. to_string($rc)) end
@@ -141,7 +163,9 @@ fn facts($r)
   $repo = $CONF.repos[$r.repo]
   return $st.facts(git_must($r.path, ["rev-parse", "HEAD"]), git_must($r.path, ["status", "--porcelain", "--ignored"]),
     git_must($r.path, ["rev-list", "HEAD", "--not", "--remotes=" .. $repo.remote]),
-    git_must($r.path, ["rev-list", "--count", "HEAD.." .. $r.base]))
+    -- The base ref can vanish (a pruned remote branch): "" leaves
+    -- behind_base unknown rather than failing status, build and close.
+    (if git($r.path, ["rev-parse", "--verify", "--quiet", $r.base]).ok then git_must($r.path, ["rev-list", "--count", "HEAD.." .. $r.base]) else "" end))
 end
 
 fn last_build($id)
@@ -167,8 +191,8 @@ fn live_session($r)
   if $rc != 0 then raise("UNAVAILABLE", $AGENT .. " did not answer agent.session.list: " .. to_string($result)) end
   $rows = filter($result.sessions ?? [], fn($x) = $x.session == $r.session)
   if len($rows) > 0 and $rows[0].status != "ended" then return $r.session end
-  sqlexec($DB, "UPDATE streams SET session = NULL WHERE id = ?", [$r.id])
-  note($r.id, "agent.ended", {session: $r.session, reason: "not live in " .. $AGENT})
+  note($r.id, "agent.ended", {session: $r.session, reason: "not live in " .. $AGENT},
+    [["UPDATE streams SET session = NULL WHERE id = ? AND session = ?", [$r.id, $r.session], "guard"]])
   return nil
 end
 
@@ -182,11 +206,13 @@ fn resolve_attempt($r)
   if $rc == 0 and type($result) == "map" and type($result.session) == "string" then
     -- Read the reply before note(): publish() sets $result too.
     $session = $result.session
-    sqlexec($DB, "UPDATE streams SET session = ?, agent_attempt = NULL, agent_name = NULL WHERE id = ?", [$session, $r.id])
-    note($r.id, "agent", {session: $session})
+    note($r.id, "agent", {session: $session}, [
+      ["UPDATE streams SET session = ?, agent_attempt = NULL, agent_name = NULL WHERE id = ? AND agent_attempt = ?", [$session, $r.id, $r.agent_attempt], "guard"],
+      ["INSERT OR REPLACE INTO agent_attempts (key, stream, session, at) VALUES (?, ?, ?, ?)", [$r.agent_attempt, $r.id, $session, time()]]])
     return $session
   end
   if $rc == 15 and type($result) == "map" and $result.error_code == "COMMAND_INTERRUPTED" then
+    sqlexec($DB, "INSERT OR REPLACE INTO agent_attempts (key, stream, session, at) VALUES (?, ?, NULL, ?)", [$r.agent_attempt, $r.id, time()])
     sqlexec($DB, "UPDATE streams SET agent_attempt = NULL, agent_name = NULL WHERE id = ?", [$r.id])
     return nil
   end
@@ -239,8 +265,8 @@ on stream.new desc "new stream {repo?, title, base?, id?}: worktree <prefix><slu
     sqlexec($DB, "DELETE FROM streams WHERE id = ?", [$id])
     return fail("GIT_FAILED", $m)
   end
-  sqlexec($DB, "UPDATE streams SET state = 'open', base_sha = ? WHERE id = ?", [$base_sha, $id])
-  note($id, "created", {repo: $n.repo, title: $n.title, branch: $n.branch, path: $n.path, base_sha: $base_sha})
+  note($id, "created", {repo: $n.repo, title: $n.title, branch: $n.branch, path: $n.path, base_sha: $base_sha},
+    [["UPDATE streams SET state = 'open', base_sha = ? WHERE id = ?", [$base_sha, $id]]])
   answer(0, {stream: $id, branch: $n.branch, path: $n.path, base_sha: $base_sha})
 end
 
@@ -268,11 +294,25 @@ on stream.agent desc "start the stream's agent session {stream, agent?, id?}: cw
   if not begin("stream.agent", to_string(body().stream)) then return nil end
   $r = row(body().stream)
   if $r == nil then return fail("UNKNOWN_STREAM", "no such stream") end
+  -- A retried attempt (same id) already resolved is answered with the
+  -- session that attempt got, never with whatever is bound now.
+  if body().id != nil then
+    $done = sqlexec($DB, "SELECT session FROM agent_attempts WHERE key = ?", ["stream-" .. $r.id .. "-" .. body().id])
+    if len($done) > 0 then
+      if $done[0].session == nil then return fail("UNAVAILABLE", "that attempt ended without starting an agent; retry with a new id") end
+      return answer(0, {stream: $r.id, session: $done[0].session, replayed: true})
+    end
+  end
   if $r.state != "open" then return fail("CLOSED", "the stream is " .. $r.state) end
   try
     $live = live_session($r)
   catch $m, $err
     return fail($err.code ?? "UNAVAILABLE", $m)
+  end
+  -- live_session may just have resolved this very attempt (it was pending).
+  if body().id != nil then
+    $done = sqlexec($DB, "SELECT session FROM agent_attempts WHERE key = ?", ["stream-" .. $r.id .. "-" .. body().id])
+    if len($done) > 0 and $done[0].session != nil then return answer(0, {stream: $r.id, session: $done[0].session}) end
   end
   if $live != nil then return answer(0, {stream: $r.id, session: $live, existing: true}) end
   -- The key names this attempt, never the stream: a retry of this command
@@ -333,9 +373,8 @@ on agent.session.updated
   if $stop == nil then return nil end
   for each $r in $rows
     -- Once per (session, seq): a re-publication or replay is not a new turn.
-    sqlexec($DB, "INSERT OR IGNORE INTO turns (stream, session, seq) VALUES (?, ?, ?)", [$r.id, to_string($e.session), $e.seq])
-    if sqlexec($DB, "SELECT changes() AS n", [])[0].n == 0 then continue end
-    note($r.id, "turn.done", {session: $e.session, turn: $stop.turn, stop: $stop.stop, agent_seq: $e.seq})
+    note($r.id, "turn.done", {session: $e.session, turn: $stop.turn, stop: $stop.stop, agent_seq: $e.seq},
+      [["INSERT OR IGNORE INTO turns (stream, session, seq) VALUES (?, ?, ?)", [$r.id, to_string($e.session), $e.seq], "guard"]])
   end
 end
 
@@ -346,8 +385,8 @@ on agent.session.ended
   $trusted = from_agent($event.headers)
   for each $r in sqlexec($DB, "SELECT * FROM streams WHERE session = ?", [to_string($e.session)])
     if $trusted then
-      sqlexec($DB, "UPDATE streams SET session = NULL WHERE id = ?", [$r.id])
-      note($r.id, "agent.ended", {session: $e.session, exit_code: $e.exit_code})
+      note($r.id, "agent.ended", {session: $e.session, exit_code: $e.exit_code},
+        [["UPDATE streams SET session = NULL WHERE id = ? AND session = ?", [$r.id, to_string($e.session)], "guard"]])
     else
       -- Unattributed: only agentd's own answer may unbind the session. A
       -- live answer, or no answer, leaves everything as it was.
@@ -381,9 +420,9 @@ on stream.build desc "build the stream's HEAD on the farm {stream, command, kind
   -- made, or its stored request sent again. Never a fresh request built
   -- from a HEAD that may have moved since.
   $key = "stream-" .. $r.id .. "-" .. ($a.id ?? slice(replace(uuid(), "-", ""), 0, 12))
-  $prior = sqlexec($DB, "SELECT op, sha, accepted FROM builds WHERE stream = ? AND attempt = ?", [$r.id, $key])
+  $prior = sqlexec($DB, "SELECT op, sha, accepted, ended FROM builds WHERE stream = ? AND attempt = ?", [$r.id, $key])
   if len($prior) > 0 then
-    if $prior[0].accepted == 1 then return answer(0, {stream: $r.id, op: $prior[0].op, sha: $prior[0].sha, replayed: true}) end
+    if $prior[0].accepted == 1 or $prior[0].ended != nil then return answer(0, {stream: $r.id, op: $prior[0].op, sha: $prior[0].sha, replayed: true}) end
     $s = submit($r.id, $key)
     if $s.status == "accepted" then return answer(0, {stream: $r.id, op: $s.op, sha: $prior[0].sha, position: $s.position}) end
     if $s.status == "unknown" then return fail("UNAVAILABLE", "buildd's answer was lost again; build " .. $key .. " stays recorded") end
@@ -418,7 +457,7 @@ end
 -- was delivered, or buildd refused, so the row is dropped; unknown: no
 -- answer (timeout, transport), so the row stays to be settled.
 fn submit($stream, $key)
-  $rows = sqlexec($DB, "SELECT request FROM builds WHERE stream = ? AND accepted = 0 AND (attempt = ? OR (attempt IS NULL AND op = ?))", [$stream, $key, $key])
+  $rows = sqlexec($DB, "SELECT request FROM builds WHERE stream = ? AND accepted = 0 AND ended IS NULL AND (attempt = ? OR (attempt IS NULL AND op = ?))", [$stream, $key, $key])
   if len($rows) == 0 then return {status: "refused", why: "no pending submission " .. $key} end
   send $BUILD "buildd.submit" body=json_parse($rows[0].request) timeout=30
   if $rc >= 0 and $rc < 10 and type($result) == "map" and type($result.job) == "string" then
@@ -427,14 +466,14 @@ fn submit($stream, $key)
     $position = $result.position
     $joined = $result.joined == true
     $req = json_parse($rows[0].request)
-    if $op != $key and len(sqlexec($DB, "SELECT 1 AS x FROM builds WHERE op = ? AND stream = ?", [$op, $stream])) > 0 then
+    $w = if $op != $key and len(sqlexec($DB, "SELECT 1 AS x FROM builds WHERE op = ? AND stream = ?", [$op, $stream])) > 0 then
       -- This stream already follows that job: the new row is redundant.
-      sqlexec($DB, "DELETE FROM builds WHERE stream = ? AND accepted = 0 AND (attempt = ? OR op = ?)", [$stream, $key, $key])
+      ["DELETE FROM builds WHERE stream = ? AND accepted = 0 AND (attempt = ? OR op = ?)", [$stream, $key, $key], "guard"]
     else
       -- Joined to another id, or taken as asked: the row follows buildd's id.
-      sqlexec($DB, "UPDATE builds SET op = ?, accepted = 1, attempt = COALESCE(attempt, ?) WHERE stream = ? AND accepted = 0 AND (attempt = ? OR op = ?)", [$op, $key, $stream, $key, $key])
+      ["UPDATE builds SET op = ?, accepted = 1, attempt = COALESCE(attempt, ?) WHERE stream = ? AND accepted = 0 AND (attempt = ? OR op = ?)", [$op, $key, $stream, $key, $key], "guard"]
     end
-    note($stream, "build.started", {op: $op, sha: $req.commit, build_kind: $req.kind, joined: $joined})
+    note($stream, "build.started", {op: $op, sha: $req.commit, build_kind: $req.kind, joined: $joined}, [$w])
     return {status: "accepted", op: $op, position: $position}
   end
   if $rc == -1 or $rc == -2 then return {status: "unknown"} end
@@ -446,8 +485,8 @@ end
 -- A build's end, once per (op, stream). The terminal outcome is history.
 fn build_ended($op, $state, $rc, $log)
   for each $b in sqlexec($DB, "SELECT stream FROM builds WHERE op = ? AND ended IS NULL", [$op])
-    sqlexec($DB, "UPDATE builds SET ended = ?, state = ?, rc = ?, log = ? WHERE op = ? AND stream = ?", [time(), $state, $rc, $log, $op, $b.stream])
-    note($b.stream, "build.done", {op: $op, state: $state, rc: $rc, log: $log, ok: $st.build_ok($state, $rc)})
+    note($b.stream, "build.done", {op: $op, state: $state, rc: $rc, log: $log, ok: $st.build_ok($state, $rc)},
+      [["UPDATE builds SET ended = ?, state = ?, rc = ?, log = ?, accepted = 1 WHERE op = ? AND stream = ? AND ended IS NULL", [time(), $state, $rc, $log, $op, $b.stream], "guard"]])
   end
 end
 
@@ -472,8 +511,8 @@ fn settle_from_buildd($op)
     if $state == "unknown" then
       submit($p.stream, $op)
     else
-      sqlexec($DB, "UPDATE builds SET accepted = 1 WHERE op = ? AND stream = ?", [$op, $p.stream])
-      note($p.stream, "build.started", {op: $op, recovered: true})
+      note($p.stream, "build.started", {op: $op, recovered: true},
+        [["UPDATE builds SET accepted = 1 WHERE op = ? AND stream = ? AND accepted = 0", [$op, $p.stream], "guard"]])
     end
   end
   if contains(["done", "failed", "cancelled"], $state) then build_ended($op, $state, $brc, $log) end
@@ -506,8 +545,8 @@ fn recover_creating()
     $list = git($repo.path, ["worktree", "list", "--porcelain"])
     if $list.ok and contains($list.stdout, "worktree " .. $r.path .. "\n") and contains($list.stdout, "locked streamd " .. $r.id) then
       $sha = trim(git($r.path, ["rev-parse", "HEAD"]).stdout)
-      sqlexec($DB, "UPDATE streams SET state = 'open', base_sha = ? WHERE id = ?", [$sha, $r.id])
-      note($r.id, "created", {repo: $r.repo, title: $r.title, branch: $r.branch, path: $r.path, base_sha: $sha, recovered: true})
+      note($r.id, "created", {repo: $r.repo, title: $r.title, branch: $r.branch, path: $r.path, base_sha: $sha, recovered: true},
+        [["UPDATE streams SET state = 'open', base_sha = ? WHERE id = ? AND state = 'creating'", [$sha, $r.id], "guard"]])
     else
       sqlexec($DB, "DELETE FROM streams WHERE id = ?", [$r.id])
     end
@@ -553,8 +592,8 @@ fn removal_blocker($f, $force)
 end
 
 fn reopen($r, $code, $message)
-  sqlexec($DB, "UPDATE streams SET state = 'open', close_force = NULL WHERE id = ?", [$r.id])
-  note($r.id, "close.refused", {error_code: $code, message: $message})
+  note($r.id, "close.refused", {error_code: $code, message: $message},
+    [["UPDATE streams SET state = 'open', close_force = NULL WHERE id = ?", [$r.id]]])
   return {code: $code, message: $message}
 end
 
@@ -580,8 +619,8 @@ fn finish_close($r)
     $rm = git($repo.path, concat(["worktree", "remove"], if $r.close_force == 1 then ["--force", $r.path] else [$r.path] end))
     if not $rm.ok then return reopen($r, "GIT_FAILED", "worktree remove: " .. trim($rm.stderr)) end
   end
-  sqlexec($DB, "UPDATE streams SET state = 'closed', closed = ?, session = NULL, close_force = NULL WHERE id = ?", [time(), $r.id])
-  note($r.id, "closed", {branch: $r.branch})
+  note($r.id, "closed", {branch: $r.branch},
+    [["UPDATE streams SET state = 'closed', closed = ?, session = NULL, close_force = NULL WHERE id = ? AND state = 'closing'", [time(), $r.id], "guard"]])
   return nil
 end
 
@@ -636,15 +675,19 @@ on stream.close desc "close a stream {stream, force?, id?}: stops its agent, the
   catch $m
     return fail("UNAVAILABLE", "cannot confirm the agent has stopped: " .. $m)
   end
-  sqlexec($DB, "UPDATE streams SET state = 'closing', close_force = ? WHERE id = ?", [if $a.force == true then 1 else 0 end, $r.id])
+  -- closing is recorded (state and event together) before the stop is
+  -- sent: a crash after this is resumed by resume_close, which sends it.
+  if note($r.id, "closing", {session: $live, force: $a.force == true},
+    [["UPDATE streams SET state = 'closing', close_force = ? WHERE id = ? AND state = 'open'", [if $a.force == true then 1 else 0 end, $r.id], "guard"]]) == nil then
+    return fail("BUSY", "the stream changed while closing; ask again")
+  end
   if $live != nil then
     send $AGENT "agent.session.close" body={session: $live} timeout=15
     if $rc != 0 then
       $refused = to_string($result)
-      sqlexec($DB, "UPDATE streams SET state = 'open', close_force = NULL WHERE id = ?", [$r.id])
+      reopen(row($r.id), "UNAVAILABLE", $AGENT .. " refused agent.session.close: " .. $refused)
       return fail("UNAVAILABLE", $AGENT .. " refused agent.session.close: " .. $refused)
     end
-    note($r.id, "closing", {session: $live})
     return answer(0, {stream: $r.id, state: "closing", branch: $r.branch})
   end
   $done = finish_close(row($r.id))

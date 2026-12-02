@@ -91,7 +91,7 @@ fn facts($head, $status_out, $unpushed_out, $behind_out)
     dirty: len(filter($st, fn($l) = not starts_with($l, "!! "))),
     ignored: len(filter($st, fn($l) = starts_with($l, "!! "))),
     unpushed: len(filter(lines($unpushed_out), fn($l) = $l != "")),
-    behind_base: to_number(trim($behind_out)) ?? 0}
+    behind_base: if trim($behind_out) == "" then nil else to_number(trim($behind_out)) end}
 end
 
 -- A build's place in a stream's life, from its terminal op state.

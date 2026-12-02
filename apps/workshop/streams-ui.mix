@@ -2,6 +2,22 @@
 -- The Streams panel: projection and widget intents only. streams.mix owns
 -- the model; streamd owns the decisions.
 $streams=require("streams.mix")
+-- The build field as argv: words split on spaces, with '...' and "..."
+-- keeping spaces inside (Mix has shell_quote but not its inverse).
+fn argv($s)
+  $out=[];$cur="";$q=nil;$has=false
+  for $c in chars($s)
+    if $q!=nil then
+      if $c==$q then $q=nil else $cur=$cur..$c end
+    elif $c=="'" or $c=="\"" then $q=$c;$has=true
+    elif $c==" " or $c=="\t" then
+      if $has or $cur!="" then push($out,$cur) end
+      $cur="";$has=false
+    else $cur=$cur..$c;$has=true end
+  end
+  if $has or $cur!="" then push($out,$cur) end
+  return $out
+end
 fn short($sha) return if type($sha)=="string" then substr($sha,0,10) else "" end end
 fn stamp($t) return if type($t)=="number" then date_format(floor($t),"%H:%M:%S") else "" end end
 fn event_block($e,$i)
@@ -69,7 +85,7 @@ fn intent($s,$a,$headers)
   if $sel==nil then return $s end
   if $a.id=="stream-agent" then return $streams.act($s,"agent",{stream:$sel})
   elif $a.id=="stream-build" then
-    $argv=filter(split(trim($s.streams.build_command)," "),fn($w)=$w!="")
+    $argv=argv(trim($s.streams.build_command))
     if len($argv)==0 then return $s end
     return $streams.act($s,"build",{stream:$sel,command:$argv})
   elif $a.id=="stream-close" then return $streams.act($s,"close",{stream:$sel})

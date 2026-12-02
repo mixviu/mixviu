@@ -90,6 +90,8 @@ fn read($h, $scope, $since, $limit)
   return {events: $events, next: if len($rows) > 0 then $rows[len($rows) - 1].seq else ($since ?? 0) end, more: $more}
 end
 
+-- Answered receipts older than $cutoff go. An interrupted one (rc NULL)
+-- stays: forgetting it would let its id run again as a new command.
 fn expire($h, $cutoff)
-  sqlexec($h, "DELETE FROM commands WHERE at < ?", [$cutoff])
+  sqlexec($h, "DELETE FROM commands WHERE at < ? AND rc IS NOT NULL", [$cutoff])
 end

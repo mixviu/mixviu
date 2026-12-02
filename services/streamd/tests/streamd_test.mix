@@ -421,6 +421,53 @@ try
   sqlexec($dbx, "INSERT INTO commands (scope, id, command, sender, at) VALUES (?, 'x1', 'stream.close', 'test', ?)", [$s10, time()])
   sqlclose($dbx)
   check("an interrupted close stays COMMAND_INTERRUPTED", code(stream("stream.close", {stream: $s10, id: "x1"}).v) == "COMMAND_INTERRUPTED")
+
+  -- A state change and its event commit together. Make the journal refuse
+  -- build.done: the build must not be marked ended without its event, and
+  -- once the journal takes events again, the next look records both.
+  $dbt = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($dbt, "CREATE TRIGGER refuse_build_done BEFORE INSERT ON events WHEN NEW.kind = 'build.done' BEGIN SELECT RAISE(ABORT, 'test: journal refuses'); END")
+  call("buildd", "fake.finish", {op: $reqd.job})
+  sleep(1)
+  check("a build.done the journal refused leaves the build open, not ended without its event",
+    sqlexec($dbt, "SELECT ended FROM builds WHERE op = ? AND stream = ?", [$reqd.job, $s10])[0].ended == nil)
+  sqlexec($dbt, "DROP TRIGGER refuse_build_done")
+  sqlclose($dbt)
+  stream("stream.status", {stream: $s10})
+  $ends = filter(stream("stream.read", {stream: $s10}).v.events, fn($e) = $e.kind == "build.done" and $e.op == $reqd.job)
+  check("once the journal works again, the end is recorded with its event, once", len($ends) == 1)
+
+  -- An agent attempt keeps its session: a crashed retry of attempt ag1 is
+  -- answered with ag1's session even after another attempt bound another.
+  $g1 = stream("stream.agent", {stream: $s10, id: "ag1"})
+  call("agent", "fake.kill", {session: $g1.v.session})
+  $g2 = stream("stream.agent", {stream: $s10, id: "ag2"})
+  $dbg = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($dbg, "UPDATE commands SET rc = NULL, receipt = NULL WHERE scope = ? AND id = 'ag1'", [$s10])
+  sqlclose($dbg)
+  $g1again = stream("stream.agent", {stream: $s10, id: "ag1"})
+  check("a crashed agent attempt's retry gets its own session, not the one bound now",
+    $g2.v.session != $g1.v.session and $g1again.rc == 0 and $g1again.v.session == $g1.v.session)
+
+  -- A pending submission buildd took and finished, its end delivered before
+  -- anyone looked: a same-id retry replays it, never builds it again.
+  $reqe = crashed_build($s10, "c3", $old10, ["cargo", "bench"], "check")
+  call("buildd", "buildd.submit", $reqe)
+  call("buildd", "fake.finish", {op: $reqe.job})
+  sleep(1)
+  $jobs_before = len(keys(call("buildd", "fake.jobs", {}).v.jobs))
+  $rc3 = stream("stream.build", {stream: $s10, command: ["cargo", "bench"], id: "c3"})
+  check("a retry of a pending build that already ended replays it, no second farm build",
+    $rc3.rc == 0 and $rc3.v.op == $reqe.job and len(keys(call("buildd", "fake.jobs", {}).v.jobs)) == $jobs_before)
+
+  -- The base ref vanishes (a pruned remote branch): status still answers.
+  git($tmp .. "/repo", ["push", "-q", "origin", "HEAD:refs/heads/tmpbase"])
+  $n12 = stream("stream.new", {title: "Twelfth", base: "origin/tmpbase"})
+  git($tmp .. "/repo", ["push", "-q", "origin", "--delete", "tmpbase"])
+  git($tmp .. "/repo", ["fetch", "-q", "--prune", "origin"])
+  $st12 = stream("stream.status", {stream: $n12.v.stream})
+  check("a vanished base leaves behind_base unknown instead of failing status", $st12.rc == 0 and $st12.v.facts.present and $st12.v.facts.behind_base == nil)
+  check("and the stream can still close", stream("stream.close", {stream: $n12.v.stream}).v.state == "closed")
 finally
   for each $k in keys($pids)
     try

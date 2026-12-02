@@ -50,6 +50,8 @@ check($st.badge({state:"closing",build:nil})=="closing","a closing stream says s
 $q0=len($s.queue);$s.row_key="stream:s-a";$s=$ui.intent($s,{id:"stream-force-close"},{})
 $fc=filter($s.queue,fn($t)=$t.owner=="streams" and $t.command=="stream.close")
 check(len($fc)>=1 and $fc[len($fc)-1].body.force==true,"force close asks streamd with force")
+check(deep_eq($ui.argv("cargo test -p \"a b\" --x 'c d' \"\""),["cargo","test","-p","a b","--x","c d",""]),"the build field splits like a shell, keeping quoted spaces and empty quotes")
+check(deep_eq($ui.argv("  cargo   check  "),["cargo","check"]),"repeated spaces are one gap")
 -- another stream's event only refreshes the list
 $before=$s.streams.seq;$s=$st.topic($s,{stream:"s-b",seq:1,kind:"x"});check($s.streams.seq==$before,"other stream ignored")
 -- projection

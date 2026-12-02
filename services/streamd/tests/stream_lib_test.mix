@@ -87,6 +87,11 @@ check("events take increasing seq per scope", $e1.seq == 1 and $e2.seq == 2 and 
 $rd = $j.read($h, "s", 0, 1)
 check("read pages with next and more", len($rd.events) == 1 and $rd.more and $rd.next == 1 and $rd.events[0].title == "t")
 check("read after the end is empty", len($j.read($h, "s", 2, 10).events) == 0)
+$j.begin($h, "old", "kept", "stream.build", "t")
+$j.begin($h, "old", "gone", "stream.build", "t")
+$j.settle($h, "old", "gone", 0, {op: "x"})
+$j.expire($h, time() + 10)
+check("expiry drops answered receipts but keeps an interrupted one", $j.begin($h, "old", "kept", "stream.build", "t").interrupted == true and $j.begin($h, "old", "gone", "stream.build", "t").run)
 
 $failed = filter($results, fn($r) = not $r.ok)
 print(to_string(len($results) - len($failed)) .. "/" .. to_string(len($results)) .. " passed")
