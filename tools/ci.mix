@@ -115,7 +115,7 @@ fn stage_test($mix)
   end
   run_step(["cargo", "fetch", "--locked"])
   run_step([$mix, "tools/third_party_notices.mix", "--check"])
-  run_step([$mix, "tools/third_party_notices_test.mix"])
+  run_step([$mix, "tools/third_party_notices_test.mix"], $test_env)
   -- The test binaries run in parallel (tools/ci/test_pool.mix, which adds
   -- --no-fail-fast); a short serial list (tools/ci/serial-tests.conf.mix)
   -- runs alone afterwards.

@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$mix = which("mix")
+$o = getopt(args(), {bundle:{arg:true}})
+if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices_test.mix [--bundle apps.tar]") end
+$mix = env("MIX_TEST_MIX_EXE", which("mix"))
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/third-party-test-XXXXXXXX"]))
 fn assertion($ok, $name)
   if not $ok then raise($name, "third-party notices test") end
@@ -16,8 +18,10 @@ try
   $a = $tmp .. "/a"
   $b = $tmp .. "/b"
   $r = generate(["--dest", $a])
-  assertion($r.ok, "CLOSURE_TEXT_COVERAGE: " .. $r.stderr)
+  if not $r.ok then eprint($r.stderr) end
+  assertion($r.ok, "CLOSURE_TEXT_COVERAGE")
   print($r.stdout)
+  assertion(generate(["--check"]).ok, "STANDALONE_CHECK")
   assertion(generate(["--dest", $b]).ok, "SECOND_GENERATION")
   assertion(run_argv(["diff", "-r", $a, $b]).ok, "DETERMINISTIC_BYTES")
   for $name in ["Apache-2.0.txt", "MIT.txt"]
@@ -26,6 +30,9 @@ try
   $policy = load_data("tools/third-party.conf.mix")
   $broken = $policy
   $broken.bundled = {}
+  for $name in keys($policy.bundled)
+    if $name != "ring" then $broken.bundled[$name] = $policy.bundled[$name] end
+  end
   write_file($tmp .. "/policy.mix", data_encode($broken))
   fails(["--check", "--policy", $tmp .. "/policy.mix"], "BUNDLED_ENTRY")
   $broken = $policy
@@ -39,8 +46,34 @@ try
     fails(["--check", "--policy", $tmp .. "/policy.mix"], "CRATE_TEXT")
   end
   $file = $a .. "/share/mixviu/licenses/mail-parser-0.11.5/LICENSES/MIT.txt"
-  write_file($file, read_file($file) .. "x")
+  write_file($file, "X" .. slice(read_file($file), 1))
   fails(["--check", "--dest", $a], "LICENSE_BYTES")
+  if $o.opts.bundle != nil then
+    $bundle = $tmp .. "/bundle"
+    mkdir($bundle, {parents:true})
+    run_argv_must(["tar", "-xf", $o.opts.bundle, "-C", $bundle], {timeout:300})
+    assertion(generate(["--check", "--dest", $bundle]).ok, "BUNDLE_LICENSE_CLOSURE")
+    $manifest = load_data($bundle .. "/share/mixviu/BUNDLE.conf.mix")
+    $hashes_ok = true
+    $hashed = []
+    for $f in $manifest.files
+      if starts_with($f.path,"share/mixviu/licenses/") or $f.path == "share/mixviu/THIRD-PARTY-NOTICES" then
+        $hashes_ok = $hashes_ok and hash_file($bundle .. "/" .. $f.path,"sha256") == $f.sha256
+        push($hashed, $f.path)
+      end
+    end
+    assertion($hashes_ok, "BUNDLE_LICENSE_HASHES")
+    $all = lines(trim(run_argv_must(["find", $bundle .. "/share/mixviu/licenses", "-type", "f"])))
+    assertion(all($all, fn($p) = contains($hashed, slice($p,len($bundle)+1))), "BUNDLE_LICENSE_HASH_COVERAGE")
+    for $name in ["Apache-2.0.txt", "MIT.txt"]
+      $path = "share/mixviu/licenses/mail-parser-0.11.5/LICENSES/" .. $name
+      assertion(hash_file($bundle .. "/" .. $path,"sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name,"sha256"), "BUNDLE_MAIL_PARSER_" .. $name)
+      assertion(any($manifest.files, fn($f) = $f.path == $path), "BUNDLE_MANIFEST_MAIL_PARSER_" .. $name)
+    end
+    assertion(any($manifest.files, fn($f) = $f.path == "share/mixviu/THIRD-PARTY-NOTICES"), "BUNDLE_MANIFEST_NOTICES")
+    $notice = $bundle .. "/share/mixviu/THIRD-PARTY-NOTICES"
+    print({notices_head:join(slice(lines(read_file($notice)),0,14),"\n"), notices_bytes:stat($notice).size})
+  end
 catch $e
   remove_dir($tmp)
   raise("NOTICES_TEST", to_string($e))
