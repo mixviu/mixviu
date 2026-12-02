@@ -33,12 +33,13 @@ try
   write_file($repo .. "/tools/ci/serial-tests.conf.mix", data_encode({serial_tests: [{package: "fixture", target: "stale"}]}))
   $saved_fixture = read_file($fixture)
   write_file($fixture, "#!" .. $mix .. "\nprint(\"test result: ok. 1 passed; 0 failed; 0 ignored;\")\n")
-  for $selection in [["--test", "fixture"], ["--test=fixture"], ["-p", "fixture"], ["--workspace"], ["--lib", "--all-targets"]]
-    $narrow = starts_with($selection[0], "--test")
+  for $selection in [["--test", "fixture"], ["--test=fixture"], [], ["-p", "fixture"], ["--workspace"], ["--all-targets"], ["--tests"], ["--lib", "--all-targets"], ["--test", "fixture", "--tests"]]
+    $narrow = split($selection[0] ?? "", "=")[0] == "--test" and not contains($selection, "--tests")
     $r = run_argv(concat([$mix, $dir .. "/test_pool.mix", "--jobs", "1", "--"], $selection),
       {cwd: $repo, timeout: 20, stderr: "stdout", env: {PATH: $repo .. "/bin:" .. env("PATH"), TEST_POOL_RETRY_REPORT: ""}})
     check($r.ok == $narrow, "serial selection status: " .. json_encode($selection) .. ": " .. $r.stdout)
     check(contains($r.stdout, "stale matches no test binary") == not $narrow, "serial stale diagnostic")
+    check(contains($r.stdout, "::warning::tools/ci/serial-tests.conf.mix: serial target omitted by explicit selection: fixture/stale") == $narrow, "serial omission warning")
   end
   write_file($fixture, $saved_fixture)
   write_file($repo .. "/tools/ci/serial-tests.conf.mix", data_encode({serial_tests: []}))
