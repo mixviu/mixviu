@@ -508,8 +508,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
             if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
                 queue::mark_delivered(&state.db.conn, entry.id).await?;
             } else {
-                queue::defer_held(&state.db.conn, entry.id, &hold_reason)
-                    .await?;
+                queue::defer_held(&state.db.conn, entry.id, &hold_reason).await?;
             }
             continue;
         }

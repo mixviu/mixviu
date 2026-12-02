@@ -9,7 +9,10 @@
 //! `blob_hash` and falls back to `blob_id` so in-flight entries keep
 //! draining across the upgrade.
 
-use std::{os::unix::fs::MetadataExt, sync::{Arc, Mutex}};
+use std::{
+    os::unix::fs::MetadataExt,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::Result;
 use mds::BlobHash;

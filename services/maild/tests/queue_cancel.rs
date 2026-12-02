@@ -34,10 +34,12 @@ async fn cancel_preserves_alias(root_alias: bool) -> anyhow::Result<()> {
     let db = Db::connect(
         tmp.path().join("mail.db").to_str().unwrap(),
         legacy_root.to_str().unwrap(),
-    ).await?;
+    )
+    .await?;
     db.migrate().await?;
     db.conn.lock().unwrap().execute(
-        "INSERT INTO accounts(id,email,password) VALUES(1,'sender@example.org','unused')", [],
+        "INSERT INTO accounts(id,email,password) VALUES(1,'sender@example.org','unused')",
+        [],
     )?;
     let bytes = b"referenced aliased content";
     let hash = store.mds().put_blob(bytes)?;
@@ -46,11 +48,17 @@ async fn cancel_preserves_alias(root_alias: bool) -> anyhow::Result<()> {
     if !root_alias {
         std::fs::create_dir_all(legacy_path.parent().unwrap())?;
         std::fs::hard_link(&cas_path, &legacy_path)?;
-        assert_ne!(legacy_root.canonicalize()?, store.mds().blobs_root().canonicalize()?);
+        assert_ne!(
+            legacy_root.canonicalize()?,
+            store.mds().blobs_root().canonicalize()?
+        );
     }
     let cas_metadata = std::fs::metadata(&cas_path)?;
     let legacy_metadata = std::fs::metadata(&legacy_path)?;
-    assert_eq!((legacy_metadata.dev(), legacy_metadata.ino()), (cas_metadata.dev(), cas_metadata.ino()));
+    assert_eq!(
+        (legacy_metadata.dev(), legacy_metadata.ino()),
+        (cas_metadata.dev(), cas_metadata.ino())
+    );
     let blob = uuid::Uuid::new_v4();
     db.conn.lock().unwrap().execute(
         "INSERT INTO blobs(id,account_id,hash,size) VALUES(?1,1,?2,?3)",
@@ -58,23 +66,54 @@ async fn cancel_preserves_alias(root_alias: bool) -> anyhow::Result<()> {
     )?;
     let set = mds::SetId(uuid::Uuid::new_v4());
     store.mds().create_set(&set)?;
-    let inbox = store.mds().create_container(&set, None, "INBOX", mds::ContainerAttrs {
-        special_use: None, subscribed: true, extra: serde_json::json!({}),
-    })?;
-    store.mds().add_item(&set, &hash, &[mds::Membership {
-        container: inbox, flags: mds::Flags(0), added_at: 0,
-    }])?;
+    let inbox = store.mds().create_container(
+        &set,
+        None,
+        "INBOX",
+        mds::ContainerAttrs {
+            special_use: None,
+            subscribed: true,
+            extra: serde_json::json!({}),
+        },
+    )?;
+    store.mds().add_item(
+        &set,
+        &hash,
+        &[mds::Membership {
+            container: inbox,
+            flags: mds::Flags(0),
+            added_at: 0,
+        }],
+    )?;
     let id = queue::enqueue(&db.conn, "", &["remote@example.net".into()], hash).await?;
     db.conn.lock().unwrap().execute(
         "UPDATE smtp_queue SET blob_hash=NULL,blob_id=?2 WHERE id=?1",
         rusqlite::params![id, blob.to_string()],
     )?;
     assert!(queue::cancel(&db, &store, id, "operator").await?);
-    assert!(legacy_path.exists(), "aliased payload must stay under MDS ownership");
-    assert_eq!(store.mds().get_blob(&hash)?, bytes, "cancel must keep referenced CAS bytes through aliases");
+    assert!(
+        legacy_path.exists(),
+        "aliased payload must stay under MDS ownership"
+    );
+    assert_eq!(
+        store.mds().get_blob(&hash)?,
+        bytes,
+        "cancel must keep referenced CAS bytes through aliases"
+    );
     let conn = db.conn.lock().unwrap();
-    assert_eq!(conn.query_row("SELECT done FROM smtp_cancel_payload", [], |r| r.get::<_, i64>(0))?, 1);
-    assert_eq!(conn.query_row("SELECT COUNT(*) FROM smtp_queue_audit WHERE queue_id=?1", [id], |r| r.get::<_, i64>(0))?, 1);
+    assert_eq!(
+        conn.query_row("SELECT done FROM smtp_cancel_payload", [], |r| r
+            .get::<_, i64>(0))?,
+        1
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM smtp_queue_audit WHERE queue_id=?1",
+            [id],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
     Ok(())
 }
 
