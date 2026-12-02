@@ -4,6 +4,7 @@ entries: [
   {"path": "engines/viud/tests/apps_test.mix", "reason": "Stale assets/ desktop-entry layout assertion; fails on main.", "todo": "maintainer:TODO-viud.md (apps_test.mix)"},
   {"path": "engines/viud/tests/desktop_icons_test.mix", "reason": "Stale assets/ desktop-entry layout assertion; fails on main.", "todo": "maintainer:TODO-viud.md (desktop_icons_test.mix)"},
   {"path": "engines/viud/tests/editor_app_bus_test.mix", "reason": "Known editor tab/removal lifecycle assertion failure on main.", "todo": "maintainer:TODO-viud.md (editor_app_bus_test.mix)"},
+  {"path": "engines/viud/tests/network_behaviour_test.mix", "reason": "Flaked 1 of 10 in the #399 soak (rc 1 after 1.6 s, round 1; CBC 20261202-142410-b3d90141); returned to debt until diagnosed.", "todo": "maintainer:TODO-viud.md (network_behaviour_test.mix)"},
   {"path": "engines/viud/tests/scene_editor_e2e.mix", "reason": "Known private-broker startup failure on main.", "todo": "maintainer:TODO-viud.md (scene_editor_e2e.mix)"},
   {"path": "engines/viud/tests/scene_reconnect_test.mix", "reason": "No current CI selector or reachable test path; register or retire separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#engines-viud-tests-scene_reconnect_test-mix"},
   {"path": "engines/viud/tests/scenes_mesh_test.mix", "reason": "No current CI selector or reachable test path; register or retire separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#engines-viud-tests-scenes_mesh_test-mix"},

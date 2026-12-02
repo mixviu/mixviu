@@ -74,7 +74,6 @@ for $case in [
   "engines/viud/tests/scene_template_test.mix",
   "engines/viud/tests/scenes_io_test.mix",
   "engines/viud/tests/toast_summary_test.mix",
-  "engines/viud/tests/network_behaviour_test.mix",
   "engines/viud/tests/panel_idle_test.mix",
   "engines/viud/tests/volume_behaviour_test.mix",
   "share/scenes/lib/popup-menu-test.mix",
