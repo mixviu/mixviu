@@ -4053,7 +4053,11 @@ mod round7_tests {
             oversized.rows.reserve(PAINTED_BYTES / 256 + 1);
             let mut cache = PaintedGalleys::default();
             cache.begin();
-            cache.put("large".into(), egui::Id::unique("large"), Arc::new(oversized));
+            cache.put(
+                "large".into(),
+                egui::Id::unique("large"),
+                Arc::new(oversized),
+            );
             assert!(cache.entries.is_empty());
             assert_eq!(cache.bytes, 0);
             let key = egui::Id::unique("small");
