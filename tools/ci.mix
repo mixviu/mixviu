@@ -129,6 +129,11 @@ fn stage_test($mix)
   end
   run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"], $test_env)
   stage_mix_services($mix)
+  for $case in ["engines/viud/crates/testkit/scripts/frame_ids_test.mix","tools/bench/proc_test.mix","tools/bench/workloads_test.mix","tools/tests/mesh_addr_identity_test.mix"]
+    $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit", env:$test_env})
+    print("REGISTERED_TEST " .. json_encode({case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
+    if not $r.ok then raise("REGISTERED_TEST", $case) end
+  end
   run_step([$mix, "tools/mesh/tests/all.mix"])
   for $case in sort(glob("apps/term/*-test.mix"))
     run_step([$mix, $case])
