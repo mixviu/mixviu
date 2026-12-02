@@ -209,21 +209,40 @@ async fn cancel_removes_legacy_payload_after_its_last_queue_reference() -> anyho
     );
     // The CAS copy has an independent stored-message reference. It must not
     // prevent removal of the last unused legacy copy at a different root.
-    assert_eq!(store.mds().put_blob(bytes)?,hash);
-    let set=mds::SetId(uuid::Uuid::new_v4());
+    assert_eq!(store.mds().put_blob(bytes)?, hash);
+    let set = mds::SetId(uuid::Uuid::new_v4());
     store.mds().create_set(&set)?;
-    let inbox=store.mds().create_container(&set,None,"INBOX",mds::ContainerAttrs {
-        special_use:None,subscribed:true,extra:serde_json::json!({}) })?;
-    store.mds().add_item(&set,&hash,&[mds::Membership {container:inbox,flags:mds::Flags(0),added_at:0}])?;
+    let inbox = store.mds().create_container(
+        &set,
+        None,
+        "INBOX",
+        mds::ContainerAttrs {
+            special_use: None,
+            subscribed: true,
+            extra: serde_json::json!({}),
+        },
+    )?;
+    store.mds().add_item(
+        &set,
+        &hash,
+        &[mds::Membership {
+            container: inbox,
+            flags: mds::Flags(0),
+            added_at: 0,
+        }],
+    )?;
     queue::cancel(&db, &store, second, "operator").await?;
     assert!(
         !mds::blob::blob_path(&db.blob_dir, &hash).exists(),
         "cancel must remove unshared legacy payload"
     );
-    assert_eq!(store.mds().get_blob(&hash)?,bytes);
+    assert_eq!(store.mds().get_blob(&hash)?, bytes);
     // cas_path guards CAS enqueue, deliberately not the legacy unlink path.
-    assert_eq!(store.mds().put_blob(bytes)?,hash);
-    let new=queue::enqueue(&db.conn,"",&["again@example.net".into()],hash).await?;
-    assert_eq!(queue::pending(&db.conn,new).await?,vec!["again@example.net"]);
+    assert_eq!(store.mds().put_blob(bytes)?, hash);
+    let new = queue::enqueue(&db.conn, "", &["again@example.net".into()], hash).await?;
+    assert_eq!(
+        queue::pending(&db.conn, new).await?,
+        vec!["again@example.net"]
+    );
     Ok(())
 }

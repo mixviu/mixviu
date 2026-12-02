@@ -127,7 +127,6 @@ pub(crate) async fn defer_held(conn: &Arc<Mutex<Connection>>, id: i64, error: &s
     }).await?
 }
 
-
 pub async fn cancel(
     db: &crate::db::Db,
     store: &Arc<crate::mailstore::SqliteMailStore>,
@@ -851,13 +850,15 @@ where
             "SELECT id,from_addr,recipient,error FROM smtp_ndr_intent \
              WHERE done=0 AND next_retry<=datetime('now') ORDER BY id LIMIT 50",
         )?
-            .query_map([], |r| Ok(NdrIntent {
+        .query_map([], |r| {
+            Ok(NdrIntent {
                 id: r.get(0)?,
                 from: r.get(1)?,
                 recipient: r.get(2)?,
                 error: r.get(3)?,
-            }))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for row in rows {
         let id = row.id;
@@ -942,38 +943,88 @@ mod round7_tests {
     use super::*;
     #[tokio::test]
     async fn retired_ids_never_attach_old_receipts() -> Result<()> {
-        let tmp=tempfile::tempdir()?;
-        let db=crate::db::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().join("blobs").to_str().unwrap()).await?;
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().join("blobs").to_str().unwrap(),
+        )
+        .await?;
         db.migrate().await?;
-        let store=Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path().join("mds"))?)));
-        let to=vec!["same@example.net".into()];
-        let old=enqueue_submission(&db.conn,"",&to,BlobHash([1;32]),Uuid::new_v4()).await?;
-        recipient_result(&db.conn,old,&to[0],"delivered","250 old").await?;
-        retire_terminal(&db,&store).await?;
+        let store = Arc::new(crate::mailstore::SqliteMailStore::new(Arc::new(
+            mds::SqliteCasMds::open(tmp.path().join("mds"))?,
+        )));
+        let to = vec!["same@example.net".into()];
+        let old = enqueue_submission(&db.conn, "", &to, BlobHash([1; 32]), Uuid::new_v4()).await?;
+        recipient_result(&db.conn, old, &to[0], "delivered", "250 old").await?;
+        retire_terminal(&db, &store).await?;
         // Simulate the historical plain-rowid queue being empty on upgrade,
         // while its terminal receipts and retirement audit remain populated.
         db.conn.lock().unwrap().execute_batch("DROP TABLE smtp_queue; CREATE TABLE smtp_queue (id INTEGER PRIMARY KEY,from_addr TEXT NOT NULL,to_addrs TEXT NOT NULL DEFAULT '[]',blob_id TEXT,blob_hash TEXT,local_account_id INTEGER,attempts INTEGER DEFAULT 0,next_retry TEXT DEFAULT (datetime('now')),last_error TEXT,created_at TEXT DEFAULT (datetime('now')));")?;
         db.migrate().await?;
-        let new=enqueue_submission(&db.conn,"",&to,BlobHash([2;32]),Uuid::new_v4()).await?;
-        assert!(new>old,"retired queue ids must never be reused");
-        assert_eq!(pending(&db.conn,new).await?,to,"new message must retain pending work");
-        let conn=db.conn.lock().unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM smtp_delivery WHERE queue_id=?1",[new],|r|r.get::<_,i64>(0))?,1);
-        assert_eq!(conn.query_row("SELECT status FROM smtp_delivery WHERE queue_id=?1",[old],|r|r.get::<_,String>(0))?,"delivered");
+
+        let new = enqueue_submission(&db.conn, "", &to, BlobHash([2; 32]), Uuid::new_v4()).await?;
+        assert!(new > old, "retired queue ids must never be reused");
+        assert_eq!(
+            pending(&db.conn, new).await?,
+            to,
+            "new message must retain pending work"
+        );
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM smtp_delivery WHERE queue_id=?1",
+                [new],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT status FROM smtp_delivery WHERE queue_id=?1",
+                [old],
+                |r| r.get::<_, String>(0)
+            )?,
+            "delivered"
+        );
         Ok(())
     }
     #[tokio::test]
     async fn obsolete_cap_drop_preserves_populated_receipts() -> Result<()> {
-        let tmp=tempfile::tempdir()?;
-        let db=crate::db::Db::connect(tmp.path().join("mail.db").to_str().unwrap(),tmp.path().to_str().unwrap()).await?;
+        let tmp = tempfile::tempdir()?;
+        let db = crate::db::Db::connect(
+            tmp.path().join("mail.db").to_str().unwrap(),
+            tmp.path().to_str().unwrap(),
+        )
+        .await?;
         db.migrate().await?;
-        let id=enqueue_submission(&db.conn,"",&["one@example.net".into()],BlobHash([1;32]),Uuid::new_v4()).await?;
+        let id = enqueue_submission(
+            &db.conn,
+            "",
+            &["one@example.net".into()],
+            BlobHash([1; 32]),
+            Uuid::new_v4(),
+        )
+        .await?;
         db.conn.lock().unwrap().execute_batch("ALTER TABLE smtp_delivery ADD COLUMN ndr_failures INTEGER NOT NULL DEFAULT 0; UPDATE smtp_delivery SET ndr_failures=2;")?;
         db.migrate().await?;
         db.migrate().await?;
-        let conn=db.conn.lock().unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM pragma_table_info('smtp_delivery') WHERE name='ndr_failures'",[],|r|r.get::<_,i64>(0))?,0);
-        assert_eq!(conn.query_row("SELECT status FROM smtp_delivery WHERE queue_id=?1",[id],|r|r.get::<_,String>(0))?,"queued");
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('smtp_delivery') WHERE name='ndr_failures'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT status FROM smtp_delivery WHERE queue_id=?1",
+                [id],
+                |r| r.get::<_, String>(0)
+            )?,
+            "queued"
+        );
         Ok(())
     }
 }
