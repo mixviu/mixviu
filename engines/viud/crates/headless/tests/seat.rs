@@ -73,4 +73,3 @@ fn headless_human_seat_keeps_a_keyboard_so_a_window_takes_focus() {
                 "same-serial delivery resurrected earlier grant");
         }
     }
-}
