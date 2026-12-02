@@ -253,7 +253,7 @@ pub fn project(lp: &Loop, identity: Identity, scopes: &ReadScopes) -> CompSnapsh
             },
         },
         info: InfoSnapshot {
-            wayland_display: std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join(&lp.inner.loader.socket_name).to_string_lossy().into_owned().into(),
+            wayland_server_pid: std::process::id(),
             service,
             version,
             backend,
@@ -655,7 +655,7 @@ impl Placements {
                     .map_or(0, |layout| layout.action_buttons.len()),
                 fullscreen: window.is_fullscreen(),
                 wayland_surface_id: root.as_ref().map_or(0, |s| s.id().protocol_id()),
-                content_clipped: decor::window::clips_content(window),
+                content_clipped: decor::window::clips_content(window, window.is_fullscreen()),
                 fullscreen_pending: world::window::interface::draw::fullscreen::pending(window),
                 maximized: SurfaceHandle::of_window(window)
                     .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))

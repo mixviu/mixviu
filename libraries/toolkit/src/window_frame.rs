@@ -6,7 +6,7 @@ use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 mod owner;
 
 #[cfg(target_os = "linux")]
-pub(crate) fn native(ctx: &Context, window: &std::sync::Arc<impl raw_window_handle::HasWindowHandle + Send + Sync + 'static>) {
+pub(crate) fn native(ctx: &Context, window: &std::sync::Arc<impl raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle + Send + Sync + 'static>) {
     owner::install(ctx, window);
 }
 

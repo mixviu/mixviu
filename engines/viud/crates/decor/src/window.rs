@@ -252,12 +252,12 @@ pub fn content_rounds(radius: f32, enabled: bool, constrained: bool) -> bool {
     enabled && !constrained && radius > 0.0
 }
 
-pub fn clips_content(window: &Window) -> bool {
+pub fn clips_content(window: &Window, fullscreen: bool) -> bool {
     installed().is_some_and(|theme| {
         content_rounds(
             theme.deco.metrics.corner_radius,
             theme.clip_floating,
-            constrained(window) || window.is_fullscreen(),
+            constrained(window) || fullscreen,
         )
     })
 }

@@ -177,8 +177,8 @@ pub struct SerialisedReply {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InfoSnapshot {
-    /// Absolute socket path for matching the client's actual Wayland session.
-    pub wayland_display: Arc<str>,
+    /// Server process identity for matching the client’s Wayland SO_PEERCRED.
+    pub wayland_server_pid: u32,
     pub service: Arc<str>,
     pub version: Arc<str>,
     pub backend: &'static str,
@@ -783,7 +783,7 @@ macro_rules! flat_snapshot {
 
 flat_snapshot!(
     InfoSnapshot,
-    wayland_display,
+    wayland_server_pid,
     service,
     version,
     backend,
@@ -1348,7 +1348,7 @@ macro_rules! volatile {
 use PatternSegment::{Literal as L, OutputKey as O, SeatKey as K, SourceKey as C, SurfaceKey as S};
 
 pub static DESCRIPTORS: &[DescribeEntry] = &[
-    descriptor!(&[L("info"), L("wayland_display")], String, "viud Wayland socket path; clients must match their own display before using window clip ownership"),
+    descriptor!(&[L("info"), L("wayland_server_pid")], Number, "viud process id; clients match their Wayland peer credentials before using window clip ownership"),
     descriptor!(
         &[L("display"), L("inhibited")],
         Bool,

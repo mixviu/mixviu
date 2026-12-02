@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
 use bus::native_client::SupervisedClient;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use raw_window_handle::{HasWindowHandle, HasDisplayHandle, RawWindowHandle, RawDisplayHandle};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +23,7 @@ fn decision(windows: &Value, pid: u32, surface: u32) -> bool {
         })
 }
 
-pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + Send + Sync + 'static>) {
+pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + HasDisplayHandle + Send + Sync + 'static>) {
     let Ok(handle) = window.window_handle() else {
         return;
     };
@@ -42,12 +42,12 @@ pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + S
         return;
     };
     let surface = surface.protocol_id();
-    // WAYLAND_SOCKET hand-off has no trustworthy display path: keep masking.
-    if std::env::var_os("WAYLAND_SOCKET").is_some() { return; }
-    let display = std::path::PathBuf::from(std::env::var_os("WAYLAND_DISPLAY").unwrap_or_default());
-    let display = if display.is_absolute() { display } else {
-        std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join(display)
-    };
+    let Ok(display) = window.display_handle() else { return; };
+    let RawDisplayHandle::Wayland(display) = display.as_raw() else { return; };
+    // Borrow winit’s display only to duplicate its poll fd for SO_PEERCRED.
+    // Never read or dispatch this connection, including socket hand-offs.
+    let backend = unsafe { wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast()) };
+    let Ok(socket) = backend.poll_fd().try_clone_to_owned() else { return; };
     let ctx = ctx.clone();
     let key = key(&ctx);
     let window = Arc::downgrade(window);
@@ -61,6 +61,11 @@ pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + S
                 return;
             };
             runtime.block_on(async move {
+                let socket = std::os::unix::net::UnixStream::from(socket);
+                let Ok(socket) = tokio::net::UnixStream::from_std(socket) else { return; };
+                let Some(server_pid) = socket.peer_cred().ok().and_then(|peer| peer.pid()) else { return; };
+                drop(socket); // duplicated fd only; winit still owns its display
+
                 let client = SupervisedClient::connect_options(
                     &format!("toolkit-corners-{}-{surface}", std::process::id()),
                     &bus::client_helpers::resolve_noded_url(),
@@ -87,8 +92,8 @@ pub(super) fn install(ctx: &egui::Context, window: &Arc<impl HasWindowHandle + S
                             )
                             .await;
                         }
-                        let info = tokio::time::timeout(Duration::from_secs(2), client.call(&comp, "comp.props.get", json!({"path":"info.wayland_display"}))).await;
-                        let same_display = info.ok().and_then(Result::ok).is_some_and(|path| path.as_str() == display.to_str());
+                        let info = tokio::time::timeout(Duration::from_secs(2), client.call(&comp, "comp.props.get", json!({"path":"info.wayland_server_pid"}))).await;
+                        let same_display = info.ok().and_then(Result::ok).is_some_and(|path| path.as_u64() == Some(server_pid as u64));
                         let reply = tokio::time::timeout(
                             Duration::from_secs(2),
                             client.call(&comp, "comp.props.get", json!({"path":"windows"})),

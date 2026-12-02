@@ -28,7 +28,7 @@ pub fn initialise_window(ctx: &egui::Context, window: Option<Arc<winit::window::
 }
 
 #[cfg(not(all(target_os = "linux", feature = "shadow")))]
-pub fn initialise_window<W: raw_window_handle::HasWindowHandle + Send + Sync + 'static>(ctx: &egui::Context, window: Option<Arc<W>>) {
+pub fn initialise_window<W: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle + Send + Sync + 'static>(ctx: &egui::Context, window: Option<Arc<W>>) {
     if let Some(window) = window {
         crate::window_frame::install(ctx);
         #[cfg(target_os = "linux")]

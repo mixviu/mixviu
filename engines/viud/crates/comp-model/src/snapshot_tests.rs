@@ -244,7 +244,7 @@ fn fixture() -> CompSnapshot {
         session: None,
         occlusion: Default::default(),
         info: InfoSnapshot {
-            wayland_display: "/run/user/1000/wayland-test".into(),
+            wayland_server_pid: 42,
             service: Arc::from("comp-nested"),
             version: Arc::from("0.37.0"),
             backend: "nested",
