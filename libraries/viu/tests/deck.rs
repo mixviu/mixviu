@@ -465,11 +465,17 @@ fn invalid_goto_and_actions_have_typed_replies() {
     deck.open();
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing.json");
-    let refused = deck.call("deck.open", json!({"path":missing})).reply.unwrap();
+    let refused = deck
+        .call("deck.open", json!({"path":missing}))
+        .reply
+        .unwrap();
     assert_eq!(refused.rc, 10);
     assert_eq!(refused.body["error_code"], "DECK_PATH");
     assert_eq!(refused.body["details"]["path"], missing.to_str().unwrap());
-    assert_eq!(deck.call("deck.state", json!({})).reply.unwrap().body["slide"], "sting");
+    assert_eq!(
+        deck.call("deck.state", json!({})).reply.unwrap().body["slide"],
+        "sting"
+    );
     let done = deck.call("deck.goto", json!({"slide":"before","step":99}));
     assert_eq!(done.reply.unwrap().body["error_code"], "DECK_RANGE");
     let done = deck.call("deck.actions", json!({}));
