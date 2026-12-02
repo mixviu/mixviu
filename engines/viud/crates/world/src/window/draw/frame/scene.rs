@@ -271,6 +271,28 @@ where
     }))
 }
 
+/// Shared clip decision for undecorated/CSD content; SSD supplies its outer
+/// frame through the same `decor::clip::Clipped` element below.
+fn content_clip(
+    rect: Rectangle<i32, Physical>,
+    radius: f32,
+    enabled: bool,
+    constrained: bool,
+) -> Option<decor::clip::Clip> {
+    (enabled && !constrained && radius > 0.0).then_some(decor::clip::Clip { rect, radius })
+}
+
+#[test]
+fn floating_csd_content_rounds_but_constrained_and_square_do_not() {
+    let rect = Rectangle::new((20, 30).into(), (640, 480).into());
+    let clip = content_clip(rect, 16.0, true, false).unwrap();
+    assert_eq!(clip.rect, rect);
+    assert_eq!(clip.radius, 16.0);
+    assert!(content_clip(rect, 16.0, true, true).is_none());
+    assert!(content_clip(rect, 0.0, true, false).is_none());
+    assert!(content_clip(rect, 16.0, false, false).is_none());
+}
+
 pub fn scene<R>(
     state: &mut Loop,
     renderer: &mut R,
@@ -737,10 +759,19 @@ where
         opacity,
         Kind::Unspecified,
     );
-    // With server-side chrome the content (toplevel and subsurfaces, not popups)
-    // is cut to the frame's rounded rectangle as it draws (decor `clip`):
-    // no extra pass, no extra frame. Without a texture program it draws square.
-    let clip = chrome.clip;
+    // The existing texture clip also covers CSD clients (including foreign
+    // clients). Use the full projected slot, before the pane crop, so crossing
+    // a pane boundary cannot create a new rounded corner inside the window.
+    let clip = chrome.clip.or_else(|| {
+        let theme = decor::window::installed()?;
+        content_clip(
+            project_rect(ctx, elem_loc.x as f64, elem_loc.y as f64,
+                slot_size.w as f64, slot_size.h as f64),
+            theme.deco.metrics.corner_radius * zoom as f32 * ctx.scale as f32,
+            theme.clip_floating,
+            decor::window::constrained(window) || window.is_fullscreen(),
+        )
+    });
     let clip_program = clip.and_then(|_| decor::clip::program(renderer));
     for inner in native {
         if let Some(e) = fit_wrap(

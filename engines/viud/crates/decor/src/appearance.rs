@@ -175,6 +175,12 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             chrome.band = theme.band();
             chrome.captions = theme.captions();
             chrome.action_style = theme.style();
+            // Use the same geometry token as the toolkit's client frame.
+            // The dictionary alone does not contain the session's overlays.
+            let look = settings::view::Look::of(&snapshot.values);
+            chrome.deco.metrics.corner_radius =
+                design::geometry::round(theme.style(), look.geometry().roundness).radius_lg as f32;
+            chrome.clip_floating = profile.window.clip_floating;
             chrome.action_stroke = snapshot
                 .effective
                 .get(CONTEXT)
@@ -264,6 +270,16 @@ mod tests {
             let chrome = look.chrome(style);
             assert_eq!(chrome.deco.style, style);
             assert!(chrome.deco.metrics.title_size_px > 0.0);
+        }
+        for roundness in ["square", "round"] {
+            snapshot.values.insert("appearance.roundness".into(), roundness.into());
+            snapshot.values.insert("window.clip_floating".into(), false.into());
+            let look = build(&snapshot).unwrap();
+            for style in ChromeStyle::ALL {
+                let chrome = look.chrome(style);
+                assert_eq!(chrome.deco.metrics.corner_radius > 0.0, roundness == "round");
+                assert!(!chrome.clip_floating);
+            }
         }
         for revision in [0, design::INTERPRETATION_REVISION + 1] {
             snapshot.interpretation_revision = revision;
