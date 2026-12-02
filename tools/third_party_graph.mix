@@ -35,7 +35,7 @@ fn closure($root)
 end
 
 fn texts($p)
-  $base = dirname($p.manifest_path)
+  $base = realpath(dirname($p.manifest_path)) ?? raise("LICENSE_SOURCE",$p.name .. ": missing crate root")
   $files = []
   for $pattern in ["LICENSE*", "LICENCE*", "COPYING*", "NOTICE*", "UNLICENSE*", "LICENSES/*"]
     for $f in glob($base .. "/" .. $pattern)
@@ -48,7 +48,7 @@ fn texts($p)
   if $p.license_file != nil then
     $f = $base .. "/" .. $p.license_file
     $checked = $paths.contained($f,$base,$p.name)
-    push($files, $f)
+    push($files, $checked)
   end
   return sort(unique($files))
 end

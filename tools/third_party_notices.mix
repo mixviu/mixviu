@@ -55,7 +55,7 @@ $supplemental_used = []
 for $p in $ps
   $key = $p.name .. "-" .. $p.version
   if $blocks[$key] != nil then raise("CRATE_COLLISION", $key) end
-  $base = dirname($p.manifest_path)
+  $base = realpath(dirname($p.manifest_path)) ?? raise("LICENSE_SOURCE",$p.name .. ": missing crate root")
   $files = $graph.texts($p)
   $root_missing = len($files) == 0
   $native = $bundled[$p.name] ?? {}
