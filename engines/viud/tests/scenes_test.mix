@@ -33,7 +33,7 @@ fn fixture_snapshot()
     $raw = $host_state.panels[$edge] ?? {}
     $row = {output:"o_test_1",edge:$edge,mode:"hidden",mapped:false,visible:false,fraction:0,
       pages:[],page:nil,declared:[],settings_owner:nil,width_px:40,requested_px:nil,
-      fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil}
+      fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,autofocus_allowed:true}
     for $key in keys($raw) $row[$key] = $raw[$key] end
     $row.mapped = $row.visible
     $row.fraction = $row.visible ? 1 : 0
@@ -655,7 +655,8 @@ try
   $selects = len(calls("shell.panel.page.set"))
   $s = $l.request($s, "open", {name:"fast"})
   check($s.rc == 0 and not $s.scenes.fast.pending and $host_state.panels.right.mode == "pinned", "selected hidden popup pins without a notice")
-  check(len(calls("shell.panel.page.set")) == $selects, "already selected page needs no command")
+  $activations = calls("shell.panel.page.set")
+  check(len($activations) == $selects + 1 and $activations[len($activations)-1].body.activate == true, "same-page explicit open must rearm autofocus")
   $pins = len(calls("shell.panel.mode"))
   $s = $l.request($s, "open", {name:"fast"})
   check(not $s.scenes.fast.pending and len(calls("shell.panel.mode")) == $pins, "already pinned open completes without an event")

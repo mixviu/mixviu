@@ -39,6 +39,9 @@ struct State {
     panel_signature: Value,
     panel_preferences: Value,
     panel_pending: bool,
+    // Popup ownership can end without a page change or native unmap.
+    popup_ended: std::collections::BTreeSet<Key>,
+    popup_release: std::collections::BTreeSet<Key>,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
     contexts: BTreeMap<Key, egui::Context>,
@@ -70,6 +73,8 @@ impl State {
             panel_signature: Value::Null,
             panel_preferences: Value::Null,
             panel_pending: false,
+            popup_ended: Default::default(),
+            popup_release: Default::default(),
             store: SceneStore::default(),
             panels: BTreeMap::new(),
             contexts: BTreeMap::new(),
@@ -223,7 +228,7 @@ impl LayerProgram for Program {
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
         if !state.contexts.contains_key(&key) {
-            state.contexts.insert(key, ctx.clone());
+            state.contexts.insert(key.clone(), ctx.clone());
             let _ = self
                 .send
                 .send(Outgoing::Register(output.into(), self.edge.clone()));
@@ -282,7 +287,7 @@ impl LayerProgram for Program {
             _ => (0, 0, -offset, 0),
         };
         LayerPresentation {
-            keyboard_request: None,
+            keyboard_request: state.popup_release.remove(&key).then_some(false),
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
@@ -1292,6 +1297,24 @@ fn dispatch_inner(
             snapshot.as_object_mut().unwrap().extend(row);
             snapshot
         }
+        SceneCommand::PanelPopupEnd => {
+            if args["edge"].as_str().is_none() {
+                return (10, json!({"error_code":"BAD_ARGUMENT"}));
+            }
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
+            if args["generation"].as_str() != Some(&shared.panel_generation)
+                || args["revision"].as_u64() != Some(shared.panel_revision)
+            {
+                return (10, json!({"error_code":"STALE_PANEL_SNAPSHOT"}));
+            }
+            let key = (output.clone(), edge.into());
+            shared.popup_ended.insert(key.clone());
+            shared.popup_release.insert(key);
+            shared.wake();
+            json!({"accepted":true,"applied":true})
+        }
         SceneCommand::PanelPageSet => {
             if output.is_empty() {
                 return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
@@ -1305,6 +1328,12 @@ fn dispatch_inner(
             });
             if !known {
                 return (10, json!({"error_code":"UNKNOWN_PAGE"}));
+            }
+            if args.get("activate").is_some_and(|v| !v.is_boolean()) {
+                return (10, json!({"error_code":"BAD_ARGUMENT"}));
+            }
+            if args["activate"] == true {
+                shared.popup_ended.remove(&(output.clone(), edge.into()));
             }
             shared
                 .selected

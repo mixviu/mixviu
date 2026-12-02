@@ -1,3 +1,4 @@
+-- host: viu
 -- Real loader, installed scene share, native host and owned headless seat.
 -- Invoked by the headless capture target, which CI supplies exact binaries.
 $pb = require("../../../tests/lib/private_bus.mix")
@@ -247,6 +248,53 @@ fn native_restart()
   check($reads == $restart_control.reads, "older native notice triggered a redundant read")
   print("NATIVE_RESTART_RECOVERED " .. json_encode({before:$old,after:{generation:$s.panel_generation,revision:$s.panel_revision},mode:$s.panels.left.mode}))
 end
+fn popup_focus($prior)
+  $until = monotonic() + 5
+  while monotonic() < $until
+    $row = rpc("comp-headless", "comp.windows.list", {app_id:"popup-prior"}).windows[0]
+    if ($row.focused == true) == $prior then return end
+    sleep(0.025)
+  end
+  raise("POPUP_RELEASE", "keyboard did not return to the previous window")
+end
+fn popup_end_case()
+  $prior = rpc("comp-headless", "comp.windows.list", {app_id:"popup-prior"}).windows[0]
+  rpc("shell", "shell.panel.mode", {edge:"left",mode:"pinned"})
+  wait_mapping(true)
+  for $round in [1,2]
+    rpc("comp-headless", "comp.window.focus", {id:$prior.id,generation:$prior.generation,raise:false})
+    popup_focus(true)
+    rpc("scenes", "scenes.open", {name:"launcher"})
+    $opened = wait_popup("launcher", "left", true, "pinned")
+    check($opened.panels.left.autofocus_allowed, "same-page open did not rearm autofocus")
+    $until = monotonic() + 5
+    while rpc("shell", "shell.props.get").panels.left.fraction < 1
+      check(monotonic() < $until, "popup entry did not settle")
+      sleep(0.025)
+    end
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"human",output:"headless-0",x:200,y:200})
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"human",button:"left",action:"click"})
+    popup_focus(false)
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    check(any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped and $r.focused and $r.width == 440), "click did not focus the native popup layer")
+    $before = rpc("shell", "shell.props.get")
+    for $stale in [{generation:"stale",revision:$before.revision},{generation:$before.generation,revision:$before.revision - 1}]
+      send shell shell.panel.popup.end body=json_encode(merge({edge:"left"},$stale)) timeout=3
+      check($rc == 10 and contains(json_encode($result), "STALE_PANEL_SNAPSHOT"), "stale popup.end accepted")
+      check(rpc("shell", "shell.props.get").panels.left.autofocus_allowed, "stale close suppressed autofocus")
+      popup_focus(false)
+    end
+    rpc("scenes", "scenes.close", {name:"launcher"})
+    -- This assertion is the negative control's release oracle, before flags.
+    popup_focus(true)
+    $closed = rpc("shell", "shell.props.get")
+    check($closed.panels.left.mode == "pinned" and $closed.panels.left.mapped, "close unmapped pinned baseline")
+    check(not $closed.panels.left.autofocus_allowed, "restored page may autofocus")
+    sleep(0.2)
+    popup_focus(true)
+  end
+  print("POPUP_END_RELEASED same-page reopen and stale fences")
+end
 fn finish($code)
   global $closing
   $closing = true
@@ -278,13 +326,25 @@ on timer.tick
 end
 on snapshot.run async
   global $outcome
+  global $vars
   try
     if $config.case == "lost-final" then
       lost_final()
       $outcome.value = {ok:true}
       return
     end
-    start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
+    if $config.case == "popup-end" then
+      write_file($root .. "/native-needed", "ready")
+      $until = monotonic() + 15
+      while not is_file($root .. "/native.json")
+        check(monotonic() < $until, "native fixture deadline")
+        sleep(0.025)
+      end
+      $vars.XDG_RUNTIME_DIR = json_parse(read_file($root .. "/native.json")).runtime
+      $vars.WAYLAND_DISPLAY = "wayland-headless-test"
+    else
+      start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
+    end
     ready("comp-headless", "comp.ping")
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
@@ -337,6 +397,11 @@ on snapshot.run async
     for $name in ["launcher", "calendar"]
       rpc("scenes", "scenes.install", {template:$name,enable:true})
       wait_scene_ready($name)
+    end
+    if $config.case == "popup-end" then
+      popup_end_case()
+      $outcome.value = {ok:true}
+      return
     end
     -- Enable only these two real shipped behaviours; no optional panel services.
     $before = rpc("shell", "shell.props.get")

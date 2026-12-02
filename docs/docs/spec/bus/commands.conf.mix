@@ -753,6 +753,7 @@
     {name:"shell.panel.state", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.panel.mode", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.page.set", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"shell.panel.popup.end", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.order", owner:"viu", version:"0.2.0", status:"draft", class:"intent", schema:"none"},
     {name:"shell.panel.resize", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.show", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
@@ -1009,12 +1010,23 @@
   },
   "shell.panel.page.set": {
     "params": {
+      "activate?": "boolean; true rearms autofocus for an explicit user open, including the same page",
       "id": "string",
       "edge?": "left|right|top|bottom",
       "output?": "string"
     },
     "reply": "{accepted:true,applied:true,page:string}",
     "source": "engines/viu/src/runtime.rs:878"
+  },
+  "shell.panel.popup.end": {
+    "params": {
+      "edge": "left|right|top|bottom",
+      "output?": "string",
+      "generation": "current snapshot incarnation string",
+      "revision": "exact current snapshot revision, safe nonnegative integer"
+    },
+    "reply": "{accepted:true,applied:true}; STALE_PANEL_SNAPSHOT refuses without effects",
+    "source": "engines/viu/src/runtime.rs"
   },
   "shell.panel.resize": {
     "params": {

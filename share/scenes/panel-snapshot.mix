@@ -16,6 +16,7 @@ $contract = {
   "panel": {
     "output": {"type": "string", "meaning": "Same resolved id as snapshot"},
     "edge": {"type": "string", "meaning": "Containing edge key"},
+    "autofocus_allowed": {"type": "boolean", "meaning": "False after popup.end until explicit page activation; gate reveal autofocus with this value"},
     "mode": {"type": "string", "meaning": "hidden, pinned or docked; persistent mode"},
     "mapped": {"type": "boolean", "meaning": "Panel state machine mapping request; includes entry/exit animation"},
     "visible": {"type": "boolean", "meaning": "mapped AND an effective renderable selected page exists; does not wait for animation completion or prove a native commit"},
@@ -31,6 +32,7 @@ $contract = {
     "reserved_px": {"type": "number", "meaning": "Current model exclusive-zone thickness"},
     "max_thickness_px": {"type": "null", "meaning": "Unavailable: no enforced output-budget limit"}
   },
+  "popup_end": "shell.panel.popup.end {edge, output?, generation, revision} requires an exact current generation and revision; mismatch returns STALE_PANEL_SNAPSHOT without effects. It queues native keyboard release and disables autofocus for this output/edge through baseline restoration. Reads expose autofocus_allowed. shell.panel.page.set {id, edge, output?, activate:true} is an explicit user open and rearms autofocus even on the same page; ordinary restoration omits activate. Ending ownership changes no mode or selection.",
   "panel_state": "shell.panel.state returns the full output-scoped snapshot, including panels keyed by edge, plus the requested edge row's fields at the top level for existing row readers. The shared output, generation and revision agree with the corresponding full snapshot. Both reads are authoritative and advance the loader fence.",
   "path": "shell.props.get accepts a dot-separated path into the scoped snapshot; omitted/empty path returns the whole snapshot. Missing paths return null. Path selection does not change output resolution.",
   "notice": "shell.panel.changed on <service>.panel.changed carries generation, revision and panels (edge map), and output when scoped to the resolved default output. With no available output panels may be empty and output absent; all payloads are advisory hints. Re-read, never apply payload. Coalesce pending hints, retaining the final revision; publication does not increment revision. Triggers: mode, mapped (including animation completion), effective page selection/load/unload, size/limits, dialog seat, settings owner, output add/remove, preferences. Fraction-only animation ticks do not trigger.",

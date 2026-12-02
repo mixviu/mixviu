@@ -601,13 +601,23 @@ move to another window cancels the saved return; later panel closure cannot stea
 focus from that window. LayerPresentation can carry one-shot requests to
 the host's authenticated Bus bridge without changing keyboard interactivity.
 
-Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation rewrites only its endpoint in queued focus observations to None, preserving the other endpoint and queue order. This prevents old-role credit without losing a surviving panel's departure or enter. The viu runtime on this base still sets `keyboard_request` to `None`; forwarding shared `FocusDirective` requests into presentation remains separate runtime wiring. This contract specifies the native carrier, not a claim that viu already forwards it.
+Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation rewrites only its endpoint in queued focus observations to None, preserving the other endpoint and queue order. This prevents old-role credit without losing a surviving panel's departure or enter. This popup runtime forwards one-shot keyboard releases through `LayerPresentation`; forwarding shared `FocusDirective` grants into presentation remains separate runtime wiring. The native carrier's grant support does not itself implement that forwarding.
 
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
 The host embeds that data file; the loader reads its installed copy from the
 scene share. Both validate required field types, selected-page membership,
 output identity and integer revisions.
+
+The loader ends popup ownership before restoring its baseline with
+`shell.panel.popup.end {edge, output?, generation, revision}`. The host refuses
+an unequal generation or revision with `STALE_PANEL_SNAPSHOT` and no effects.
+An accepted end queues native keyboard release even when the baseline remains
+pinned or docked and mapped. It sets the edge's `autofocus_allowed` to false;
+reveal autofocus must honour that flag through baseline page restoration.
+An explicit user open sends `shell.panel.page.set {id, edge, activate:true}`
+to rearm autofocus, even when the page is unchanged. Restoration omits
+`activate`, so it cannot rearm the baseline by selecting a page.
 
 `shell.props.get` and `shell.panel.state` describe one resolved output, with
 panels keyed by edge. An explicit `output` accepts a compositor stable id or
