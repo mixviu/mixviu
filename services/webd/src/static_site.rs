@@ -26,7 +26,10 @@ pub(crate) fn headers(values: &BTreeMap<String, String>) -> anyhow::Result<Heade
             ),
             "forbidden vhost header: {name}"
         );
-        anyhow::ensure!(!result.contains_key(&name), "duplicate vhost header: {name}");
+        anyhow::ensure!(
+            !result.contains_key(&name),
+            "duplicate vhost header: {name}"
+        );
         result.insert(name, HeaderValue::from_str(value)?);
     }
     Ok(result)
@@ -125,9 +128,13 @@ mod header_tests {
             ("X-Example".into(), "first".into()),
             ("x-example".into(), "second".into()),
         ]);
-        assert!(headers(&values).unwrap_err().to_string().contains("duplicate"));
+        assert!(
+            headers(&values)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
         let values = BTreeMap::from([("X-Example".into(), "first".into())]);
         assert_eq!(headers(&values).unwrap()["x-example"], "first");
     }
 }
-

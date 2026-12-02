@@ -3140,7 +3140,11 @@ fn rendered_number(
 ) -> Option<String> {
     node.ports.get("number").map(|spec| {
         // Use the stable, list-scoped identity, independent of the animation sample.
-        let identity = node.ports.get("__measure_identity").and_then(Value::as_u64).unwrap_or(node as *const Node as usize as u64);
+        let identity = node
+            .ports
+            .get("__measure_identity")
+            .and_then(Value::as_u64)
+            .unwrap_or(node as *const Node as usize as u64);
         numbers.text(
             ui,
             &identity.to_string(),
@@ -4043,12 +4047,17 @@ mod round7_tests {
     fn number_without_prepared_measurement_identity_renders() {
         let mut view = SceneView::new("---\nscene: 1\nname: number\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"number\"}}\n```\n").unwrap();
         let node = view.tree.nodes.get_mut("root").unwrap();
-        node.ports.remove("__measure_identity");
-        node.ports.insert("number".into(), json!({"from":42,"to":42}));
+        node.ports.shift_remove("__measure_identity");
+        node.ports
+            .insert("number".into(), json!({"from":42,"to":42}));
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
-            assert_eq!(rendered_number(ui, node, &mut view.numbers).as_deref(), Some("42"));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(
+                rendered_number(ui, node, &mut view.numbers).as_deref(),
+                Some("42")
+            );
         });
+        output.textures_delta.clear();
     }
 
     #[test]
