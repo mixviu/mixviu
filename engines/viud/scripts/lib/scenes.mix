@@ -568,6 +568,9 @@ fn start($s, $name)
     $e.status = "starting"
     $e.diagnostic = nil
     $e.started = monotonic()
+    if $s.io.ready_deadline != nil then
+      $s.io.ready_deadline($name, $e.generation, $e.pid, $e.started + 20)
+    end
   end
   $e.restart_at = nil
   $s.scenes[$name] = $e
@@ -953,10 +956,13 @@ fn rescan($s, $force)
   $deferred = $s.defer_starts == true
   if not $deferred then $s.deferred_starts = [] end
   $s.defer_starts = true
-  for each $n in $names
-    $s = reconcile_safe($s, $n, $force)
+  try
+    for each $n in $names
+      $s = reconcile_safe($s, $n, $force)
+    end
+  finally
+    $s.defer_starts = $deferred
   end
-  $s.defer_starts = $deferred
   if not $deferred then
     $starts = $s.deferred_starts
     $s.deferred_starts = []
@@ -1368,6 +1374,17 @@ fn reload_group_once($s, $scope, $name, $validated)
   end
   $s.rc = len($diagnostics) == 0 ? 0 : 10
   $s.response = {accepted:$s.rc == 0, revisions:$revisions, diagnostics:$diagnostics}
+  return $s
+end
+
+-- Twenty seconds allows both bounded five-second readiness RPCs and startup
+-- contention. Stop without invalidating ownership: proc.exited must count the
+-- failure and apply the ordinary 1/2/4/8-second backoff and crash-loop cap.
+fn ready_timeout($s, $name, $generation, $pid)
+  $e = $s.scenes[$name]
+  if $e == nil or $e.generation != $generation or $e.pid != $pid or $e.status != "starting" or $e.ready or monotonic() < $e.started + 20 then return $s end
+  $s.io.stop($pid, {name:$name, generation:$generation})
+  $s.scenes[$name].diagnostic = {error_code:"SCENES_READY_TIMEOUT", message:"behaviour did not become ready within 20 seconds"}
   return $s
 end
 

@@ -95,6 +95,7 @@ on scenes.ready
   reply(0, {})
 end
 on scenes.model
+  write_file(env("FIXTURE_DIR") .. "/recovered-model", json_encode($event.args.value))
   reply(0, {})
 end
 ')
@@ -111,6 +112,8 @@ end
 ')
   $pids.notice = start("registration-notice", $tmp .. "/notice.mix")
   wait_file($tmp .. "/accepted")
+  wait_file($tmp .. "/recovered-model")
+  check(type(json_parse(read_file($tmp .. "/recovered-model"))) == "map", "late handshake must publish a complete calendar model")
   check(process_alive($pids.child), "registration must recover the same child PID")
   print("PASS first scenes.ready exceeded 5s; shipped child survived and registration recovered it")
   stop($pids.child)
@@ -158,6 +161,14 @@ on fixture.children
   end
   reply(0, $rows)
 end
+on fixture.stubborn
+  reply(0, {child:$state.scenes.stubborn, boot:$state.upgrade_boot, armed:$state.upgrade_armed})
+end
+on fixture.boot
+  $state.upgrade_boot = true
+  $state = schedule_upgrade($state)
+  reply(0, {boot:$state.upgrade_boot, armed:$state.upgrade_armed})
+end
 '
   write_file($tmp .. "/loader.mix", $loader)
   $pids.loader = start("scenes", $tmp .. "/loader.mix")
@@ -187,6 +198,35 @@ end
     end
   end
   print("PASS real loader restart: four children ready, unchanged PIDs/generations after startup, zero crashes; checks precede launches")
+  remove($tmp .. "/slow-check")
+  -- A live citizen that never handshakes must be replaced by native exit
+  -- supervision, without any child-side timer or an external registration.
+  mkdir($tmp .. "/templates/stubborn")
+  write_file($tmp .. "/templates/stubborn/scene.mix", replace(read_file($tmp .. "/templates/alpha/scene.mix"), "alpha", "stubborn"))
+  write_file($tmp .. "/templates/stubborn/template.conf.mix", "{title:'Never ready'}\n")
+  write_file($tmp .. "/templates/stubborn/behaviour.mix", "on ping\n  reply(0, {})\nend\n")
+  check(call("scenes", "scenes.install", {template:"stubborn", enable:true}).rc == 0, "install never-ready child")
+  $stuck = call("scenes", "fixture.stubborn").value.child
+  check(process_alive($stuck.pid) and not $stuck.ready, "stubborn is alive and starting")
+  $held = call("scenes", "fixture.boot").value
+  check($held.boot and not $held.armed, "boot staging waits for starting child")
+  -- Direct request dispatch does not call schedule_upgrade's boot guard.
+  check(call("scenes", "scenes.upgrade").rc == 0, "explicit upgrade available while child is starting")
+  $until = monotonic() + 35
+  $replaced = false
+  while monotonic() < $until
+    $now = call("scenes", "fixture.stubborn").value
+    if $now.child.generation > $stuck.generation then
+      check($now.child.crashes == 1 and not $now.boot, "exit counts crash and re-arms owed boot staging")
+      check(not process_alive($stuck.pid), "old never-ready PID stopped")
+      $replaced = true
+      break
+    end
+    sleep(0.1)
+  end
+  check($replaced, "20-second loader readiness deadline must restart never-ready child")
+  check(deep_eq($stable, ready_children()), "ready children survive expired startup deadlines unchanged")
+  print("PASS loader readiness deadline: never-ready child replaced with crash accounting; ready children untouched; boot re-armed; explicit upgrade available")
 catch $message, $error
   for $path in glob($tmp .. "/*.log") eprint($path .. "\n" .. read_file($path)) end
   raise($error.code, $message, $error.details)
