@@ -48,6 +48,7 @@ pub enum TokenSource {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChromeTheme {
     pub deco: DecoTheme,
+    pub clip_floating: bool,
     pub menu_style: design::MenuStyle,
     pub menu_side: design::MenuSide,
     pub band: design::title_band::Settings,
@@ -139,6 +140,7 @@ impl ChromeTheme {
         deco.metrics.title_size_px = title_size;
         ChromeTheme {
             deco,
+            clip_floating: true,
             menu_style: design::MenuStyle::default(),
             menu_side: design::MenuSide::default(),
             band: Default::default(),
@@ -174,6 +176,7 @@ impl ChromeTheme {
         let palette = Palette::from_design(&design);
         ChromeTheme {
             deco,
+            clip_floating: true,
             menu_style: design::MenuStyle::default(),
             menu_side: design::MenuSide::default(),
             band: Default::default(),

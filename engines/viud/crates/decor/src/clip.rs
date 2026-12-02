@@ -226,7 +226,25 @@ impl<E: Element> Element for Clipped<E> {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        self.inner.current_commit()
+        use std::hash::{Hash, Hasher};
+        // This wrapper owns the stamp: damage_since compares it for equality,
+        // never passes it to the client's buffer-damage history. Include the
+        // drawn clip because subpixel changes need not move integer geometry.
+        let mut stamp = std::collections::hash_map::DefaultHasher::new();
+        (
+            self.inner
+                .current_commit()
+                .distance(Some(CommitCounter::default())),
+            self.program.is_some(),
+            self.drawn.rect.loc.x,
+            self.drawn.rect.loc.y,
+            self.drawn.rect.size.w,
+            self.drawn.rect.size.h,
+            self.drawn.radius.to_bits(),
+            self.inner.alpha().to_bits(),
+        )
+            .hash(&mut stamp);
+        CommitCounter::from(stamp.finish() as usize)
     }
 
     fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
@@ -250,7 +268,11 @@ impl<E: Element> Element for Clipped<E> {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.inner.damage_since(scale, commit)
+        if commit == Some(self.current_commit()) {
+            DamageSet::default()
+        } else {
+            DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
+        }
     }
 
     /// The inner element's opaque region less the corners the clip cuts: what
@@ -325,6 +347,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clip_damage_changes_only_with_buffer_or_composition() {
+        use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+        let rect = Rectangle::new((100, 50).into(), (200, 160).into());
+        let inner = SolidColorRenderElement::new(
+            Id::new(),
+            rect,
+            CommitCounter::default(),
+            [1.0; 4],
+            Kind::Unspecified,
+        );
+        let clipped =
+            Clipped::new(inner, None, Clip { rect, radius: 12.0 }).rescaled(0.5, (0, 0).into());
+        let commit = clipped.current_commit();
+        assert!(
+            clipped
+                .damage_since(Scale::from(1.0), Some(commit))
+                .is_empty()
+        );
+        let drawn_rect = clipped.drawn.rect;
+        let clipped = clipped.rescaled(0.5001, (0, 0).into());
+        assert_eq!(clipped.drawn.rect, drawn_rect);
+        assert_ne!(clipped.current_commit(), commit);
+        let damage = clipped.damage_since(Scale::from(1.0), Some(commit));
+        assert_eq!(damage.as_ref(), &[Rectangle::from_size(rect.size)]);
+    }
 
     /// A thumbnail scales the element about the origin, then moves it: the
     /// clip rect and radius follow exactly (it is output-space uniforms).
