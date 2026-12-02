@@ -31,6 +31,8 @@
 -- escapes and paths split across concat! are not assembled into references.
 -- Frozen calls normalise code whitespace only, preserving literal interiors.
 -- Other pool-line reformats fail as "Rust CI test selection changed".
+-- tools/ci/test_pool.mix's implementation is not frozen here; freezing it
+-- belongs to a later, separate PR.
 -- Bare names resolve only when test-suffixed. The explicit Rust
 -- run_test_script("name.mix") harness resolves below package tests/scripts;
 -- {}/ prefixes support the CARGO_MANIFEST_DIR format used by process tests.
@@ -115,9 +117,14 @@ fn lex_text($source, $rust = false, $mask_literals = false)
           -- Valid Rust raw prefixes only; non-compiling source may be lexed loosely.
           $r = re_find($piece, '(?:^|[^\p{XID_Continue}])((?:br|cr|r)(#*))$')
           if len($r) > 0 then
-            $raw = $r[0].groups[1]
             $prefix_start = len($piece) - len($r[0].groups[0])
-            if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. re_replace($r[0].groups[0], '.', "@") end
+            -- The split piece omits apostrophes: 'r is a lifetime, not raw.
+            $lifetime = false
+            if $prefix_start == 0 and $j > 0 then $lifetime = $marks[$j - 1].match == "'" end
+            if not $lifetime then
+              $raw = $r[0].groups[1]
+              if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. re_replace($r[0].groups[0], '.', "@") end
+            end
           end
         end
       elif $start_quote then $quote = $ch end
@@ -193,6 +200,8 @@ fn references($file, $source, $files)
   for $literal in literals($source, $rust, true)
     $manifest = starts_with($literal, "{}/")
     if $manifest then $literal = substr($literal, 3) end
+    -- Manifest paths cannot escape the package, even to another tracked test.
+    if $manifest and contains(split($literal, "/"), "..") then continue end
     if not $manifest and not contains($literal, "/") and not test_suffix($literal) then continue end
     $matches = []
     -- Leading slash literals in Mix concatenations are suffixes of $here.
@@ -428,14 +437,16 @@ fn rust_modules($file, $source, $files)
       $prefix = substr($code, 0, $m.start)
       $attrs = re_find($prefix, '#\s*\[\s*path\s*=\s*@+\s*\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?$')
       $tail = re_find(substr($code, 0, $m.start), '(?:#\s*\[[^\]]*\]\s*)+(?:pub(?:\([^)]*\))?\s+)?$')
-      $paths = []
+      $paths = []; $values = []
       if len($attrs) > 0 then
         $attribute = substr($pair.clean, $attrs[0].start, $attrs[0].end - $attrs[0].start)
         $values = source_pair($attribute, true).strings
         -- Only the existing plain, unescaped #[path = "..."] contract.
         if len($values) == 1 and re_match($attribute, '^#\s*\[\s*path\s*=\s*"') then $paths = [normalise(dirname($file) .. "/" .. $values[0])] end
       end
-      if len($tail) > 0 and re_match($tail[0].match, '\bpath\s*=') and (len($paths) == 0 or len(re_find($tail[0].match, '\bpath\s*=')) != 1 or contains($values[0], "\\") or starts_with($values[0], "/")) then
+      $unsafe_value = false
+      if len($values) > 0 then $unsafe_value = contains($values[0], "\\") or starts_with($values[0], "/") end
+      if len($tail) > 0 and re_match($tail[0].match, '\bpath\s*=') and (len($paths) == 0 or len(re_find($tail[0].match, '\bpath\s*=')) != 1 or $unsafe_value) then
         raise("UNRUN_PATTERN", "unsupported Rust path attribute: " .. $file .. ": " .. $m.match)
       end
       if len($attrs) == 0 then
