@@ -354,6 +354,12 @@ pub(crate) fn owner_events(
     out
 }
 
+/// Application-authored shortcuts use native key consumption before widgets.
+pub(crate) fn consume_chord(ctx: &egui::Context, chord: &str) -> bool {
+    toolkit::keymap::parse_chord(chord)
+        .is_some_and(|chord| ctx.input_mut(|i| i.consume_key(chord.modifiers, chord.logical_key)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,9 +488,4 @@ citizen: input
             matches!(&input.later[0][1],egui::Event::ModifiersChanged(m) if *m==egui::Modifiers::NONE)
         );
     }
-}
-/// Application-authored shortcuts use native key consumption before widgets.
-pub(crate) fn consume_chord(ctx: &egui::Context, chord: &str) -> bool {
-    toolkit::keymap::parse_chord(chord)
-        .is_some_and(|chord| ctx.input_mut(|i| i.consume_key(chord.modifiers, chord.logical_key)))
 }

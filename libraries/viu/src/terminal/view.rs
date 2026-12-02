@@ -187,10 +187,10 @@ mod tests {
                 }
                 let events = frame(true, 1, input, modifiers);
                 let field = ctx.memory(|m| m.focused());
-                if let Some(previous) = previous_field {
-                    if opt_in {
-                        assert_eq!(field, Some(previous));
-                    }
+                if let Some(previous) = previous_field
+                    && opt_in
+                {
+                    assert_eq!(field, Some(previous));
                 }
                 let actions: Vec<_> = events.iter().filter(|e| e.id == "find").collect();
                 assert_eq!(actions.len(), 1, "{events:?}");
