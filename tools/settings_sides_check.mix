@@ -21,6 +21,20 @@ if args()[0]=="prepare" then
   exit(0)
 end
 checked(["cargo","build","--locked","-p","mixd","--bin","mixd"])
+if args()[0]=="broken-bars" then
+  $path="engines/viu/src/runtime.rs";$original=read_file($path)
+  try
+    $mutated=replace($original,"let changed = fit.is_some() && self.percent_fits.get(&key) != fit.as_ref();","let changed = requested.is_some();")
+    if $mutated==$original then raise("NEGATIVE_CONTROL","Bar mutation did not apply") end
+    write_file($path,$mutated)
+    $r=run_argv(["cargo","test","--locked","-p","viu","--lib","fixed_bars_keep_live_thickness_across_frames","--","--nocapture"],{timeout:1200,max_output:16000000,stderr:"stdout"})
+    print($r.stdout);print({broken_bar_child_rc:$r.exit_code})
+    if $r.exit_code!=101 or not contains($r.stdout,"fixed bar live thickness overwritten across frames") then raise("NEGATIVE_CONTROL","Per-frame restore did not fail fixed-bar oracle") end
+  finally
+    write_file($path,$original)
+  end
+  exit(0)
+end
 if args()[0]=="adoption" then
   for $case in ["registry_four_adopts_side_records_without_rewriting_authored_values","a_user_receipt_cannot_collide_with_the_migration_receipt","migrated_backup_recovers_and_writes_without_replacing_original_rollback"]
     checked(["cargo","test","--locked","-p","settingsd","--lib",$case,"--","--nocapture"])
