@@ -189,6 +189,12 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
 mod tests {
     use super::*;
 
+    fn draw_frame(ctx: &Context, input: egui::RawInput, draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
+        let mut output = ctx.run_ui(input, draw);
+        output.textures_delta.clear();
+        output
+    }
+
     fn event_key(key: Key, modifiers: egui::Modifiers) -> Event {
         Event::Key {
             key,
@@ -210,7 +216,7 @@ mod tests {
         let content = Id::unique("content");
         let key = id(&ctx);
         let pass = |events| {
-            ctx.run_ui(
+            draw_frame(&ctx,
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -263,7 +269,7 @@ mod tests {
                     &crate::Theme::embedded()
                         .framed(design::Decorations::Client, design::CaptionSide::Auto),
                 );
-                let _ = ctx.run_ui(
+                let _ = draw_frame(&ctx,
                     egui::RawInput {
                         events: vec![event_key(Key::Space, egui::Modifiers::ALT)],
                         ..Default::default()
@@ -274,7 +280,7 @@ mod tests {
                 );
                 let mut events = vec![event_key(Key::ArrowDown, egui::Modifiers::NONE); steps];
                 events.push(event_key(activation, egui::Modifiers::NONE));
-                let out = ctx.run_ui(
+                let out = draw_frame(&ctx,
                     egui::RawInput {
                         events,
                         ..Default::default()
