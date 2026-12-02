@@ -152,9 +152,12 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             let i = (py * w + px) * 3;
             partial += usize::from(white[i] > 28 && white[i] < 245);
             for (channel, background) in [18_i32, 20, 25].into_iter().enumerate() {
-                let expected = background + ((i32::from(white[i + channel]) - background) * 128 + 127) / 255;
-                assert!((i32::from(translucent[i + channel]) - expected).abs() <= 3,
-                    "translucent clip must multiply coverage at ({px},{py}), channel {channel}");
+                let expected =
+                    background + ((i32::from(white[i + channel]) - background) * 128 + 127) / 255;
+                assert!(
+                    (i32::from(translucent[i + channel]) - expected).abs() <= 3,
+                    "translucent clip must multiply coverage at ({px},{py}), channel {channel}"
+                );
             }
         }
     }

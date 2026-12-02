@@ -122,8 +122,23 @@ mod tests {
             assert_eq!(!compositor_owns(&ctx), !clipped);
             assert!(rounded(&ctx), "border geometry must stay rounded");
             let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-            assert_eq!(ctx.data(|d| d.get_temp::<bool>(Id::unique(("egui-wgpu.window-mask", egui::ViewportId::ROOT)))), Some(!clipped));
-            assert!(ctx.data(|d| d.get_temp::<(f32,f32,[f32;4],[f32;4])>(Id::unique(("egui-wgpu.window-frame", egui::ViewportId::ROOT)))).unwrap().0 > 0.0);
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<bool>(Id::unique((
+                    "egui-wgpu.window-mask",
+                    egui::ViewportId::ROOT
+                )))),
+                Some(!clipped)
+            );
+            assert!(
+                ctx.data(
+                    |d| d.get_temp::<(f32, f32, [f32; 4], [f32; 4])>(Id::unique((
+                        "egui-wgpu.window-frame",
+                        egui::ViewportId::ROOT
+                    )))
+                )
+                .unwrap()
+                .0 > 0.0
+            );
         }
     }
     #[test]

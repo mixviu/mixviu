@@ -1233,7 +1233,10 @@ impl CompEngine for Engine<'_> {
     fn native_chrome_changed(&mut self) {
         // Window clip ownership is a live props leaf too. A redraw alone
         // leaves native toolkit watchers holding the old rounding owner.
-        self.lp.inner.comp.settings_changed("windows", "settings.apply");
+        self.lp
+            .inner
+            .comp
+            .settings_changed("windows", "settings.apply");
         self.lp
             .state
             .schedule_redraw(dispatcher::state::RedrawReason::Publish);

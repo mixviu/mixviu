@@ -3,8 +3,8 @@
 use bus::native_client::SupervisedClient;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use serde_json::{Value, json};
-use std::sync::Arc;
 use std::os::fd::{AsRawFd, BorrowedFd};
+use std::sync::Arc;
 
 // Read-only SO_PEERCRED: do not register winit’s blocking fd in Tokio or
 // change O_NONBLOCK on a duplicate (the status flags would affect winit too).
@@ -13,8 +13,18 @@ fn peer_pid(fd: BorrowedFd<'_>) -> Option<u32> {
     let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: the live borrowed socket and correctly sized writable ucred
     // storage remain valid for this synchronous getsockopt call.
-    let rc = unsafe { libc::getsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, peer.as_mut_ptr().cast(), &mut size) };
-    if rc != 0 || size as usize != std::mem::size_of::<libc::ucred>() { return None; }
+    let rc = unsafe {
+        libc::getsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            peer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if rc != 0 || size as usize != std::mem::size_of::<libc::ucred>() {
+        return None;
+    }
     // SAFETY: successful SO_PEERCRED initialised exactly one complete ucred.
     u32::try_from(unsafe { peer.assume_init() }.pid).ok()
 }
@@ -106,7 +116,8 @@ pub(super) fn install(
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(2),
                                 client.subscribe_topic(&format!("{comp}.props.changed")),
-                            ).await;
+                            )
+                            .await;
                             let _ = tokio::time::timeout(
                                 Duration::from_secs(2),
                                 client.subscribe_topic("noded.props.changed"),
@@ -157,7 +168,9 @@ pub(super) fn install(
                             d.insert_temp(key, false);
                             changed
                         });
-                        if changed { ctx.request_repaint_of(viewport); }
+                        if changed {
+                            ctx.request_repaint_of(viewport);
+                        }
                     }
                     tokio::select! {
                         event = incoming.recv() => {
@@ -181,7 +194,10 @@ mod tests {
         let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
         assert_eq!(peer_pid(socket.as_fd()), Some(std::process::id()));
         // SAFETY: F_GETFL only reads flags on the live socket fd.
-        assert_eq!(unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK, 0);
+        assert_eq!(
+            unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK,
+            0
+        );
     }
     #[test]
     fn only_matching_viud_surface_can_own_the_mask() {
