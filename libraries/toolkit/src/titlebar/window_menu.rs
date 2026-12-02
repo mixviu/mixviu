@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! CSD keyboard entry point. XKB group actions are consumed by the seat before
+//! CSD keyboard entry point. XKB group actions are consumed by the native bridge before
 //! egui-winit can fall back to the physical Space key.
 use egui::{Context, Event, Id, Key, Plugin, Sense, Ui, ViewportCommand};
 
@@ -43,6 +43,10 @@ fn restore(ctx: &Context, state: &mut State) {
 }
 
 fn keyboard(ctx: &Context) {
+    let group = Id::unique(("eframe.xkb-group-action", ctx.viewport_id()));
+    if ctx.data_mut(|d| d.remove_temp::<bool>(group)).unwrap_or(false) {
+        crate::menu::window_menu_keyboard(ctx);
+    }
     if crate::chrome::Chrome::of(ctx).decorations != design::Decorations::Client
         || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
     {

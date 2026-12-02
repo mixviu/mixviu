@@ -8,45 +8,6 @@ use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer};
 use world::state::Loop;
 
-thread_local! {
-    // XKB has already applied these actions. Do not let egui-winit's
-    // logical-to-physical fallback turn ISO_Next_Group back into Space.
-    static GROUP_KEYS: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
-}
-
-fn group_action(
-    keys: &mut std::collections::HashSet<u32>,
-    code: u32,
-    pressed: bool,
-    sym: u32,
-) -> bool {
-    if !pressed {
-        return keys.remove(&code);
-    }
-    if keys.contains(&code) || matches!(sym, 0xfe08..=0xfe0f) {
-        keys.insert(code);
-        true
-    } else {
-        false
-    }
-}
-
-#[cfg(test)]
-mod group_action_tests {
-    use super::group_action;
-    #[test]
-    fn group_action_and_its_release_never_reach_the_client() {
-        let mut held = Default::default();
-        assert!(!group_action(&mut held, 65, true, 0x20));
-        assert!(!group_action(&mut held, 65, false, 0x20));
-        assert!(group_action(&mut held, 65, true, 0xfe08));
-        assert!(group_action(&mut held, 65, true, 0xfe08));
-        // Alt may be released first, changing Space's resolved symbol.
-        assert!(group_action(&mut held, 65, false, 0x20));
-        assert!(!group_action(&mut held, 65, true, 0x20));
-    }
-}
-
 /// Release every currently-held **non-modifier** key to the focused client (forwarded, no
 /// intercept), to be called right before keyboard focus is cleared. Some clients track their own
 /// keyboard state and don't reset on `wl_keyboard.leave`, so they resume in a key-down state when
@@ -316,20 +277,6 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
         },
     );
 
-    if GROUP_KEYS.with_borrow_mut(|keys| {
-        group_action(
-            keys,
-            key_code.raw(),
-            key_state == KeyState::Pressed,
-            keysym.raw(),
-        )
-    }) {
-        if mods_changed {
-            keyboard.advertise_modifier_state(&mut _loop.state);
-        }
-        return;
-    }
-
     if world::comp::tiling::key(
         &mut _loop.inner.comp,
         &mut _loop.state,
@@ -420,13 +367,6 @@ pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32)
         key_state,
         |_d, modifiers, handle| (handle.modified_sym(), *modifiers),
     );
-    if GROUP_KEYS.with_borrow_mut(|keys| group_action(keys, key_code.raw(), pressed, keysym.raw()))
-    {
-        if mods_changed {
-            keyboard.advertise_modifier_state(&mut _loop.state);
-        }
-        return;
-    }
     if world::comp::tiling::key(
         &mut _loop.inner.comp,
         &mut _loop.state,

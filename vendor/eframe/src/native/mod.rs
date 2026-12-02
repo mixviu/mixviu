@@ -1,5 +1,6 @@
 mod app_icon;
 mod epi_integration;
+mod keyboard;
 mod event_loop_context;
 pub mod run;
 

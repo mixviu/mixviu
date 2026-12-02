@@ -11,6 +11,10 @@ use toolkit::{Icon, Strings, Theme, titlebar};
 
 const FTL: &str = "menu-file = File\ncmd-quit = Quit\n";
 
+#[cfg(all(target_os = "linux", feature = "shadow"))]
+#[path = "../../../vendor/eframe/src/native/keyboard.rs"]
+mod native_keyboard;
+
 #[test]
 fn minimum_window_keeps_menu_tail_and_captions_disjoint() {
     let mut registry = registry();
@@ -229,6 +233,35 @@ fn alt_space_release_does_not_open_the_application_menu() {
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run();
     assert!(toolkit::menu::is_open(&h.ctx));
+}
+
+#[cfg(all(target_os = "linux", feature = "shadow"))]
+#[test]
+fn xkb_group_action_opens_neither_menu_and_never_falls_back_to_space() {
+    use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+    let mut h = harness();
+    toolkit::install(&h.ctx, &Theme::embedded()
+        .framed(design::Decorations::Client, design::CaptionSide::Right)
+        .with_menus(design::MenuStyle::Bar, design::MenuSide::Left));
+    h.run();
+    let space = PhysicalKey::Code(KeyCode::Space);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    // viud's configured grp:alt_space_toggle produces ISO_Next_Group;
+    // winit names it GroupNext (or retains its native XKB keysym).
+    assert!(native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Named(NamedKey::GroupNext), space, true));
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Character(" ".into()), space, false));
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 0);
+    assert!(!native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Named(NamedKey::Space), space, true));
+    // A stale press cannot swallow Space after focus leaves the window.
+    native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Named(NamedKey::GroupNext), space, true);
+    native_keyboard::focus_lost(&h.ctx, ViewportId::ROOT);
+    assert!(!native_keyboard::group_action(&h.ctx, ViewportId::ROOT, &Key::Character(" ".into()), space, false));
 }
 
 #[test]
