@@ -95,7 +95,7 @@ fn physical_input(
     loop {
         // comp.windows.list deliberately hides windows while locked. The
         // owned fixture observes its applied marker through compositor truth.
-        let row = if matches!(command, b'K' | b'r') {
+        let row = if matches!(command, b'K' | b'r' | b'z') {
             let truth = bus.call("viud.truth", json!({}));
             truth["windows"]
                 .as_array()
@@ -163,6 +163,23 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         "comp.window.focus",
         place_args(&prior_row, json!({"raise":false})),
     );
+    physical_input(
+        &bus,
+        &process,
+        b'v',
+        &mut [&mut prior, &mut top, &mut owner],
+    );
+    let owed_lock = owner.lock_session();
+    physical_input(
+        &bus,
+        &process,
+        b'z',
+        &mut [&mut prior, &mut top, &mut owner],
+    );
+    let enters = prior.state.keyboard_enters;
+    owed_lock.unlock_and_destroy();
+    owner.pump();
+    wait_keyboard_return(&mut [&mut prior, &mut top, &mut owner], enters);
     let before = owner.state.keyboard_enters;
     reporter.call(&bus, "comp.panel.focus", args(json!({"acquire":true})), 10);
     hover_panel(&bus, true);
