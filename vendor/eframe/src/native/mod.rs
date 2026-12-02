@@ -1,7 +1,7 @@
 mod app_icon;
 mod epi_integration;
-mod keyboard;
 mod event_loop_context;
+mod keyboard;
 pub mod run;
 
 #[cfg(target_os = "macos")]

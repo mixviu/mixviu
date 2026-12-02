@@ -318,9 +318,18 @@ impl EpiIntegration {
         use winit::event::{ElementState, MouseButton, WindowEvent};
 
         if let WindowEvent::KeyboardInput { event, .. } = event
-            && super::keyboard::group_action(&self.egui_ctx, viewport, &event.logical_key, event.physical_key, event.state == ElementState::Pressed)
+            && super::keyboard::group_action(
+                &self.egui_ctx,
+                viewport,
+                &event.logical_key,
+                event.physical_key,
+                event.state == ElementState::Pressed,
+            )
         {
-            return EventResponse { consumed: true, repaint: true };
+            return EventResponse {
+                consumed: true,
+                repaint: true,
+            };
         }
         if matches!(event, WindowEvent::Focused(false)) {
             super::keyboard::focus_lost(&self.egui_ctx, viewport);

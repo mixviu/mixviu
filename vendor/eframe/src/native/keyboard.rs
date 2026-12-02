@@ -11,14 +11,22 @@ pub fn group_action(
     physical: PhysicalKey,
     pressed: bool,
 ) -> bool {
-    let action = matches!(logical,
-        Key::Named(NamedKey::GroupFirst | NamedKey::GroupLast | NamedKey::GroupNext | NamedKey::GroupPrevious)
-        | Key::Unidentified(NativeKey::Xkb(0xfe08..=0xfe0f)));
+    let action = matches!(
+        logical,
+        Key::Named(
+            NamedKey::GroupFirst
+                | NamedKey::GroupLast
+                | NamedKey::GroupNext
+                | NamedKey::GroupPrevious
+        ) | Key::Unidentified(NativeKey::Xkb(0xfe08..=0xfe0f))
+    );
     let held = Id::unique(("eframe.xkb-group-keys", viewport));
     let consumed = ctx.data_mut(|d| {
         let mut keys = d.get_temp::<HashSet<PhysicalKey>>(held).unwrap_or_default();
         let consumed = if pressed {
-            if action { keys.insert(physical); }
+            if action {
+                keys.insert(physical);
+            }
             action || keys.contains(&physical)
         } else {
             keys.remove(&physical) || action
