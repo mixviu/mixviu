@@ -16,6 +16,23 @@ fn resolved(values: &Values) -> BTreeMap<String, Effective> {
     resolve(values, design::EMBEDDED_DEFAULT_SOURCE).unwrap()
 }
 
+#[test]
+fn saved_mixos_scheme_still_loads_and_applies() {
+    let record: Values = serde_json::from_str(
+        r#"{"appearance.scheme":"mixos","apps.term.scheme":"mixos"}"#,
+    )
+    .unwrap();
+    let applied = registry::apply(&values(&[("appearance.scheme", json!("ocean"))]), &record, &[])
+        .unwrap();
+    let look = Look::of(&applied);
+    assert_eq!(look.appearance.scheme, "mixos");
+    assert_eq!(look.apps.0["term"].scheme.as_deref(), Some("mixos"));
+    let effective = resolved(&applied);
+    assert_eq!(effective["desktop"].scheme, "mixos");
+    assert_eq!(effective["app:term"].scheme, "mixos");
+    assert_ne!(effective["desktop"], resolved(&values(&[("appearance.scheme", json!("ocean"))]))["desktop"]);
+}
+
 /// Today's effective map for `desktop`, each context's sidecar accent
 /// sealed in as v2 seals it: the one shape change v2 makes.
 fn today_sealed(desktop: &Desktop) -> BTreeMap<String, Effective> {
