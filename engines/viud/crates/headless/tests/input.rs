@@ -141,9 +141,15 @@ fn agent_sequence_keeps_pointer_through_idle_gap_and_off_replies_are_numbered() 
         {"command":"comp.input.pointer.off"}
     ]}));
     assert_ne!(refused["rc"], 0, "{refused}");
-    assert_ne!(refused["body"]["error"], "step_failed", "must refuse before execution: {refused}");
+    assert_ne!(
+        refused["body"]["error"], "step_failed",
+        "must refuse before execution: {refused}"
+    );
     let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
-    assert!(seats["agent"]["pointer"].is_null(), "earlier step ran: {seats}");
+    assert!(
+        seats["agent"]["pointer"].is_null(),
+        "earlier step ran: {seats}"
+    );
     assert!(!probe.text().contains("PROBE seat \"agent\" enter"));
     let reply = bus.call(SERVICE, "comp.input.sequence", json!({"seat":"agent","steps":[
         {"command":"comp.input.pointer.move","args":{"window":target(&row),"x":40,"y":50}},
@@ -154,9 +160,14 @@ fn agent_sequence_keeps_pointer_through_idle_gap_and_off_replies_are_numbered() 
     ]}));
     probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
     let text = probe.text();
-    let click = text.find("PROBE seat \"agent\" button 272 1 40 50").unwrap();
+    let click = text
+        .find("PROBE seat \"agent\" button 272 1 40 50")
+        .unwrap();
     let leave = text.find("PROBE seat \"agent\" leave").unwrap();
-    assert!(click < leave, "idle must not leave before the delayed click: {text}");
+    assert!(
+        click < leave,
+        "idle must not leave before the delayed click: {text}"
+    );
     let steps = reply["steps"].as_array().unwrap();
     assert_eq!(steps.len(), 5, "{reply}");
     let mut previous = 0;
@@ -178,8 +189,13 @@ fn agent_sequence_keeps_pointer_through_idle_gap_and_off_replies_are_numbered() 
     let deadline = Instant::now() + Duration::from_secs(12);
     loop {
         let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
-        if seats["agent"]["pointer"].is_null() { break; }
-        assert!(Instant::now() < deadline, "idle did not rearm after sequence end");
+        if seats["agent"]["pointer"].is_null() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "idle did not rearm after sequence end"
+        );
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -241,7 +257,10 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         "held click grab must survive"
     );
     bus.call(SERVICE, "comp.input.release_all", json!({}));
-    assert!(!seats()["agent"]["pointer"].is_null(), "release_all owes a fresh idle window");
+    assert!(
+        !seats()["agent"]["pointer"].is_null(),
+        "release_all owes a fresh idle window"
+    );
     let deadline = Instant::now() + Duration::from_secs(12);
     while !seats()["agent"]["pointer"].is_null() {
         assert!(Instant::now() < deadline, "idle pointer stayed on");
