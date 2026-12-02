@@ -250,6 +250,24 @@ impl Db {
             }
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_ndr_intent (id INTEGER PRIMARY KEY,queue_id INTEGER NOT NULL,recipient TEXT NOT NULL,from_addr TEXT NOT NULL,error TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,done INTEGER NOT NULL DEFAULT 0,last_error TEXT,next_retry TEXT NOT NULL DEFAULT (datetime('now')),UNIQUE(queue_id,recipient)); CREATE INDEX IF NOT EXISTS idx_ndr_ready ON smtp_ndr_intent(done,next_retry)")?;
+            // An upgraded empty plain-rowid queue may still have retained
+            // receipts/intents. Preserve their high-water mark as well.
+            let historic_max: i64 = conn.query_row(
+                "SELECT MAX(COALESCE((SELECT MAX(id) FROM smtp_queue),0), \
+                 COALESCE((SELECT MAX(queue_id) FROM smtp_delivery),0), \
+                 COALESCE((SELECT MAX(queue_id) FROM smtp_queue_audit),0), \
+                 COALESCE((SELECT MAX(queue_id) FROM smtp_ndr_intent),0))",
+                [], |r| r.get(0),
+            )?;
+            conn.execute(
+                "INSERT INTO sqlite_sequence(name,seq) SELECT 'smtp_queue',?1 \
+                 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='smtp_queue')",
+                [historic_max],
+            )?;
+            conn.execute(
+                "UPDATE sqlite_sequence SET seq=MAX(COALESCE(seq,0),?1) WHERE name='smtp_queue'",
+                [historic_max],
+            )?;
             let tx = conn.transaction()?;
             let migrated: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue_migrations WHERE name='pending_domains_v2')",[],|r|r.get(0))?;
             if !migrated {

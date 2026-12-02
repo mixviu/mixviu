@@ -210,12 +210,17 @@ pub(crate) async fn cleanup_cancelled(
                 // references to the CAS copy. Never unlink the CAS path here.
                 let legacy_shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE hash=?1)",[&hash],|r|r.get(0))?;
                 let legacy_path = mds::blob::blob_path(&dir, &parsed);
-                let cas_path = mds::blob::blob_path(&mds.blobs_root(), &parsed);
                 if !legacy_shared {
-                    let legacy_real = canonical_if_present(&legacy_path)?;
-                    let cas_real = canonical_if_present(&cas_path)?;
+                    // Compare stable directory identities, not file existence:
+                    // a CAS put/collector may create or remove a file here.
+                    let legacy_real = canonical_if_present(&dir)?;
+                    let cas_real = canonical_if_present(&mds.blobs_root())?;
                     if legacy_real.is_some() && legacy_real != cas_real {
-                        std::fs::remove_file(&legacy_path)?;
+                        match std::fs::remove_file(&legacy_path) {
+                            Ok(()) => {},
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                            Err(error) => return Err(error.into()),
+                        }
                     }
                 }
                 if !shared && mds.collect_unreferenced_blob(&parsed)? {
@@ -945,6 +950,10 @@ mod round7_tests {
         let old=enqueue_submission(&db.conn,"",&to,BlobHash([1;32]),Uuid::new_v4()).await?;
         recipient_result(&db.conn,old,&to[0],"delivered","250 old").await?;
         retire_terminal(&db,&store).await?;
+        // Simulate the historical plain-rowid queue being empty on upgrade,
+        // while its terminal receipts and retirement audit remain populated.
+        db.conn.lock().unwrap().execute_batch("DROP TABLE smtp_queue; CREATE TABLE smtp_queue (id INTEGER PRIMARY KEY,from_addr TEXT NOT NULL,to_addrs TEXT NOT NULL DEFAULT '[]',blob_id TEXT,blob_hash TEXT,local_account_id INTEGER,attempts INTEGER DEFAULT 0,next_retry TEXT DEFAULT (datetime('now')),last_error TEXT,created_at TEXT DEFAULT (datetime('now')));")?;
+        db.migrate().await?;
         let new=enqueue_submission(&db.conn,"",&to,BlobHash([2;32]),Uuid::new_v4()).await?;
         assert!(new>old,"retired queue ids must never be reused");
         assert_eq!(pending(&db.conn,new).await?,to,"new message must retain pending work");

@@ -90,3 +90,15 @@ error; after three failed attempts `done=1` records exhaustion for operators.
 A crash after sending but before committing the intent result may duplicate an
 NDR. Domain snapshot list errors select only local-account targets and invalid
 recipients; snapshot-dependent recipients stay held without consuming attempts.
+
+The cancellation intent's `cas_path` guards CAS-hash queue admission; it is not
+the legacy unlink target. Legacy cleanup derives that path from the configured
+legacy blob directory. New CAS-hash producers store bytes in CAS before enqueue,
+including bytes previously held only by a legacy row. Republishing identical
+bytes to CAS permits re-enqueue. If the directories resolve to the same root,
+MDS reference checks protect the shared file rather than treating it as an
+independent legacy copy.
+
+Local mailbox append and queue receipt settlement use separate stores. A crash
+between them can repeat local delivery; the update settling all covered local
+receipts is atomic within the queue database.
