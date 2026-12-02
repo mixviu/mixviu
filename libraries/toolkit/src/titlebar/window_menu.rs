@@ -147,7 +147,8 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
                     egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
                     key.with("focus"),
                     Sense::focusable_noninteractive(),
-                ).request_focus();
+                )
+                .request_focus();
                 for (index, key) in labels.iter().enumerate() {
                     let response = ui.add(
                         egui::Button::new(key)
