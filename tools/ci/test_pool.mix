@@ -69,7 +69,7 @@
 -- passes with a `::warning::FLAKY:` line and a JSON line appended to the
 -- report. No retry when the binary belongs to a package the change touches
 -- (or one that depends on a touched package through a path dependency),
--- when a changed path lies outside every package (other than *.md), or
+-- when a non-Markdown outside path has no outside-consumers.conf.mix entry, or
 -- when the report already holds an entry (one retry per run, shared by
 -- every step that uses the same report).
 
@@ -136,41 +136,12 @@ $meta_target = $metadata.target_directory
 -- those through a path dependency of any kind (normal, dev, build), to a
 -- fixed point. A change to libraries/bus thus marks every crate testing
 -- against bus. `outside` is the first changed path in no package (*.md
--- excepted), which keeps the whole run strict.
-fn changed_packages($metadata, $paths)
-  $ws = $metadata.workspace_root
-  $dirs = filter(map($metadata.packages, fn($p) = {name: $p.name, dir: dirname($p.manifest_path),
-    deps: map(filter($p.dependencies, fn($d) = $d.path != nil), fn($d) = $d.path)}), fn($d) = $d.dir != $ws)
-  $pkgs = {}
-  for $path in $paths
-    $abs = path_join($ws, $path)
-    $best = nil
-    for $d in $dirs
-      if starts_with($abs, $d.dir .. "/") and ($best == nil or len($d.dir) > len($best.dir)) then $best = $d end
-    end
-    if $best != nil then
-      $pkgs[$best.name] = true
-    elif not ends_with($path, ".md") then
-      return {pkgs: $pkgs, outside: $path}
-    end
-  end
-  $touched_dirs = {}
-  for $d in $dirs
-    if has_key($pkgs, $d.name) then $touched_dirs[$d.dir] = true end
-  end
-  $grew = true
-  while $grew
-    $grew = false
-    for $d in $dirs
-      if not has_key($pkgs, $d.name) and len(filter($d.deps, fn($p) = has_key($touched_dirs, $p))) > 0 then
-        $pkgs[$d.name] = true
-        $touched_dirs[$d.dir] = true
-        $grew = true
-      end
-    end
-  end
-  return {pkgs: $pkgs, outside: nil}
-end
+-- excepted) with no consumer mapping, which keeps the whole run strict.
+-- Mapped outside paths add every listed reader and its path dependents.
+-- Update the map with every new reader (including indirect Mix imports);
+-- computed paths prevent a reliable general reader scan. Evidence and the
+-- map-update rule live in outside-consumers.conf.mix.
+$scope = require("retry_scope.mix")
 $retry_report = env("TEST_POOL_RETRY_REPORT", "")
 $retry = {on: false, why: "strict (TEST_POOL_RETRY_REPORT unset)", pkgs: {}}
 -- A hosted Actions run never retries, whatever it sets: main and gold stay strict.
@@ -182,7 +153,7 @@ elif $retry_report != "" then
     $retry.why = "strict: TEST_POOL_CHANGED_PATHS_FILE is missing"
   else
     $paths = filter(map(lines(read_file($paths_file)), fn($l) = trim($l)), fn($l) = $l != "")
-    $cp = changed_packages($metadata, $paths)
+    $cp = $scope.changed_packages($metadata, $paths, load_data(path_join(dirname($recorder), "outside-consumers.conf.mix")).entries)
     if len($paths) == 0 then
       $retry.why = "strict: the changed-paths file is empty"
     elif $cp.outside != nil then

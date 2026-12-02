@@ -1,0 +1,36 @@
+-- Self-tests of the policy used by test_pool; no Cargo invocation.
+$scope = require("retry_scope.mix")
+$entries = load_data("tools/ci/outside-consumers.conf.mix").entries
+fn check($ok, $why)
+  if not $ok then raise("TEST", $why) end
+end
+$names = ["settingsd", "dependent"]
+for $e in $entries
+  check(type($e.prefix) == "string" and $e.prefix != "" and not starts_with($e.prefix, "/") and not contains(split($e.prefix, "/"), ".."), "invalid prefix")
+  check(len($e.packages) > 0 and len($e.evidence) > 0, "missing consumers/evidence")
+  for $pkg in $e.packages
+    if not contains($names, $pkg) then push($names, $pkg) end
+  end
+  for $ref in $e.evidence
+    $parts = split($ref, ":")
+    check(is_file($parts[0]) and to_number($parts[1]) > 0, "missing evidence: " .. $ref)
+  end
+end
+$meta = {workspace_root: "/workspace", packages: map($names, fn($n) = {name: $n, manifest_path: "/workspace/pkg/" .. $n .. "/Cargo.toml", dependencies: if $n == "dependent" then [{path: "/workspace/pkg/lib-viu"}] else [] end})}
+fn allowed($paths, $failed)
+  $cp = $scope.changed_packages($meta, $paths, $entries)
+  return $cp.outside == nil and not has_key($cp.pkgs, $failed)
+end
+check(allowed(["apps/calc/x.mix"], "settingsd"), "#394: unrelated settingsd failure must retry")
+check(not allowed(["apps/calc/x.mix"], "lib-viu"), "app reader must stay strict")
+check(not allowed(["apps/calc/x.mix"], "dependent"), "consumer path dependents must stay strict")
+check(not allowed(["share/scenes/topbar/behaviour.mix"], "headless"), "headless scene reader must stay strict")
+check(not allowed(["unknown/file.mix"], "settingsd"), "unknown outside path must make whole run strict")
+check(allowed(["README.md", "unknown/notes.md"], "settingsd"), "Markdown exemption changed")
+check(not allowed(["pkg/settingsd/src/lib.rs"], "settingsd"), "package path must stay strict")
+check(allowed(["pkg/lib-viu/src/lib.rs"], "settingsd"), "unrelated package must retry")
+check(not allowed(["apps/calc/x.mix", "unknown/file.mix"], "settingsd"), "mixed unknown path must stay strict")
+check(not allowed(["apps/calcish/x.mix"], "lib-viu"), "apps consumer applies throughout apps")
+check(allowed(["share/scenes-unknown/x.mix"], "settingsd") == false, "prefix boundary must stay strict")
+-- The old all-outside-strict policy breaks the #394 assertion above.
+print("retry scope: PASS (11 policy assertions)")
