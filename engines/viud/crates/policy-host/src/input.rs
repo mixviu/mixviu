@@ -451,7 +451,6 @@ fn payload(
             InputOp::PointerMove { .. }
                 | InputOp::PointerButton { .. }
                 | InputOp::PointerScroll { .. }
-                | InputOp::ReleaseAll
         )
     {
         lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
@@ -1536,6 +1535,9 @@ fn release_injected(lp: &mut Loop, seat: SeatKind) {
     }
     if seat == SeatKind::Agent {
         dismiss_agent_popups(lp);
+        // Both bare (both-seat) and explicitly agent-scoped release_all
+        // start a fresh idle window after giving up a long-held button.
+        lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     }
 }
 

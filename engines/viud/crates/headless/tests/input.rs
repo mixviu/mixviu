@@ -240,7 +240,7 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         !seats()["agent"]["pointer"].is_null(),
         "held click grab must survive"
     );
-    bus.call(SERVICE, "comp.input.release_all", json!({"seat":"agent"}));
+    bus.call(SERVICE, "comp.input.release_all", json!({}));
     assert!(!seats()["agent"]["pointer"].is_null(), "release_all owes a fresh idle window");
     let deadline = Instant::now() + Duration::from_secs(12);
     while !seats()["agent"]["pointer"].is_null() {
