@@ -571,6 +571,18 @@ impl CompState {
     }
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
+        // Queued observations belong to the role that produced them. A new role
+        // on this wl_surface must not rebuild that incarnation's saved return.
+        self.panels
+            .focus_changes
+            .retain(|(to, from, _)| *to != Some(id.0) && *from != Some(id.0));
+        if self
+            .panels
+            .last_focus_change
+            .is_some_and(|(to, from)| to == Some(id.0) || from == Some(id.0))
+        {
+            self.panels.last_focus_change = None;
+        }
         self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
@@ -1040,6 +1052,23 @@ impl CompState {
 #[cfg(test)]
 mod panel_return_tests {
     use super::*;
+
+    #[test]
+    fn role_end_discards_queued_focus_before_recreation() {
+        let mut comp = CompState::default();
+        let (w, p) = (SurfaceId(1), SurfaceId(2));
+        comp.panels
+            .focus_changes
+            .push((Some(p.0), Some(w.0), false));
+        comp.panels.last_focus_change = Some((Some(p.0), Some(w.0)));
+        comp.end_panel_authority(p);
+        assert!(
+            comp.panels.focus_changes.is_empty(),
+            "ended incarnation retained queued focus"
+        );
+        assert!(comp.panels.last_focus_change.is_none());
+        assert!(comp.panels.keyboard_returns.is_empty());
+    }
 
     #[test]
     fn interrupted_end_keeps_a_return_without_overriding_the_focused_end() {

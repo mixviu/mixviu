@@ -559,7 +559,7 @@ physical origin through synchronous emulation; it is gone when routing returns.
 | `seat/src/pointer/input/motion.rs:12`, `:275` — absolute/relative; `seat/src/pointer/input/native_motion/dispatch.rs:15` — delivery | Revoke motion elsewhere; grant only a real pointer enter |
 | `seat/src/pointer/input/button.rs:42` | Both; before corners, popup grabs, chrome and world consumers |
 | `seat/src/pointer/input/axis.rs:7` — continuous amounts and discrete/v120; `seat/src/pointer/input/native_axis/axis.rs:12` — delivery | Revoke only, including consumed scroll |
-| `seat/src/keyboard/input/keyboard.rs:211`, `:385` — native and injected keys | Both; before capture, bindings and grabs |
+| `seat/src/keyboard/input/keyboard.rs:211`, `:385` — native and injected keys | Native deliberate delivery grants; inject_key is revoke-only unless an outer operator scope authorises it. Both revoke before capture, bindings and grabs. |
 | `seat/src/pointer/input/touch/session.rs:52`, `:177`, `:219`, `:282` — down, motion, up, cancel | Revoke all; only delivered down/up grant |
 | `world/src/comp/panels/input.rs:52` and the native/delegate funnels — swipe begin/update/end, pinch begin/update/end, hold begin/end | Revoke only, recorded in the common funnel before gesture consumption |
 | `seat/src/pointer/input/tablet/proximity.rs:16`, `tip.rs:94`, `button.rs:35`, `axis.rs:23` | Revoke before tool policy, bindings and emulation; no tablet-origin grant |
@@ -598,8 +598,10 @@ hands its saved target to the focused panel. Release or unmapping restores that
 window if mapped and visible on its current workspace and output; otherwise the
 normal highest-visible-window fallback applies. A deliberate focus
 move to another window cancels the saved return; later panel closure cannot steal
-focus from that window. Toolkit layer presentation carries one-shot requests to
+focus from that window. LayerPresentation can carry one-shot requests to
 the host's authenticated Bus bridge without changing keyboard interactivity.
+
+Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation drops its queued focus observations too. The viu runtime on this base still sets `keyboard_request` to `None`; forwarding shared `FocusDirective` requests into presentation remains separate runtime wiring. This contract specifies the native carrier, not a claim that viu already forwards it.
 
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
@@ -700,3 +702,4 @@ clicks omit it. Topbar Mix behaviour records each button visit before hover
 RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
 repeated presses and keyboard activation toggle. Ordinary handlers serialize
 visit updates across RPCs; guarded hover-open cannot close a pressed popup.
+

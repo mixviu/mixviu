@@ -118,6 +118,34 @@ pub fn install(
             }
             match command[0] {
                 #[cfg(feature = "test-support")]
+                b'v' | b'z' => {
+                    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+                    use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
+                    let keyboard = state.state.seat.seat.get_keyboard().unwrap();
+                    let before = keyboard.current_focus();
+                    assert_eq!(world::comp::session_lock::active(state), command[0] == b'z');
+                    let (key, holder) = state.inner.comp.panels.holders.iter().next().unwrap();
+                    let (key, claim, id, mode) = (key.clone(), (holder.reporter.clone().unwrap(), holder.generation), holder.id.unwrap(), holder.mode.clone());
+                    let SurfaceHandle::Wl(object) = state.inner.comp.registry.get(id).unwrap().handle() else { panic!("layer handle") };
+                    let surface = WlSurface::from_id(&state.state.output.display_handle, object.clone()).unwrap();
+                    {
+                        let _input = world::comp::panels::input::Scope::begin(&mut state.inner.comp, world::comp::panels::input::Kind::Operator);
+                        world::comp::panels::note_input(&mut state.inner.comp, &surface, world::comp::panels::input::serial());
+                    }
+                    state.inner.comp.panels.holders.get_mut(&key).unwrap().mode = "pinned".into();
+                    state.inner.comp.panels.focus_owed.insert(key.clone(), claim);
+                    if command[0] == b'v' {
+                        use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server::zwp_virtual_keyboard_v1;
+                        dispatcher::protocol_input::note_injected_input(&mut state.state, &zwp_virtual_keyboard_v1::Request::Key { time:1, key:30, state:1 });
+                    }
+                    policy_host::panel::service(state, std::time::Instant::now());
+                    assert_eq!(keyboard.current_focus(), before, "owed grant ignored queued revoke or session lock");
+                    state.inner.comp.panels.holders.get_mut(&key).unwrap().mode = mode;
+                    let prior = state.inner.comp.registry.windows().find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-prior")).unwrap().id();
+                    state.inner.comp.registry.set_title(prior, Some(format!("physical-input-{}", command[0] as char).into())).unwrap();
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
                 b'o' | b'r' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
                     use smithay::reexports::wayland_server::{
@@ -149,7 +177,7 @@ pub fn install(
                                 .unwrap();
                         state.state.focus_keyboard(
                             &keyboard,
-                            Some(target),
+                            Some(target.clone()),
                             smithay::utils::SERIAL_COUNTER.next_serial(),
                         );
                         state.state.focus_keyboard(
@@ -158,7 +186,11 @@ pub fn install(
                             smithay::utils::SERIAL_COUNTER.next_serial(),
                         );
                         state.flush_surface_events();
-                        policy_host::panel::service(state, std::time::Instant::now());
+                        // Enter the RPC handler before any service pass.
+                        let (key, holder) = state.inner.comp.panels.holders.iter().find(|(_, h)| h.id == state.inner.comp.focused()).unwrap();
+                        let request = comp_model::observation::PanelRequest { keyboard:true, output:key.0.clone(), edge:key.1.clone(), surface:holder.surface.clone(), holder:None, acquire:Some(false), mode:None, generation:holder.generation, sender:holder.reporter.clone().unwrap() };
+                        policy_host::panel::request(state, &request);
+                        assert!(state.state.seat.seat.get_keyboard().unwrap().current_focus().as_ref() == Some(&target), "roundtrip retained stale saved return (release before service)");
                     }
                     let cleared = state.inner.comp.panels.input_authority.is_empty()
                         && state.inner.comp.panels.focus_owed.is_empty();
