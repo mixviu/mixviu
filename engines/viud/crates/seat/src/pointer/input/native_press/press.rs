@@ -110,6 +110,9 @@ pub fn input_received<I: InputBackend>(
         },
     );
     if let Some(surface) = pointer.current_focus() {
+        // The event serial predates apply_focus's focus change above. Equal
+        // serials cannot authorise a request, so a focus-moving press alone
+        // does not grant one-shot keyboard authority.
         world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
     }
     pointer.frame(&mut _loop.state);
