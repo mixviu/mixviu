@@ -112,7 +112,10 @@ fn capture_admission_native_and_tcp() {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         let log = fs::read_to_string(process.root.join("viud.log")).unwrap();
-        let audit: Vec<_> = log.lines().filter(|line| line.contains("capture admission")).collect();
+        let audit: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("capture admission"))
+            .collect();
         if audit.len() == 10 {
             for line in audit {
                 for field in ["uid=", "pid=", "command=", "verdict="] {
@@ -122,7 +125,10 @@ fn capture_admission_native_and_tcp() {
             }
             break;
         }
-        assert!(Instant::now() < deadline, "expected ten capture audit lines: {log}");
+        assert!(
+            Instant::now() < deadline,
+            "expected ten capture audit lines: {log}"
+        );
         thread::sleep(Duration::from_millis(10));
     }
 }
