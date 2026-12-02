@@ -601,7 +601,7 @@ move to another window cancels the saved return; later panel closure cannot stea
 focus from that window. LayerPresentation can carry one-shot requests to
 the host's authenticated Bus bridge without changing keyboard interactivity.
 
-Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation drops its queued focus observations too. This popup runtime forwards one-shot keyboard releases through `LayerPresentation`; forwarding shared `FocusDirective` grants into presentation remains separate runtime wiring. The native carrier's grant support does not itself implement that forwarding.
+Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation rewrites only its endpoint in queued focus observations to None, preserving the other endpoint and queue order. This prevents old-role credit without losing a surviving panel's departure or enter. This popup runtime forwards one-shot keyboard releases through `LayerPresentation`; forwarding shared `FocusDirective` grants into presentation remains separate runtime wiring. The native carrier's grant support does not itself implement that forwarding.
 
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).

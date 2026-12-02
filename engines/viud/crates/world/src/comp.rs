@@ -571,18 +571,7 @@ impl CompState {
     }
 
     fn end_panel_authority(&mut self, id: SurfaceId) {
-        // Queued observations belong to the role that produced them. A new role
-        // on this wl_surface must not rebuild that incarnation's saved return.
-        self.panels
-            .focus_changes
-            .retain(|(to, from, _)| *to != Some(id.0) && *from != Some(id.0));
-        if self
-            .panels
-            .last_focus_change
-            .is_some_and(|(to, from)| to == Some(id.0) || from == Some(id.0))
-        {
-            self.panels.last_focus_change = None;
-        }
+        self.panels.forget_focus_endpoint(id);
         self.panels.released_returns.remove(&id);
         let protected = self.panels.protected_returns.remove(&id);
         self.panels.input_authority.remove(&id);
@@ -1063,11 +1052,49 @@ mod panel_return_tests {
         comp.panels.last_focus_change = Some((Some(p.0), Some(w.0)));
         comp.end_panel_authority(p);
         assert!(
-            comp.panels.focus_changes.is_empty(),
+            comp.panels.focus_changes == vec![(None, Some(w.0), false)],
             "ended incarnation retained queued focus"
         );
-        assert!(comp.panels.last_focus_change.is_none());
+        assert_eq!(comp.panels.last_focus_change, Some((None, Some(w.0))));
         assert!(comp.panels.keyboard_returns.is_empty());
+    }
+
+    #[test]
+    fn ended_target_keeps_the_survivors_departure_in_order() {
+        let mut comp = CompState::default();
+        let (a, b, w) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+        comp.panels.keyboard_returns.insert(a, (1, Some(w)));
+        comp.panels.protected_returns.insert(a);
+        comp.panels.focus_changes = vec![(Some(b.0), Some(a.0), false), (Some(9), Some(8), true)];
+        comp.end_panel_authority(b);
+        assert_eq!(
+            comp.panels.focus_changes,
+            vec![(None, Some(a.0), false), (Some(9), Some(8), true)],
+            "teardown lost survivor departure"
+        );
+        for (_, from, guarded) in std::mem::take(&mut comp.panels.focus_changes) {
+            comp.panels.note_departure(from, guarded);
+        }
+        assert!(
+            !comp.panels.keyboard_returns.contains_key(&a),
+            "survivor kept stale return"
+        );
+        assert!(!comp.panels.protected_returns.contains(&a));
+    }
+
+    #[test]
+    fn ended_source_keeps_the_survivors_enter_in_order() {
+        let mut comp = CompState::default();
+        let (a, b) = (SurfaceId(1), SurfaceId(2));
+        comp.panels.focus_changes = vec![(Some(9), Some(8), true), (Some(a.0), Some(b.0), false)];
+        comp.panels.last_focus_change = Some((Some(a.0), Some(b.0)));
+        comp.end_panel_authority(b);
+        assert_eq!(
+            comp.panels.focus_changes,
+            vec![(Some(9), Some(8), true), (Some(a.0), None, false)],
+            "teardown lost survivor enter"
+        );
+        assert_eq!(comp.panels.last_focus_change, Some((Some(a.0), None)));
     }
 
     #[test]

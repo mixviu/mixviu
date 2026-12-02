@@ -212,7 +212,7 @@ pub struct Dispatch {
     pub popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     /// The agent seat's live popup grab, kept so
     /// `release_all` and a lost input authority can dismiss the agent's popups.
-    /// `in_popup_grab` stays the primary seat's.
+    /// `popup_grab` stays the primary seat's.
     pub agent_popup_grab: Option<smithay::desktop::PopupGrab<Dispatch>>,
     // Pointer-constraint restoration tokens (seat warp); drain performs them.
     // Syncobj fence sources recorded by the pre-commit hook (which has no
@@ -229,7 +229,16 @@ pub struct Dispatch {
 impl Dispatch {
     /// Read the live popup stack: Escape and client dismissal end it without
     /// waiting for a later button event. No seat mutex is acquired here.
-    pub fn in_popup_grab(&self) -> bool {
+    pub fn in_popup_grab(&mut self) -> bool {
+        // This handle has no Drop side effect; active keyboard/pointer grabs
+        // retain their own clones. Release our ended bookkeeping handle.
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.popup_grab = None;
+        }
         self.popup_grab
             .as_ref()
             .is_some_and(|grab| !grab.has_ended())
