@@ -420,7 +420,8 @@ pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32)
         key_state,
         |_d, modifiers, handle| (handle.modified_sym(), *modifiers),
     );
-    if GROUP_KEYS.with_borrow_mut(|keys| group_action(keys, key_code.raw(), pressed, keysym.raw())) {
+    if GROUP_KEYS.with_borrow_mut(|keys| group_action(keys, key_code.raw(), pressed, keysym.raw()))
+    {
         if mods_changed {
             keyboard.advertise_modifier_state(&mut _loop.state);
         }
