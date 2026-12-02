@@ -5,20 +5,6 @@ use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 #[cfg(target_os = "linux")]
 mod owner;
 
-#[cfg(target_os = "linux")]
-pub(crate) fn native(
-    ctx: &Context,
-    window: &std::sync::Arc<
-        impl raw_window_handle::HasWindowHandle
-        + raw_window_handle::HasDisplayHandle
-        + Send
-        + Sync
-        + 'static,
-    >,
-) {
-    owner::install(ctx, window);
-}
-
 fn compositor_owns(ctx: &Context) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -33,6 +19,8 @@ fn compositor_owns(ctx: &Context) -> bool {
 }
 
 pub(crate) fn install(ctx: &Context) {
+    #[cfg(target_os = "linux")]
+    owner::install_hook(ctx);
     ctx.add_plugin(WindowFrame);
 }
 

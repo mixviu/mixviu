@@ -9,11 +9,21 @@ use core::num::NonZeroU32;
 use egui::{Context, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::sync::Arc;
 
+type CornerOwnerHook = Arc<dyn Fn(&Context, ViewportId, wgpu::rwh::RawWindowHandle, wgpu::rwh::RawDisplayHandle) -> Option<Arc<std::sync::atomic::AtomicBool>> + Send + Sync>;
+
+struct CornerOwner(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for CornerOwner {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 #[path = "../../../tests/desktop/offscreen_gpu.rs"]
 mod offscreen_tests;
 
 struct SurfaceState {
+    corner_owner: Option<CornerOwner>,
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
     width: u32,
@@ -308,6 +318,7 @@ impl Painter {
         self.surfaces.insert(
             viewport_id,
             SurfaceState {
+                corner_owner: None,
                 surface,
                 width,
                 height,
@@ -595,6 +606,21 @@ impl Painter {
             }
         }
 
+        // Bind each native viewport, including deferred children. The toolkit
+        // hook reads handles synchronously and follows viud over the native Bus.
+        // Its lifetime is this surface's, not the root egui Context's.
+        if let Some(window) = window
+            && self.surfaces.get(&viewport_id).is_some_and(|surface| surface.corner_owner.is_none())
+        {
+            use wgpu::rwh::{HasDisplayHandle, HasWindowHandle};
+            let hook = self.context.data(|d| d.get_temp::<CornerOwnerHook>(egui::Id::unique("toolkit.native-corner-owner")));
+            if let Some(hook) = hook
+                && let (Ok(handle), Ok(display)) = (window.window_handle(), window.display_handle())
+                && let Some(live) = hook(&self.context, viewport_id, handle.as_raw(), display.as_raw())
+            {
+                self.surfaces.get_mut(&viewport_id).unwrap().corner_owner = Some(CornerOwner(live));
+            }
+        }
         let offscreen = window.is_none();
         let mask_key = egui::Id::unique(("egui-wgpu.window-mask", viewport_id));
         let self_mask = self

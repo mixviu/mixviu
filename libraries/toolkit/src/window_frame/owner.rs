@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! viud's applied decision, not a second interpretation of window placement.
 use bus::native_client::SupervisedClient;
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::os::fd::{AsRawFd, BorrowedFd};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 // Read-only SO_PEERCRED: do not register winit’s blocking fd in Tokio or
 // change O_NONBLOCK on a duplicate (the status flags would affect winit too).
@@ -48,16 +48,15 @@ fn decision(windows: &Value, pid: u32, surface: u32) -> bool {
         })
 }
 
-pub(super) fn install(
-    ctx: &egui::Context,
-    window: &Arc<impl HasWindowHandle + HasDisplayHandle + Send + Sync + 'static>,
-) {
-    let Ok(handle) = window.window_handle() else {
-        return;
-    };
-    let RawWindowHandle::Wayland(handle) = handle.as_raw() else {
-        return;
-    };
+type Hook = Arc<dyn Fn(&egui::Context, egui::ViewportId, RawWindowHandle, RawDisplayHandle) -> Option<Arc<AtomicBool>> + Send + Sync>;
+
+pub(super) fn install_hook(ctx: &egui::Context) {
+    let hook: Hook = Arc::new(bind);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.native-corner-owner"), hook));
+}
+
+fn bind(ctx: &egui::Context, viewport: egui::ViewportId, window: RawWindowHandle, display: RawDisplayHandle) -> Option<Arc<AtomicBool>> {
+    let RawWindowHandle::Wayland(handle) = window else { return None; };
     // The raw handle is owned by winit and remains valid for this synchronous
     // id lookup. No socket read or event dispatch occurs here.
     let surface = unsafe {
@@ -66,29 +65,20 @@ pub(super) fn install(
             handle.surface.as_ptr().cast(),
         )
     };
-    let Ok(surface) = surface else {
-        return;
-    };
+    let surface = surface.ok()?;
     let surface = surface.protocol_id();
-    let Ok(display) = window.display_handle() else {
-        return;
-    };
-    let RawDisplayHandle::Wayland(display) = display.as_raw() else {
-        return;
-    };
+    let RawDisplayHandle::Wayland(display) = display else { return None; };
     // Borrow winit’s display only for a read-only SO_PEERCRED query.
     // Never read or dispatch this connection, including socket hand-offs.
     let backend = unsafe {
         wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())
     };
-    let Some(server_pid) = peer_pid(backend.poll_fd()) else {
-        return;
-    };
+    let server_pid = peer_pid(backend.poll_fd())?;
     let ctx = ctx.clone();
-    let key = key(&ctx);
-    let viewport = ctx.viewport_id();
-    let window = Arc::downgrade(window);
-    let _ = std::thread::Builder::new()
+    let key = egui::Id::unique(("toolkit.viud-content-clip", viewport));
+    let live = Arc::new(AtomicBool::new(true));
+    let running = live.clone();
+    std::thread::Builder::new()
         .name("corner-owner".into())
         .spawn(move || {
             let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -99,7 +89,7 @@ pub(super) fn install(
             };
             runtime.block_on(async move {
                 let client = SupervisedClient::connect_options(
-                    &format!("toolkit-corners-{}-{surface}", std::process::id()),
+                    &format!("toolkit-corners-{}", uuid::Uuid::now_v7()),
                     &bus::client_helpers::resolve_noded_url(),
                 )
                 .bounded_incoming(32)
@@ -110,7 +100,7 @@ pub(super) fn install(
                 let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
                 let mut connected = false;
                 let mut refresh = true;
-                while window.upgrade().is_some() {
+                while running.load(Ordering::Acquire) {
                     if client.is_connected() && (refresh || !connected) {
                         if !connected {
                             let _ = tokio::time::timeout(
@@ -182,7 +172,8 @@ pub(super) fn install(
                 }
                 client.close().await;
             });
-        });
+        }).ok()?;
+    Some(live)
 }
 
 #[cfg(test)]
