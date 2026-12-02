@@ -22,8 +22,7 @@ pub(crate) fn native(
 fn compositor_owns(ctx: &Context) -> bool {
     #[cfg(target_os = "linux")]
     {
-        ctx
-            .data(|d| d.get_temp::<bool>(owner::key(ctx)))
+        ctx.data(|d| d.get_temp::<bool>(owner::key(ctx)))
             .unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
@@ -115,12 +114,16 @@ mod tests {
             &crate::Theme::embedded()
                 .framed(design::Decorations::Client, design::CaptionSide::Auto),
         );
+        install(&ctx);
         let owner = owner::key(&ctx);
         assert!(rounded(&ctx)); // Other compositors have no viud report.
         for clipped in [true, false, true, false] {
             ctx.data_mut(|d| d.insert_temp(owner, clipped));
             assert_eq!(!compositor_owns(&ctx), !clipped);
             assert!(rounded(&ctx), "border geometry must stay rounded");
+            let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+            assert_eq!(ctx.data(|d| d.get_temp::<bool>(Id::unique(("egui-wgpu.window-mask", egui::ViewportId::ROOT)))), Some(!clipped));
+            assert!(ctx.data(|d| d.get_temp::<(f32,f32,[f32;4],[f32;4])>(Id::unique(("egui-wgpu.window-frame", egui::ViewportId::ROOT)))).unwrap().0 > 0.0);
         }
     }
     #[test]
