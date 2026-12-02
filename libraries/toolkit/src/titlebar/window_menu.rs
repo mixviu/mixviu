@@ -21,76 +21,143 @@ pub(super) fn install(ctx: &Context) {
 
 struct WindowMenu;
 impl Plugin for WindowMenu {
-    fn debug_name(&self) -> &'static str { "CSD window menu" }
-    fn on_begin_pass(&mut self, ui: &mut Ui) { keyboard(ui.ctx()); }
+    fn debug_name(&self) -> &'static str {
+        "CSD window menu"
+    }
+    fn on_begin_pass(&mut self, ui: &mut Ui) {
+        keyboard(ui.ctx());
+    }
 }
 
 fn restore(ctx: &Context, state: &mut State) {
     state.open = false;
+    let key = id(ctx);
     ctx.memory_mut(|m| {
-        m.surrender_focus(id(ctx));
-        if let Some(previous) = state.previous.take() { m.request_focus(previous); }
+        m.surrender_focus(key);
+        if let Some(previous) = state.previous.take() {
+            m.request_focus(previous);
+        }
     });
 }
 
 fn keyboard(ctx: &Context) {
     if crate::chrome::Chrome::of(ctx).decorations != design::Decorations::Client
-        || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) { return; }
-    let mut state = ctx.data(|d| d.get_temp::<State>(id(ctx))).unwrap_or_default();
+        || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+    {
+        return;
+    }
+    let key = id(ctx);
+    let mut state = ctx
+        .data(|d| d.get_temp::<State>(key))
+        .unwrap_or_default();
     let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
     events.retain(|event| {
-            if let Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. } = event
-                && *modifiers == egui::Modifiers::ALT {
-                if !state.open {
-                    state.previous = ctx.memory(|m| m.focused());
-                    state.selected = 0;
-                    state.open = true;
-                    crate::menu::close(ctx);
-                }
-                return false;
+        if let Event::Key {
+            key: Key::Space,
+            pressed: true,
+            repeat: false,
+            modifiers,
+            ..
+        } = event
+            && *modifiers == egui::Modifiers::ALT
+        {
+            if !state.open {
+                state.previous = ctx.memory(|m| m.focused());
+                state.selected = 0;
+                state.open = true;
+                crate::menu::close(ctx);
             }
-            if !state.open { return true; }
-            match event {
-                Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
-                    match key {
-                        Key::ArrowDown | Key::ArrowRight => state.selected = (state.selected + 1) % 4,
-                        Key::ArrowUp | Key::ArrowLeft => state.selected = (state.selected + 3) % 4,
-                        Key::Enter | Key::Space => state.activate = true,
-                        Key::Escape => restore(ctx, &mut state),
-                        _ => {}
-                    }
-                    false
+            return false;
+        }
+        if !state.open {
+            return true;
+        }
+        match event {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.is_none() => {
+                match key {
+                    Key::ArrowDown | Key::ArrowRight => state.selected = (state.selected + 1) % 4,
+                    Key::ArrowUp | Key::ArrowLeft => state.selected = (state.selected + 3) % 4,
+                    Key::Enter | Key::Space => state.activate = true,
+                    Key::Escape => restore(ctx, &mut state),
+                    _ => {}
                 }
-                Event::Key { .. } | Event::Text(_) => false,
-                _ => true,
+                false
             }
+            Event::Key { .. } | Event::Text(_) => false,
+            _ => true,
+        }
     });
     ctx.input_mut(|input| input.events = events);
-    if state.open { ctx.memory_mut(|m| m.request_focus(id(ctx))); }
-    ctx.data_mut(|d| d.insert_temp(id(ctx), state));
+    if state.open {
+        ctx.memory_mut(|m| m.request_focus(key));
+    }
+    ctx.data_mut(|d| d.insert_temp(key, state));
 }
 
 pub(super) fn show(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    let mut state = ctx.data(|d| d.get_temp::<State>(id(&ctx))).unwrap_or_default();
-    if !state.open { return; }
+    let key = id(&ctx);
+    let mut state = ctx
+        .data(|d| d.get_temp::<State>(key))
+        .unwrap_or_default();
+    if !state.open {
+        return;
+    }
     let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let labels = ["window-menu", "window-minimize", if max { "window-restore" } else { "window-maximize" }, "window-close"];
+    let labels = [
+        "window-menu",
+        "window-minimize",
+        if max {
+            "window-restore"
+        } else {
+            "window-maximize"
+        },
+        "window-close",
+    ];
     let mut picked = state.activate.then_some(state.selected);
     state.activate = false;
-    let area = egui::Area::new(id(&ctx)).order(egui::Order::Foreground)
-        .fixed_pos(ctx.content_rect().left_top() + egui::vec2(8.0, crate::chrome::Chrome::of(&ctx).metrics.title_bar_height))
+    let area = egui::Area::new(id(&ctx))
+        .order(egui::Order::Foreground)
+        .fixed_pos(
+            ctx.content_rect().left_top()
+                + egui::vec2(
+                    8.0,
+                    crate::chrome::Chrome::of(&ctx).metrics.title_bar_height,
+                ),
+        )
         .show(&ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.interact(egui::Rect::NOTHING, id(&ctx), Sense::focusable_noninteractive());
+                ui.interact(
+                    egui::Rect::NOTHING,
+                    id(&ctx),
+                    Sense::focusable_noninteractive(),
+                );
                 for (index, key) in labels.iter().enumerate() {
-                    let response = ui.add(egui::Button::new(super::label(key)).selected(index == state.selected).sense(Sense::CLICK));
-                    if response.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) { state.selected = index; }
-                    if response.clicked() { picked = Some(index); }
+                    let response = ui.add(
+                        egui::Button::new(super::label(key))
+                            .selected(index == state.selected)
+                            .sense(Sense::CLICK),
+                    );
+                    if response.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                        state.selected = index;
+                    }
+                    if response.clicked() {
+                        picked = Some(index);
+                    }
                 }
             });
         });
-    let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+    let outside = ctx.input(|i| {
+        i.pointer.any_pressed()
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|p| !area.response.rect.contains(p))
+    });
     if picked.is_some() || outside {
         restore(&ctx, &mut state);
     }
@@ -103,7 +170,7 @@ pub(super) fn show(ui: &mut Ui) {
             _ => unreachable!(),
         }
     }
-    ctx.data_mut(|d| d.insert_temp(id(&ctx), state));
+    ctx.data_mut(|d| d.insert_temp(key, state));
 }
 
 #[cfg(test)]
@@ -111,47 +178,100 @@ mod tests {
     use super::*;
 
     fn key(key: Key, modifiers: egui::Modifiers) -> Event {
-        Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
     }
 
     #[test]
     fn exact_chord_is_consumed_before_content_and_escape_restores_focus() {
         let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded().framed(design::Decorations::Client, design::CaptionSide::Auto));
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
         let content = Id::unique("content");
+        let key = id(&ctx);
         let pass = |events| {
-            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                show(ui);
-                ui.interact(egui::Rect::from_min_size(egui::pos2(10.0, 100.0), egui::vec2(100.0, 30.0)), content, Sense::click());
-            })
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui);
+                    ui.interact(
+                        egui::Rect::from_min_size(egui::pos2(10.0, 100.0), egui::vec2(100.0, 30.0)),
+                        content,
+                        Sense::click(),
+                    );
+                },
+            )
         };
         let _ = pass(vec![]);
         ctx.memory_mut(|m| m.request_focus(content));
         let _ = pass(vec![]);
-        for extra in [egui::Modifiers::CTRL, egui::Modifiers::SHIFT, egui::Modifiers::MAC_CMD, egui::Modifiers::COMMAND] {
+        for extra in [
+            egui::Modifiers::CTRL,
+            egui::Modifiers::SHIFT,
+            egui::Modifiers::MAC_CMD,
+            egui::Modifiers::COMMAND,
+        ] {
             let _ = pass(vec![key(Key::Space, egui::Modifiers::ALT | extra)]);
-            assert!(!ctx.data(|d| d.get_temp::<State>(id(&ctx))).unwrap().open);
+            assert!(!ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         }
-        let _ = pass(vec![key(Key::Space, egui::Modifiers::ALT), Event::Text(" ".into())]);
+        let _ = pass(vec![
+            key(Key::Space, egui::Modifiers::ALT),
+            Event::Text(" ".into()),
+        ]);
         assert!(ctx.input(|i| i.events.is_empty()));
-        assert!(ctx.data(|d| d.get_temp::<State>(id(&ctx))).unwrap().open);
+        assert!(ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         assert_eq!(ctx.memory(|m| m.focused()), Some(id(&ctx)));
         let _ = pass(vec![key(Key::Escape, egui::Modifiers::NONE)]);
-        assert!(!ctx.data(|d| d.get_temp::<State>(id(&ctx))).unwrap().open);
+        assert!(!ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         assert_eq!(ctx.memory(|m| m.focused()), Some(content));
     }
 
     #[test]
     fn arrows_and_both_activation_keys_operate_window_commands() {
         for activation in [Key::Enter, Key::Space] {
-            for (steps, expected) in [(1, ViewportCommand::Minimized(true)), (2, ViewportCommand::Maximized(true)), (3, ViewportCommand::Close)] {
+            for (steps, expected) in [
+                (1, ViewportCommand::Minimized(true)),
+                (2, ViewportCommand::Maximized(true)),
+                (3, ViewportCommand::Close),
+            ] {
                 let ctx = Context::default();
-                crate::install(&ctx, &crate::Theme::embedded().framed(design::Decorations::Client, design::CaptionSide::Auto));
-                let _ = ctx.run_ui(egui::RawInput { events: vec![key(Key::Space, egui::Modifiers::ALT)], ..Default::default() }, show);
+                crate::install(
+                    &ctx,
+                    &crate::Theme::embedded()
+                        .framed(design::Decorations::Client, design::CaptionSide::Auto),
+                );
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![key(Key::Space, egui::Modifiers::ALT)],
+                        ..Default::default()
+                    },
+                    show,
+                );
                 let mut events = vec![key(Key::ArrowDown, egui::Modifiers::NONE); steps];
                 events.push(key(activation, egui::Modifiers::NONE));
-                let out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, show);
-                assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&expected));
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    show,
+                );
+                assert!(
+                    out.viewport_output[&egui::ViewportId::ROOT]
+                        .commands
+                        .contains(&expected)
+                );
             }
         }
     }

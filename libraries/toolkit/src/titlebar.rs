@@ -11,7 +11,9 @@ use crate::icons::{self, Icon};
 use crate::strings::Strings;
 pub mod hosting;
 mod window_menu;
-pub(crate) fn install(ctx: &egui::Context) { window_menu::install(ctx); }
+pub(crate) fn install(ctx: &egui::Context) {
+    window_menu::install(ctx);
+}
 use design::{CaptionSide, Decorations};
 use egui::emath::GuiRounding;
 use egui::text::{LayoutJob, TextWrapping};
@@ -403,8 +405,7 @@ pub fn show_with<S>(
             let rect = Rect::from_min_size(at, vec2(m.mark, m.mark))
                 .round_to_pixels(ui.pixels_per_point());
             icons::image_of(ui.ctx(), icon, m.mark, p.icon).paint_at(ui, rect);
-            let response =
-                ui.interact(rect, ui.scope_id().with("window-menu-mark"), Sense::CLICK);
+            let response = ui.interact(rect, ui.scope_id().with("window-menu-mark"), Sense::CLICK);
             response.widget_info(|| {
                 WidgetInfo::labeled(Role::Button, true, label("window-system-menu"))
             });
@@ -476,11 +477,21 @@ pub fn show_with<S>(
 }
 
 fn header_scope(ctx: &egui::Context, active: bool) {
-    ctx.data_mut(|d| d.insert_temp(crate::window_id(ctx.viewport_id(), "header-pointer-only"), active));
+    let key = crate::window_id(ctx.viewport_id(), "header-pointer-only");
+    ctx.data_mut(|d| {
+        d.insert_temp(key, active)
+    });
 }
 
 pub(crate) fn sense(ui: &Ui, sense: Sense) -> Sense {
-    if ui.ctx().data(|d| d.get_temp::<bool>(crate::window_id(ui.ctx().viewport_id(), "header-pointer-only"))).unwrap_or(false) {
+    let key = crate::window_id(ui.ctx().viewport_id(), "header-pointer-only");
+    if ui
+        .ctx()
+        .data(|d| {
+            d.get_temp::<bool>(key)
+        })
+        .unwrap_or(false)
+    {
         sense - Sense::FOCUSABLE
     } else {
         sense

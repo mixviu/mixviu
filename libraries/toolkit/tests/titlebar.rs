@@ -104,9 +104,12 @@ fn tab_and_shift_tab_cycle_only_through_content() {
         let mut h = test_harness::configure(Harness::builder())
             .with_size(egui::vec2(640.0, 240.0))
             .with_context_setup(move |ctx| {
-                toolkit::install(ctx, &Theme::embedded()
-                    .framed(design::Decorations::Client, design::CaptionSide::Right)
-                    .with_menus(style, design::MenuSide::Left));
+                toolkit::install(
+                    ctx,
+                    &Theme::embedded()
+                        .framed(design::Decorations::Client, design::CaptionSide::Right)
+                        .with_menus(style, design::MenuSide::Left),
+                );
             })
             .build_ui(move |ui| {
                 titlebar::show(ui, "Demo", Some(Icon::Server), &registry, &(), &strings);
@@ -124,9 +127,15 @@ fn tab_and_shift_tab_cycle_only_through_content() {
             for _ in 0..24 {
                 h.key_press_modifiers(modifiers, egui::Key::Tab);
                 h.run();
-                if let Some(focus) = h.ctx.memory(|m| m.focused()) { seen.insert(focus); }
+                if let Some(focus) = h.ctx.memory(|m| m.focused()) {
+                    seen.insert(focus);
+                }
             }
-            assert_eq!(seen.len(), 3, "header entered traversal: {style:?}, {modifiers:?}: {seen:?}");
+            assert_eq!(
+                seen.len(),
+                3,
+                "header entered traversal: {style:?}, {modifiers:?}: {seen:?}"
+            );
         }
     }
 }

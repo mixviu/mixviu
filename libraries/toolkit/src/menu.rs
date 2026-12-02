@@ -1394,7 +1394,8 @@ fn render_picked(
                 galley.size().x + 2.0 * chrome.metrics.menu_title_padding.x,
                 chrome.metrics.menu_title_height,
             );
-            let (rect, response) = ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
+            let (rect, response) =
+                ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
             let at = (rect.center() - galley.size() / 2.0).round_to_pixels(ppp);
             ui.painter().galley(at, galley, chrome.palette.text_dim);
@@ -1427,7 +1428,8 @@ fn render_picked(
                 galley.size().x + 2.0 * chrome.metrics.menu_title_padding.x,
                 chrome.metrics.menu_title_height,
             );
-            let (rect, response) = ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
+            let (rect, response) =
+                ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
             if response.hovered() {
                 ui.painter()
@@ -1669,7 +1671,8 @@ fn render_picked(
             galley.size().x + 2.0 * metrics.menu_title_padding.x,
             metrics.menu_title_height,
         );
-        let (rect, response) = ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
+        let (rect, response) =
+            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
         let open = st.nav.open == Some(index);
         if pressed && response.hovered() {
@@ -2279,7 +2282,11 @@ fn level_rows(
     let mut under = None;
     let mut activated = None;
     for (index, (entry, row_rect)) in entries.iter().zip(&rows).enumerate() {
-        let response = ui.interact(*row_rect, id.with(index), crate::titlebar::sense(ui, Sense::click()));
+        let response = ui.interact(
+            *row_rect,
+            id.with(index),
+            crate::titlebar::sense(ui, Sense::click()),
+        );
         if let Entry::Row(row) = entry {
             response.widget_info(|| WidgetInfo::labeled(Role::Button, row.enabled, &row.label));
             if let Some(checked) = row.checked {

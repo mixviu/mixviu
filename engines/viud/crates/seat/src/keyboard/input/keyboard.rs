@@ -14,7 +14,12 @@ thread_local! {
     static GROUP_KEYS: std::cell::RefCell<std::collections::HashSet<u32>> = Default::default();
 }
 
-fn group_action(keys: &mut std::collections::HashSet<u32>, code: u32, pressed: bool, sym: u32) -> bool {
+fn group_action(
+    keys: &mut std::collections::HashSet<u32>,
+    code: u32,
+    pressed: bool,
+    sym: u32,
+) -> bool {
     if !pressed {
         return keys.remove(&code);
     }
@@ -311,7 +316,14 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
         },
     );
 
-    if GROUP_KEYS.with_borrow_mut(|keys| group_action(keys, key_code.raw(), key_state == KeyState::Pressed, keysym.raw())) {
+    if GROUP_KEYS.with_borrow_mut(|keys| {
+        group_action(
+            keys,
+            key_code.raw(),
+            key_state == KeyState::Pressed,
+            keysym.raw(),
+        )
+    }) {
         return;
     }
 

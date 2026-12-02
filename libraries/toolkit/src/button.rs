@@ -99,7 +99,10 @@ impl Widget for IconButton {
             tooltip,
         } = self;
         let size = size.unwrap_or(Chrome::of(ui.ctx()).style.icon_button as f32);
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), crate::titlebar::sense(ui, Sense::click()));
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::splat(size),
+            crate::titlebar::sense(ui, Sense::click()),
+        );
         let name = tooltip.clone().unwrap_or_else(|| icon.name().to_owned());
         response
             .widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), selected, &name));
@@ -227,7 +230,8 @@ impl Widget for PushButton {
                 .max(self.min_width),
             height,
         );
-        let (rect, response) = ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
+        let (rect, response) =
+            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &self.label));
         if !ui.is_rect_visible(rect) {
             return response;
@@ -378,7 +382,8 @@ impl Widget for Link {
                 + galley.size().x,
             ui.spacing().interact_size.y,
         );
-        let (rect, response) = ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
+        let (rect, response) =
+            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Link, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
             let p = Chrome::of(ui.ctx()).palette;
