@@ -151,6 +151,14 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
     .collect();
     let mut picked = state.activate.then_some(state.selected);
     state.activate = false;
+    // A transparent pointer backdrop owns outside presses and their releases,
+    // without imposing modal keyboard-focus filtering on restored content.
+    egui::Area::new(key.with("backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(ctx.content_rect().left_top())
+        .show(&ctx, |ui| {
+            ui.allocate_exact_size(ctx.content_rect().size(), Sense::CLICK | Sense::DRAG);
+        });
     let area = egui::Area::new(id(&ctx))
         .order(egui::Order::Foreground)
         .fixed_pos(
@@ -160,9 +168,7 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
                     crate::chrome::Chrome::of(&ctx).metrics.title_bar_height,
                 ),
         );
-    // Keep the content blocked even on the pass that dismisses the menu.
-    // This is the same interaction barrier used by egui::Modal.
-    ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
+    ctx.move_to_top(area.layer());
     let area = area.show(&ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.interact(
