@@ -1062,26 +1062,39 @@ mod panel_return_tests {
     #[test]
     fn ended_target_keeps_the_survivors_departure_in_order() {
         let mut comp = CompState::default();
-        let (a,b,w) = (SurfaceId(1),SurfaceId(2),SurfaceId(3));
-        comp.panels.keyboard_returns.insert(a,(1,Some(w)));
+        let (a, b, w) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+        comp.panels.keyboard_returns.insert(a, (1, Some(w)));
         comp.panels.protected_returns.insert(a);
-        comp.panels.focus_changes = vec![(Some(b.0),Some(a.0),false), (Some(9),Some(8),true)];
+        comp.panels.focus_changes = vec![(Some(b.0), Some(a.0), false), (Some(9), Some(8), true)];
         comp.end_panel_authority(b);
-        assert_eq!(comp.panels.focus_changes, vec![(None,Some(a.0),false),(Some(9),Some(8),true)], "teardown lost survivor departure");
-        for (_,from,guarded) in std::mem::take(&mut comp.panels.focus_changes) { comp.panels.note_departure(from,guarded); }
-        assert!(!comp.panels.keyboard_returns.contains_key(&a), "survivor kept stale return");
+        assert_eq!(
+            comp.panels.focus_changes,
+            vec![(None, Some(a.0), false), (Some(9), Some(8), true)],
+            "teardown lost survivor departure"
+        );
+        for (_, from, guarded) in std::mem::take(&mut comp.panels.focus_changes) {
+            comp.panels.note_departure(from, guarded);
+        }
+        assert!(
+            !comp.panels.keyboard_returns.contains_key(&a),
+            "survivor kept stale return"
+        );
         assert!(!comp.panels.protected_returns.contains(&a));
     }
 
     #[test]
     fn ended_source_keeps_the_survivors_enter_in_order() {
-        let mut comp=CompState::default();
-        let (a,b)=(SurfaceId(1),SurfaceId(2));
-        comp.panels.focus_changes=vec![(Some(9),Some(8),true),(Some(a.0),Some(b.0),false)];
-        comp.panels.last_focus_change=Some((Some(a.0),Some(b.0)));
+        let mut comp = CompState::default();
+        let (a, b) = (SurfaceId(1), SurfaceId(2));
+        comp.panels.focus_changes = vec![(Some(9), Some(8), true), (Some(a.0), Some(b.0), false)];
+        comp.panels.last_focus_change = Some((Some(a.0), Some(b.0)));
         comp.end_panel_authority(b);
-        assert_eq!(comp.panels.focus_changes,vec![(Some(9),Some(8),true),(Some(a.0),None,false)], "teardown lost survivor enter");
-        assert_eq!(comp.panels.last_focus_change,Some((Some(a.0),None)));
+        assert_eq!(
+            comp.panels.focus_changes,
+            vec![(Some(9), Some(8), true), (Some(a.0), None, false)],
+            "teardown lost survivor enter"
+        );
+        assert_eq!(comp.panels.last_focus_change, Some((Some(a.0), None)));
     }
 
     #[test]

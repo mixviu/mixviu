@@ -241,7 +241,7 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
         let prior = to.and_then(|to| keyboard_prior(lp, SurfaceId(to), from.map(SurfaceId)));
         // A deliberate departure (for example click-away) owns its new
         // target. Never restore over that target when the panel later closes.
-        lp.inner.comp.panels.note_departure(from,guarded);
+        lp.inner.comp.panels.note_departure(from, guarded);
         // OnDemand clicks also displace a window, without an explicit grant.
         // Ignore old enters overtaken by a release or another focus move.
         if let Some(to) = to.filter(|to| Some(*to) == current).map(SurfaceId)

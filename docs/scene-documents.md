@@ -601,7 +601,7 @@ move to another window cancels the saved return; later panel closure cannot stea
 focus from that window. LayerPresentation can carry one-shot requests to
 the host's authenticated Bus bridge without changing keyboard interactivity.
 
-Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation drops its queued focus observations too. The viu runtime on this base still sets `keyboard_request` to `None`; forwarding shared `FocusDirective` requests into presentation remains separate runtime wiring. This contract specifies the native carrier, not a claim that viu already forwards it.
+Panel focus arbitration applies queued surface events and then queued focus changes in order before any RPC grant/release or owed pinned grant. Ending a layer incarnation rewrites only its endpoint in queued focus observations to None, preserving the other endpoint and queue order. This prevents old-role credit without losing a surviving panel's departure or enter. The viu runtime on this base still sets `keyboard_request` to `None`; forwarding shared `FocusDirective` requests into presentation remains separate runtime wiring. This contract specifies the native carrier, not a claim that viu already forwards it.
 
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).

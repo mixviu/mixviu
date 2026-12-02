@@ -232,7 +232,13 @@ impl Dispatch {
     pub fn in_popup_grab(&mut self) -> bool {
         // This handle has no Drop side effect; active keyboard/pointer grabs
         // retain their own clones. Release our ended bookkeeping handle.
-        if self.popup_grab.as_ref().is_some_and(|grab| grab.has_ended()) { self.popup_grab=None; }
+        if self
+            .popup_grab
+            .as_ref()
+            .is_some_and(|grab| grab.has_ended())
+        {
+            self.popup_grab = None;
+        }
         self.popup_grab
             .as_ref()
             .is_some_and(|grab| !grab.has_ended())
