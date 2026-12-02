@@ -97,18 +97,30 @@ mod tests {
     #[test]
     fn independent_viewports_keep_independent_corner_owners() {
         let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded().framed(design::Decorations::Client, design::CaptionSide::Auto));
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
         install(&ctx);
         let child = egui::ViewportId::from_hash_of("corner-child");
         for (viewport, clipped) in [(egui::ViewportId::ROOT, true), (child, false)] {
-            ctx.data_mut(|d| d.insert_temp(Id::unique(("toolkit.viud-content-clip", viewport)), clipped));
+            ctx.data_mut(|d| {
+                d.insert_temp(Id::unique(("toolkit.viud-content-clip", viewport)), clipped)
+            });
         }
         for (viewport, mask) in [(egui::ViewportId::ROOT, false), (child, true)] {
-            let mut input = egui::RawInput { viewport_id: viewport, ..Default::default() };
+            let mut input = egui::RawInput {
+                viewport_id: viewport,
+                ..Default::default()
+            };
             input.viewports.insert(child, egui::ViewportInfo::default());
             let mut output = ctx.run_ui(input, |_| {});
             output.textures_delta.clear();
-            assert_eq!(ctx.data(|d| d.get_temp::<bool>(Id::unique(("egui-wgpu.window-mask", viewport)))), Some(mask));
+            assert_eq!(
+                ctx.data(|d| d.get_temp::<bool>(Id::unique(("egui-wgpu.window-mask", viewport)))),
+                Some(mask)
+            );
         }
     }
     #[cfg(target_os = "linux")]

@@ -4,7 +4,10 @@ use bus::native_client::SupervisedClient;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::os::fd::{AsRawFd, BorrowedFd};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 // Read-only SO_PEERCRED: do not register winit’s blocking fd in Tokio or
 // change O_NONBLOCK on a duplicate (the status flags would affect winit too).
@@ -48,15 +51,31 @@ fn decision(windows: &Value, pid: u32, surface: u32) -> bool {
         })
 }
 
-type Hook = Arc<dyn Fn(&egui::Context, egui::ViewportId, RawWindowHandle, RawDisplayHandle) -> Option<Arc<AtomicBool>> + Send + Sync>;
+type Hook = Arc<
+    dyn Fn(
+            &egui::Context,
+            egui::ViewportId,
+            RawWindowHandle,
+            RawDisplayHandle,
+        ) -> Option<Arc<AtomicBool>>
+        + Send
+        + Sync,
+>;
 
 pub(super) fn install_hook(ctx: &egui::Context) {
     let hook: Hook = Arc::new(bind);
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("toolkit.native-corner-owner"), hook));
 }
 
-fn bind(ctx: &egui::Context, viewport: egui::ViewportId, window: RawWindowHandle, display: RawDisplayHandle) -> Option<Arc<AtomicBool>> {
-    let RawWindowHandle::Wayland(handle) = window else { return None; };
+fn bind(
+    ctx: &egui::Context,
+    viewport: egui::ViewportId,
+    window: RawWindowHandle,
+    display: RawDisplayHandle,
+) -> Option<Arc<AtomicBool>> {
+    let RawWindowHandle::Wayland(handle) = window else {
+        return None;
+    };
     // The raw handle is owned by winit and remains valid for this synchronous
     // id lookup. No socket read or event dispatch occurs here.
     let surface = unsafe {
@@ -67,7 +86,9 @@ fn bind(ctx: &egui::Context, viewport: egui::ViewportId, window: RawWindowHandle
     };
     let surface = surface.ok()?;
     let surface = surface.protocol_id();
-    let RawDisplayHandle::Wayland(display) = display else { return None; };
+    let RawDisplayHandle::Wayland(display) = display else {
+        return None;
+    };
     // Borrow winit’s display only for a read-only SO_PEERCRED query.
     // Never read or dispatch this connection, including socket hand-offs.
     let backend = unsafe {
@@ -174,7 +195,8 @@ fn bind(ctx: &egui::Context, viewport: egui::ViewportId, window: RawWindowHandle
                 }
                 client.close().await;
             });
-        }).ok()?;
+        })
+        .ok()?;
     Some(live)
 }
 
