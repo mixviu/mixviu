@@ -36,13 +36,13 @@ fn injects_input(request: &dyn Any) -> bool {
 
 /// Revoke at protocol entry, before direct Smithay delivery.
 pub fn note_injected_input(state: &mut Dispatch, request: &dyn Any) {
-        if injects_input(request) {
-            // Ordered with all other protocol events, before Smithay forwards
-            // keys/text. No Scope: this cannot mint panel authority.
-            state.surface_events.push(SurfaceEvent::InputRouted(
-                smithay::utils::SERIAL_COUNTER.next_serial(),
-            ));
-        }
+    if injects_input(request) {
+        // Ordered with all other protocol events, before Smithay forwards
+        // keys/text. No Scope: this cannot mint panel authority.
+        state.surface_events.push(SurfaceEvent::InputRouted(
+            smithay::utils::SERIAL_COUNTER.next_serial(),
+        ));
+    }
 }
 
 impl RequestInterposer for Dispatch {

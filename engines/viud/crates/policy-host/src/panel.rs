@@ -276,7 +276,14 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
 pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
     use smithay::wayland::input_method::InputMethodSeat as _;
     let changes = prepare_focus_arbitration(lp);
-    let current = lp.state.seat.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|s| lp.inner.comp.id_for_surface(&s)).map(|id| id.0);
+    let current = lp
+        .state
+        .seat
+        .seat
+        .get_keyboard()
+        .and_then(|k| k.current_focus())
+        .and_then(|s| lp.inner.comp.id_for_surface(&s))
+        .map(|id| id.0);
     // Teardown has already revoked the incarnation's authority and return.
     // Only the focused incarnation leaves one pending displaced target.
     let pending = if !world::comp::session_lock::active(lp)
@@ -625,7 +632,9 @@ fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
         pending.is_some_and(|(ended, _)| prior.is_none_or(|prior| prior == ended));
     if prior != Some(id) || inherits_pending {
         let prior = keyboard_prior(lp, id, prior);
-        let Some(record) = lp.inner.comp.registry.get(id) else { return; };
+        let Some(record) = lp.inner.comp.registry.get(id) else {
+            return;
+        };
         let generation = record.generation();
         lp.inner
             .comp
