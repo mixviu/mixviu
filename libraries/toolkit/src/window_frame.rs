@@ -2,12 +2,25 @@
 //! One shared frame request per native viewport, consumed after egui paints.
 use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 
+#[cfg(all(target_os = "linux", feature = "shadow"))]
+mod owner;
+
+#[cfg(all(target_os = "linux", feature = "shadow"))]
+pub(crate) fn native(ctx: &Context, window: &impl raw_window_handle::HasWindowHandle) { owner::install(ctx, window); }
+
+fn compositor_owns(ctx: &Context) -> bool {
+    #[cfg(all(target_os = "linux", feature = "shadow"))]
+    { return ctx.data(|d| d.get_temp::<bool>(owner::key(ctx))).unwrap_or(false); }
+    #[cfg(not(all(target_os = "linux", feature = "shadow")))]
+    { let _ = ctx; false }
+}
+
 pub(crate) fn install(ctx: &Context) {
     ctx.add_plugin(WindowFrame);
 }
 
 pub(crate) fn rounded(ctx: &Context) -> bool {
-    crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client
+    !compositor_owns(ctx) && crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client
         && ctx.input(|i| {
             !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
         })
@@ -73,6 +86,18 @@ impl Plugin for WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_os = "linux", feature = "shadow"))]
+    #[test]
+    fn applied_viud_owner_skips_mask_and_release_restores_it() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded().framed(design::Decorations::Client, design::CaptionSide::Auto));
+        let owner = owner::key(&ctx);
+        assert!(rounded(&ctx)); // Other compositors have no viud report.
+        for clipped in [true, false, true, false] {
+            ctx.data_mut(|d| d.insert_temp(owner, clipped));
+            assert_eq!(rounded(&ctx), !clipped);
+        }
+    }
     #[test]
     fn frame_requests_follow_state_and_alpha_support_without_a_compositor() {
         let ctx = Context::default();

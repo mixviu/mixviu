@@ -279,7 +279,7 @@ fn content_clip(
     enabled: bool,
     constrained: bool,
 ) -> Option<decor::clip::Clip> {
-    (enabled && !constrained && radius > 0.0).then_some(decor::clip::Clip { rect, radius })
+    decor::window::content_rounds(radius, enabled, constrained).then_some(decor::clip::Clip { rect, radius })
 }
 
 #[test]

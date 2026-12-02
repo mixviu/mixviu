@@ -22,6 +22,7 @@ const BUDGET: Duration = Duration::from_millis(200);
 pub fn initialise_window(ctx: &egui::Context, window: Option<Arc<winit::window::Window>>) {
     if let Some(window) = window {
         crate::window_frame::install(ctx);
+        crate::window_frame::native(ctx, window.as_ref());
         crate::shadow::install(ctx, window);
     }
 }

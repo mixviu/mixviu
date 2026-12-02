@@ -735,6 +735,8 @@ fn diff_window_row(
             PropValue::Bool(old.visible),
             PropValue::Bool(new.visible),
         ),
+        ("wayland_surface_id", PropValue::U32(old.wayland_surface_id), PropValue::U32(new.wayland_surface_id)),
+        ("content_clipped", PropValue::Bool(old.content_clipped), PropValue::Bool(new.content_clipped)),
         ("pid", prop_opt_u64(old.pid), prop_opt_u64(new.pid)),
         (
             "workspace",

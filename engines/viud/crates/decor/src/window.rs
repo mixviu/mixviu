@@ -247,6 +247,19 @@ pub fn installed() -> Option<Rc<ChromeTheme>> {
     THEME.with_borrow(Clone::clone)
 }
 
+/// The content-clip predicate, shared by drawing and the native client report.
+pub fn content_rounds(radius: f32, enabled: bool, constrained: bool) -> bool {
+    enabled && !constrained && radius > 0.0
+}
+
+pub fn clips_content(window: &Window) -> bool {
+    installed().is_some_and(|theme| content_rounds(
+        theme.deco.metrics.corner_radius,
+        theme.clip_floating,
+        constrained(window) || window.is_fullscreen(),
+    ))
+}
+
 /// Moves on every [`install`]: chrome state carries it, so a new theme
 /// repaints every window's chrome once.
 pub fn generation() -> u64 {

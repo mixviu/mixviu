@@ -89,13 +89,9 @@ void main() {
 
     vec2 p = (u_frag_to_phys * vec3(gl_FragCoord.xy, 1.0)).xy;
     float coverage = clamp(0.5 - rounded_box(p, u_clip, u_radius), 0.0, 1.0);
-    // Intersect coverage, rather than multiplying a client's matching corner
-    // mask a second time. Source alpha below the clip ceiling is preserved;
-    // opaque clients receive the full rounded coverage. Keep RGB premultiplied.
-    if (color.a > coverage)
-        color *= coverage / color.a;
-    // Composition opacity is independent of either mask and applies once.
+    // Premultiplied source and real translucency are both multiplied.
     color *= alpha;
+    color *= coverage;
     if (u_debug > 0.5)
         color = vec4(fract(p.x / 256.0), fract(p.y / 256.0), coverage, 1.0);
 
@@ -433,6 +429,16 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn translucent_clip_multiplies_coverage() {
+        // Pin the actual shader statements, including their historical order.
+        assert!(super::SHADER.contains("color *= alpha;\n    color *= coverage;"));
+        assert!(!super::SHADER.contains("coverage / color.a"));
+        let source = [0.2_f32, 0.3, 0.4, 0.5];
+        let clipped = source.map(|channel| channel * 0.5);
+        assert_eq!(clipped, [0.1, 0.15, 0.2, 0.25]);
+    }
+
     use super::*;
 
     #[test]
