@@ -148,7 +148,7 @@ fn bind(
                 .bounded_incoming(32)
                 .start();
                 let Some(mut incoming) = client.incoming_bounded() else {
-                    owner.clear();
+                    drop(owner);
                     client.close().await;
                     return;
                 };
@@ -218,7 +218,9 @@ fn bind(
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                     }
                 }
-                owner.clear();
+                // Release once, before close can await while a replacement
+                // follower starts for the same viewport.
+                drop(owner);
                 client.close().await;
             });
         })
