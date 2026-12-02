@@ -8,7 +8,7 @@ $tmp = trim(run_argv_must(["mktemp","-d","/tmp/third-party-source-XXXXXXXX"]))
 $owner = $tmp .. "/" .. ($kind == "extra" ? "repository" : "crate")
 mkdir($owner,{parents:true})
 if $kind != "extra" then
-  write_file($owner .. "/Cargo.toml",'[package]\nname = "fixture-crate"\nversion = "0.1.0"\nlicense = "MIT"\n')
+  write_file($owner .. "/Cargo.toml","[package]\nname = \"fixture-crate\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\n")
   mkdir($owner .. "/src",{parents:true})
   write_file($owner .. "/src/lib.rs","// fixture crate\n")
 end
