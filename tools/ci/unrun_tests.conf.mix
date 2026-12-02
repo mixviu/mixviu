@@ -28,8 +28,6 @@ entries: [
   {"path": "services/portald/tests/restart_recovery_test.mix", "reason": "load or probe, run manually", "todo": "maintainer:TODO-ci-unrun-tests.md#services-portald-tests-restart_recovery_test-mix"},
   {"path": "services/releasesd/tests/port_stress.mix", "reason": "load or probe, run manually", "todo": "maintainer:TODO-ci-unrun-tests.md#services-releasesd-tests-port_stress-mix"},
   {"path": "services/toolsd/tests/all.mix", "reason": "Wrapper repeats suites already selected by CI; run manually.", "todo": "maintainer:TODO-ci-unrun-tests.md#services-toolsd-tests-all-mix"},
-  {"path": "services/udev-forwarder/tests/brokerless.mix", "reason": "No current CI selector or reachable test path; register or retire separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#services-udev-forwarder-tests-brokerless-mix"},
-  {"path": "services/udev-forwarder/tests/lxc_info_standin.mix", "reason": "No current CI selector or reachable test path; register or retire separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#services-udev-forwarder-tests-lxc_info_standin-mix"},
   {"path": "services/udev-forwarder/tests/namespace.mix", "reason": "No current CI selector or reachable test path; register or retire separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#services-udev-forwarder-tests-namespace-mix"},
   {"path": "tools/bench/headless_test.mix", "reason": "No current CI selector or reachable test path; register or retire separately.", "todo": "maintainer:TODO-ci-unrun-tests.md#tools-bench-headless_test-mix"},
   {"path": "tools/ci/lint_ratchet_test.mix", "reason": "load or probe, run manually", "todo": "maintainer:TODO-ci-unrun-tests.md#tools-ci-lint_ratchet_test-mix"},
