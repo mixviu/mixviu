@@ -427,7 +427,11 @@ pub async fn mark_delivered(conn: &Arc<Mutex<Connection>>, id: i64) -> Result<()
         let tx = conn.unchecked_transaction()?;
         // A stale worker snapshot may outlive cancellation. Preserve every
         // terminal receipt when cancellation already removed the queue row.
-        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM smtp_queue WHERE id=?1)", [id], |r| r.get(0))?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM smtp_queue WHERE id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
         if !exists {
             return Ok(());
         }
