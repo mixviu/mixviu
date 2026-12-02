@@ -1,0 +1,251 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- driver_codex: the native Codex driver. The child is `codex app-server`
+-- (JSON-RPC 2.0 lines on stdio, native binary); agentd keeps speaking ACP,
+-- and this driver translates at the pipe, both ways. Same contract as
+-- driver_claude: pure functions, state in and out.
+--   argv(conf_agent, resume_id)  -> {argv, state}
+--   egress(state, acp_frame_map) -> {state, lines, inject}
+--   ingress(state, native_line)  -> {state, lines, msgs}
+-- Native request ids are the driver's own; replies are mapped back to the
+-- ACP ids agentd used.
+
+$PERMISSION_OPTIONS = [
+  {optionId: "accept", name: "Allow", kind: "allow_once"},
+  {optionId: "acceptForSession", name: "Allow for this session", kind: "allow_always"},
+  {optionId: "decline", name: "Deny", kind: "reject_once"}]
+$OUTPUT_MAX = 65536
+-- mode -> thread settings. "agent-full-access" is the codex-acp mode id the
+-- existing configs use; it keeps meaning the same thing here.
+$MODES = {
+  "read-only": {approvalPolicy: "on-request", sandbox: "read-only"},
+  auto: {approvalPolicy: "on-request", sandbox: "workspace-write"},
+  "full-access": {approvalPolicy: "never", sandbox: "danger-full-access"},
+  "agent-full-access": {approvalPolicy: "never", sandbox: "danger-full-access"}}
+
+fn _reply($id, $result) return {jsonrpc: "2.0", id: $id, result: $result} end
+fn _error($id, $code, $message) return {jsonrpc: "2.0", id: $id, error: {code: $code, message: $message}} end
+fn _update($st, $u) return {jsonrpc: "2.0", method: "session/update", params: {sessionId: $st.thread, update: $u}} end
+fn _line($v) return json_encode($v) .. "\n" end
+
+fn mode_settings($mode)
+  return $MODES[$mode ?? "auto"] ?? $MODES.auto
+end
+
+fn argv($c, $resume)
+  $out = $c.argv
+  if len($out) == 0 or $out[len($out) - 1] != "app-server" then $out = concat($out, ["app-server"]) end
+  return {argv: $out, state: {thread: $resume, turn: nil, prompt: nil, cancelling: false, next: 0, pending: {}, approvals: {},
+    streamed: {}, mode: $c.mode}}
+end
+
+-- One native request; remembers which ACP id (if any) waits on it.
+fn _call($st, $method, $params, $acp_id, $kind)
+  $st.next = $st.next + 1
+  $st.pending[to_string($st.next)] = {acp: $acp_id, kind: $kind}
+  return {state: $st, line: _line({jsonrpc: "2.0", id: $st.next, method: $method, params: $params})}
+end
+
+-- ACP mcpServers -> codex config overrides (stdio servers only).
+fn mcp_config($list)
+  $out = {}
+  for each $s in $list ?? []
+    if type($s) != "map" or type($s.name) != "string" or type($s.command) != "string" then continue end
+    $env = {}
+    for each $e in $s.env ?? [] $env[$e.name] = $e.value end
+    $out[$s.name] = {command: $s.command, args: $s.args ?? [], env: $env}
+  end
+  return $out
+end
+
+fn input($blocks)
+  $out = []
+  for each $b in $blocks ?? []
+    if $b.type == "text" then push($out, {type: "text", text: $b.text})
+    elif $b.type == "image" and type($b.data) == "string" then push($out, {type: "image", url: "data:" .. ($b.mimeType ?? "image/png") .. ";base64," .. $b.data})
+    elif $b.type == "resource" and type($b.resource) == "map" then push($out, {type: "text", text: "Resource " .. to_string($b.resource.uri ?? "") .. ":\n" .. to_string($b.resource.text ?? "")})
+    elif $b.type == "resource_link" then push($out, {type: "text", text: "Resource link: " .. to_string($b.uri ?? "")})
+    end
+  end
+  return $out
+end
+
+fn _thread_params($st, $p)
+  $s = mode_settings($st.mode)
+  $params = {cwd: $p.cwd, approvalPolicy: $s.approvalPolicy, sandbox: $s.sandbox}
+  $mcp = mcp_config($p.mcpServers)
+  if len(keys($mcp)) > 0 then $params.config = {mcp_servers: $mcp} end
+  return $params
+end
+
+fn egress($st, $f)
+  $m = $f.method
+  $id = $f.id
+  $p = $f.params ?? {}
+  if $m == "initialize" then
+    $c = _call($st, "initialize", {clientInfo: {name: "mixviu-agentd", version: "0.1.0"}}, $id, "initialize")
+    return {state: $c.state, lines: [$c.line], inject: []}
+  elif $m == "session/new" then
+    $c = _call($st, "thread/start", _thread_params($st, $p), $id, "new")
+    return {state: $c.state, lines: [$c.line], inject: []}
+  elif $m == "session/resume" then
+    $params = merge(_thread_params($st, $p), {threadId: $p.sessionId})
+    $c = _call($st, "thread/resume", $params, $id, "resume")
+    return {state: $c.state, lines: [$c.line], inject: []}
+  elif $m == "session/load" then
+    return {state: $st, lines: [], inject: [_error($id, -32601, "the codex driver resumes; it does not load")]}
+  elif $m == "session/set_mode" then
+    -- The sandbox is fixed when the thread starts; a later mode changes the
+    -- approval policy from the next turn on.
+    if $MODES[$p.modeId] == nil then return {state: $st, lines: [], inject: [_error($id, -32602, "unknown mode " .. to_string($p.modeId) .. "; one of " .. join(sort(keys($MODES)), ", "))]} end
+    $st.mode = $p.modeId
+    return {state: $st, lines: [], inject: [_reply($id, {})]}
+  elif $m == "session/prompt" then
+    $st.prompt = $id
+    $st.cancelling = false
+    $c = _call($st, "turn/start", {threadId: $st.thread, input: input($p.prompt), approvalPolicy: mode_settings($st.mode).approvalPolicy}, nil, "turn")
+    return {state: $c.state, lines: [$c.line], inject: []}
+  elif $m == "session/cancel" then
+    if $st.prompt == nil then return {state: $st, lines: [], inject: []} end
+    $st.cancelling = true
+    if $st.turn == nil then return {state: $st, lines: [], inject: []} end
+    $c = _call($st, "turn/interrupt", {threadId: $st.thread, turnId: $st.turn}, nil, "interrupt")
+    return {state: $c.state, lines: [$c.line], inject: []}
+  elif $m == nil and $id != nil then
+    -- agentd answering one of our approval requests
+    $key = to_string($id)
+    $native = $st.approvals[$key]
+    if $native == nil then return {state: $st, lines: [], inject: []} end
+    $st.approvals = delete($st.approvals, $key)
+    $outcome = if type($f.result) == "map" then $f.result.outcome else nil end
+    $decision = if type($outcome) == "map" and $outcome.outcome == "selected" and contains(["accept", "acceptForSession"], $outcome.optionId) then $outcome.optionId
+      elif $st.cancelling then "cancel" else "decline" end
+    return {state: $st, lines: [_line({jsonrpc: "2.0", id: $native, result: {decision: $decision}})], inject: []}
+  end
+  if $id != nil then return {state: $st, lines: [], inject: [_error($id, -32601, "the codex driver does not support " .. to_string($m))]} end
+  return {state: $st, lines: [], inject: []}
+end
+
+fn tool_start($item)
+  $t = $item.type
+  if $t == "commandExecution" then return {kind: "execute", title: slice("Run: " .. to_string($item.command), 0, 200), raw: {command: $item.command, cwd: $item.cwd}}
+  elif $t == "fileChange" then
+    $paths = map(filter($item.changes ?? [], fn($c) = type($c) == "map"), fn($c) = to_string($c.path))
+    return {kind: "edit", title: slice("Edit: " .. join($paths, ", "), 0, 200), raw: {changes: $paths}}
+  elif $t == "mcpToolCall" then return {kind: "other", title: slice(to_string($item.server) .. "." .. to_string($item.tool), 0, 200), raw: $item.arguments}
+  elif $t == "webSearch" then return {kind: "fetch", title: slice("Search: " .. to_string($item.query), 0, 200), raw: {query: $item.query}}
+  end
+  return nil
+end
+
+fn tool_output($item)
+  if $item.type == "commandExecution" then return to_string($item.aggregatedOutput ?? "") end
+  if $item.type == "fileChange" then return join(map(filter($item.changes ?? [], fn($c) = type($c) == "map"), fn($c) = to_string($c.diff ?? "")), "\n") end
+  if $item.type == "mcpToolCall" then return if $item.error != nil then json_encode($item.error) else json_encode($item.result) end end
+  return ""
+end
+
+fn _approval($st, $m, $kind, $title)
+  $key = "codex-" .. to_string($m.id)
+  $st.approvals[$key] = $m.id
+  $call = {toolCallId: $m.params.itemId ?? $key, title: slice($title, 0, 200), kind: $kind}
+  return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
+    params: {sessionId: $st.thread, toolCall: $call, options: $PERMISSION_OPTIONS}}]}
+end
+
+fn ingress($st, $line)
+  $none = {state: $st, lines: [], msgs: []}
+  $m = nil
+  try $m = json_parse($line) catch $x return $none end
+  if type($m) != "map" then return $none end
+  -- a reply to one of our requests
+  if $m.id != nil and $m.method == nil then
+    $key = to_string($m.id)
+    $p = $st.pending[$key]
+    if $p == nil then return $none end
+    $st.pending = delete($st.pending, $key)
+    if $m.error != nil then
+      if $p.kind == "turn" and $st.prompt != nil then
+        $id = $st.prompt
+        $st.prompt = nil
+        return {state: $st, lines: [], msgs: [_error($id, -32603, to_string($m.error.message ?? "turn/start failed"))]}
+      end
+      if $p.acp != nil then return {state: $st, lines: [], msgs: [_error($p.acp, -32603, to_string($m.error.message ?? "codex refused"))]} end
+      return $none
+    end
+    $r = $m.result ?? {}
+    if $p.kind == "initialize" then
+      return {state: $st, lines: [_line({jsonrpc: "2.0", method: "initialized"})], msgs: [_reply($p.acp, {protocolVersion: 1,
+        agentCapabilities: {loadSession: false, sessionCapabilities: {resume: {}}, mcpCapabilities: {http: false}, promptCapabilities: {image: true, embeddedContext: true}},
+        agentInfo: {name: "codex", title: "Codex (native)", version: to_string($r.userAgent ?? "app-server")}})]}
+    elif $p.kind == "new" or $p.kind == "resume" then
+      $thread = if type($r.thread) == "map" then $r.thread.id else nil end
+      if type($thread) != "string" then return {state: $st, lines: [], msgs: [_error($p.acp, -32603, "codex returned no thread id")]} end
+      $st.thread = $thread
+      return {state: $st, lines: [], msgs: [_reply($p.acp, if $p.kind == "new" then {sessionId: $thread} else {} end)]}
+    elif $p.kind == "turn" then
+      if type($r.turn) == "map" then $st.turn = $r.turn.id end
+      -- A cancel that arrived before the turn id: interrupt now.
+      if $st.cancelling and $st.turn != nil then
+        $c = _call($st, "turn/interrupt", {threadId: $st.thread, turnId: $st.turn}, nil, "interrupt")
+        return {state: $c.state, lines: [$c.line], msgs: []}
+      end
+    end
+    return {state: $st, lines: [], msgs: []}
+  end
+  -- a request from codex
+  if $m.id != nil and $m.method != nil then
+    $p = $m.params ?? {}
+    if $m.method == "item/commandExecution/requestApproval" then
+      return _approval($st, $m, "execute", "Run: " .. to_string($p.command ?? $p.reason ?? "a command"))
+    elif $m.method == "item/fileChange/requestApproval" then
+      return _approval($st, $m, "edit", "Edit files" .. (if type($p.reason) == "string" then ": " .. $p.reason else "" end))
+    end
+    return {state: $st, lines: [_line({jsonrpc: "2.0", id: $m.id, error: {code: -32601, message: "agentd does not handle " .. $m.method}})], msgs: []}
+  end
+  -- notifications
+  $p = $m.params ?? {}
+  $method = $m.method
+  if $method == "item/agentMessage/delta" then
+    $st.streamed[to_string($p.itemId)] = true
+    return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "agent_message_chunk", content: {type: "text", text: to_string($p.delta)}})]}
+  elif $method == "item/reasoning/textDelta" or $method == "item/reasoning/summaryTextDelta" then
+    return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "agent_thought_chunk", content: {type: "text", text: to_string($p.delta)}})]}
+  elif $method == "item/started" and type($p.item) == "map" then
+    $t = tool_start($p.item)
+    if $t == nil then return $none end
+    return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "tool_call", toolCallId: $p.item.id, title: $t.title, kind: $t.kind, status: "in_progress", rawInput: $t.raw})]}
+  elif $method == "item/completed" and type($p.item) == "map" then
+    $item = $p.item
+    if $item.type == "agentMessage" then
+      $key = to_string($item.id)
+      if $st.streamed[$key] == true then
+        $st.streamed = delete($st.streamed, $key)
+        return {state: $st, lines: [], msgs: []}
+      end
+      if to_string($item.text ?? "") == "" then return $none end
+      return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "agent_message_chunk", content: {type: "text", text: $item.text}})]}
+    end
+    if tool_start($item) == nil then return $none end
+    $status = if $item.status == "completed" then "completed" else "failed" end
+    return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "tool_call_update", toolCallId: $item.id, status: $status,
+      content: [{type: "content", content: {type: "text", text: slice(tool_output($item), 0, $OUTPUT_MAX)}}]})]}
+  elif $method == "turn/plan/updated" then
+    $entries = map(filter($p.plan ?? [], fn($s) = type($s) == "map"), fn($s) = {content: to_string($s.step),
+      status: if $s.status == "inProgress" then "in_progress" elif $s.status == "completed" then "completed" else "pending" end, priority: "medium"})
+    return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "plan", entries: $entries})]}
+  elif $method == "turn/completed" then
+    if $st.prompt == nil then return $none end
+    $id = $st.prompt
+    $turn = $p.turn ?? {}
+    $cancelled = $st.cancelling or $turn.status == "interrupted"
+    $st.prompt = nil
+    $st.turn = nil
+    $st.cancelling = false
+    if $turn.status == "failed" and not $cancelled then
+      return {state: $st, lines: [], msgs: [_error($id, -32603, to_string(($turn.error ?? {}).message ?? "the turn failed"))]}
+    end
+    return {state: $st, lines: [], msgs: [_reply($id, {stopReason: if $cancelled then "cancelled" else "end_turn" end})]}
+  end
+  return $none
+end

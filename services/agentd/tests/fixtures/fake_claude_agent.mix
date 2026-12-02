@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- fake_claude_agent: a minimal Claude Code stream-JSON peer for agentd's
+-- native-driver tests. No model. It reads JSON lines on stdin and answers
+-- the way `claude -p --input-format stream-json --output-format stream-json`
+-- does. Prompt text drives it:
+--   PERMISSION  ask can_use_tool for Bash first; echo perm:allow|deny
+--   TOOL        a Read tool_use, its tool_result, then text
+--   SLOW        hold the turn until an interrupt arrives
+--   MCP         echo mcp:<server names>:<MIX_AGENTD_SESSION of mixos>
+--   SID         echo sid:<session id from --session-id or --resume>
+--   anything    a thinking block, then echo:<text>
+$a = args()
+$sid = "none"
+$resumed = false
+for $i = 0 to len($a) - 2
+  if $a[$i] == "--session-id" then $sid = $a[$i + 1] end
+  if $a[$i] == "--resume" then
+    $sid = $a[$i + 1]
+    $resumed = true
+  end
+end
+$servers = {}
+
+fn out($m) print(json_encode($m)) end
+fn ok($request_id, $response) out({type: "control_response", response: {subtype: "success", request_id: $request_id, response: $response ?? {}}}) end
+fn say($text) out({type: "assistant", session_id: $sid, parent_tool_use_id: nil, message: {role: "assistant", content: [{type: "text", text: $text}]}}) end
+fn finish($subtype) out({type: "result", subtype: $subtype, is_error: $subtype != "success", stop_reason: "end_turn", session_id: $sid}) end
+
+-- The next JSON line from agentd; EOF ends the fake.
+fn next_line()
+  $l = readline()
+  if $l == nil or $l == "" then exit(0) end
+  return json_parse($l)
+end
+
+out({type: "system", subtype: "init", session_id: $sid, cwd: cwd()})
+loop
+  $m = next_line()
+  if $m.type == "control_request" then
+    $r = $m.request
+    if $r.subtype == "mcp_set_servers" then $servers = $r.servers end
+    ok($m.request_id, {})
+  elif $m.type == "user" then
+    $text = ""
+    for each $b in $m.message.content if $b.type == "text" then $text = $text .. $b.text end end
+    if $text == "PERMISSION" then
+      out({type: "control_request", request_id: "perm-1", request: {subtype: "can_use_tool", tool_name: "Bash", input: {command: "ls"}, tool_use_id: "tu-perm"}})
+      $answer = nil
+      while $answer == nil
+        $r = next_line()
+        if $r.type == "control_response" and $r.response.request_id == "perm-1" then $answer = $r.response.response end
+      end
+      say("perm:" .. $answer.behavior)
+      finish("success")
+    elif $text == "TOOL" then
+      out({type: "assistant", session_id: $sid, parent_tool_use_id: nil, message: {role: "assistant", content: [{type: "tool_use", id: "tu-read", name: "Read", input: {file_path: "/x/notes.txt"}}]}})
+      out({type: "user", session_id: $sid, parent_tool_use_id: nil, message: {role: "user", content: [{type: "tool_result", tool_use_id: "tu-read", content: "file body"}]}})
+      say("tool:done")
+      finish("success")
+    elif $text == "SLOW" then
+      $stopped = false
+      while not $stopped
+        $r = next_line()
+        if $r.type == "control_request" and $r.request.subtype == "interrupt" then
+          ok($r.request_id, {})
+          $stopped = true
+        end
+      end
+      finish("error_during_execution")
+    elif $text == "MCP" then
+      $who = "-"
+      if $servers.mixos != nil then $who = $servers.mixos.env.MIX_AGENTD_SESSION ?? "-" end
+      say("mcp:" .. join(sort(keys($servers)), ",") .. ":" .. $who)
+      finish("success")
+    elif $text == "SID" then
+      say("sid:" .. $sid .. (if $resumed then ":resumed" else "" end))
+      finish("success")
+    else
+      out({type: "assistant", session_id: $sid, parent_tool_use_id: nil, message: {role: "assistant", content: [{type: "thinking", thinking: "thinking:" .. $text}]}})
+      say("echo:" .. $text)
+      finish("success")
+    end
+  end
+end

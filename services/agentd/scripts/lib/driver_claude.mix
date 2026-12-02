@@ -1,0 +1,203 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+-- driver_claude: the native Claude Code driver. agentd speaks ACP to every
+-- agent; this driver translates at the pipe, both ways, so agentd's core,
+-- its log and its Bus surface stay ACP-shaped while the child is the native
+-- `claude` binary in stream-JSON mode (no JavaScript runtime needed).
+--
+-- Every function is pure: state in, state out. agentd owns the pipes.
+--   argv(conf_agent, resume_id)  -> {argv, state}
+--   egress(state, acp_frame_map) -> {state, lines: [native lines], inject: [ACP messages]}
+--   ingress(state, native_line)  -> {state, lines: [native lines], msgs: [ACP messages]}
+-- inject: ACP messages agentd must treat as if the agent sent them (answers
+-- the native side gives no reply for, such as initialize).
+
+$PERMISSION_OPTIONS = [
+  {optionId: "allow", name: "Allow", kind: "allow_once"},
+  {optionId: "deny", name: "Deny", kind: "reject_once"}]
+$OUTPUT_MAX = 65536
+
+fn _reply($id, $result) return {jsonrpc: "2.0", id: $id, result: $result} end
+fn _error($id, $code, $message) return {jsonrpc: "2.0", id: $id, error: {code: $code, message: $message}} end
+fn _update($st, $u) return {jsonrpc: "2.0", method: "session/update", params: {sessionId: $st.session, update: $u}} end
+fn _line($v) return json_encode($v) .. "\n" end
+fn _control($request_id, $request) return _line({type: "control_request", request_id: $request_id, request: $request}) end
+
+fn argv($c, $resume)
+  $session = $resume ?? uuid()
+  $out = concat($c.argv, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    "--permission-prompts", "host"])
+  if type($c.mode) == "string" and $c.mode != "" then $out = concat($out, ["--permission-mode", $c.mode]) end
+  $out = concat($out, if $resume != nil then ["--resume", $resume] else ["--session-id", $session] end)
+  return {argv: $out, state: {session: $session, prompt: nil, cancelling: false, ctl: 0, perms: {}}}
+end
+
+-- ACP mcpServers entries -> the CLI's mcp_set_servers map.
+fn mcp_servers($list)
+  $out = {}
+  for each $s in $list ?? []
+    if type($s) != "map" or type($s.name) != "string" then continue end
+    if $s.type == "http" or $s.type == "sse" then
+      $h = {}
+      for each $e in $s.headers ?? [] $h[$e.name] = $e.value end
+      $out[$s.name] = {type: $s.type, url: $s.url, headers: $h}
+    else
+      $env = {}
+      for each $e in $s.env ?? [] $env[$e.name] = $e.value end
+      $out[$s.name] = {type: "stdio", command: $s.command, args: $s.args ?? [], env: $env}
+    end
+  end
+  return $out
+end
+
+-- ACP content blocks -> Messages API user content.
+fn content($blocks)
+  $out = []
+  for each $b in $blocks ?? []
+    if $b.type == "text" then push($out, {type: "text", text: $b.text})
+    elif $b.type == "image" and type($b.data) == "string" then
+      push($out, {type: "image", source: {type: "base64", media_type: $b.mimeType ?? "image/png", data: $b.data}})
+    elif $b.type == "resource" and type($b.resource) == "map" then
+      push($out, {type: "text", text: "Resource " .. to_string($b.resource.uri ?? "") .. ":\n" .. to_string($b.resource.text ?? "")})
+    elif $b.type == "resource_link" then
+      push($out, {type: "text", text: "Resource link: " .. to_string($b.uri ?? "")})
+    end
+  end
+  return $out
+end
+
+fn _next_ctl($st)
+  $st.ctl = $st.ctl + 1
+  return $st
+end
+
+fn egress($st, $f)
+  $m = $f.method
+  $id = $f.id
+  $p = $f.params ?? {}
+  if $m == "initialize" then
+    $st = _next_ctl($st)
+    return {state: $st, lines: [_control("agentd-" .. to_string($st.ctl), {subtype: "initialize"})],
+      inject: [_reply($id, {protocolVersion: 1,
+        agentCapabilities: {loadSession: false, sessionCapabilities: {resume: {}}, mcpCapabilities: {http: true}, promptCapabilities: {image: true, embeddedContext: true}},
+        agentInfo: {name: "claude", title: "Claude Code (native)", version: "stream-json"}})]}
+  elif $m == "session/new" or $m == "session/resume" then
+    $st = _next_ctl($st)
+    $lines = [_control("agentd-" .. to_string($st.ctl), {subtype: "mcp_set_servers", servers: mcp_servers($p.mcpServers)})]
+    return {state: $st, lines: $lines, inject: [_reply($id, if $m == "session/new" then {sessionId: $st.session} else {} end)]}
+  elif $m == "session/load" then
+    return {state: $st, lines: [], inject: [_error($id, -32601, "the claude driver resumes; it does not load")]}
+  elif $m == "session/prompt" then
+    $st.prompt = $id
+    $st.cancelling = false
+    return {state: $st, lines: [_line({type: "user", parent_tool_use_id: nil, message: {role: "user", content: content($p.prompt)}})], inject: []}
+  elif $m == "session/cancel" then
+    if $st.prompt == nil then return {state: $st, lines: [], inject: []} end
+    $st.cancelling = true
+    $st = _next_ctl($st)
+    return {state: $st, lines: [_control("agentd-" .. to_string($st.ctl), {subtype: "interrupt"})], inject: []}
+  elif $m == "session/set_mode" then
+    $st = _next_ctl($st)
+    return {state: $st, lines: [_control("agentd-" .. to_string($st.ctl), {subtype: "set_permission_mode", mode: $p.modeId})], inject: [_reply($id, {})]}
+  elif $m == nil and $id != nil then
+    -- agentd answering one of our permission requests
+    $key = to_string($id)
+    $perm = $st.perms[$key]
+    if $perm == nil then return {state: $st, lines: [], inject: []} end
+    $st.perms = delete($st.perms, $key)
+    $outcome = if type($f.result) == "map" then $f.result.outcome else nil end
+    $allow = type($outcome) == "map" and $outcome.outcome == "selected" and $outcome.optionId == "allow"
+    $answer = if $allow then {behavior: "allow", updatedInput: $perm.input} else {behavior: "deny", message: "Denied through agentd", interrupt: $st.cancelling} end
+    return {state: $st, lines: [_line({type: "control_response", response: {subtype: "success", request_id: $perm.request_id, response: $answer}})], inject: []}
+  end
+  if $id != nil then return {state: $st, lines: [], inject: [_error($id, -32601, "the claude driver does not support " .. to_string($m))]} end
+  return {state: $st, lines: [], inject: []}
+end
+
+fn tool_kind($name)
+  if $name == "Bash" or $name == "BashOutput" then return "execute"
+  elif contains(["Read", "NotebookRead"], $name) then return "read"
+  elif contains(["Edit", "MultiEdit", "Write", "NotebookEdit"], $name) then return "edit"
+  elif contains(["Grep", "Glob", "LS"], $name) then return "search"
+  elif contains(["WebFetch", "WebSearch"], $name) then return "fetch"
+  elif contains(["Task", "Agent", "TodoWrite"], $name) then return "think"
+  end
+  return "other"
+end
+
+fn tool_title($name, $input)
+  $i = if type($input) == "map" then $input else {} end
+  $detail = $i.command ?? $i.file_path ?? $i.path ?? $i.pattern ?? $i.url ?? $i.query ?? $i.description
+  $title = if type($detail) == "string" and $detail != "" then $name .. ": " .. $detail else $name end
+  return slice($title, 0, 200)
+end
+
+fn _text_of($c)
+  if type($c) == "string" then return $c end
+  if type($c) == "list" then return join(map(filter($c, fn($x) = type($x) == "map" and $x.type == "text"), fn($x) = to_string($x.text)), "") end
+  return ""
+end
+
+fn _stop_reason($st, $m)
+  if $st.cancelling then return "cancelled" end
+  if $m.subtype == "error_max_turns" then return "max_turn_requests" end
+  if $m.stop_reason == "max_tokens" then return "max_tokens" end
+  if $m.stop_reason == "refusal" then return "refusal" end
+  return "end_turn"
+end
+
+fn ingress($st, $line)
+  $none = {state: $st, lines: [], msgs: []}
+  $m = nil
+  try $m = json_parse($line) catch $x return $none end
+  if type($m) != "map" then return $none end
+  $t = $m.type
+  if $t == "assistant" and type($m.message) == "map" then
+    $msgs = []
+    for each $b in $m.message.content ?? []
+      if $b.type == "text" and type($b.text) == "string" then
+        push($msgs, _update($st, {sessionUpdate: "agent_message_chunk", content: {type: "text", text: $b.text}}))
+      elif $b.type == "thinking" and type($b.thinking) == "string" then
+        push($msgs, _update($st, {sessionUpdate: "agent_thought_chunk", content: {type: "text", text: $b.thinking}}))
+      elif $b.type == "tool_use" then
+        push($msgs, _update($st, {sessionUpdate: "tool_call", toolCallId: $b.id, title: tool_title($b.name, $b.input),
+          kind: tool_kind($b.name), status: "pending", rawInput: $b.input}))
+      end
+    end
+    return {state: $st, lines: [], msgs: $msgs}
+  elif $t == "user" and type($m.message) == "map" and type($m.message.content) == "list" then
+    $msgs = []
+    for each $b in $m.message.content
+      if type($b) == "map" and $b.type == "tool_result" then
+        $text = slice(_text_of($b.content), 0, $OUTPUT_MAX)
+        push($msgs, _update($st, {sessionUpdate: "tool_call_update", toolCallId: $b.tool_use_id,
+          status: if $b.is_error == true then "failed" else "completed" end,
+          content: [{type: "content", content: {type: "text", text: $text}}]}))
+      end
+    end
+    return {state: $st, lines: [], msgs: $msgs}
+  elif $t == "result" then
+    if $st.prompt == nil then return $none end
+    $id = $st.prompt
+    $reason = _stop_reason($st, $m)
+    $st.prompt = nil
+    $st.cancelling = false
+    if $m.is_error == true and $reason == "end_turn" and $m.subtype != "success" then
+      return {state: $st, lines: [], msgs: [_error($id, -32603, slice(join(map($m.errors ?? [], fn($e) = to_string($e)), "; "), 0, 2000))]}
+    end
+    return {state: $st, lines: [], msgs: [_reply($id, {stopReason: $reason})]}
+  elif $t == "control_request" and type($m.request) == "map" then
+    if $m.request.subtype == "can_use_tool" then
+      $key = "claude-" .. to_string($m.request_id)
+      $st.perms[$key] = {request_id: $m.request_id, input: $m.request.input}
+      $call = {toolCallId: $m.request.tool_use_id ?? $m.request_id, title: tool_title($m.request.tool_name, $m.request.input),
+        kind: tool_kind($m.request.tool_name), rawInput: $m.request.input}
+      return {state: $st, lines: [], msgs: [{jsonrpc: "2.0", id: $key, method: "session/request_permission",
+        params: {sessionId: $st.session, toolCall: $call, options: $PERMISSION_OPTIONS}}]}
+    end
+    return {state: $st, lines: [_line({type: "control_response", response: {subtype: "error", request_id: $m.request_id,
+      error: "agentd does not handle " .. to_string($m.request.subtype)}})], msgs: []}
+  end
+  -- system, control_response, rate_limit_event, stream_event: not session events
+  return $none
+end

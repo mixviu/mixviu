@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- version: 0.1.0
--- agentd: coding agents as Bus sessions, over ACP (Agent Client Protocol).
+-- agentd: coding agents as Bus sessions, over ACP (Agent Client Protocol),
+-- natively or through a driver (see driver: below).
 -- Bus callers start and drive sessions; agentd runs each agent as a child
 -- on a two-way pipe, speaks ACP v1 to it, republishes its updates on Bus
 -- topics, asks the human through notifyd when the agent wants permission,
@@ -42,14 +43,23 @@
 --
 -- Conf: $MIX_AGENTD_CONF, else <etc>/agent.conf.mix (strict data):
 --   agents: {claude: {argv: [...], roots: ["/home/user/src"],
---     policy: "ask", permission_timeout_s: 300}}, max_live: 4,
+--     policy: "ask", permission_timeout_s: 300, driver: "acp"}}, max_live: 4,
 --   log_keep_days: 30
+-- driver: acp (default; argv speaks ACP on stdio), claude (argv is the
+-- Claude Code binary, run in stream-JSON mode) or codex (argv is the codex
+-- binary, run as app-server). The native drivers translate to ACP at the
+-- pipe (lib/driver_<name>.mix), so desks need no JavaScript runtime; extra
+-- CLI flags (a model, say) go in argv. mode is the claude permission mode,
+-- or codex read-only | auto | full-access.
 -- Log: $MIX_AGENTD_DB, else <var>/agentd/sessions.db (lib/log.mix). Every
 -- event and acting command is written there before it is published or run.
 
 $a = require("lib/agent.mix")
 $log = require("lib/log.mix")
 $acp = require("lib/acp.mix")
+-- Native drivers translate ACP <-> the native protocol at the pipe; the
+-- rest of agentd only ever sees ACP, so desks need no JavaScript runtime.
+$DRIVERS = {claude: require("lib/driver_claude.mix"), codex: require("lib/driver_codex.mix")}
 
 -- The stdin pipe builtins are new in mix 0.117.x (main 75eac3915). Refuse a
 -- mix without them with a clear message rather than a fault on first use.
@@ -220,6 +230,24 @@ fn next_rpc()
 end
 
 fn write_frame($id, $frame)
+  $d = $DRIVERS[$S.sessions[$id].driver ?? "acp"]
+  if $d != nil then
+    $r = $d.egress($S.sessions[$id].drv, json_parse(trim($frame)))
+    $S.sessions[$id].drv = $r.state
+    for each $line in $r.lines
+      if not pipe_write($S.sessions[$id].watch, $line) then
+        eprint("agentd: " .. $id .. ": stdin refused a frame (closed or full)")
+        return false
+      end
+    end
+    -- Answers the native side never sends (initialize, say) arrive after
+    -- this handler, in order, as if the agent had sent them.
+    if len($r.inject) > 0 then
+      $S.sessions[$id].inbox = concat($S.sessions[$id].inbox ?? [], $r.inject)
+      task_start("agent.driver_inbox", json_encode({session: $id}))
+    end
+    return true
+  end
   if not pipe_write($S.sessions[$id].watch, $frame) then
     eprint("agentd: " .. $id .. ": stdin refused a frame (closed or full)")
     return false
@@ -304,7 +332,7 @@ on agent.agents desc "configured agents: name, argv[0], roots, policy"
   for each $name in keys($CONF.agents)
     $c = $CONF.agents[$name]
     push($out, {agent: $name, program: $c.argv[0], roots: $c.roots, policy: $c.policy,
-      mode: $c.mode, close_on_done: $c.close_on_done})
+      mode: $c.mode, close_on_done: $c.close_on_done, driver: $c.driver})
   end
   reply(0, json_encode({agents: $out, live: live_count(), max_live: $CONF.max_live}))
 end
@@ -316,8 +344,15 @@ fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
   $c = $CONF.agents[$req.agent]
   $env = $c.env
   $env.MIX_AGENTD_SESSION = $id
+  $argv = $c.argv
+  $drv = nil
+  if $DRIVERS[$c.driver] != nil then
+    $start = $DRIVERS[$c.driver].argv(merge($c, {mode: $req.mode ?? $c.mode}), if $reopen != nil then $reopen.acp else nil end)
+    $argv = $start.argv
+    $drv = $start.state
+  end
   -- lint: ignore MIX-E1102
-  $watch = process_watch($c.argv, {stdin: "pipe", overflow: "block", max_line: $MAX_LINE,
+  $watch = process_watch($argv, {stdin: "pipe", overflow: "block", max_line: $MAX_LINE,
     stderr: "lines", tag: $id, cwd: $req.cwd, env: $env})
   $S.sessions[$id] = {id: $id, agent: $req.agent, cwd: $req.cwd, dirs: $req.additional_dirs,
     mode: $req.mode ?? $c.mode, options: if $reopen != nil then $reopen.prior.options ?? {} else {} end,
@@ -325,7 +360,8 @@ fn spawn_agent($id, $req, $parent, $sender, $created_at, $seq, $reopen)
     status: "starting", seq: $seq, turn: nil, queued: nil, pending: {}, perms: {},
     set_seq: 0, stored_sets: {},
     mcp_ref: $req.mcp_ref, extra_mcp: $req.mcp ?? [], request: nil, origin: nil, queued_request: nil,
-    created_at: $created_at, stderr_tail: [], reopen: $reopen, replaying: false}
+    created_at: $created_at, stderr_tail: [], reopen: $reopen, replaying: false,
+    driver: $c.driver, drv: $drv, inbox: []}
   $rpc = next_rpc()
   $S.sessions[$id].pending[to_string($rpc)] = {kind: "initialize"}
   write_frame($id, $a.initialize_frame($rpc))
@@ -1072,29 +1108,58 @@ on proc.line
       if len($tail) > 20 then $tail = slice($tail, len($tail) - 20) end
       $S.sessions[$id].stderr_tail = $tail
     else
+      $d = $DRIVERS[$S.sessions[$id].driver ?? "acp"]
+      if $d != nil then
+        $r = $d.ingress($S.sessions[$id].drv, $event.args.line)
+        $S.sessions[$id].drv = $r.state
+        for each $line in $r.lines pipe_write($S.sessions[$id].watch, $line) end
+        for each $msg in $r.msgs
+          if $S.sessions[$id] != nil then handle_message($id, $msg, $event.args.line) end
+        end
+        return nil
+      end
       $msg = nil
       try
         $msg = json_parse($event.args.line)
       catch $m
         $msg = nil
       end
-      $c = $a.classify($msg)
-      if $c.kind == "reply" then
-        on_reply($id, $c)
-      elif $c.kind == "update" then
-        $ev = $a.update_event($id, 0, $c.update)
-        -- A load replays history the log already holds: drop that part.
-        if $S.sessions[$id].replaying and $a.is_replayed_kind($ev.kind) then
-          $S.sessions[$id].last_replay = time()
-        else
-          emit_event($id, $ev)
-        end
-      elif $c.kind == "request" then
-        on_request($id, $c)
-      elif $c.kind == "invalid" then
-        emit_event($id, {kind: "protocol_error", line: slice($event.args.line, 0, 200)})
-      end
+      handle_message($id, $msg, $event.args.line)
     end
+  end
+end
+
+-- One ACP message from the agent of session $id (straight from the pipe, or
+-- translated by its driver).
+fn handle_message($id, $msg, $raw)
+  $c = $a.classify($msg)
+  if $c.kind == "reply" then
+    on_reply($id, $c)
+  elif $c.kind == "update" then
+    $ev = $a.update_event($id, 0, $c.update)
+    -- A load replays history the log already holds: drop that part.
+    if $S.sessions[$id].replaying and $a.is_replayed_kind($ev.kind) then
+      $S.sessions[$id].last_replay = time()
+    else
+      emit_event($id, $ev)
+    end
+  elif $c.kind == "request" then
+    on_request($id, $c)
+  elif $c.kind == "invalid" then
+    emit_event($id, {kind: "protocol_error", line: slice($raw, 0, 200)})
+  end
+end
+
+on agent.driver_inbox async
+end
+
+-- Drain the injected answers of a session in order (see write_frame).
+on agent.driver_inbox
+  $id = to_string(body().session)
+  while $S.sessions[$id] != nil and len($S.sessions[$id].inbox ?? []) > 0
+    $msg = $S.sessions[$id].inbox[0]
+    $S.sessions[$id].inbox = slice($S.sessions[$id].inbox, 1)
+    handle_message($id, $msg, json_encode($msg))
   end
 end
 
