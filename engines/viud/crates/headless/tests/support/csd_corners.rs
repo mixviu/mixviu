@@ -134,6 +134,31 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             thread::sleep(Duration::from_millis(30));
         }
     }
+    // Genuine surface translucency is independent of rounded coverage. Compare
+    // the actual general GLSL clip against a white opaque coverage reference.
+    opaque.solid_buffer(0xffffffff);
+    let before = opaque.state.callbacks;
+    opaque.commit(true);
+    opaque.wait_callback(before);
+    let (w, _, white) = ppm(&bus, &process, "opaque-coverage", None);
+    opaque.solid_buffer(0x80808080); // premultiplied white, alpha 128/255
+    let before = opaque.state.callbacks;
+    opaque.commit(true);
+    opaque.wait_callback(before);
+    let (_, _, translucent) = ppm(&bus, &process, "translucent-coverage", None);
+    let mut partial = 0;
+    for py in y..y + 20 {
+        for px in x..x + 20 {
+            let i = (py * w + px) * 3;
+            partial += usize::from(white[i] > 28 && white[i] < 245);
+            for (channel, background) in [18_i32, 20, 25].into_iter().enumerate() {
+                let expected = background + ((i32::from(white[i + channel]) - background) * 128 + 127) / 255;
+                assert!((i32::from(translucent[i + channel]) - expected).abs() <= 3,
+                    "translucent clip must multiply coverage at ({px},{py}), channel {channel}");
+            }
+        }
+    }
+    assert!(partial >= 4, "translucent oracle must sample the AA band");
     drop(opaque);
     let log = fs::File::create(process.root.join("viu.log")).unwrap();
     let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/calc");
