@@ -33,13 +33,15 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     {
         return Err("invalid typography or motion choice".into());
     }
-    let mut context = DesignContext::default();
-    context.scheme = Scheme::from_name(value["scheme"].as_str().unwrap_or("studio"))
-        .ok_or("unknown design scheme")?;
-    context.mode =
-        Mode::from_name(value["mode"].as_str().unwrap_or("dark")).ok_or("unknown design mode")?;
-    context.contrast = design::Contrast::from_name(value["contrast"].as_str().unwrap_or("normal"))
-        .ok_or("unknown design contrast")?;
+    let mut context = DesignContext {
+        scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("studio"))
+            .ok_or("unknown design scheme")?,
+        mode: Mode::from_name(value["mode"].as_str().unwrap_or("dark"))
+            .ok_or("unknown design mode")?,
+        contrast: design::Contrast::from_name(value["contrast"].as_str().unwrap_or("normal"))
+            .ok_or("unknown design contrast")?,
+        ..Default::default()
+    };
     if let Some(style) = value["style"].as_str().filter(|s| *s != "default") {
         context.style = Some(design::Style::from_name(style).ok_or("unknown design style")?);
     }
@@ -75,8 +77,10 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         tokens =
             design::geometry::legacy_lengths(design::geometry::spacing(tokens, density), density);
     }
-    let mut style = egui::Style::default();
-    style.visuals = pair_visuals(dictionary, &tokens, context.mode);
+    let mut style = egui::Style {
+        visuals: pair_visuals(dictionary, &tokens, context.mode),
+        ..Default::default()
+    };
     if tokens.widgets == Widgets::Chrome {
         style.visuals = chrome_visuals(dictionary, &tokens, context.mode)?;
     }
@@ -159,14 +163,14 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             .entry(name.clone())
             .or_insert_with(|| colour(*value));
     }
-    if tokens.widgets == Widgets::Chrome {
-        if let Some(chrome) = &dictionary.chrome {
-            colours.extend(
-                chrome
-                    .iter()
-                    .map(|(name, value)| (name.to_owned(), colour(value))),
-            );
-        }
+    if tokens.widgets == Widgets::Chrome
+        && let Some(chrome) = &dictionary.chrome
+    {
+        colours.extend(
+            chrome
+                .iter()
+                .map(|(name, value)| (name.to_owned(), colour(value))),
+        );
     }
     let (mut body_weight, mut heading_weight) = if tokens.faces
         == design::family::style::Faces::Fixed

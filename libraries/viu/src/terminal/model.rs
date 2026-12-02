@@ -180,6 +180,7 @@ impl Listener {
     pub(crate) fn title(&self) -> String {
         self.title.lock().unwrap().clone()
     }
+    #[cfg(test)]
     pub(crate) fn watch_title(&self, notify: Arc<tokio::sync::Notify>) {
         let _ = self.title_changed.set(notify);
     }

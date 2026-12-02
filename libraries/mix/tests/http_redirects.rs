@@ -83,7 +83,7 @@ impl Fixture {
                 }
                 if path == "/drip" {
                     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na");
-                    for byte in [b'b', b'c'] {
+                    for byte in *b"bc" {
                         thread::sleep(Duration::from_millis(200));
                         if stream.write_all(&[byte]).is_err() {
                             break;

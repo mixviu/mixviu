@@ -163,10 +163,10 @@ fn entries(value: &Value, depth: usize, ids: &mut BTreeSet<String>) -> Result<()
         {
             return Err("command items require unique ID, label and enabled flag".into());
         }
-        if let Some(icon) = entry["icon"].as_str() {
-            if crate::icons::Icon::from_name(icon).is_none() {
-                return Err("unknown command icon".into());
-            }
+        if let Some(icon) = entry["icon"].as_str()
+            && crate::icons::Icon::from_name(icon).is_none()
+        {
+            return Err("unknown command icon".into());
         }
         if entry.get("children").is_some() {
             entries(&entry["children"], depth + 1, ids)?;
@@ -336,14 +336,14 @@ pub fn menu_targets(value: &Value, id: &str, args: &Value) -> Result<Vec<String>
 pub fn menu_snapshot(value: &Value, id: &str, geometry: &BTreeMap<String, Rect>) -> Value {
     fn descend(value: &Value, id: &str, geometry: &BTreeMap<String, Rect>, path: &mut Vec<String>) {
         for item in value.as_array().into_iter().flatten() {
-            if let Some(children) = item["children"].as_array() {
-                if children.iter().any(|child| {
+            if let Some(children) = item["children"].as_array()
+                && children.iter().any(|child| {
                     geometry.contains_key(&format!("{id}.command.{}", text(child, "id")))
-                }) {
-                    path.push(text(item, "label").into());
-                    descend(&item["children"], id, geometry, path);
-                    break;
-                }
+                })
+            {
+                path.push(text(item, "label").into());
+                descend(&item["children"], id, geometry, path);
+                break;
             }
         }
     }
@@ -726,10 +726,9 @@ pub(crate) fn draw(
                 if let Some(shown) = egui::Popup::menu(&response).show(|ui| {
                     menu_roots(ui, value, id, geometry, events);
                     ui.is_visible() && !ui.is_sizing_pass()
-                }) {
-                    if shown.inner {
-                        geometry.insert(format!("{id}.popup"), shown.response.rect);
-                    }
+                }) && shown.inner
+                {
+                    geometry.insert(format!("{id}.popup"), shown.response.rect);
                 }
                 response
             };
@@ -756,10 +755,9 @@ pub(crate) fn draw(
                 .show(|ui| {
                     menu_roots(ui, value, id, geometry, events);
                     ui.is_visible() && !ui.is_sizing_pass()
-                }) {
-                    if shown.inner {
-                        geometry.insert(format!("{id}.popup"), shown.response.rect);
-                    }
+                }) && shown.inner
+                {
+                    geometry.insert(format!("{id}.popup"), shown.response.rect);
                 }
             }
             response
@@ -1301,20 +1299,18 @@ pub(crate) fn draw(
                     || (value["multiline"] == true
                         && i.modifiers.ctrl
                         && (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::S)))
-            }) {
-                if let Some(default) = value["choices"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|c| c["default"] == true && c["enabled"] == true)
-                {
-                    emit(
-                        events,
-                        id,
-                        "answer",
-                        json!({"choice":default["id"],"field":field,"instance":value["instance"]}),
-                    );
-                }
+            }) && let Some(default) = value["choices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["default"] == true && c["enabled"] == true)
+            {
+                emit(
+                    events,
+                    id,
+                    "answer",
+                    json!({"choice":default["id"],"field":field,"instance":value["instance"]}),
+                );
             }
             modal.response
         }
@@ -1411,7 +1407,8 @@ fn gold_dialog(
         if let Some(footer)=value["footer"].as_str(){ui.weak(footer);}
         if let Some(details)=value["details"].as_array(){
             ui.add_space(4.0);
-            for row in details {let mut text=egui::RichText::new(text(row,"text"));if row["strong"]==true{text=text.strong();}if row["weak"]==true{text=text.weak();}ui.label(text);}
+            for row in details {let mut text=egui::RichText::new(text(row,"text"));if row["strong"]==true{text=text.strong();}
+                if row["weak"]==true{text=text.weak();}ui.label(text);}
         }
         if let Some(rows)=value["grid"].as_array(){
             egui::ScrollArea::vertical().max_height(360.0).show(ui,|ui|{
