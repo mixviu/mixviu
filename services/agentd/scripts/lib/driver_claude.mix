@@ -71,7 +71,7 @@ end
 fn _ask($st, $request, $acp_id, $answer)
   $st.ctl = $st.ctl + 1
   $rid = "agentd-" .. to_string($st.ctl)
-  if $acp_id != nil then $st.waiting[$rid] = {acp: $acp_id, answer: $answer} end
+  if $acp_id != nil then $st.waiting[$rid] = {acp: $acp_id, answer: $answer, subtype: $request.subtype} end
   return {state: $st, line: _control($rid, $request)}
 end
 
@@ -215,6 +215,14 @@ fn ingress($st, $line)
     $w = $st.waiting[$rid]
     if $w == nil then return $none end
     $st.waiting = delete($st.waiting, $rid)
+    -- mcp_set_servers reports per-server failures inside a success; a
+    -- session whose servers (the mixos Bus bridge first) did not start is
+    -- not a session.
+    $failed = if $w.subtype == "mcp_set_servers" and type($m.response.response) == "map" and type($m.response.response.errors) == "map" then $m.response.response.errors else {} end
+    if $m.response.subtype == "success" and len(keys($failed)) > 0 then
+      $why = join(map(sort(keys($failed)), fn($k) = $k .. ": " .. to_string($failed[$k])), "; ")
+      return {state: $st, lines: [], msgs: [_error($w.acp, -32603, slice("MCP servers failed to start: " .. $why, 0, 2000))]}
+    end
     if $m.response.subtype == "success" then return {state: $st, lines: [], msgs: [_reply($w.acp, $w.answer)]} end
     return {state: $st, lines: [], msgs: [_error($w.acp, -32603, to_string($m.response.error ?? "claude refused the request"))]}
   end

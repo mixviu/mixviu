@@ -11,6 +11,8 @@
 --   MODE        echo mode:<permission mode in force>
 --   APIERR      end with an API failure (subtype success, is_error true)
 -- set_permission_mode to REJECT is refused with a control error.
+-- A first argument mcp-broken answers mcp_set_servers with success but a
+-- per-server error for every server (the shape the real CLI uses).
 --   anything    a thinking block, then echo:<text>
 $a = args()
 $sid = "none"
@@ -25,6 +27,7 @@ for $i = 0 to len($a) - 2
   end
 end
 $servers = {}
+$mcp_broken = len($a) > 0 and $a[0] == "mcp-broken"
 
 fn out($m) print(json_encode($m)) end
 fn ok($request_id, $response) out({type: "control_response", response: {subtype: "success", request_id: $request_id, response: $response ?? {}}}) end
@@ -49,6 +52,12 @@ loop
       continue
     end
     if $r.subtype == "set_permission_mode" then $mode = $r.mode end
+    if $r.subtype == "mcp_set_servers" and $mcp_broken then
+      $errs = {}
+      for each $k in keys($r.servers) $errs[$k] = "spawn failed: No such file or directory" end
+      ok($m.request_id, {added: [], removed: [], errors: $errs})
+      continue
+    end
     ok($m.request_id, {})
   elif $m.type == "user" then
     $text = ""

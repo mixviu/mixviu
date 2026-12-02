@@ -116,7 +116,8 @@ try
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
   $conf = {max_live: 4, agents: {
     claude: {driver: "claude", argv: [$mix, $fake_claude], mode: "acceptEdits", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
-    codex: {driver: "codex", argv: [$mix, $fake_codex], mode: "read-only", roots: [$tmp .. "/ws"], permission_timeout_s: 20}}}
+    codex: {driver: "codex", argv: [$mix, $fake_codex], mode: "read-only", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
+    claudebroken: {driver: "claude", argv: [$mix, $fake_claude, "mcp-broken"], roots: [$tmp .. "/ws"]}}}
   write_file($tmp .. "/agent.conf.mix", data_encode($conf))
   push($pids, citizen($listener, "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events"}), "listener.log"))
   push($pids, citizen($notifyd, "notify", $env, "notifyd.log"))
@@ -134,7 +135,7 @@ try
   check("agentd answers agent.agents", $up)
   sleep(3)
   $ag = agent("agent.agents", {}).v.agents
-  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 2)
+  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 3)
 
   -- claude
   $sc = exercise("claude", "allow")
@@ -179,9 +180,21 @@ try
   agent("agent.session.prompt", {session: $sc, content: "SID"})
   check("claude: the resumed agent runs with --resume on the same session", saw("updated " .. $sc .. " ", "sid:" .. $first_sid .. ":resumed"))
 
+  -- A session whose MCP servers failed to start (reported inside a success)
+  -- never becomes ready, and a prompt queued behind it never runs.
+  $nb = agent("agent.session.new", {agent: "claudebroken", cwd: $tmp .. "/ws"})
+  agent("agent.session.prompt", {session: $nb.v.session, content: "hello"})
+  check("claude: per-server MCP failures end the session", saw("ended " .. $nb.v.session, ""))
+  $nb_err = filter(agent("agent.session.read", {session: $nb.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
+  check("claude: with an error naming the server", len($nb_err) == 1 and contains(json_encode($nb_err[0].error), "mixos"))
+  sleep(0.5)
+  check("claude: and it never became ready or ran its prompt",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $nb.v.session .. " ") and (contains($l, " ready ") or contains($l, "echo:")))) == 0)
+
   -- codex
   $sx = exercise("codex", "accept")
-  check("codex: streamed text is not repeated by its completed item", count_lines(" agent_message_chunk echo:hello") == 2)
+  check("codex: streamed text is not repeated by its completed item",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $sx .. " ") and contains($l, " agent_message_chunk echo:hello"))) == 1)
   agent("agent.session.prompt", {session: $sx, content: "THREAD"})
   saw("updated " .. $sx .. " ", "agent_message_chunk thread:")
   $thread = ""
