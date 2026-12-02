@@ -41,7 +41,7 @@ fn apply(bus: &Bus, changes: Value) {
         "operation_id":format!("csd-{}", snapshot["revision"].as_str().unwrap()),
         "changes":changes,"reset":[]}),
     );
-    assert_eq!(reply["status"], "current", "{reply}");
+    assert_eq!(reply["status"], "changed", "{reply}");
 }
 
 fn settings(bus: &Bus) -> Child {
