@@ -95,6 +95,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
         .env("MIX_RUN",bus.root.join("run")).env("MIX_ETC",bus.root.join("etc"))
         .env("MIX_VAR",bus.root.join("var")).env("MIX_NODE_CONFIG",bus.root.join("etc/node.conf.mix"))
         .env("MIX_VIU_COMP_SERVICE","comp-headless")
+        .env("MIX_INSTANCE","headless-test")
         .stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap());
     let row = bus.window_for("mixviu.calc", &mut []);
     assert!(viu.0.try_wait().unwrap().is_none());
@@ -108,11 +109,21 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
     let width = row["width"].as_u64().unwrap() as usize;
     let height = row["height"].as_u64().unwrap() as usize;
     let mut maximum = 0;
+    let mut edge_samples = 0;
     for (cx,cy) in [(x,y),(x+width-12,y),(x,y+height-12),(x+width-12,y+height-12)] {
         for py in cy..cy+12 { for px in cx..cx+12 {
             let i = (py*w+px)*3;
+            if single[i] > 35 && single[i] < 180 { edge_samples += 1; }
             for channel in 0..3 { maximum = maximum.max(clipped[i+channel].abs_diff(single[i+channel])); }
         }}
+    }
+    assert_eq!(&single[(y*w+x)*3..][..3], &[18,20,25], "viu must supply transparent rounded corners in the single-mask reference");
+    assert!(edge_samples >= 4, "reference must contain partially covered high-contrast edge pixels");
+    if let Some(dir) = std::env::var_os("MIX_TEST_CSD_CAPTURE_DIR") {
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["square", "round", "viu-double-mask", "viu-single-mask"] {
+            fs::copy(process.root.join(format!("{name}.ppm")), Path::new(&dir).join(format!("{name}.ppm"))).unwrap();
+        }
     }
     // 3/255 permits integer blend/colour conversion rounding, not a second
     // half-coverage pass (which darkens high-contrast edges by ~50 levels).

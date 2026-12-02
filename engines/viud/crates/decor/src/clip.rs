@@ -312,8 +312,11 @@ impl<E: Element> Clipped<E> {
             alpha: self.inner.alpha(),
         };
         COMMITS.with_borrow_mut(|histories| {
-            histories.retain(|id, _| id.upgrade().is_some());
-            let history = histories.entry(self.id().downgrade()).or_default();
+            let id = self.id().downgrade();
+            if !histories.contains_key(&id) {
+                histories.retain(|id, _| id.upgrade().is_some());
+            }
+            let history = histories.entry(id).or_default();
             if let Some(last) = history.back()
                 && last.buffer == buffer && last.composition == composition {
                 return *last;
