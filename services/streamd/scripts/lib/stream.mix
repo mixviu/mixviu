@@ -80,10 +80,14 @@ fn check_build($args)
   return {command: $args.command, kind: $kind}
 end
 
--- `git status --porcelain=v1 -z`-free facts from three plain outputs.
+-- Facts from plain git outputs. $status_out is `git status --porcelain
+-- --ignored`: "!! " lines are ignored files, which git worktree remove
+-- deletes too, so they count for close (not for build).
 fn facts($head, $status_out, $unpushed_out, $behind_out)
+  $st = filter(lines($status_out), fn($l) = $l != "")
   return {present: true, head: trim($head),
-    dirty: len(filter(lines($status_out), fn($l) = $l != "")),
+    dirty: len(filter($st, fn($l) = not starts_with($l, "!! "))),
+    ignored: len(filter($st, fn($l) = starts_with($l, "!! "))),
     unpushed: len(filter(lines($unpushed_out), fn($l) = $l != "")),
     behind_base: to_number(trim($behind_out)) ?? 0}
 end

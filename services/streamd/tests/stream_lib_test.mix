@@ -50,7 +50,7 @@ refuses("build: no command", "USAGE", fn() = $st.check_build({}))
 refuses("build: an empty word", "USAGE", fn() = $st.check_build({command: ["cargo", ""]}))
 refuses("build: gold is not a stream build", "USAGE", fn() = $st.check_build({command: ["x"], kind: "gold"}))
 check("ids: minted ids are valid, others not", $st.valid_stream_id($st.mint_id()) and not $st.valid_stream_id("s-../x") and not $st.valid_stream_id(nil))
-check("facts count lines", deep_eq($st.facts("abc\n", " M a\n?? b\n", "", "3\n"), {present: true, head: "abc", dirty: 2, unpushed: 0, behind_base: 3}))
+check("facts count lines, ignored apart", deep_eq($st.facts("abc\n", " M a\n?? b\n!! c.local\n", "", "3\n"), {present: true, head: "abc", dirty: 2, ignored: 1, unpushed: 0, behind_base: 3}))
 check("only done with rc 0 is a good build", $st.build_ok("done", 0) and not $st.build_ok("done", 1) and not $st.build_ok("cancelled", nil))
 
 -- Journal.

@@ -31,11 +31,22 @@ $s=$st.pick($s,"s-a");check($s.streams.read_ticket!=nil and $s.streams.status_ti
 $ev=[{stream:"s-a",seq:1,kind:"created",branch:"ws/fix-tab-cells",base_sha:"3278d2edd6574c26",at:1796204568},{stream:"s-a",seq:2,kind:"build.started",op:"job-1",sha:"3278d2edd6574c26",build_kind:"fmt",at:1796204570}]
 $s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$s.streams.read_ticket,acting:false},reply_of(0,{events:$ev}))
 check($s.streams.seq==2 and len($s.streams.events)==2,"events read")
--- the next topic event in order is taken directly; a gap triggers a read
-$s=$st.topic($s,{stream:"s-a",seq:3,kind:"build.done",op:"job-1",state:"done",rc:0,ok:true,log:"/var/log/buildd/job-1.log",at:1796204600})
-check($s.streams.seq==3,"in-order topic appended")
-$s=$st.topic($s,{stream:"s-a",seq:9,kind:"closed",at:1796204700})
-check($s.streams.seq==3 and $s.streams.read_ticket!=nil,"gap reads from the log, not the topic")
+-- stream.updated is only a wake-up: its body is never shown, a read is
+$s=$st.topic($s,{stream:"s-a",seq:3,kind:"build.done",op:"job-1",state:"done",rc:0,ok:true,log:"/forged",at:1796204600})
+check($s.streams.seq==2 and $s.streams.read_ticket!=nil,"a topic reads from streamd and shows nothing of its own body")
+$t1=$s.streams.read_ticket
+-- a second wake-up while that read is out is kept, not lost
+$s=$st.topic($s,{stream:"s-a",seq:4,kind:"closed",at:1796204700})
+check($s.streams.read_again==true and $s.streams.read_ticket==$t1,"a wake-up during a read is remembered")
+$s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$t1,acting:false},reply_of(0,{events:[{stream:"s-a",seq:3,kind:"build.done",op:"job-1",state:"done",rc:0,ok:true,log:"/var/log/buildd/job-1.log",at:1796204600}],next:3,more:false}))
+check($s.streams.seq==3 and $s.streams.read_ticket!=nil and $s.streams.read_ticket!=$t1 and not $s.streams.read_again,"and read once the first read answers")
+-- more:true reads on
+$t2=$s.streams.read_ticket
+$s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$t2,acting:false},reply_of(0,{events:[],next:3,more:true}))
+check($s.streams.read_ticket!=nil and $s.streams.read_ticket!=$t2,"more means read again")
+$s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$s.streams.read_ticket,acting:false},reply_of(0,{events:[],next:3,more:false}))
+check($s.streams.read_ticket==nil,"and stops when streamd has no more")
+check($st.badge({state:"closing",build:nil})=="closing","a closing stream says so")
 -- another stream's event only refreshes the list
 $before=$s.streams.seq;$s=$st.topic($s,{stream:"s-b",seq:1,kind:"x"});check($s.streams.seq==$before,"other stream ignored")
 -- projection

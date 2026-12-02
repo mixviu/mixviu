@@ -37,9 +37,13 @@ $j = require("lib/journal.mix")
 $CONF = $st.check_conf(load_data(env("MIX_STREAMD_CONF", mix_path("etc", "stream.conf.mix"))))
 $DB = $j.open(env("MIX_STREAMD_DB", mix_path("var", "streamd/streams.db")))
 for each $sql in [
-  "CREATE TABLE IF NOT EXISTS streams (id TEXT PRIMARY KEY, repo TEXT NOT NULL, title TEXT NOT NULL, slug TEXT NOT NULL, branch TEXT NOT NULL, path TEXT NOT NULL, base TEXT NOT NULL, base_sha TEXT NOT NULL, session TEXT, state TEXT NOT NULL, created REAL NOT NULL, closed REAL)",
-  "CREATE UNIQUE INDEX IF NOT EXISTS streams_open_path ON streams(path) WHERE state = 'open'",
-  "CREATE TABLE IF NOT EXISTS builds (op TEXT PRIMARY KEY, stream TEXT NOT NULL, sha TEXT NOT NULL, kind TEXT NOT NULL, command TEXT NOT NULL, submitted REAL NOT NULL, ended REAL, state TEXT, rc INTEGER, log TEXT)",
+  -- state: creating (worktree being made) | open | closing (waiting for its
+  -- agent to stop) | closed. close_force is the force a close was asked with.
+  "CREATE TABLE IF NOT EXISTS streams (id TEXT PRIMARY KEY, repo TEXT NOT NULL, title TEXT NOT NULL, slug TEXT NOT NULL, branch TEXT NOT NULL, path TEXT NOT NULL, base TEXT NOT NULL, base_sha TEXT, session TEXT, state TEXT NOT NULL, created REAL NOT NULL, closed REAL, close_force INTEGER)",
+  "CREATE UNIQUE INDEX IF NOT EXISTS streams_live_path ON streams(path) WHERE state != 'closed'",
+  -- One row per (op, stream): buildd joins identical jobs, so two streams
+  -- can share an op, and each gets its own end.
+  "CREATE TABLE IF NOT EXISTS builds (op TEXT NOT NULL, stream TEXT NOT NULL, sha TEXT NOT NULL, kind TEXT NOT NULL, command TEXT NOT NULL, submitted REAL NOT NULL, ended REAL, state TEXT, rc INTEGER, log TEXT, PRIMARY KEY (op, stream))",
   "CREATE INDEX IF NOT EXISTS builds_stream ON builds(stream, submitted)"]
   sqlexec($DB, $sql)
 end
@@ -119,9 +123,9 @@ end
 
 -- What the worktree holds now; {present: false} when it is gone.
 fn facts($r)
-  if $r.state != "open" or not is_dir($r.path) then return {present: false} end
+  if $r.state == "closed" or not is_dir($r.path) then return {present: false} end
   $repo = $CONF.repos[$r.repo]
-  return $st.facts(git_must($r.path, ["rev-parse", "HEAD"]), git_must($r.path, ["status", "--porcelain"]),
+  return $st.facts(git_must($r.path, ["rev-parse", "HEAD"]), git_must($r.path, ["status", "--porcelain", "--ignored"]),
     git_must($r.path, ["rev-list", "HEAD", "--not", "--remotes=" .. $repo.remote]),
     git_must($r.path, ["rev-list", "--count", "HEAD.." .. $r.base]))
 end
@@ -166,10 +170,14 @@ on stream.new desc "new stream {repo?, title, base?, id?}: worktree <prefix><slu
   catch $m, $err
     return fail($err.code, $m)
   end
-  if len(sqlexec($DB, "SELECT id FROM streams WHERE path = ? AND state = 'open'", [$n.path])) > 0 then return fail("USAGE", "an open stream already uses " .. $n.path) end
+  if len(sqlexec($DB, "SELECT id FROM streams WHERE path = ? AND state != 'closed'", [$n.path])) > 0 then return fail("USAGE", "a live stream already uses " .. $n.path) end
   if exists($n.path) then return fail("USAGE", $n.path .. " already exists; streamd only creates fresh paths") end
   $repo = $CONF.repos[$n.repo]
   $id = $st.mint_id()
+  -- The row comes first, as creating: a crash after git made the worktree
+  -- leaves a row that owns it, which recover_creating() finishes or drops.
+  sqlexec($DB, "INSERT INTO streams (id, repo, title, slug, branch, path, base, state, created) VALUES (?, ?, ?, ?, ?, ?, ?, 'creating', ?)",
+    [$id, $n.repo, $n.title, $n.slug, $n.branch, $n.path, $n.base, time()])
   try
     $remote_prefix = $repo.remote .. "/"
     if starts_with($n.base, $remote_prefix) then git_must($repo.path, ["fetch", "--quiet", $repo.remote, strip_prefix($n.base, $remote_prefix)]) end
@@ -177,17 +185,18 @@ on stream.new desc "new stream {repo?, title, base?, id?}: worktree <prefix><slu
     -- The lock reason names the owner: only streamd unlocks and removes it.
     git_must($repo.path, ["worktree", "add", "--lock", "--reason", "streamd " .. $id, "-b", $n.branch, $n.path, $base_sha])
   catch $m, $err
+    sqlexec($DB, "DELETE FROM streams WHERE id = ?", [$id])
     return fail("GIT_FAILED", $m)
   end
-  sqlexec($DB, "INSERT INTO streams (id, repo, title, slug, branch, path, base, base_sha, state, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
-    [$id, $n.repo, $n.title, $n.slug, $n.branch, $n.path, $n.base, $base_sha, time()])
+  sqlexec($DB, "UPDATE streams SET state = 'open', base_sha = ? WHERE id = ?", [$base_sha, $id])
   note($id, "created", {repo: $n.repo, title: $n.title, branch: $n.branch, path: $n.path, base_sha: $base_sha})
   answer(0, {stream: $id, branch: $n.branch, path: $n.path, base_sha: $base_sha})
 end
 
-on stream.status desc "a stream {stream}: its row, worktree facts (head, dirty, unpushed, behind_base), last build, running builds"
+on stream.status desc "a stream {stream}: its row, worktree facts (head, dirty, ignored, unpushed, behind_base), last build, running builds"
   $r = row(body().stream)
   if $r == nil then return reply(14, {error_code: "UNKNOWN_STREAM", message: "no such stream"}) end
+  reconcile($r.id)
   try
     $f = facts($r)
   catch $m
@@ -200,7 +209,7 @@ on stream.agent desc "start the stream's agent session {stream, agent?, id?}: cw
   if not begin("stream.agent", to_string(body().stream)) then return nil end
   $r = row(body().stream)
   if $r == nil then return fail("UNKNOWN_STREAM", "no such stream") end
-  if $r.state != "open" then return fail("CLOSED", "the stream is closed") end
+  if $r.state != "open" then return fail("CLOSED", "the stream is " .. $r.state) end
   try
     $live = live_session($r)
   catch $m, $err
@@ -223,6 +232,7 @@ on stream.prompt desc "prompt the stream's agent session {stream, content, id?};
   if not begin("stream.prompt", to_string(body().stream)) then return nil end
   $r = row(body().stream)
   if $r == nil then return fail("UNKNOWN_STREAM", "no such stream") end
+  if $r.state != "open" then return fail("CLOSED", "the stream is " .. $r.state) end
   if $r.session == nil then return fail("NO_SESSION", "start one with stream.agent") end
   $a = body()
   send $AGENT "agent.session.prompt" body={session: $r.session, content: $a.content, id: if $a.id != nil then "stream-" .. $r.id .. "-" .. $a.id else nil end} timeout=30
@@ -232,11 +242,28 @@ on stream.prompt desc "prompt the stream's agent session {stream, content, id?};
   answer(0, {stream: $r.id, session: $r.session, turn: $turn})
 end
 
--- A turn's end (and an agent's) wakes its stream.
+-- Whether agentd itself published this event: the broker attributes it to
+-- the local agent service.
+fn from_agent($headers)
+  return type($headers) == "map" and ($headers.broker_peer ?? "") == "" and $headers.broker_service == $AGENT
+end
+
+-- A turn's end wakes its stream. An unattributed stop is only a hint: it is
+-- recorded once agentd's own log shows that stop at that seq.
+fn stop_confirmed($e)
+  if type($e.seq) != "number" or $e.seq < 1 then return false end
+  send $AGENT "agent.session.read" body={session: $e.session, since: $e.seq - 1, limit: 1} timeout=10
+  if $rc != 0 or type($result) != "map" then return false end
+  return any($result.events ?? [], fn($x) = $x.seq == $e.seq and $x.kind == "stop")
+end
+
 on agent.session.updated
   $e = body()
   if $e.kind != "stop" then return nil end
-  for each $r in sqlexec($DB, "SELECT id FROM streams WHERE session = ?", [to_string($e.session)])
+  $rows = sqlexec($DB, "SELECT id FROM streams WHERE session = ?", [to_string($e.session)])
+  if len($rows) == 0 then return nil end
+  if not from_agent($event.headers) and not stop_confirmed($e) then return nil end
+  for each $r in $rows
     note($r.id, "turn.done", {session: $e.session, turn: $e.turn, stop: $e.stop})
   end
 end
@@ -245,8 +272,7 @@ end
 -- other copy only prompts the liveness check, which asks agentd itself.
 on agent.session.ended
   $e = body()
-  $h = $event.headers
-  $trusted = type($h) == "map" and ($h.broker_peer ?? "") == "" and $h.broker_service == $AGENT
+  $trusted = from_agent($event.headers)
   for each $r in sqlexec($DB, "SELECT * FROM streams WHERE session = ?", [to_string($e.session)])
     if $trusted then
       sqlexec($DB, "UPDATE streams SET session = NULL WHERE id = ?", [$r.id])
@@ -258,6 +284,8 @@ on agent.session.ended
         eprint("streamd: " .. $r.id .. ": could not check session " .. to_string($e.session) .. ": " .. $m)
       end
     end
+    -- A close that was waiting for this agent to stop can go on now.
+    finish_close(row($r.id))
   end
 end
 
@@ -266,7 +294,7 @@ on stream.build desc "build the stream's HEAD on the farm {stream, command, kind
   $a = body()
   $r = row($a.stream)
   if $r == nil then return fail("UNKNOWN_STREAM", "no such stream") end
-  if $r.state != "open" then return fail("CLOSED", "the stream is closed") end
+  if $r.state != "open" then return fail("CLOSED", "the stream is " .. $r.state) end
   try
     $b = $st.check_build($a)
     $f = facts($r)
@@ -289,19 +317,17 @@ on stream.build desc "build the stream's HEAD on the farm {stream, command, kind
   $op = $result.job
   $position = $result.position
   $joined = $result.joined == true
-  if len(sqlexec($DB, "SELECT op FROM builds WHERE op = ?", [$op])) == 0 then
-    sqlexec($DB, "INSERT INTO builds (op, stream, sha, kind, command, submitted) VALUES (?, ?, ?, ?, ?, ?)", [$op, $r.id, $f.head, $b.kind, json_encode($b.command), time()])
-  end
+  sqlexec($DB, "INSERT OR IGNORE INTO builds (op, stream, sha, kind, command, submitted) VALUES (?, ?, ?, ?, ?, ?)", [$op, $r.id, $f.head, $b.kind, json_encode($b.command), time()])
   note($r.id, "build.started", {op: $op, sha: $f.head, build_kind: $b.kind, joined: $joined})
   answer(0, {stream: $r.id, op: $op, sha: $f.head, position: $position})
 end
 
--- A build's end, once per op. The terminal outcome is the stream's history.
+-- A build's end, once per (op, stream). The terminal outcome is history.
 fn build_ended($op, $state, $rc, $log)
-  $rows = sqlexec($DB, "SELECT stream FROM builds WHERE op = ? AND ended IS NULL", [$op])
-  if len($rows) == 0 then return nil end
-  sqlexec($DB, "UPDATE builds SET ended = ?, state = ?, rc = ?, log = ? WHERE op = ?", [time(), $state, $rc, $log, $op])
-  note($rows[0].stream, "build.done", {op: $op, state: $state, rc: $rc, log: $log, ok: $st.build_ok($state, $rc)})
+  for each $b in sqlexec($DB, "SELECT stream FROM builds WHERE op = ? AND ended IS NULL", [$op])
+    sqlexec($DB, "UPDATE builds SET ended = ?, state = ?, rc = ?, log = ? WHERE op = ? AND stream = ?", [time(), $state, $rc, $log, $op, $b.stream])
+    note($b.stream, "build.done", {op: $op, state: $state, rc: $rc, log: $log, ok: $st.build_ok($state, $rc)})
+  end
 end
 
 -- Only buildd says how a build ended. A publication the broker attributes
@@ -325,10 +351,44 @@ on buildd.op.done
   if from_buildd($event.headers) then build_ended($e.op, $e.state, $e.rc, $e.log) else settle_from_buildd($e.op) end
 end
 
--- Builds that ended while streamd was down: ask buildd once at start.
-fn catch_up()
-  for each $b in sqlexec($DB, "SELECT op FROM builds WHERE ended IS NULL", [])
+-- Ask buildd about every build still open: at start, and again whenever a
+-- stream with one is looked at or closed, so an op.done missed while
+-- buildd or streamd was away is never permanent.
+fn reconcile($stream)
+  $rows = if $stream == nil then sqlexec($DB, "SELECT DISTINCT op FROM builds WHERE ended IS NULL", [])
+    else sqlexec($DB, "SELECT op FROM builds WHERE ended IS NULL AND stream = ?", [$stream]) end
+  for each $b in $rows
     settle_from_buildd($b.op)
+  end
+end
+
+-- A row left creating by a crash: keep it if git has its locked worktree,
+-- else drop it (git made nothing, or a failed add cleaned up after itself).
+fn recover_creating()
+  for each $r in sqlexec($DB, "SELECT * FROM streams WHERE state = 'creating'", [])
+    $repo = $CONF.repos[$r.repo]
+    $list = git($repo.path, ["worktree", "list", "--porcelain"])
+    if $repo != nil and $list.ok and contains($list.stdout, "worktree " .. $r.path .. "\n") and contains($list.stdout, "locked streamd " .. $r.id) then
+      $sha = trim(git($r.path, ["rev-parse", "HEAD"]).stdout)
+      sqlexec($DB, "UPDATE streams SET state = 'open', base_sha = ? WHERE id = ?", [$sha, $r.id])
+      note($r.id, "created", {repo: $r.repo, title: $r.title, branch: $r.branch, path: $r.path, base_sha: $sha, recovered: true})
+    else
+      sqlexec($DB, "DELETE FROM streams WHERE id = ?", [$r.id])
+    end
+  end
+end
+
+-- At start: builds that ended meanwhile, half-made streams, and closes that
+-- were waiting for an agent to stop.
+fn catch_up()
+  reconcile(nil)
+  recover_creating()
+  for each $r in sqlexec($DB, "SELECT * FROM streams WHERE state = 'closing'", [])
+    try
+      if live_session($r) == nil then finish_close(row($r.id)) end
+    catch $m
+      eprint("streamd: " .. $r.id .. ": closing, but agentd could not be asked: " .. $m)
+    end
   end
 end
 
@@ -336,33 +396,85 @@ on bus.connected
   catch_up()
 end
 
-on stream.close desc "close a stream {stream, force?, id?}: ends its agent session, removes the worktree, keeps the branch; refuses unpushed commits, and dirty files unless force"
+-- Why removing the worktree now would lose work, or nil. Never delete work
+-- that exists nowhere else (t3code's cleanup rule): force covers
+-- uncommitted and ignored files, never unpushed commits. (git worktree
+-- remove deletes ignored files too, so they count.)
+fn removal_blocker($f, $force)
+  if not $f.present then return nil end
+  if $f.unpushed > 0 then return {code: "UNPUSHED", message: to_string($f.unpushed) .. " commit(s) exist only in this worktree; push or merge them first"} end
+  if ($f.dirty > 0 or $f.ignored > 0) and not $force then
+    return {code: "DIRTY", message: to_string($f.dirty) .. " uncommitted and " .. to_string($f.ignored) .. " ignored path(s) would be deleted; commit them or pass force"}
+  end
+  return nil
+end
+
+fn reopen($r, $code, $message)
+  sqlexec($DB, "UPDATE streams SET state = 'open', close_force = NULL WHERE id = ?", [$r.id])
+  note($r.id, "close.refused", {error_code: $code, message: $message})
+  return {code: $code, message: $message}
+end
+
+-- Remove a closing stream's worktree, once no agent can still write to it.
+-- The facts are read again here, right before removal: the agent may have
+-- committed after the close was asked for. Refused, the stream reopens
+-- (close.refused). Returns nil when closed, else {code, message}.
+fn finish_close($r)
+  if $r == nil or $r.state != "closing" then return nil end
+  try
+    $f = facts($r)
+  catch $m
+    return reopen($r, "GIT_FAILED", $m)
+  end
+  $why = removal_blocker($f, $r.close_force == 1)
+  if $why != nil then return reopen($r, $why.code, $why.message) end
+  $repo = $CONF.repos[$r.repo]
+  if $f.present then
+    git($repo.path, ["worktree", "unlock", $r.path])
+    $rm = git($repo.path, concat(["worktree", "remove"], if $r.close_force == 1 then ["--force", $r.path] else [$r.path] end))
+    if not $rm.ok then return reopen($r, "GIT_FAILED", "worktree remove: " .. trim($rm.stderr)) end
+  end
+  sqlexec($DB, "UPDATE streams SET state = 'closed', closed = ?, session = NULL, close_force = NULL WHERE id = ?", [time(), $r.id])
+  note($r.id, "closed", {branch: $r.branch})
+  return nil
+end
+
+on stream.close desc "close a stream {stream, force?, id?}: stops its agent, then removes the worktree and keeps the branch. Refuses unpushed commits, and uncommitted or ignored files unless force. Answers closed, or closing while the agent stops (closed or close.refused follows on stream.updated)"
   if not begin("stream.close", to_string(body().stream)) then return nil end
   $a = body()
   $r = row($a.stream)
   if $r == nil then return fail("UNKNOWN_STREAM", "no such stream") end
   if $r.state != "open" then return answer(0, {stream: $r.id, state: $r.state, branch: $r.branch}) end
-  if len(running_builds($r.id)) > 0 then return fail("BUSY", "a build is still running") end
+  reconcile($r.id)
+  if len(running_builds($r.id)) > 0 then return fail("BUSY", "a build is still running (or buildd could not say how it ended)") end
   try
     $f = facts($r)
   catch $m
     return fail("GIT_FAILED", $m)
   end
-  -- Never delete work that exists nowhere else (t3code's cleanup rule):
-  -- force covers uncommitted files only, never unpushed commits.
-  if $f.present then
-    if $f.unpushed > 0 then return fail("UNPUSHED", to_string($f.unpushed) .. " commit(s) exist only in this worktree; push or merge them first") end
-    if $f.dirty > 0 and $a.force != true then return fail("DIRTY", to_string($f.dirty) .. " uncommitted path(s); commit them or pass force") end
+  $why = removal_blocker($f, $a.force == true)
+  if $why != nil then return fail($why.code, $why.message) end
+  -- No removal while an agent may still write here: a live agent is asked
+  -- to stop, and removal waits for agentd to say it ended. When agentd
+  -- cannot be asked, the close cannot be made safe, so it is refused.
+  try
+    $live = live_session($r)
+  catch $m
+    return fail("UNAVAILABLE", "cannot confirm the agent has stopped: " .. $m)
   end
-  if $r.session != nil then send $AGENT "agent.session.close" body={session: $r.session} timeout=15 end
-  $repo = $CONF.repos[$r.repo]
-  if $f.present then
-    git($repo.path, ["worktree", "unlock", $r.path])
-    $rm = git($repo.path, concat(["worktree", "remove"], if $a.force == true then ["--force", $r.path] else [$r.path] end))
-    if not $rm.ok then return fail("GIT_FAILED", "worktree remove: " .. trim($rm.stderr)) end
+  sqlexec($DB, "UPDATE streams SET state = 'closing', close_force = ? WHERE id = ?", [if $a.force == true then 1 else 0 end, $r.id])
+  if $live != nil then
+    send $AGENT "agent.session.close" body={session: $live} timeout=15
+    if $rc != 0 then
+      $refused = to_string($result)
+      sqlexec($DB, "UPDATE streams SET state = 'open', close_force = NULL WHERE id = ?", [$r.id])
+      return fail("UNAVAILABLE", $AGENT .. " refused agent.session.close: " .. $refused)
+    end
+    note($r.id, "closing", {session: $live})
+    return answer(0, {stream: $r.id, state: "closing", branch: $r.branch})
   end
-  sqlexec($DB, "UPDATE streams SET state = 'closed', closed = ?, session = NULL WHERE id = ?", [time(), $r.id])
-  note($r.id, "closed", {branch: $r.branch})
+  $done = finish_close(row($r.id))
+  if $done != nil then return fail($done.code, $done.message) end
   answer(0, {stream: $r.id, state: "closed", branch: $r.branch})
 end
 

@@ -5,7 +5,7 @@
 $work=require("work.mix");$counter=require("counter.mix")
 fn svc() return "stream" end
 fn initial()
-  return {available:nil,error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,next_ticket:0,new_title:"",draft:"",build_command:"cargo check"}
+  return {available:nil,error:nil,rows:[],list_ticket:nil,list_again:false,selected:nil,events:[],seq:0,read_ticket:nil,status:nil,status_ticket:nil,read_again:false,next_ticket:0,new_title:"",draft:"",build_command:"cargo check"}
 end
 fn enqueue($s,$command,$body,$reply,$acting)
   $s.streams.next_ticket=$s.streams.next_ticket+1;$ticket=$s.streams.next_ticket
@@ -25,13 +25,14 @@ fn read_events($s)
 end
 fn pick($s,$id)
   if $s.streams.selected==$id then return read_events($s) end
-  $s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.draft=""
+  $s.streams.selected=$id;$s.streams.events=[];$s.streams.seq=0;$s.streams.status=nil;$s.streams.read_ticket=nil;$s.streams.read_again=false;$s.streams.draft=""
   return read_events($s)
 end
 fn row($s,$id) $m=filter($s.streams.rows,fn($r)=$r.id==$id);return if len($m)>0 then $m[0] else nil end end
 -- The one word a stream row shows: what needs attention first.
 fn badge($r)
   if $r.state=="closed" then return "closed" end
+  if $r.state=="closing" then return "closing" end
   $b=$r.build
   if $b!=nil and $b.ended==nil then return "building" end
   if $b!=nil and $b.state=="done" and $b.rc==0 then return "green" end
@@ -97,6 +98,11 @@ fn received($s,$task,$d)
     for $e in $data.events ?? []
       if $e.seq>$s.streams.seq then $s.streams.events=push($s.streams.events,$e);$s.streams.seq=$e.seq end
     end
+    -- Read on while streamd has more, or a wake-up came in meanwhile.
+    if $data.more==true or $s.streams.read_again then
+      $s.streams.read_again=false
+      return read_events($s)
+    end
     return $s
   elif $task.command==svc()..".status" then
     if $task.ticket!=$s.streams.status_ticket then return $s end
@@ -106,17 +112,15 @@ fn received($s,$task,$d)
   end
   return $s
 end
--- stream.updated is the stream's own event: refresh the list (badges) and,
--- for the selected stream, take the event in order or read the gap.
+-- stream.updated is only a wake-up: nothing in its body is shown. The list
+-- (badges) and the selected stream's events are read from streamd, which
+-- is the only one that says what happened. A wake-up during a read is kept
+-- and read once that read answers.
 fn topic($s,$body)
   if type($body)!="map" or type($body.stream)!="string" then return $s end
   $s=refresh($s)
   if $s.streams.selected!=$body.stream then return $s end
-  if $body.seq==$s.streams.seq+1 and $s.streams.read_ticket==nil then
-    $s.streams.events=push($s.streams.events,$body);$s.streams.seq=$body.seq
-    $r=enqueue($s,"status",{stream:$body.stream},nil,false);$s=$r.state;$s.streams.status_ticket=$r.ticket
-    return $work.launch($s)
-  end
+  if $s.streams.read_ticket!=nil then $s.streams.read_again=true;return $s end
   return read_events($s)
 end
 -- Bus surface: workshop.streams[.select|.refresh|.new|.agent|.prompt|.build|.close].

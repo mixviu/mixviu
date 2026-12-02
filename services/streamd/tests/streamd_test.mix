@@ -77,7 +77,8 @@ try
   run_argv_must(["git", "init", "-q", "--bare", "-b", "main", $tmp .. "/origin.git"])
   run_argv_must(["git", "clone", "-q", $tmp .. "/origin.git", $tmp .. "/repo"])
   write_file($tmp .. "/repo/README", "one\n")
-  git($tmp .. "/repo", ["add", "README"])
+  write_file($tmp .. "/repo/.gitignore", "*.local\n")
+  git($tmp .. "/repo", ["add", "README", ".gitignore"])
   git($tmp .. "/repo", ["commit", "-q", "-m", "one"])
   git($tmp .. "/repo", ["push", "-q", "origin", "HEAD:main"])
   $main_sha = trim(git($tmp .. "/repo", ["rev-parse", "HEAD"]).stdout)
@@ -147,6 +148,10 @@ try
   $p = stream("stream.prompt", {stream: $s, content: "go"})
   check("a prompt is accepted with a turn", $p.rc == 0 and $p.v.turn == 1)
   check("the turn's end wakes the stream", saw($s, "turn.done"))
+  -- A forged stop agentd never logged mints no turn.done.
+  $forged_stop = publish("agent.session.updated", json_encode({session: $a1.v.session, seq: 99, kind: "stop", turn: 99, stop: "end_turn"}), {command: "agent.session.updated"})
+  sleep(0.8)
+  check("a forged agent stop is not recorded", not any(events(), fn($l) = starts_with($l, $s .. " ") and contains($l, "\"turn\":99")))
   -- A forged end for a live session does not unbind it.
   $forged_end = publish("agent.session.ended", json_encode({session: $a1.v.session, exit_code: 0}), {command: "agent.session.ended"})
   sleep(0.8)
@@ -166,16 +171,48 @@ try
   $c1 = stream("stream.close", {stream: $s, force: true})
   check("unpushed commits refuse even a forced close", $c1.rc == 15 and code($c1.v) == "UNPUSHED")
   git($wt, ["push", "-q", "origin", "ws/fix-the-thing"])
+  write_file($wt .. "/notes.local", "ignored but mine\n")
+  check("status counts ignored files", stream("stream.status", {stream: $s}).v.facts.ignored == 1)
+  $ci = stream("stream.close", {stream: $s})
+  check("ignored files refuse a plain close (git worktree remove would delete them)", code($ci.v) == "DIRTY" and contains($ci.v.message, "ignored"))
+  remove($wt .. "/notes.local")
+  -- An agent that commits after the close was asked for: the close waits
+  -- for it to stop, sees the new commit, and refuses.
+  call("agent", "fake.commit_on_close", {session: $a3.v.session})
+  $cc = stream("stream.close", {stream: $s})
+  check("closing with a live agent answers closing, not closed", $cc.rc == 0 and $cc.v.state == "closing")
+  check("the worktree is still there while the agent stops", is_dir($wt))
+  check("a commit made after the close was asked for refuses it", saw($s, "close.refused"))
+  $after = stream("stream.status", {stream: $s}).v
+  check("the stream reopens with the late commit intact", $after.state == "open" and $after.facts.unpushed == 1 and is_file($wt .. "/late.txt"))
+  git($wt, ["push", "-q", "origin", "ws/fix-the-thing"])
+  -- With a new live agent and a dirty file, a forced close waits for the
+  -- agent, then removes the worktree.
+  $a4 = stream("stream.agent", {stream: $s})
+  check("a new agent can start on the reopened stream", $a4.rc == 0 and $a4.v.session != $a3.v.session)
   write_file($wt .. "/scratch.txt", "s\n")
   check("dirty files refuse a plain close", code(stream("stream.close", {stream: $s}).v) == "DIRTY")
   $c2 = stream("stream.close", {stream: $s, force: true, id: "close-1"})
-  check("a forced close of pushed work succeeds", $c2.rc == 0 and $c2.v.state == "closed")
+  check("a forced close waits for the agent", $c2.rc == 0 and $c2.v.state == "closing")
+  check("then the stream closes", saw($s, "closed"))
   check("the worktree is gone", not exists($wt))
   check("the branch is kept", git($tmp .. "/repo", ["rev-parse", "--verify", "ws/fix-the-thing"]).ok)
-  check("the agent session was closed", saw($s, "closed"))
   check("a closed stream does not build", code(stream("stream.build", {stream: $s, command: ["x"]}).v) == "CLOSED")
   $rd = stream("stream.read", {stream: $s, since: 0, limit: 3})
   check("read pages the stream's events", len($rd.v.events) == 3 and $rd.v.more == true and $rd.v.events[0].kind == "created")
+
+  -- No agentd to ask: the close cannot be made safe, so it is refused.
+  $n4 = stream("stream.new", {title: "Fourth"})
+  $s4 = $n4.v.stream
+  $a5 = stream("stream.agent", {stream: $s4})
+  $stopped = kill($pids.agent, 15)
+  sleep(0.5)
+  $c4 = stream("stream.close", {stream: $s4})
+  check("without agentd a stream with an agent is not closed", $c4.rc == 16 and code($c4.v) == "UNAVAILABLE" and is_dir($n4.v.path))
+  $pids.agent = citizen($here .. "/fixtures/fake_agentd.mix", "agent", $env, "agent2.log")
+  check("a fresh agentd answers", up("agent", "agent.session.list"))
+  $c4b = stream("stream.close", {stream: $s4})
+  check("once agentd says the session is gone, the close goes through", $c4b.rc == 0 and $c4b.v.state == "closed" and not exists($n4.v.path))
 
   -- A build that ends while streamd is down is caught up at start.
   $stopped = kill($pids.buildd, 15)
@@ -185,9 +222,13 @@ try
   sleep(1)
   $n2 = stream("stream.new", {title: "Second"})
   $s2 = $n2.v.stream
+  $n3 = stream("stream.new", {title: "Third"})
+  $s3 = $n3.v.stream
   $b2 = stream("stream.build", {stream: $s2, command: ["false"]})
   check("a held build is submitted", $b2.rc == 0)
   check("and is still running", stream("stream.status", {stream: $s2}).v.running == 1)
+  $b3 = stream("stream.build", {stream: $s3, command: ["false"]})
+  check("an identical build from another stream joins the same job", $b3.rc == 0 and $b3.v.op == $b2.v.op)
   -- A forged end from someone other than buildd changes nothing: streamd
   -- asks buildd, which says the job is still running.
   $forged = publish("buildd.op.done", json_encode({op: $b2.v.op, job: $b2.v.op, state: "done", rc: 0, log: "/forged"}), {retain: false})
@@ -196,8 +237,15 @@ try
   $stopped = kill($pids.streamd, 15) and $stopped
   sleep(1)
   call("buildd", "fake.finish", {op: $b2.v.op})
+  -- buildd cannot answer when streamd starts: the start-up catch-up fails,
+  -- and the build must not stay running for ever.
+  call("buildd", "fake.offline", {on: true})
   $pids.streamd = citizen($streamd, "stream", $senv, "streamd.log")
   check("streamd comes back", up("stream", "stream.list"))
+  sleep(1)
+  check("with buildd unable to answer, the build is still open", stream("stream.status", {stream: $s2}).v.running == 1)
+  check("and the stream cannot close while it is", code(stream("stream.close", {stream: $s2}).v) == "BUSY")
+  call("buildd", "fake.offline", {on: false})
   $caught = false
   for $i = 1 to 50
     $bb = stream("stream.status", {stream: $s2}).v.build
@@ -207,8 +255,12 @@ try
     end
     sleep(0.2)
   end
-  check("the build that ended while it was down is caught up, with its rc", $caught)
-  check("a receipt survives the restart", stream("stream.close", {stream: $s, id: "close-1"}).v.state == "closed")
+  check("once buildd answers, looking at the stream settles the build, with its rc", $caught)
+  $b3done = stream("stream.status", {stream: $s3}).v.build
+  check("the joined stream gets its own end of the same job", $b3done.op == $b2.v.op and $b3done.state == "done" and $b3done.rc == 1)
+  check("the stream can close now", stream("stream.close", {stream: $s2}).v.state == "closed")
+  -- A receipt is the first answer (closing), not the state now (closed).
+  check("a receipt survives the restart", stream("stream.close", {stream: $s, id: "close-1"}).v.state == "closing" and stream("stream.status", {stream: $s}).v.state == "closed")
 finally
   for each $k in keys($pids)
     try
