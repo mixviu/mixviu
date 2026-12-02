@@ -163,16 +163,20 @@ end
 -- Local one-shot tasks release the writer while waiting. Retry only the
 -- failed availability requests, at 1, 2, 4 .. 64 seconds, then retain a flag.
 -- No idle task remains once the work succeeds or the budget is exhausted.
+fn boot_waiting($s)
+  if not $s.upgrade_boot then return false end
+  for $name in keys($s.scenes)
+    $e = $s.scenes[$name]
+    if $e.pid != nil and $e.converged != true then return true end
+  end
+  return false
+end
+
 fn schedule_upgrade($s, $immediate = false)
   -- Boot staging runs interpreter check/lint and host validation too. Its
   -- task completion holds the serial writer. Let newly launched children
-  -- finish their handshakes first; the final ready event re-arms this work.
-  if $s.upgrade_boot then
-    for $name in keys($s.scenes)
-      $e = $s.scenes[$name]
-      if $e.pid != nil and $e.status == "starting" and not $e.ready then return $s end
-    end
-  end
+  -- confirm their handshakes first; the final confirmation/model re-arms it.
+  if boot_waiting($s) then return $s end
   $s = $loader.prune_upgrades($s)
   $pending = $loader.upgrade_pending($s)
   if (len($pending) == 0 and not $s.upgrade_boot) or $s.upgrade_armed then return $s end
@@ -216,6 +220,9 @@ on scenes.upgrade.retry
   if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq or not $state.upgrade_armed then return end
   if $upgrade_flight.active then $upgrade_flight.rerun = true; return end
   $state.upgrade_armed = false
+  -- A backoff restart can launch a child after this task was armed.
+  -- Recheck at completion; confirmation/model/exit will re-arm the work.
+  if boot_waiting($state) then return end
   if not $state.upgrade_boot and not $state.host_live then return end
   $upgrade_flight.active = true
   $seq = $state.upgrade_seq
@@ -552,9 +559,17 @@ on scenes.ready desc "Behaviour ready {name,generation}; reply requests complete
   $state = panel_progress($state)
 end
 
+on scenes.confirm desc "Child received a successful ready reply {name,generation}; also valid for idle model-less scenes"
+  $state = $loader.request($state, "confirm", $event.args ?? {})
+  reply($state.rc, json_encode($state.response))
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
+  $state = panel_progress($state)
+end
+
 on scenes.model desc "Publish complete runtime model {name,generation,value}; reject stale generations"
   $state = $loader.request($state, "model", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   $state = panel_progress($state)
 end
 
