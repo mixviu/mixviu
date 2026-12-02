@@ -142,8 +142,12 @@ pub(super) fn install(
                     }
                     connected = client.is_connected();
                     if !connected {
-                        ctx.data_mut(|d| d.insert_temp(key, false));
-                        ctx.request_repaint_of(viewport);
+                        let changed = ctx.data_mut(|d| {
+                            let changed = d.get_temp::<bool>(key) == Some(true);
+                            d.insert_temp(key, false);
+                            changed
+                        });
+                        if changed { ctx.request_repaint_of(viewport); }
                     }
                     tokio::select! {
                         event = incoming.recv() => {
