@@ -1474,7 +1474,6 @@ fn draw_gold(
 
 /// A theme-native navigation outline. The caller owns hierarchy, expansion,
 /// cursor and selection; this draws only the rows the caller supplies.
-
 fn draw_outline(
     ui: &mut Ui,
     widget: &Widget,
@@ -1532,10 +1531,6 @@ fn draw_outline(
     ui.interact(rect, ui.scope_id().with((id, "outline")), Sense::hover())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "reusable outline traversal retains caller-owned rows and intents"
-)]
 fn outline_rows(
     ui: &mut Ui,
     widget: &Widget,

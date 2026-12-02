@@ -344,7 +344,7 @@ fn scene_authored_caption_groups_share_native_controls_and_retire_when_detached(
 #[allow(deprecated)]
 fn session_install_clears_the_stable_local_choice_latch() {
     let ctx = egui::Context::default();
-    let key = egui::Id::new("viu-local-choice");
+    let key = egui::Id::unique("viu-local-choice");
     let snapshot = serde_json::json!({"state":{"lost":false,"values":{"appearance.mode":"light"}}});
     for explicit in [false, true] {
         ctx.data_mut(|d| d.insert_temp(key, serde_json::json!({"mode":"dark"})));

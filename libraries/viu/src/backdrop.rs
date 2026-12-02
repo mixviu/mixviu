@@ -72,7 +72,7 @@ fn entry(ctx: &egui::Context, size: egui::Vec2, base: Color32, spec: &Value) -> 
         }
     }
     ctx.data_mut(|d| {
-        let id = egui::Id::new("viu-backdrop-builds");
+        let id = egui::Id::unique("viu-backdrop-builds");
         let n = d.get_temp::<usize>(id).unwrap_or(0);
         d.insert_temp(id, n + 1);
     });
@@ -105,7 +105,7 @@ mod tests {
         }
         let builds = || {
             ctx.data(|d| {
-                d.get_temp::<usize>(egui::Id::new("viu-backdrop-builds"))
+                d.get_temp::<usize>(egui::Id::unique("viu-backdrop-builds"))
                     .unwrap()
             })
         };

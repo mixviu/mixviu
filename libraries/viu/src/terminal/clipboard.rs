@@ -70,6 +70,7 @@ impl Clipboard {
 
     /// A clipboard whose requests go to `worker`, and the sender its
     /// answers come back on (tests).
+    #[cfg(test)]
     pub fn with_worker(
         worker: sctk::reexports::calloop::channel::Sender<Request>,
     ) -> (Self, Sender<Answer>) {

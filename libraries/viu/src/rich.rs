@@ -1407,7 +1407,8 @@ fn gold_dialog(
         if let Some(footer)=value["footer"].as_str(){ui.weak(footer);}
         if let Some(details)=value["details"].as_array(){
             ui.add_space(4.0);
-            for row in details {let mut text=egui::RichText::new(text(row,"text"));if row["strong"]==true{text=text.strong();}if row["weak"]==true{text=text.weak();}ui.label(text);}
+            for row in details {let mut text=egui::RichText::new(text(row,"text"));if row["strong"]==true{text=text.strong();}
+                if row["weak"]==true{text=text.weak();}ui.label(text);}
         }
         if let Some(rows)=value["grid"].as_array(){
             egui::ScrollArea::vertical().max_height(360.0).show(ui,|ui|{

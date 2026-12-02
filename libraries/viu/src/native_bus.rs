@@ -879,6 +879,18 @@ fn reply_parts(
     Ok((i32::from(rc), MixValue::String(message), reply))
 }
 
+pub fn activate_existing_commands(
+    service: &str,
+    commands: &[(&str, Value)],
+    url: &str,
+) -> Result<bool, String> {
+    let operations = commands
+        .iter()
+        .map(|(command, body)| json!({"command":command,"body":body}))
+        .collect::<Vec<_>>();
+    activate_existing_plan(service, &operations, url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1325,16 +1337,4 @@ mod tests {
             "test"
         );
     }
-}
-
-pub fn activate_existing_commands(
-    service: &str,
-    commands: &[(&str, Value)],
-    url: &str,
-) -> Result<bool, String> {
-    let operations = commands
-        .iter()
-        .map(|(command, body)| json!({"command":command,"body":body}))
-        .collect::<Vec<_>>();
-    activate_existing_plan(service, &operations, url)
 }

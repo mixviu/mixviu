@@ -6,7 +6,7 @@ use serde_json::Value;
 // Keep the choice latch keyed identically across install and overlay calls.
 #[allow(deprecated)]
 fn local_choice_key() -> egui::Id {
-    egui::Id::new("viu-local-choice")
+    egui::Id::unique("viu-local-choice")
 }
 pub fn session_theme(ctx: &egui::Context) -> toolkit::Theme {
     ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-session-theme")))
@@ -236,11 +236,13 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     Ok(())
 }
 pub fn apply(ctx: &egui::Context, description: &Value, accent: [u8; 3]) {
-    let mut style = egui::Style::default();
-    style.visuals = if description["mode"] == "light" {
-        egui::Visuals::light()
-    } else {
-        egui::Visuals::dark()
+    let mut style = egui::Style {
+        visuals: if description["mode"] == "light" {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        },
+        ..Default::default()
     };
     let body = description["body"]
         .as_f64()

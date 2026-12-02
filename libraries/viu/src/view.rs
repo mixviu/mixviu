@@ -45,6 +45,12 @@ pub struct Event {
     pub body: Value,
 }
 
+type MeasurementNodes = (
+    u64,
+    std::sync::Arc<BTreeMap<String, Node>>,
+    std::sync::Arc<PreparedLists>,
+);
+
 pub struct SceneView {
     motion: toolkit::scene_motion::SceneMotion,
     numbers: crate::numbers::Numbers,
@@ -60,11 +66,7 @@ pub struct SceneView {
     stretch_heights: BTreeMap<String, f32>,
     natural_heights: BTreeMap<String, f32>,
     measurement_hashes: BTreeMap<String, (Node, u64)>,
-    measurement_nodes: Option<(
-        u64,
-        std::sync::Arc<BTreeMap<String, Node>>,
-        std::sync::Arc<PreparedLists>,
-    )>,
+    measurement_nodes: Option<MeasurementNodes>,
     tree: ResolvedScene,
     bindings: scene::bindings::BindingSet,
     model_bytes: usize,
@@ -605,7 +607,7 @@ impl SceneView {
             hash.finish()
         });
         ui.ctx()
-            .data_mut(|d| d.insert_temp(egui::Id::new("scene-font-state"), font_state));
+            .data_mut(|d| d.insert_temp(egui::Id::unique("scene-font-state"), font_state));
         self.frame_palette = palette_key(ui);
         self.painted.begin();
         self.motion.begin(ui);
@@ -1854,6 +1856,10 @@ impl SceneView {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scene node renderers share one traversal signature"
+    )]
     fn child_rect(
         &mut self,
         ui: &mut egui::Ui,
@@ -1903,6 +1909,10 @@ impl SceneView {
 
     /// Native resizable navigation/detail panes. Applications provide every
     /// child and persist the returned fractions; this owns only layout.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scene node renderers share one traversal signature"
+    )]
     fn panes(
         &mut self,
         ui: &mut egui::Ui,
@@ -2107,6 +2117,10 @@ impl SceneView {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scene node renderers share one traversal signature"
+    )]
     fn split(
         &mut self,
         ui: &mut egui::Ui,
@@ -2225,6 +2239,10 @@ impl SceneView {
         ui.allocate_rect(area, Sense::hover());
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "scene node renderers share one traversal signature"
+    )]
     fn dock(
         &mut self,
         ui: &mut egui::Ui,
@@ -3243,7 +3261,7 @@ fn measurement_hash(id: &str, node: &Node, layout: bool) -> u64 {
     h.finish()
 }
 fn natural_size_key(node: &Node) -> egui::Id {
-    egui::Id::new(
+    egui::Id::unique(
         node.ports
             .get("__measure_key")
             .and_then(Value::as_u64)
@@ -3297,7 +3315,7 @@ impl<T> Default for MeasurementCache<T> {
 }
 fn measure_get<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id) -> Option<T> {
     ui.ctx().data_mut(|d| {
-        d.get_temp_mut_or_default::<MeasurementCache<T>>(egui::Id::new("scene-measurements"))
+        d.get_temp_mut_or_default::<MeasurementCache<T>>(egui::Id::unique("scene-measurements"))
             .values
             .get(&key)
             .cloned()
@@ -3306,7 +3324,7 @@ fn measure_get<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id) -
 fn measure_put<T: Clone + Send + Sync + 'static>(ui: &egui::Ui, key: egui::Id, value: T) {
     ui.ctx().data_mut(|d| {
         let cache =
-            d.get_temp_mut_or_default::<MeasurementCache<T>>(egui::Id::new("scene-measurements"));
+            d.get_temp_mut_or_default::<MeasurementCache<T>>(egui::Id::unique("scene-measurements"));
         if cache.values.len() >= 4096
             && !cache.values.contains_key(&key)
             && let Some(old) = cache.order.pop_front()
@@ -3430,7 +3448,7 @@ citizen: test
                     super::layout_height_key(ui, &nodes["a"], "root/a", 200., 2)
                 );
                 ui.ctx()
-                    .data_mut(|d| d.insert_temp(egui::Id::new("scene-font-state"), 123_u64));
+                    .data_mut(|d| d.insert_temp(egui::Id::unique("scene-font-state"), 123_u64));
                 assert_ne!(
                     key,
                     super::layout_height_key(ui, &nodes["a"], "root/a", 200., 1)
@@ -3521,10 +3539,10 @@ citizen: test
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for i in 0..8192 {
-                super::measure_put(ui, egui::Id::new(i), i as f32);
+                super::measure_put(ui, egui::Id::unique(i), i as f32);
             }
             let count = ctx.data_mut(|d| {
-                d.get_temp_mut_or_default::<super::MeasurementCache<f32>>(egui::Id::new(
+                d.get_temp_mut_or_default::<super::MeasurementCache<f32>>(egui::Id::unique(
                     "scene-measurements",
                 ))
                 .values
@@ -3875,7 +3893,7 @@ fn record_measurement_work() {
 }
 fn font_state_key(ui: &egui::Ui) -> u64 {
     ui.ctx()
-        .data(|d| d.get_temp::<u64>(egui::Id::new("scene-font-state")))
+        .data(|d| d.get_temp::<u64>(egui::Id::unique("scene-font-state")))
         .unwrap_or(0)
 }
 fn measurement_runs(node: &Node, first_line: bool, number: Option<&str>) -> Value {

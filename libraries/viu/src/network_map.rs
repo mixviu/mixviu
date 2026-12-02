@@ -436,7 +436,7 @@ pub fn draw(
         GeometryKey {
             rect,
             unit,
-            chrome: chrome,
+            chrome,
             ids: nodes.iter().map(|n| text(n, "id").to_owned()).collect(),
             nodes: nodes
                 .iter()
