@@ -39,7 +39,7 @@ pub struct Panel {
     pub extend: bool,
     /// `match`, `light` or `dark`.
     pub appearance: String,
-    /// One of 32, 40, 56, 64, 80 pixels.
+    /// Bars: one of 32, 40, 56, 64, 80 pixels. Sides: 0, with width_pct set.
     pub thickness: u32,
     /// Side records request integer percentages of output logical width.
     pub width_pct: Option<u32>,

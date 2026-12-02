@@ -25,6 +25,59 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+#[cfg(test)]
+mod sizing_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_bars_keep_live_thickness_across_frames() {
+        for edge in ["top", "bottom"] {
+            let mut state = State::new();
+            state.outputs = json!({"o":{"name":"o","width":1366,"height":768}});
+            state.preferences = crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
+                ("shell.panels.top.enabled", json!(true)),
+            ])).unwrap();
+            state.panel("o", edge).restore_thickness(72.0).unwrap();
+            let shared = Arc::new(Mutex::new(state));
+            let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
+            let mut program = Program { edge: edge.into(), state: shared.clone(), send, views: BTreeMap::new(), last: BTreeMap::new(), cold: false, cold_frame: false };
+            let info = SurfaceInfo { output: Some("o".into()), width: 1366, height: 72, scale: 1.25 };
+            for _ in 0..3 {
+                program.presentation(&egui::Context::default(), &info);
+                assert_eq!(shared.lock().unwrap().panel("o", edge).snapshot().thickness_px, 72.0, "fixed bar live thickness overwritten across frames");
+            }
+            let mut state = shared.lock().unwrap();
+            state.fit_panel("o", edge, 80.0);
+            assert_eq!(state.panel("o", edge).snapshot().thickness_px, 80.0);
+        }
+    }
+
+    #[test]
+    fn side_fit_tracks_geometry_and_percentage_without_frame_resets() {
+        let mut state = State::new();
+        state.outputs = json!({"o":{"name":"o","width":1366,"height":768}});
+        state.preferences = crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.left.enabled", json!(true)),
+        ])).unwrap();
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 314.0, "seed from real output");
+        state.fit_panel("o", "left", 0.0);
+        state.panel("o", "left").restore_thickness(350.0).unwrap();
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 350.0);
+        state.outputs["o"]["width"] = json!(1536);
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 353.0);
+        state.preferences = crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.left.enabled", json!(true)), ("shell.panels.left.width_pct", json!(30)),
+        ])).unwrap();
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
+        state.fit_panel("o", "left", 900.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 900.0);
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
+    }
+}
 fn shell_edge(edge: &str) -> Option<edges::Edge> {
     Some(match edge {
         "left" => edges::Edge::Left,
@@ -43,6 +96,7 @@ struct State {
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
+    percent_fits: BTreeMap<Key, (edges::PanelPreference, f32, f32, f32)>,
     contexts: BTreeMap<Key, egui::Context>,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
@@ -96,6 +150,7 @@ impl State {
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
+            percent_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
             wakes: Vec::new(),
             started: Instant::now(),
@@ -126,16 +181,17 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
+        let geometry = self.output_geometry(output);
         self.panels
             .entry((output.into(), edge.into()))
-            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge))
+            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge, geometry))
     }
-    fn fresh_panel(preferences: &crate::preferences::Preferences, edge: &str) -> PanelStateMachine {
+    fn fresh_panel(preferences: &crate::preferences::Preferences, edge: &str, geometry: Option<edges::LogicalSize>) -> PanelStateMachine {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
         let thickness = pref
-            .map(|p| p.requested_px(edges::LogicalSize::new(1920.0, 1080.0).unwrap()))
+            .and_then(|p| if p.is_percentage() { geometry.map(|g| p.requested_px(g)) } else { Some(p.thickness()) })
             .unwrap_or_else(|| {
                 if edge == "left" || edge == "right" {
                     440.0
@@ -168,6 +224,22 @@ impl State {
             )
             .unwrap();
         model
+    }
+    fn fit_panel(&mut self, output: &str, edge: &str, minimum: f32) {
+        let key = (output.into(), edge.into());
+        let preference = shell_edge(edge).and_then(|e| self.preferences.record(e)).map(|r| r.preference);
+        let requested = self.requested_px(output, edge);
+        let fit = preference.filter(|p| p.is_percentage()).zip(self.output_geometry(output))
+            .map(|(p, g)| (p, g.width(), g.height(), minimum));
+        let changed = fit.is_some() && self.percent_fits.get(&key) != fit.as_ref();
+        if let Some(fit) = fit { self.percent_fits.insert(key.clone(), fit); }
+        else { self.percent_fits.remove(&key); }
+        let model = self.panel(output, edge);
+        if changed {
+            let _ = model.restore_thickness(requested.unwrap().max(minimum));
+        } else if model.snapshot().thickness_px < minimum {
+            let _ = model.restore_thickness(minimum);
+        }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         let now = self.started.elapsed();
@@ -272,13 +344,8 @@ impl LayerProgram for Program {
             size.1 = info.height as f32;
         }
         let now = state.started.elapsed();
-        let requested = state.requested_px(output, &self.edge);
+        state.fit_panel(output, &self.edge, minimum);
         let model = state.panel(output, &self.edge);
-        if let Some(requested) = requested {
-            let _ = model.restore_thickness(requested.max(minimum));
-        } else if model.snapshot().thickness_px < minimum {
-            let _ = model.restore_thickness(minimum);
-        }
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();

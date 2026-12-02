@@ -57,6 +57,9 @@ impl PanelPreference {
     pub const fn thickness(self) -> f32 {
         self.thickness
     }
+    pub const fn is_percentage(self) -> bool {
+        self.width_pct.is_some()
+    }
 }
 
 /// Local baseline for persistence, including while settings owns an edge.
@@ -295,11 +298,12 @@ impl ShellModel {
     pub fn resize_floor(&self, edge: Edge) -> Option<f32> {
         let range = self.preference_range(edge);
         let minimum = self.active_page_minimum(edge)?;
-        Some(
+        let minimum = if self.preference(edge).is_some_and(|p| p.is_percentage()) {
             minimum
-                .clamp(*range.start(), *range.end())
-                .min(self.max_thickness(edge)),
-        )
+        } else {
+            minimum.clamp(*range.start(), *range.end())
+        };
+        Some(minimum.min(self.max_thickness(edge)))
     }
 
     /// The thickness `edge`'s active page asks for: its authored extent within

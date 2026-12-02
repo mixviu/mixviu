@@ -17,7 +17,7 @@ if args()[0]=="prepare" then
   print("PREPARE_DIFF_BEGIN")
   print(run_argv_must(["git","diff"]))
   print("PREPARE_DIFF_END")
-  checked(["git","checkout","-q","--","."])
+  checked(["git","checkout","-q","--","libraries/settings/tests/registry_describe.golden"])
   exit(0)
 end
 checked(["cargo","build","--locked","-p","mixd","--bin","mixd"])

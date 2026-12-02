@@ -26,9 +26,16 @@ fn percentage_requests_follow_logical_output_geometry() {
         model.set_preferences(values, Duration::ZERO);
         assert_eq!(model.panel(edge).thickness_px, 184.0);
         let baseline = model.persistent_panel(edge);
+        for (physical, scale, expected) in [(1366.0, 1.0, 314.0), (1920.0, 1.25, 353.0)] {
+            let logical = physical / scale;
+            model.set_geometry(LogicalSize::new(logical, 1080.0 / scale).unwrap());
+            assert_eq!(model.panel(edge).thickness_px, expected);
+        }
+        model.set_geometry(LogicalSize::new(800.0, 600.0).unwrap());
         model.carousel_mut(edge).register("wide").unwrap();
         model.set_page_minimum_thickness(edge, "wide", Some(600.0));
         assert_eq!(model.panel(edge).thickness_px, 600.0);
+        assert_eq!(model.resize_floor(edge), Some(600.0));
         assert_eq!(
             model
                 .preference(edge)

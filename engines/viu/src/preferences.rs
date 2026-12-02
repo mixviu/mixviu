@@ -77,7 +77,7 @@ impl Preferences {
         } else {
             PanelPreference::new(mode, panel.thickness as f32)
         }
-        .map_err(|error| unsupported(&path("thickness"), &error.to_string()))?;
+        .map_err(|error| unsupported(&path(if panel.width_pct.is_some() { "width_pct" } else { "thickness" }), &error.to_string()))?;
         self.records[edge.index()] = Some(Record {
             id: id.into(),
             pages: panel.pages.clone(),
@@ -158,6 +158,12 @@ mod tests {
         .unwrap_err();
         assert_eq!(fault.code, "unsupported_presentation");
         assert_eq!(fault.path, "shell.panels.bottom.edge");
+    }
+
+    #[test]
+    fn invalid_side_percentage_reports_width_key() {
+        let fault = Preferences::prepare(&panels_of(&[("shell.panels.left.enabled", json!(true)), ("shell.panels.left.width_pct", json!(51))])).unwrap_err();
+        assert_eq!(fault.path, "shell.panels.left.width_pct");
     }
 
     #[test]
