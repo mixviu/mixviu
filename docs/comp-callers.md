@@ -344,6 +344,13 @@ pointer input, an unpressed pointer without a grab turns off automatically.
 Keyboard traffic does not extend that deadline. Ten seconds allows time to
 inspect the result while avoiding a persistent hover.
 
+While the agent pointer is off, an untargeted `pointer.button` or
+`pointer.scroll` refuses with `no_pointer_target` and delivers nothing. Send
+a fresh pointer move or a targeted call with `window` and x/y first. A held
+button prevents idle-off, so its release still works; explicit off releases
+held buttons itself. Sequences that position the pointer retain their target
+through delays.
+
 An active agent input sequence suspends pointer idle expiry, including its
 delays and keyboard steps. Normal expiry resumes when the run ends. Every
 pointer-off call, including a sequence step or repeated off, returns a fresh
