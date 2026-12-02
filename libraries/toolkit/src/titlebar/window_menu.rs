@@ -189,7 +189,17 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
 mod tests {
     use super::*;
 
-    fn draw_frame(ctx: &Context, input: egui::RawInput, draw: impl FnMut(&mut Ui)) -> egui::FullOutput {
+    fn draw_frame(
+        ctx: &Context,
+        mut input: egui::RawInput,
+        draw: impl FnMut(&mut Ui),
+    ) -> egui::FullOutput {
+        input.events = input.events.into_iter().flat_map(|event| {
+            let release = if let Event::Key { key, physical_key, pressed: true, modifiers, .. } = &event {
+                Some(Event::Key { key: *key, physical_key: *physical_key, pressed: false, repeat: false, modifiers: *modifiers })
+            } else { None };
+            std::iter::once(event).chain(release)
+        }).collect();
         let mut output = ctx.run_ui(input, draw);
         output.textures_delta.clear();
         output
@@ -216,7 +226,8 @@ mod tests {
         let content = Id::unique("content");
         let key = id(&ctx);
         let pass = |events| {
-            draw_frame(&ctx,
+            draw_frame(
+                &ctx,
                 egui::RawInput {
                     events,
                     ..Default::default()
@@ -247,7 +258,7 @@ mod tests {
             event_key(Key::Space, egui::Modifiers::ALT),
             Event::Text(" ".into()),
         ]);
-        assert!(ctx.input(|i| i.events.is_empty()));
+        assert!(ctx.input(|i| i.events.is_empty()), "content saw {:?}", ctx.input(|i| i.events.clone()));
         assert!(ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         assert_eq!(ctx.memory(|m| m.focused()), Some(id(&ctx).with("focus")));
         let _ = pass(vec![event_key(Key::Escape, egui::Modifiers::NONE)]);
@@ -269,7 +280,8 @@ mod tests {
                     &crate::Theme::embedded()
                         .framed(design::Decorations::Client, design::CaptionSide::Auto),
                 );
-                let _ = draw_frame(&ctx,
+                let _ = draw_frame(
+                    &ctx,
                     egui::RawInput {
                         events: vec![event_key(Key::Space, egui::Modifiers::ALT)],
                         ..Default::default()
@@ -280,7 +292,8 @@ mod tests {
                 );
                 let mut events = vec![event_key(Key::ArrowDown, egui::Modifiers::NONE); steps];
                 events.push(event_key(activation, egui::Modifiers::NONE));
-                let out = draw_frame(&ctx,
+                let out = draw_frame(
+                    &ctx,
                     egui::RawInput {
                         events,
                         ..Default::default()
