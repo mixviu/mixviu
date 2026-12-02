@@ -106,7 +106,8 @@ mod tests {
         for (viewport, mask) in [(egui::ViewportId::ROOT, false), (child, true)] {
             let mut input = egui::RawInput { viewport_id: viewport, ..Default::default() };
             input.viewports.insert(child, egui::ViewportInfo::default());
-            let _ = ctx.run_ui(input, |_| {});
+            let mut output = ctx.run_ui(input, |_| {});
+            output.textures_delta.clear();
             assert_eq!(ctx.data(|d| d.get_temp::<bool>(Id::unique(("egui-wgpu.window-mask", viewport)))), Some(mask));
         }
     }
@@ -126,7 +127,8 @@ mod tests {
             ctx.data_mut(|d| d.insert_temp(owner, clipped));
             assert_eq!(!compositor_owns(&ctx), !clipped);
             assert!(rounded(&ctx), "border geometry must stay rounded");
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+            output.textures_delta.clear();
             assert_eq!(
                 ctx.data(|d| d.get_temp::<bool>(Id::unique((
                     "egui-wgpu.window-mask",
