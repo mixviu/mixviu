@@ -13,9 +13,9 @@ use world::state::Loop;
 
 pub(super) const DEADLINE: Duration = Duration::from_secs(3);
 
-/// Screenshot entry point. Recording uses start directly to retain its
+/// Screenshot entry point. Recording uses record_frame directly to retain its
 /// existing black-frame output while the session is locked.
-pub fn frame(
+pub fn start(
     lp: &mut Loop,
     spec: CaptureFrameSpec,
     admitted: Instant,
@@ -25,10 +25,10 @@ pub fn frame(
         answer(ControlReply::refused("locked", json!({})));
         return;
     }
-    start(lp, spec, admitted, answer);
+    record_frame(lp, spec, admitted, answer);
 }
 
-pub fn start(
+pub(super) fn record_frame(
     lp: &mut Loop,
     spec: CaptureFrameSpec,
     admitted: Instant,
