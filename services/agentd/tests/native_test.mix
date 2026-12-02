@@ -144,6 +144,25 @@ try
   $tools = filter(agent("agent.session.read", {session: $sc, since: 0}).v.events, fn($e) = $e.kind == "tool_call" or $e.kind == "tool_call_update")
   check("claude: the tool call carries kind read and a completed result",
     any($tools, fn($e) = $e.kind == "tool_call" and $e.update.kind == "read") and any($tools, fn($e) = $e.kind == "tool_call_update" and $e.update.status == "completed"))
+  -- A refused mode is an error, and the old mode stays in force.
+  $rej = agent("agent.session.set", {session: $sc, mode: "REJECT"})
+  sleep(0.5)
+  $set_err = filter(agent("agent.session.read", {session: $sc, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "set")
+  check("claude: a mode the CLI refuses is an error, not a success", $rej.rc == 0 and len($set_err) == 1)
+  agent("agent.session.prompt", {session: $sc, content: "MODE"})
+  check("claude: and the configured mode stays in force", saw("updated " .. $sc .. " ", "agent_message_chunk mode:acceptEdits"))
+  sleep(0.3)
+  agent("agent.session.set", {session: $sc, mode: "plan"})
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sc, content: "MODE"})
+  check("claude: an accepted mode takes effect", saw("updated " .. $sc .. " ", "agent_message_chunk mode:plan"))
+  sleep(0.3)
+  -- An API failure reported as subtype success is still a failure.
+  $stops_before = count_lines("updated " .. $sc .. " ")
+  agent("agent.session.prompt", {session: $sc, content: "APIERR"})
+  sleep(1)
+  $perr = filter(agent("agent.session.read", {session: $sc, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "prompt")
+  check("claude: an is_error result is an error event with its message", len($perr) == 1 and contains(json_encode($perr[0].error), "401"))
   agent("agent.session.prompt", {session: $sc, content: "SID"})
   saw("updated " .. $sc .. " ", "agent_message_chunk sid:")
   $first_sid = ""
@@ -170,6 +189,28 @@ try
     if starts_with($l, "updated " .. $sx .. " ") and contains($l, "thread:") then $thread = before(after($l, "thread:"), ":") end
   end
   check("codex: a new session starts a thread", starts_with($thread, "th-"))
+  sleep(0.3)
+  -- The sandbox follows the mode on every turn, not just at thread start.
+  agent("agent.session.prompt", {session: $sx, content: "SANDBOX"})
+  check("codex: the configured read-only mode sandboxes the turn", saw("updated " .. $sx .. " ", "sandbox:readOnly:on-request"))
+  sleep(0.3)
+  agent("agent.session.set", {session: $sx, mode: "full-access"})
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sx, content: "SANDBOX"})
+  check("codex: a later mode changes the sandbox too", saw("updated " .. $sx .. " ", "sandbox:dangerFullAccess:never"))
+  sleep(0.3)
+  agent("agent.session.set", {session: $sx, mode: "read-only"})
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sx, content: "SANDBOX"})
+  $back = false
+  for $i = 1 to 100
+    if count_lines("sandbox:readOnly:on-request") == 2 then
+      $back = true
+      break
+    end
+    sleep(0.1)
+  end
+  check("codex: and back to read-only takes the write access away", $back)
   sleep(0.3)
   agent("agent.session.prompt", {session: $sx, content: "FAIL"})
   check("codex: a failed turn is an error event", saw("updated " .. $sx .. " ", " error "))

@@ -29,7 +29,7 @@ fn argv($c, $resume)
     "--permission-prompts", "host"])
   if type($c.mode) == "string" and $c.mode != "" then $out = concat($out, ["--permission-mode", $c.mode]) end
   $out = concat($out, if $resume != nil then ["--resume", $resume] else ["--session-id", $session] end)
-  return {argv: $out, state: {session: $session, prompt: nil, cancelling: false, ctl: 0, perms: {}}}
+  return {argv: $out, state: {session: $session, prompt: nil, cancelling: false, ctl: 0, perms: {}, waiting: {}}}
 end
 
 -- ACP mcpServers entries -> the CLI's mcp_set_servers map.
@@ -66,25 +66,29 @@ fn content($blocks)
   return $out
 end
 
-fn _next_ctl($st)
+-- A control request whose native answer decides an ACP reply: the reply
+-- (or the error) is sent only when the matching control_response arrives.
+fn _ask($st, $request, $acp_id, $answer)
   $st.ctl = $st.ctl + 1
-  return $st
+  $rid = "agentd-" .. to_string($st.ctl)
+  if $acp_id != nil then $st.waiting[$rid] = {acp: $acp_id, answer: $answer} end
+  return {state: $st, line: _control($rid, $request)}
 end
+
+$CAPABILITIES = {protocolVersion: 1,
+  agentCapabilities: {loadSession: false, sessionCapabilities: {resume: {}}, mcpCapabilities: {http: true}, promptCapabilities: {image: true, embeddedContext: true}},
+  agentInfo: {name: "claude", title: "Claude Code (native)", version: "stream-json"}}
 
 fn egress($st, $f)
   $m = $f.method
   $id = $f.id
   $p = $f.params ?? {}
   if $m == "initialize" then
-    $st = _next_ctl($st)
-    return {state: $st, lines: [_control("agentd-" .. to_string($st.ctl), {subtype: "initialize"})],
-      inject: [_reply($id, {protocolVersion: 1,
-        agentCapabilities: {loadSession: false, sessionCapabilities: {resume: {}}, mcpCapabilities: {http: true}, promptCapabilities: {image: true, embeddedContext: true}},
-        agentInfo: {name: "claude", title: "Claude Code (native)", version: "stream-json"}})]}
+    $a = _ask($st, {subtype: "initialize"}, $id, $CAPABILITIES)
+    return {state: $a.state, lines: [$a.line], inject: []}
   elif $m == "session/new" or $m == "session/resume" then
-    $st = _next_ctl($st)
-    $lines = [_control("agentd-" .. to_string($st.ctl), {subtype: "mcp_set_servers", servers: mcp_servers($p.mcpServers)})]
-    return {state: $st, lines: $lines, inject: [_reply($id, if $m == "session/new" then {sessionId: $st.session} else {} end)]}
+    $a = _ask($st, {subtype: "mcp_set_servers", servers: mcp_servers($p.mcpServers)}, $id, if $m == "session/new" then {sessionId: $st.session} else {} end)
+    return {state: $a.state, lines: [$a.line], inject: []}
   elif $m == "session/load" then
     return {state: $st, lines: [], inject: [_error($id, -32601, "the claude driver resumes; it does not load")]}
   elif $m == "session/prompt" then
@@ -94,11 +98,11 @@ fn egress($st, $f)
   elif $m == "session/cancel" then
     if $st.prompt == nil then return {state: $st, lines: [], inject: []} end
     $st.cancelling = true
-    $st = _next_ctl($st)
-    return {state: $st, lines: [_control("agentd-" .. to_string($st.ctl), {subtype: "interrupt"})], inject: []}
+    $a = _ask($st, {subtype: "interrupt"}, nil, nil)
+    return {state: $a.state, lines: [$a.line], inject: []}
   elif $m == "session/set_mode" then
-    $st = _next_ctl($st)
-    return {state: $st, lines: [_control("agentd-" .. to_string($st.ctl), {subtype: "set_permission_mode", mode: $p.modeId})], inject: [_reply($id, {})]}
+    $a = _ask($st, {subtype: "set_permission_mode", mode: $p.modeId}, $id, {})
+    return {state: $a.state, lines: [$a.line], inject: []}
   elif $m == nil and $id != nil then
     -- agentd answering one of our permission requests
     $key = to_string($id)
@@ -138,12 +142,22 @@ fn _text_of($c)
   return ""
 end
 
+-- The stop reason of a result, or nil when the turn failed. is_error is
+-- authoritative: an API failure arrives as subtype success, is_error true.
 fn _stop_reason($st, $m)
   if $st.cancelling then return "cancelled" end
   if $m.subtype == "error_max_turns" then return "max_turn_requests" end
+  if $m.is_error == true then return nil end
   if $m.stop_reason == "max_tokens" then return "max_tokens" end
   if $m.stop_reason == "refusal" then return "refusal" end
   return "end_turn"
+end
+
+fn _failure($m)
+  $errors = filter($m.errors ?? [], fn($e) = $e != nil)
+  if len($errors) > 0 then return slice(join(map($errors, fn($e) = to_string($e)), "; "), 0, 2000) end
+  if type($m.result) == "string" and $m.result != "" then return slice($m.result, 0, 2000) end
+  return "the turn failed (" .. to_string($m.subtype ?? "error") .. ")"
 end
 
 fn ingress($st, $line)
@@ -182,9 +196,7 @@ fn ingress($st, $line)
     $reason = _stop_reason($st, $m)
     $st.prompt = nil
     $st.cancelling = false
-    if $m.is_error == true and $reason == "end_turn" and $m.subtype != "success" then
-      return {state: $st, lines: [], msgs: [_error($id, -32603, slice(join(map($m.errors ?? [], fn($e) = to_string($e)), "; "), 0, 2000))]}
-    end
+    if $reason == nil then return {state: $st, lines: [], msgs: [_error($id, -32603, _failure($m))]} end
     return {state: $st, lines: [], msgs: [_reply($id, {stopReason: $reason})]}
   elif $t == "control_request" and type($m.request) == "map" then
     if $m.request.subtype == "can_use_tool" then
@@ -198,6 +210,14 @@ fn ingress($st, $line)
     return {state: $st, lines: [_line({type: "control_response", response: {subtype: "error", request_id: $m.request_id,
       error: "agentd does not handle " .. to_string($m.request.subtype)}})], msgs: []}
   end
-  -- system, control_response, rate_limit_event, stream_event: not session events
+  if $t == "control_response" and type($m.response) == "map" then
+    $rid = to_string($m.response.request_id)
+    $w = $st.waiting[$rid]
+    if $w == nil then return $none end
+    $st.waiting = delete($st.waiting, $rid)
+    if $m.response.subtype == "success" then return {state: $st, lines: [], msgs: [_reply($w.acp, $w.answer)]} end
+    return {state: $st, lines: [], msgs: [_error($w.acp, -32603, to_string($m.response.error ?? "claude refused the request"))]}
+  end
+  -- system, rate_limit_event, stream_event: not session events
   return $none
 end

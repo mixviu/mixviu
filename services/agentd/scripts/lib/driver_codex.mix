@@ -17,11 +17,13 @@ $PERMISSION_OPTIONS = [
 $OUTPUT_MAX = 65536
 -- mode -> thread settings. "agent-full-access" is the codex-acp mode id the
 -- existing configs use; it keeps meaning the same thing here.
+-- sandbox names the thread-start setting; sandboxPolicy is the same thing in
+-- the per-turn form, sent on every turn so a mode change really applies.
 $MODES = {
-  "read-only": {approvalPolicy: "on-request", sandbox: "read-only"},
-  auto: {approvalPolicy: "on-request", sandbox: "workspace-write"},
-  "full-access": {approvalPolicy: "never", sandbox: "danger-full-access"},
-  "agent-full-access": {approvalPolicy: "never", sandbox: "danger-full-access"}}
+  "read-only": {approvalPolicy: "on-request", sandbox: "read-only", sandboxPolicy: {type: "readOnly"}},
+  auto: {approvalPolicy: "on-request", sandbox: "workspace-write", sandboxPolicy: {type: "workspaceWrite"}},
+  "full-access": {approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: {type: "dangerFullAccess"}},
+  "agent-full-access": {approvalPolicy: "never", sandbox: "danger-full-access", sandboxPolicy: {type: "dangerFullAccess"}}}
 
 fn _reply($id, $result) return {jsonrpc: "2.0", id: $id, result: $result} end
 fn _error($id, $code, $message) return {jsonrpc: "2.0", id: $id, error: {code: $code, message: $message}} end
@@ -95,15 +97,16 @@ fn egress($st, $f)
   elif $m == "session/load" then
     return {state: $st, lines: [], inject: [_error($id, -32601, "the codex driver resumes; it does not load")]}
   elif $m == "session/set_mode" then
-    -- The sandbox is fixed when the thread starts; a later mode changes the
-    -- approval policy from the next turn on.
+    -- Applies from the next turn: turn/start carries both the approval
+    -- policy and the sandbox policy.
     if $MODES[$p.modeId] == nil then return {state: $st, lines: [], inject: [_error($id, -32602, "unknown mode " .. to_string($p.modeId) .. "; one of " .. join(sort(keys($MODES)), ", "))]} end
     $st.mode = $p.modeId
     return {state: $st, lines: [], inject: [_reply($id, {})]}
   elif $m == "session/prompt" then
     $st.prompt = $id
     $st.cancelling = false
-    $c = _call($st, "turn/start", {threadId: $st.thread, input: input($p.prompt), approvalPolicy: mode_settings($st.mode).approvalPolicy}, nil, "turn")
+    $s = mode_settings($st.mode)
+    $c = _call($st, "turn/start", {threadId: $st.thread, input: input($p.prompt), approvalPolicy: $s.approvalPolicy, sandboxPolicy: $s.sandboxPolicy}, nil, "turn")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == "session/cancel" then
     if $st.prompt == nil then return {state: $st, lines: [], inject: []} end

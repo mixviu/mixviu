@@ -8,12 +8,17 @@
 --   SLOW        hold the turn until an interrupt arrives
 --   MCP         echo mcp:<server names>:<MIX_AGENTD_SESSION of mixos>
 --   SID         echo sid:<session id from --session-id or --resume>
+--   MODE        echo mode:<permission mode in force>
+--   APIERR      end with an API failure (subtype success, is_error true)
+-- set_permission_mode to REJECT is refused with a control error.
 --   anything    a thinking block, then echo:<text>
 $a = args()
 $sid = "none"
 $resumed = false
+$mode = "default"
 for $i = 0 to len($a) - 2
   if $a[$i] == "--session-id" then $sid = $a[$i + 1] end
+  if $a[$i] == "--permission-mode" then $mode = $a[$i + 1] end
   if $a[$i] == "--resume" then
     $sid = $a[$i + 1]
     $resumed = true
@@ -39,6 +44,11 @@ loop
   if $m.type == "control_request" then
     $r = $m.request
     if $r.subtype == "mcp_set_servers" then $servers = $r.servers end
+    if $r.subtype == "set_permission_mode" and $r.mode == "REJECT" then
+      out({type: "control_response", response: {subtype: "error", request_id: $m.request_id, error: "unknown permission mode REJECT"}})
+      continue
+    end
+    if $r.subtype == "set_permission_mode" then $mode = $r.mode end
     ok($m.request_id, {})
   elif $m.type == "user" then
     $text = ""
@@ -72,6 +82,11 @@ loop
       if $servers.mixos != nil then $who = $servers.mixos.env.MIX_AGENTD_SESSION ?? "-" end
       say("mcp:" .. join(sort(keys($servers)), ",") .. ":" .. $who)
       finish("success")
+    elif $text == "MODE" then
+      say("mode:" .. $mode)
+      finish("success")
+    elif $text == "APIERR" then
+      out({type: "result", subtype: "success", is_error: true, result: "API Error: 401 unauthorised", stop_reason: "end_turn", session_id: $sid})
     elif $text == "SID" then
       say("sid:" .. $sid .. (if $resumed then ":resumed" else "" end))
       finish("success")

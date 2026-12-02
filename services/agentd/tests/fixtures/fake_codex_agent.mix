@@ -6,6 +6,7 @@
 --   MCP         echo mcp:<config mcp_servers names>:<MIX_AGENTD_SESSION of mixos>
 --   THREAD      echo thread:<thread id>:<started|resumed>
 --   FAIL        end the turn failed
+--   SANDBOX     echo sandbox:<sandboxPolicy.type>:<approvalPolicy> of this turn
 --   anything    a reasoning delta, a plan, then echo:<text> as deltas (and a
 --               completed item repeating the text, which must not repeat)
 if len(args()) == 0 or args()[len(args()) - 1] != "app-server" then
@@ -92,6 +93,10 @@ loop
       complete($turn, "completed", nil)
     elif $text == "THREAD" then
       deltas($turn, "msg-t", "thread:" .. $thread .. ":" .. $how)
+      complete($turn, "completed", nil)
+    elif $text == "SANDBOX" then
+      $sp = $m.params.sandboxPolicy ?? {}
+      deltas($turn, "msg-s" .. to_string($turns), "sandbox:" .. to_string($sp.type ?? "none") .. ":" .. to_string($m.params.approvalPolicy ?? "none"))
       complete($turn, "completed", nil)
     elif $text == "FAIL" then
       complete($turn, "failed", {message: "boom"})
