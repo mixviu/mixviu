@@ -32,9 +32,10 @@ impl Plugin for WindowMenu {
 
 fn restore(ctx: &Context, state: &mut State) {
     state.open = false;
+    state.activate = false;
     let key = id(ctx);
     ctx.memory_mut(|m| {
-        m.surrender_focus(key);
+        m.surrender_focus(key.with("focus"));
         if let Some(previous) = state.previous.take() {
             m.request_focus(previous);
         }
@@ -65,6 +66,7 @@ fn keyboard(ctx: &Context) {
             if !state.open {
                 state.previous = ctx.memory(|m| m.focused());
                 state.selected = 0;
+                state.activate = false;
                 state.open = true;
                 crate::menu::close(ctx);
             }
@@ -95,7 +97,7 @@ fn keyboard(ctx: &Context) {
     });
     ctx.input_mut(|input| input.events = events);
     if state.open {
-        ctx.memory_mut(|m| m.request_focus(key));
+        ctx.memory_mut(|m| m.request_focus(key.with("focus")));
     }
     ctx.data_mut(|d| d.insert_temp(key, state));
 }
@@ -107,6 +109,7 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
         .data(|d| d.get_temp::<State>(key))
         .unwrap_or_default();
     state.count = 4 + extra.len();
+    state.selected = state.selected.min(state.count - 1);
     if !state.open {
         ctx.data_mut(|d| d.insert_temp(key, state));
         return None;
@@ -136,8 +139,8 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
         .show(&ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.interact(
-                    egui::Rect::NOTHING,
-                    id(&ctx),
+                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
+                    key.with("focus"),
                     Sense::focusable_noninteractive(),
                 );
                 for (index, key) in labels.iter().enumerate() {
@@ -235,7 +238,7 @@ mod tests {
         ]);
         assert!(ctx.input(|i| i.events.is_empty()));
         assert!(ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
-        assert_eq!(ctx.memory(|m| m.focused()), Some(id(&ctx)));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id(&ctx).with("focus")));
         let _ = pass(vec![event_key(Key::Escape, egui::Modifiers::NONE)]);
         assert!(!ctx.data(|d| d.get_temp::<State>(key)).unwrap().open);
         assert_eq!(ctx.memory(|m| m.focused()), Some(content));

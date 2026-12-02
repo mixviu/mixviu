@@ -101,6 +101,8 @@ fn tab_and_shift_tab_cycle_only_through_content() {
     for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
         let registry = registry();
         let strings = Strings::new(FTL);
+        let mut selected = 0;
+        let options = vec!["One".into(), "Two".into()];
         let mut h = test_harness::configure(Harness::builder())
             .with_size(egui::vec2(640.0, 240.0))
             .with_context_setup(move |ctx| {
@@ -112,7 +114,10 @@ fn tab_and_shift_tab_cycle_only_through_content() {
                 );
             })
             .build_ui(move |ui| {
-                titlebar::show(ui, "Demo", Some(Icon::Server), &registry, &(), &strings);
+                titlebar::show_with(ui, "Demo", Some(Icon::Server), &registry, &(), &strings, &mut [
+                    titlebar::Control::Icon { command: "file.quit", icon: Icon::X, selected: false },
+                    titlebar::Control::Combo { id: "workspace", label: "Workspace", selected: &mut selected, options: &options },
+                ]);
                 egui::CentralPanel::default().show(ui, |ui| {
                     for index in 0..3 {
                         ui.add(egui::Button::new(format!("Content {index}")));
@@ -127,6 +132,9 @@ fn tab_and_shift_tab_cycle_only_through_content() {
             for _ in 0..24 {
                 h.key_press_modifiers(modifiers, egui::Key::Tab);
                 h.run();
+                if h.ctx.memory(|m| m.focused()).is_some() {
+                    assert!((0..3).any(|index| h.get_by_label(&format!("Content {index}")).is_focused()), "Tab focused a header control");
+                }
                 if let Some(focus) = h.ctx.memory(|m| m.focused()) {
                     seen.insert(focus);
                 }
