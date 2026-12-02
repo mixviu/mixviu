@@ -225,8 +225,17 @@ fn payload(
         if seat != SeatKind::Agent {
             return ControlReply::refused("seat_unavailable", json!({"reason":"agent_only"}));
         }
+        let injected_at_us = world::comp::injection::monotonic_us();
         pointer_off(lp);
-        return ControlReply::Body(json!({"pointer":null,"target":null}));
+        let input_seq = lp.inner.comp.injection.next_seq();
+        return ControlReply::Body(json!({
+            "input_seq": input_seq,
+            "injected_at_us": injected_at_us,
+            "pointer": null,
+            "target": null,
+            "targeted": null,
+            "completed_events": 0,
+        }));
     }
     // The headless human seat cannot accept synthetic device
     // input. Refuse before targeting/focus or any device handler; cleanup is
@@ -442,6 +451,7 @@ fn payload(
             InputOp::PointerMove { .. }
                 | InputOp::PointerButton { .. }
                 | InputOp::PointerScroll { .. }
+                | InputOp::ReleaseAll
         )
     {
         lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());

@@ -1519,9 +1519,6 @@ fn modifier_spec(value: &Value) -> Result<KeySpec, ControlReply> {
 pub fn parse_input_op(command_name: &str, args: &Value) -> Result<InputOp, ControlReply> {
     let explicit_seat = parse_input_seat(args.get("seat"))?;
     let seat = explicit_seat.unwrap_or(DEFAULT_INPUT_SEAT);
-    if command_name == "comp.input.pointer.off" && seat != SeatKind::Agent {
-        return Err(invalid_argument("seat", "string", "agent"));
-    }
     let mut args = args.clone();
     if let Some(object) = args.as_object_mut() {
         object.remove("seat");
@@ -1565,6 +1562,11 @@ fn parse_seated_input_op(
     args: &Value,
     seat: SeatKind,
 ) -> Result<InputOp, ControlReply> {
+    // This shared path also validates inherited sequence seats before the
+    // sequence is admitted or any of its earlier steps can run.
+    if command_name == "comp.input.pointer.off" && seat != SeatKind::Agent {
+        return Err(invalid_argument("seat", "string", "agent"));
+    }
     let op = parse_input_payload(command_name, args)?;
     if !matches!(command_name, "comp.input.key" | "comp.input.pointer.button") {
         return Ok(op);

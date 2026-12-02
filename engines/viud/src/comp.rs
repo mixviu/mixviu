@@ -622,13 +622,16 @@ impl Bus {
         lp.inner.comp.causes.clear();
         // Arm after direct commands as well as sequence steps: a quiet loop
         // must still wake to clear the last hover.
-        policy_host::input::expire_agent_pointer(lp);
-        let pointer_deadline = policy_host::input::pointer_idle_deadline(lp);
-        self.agent_pointer_timer.rearm(
-            &self.handle,
-            pointer_deadline,
-            policy_host::input::expire_agent_pointer,
-        );
+        let pointer_deadline = if self.sequences.uses_agent() {
+            None
+        } else {
+            policy_host::input::expire_agent_pointer(lp);
+            policy_host::input::pointer_idle_deadline(lp)
+        };
+        // Only wake the loop: expiry must consult the sequence set above,
+        // including a run admitted after this timer was armed.
+        self.agent_pointer_timer
+            .rearm(&self.handle, pointer_deadline, |_| {});
         self.service_pointer(lp);
         // The region selection, once decided (or its caller gone).
         if let Some(reply) = self.region_reply.take() {
