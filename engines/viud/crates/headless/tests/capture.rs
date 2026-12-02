@@ -66,7 +66,9 @@ fn floating_csd_is_clipped_and_maximized_content_is_square() {
     let row = bus.window(&mut client);
     assert_eq!(row["maximized"], true);
     let (_, _, pixels) = ppm(&bus, &process, "maximized", None);
-    assert_eq!(at(&pixels, 0, 0), rgb(COLOURS[0]));
+    // Filtering a stretched texture can mix its edge texels. A rounded clip
+    // would remove the corner altogether; a maximised client must cover it.
+    assert_ne!(at(&pixels, 0, 0), [18, 20, 25]);
 }
 
 #[test]
