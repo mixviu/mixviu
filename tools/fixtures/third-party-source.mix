@@ -7,6 +7,11 @@ $graph = require($module_dir .. "/third_party_graph.mix")
 $tmp = trim(run_argv_must(["mktemp","-d","/tmp/third-party-source-XXXXXXXX"]))
 $owner = $tmp .. "/" .. ($kind == "extra" ? "repository" : "crate")
 mkdir($owner,{parents:true})
+if $kind != "extra" then
+  write_file($owner .. "/Cargo.toml",'[package]\nname = "fixture-crate"\nversion = "0.1.0"\nlicense = "MIT"\n')
+  mkdir($owner .. "/src",{parents:true})
+  write_file($owner .. "/src/lib.rs","// fixture crate\n")
+end
 mkdir($tmp .. "/outside",{parents:true})
 write_file($tmp .. "/outside/LICENSE","Upstream licence text\n")
 $src = $owner .. "/" .. ($kind == "root" ? "LICENSE-MIT" : "native/LICENSE")
