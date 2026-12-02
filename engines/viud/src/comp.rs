@@ -293,6 +293,7 @@ pub struct Bus {
     /// The running `comp.motion.run` glides, and the timer that steps them.
     motions: Vec<MotionRun>,
     motion_timer: OneShot,
+    agent_pointer_timer: OneShot,
     motion_clock: motion_clock::MotionClock,
     sequences: sequence::Sequences,
     pointer: PointerWatch,
@@ -427,6 +428,7 @@ impl Bus {
             region_timer: OneShot::default(),
             motions: Vec::new(),
             motion_timer: OneShot::default(),
+            agent_pointer_timer: OneShot::default(),
             motion_clock: motion_clock::MotionClock::default(),
             sequences: sequence::Sequences::new(wake),
             pointer: PointerWatch {
@@ -534,6 +536,11 @@ impl Bus {
         self.paused = paused;
         // Sequence runs a delay timer or a yield made ready.
         self.sequences.service(lp, &self.handle);
+        policy_host::input::expire_agent_pointer(lp);
+        let pointer_deadline = policy_host::input::pointer_idle_deadline(lp);
+        self.agent_pointer_timer.rearm(
+            &self.handle, pointer_deadline, policy_host::input::expire_agent_pointer,
+        );
         // The clients' own maximise / minimise requests, queued by the drain.
         policy_host::control::apply_client_requests(lp);
         // The interactive move/resize grab's latest step.

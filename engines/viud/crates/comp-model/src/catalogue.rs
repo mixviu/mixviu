@@ -81,6 +81,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         }
         "comp.debug.set" => Debug,
         "comp.input.sequence"
+        | "comp.input.pointer.off"
         | "comp.input.pointer.move"
         | "comp.input.pointer.button"
         | "comp.input.pointer.scroll"
@@ -198,6 +199,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
 /// The 5 single-step input commands (also the only commands a sequence step may
 /// name).
 pub const INPUT_COMMANDS: &[&str] = &[
+    "comp.input.pointer.off",
     "comp.input.pointer.move",
     "comp.input.pointer.button",
     "comp.input.pointer.scroll",
@@ -265,7 +267,7 @@ mod tests {
     fn the_surface_is_54_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 26);
         assert_eq!(WINDOW_COMMANDS.len(), 23);
-        assert_eq!(INPUT_COMMANDS.len(), 5);
+        assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
         assert_eq!(commands.len(), 54, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));

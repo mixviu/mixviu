@@ -82,6 +82,8 @@ pub struct Injection {
     /// The agent pointer, in host-Space (world) logical coordinates; `None`
     /// until the agent pointer is first moved.
     pub agent_pointer: Option<(f64, f64)>,
+    /// Last agent pointer event; keyboard traffic does not keep a hover alive.
+    pub agent_pointer_input_at: Option<std::time::Instant>,
     /// Monotonic microseconds of each seat's last input (human, agent).
     pub last_input_us: [Option<u64>; 2],
     pub last_origin: Option<SeatKind>,
@@ -105,6 +107,7 @@ impl Default for Injection {
             human: Holds::default(),
             agent: Holds::default(),
             agent_pointer: None,
+            agent_pointer_input_at: None,
             last_input_us: [None, None],
             last_origin: None,
             host_passthrough_available: false,
@@ -116,6 +119,15 @@ impl Default for Injection {
 }
 
 impl Injection {
+    /// Ten seconds allows inspection without leaving a permanent hover.
+    /// Keyboard input does not move this deadline.
+    pub fn agent_pointer_deadline(&self, pressed: bool, grabbed: bool) -> Option<std::time::Instant> {
+        self.agent_pointer?;
+        if pressed || grabbed {
+            return None;
+        }
+        Some(self.agent_pointer_input_at? + std::time::Duration::from_secs(10))
+    }
     /// The one mint for `input_seq`: never taken from a caller, so it is
     /// strictly increasing by construction.
     pub fn next_seq(&mut self) -> u64 {

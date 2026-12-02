@@ -152,7 +152,14 @@ pub fn clear_agent(lp: &mut Loop) {
         }
         keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
     }
-    if let Some(pointer) = agent.get_pointer() {
+    pointer_off(lp);
+    lp.inner.comp.injection.agent = Default::default();
+}
+
+/// Release only the agent pointer. Keyboard focus, keys and run ownership survive.
+pub fn pointer_off(lp: &mut Loop) {
+    let time = now_ms(lp);
+    if let Some(pointer) = agent_pointer(lp) {
         pointer.unset_grab_without_focus_restore(&mut lp.state, SERIAL_COUNTER.next_serial(), time);
         for button in pointer.current_pressed() {
             pointer.button(
@@ -178,11 +185,27 @@ pub fn clear_agent(lp: &mut Loop) {
         pointer.frame(&mut lp.state);
     }
     let injection = &mut lp.inner.comp.injection;
-    injection.agent = Default::default();
+    injection.agent.take_kind(false);
+    injection.agent_pointer_input_at = None;
     // A drawn agent arrow goes with it.
     if injection.agent_pointer.take().is_some() {
         lp.state
             .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
+    }
+}
+
+/// No deadline while a press or any (including implicit or popup) grab is active.
+pub fn pointer_idle_deadline(lp: &Loop) -> Option<std::time::Instant> {
+    let injection = &lp.inner.comp.injection;
+    injection.agent_pointer?;
+    let pointer = agent_pointer(lp)?;
+    injection.agent_pointer_deadline(!pointer.current_pressed().is_empty(), pointer.is_grabbed())
+}
+
+pub fn expire_agent_pointer(lp: &mut Loop) {
+    if pointer_idle_deadline(lp).is_some_and(|deadline| deadline <= std::time::Instant::now())
+    {
+        pointer_off(lp);
     }
 }
 
@@ -194,6 +217,13 @@ fn payload(
     op: &InputOp,
     target_window: Option<(u64, u64)>,
 ) -> ControlReply {
+    if matches!(op, InputOp::PointerOff) {
+        if seat != SeatKind::Agent {
+            return ControlReply::refused("seat_unavailable", json!({"reason":"agent_only"}));
+        }
+        pointer_off(lp);
+        return ControlReply::Body(json!({"pointer":null,"target":null}));
+    }
     // The headless human seat cannot accept synthetic device
     // input. Refuse before targeting/focus or any device handler; cleanup is
     // still safe and must remain available.
@@ -249,6 +279,7 @@ fn payload(
     let mut key_result: (Option<&'static str>, usize, Option<(u64, u64)>) = (None, 0, None);
     let mut button_delivery = None;
     let keyboard = match op {
+        InputOp::PointerOff => unreachable!("cleanup handled before preflight"),
         InputOp::OnSeat { .. } => return input(lp, op),
         InputOp::Targeted {
             id,
@@ -401,6 +432,11 @@ fn payload(
             false
         }
     };
+    if seat == SeatKind::Agent && matches!(op,
+        InputOp::PointerMove { .. } | InputOp::PointerButton { .. } | InputOp::PointerScroll { .. })
+    {
+        lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
+    }
     let input_seq = lp.inner.comp.injection.next_seq();
     let target = if keyboard {
         key_result.2
@@ -969,6 +1005,7 @@ fn agent_motion(
     time: u32,
 ) {
     lp.inner.comp.injection.agent_pointer = Some(position);
+    lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     // The agent arrow is drawn at this position (seat `pointer::draw`).
     lp.state
         .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);

@@ -500,6 +500,8 @@ pub enum KeySpec {
 /// One `comp.input.*` operation, parsed and bounded on the worker.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputOp {
+    /// Leave the agent pointer's surface and hide its arrow; preserve keyboard state.
+    PointerOff,
     OnSeat {
         seat: SeatKind,
         op: Box<InputOp>,
@@ -545,7 +547,7 @@ impl InputOp {
             Self::Targeted { op, .. } => {
                 op.event_bound() + usize::from(matches!(op.as_ref(), Self::PointerButton { .. }))
             }
-            Self::PointerMove { .. } | Self::PointerScroll { .. } | Self::ReleaseAll => 1,
+            Self::PointerOff | Self::PointerMove { .. } | Self::PointerScroll { .. } | Self::ReleaseAll => 1,
             Self::PointerButton { .. } => 2,
             Self::Key { modifiers, .. } => 2 * (modifiers.len() + 2),
             Self::Text(text) => 4 * text.chars().count(),
@@ -1499,6 +1501,9 @@ fn modifier_spec(value: &Value) -> Result<KeySpec, ControlReply> {
 pub fn parse_input_op(command_name: &str, args: &Value) -> Result<InputOp, ControlReply> {
     let explicit_seat = parse_input_seat(args.get("seat"))?;
     let seat = explicit_seat.unwrap_or(DEFAULT_INPUT_SEAT);
+    if command_name == "comp.input.pointer.off" && seat != SeatKind::Agent {
+        return Err(invalid_argument("seat", "string", "agent"));
+    }
     let mut args = args.clone();
     if let Some(object) = args.as_object_mut() {
         object.remove("seat");
@@ -1591,6 +1596,10 @@ fn parse_seated_input_op(
 fn parse_input_payload(command_name: &str, args: &Value) -> Result<InputOp, ControlReply> {
     let empty = serde_json::Map::new();
     match command_name {
+        "comp.input.pointer.off" => {
+            args_object(args, &empty, &[])?;
+            Ok(InputOp::PointerOff)
+        }
         "comp.input.pointer.move" => {
             const ALLOWED: &[&str] = &[
                 "output",

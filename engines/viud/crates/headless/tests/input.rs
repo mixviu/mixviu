@@ -206,9 +206,8 @@ fn agent_sequence_types_into_a_probe_window() {
     // Read the initial pointer before moving it (the camera is pinned).
     let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
     println!("initial seats: {seats}");
-    assert_eq!(seats["agent"]["pointer"]["output"], "headless-0");
-    assert_eq!(seats["agent"]["pointer"]["x"], 640.0);
-    assert_eq!(seats["agent"]["pointer"]["y"], 360.0);
+    assert!(seats["agent"]["pointer"].is_null());
+    assert!(seats["agent"]["pointer_focus"].is_null());
     let output_x = row["window_x"].as_f64().unwrap() + 40.0;
     let output_y = row["window_y"].as_f64().unwrap() + 50.0;
     let reply = bus.call(SERVICE, "comp.input.sequence", json!({"seat":"agent","steps":[
