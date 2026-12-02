@@ -125,7 +125,8 @@ try
   $conf = {max_live: 4, agents: {
     claude: {driver: "claude", argv: [$mix, $fake_claude], mode: "acceptEdits", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
     codex: {driver: "codex", argv: [$mix, $fake_codex], mode: "read-only", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
-    claudebroken: {driver: "claude", argv: [$mix, $fake_claude, "mcp-broken"], roots: [$tmp .. "/ws"]}}}
+    claudebroken: {driver: "claude", argv: [$mix, $fake_claude, "mcp-broken"], roots: [$tmp .. "/ws"]},
+    codexbroken: {driver: "codex", argv: [$mix, $fake_codex, "mcp-broken"], roots: [$tmp .. "/ws"]}}}
   write_file($tmp .. "/agent.conf.mix", data_encode($conf))
   push($pids, citizen($listener, "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events"}), "listener.log"))
   push($pids, citizen($notifyd, "notify", $env, "notifyd.log"))
@@ -143,7 +144,7 @@ try
   check("agentd answers agent.agents", $up)
   sleep(3)
   $ag = agent("agent.agents", {}).v.agents
-  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 3)
+  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 4)
 
   -- claude
   $sc = exercise("claude", "allow")
@@ -243,6 +244,16 @@ try
   sleep(0.5)
   check("codex: and its queued prompt never ran",
     len(filter(events(), fn($l) = starts_with($l, "updated " .. $bad.v.session .. " ") and (contains($l, "sandbox:") or contains($l, " stop ")))) == 0)
+  -- A thread whose MCP servers then fail to start never becomes ready, and a
+  -- prompt queued behind it never runs.
+  $xb = agent("agent.session.new", {agent: "codexbroken", cwd: $tmp .. "/ws"})
+  agent("agent.session.prompt", {session: $xb.v.session, content: "hello"})
+  check("codex: an MCP server that fails to start ends the session", saw("ended " .. $xb.v.session, ""))
+  $xb_err = filter(agent("agent.session.read", {session: $xb.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
+  check("codex: with an error naming the server", len($xb_err) == 1 and contains(json_encode($xb_err[0].error), "mixos"))
+  sleep(0.5)
+  check("codex: and it never became ready or ran its prompt",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $xb.v.session .. " ") and (contains($l, " ready ") or contains($l, "echo:")))) == 0)
   agent("agent.session.prompt", {session: $sx, content: "FAIL"})
   check("codex: a failed turn is an error event", saw("updated " .. $sx .. " ", " error "))
   sleep(0.3)

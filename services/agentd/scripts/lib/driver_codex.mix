@@ -15,6 +15,8 @@ $PERMISSION_OPTIONS = [
   {optionId: "acceptForSession", name: "Allow for this session", kind: "allow_always"},
   {optionId: "decline", name: "Deny", kind: "reject_once"}]
 $OUTPUT_MAX = 65536
+-- How long codex gives an MCP server to start before it reports failed.
+$MCP_STARTUP_S = 30
 -- mode -> thread settings. "agent-full-access" is the codex-acp mode id the
 -- existing configs use; it keeps meaning the same thing here.
 -- sandbox names the thread-start setting; sandboxPolicy is the same thing in
@@ -48,7 +50,7 @@ fn argv($c, $resume)
   $out = $c.argv
   if len($out) == 0 or $out[len($out) - 1] != "app-server" then $out = concat($out, ["app-server"]) end
   return {argv: $out, state: {thread: $resume, turn: nil, prompt: nil, cancelling: false, next: 0, pending: {}, approvals: {},
-    streamed: {}, mode: $c.mode}}
+    streamed: {}, mode: $c.mode, mcp_names: [], mcp_status: {}, starting: nil}}
 end
 
 -- One native request; remembers which ACP id (if any) waits on it.
@@ -70,7 +72,7 @@ fn mcp_config($list)
     if type($s) != "map" or type($s.name) != "string" or type($s.command) != "string" then continue end
     $env = {}
     for each $e in $s.env ?? [] $env[$e.name] = $e.value end
-    $out[$s.name] = {command: $s.command, args: $s.args ?? [], env: $env}
+    $out[$s.name] = {command: $s.command, args: $s.args ?? [], env: $env, startup_timeout_sec: $MCP_STARTUP_S}
   end
   return $out
 end
@@ -95,6 +97,10 @@ fn _thread_params($st, $p)
   return $params
 end
 
+fn _mcp_names($p)
+  return sort(keys(mcp_config($p.mcpServers)))
+end
+
 fn egress($st, $f)
   $m = $f.method
   $id = $f.id
@@ -106,10 +112,12 @@ fn egress($st, $f)
     return {state: $st, lines: [], inject: [_error($id, -32602, "the codex driver runs stdio MCP servers only; not: " .. join(unsupported_mcp($p.mcpServers), ", "))]}
   elif $m == "session/new" then
     if mode_settings($st.mode) == nil then return _unknown_mode($st, $id) end
+    $st.mcp_names = _mcp_names($p)
     $c = _call($st, "thread/start", _thread_params($st, $p), $id, "new")
     return {state: $c.state, lines: [$c.line], inject: []}
   elif $m == "session/resume" then
     if mode_settings($st.mode) == nil then return _unknown_mode($st, $id) end
+    $st.mcp_names = _mcp_names($p)
     $params = merge(_thread_params($st, $p), {threadId: $p.sessionId})
     $c = _call($st, "thread/resume", $params, $id, "resume")
     return {state: $c.state, lines: [$c.line], inject: []}
@@ -167,6 +175,24 @@ fn tool_output($item)
   return ""
 end
 
+-- Answer the pending session start once its servers are all ready, or
+-- fail it when one failed; until then, nothing.
+fn _settle_start($st)
+  $w = $st.starting
+  if $w == nil then return {state: $st, lines: [], msgs: []} end
+  $bad = filter($st.mcp_names, fn($n) = contains(["failed", "cancelled"], to_string(($st.mcp_status[$n] ?? {}).status)))
+  if len($bad) > 0 then
+    $st.starting = nil
+    $why = join(map($bad, fn($n) = $n .. ": " .. to_string(($st.mcp_status[$n] ?? {}).error ?? ($st.mcp_status[$n] ?? {}).status)), "; ")
+    return {state: $st, lines: [], msgs: [_error($w.acp, -32603, slice("MCP servers failed to start: " .. $why, 0, 2000))]}
+  end
+  if len(filter($st.mcp_names, fn($n) = ($st.mcp_status[$n] ?? {}).status != "ready")) == 0 then
+    $st.starting = nil
+    return {state: $st, lines: [], msgs: [_reply($w.acp, $w.answer)]}
+  end
+  return {state: $st, lines: [], msgs: []}
+end
+
 fn _approval($st, $m, $kind, $title)
   $key = "codex-" .. to_string($m.id)
   $st.approvals[$key] = $m.id
@@ -204,7 +230,10 @@ fn ingress($st, $line)
       $thread = if type($r.thread) == "map" then $r.thread.id else nil end
       if type($thread) != "string" then return {state: $st, lines: [], msgs: [_error($p.acp, -32603, "codex returned no thread id")]} end
       $st.thread = $thread
-      return {state: $st, lines: [], msgs: [_reply($p.acp, if $p.kind == "new" then {sessionId: $thread} else {} end)]}
+      -- A session is not ready until every MCP server it was given (the
+      -- mixos Bus bridge first) has started.
+      $st.starting = {acp: $p.acp, answer: if $p.kind == "new" then {sessionId: $thread} else {} end}
+      return _settle_start($st)
     elif $p.kind == "turn" then
       if type($r.turn) == "map" then $st.turn = $r.turn.id end
       -- A cancel that arrived before the turn id: interrupt now.
@@ -256,6 +285,9 @@ fn ingress($st, $line)
     $entries = map(filter($p.plan ?? [], fn($s) = type($s) == "map"), fn($s) = {content: to_string($s.step),
       status: if $s.status == "inProgress" then "in_progress" elif $s.status == "completed" then "completed" else "pending" end, priority: "medium"})
     return {state: $st, lines: [], msgs: [_update($st, {sessionUpdate: "plan", entries: $entries})]}
+  elif $method == "mcpServer/startupStatus/updated" and type($p.name) == "string" then
+    $st.mcp_status[$p.name] = {status: $p.status, error: $p.error}
+    return _settle_start($st)
   elif $method == "turn/completed" then
     if $st.prompt == nil then return $none end
     $id = $st.prompt

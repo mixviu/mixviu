@@ -7,12 +7,14 @@
 --   THREAD      echo thread:<thread id>:<started|resumed>
 --   FAIL        end the turn failed
 --   SANDBOX     echo sandbox:<sandboxPolicy.type>:<approvalPolicy> of this turn
+-- A first argument mcp-broken reports every MCP server failed at start.
 --   anything    a reasoning delta, a plan, then echo:<text> as deltas (and a
 --               completed item repeating the text, which must not repeat)
 if len(args()) == 0 or args()[len(args()) - 1] != "app-server" then
   eprint("fake codex: expected the app-server subcommand")
   exit(2)
 end
+$mcp_broken = len(args()) > 1 and args()[0] == "mcp-broken"
 $thread = nil
 $how = "started"
 $mcp = {}
@@ -58,6 +60,10 @@ loop
       $how = "resumed"
     end
     answer($m.id, {thread: {id: $thread}})
+    for each $name in sort(keys($mcp))
+      note("mcpServer/startupStatus/updated", {threadId: $thread, name: $name, status: if $mcp_broken then "failed" else "ready" end,
+        error: if $mcp_broken then "spawn failed: No such file or directory" else nil end})
+    end
   elif $m.method == "turn/start" then
     $turns = $turns + 1
     $turn = "turn-" .. to_string($turns)
