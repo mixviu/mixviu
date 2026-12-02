@@ -98,6 +98,9 @@ fn install($dest, $items, $notice)
 end
 fn verify($dest, $items, $notice)
   $base = stage($dest,false)
+  $expected = sort(map(unique_items($items),fn($i) = $base .. "/" .. $i.rel))
+  $actual = sort(filter(walk($base .. "/licenses",{follow_symlinks:false,strict:true}),fn($p) = is_file($p)))
+  if not deep_eq($actual,$expected) then raise("LICENSE_FILE_SET","unexpected or missing licence files") end
   $path = destination($base,"THIRD-PARTY-NOTICES",false)
   if not is_file($path) or read_file($path) != $notice then raise("NOTICES_BYTES","notices differ") end
   for $i in unique_items($items)

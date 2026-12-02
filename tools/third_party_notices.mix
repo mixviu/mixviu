@@ -3,13 +3,15 @@
 -- Without --dest, --check validates sources and renders into a private temp dir.
 -- --check verifies closure coverage and byte-identical shipped copies, not
 -- upstream authenticity. Source integrity is Cargo.lock (registry) and git
--- (vendor/ and extra); generated output is not committed. No new digest set.
+-- (vendor/ and extra); generated output is not committed. Checked-in canonical,
+-- upstream and attribution evidence files have SHA-256 pins in sources.conf.mix.
 -- --policy FILE is a strict-data policy override, used by the broken-build tests.
 $root = dirname(dirname(realpath($0)))
 $o = getopt(args(), {check:{}, dest:{arg:true}, policy:{arg:true}})
 if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices.mix [--check] [--dest STAGE]") end
 $graph = require("third_party_graph.mix")
 $paths = require("third_party_files.mix")
+$attribution = require("third_party_attribution.mix")
 $ps = $graph.closure($root)
 $conf = load_data($o.opts.policy ?? ($root .. "/tools/third-party.conf.mix"))
 $fallback = $conf.fallback ?? []
@@ -79,6 +81,7 @@ for $p in $ps
       if type($e[$field]) != "string" or trim($e[$field]) == "" then raise("FALLBACK_FIELDS", $key .. ": " .. $field) end
     end
     if $e.spdx != replace($p.license ?? "", "/", " OR ") then raise("FALLBACK_FIELDS", $key .. ": SPDX differs from manifest") end
+    $attribution.check($e,$p,$root,$sources)
     if not deep_eq(spdx_ids($e.spdx), sort(unique(map($e.texts, fn($t) = $t.id)))) then raise("SPDX_TEXT_COVERAGE", $key) end
     push($used, $key)
     for $t in $e.texts
@@ -101,6 +104,9 @@ for $p in $ps
   $source = $p.source ?? replace($base, $root .. "/", "")
   if starts_with($source, "/") then raise("SOURCE_PATH", $key) end
   $rows = filter($items, fn($i) = starts_with($i.rel, "licenses/" .. $key .. "/"))
+  $by_rel = {}
+  for $row in $rows $by_rel[$row.rel] = $row end
+  $rows = map(sort(keys($by_rel)),fn($rel) = $by_rel[$rel])
   $blocks[$key] = "Name: " .. $p.name .. "\nVersion: " .. $p.version .. "\nSPDX: " .. ($p.license ?? "see licence-file") .. "\nSource: " .. $source .. "\n" .. $copyright .. "Files:\n" .. join(map($rows, fn($i) = "  " .. $i.rel .. " sha256=" .. $i.sha256), "\n") .. "\n"
 end
 for $name in keys($conf.supplemental ?? {})

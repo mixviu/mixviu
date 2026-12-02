@@ -37,6 +37,21 @@ try
     assertion(hash_file($a .. "/" .. $parser_dir .. "/LICENSES/" .. $name, "sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name, "sha256"), "MAIL_PARSER_" .. $name)
   end
   $policy = load_data("tools/third-party.conf.mix")
+  assertion(len(filter(lines($r.stdout),fn($line) = starts_with($line,"ATTRIBUTION_OK "))) == len($policy.fallback),"EVERY_ATTRIBUTION_CHECKED")
+  for $block in split(read_file($a .. "/share/mixviu/THIRD-PARTY-NOTICES"),"\n\n")
+    $rows = filter(lines($block),fn($line) = starts_with($line,"  licenses/"))
+    assertion(deep_eq($rows,sort($rows)),"SORTED_NOTICE_FILES")
+  end
+  write_file($b .. "/share/mixviu/licenses/unexpected.txt","unexpected licence")
+  fails(["--check","--dest",$b],"LICENSE_FILE_SET")
+  $broken = $policy
+  for $i in range(0,len($broken.fallback)-1)
+    if $broken.fallback[$i].crate == "harfrust" then
+      $broken.fallback[$i].copyright = replace($broken.fallback[$i].copyright,"Reizner","Reizler")
+    end
+  end
+  write_file($tmp .. "/policy.mix",data_encode($broken))
+  fails(["--check","--policy",$tmp .. "/policy.mix"],"ATTRIBUTION_MISMATCH")
   $broken = $policy
   $broken.fallback[0].copyright = nil
   write_file($tmp .. "/policy.mix", data_encode($broken))
