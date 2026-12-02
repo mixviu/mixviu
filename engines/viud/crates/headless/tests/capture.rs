@@ -56,6 +56,7 @@ fn floating_csd_is_clipped_and_maximized_content_is_square() {
     };
     assert_eq!(at(&pixels, x, y), [18, 20, 25]);
     assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
+    client.allow_resize();
     bus.call("comp.window.maximize", target(&row));
     pump_patterns(&mut [&mut client]);
     client.change_buffer();
