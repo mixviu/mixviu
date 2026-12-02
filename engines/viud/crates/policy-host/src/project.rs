@@ -253,6 +253,7 @@ pub fn project(lp: &Loop, identity: Identity, scopes: &ReadScopes) -> CompSnapsh
             },
         },
         info: InfoSnapshot {
+            wayland_display: std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join(&lp.inner.loader.socket_name).to_string_lossy().into_owned().into(),
             service,
             version,
             backend,

@@ -177,6 +177,8 @@ pub struct SerialisedReply {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InfoSnapshot {
+    /// Absolute socket path for matching the client's actual Wayland session.
+    pub wayland_display: Arc<str>,
     pub service: Arc<str>,
     pub version: Arc<str>,
     pub backend: &'static str,
@@ -781,6 +783,7 @@ macro_rules! flat_snapshot {
 
 flat_snapshot!(
     InfoSnapshot,
+    wayland_display,
     service,
     version,
     backend,
@@ -1345,6 +1348,7 @@ macro_rules! volatile {
 use PatternSegment::{Literal as L, OutputKey as O, SeatKey as K, SourceKey as C, SurfaceKey as S};
 
 pub static DESCRIPTORS: &[DescribeEntry] = &[
+    descriptor!(&[L("info"), L("wayland_display")], String, "viud Wayland socket path; clients must match their own display before using window clip ownership"),
     descriptor!(
         &[L("display"), L("inhibited")],
         Bool,
@@ -1872,8 +1876,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "Window-geometry height, excluding CSD shadow when the client sets geometry (width/height are the buffer extent, shadow included); without explicit geometry, uses committed surface-tree bounds like window_x/window_y, or the root buffer if no geometry is cached",
         format = "logical_px"
     ),
-    descriptor!(&[L("windows"), S, L("content_clipped")], Bool, "viud owns the floating content corner clip; clients may omit their matching mask"),
-    descriptor!(&[L("windows"), S, L("wayland_surface_id")], Number, "Client-local wl_surface protocol id, paired with pid; zero for non-Wayland windows"),
+    descriptor!(
+        &[L("windows"), S, L("content_clipped")],
+        Bool,
+        "viud owns the floating content corner clip; clients may omit their matching mask"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("wayland_surface_id")],
+        Number,
+        "Client-local wl_surface protocol id, paired with pid; zero for non-Wayland windows"
+    ),
     descriptor!(
         &[L("windows"), S, L("visible")],
         Bool,

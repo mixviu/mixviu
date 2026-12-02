@@ -253,11 +253,13 @@ pub fn content_rounds(radius: f32, enabled: bool, constrained: bool) -> bool {
 }
 
 pub fn clips_content(window: &Window) -> bool {
-    installed().is_some_and(|theme| content_rounds(
-        theme.deco.metrics.corner_radius,
-        theme.clip_floating,
-        constrained(window) || window.is_fullscreen(),
-    ))
+    installed().is_some_and(|theme| {
+        content_rounds(
+            theme.deco.metrics.corner_radius,
+            theme.clip_floating,
+            constrained(window) || window.is_fullscreen(),
+        )
+    })
 }
 
 /// Moves on every [`install`]: chrome state carries it, so a new theme

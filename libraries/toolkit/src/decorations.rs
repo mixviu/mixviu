@@ -22,15 +22,17 @@ const BUDGET: Duration = Duration::from_millis(200);
 pub fn initialise_window(ctx: &egui::Context, window: Option<Arc<winit::window::Window>>) {
     if let Some(window) = window {
         crate::window_frame::install(ctx);
-        crate::window_frame::native(ctx, window.as_ref());
+        crate::window_frame::native(ctx, &window);
         crate::shadow::install(ctx, window);
     }
 }
 
 #[cfg(not(all(target_os = "linux", feature = "shadow")))]
-pub fn initialise_window<W>(ctx: &egui::Context, window: Option<Arc<W>>) {
-    if window.is_some() {
+pub fn initialise_window<W: raw_window_handle::HasWindowHandle + Send + Sync + 'static>(ctx: &egui::Context, window: Option<Arc<W>>) {
+    if let Some(window) = window {
         crate::window_frame::install(ctx);
+        #[cfg(target_os = "linux")]
+        crate::window_frame::native(ctx, &window);
     }
 }
 

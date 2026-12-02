@@ -186,14 +186,22 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             thread::sleep(Duration::from_millis(30));
         }
     }
-    assert_eq!(bus.window_for("mixviu.calc", &mut [])["content_clipped"], true);
+    assert_eq!(
+        bus.window_for("mixviu.calc", &mut [])["content_clipped"],
+        true
+    );
     thread::sleep(Duration::from_millis(300));
     let (w, _, clipped) = ppm(&bus, &process, "viu-double-mask", None);
     apply(&bus, json!({"window.clip_floating":false}));
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        if bus.window_for("mixviu.calc", &mut [])["content_clipped"] == false { break; }
-        assert!(Instant::now() < deadline, "viud did not release content clip");
+        if bus.window_for("mixviu.calc", &mut [])["content_clipped"] == false {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "viud did not release content clip"
+        );
         thread::sleep(Duration::from_millis(30));
     }
     // Allow the already-running native toolkit follower to paint its own mask.

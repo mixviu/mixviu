@@ -2,17 +2,26 @@
 //! One shared frame request per native viewport, consumed after egui paints.
 use egui::{Context, Id, Plugin, Ui, ViewportCommand};
 
-#[cfg(all(target_os = "linux", feature = "shadow"))]
+#[cfg(target_os = "linux")]
 mod owner;
 
-#[cfg(all(target_os = "linux", feature = "shadow"))]
-pub(crate) fn native(ctx: &Context, window: &impl raw_window_handle::HasWindowHandle) { owner::install(ctx, window); }
+#[cfg(target_os = "linux")]
+pub(crate) fn native(ctx: &Context, window: &std::sync::Arc<impl raw_window_handle::HasWindowHandle + Send + Sync + 'static>) {
+    owner::install(ctx, window);
+}
 
 fn compositor_owns(ctx: &Context) -> bool {
-    #[cfg(all(target_os = "linux", feature = "shadow"))]
-    { return ctx.data(|d| d.get_temp::<bool>(owner::key(ctx))).unwrap_or(false); }
-    #[cfg(not(all(target_os = "linux", feature = "shadow")))]
-    { let _ = ctx; false }
+    #[cfg(target_os = "linux")]
+    {
+        return ctx
+            .data(|d| d.get_temp::<bool>(owner::key(ctx)))
+            .unwrap_or(false);
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ctx;
+        false
+    }
 }
 
 pub(crate) fn install(ctx: &Context) {
@@ -20,7 +29,8 @@ pub(crate) fn install(ctx: &Context) {
 }
 
 pub(crate) fn rounded(ctx: &Context) -> bool {
-    !compositor_owns(ctx) && crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client
+    !compositor_owns(ctx)
+        && crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client
         && ctx.input(|i| {
             !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
         })
@@ -28,7 +38,7 @@ pub(crate) fn rounded(ctx: &Context) -> bool {
     // supported square-corner fallback; do not guess tiling from window size.
 }
 
-#[cfg(any(test, all(target_os = "linux", feature = "shadow")))]
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn radius(ctx: &Context, frame: design::frame::Frame) -> f32 {
     let key = Id::unique(("egui-wgpu.transparent", ctx.viewport_id()));
     if rounded(ctx) && ctx.data(|d| d.get_temp::<bool>(key)) == Some(true) {
@@ -86,11 +96,15 @@ impl Plugin for WindowFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(target_os = "linux", feature = "shadow"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn applied_viud_owner_skips_mask_and_release_restores_it() {
         let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded().framed(design::Decorations::Client, design::CaptionSide::Auto));
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
         let owner = owner::key(&ctx);
         assert!(rounded(&ctx)); // Other compositors have no viud report.
         for clipped in [true, false, true, false] {
