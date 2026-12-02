@@ -103,3 +103,9 @@ socket peer PID and follows its applied content-clip report over the native
 Bus. General compositor clipping multiplies source colour/alpha by coverage.
 Drop this flag when upstream supports an equivalent single-owner contract;
 retain the real Vulkan headless ownership/AA test and toolkit patch guard.
+
+The existing winit paint path binds toolkit's native-owner hook for every
+surface, including deferred child viewports. Its callback receives the actual
+native handles and explicit viewport ID. A surface-owned guard cancels the
+follower when the surface is removed; the egui Context cannot keep it alive.
+Other integrations have no hook and retain the default self-mask behaviour.
