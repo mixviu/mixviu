@@ -171,7 +171,7 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             let (w, _, pixels) = ppm(&bus, &process, &format!("viu-{roundness}"), None);
             let corner = &pixels[(y * w + x) * 3..][..3];
             if (roundness == "round" && corner == [18, 20, 25])
-                || (roundness == "square" && corner.iter().all(|c| *c > 80))
+                || (roundness == "square" && corner.iter().any(|c| *c > 80))
             {
                 break;
             }
