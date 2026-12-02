@@ -273,7 +273,10 @@ fn payload(
         if target_window.is_none()
             && !facts.session_lock
             && lp.inner.comp.injection.agent_pointer.is_none()
-            && matches!(op, InputOp::PointerButton { .. } | InputOp::PointerScroll { .. })
+            && matches!(
+                op,
+                InputOp::PointerButton { .. } | InputOp::PointerScroll { .. }
+            )
         {
             return ControlReply::refused(
                 "no_pointer_target",
