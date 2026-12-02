@@ -291,6 +291,18 @@ fn job_notice_is_readable_retains_diagnostics_and_clears_on_success() {
 }
 
 #[test]
+fn malformed_notify_success_is_reported_without_faulting() {
+    let mut app = App::new();
+    for body in [json!("unexpected"), json!(17), Value::Null, json!({"fallback":true,"text":17})] {
+        app.answered("test.job", json!({"kind":"notify"}));
+        app.answered("viu.job.completed", json!({"tag":{"owner":{"id":"status-test","kind":"notify","payload":{}}},"rc":0,"body":body}));
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["status"], "Failed: The operation failed.");
+        assert_eq!(state["last_job_error"]["body"], body);
+    }
+}
+
+#[test]
 fn non_map_job_failures_keep_diagnostics_and_use_plain_fallback() {
     let mut app = App::new();
     for body in [

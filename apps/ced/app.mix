@@ -77,6 +77,13 @@ on viu.job.completed
     if contains(["show","diagnostics"],$job.kind) and $job.payload.call!=nil then $state=$ced_bus.finish_call($state,$job.payload.call,$event.args.rc,$event.args.body) end
     if $job.kind=="macro-panel" and $event.args.rc==0 then $state.macro_panel=$event.args.body end
     if $job.kind=="macro" then $state=$ced_bus.finish_call($state,$job.payload.call,if $event.args.rc==0 then $event.args.body.rc else 10 end,if $event.args.rc==0 then $event.args.body.body else $event.args.body end) end
+    if $job.kind=="notify" and $event.args.rc==0 then
+      if type($event.args.body)!="map" then
+        $event.args.rc=10
+      elif $event.args.body.fallback==true and type($event.args.body.text)!="string" then
+        $event.args.rc=10
+      end
+    end
     if $event.args.rc==0 then
       if $state.status_failure==$job.kind then $state.status="";$state.status_failure=nil end
       if $state.status_failure==nil and $job.kind=="notify" and $event.args.body.fallback then $state.status=$event.args.body.text;$state.status_until=monotonic()+6 end
