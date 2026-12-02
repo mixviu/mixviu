@@ -1,0 +1,237 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- streamd_test: the stream.* commands over a real Bus, against a real git
+-- repository (a local bare origin and its clone) and fake agentd and buildd
+-- peers (fixtures/). Covers: a worktree from a freshly fetched base, locked
+-- with streamd as the owner; idempotent create; buildd absent answers
+-- UNAVAILABLE and nothing else builds; dirty and unpushed rules; a build
+-- pushed then submitted, its end delivered by buildd.op.done; an agent
+-- session reused only while alive; a turn's end waking the stream; close
+-- refusals and a clean close keeping the branch; and a build that ended
+-- while streamd was down, caught up from buildd.op.get at start.
+-- Run from the checkout root: mix services/streamd/tests/streamd_test.mix
+
+$pb = require("../../../tests/lib/private_bus.mix")
+$here = dirname(realpath($0))
+$streamd = realpath($here .. "/../scripts/streamd.mix")
+$mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$tmp = env("TMPDIR", "/tmp") .. "/streamd-test." .. uuid()
+$results = []
+$pids = {}
+
+fn check($name, $ok)
+  push($results, {name: $name, ok: $ok})
+  print((if $ok then "PASS " else "FAIL " end) .. $name)
+end
+
+fn call($svc, $command, $body)
+  $b = json_encode($body)
+  send $svc $command body=$b timeout=30
+  $v = $result
+  if type($v) == "string" then
+    try
+      $v = json_parse($v)
+    catch $m
+    end
+  end
+  return {rc: $rc, v: $v}
+end
+
+fn stream($command, $body) return call("stream", $command, $body) end
+fn code($v) return if type($v) == "map" then $v.error_code else nil end end
+
+fn git($cwd, $argv)
+  return run_argv(concat(["git", "-C", $cwd, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"], $argv), {timeout: 60})
+end
+
+fn events()
+  if not is_file($tmp .. "/events") then return [] end
+  return filter(lines(read_file($tmp .. "/events")), fn($l) = $l != "")
+end
+
+fn saw($stream, $kind)
+  for $i = 1 to 100
+    if any(events(), fn($l) = starts_with($l, $stream .. " ") and contains($l, " " .. $kind .. " ")) then return true end
+    sleep(0.1)
+  end
+  return false
+end
+
+fn citizen($script, $name, $env, $log)
+  return spawn([$mix, "--serve", $script, "--name", $name],
+    {detach: true, env: $env, stdout: {file: $tmp .. "/" .. $log, append: true}, stderr: "stdout"})
+end
+
+fn up($svc, $probe)
+  for $i = 1 to 80
+    if call($svc, $probe, {}).rc == 0 then return true end
+    sleep(0.25)
+  end
+  return false
+end
+
+$bus = nil
+try
+  -- A repository with one commit, its bare origin, and a worktree root.
+  mkdir($tmp .. "/wt", {parents: true})
+  run_argv_must(["git", "init", "-q", "--bare", "-b", "main", $tmp .. "/origin.git"])
+  run_argv_must(["git", "clone", "-q", $tmp .. "/origin.git", $tmp .. "/repo"])
+  write_file($tmp .. "/repo/README", "one\n")
+  git($tmp .. "/repo", ["add", "README"])
+  git($tmp .. "/repo", ["commit", "-q", "-m", "one"])
+  git($tmp .. "/repo", ["push", "-q", "origin", "HEAD:main"])
+  $main_sha = trim(git($tmp .. "/repo", ["rev-parse", "HEAD"]).stdout)
+
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "streamd-test", noded: $noded})
+  $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.invalid",
+    GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.invalid"})
+  write_file($tmp .. "/stream.conf.mix", data_encode({repos: {demo: {path: $tmp .. "/repo", worktree_root: $tmp .. "/wt", prefix: "demo-ws-"}}}))
+  $senv = merge($env, {MIX_STREAMD_CONF: $tmp .. "/stream.conf.mix", MIX_STREAMD_DB: $tmp .. "/state/streams.db"})
+  $pids.listener = citizen($here .. "/fixtures/stream_listener.mix", "streamlisten", merge($env, {STREAM_EVENTS: $tmp .. "/events"}), "listener.log")
+  $pids.agent = citizen($here .. "/fixtures/fake_agentd.mix", "agent", $env, "agent.log")
+  $pids.streamd = citizen($streamd, "stream", $senv, "streamd.log")
+  check("streamd answers stream.list", up("stream", "stream.list"))
+  check("the fake agentd answers", up("agent", "agent.session.list"))
+  sleep(2)
+
+  -- A new stream: a fresh worktree on its own branch, locked by streamd.
+  check("an empty list names the configured repo", deep_eq(stream("stream.list", {}).v.repos, ["demo"]))
+  $n = stream("stream.new", {title: "Fix the thing!", id: "new-1"})
+  $s = $n.v.stream
+  check("stream.new answers stream, branch, path, base", $n.rc == 0 and $n.v.branch == "ws/fix-the-thing" and $n.v.base_sha == $main_sha)
+  check("the worktree exists at prefix + slug", is_dir($tmp .. "/wt/demo-ws-fix-the-thing"))
+  $wl = git($tmp .. "/repo", ["worktree", "list", "--porcelain"]).stdout
+  check("it is locked with streamd as the owner", contains($wl, "locked streamd " .. $s))
+  check("the created event wakes listeners", saw($s, "created"))
+  $again = stream("stream.new", {title: "Fix the thing!", id: "new-1"})
+  check("a retry with the same id answers the same stream", $again.rc == 0 and $again.v.stream == $s)
+  $dup = stream("stream.new", {title: "Fix the thing!"})
+  check("a second stream on the same path is refused", $dup.rc == 10 and code($dup.v) == "USAGE")
+  check("an unknown repo is refused", code(stream("stream.new", {title: "x", repo: "nope"}).v) == "UNKNOWN_REPO")
+  $stat = stream("stream.status", {stream: $s})
+  check("status reports clean facts at the base", $stat.rc == 0 and $stat.v.facts.head == $main_sha and $stat.v.facts.dirty == 0 and $stat.v.facts.unpushed == 0)
+  check("an unknown stream is rc 14", stream("stream.status", {stream: "s-0000000000"}).rc == 14)
+
+  -- Builds go only to buildd; without it the leg is unavailable.
+  $nb = stream("stream.build", {stream: $s, command: ["cargo", "check"]})
+  check("without buildd a build is UNAVAILABLE (rc 16)", $nb.rc == 16 and code($nb.v) == "UNAVAILABLE")
+  check("and nothing was recorded as building", stream("stream.status", {stream: $s}).v.running == 0)
+  $pids.buildd = citizen($here .. "/fixtures/fake_buildd.mix", "buildd", $env, "buildd.log")
+  check("the fake buildd answers", up("buildd", "fake.jobs"))
+  sleep(1)
+  $wt = $tmp .. "/wt/demo-ws-fix-the-thing"
+  write_file($wt .. "/fix.txt", "fixed\n")
+  check("a dirty worktree does not build", code(stream("stream.build", {stream: $s, command: ["cargo", "check"]}).v) == "DIRTY")
+  git($wt, ["add", "fix.txt"])
+  git($wt, ["commit", "-q", "-m", "fix"])
+  $head = trim(git($wt, ["rev-parse", "HEAD"]).stdout)
+  check("a local commit shows as unpushed", stream("stream.status", {stream: $s}).v.facts.unpushed == 1)
+  $b = stream("stream.build", {stream: $s, command: ["cargo", "check", "-p", "demo"], id: "b-1"})
+  check("build submits the pushed HEAD and answers its op and queue position", $b.rc == 0 and $b.v.sha == $head and type($b.v.op) == "string" and $b.v.position == 1)
+  check("the branch is now on the remote", contains(git($tmp .. "/repo", ["ls-remote", "origin", "ws/fix-the-thing"]).stdout, $head))
+  $jobs = call("buildd", "fake.jobs", {}).v.jobs
+  check("buildd got the repo, commit and command", $jobs[$b.v.op].commit == $head and $jobs[$b.v.op].repo == "demo" and $jobs[$b.v.op].command[2] == "-p")
+  check("build.done arrives through buildd.op.done", saw($s, "build.done"))
+  $started = filter(stream("stream.read", {stream: $s}).v.events, fn($e) = $e.kind == "build.started")
+  check("build.started keeps the build kind apart from the event kind", len($started) == 1 and $started[0].build_kind == "check")
+  $last = stream("stream.status", {stream: $s}).v.build
+  check("the stream records the terminal outcome", $last.op == $b.v.op and $last.state == "done" and $last.rc == 0)
+  $retry = stream("stream.build", {stream: $s, command: ["cargo", "check", "-p", "demo"], id: "b-1"})
+  check("a retried build id replays, no second job", $retry.v.op == $b.v.op and len(keys(call("buildd", "fake.jobs", {}).v.jobs)) == 1)
+
+  -- The agent: started in the worktree, reused while alive, replaced when dead.
+  $a1 = stream("stream.agent", {stream: $s, agent: "claude"})
+  check("stream.agent starts a session", $a1.rc == 0 and type($a1.v.session) == "string")
+  $a2 = stream("stream.agent", {stream: $s})
+  check("a live bound session is reused", $a2.v.session == $a1.v.session and $a2.v.existing == true)
+  $p = stream("stream.prompt", {stream: $s, content: "go"})
+  check("a prompt is accepted with a turn", $p.rc == 0 and $p.v.turn == 1)
+  check("the turn's end wakes the stream", saw($s, "turn.done"))
+  -- A forged end for a live session does not unbind it.
+  $forged_end = publish("agent.session.ended", json_encode({session: $a1.v.session, exit_code: 0}), {command: "agent.session.ended"})
+  sleep(0.8)
+  $still = stream("stream.agent", {stream: $s})
+  check("a forged agent.session.ended leaves a live session bound", $still.v.session == $a1.v.session and $still.v.existing == true)
+  call("agent", "fake.kill", {session: $a1.v.session})
+  $a3 = stream("stream.agent", {stream: $s})
+  check("a dead bound session is never handed back", $a3.rc == 0 and $a3.v.session != $a1.v.session and $a3.v.existing != true)
+  check("and its loss is an event", saw($s, "agent.ended"))
+  $np = stream("stream.prompt", {stream: "s-0000000000", content: "x"})
+  check("prompting an unknown stream is rc 14", $np.rc == 14)
+
+  -- Close: never deletes work that exists nowhere else.
+  write_file($wt .. "/local.txt", "l\n")
+  git($wt, ["add", "local.txt"])
+  git($wt, ["commit", "-q", "-m", "local only"])
+  $c1 = stream("stream.close", {stream: $s, force: true})
+  check("unpushed commits refuse even a forced close", $c1.rc == 15 and code($c1.v) == "UNPUSHED")
+  git($wt, ["push", "-q", "origin", "ws/fix-the-thing"])
+  write_file($wt .. "/scratch.txt", "s\n")
+  check("dirty files refuse a plain close", code(stream("stream.close", {stream: $s}).v) == "DIRTY")
+  $c2 = stream("stream.close", {stream: $s, force: true, id: "close-1"})
+  check("a forced close of pushed work succeeds", $c2.rc == 0 and $c2.v.state == "closed")
+  check("the worktree is gone", not exists($wt))
+  check("the branch is kept", git($tmp .. "/repo", ["rev-parse", "--verify", "ws/fix-the-thing"]).ok)
+  check("the agent session was closed", saw($s, "closed"))
+  check("a closed stream does not build", code(stream("stream.build", {stream: $s, command: ["x"]}).v) == "CLOSED")
+  $rd = stream("stream.read", {stream: $s, since: 0, limit: 3})
+  check("read pages the stream's events", len($rd.v.events) == 3 and $rd.v.more == true and $rd.v.events[0].kind == "created")
+
+  -- A build that ends while streamd is down is caught up at start.
+  $stopped = kill($pids.buildd, 15)
+  sleep(0.5)
+  $pids.buildd = citizen($here .. "/fixtures/fake_buildd.mix", "buildd", merge($env, {FAKE_BUILDD_HOLD: "1"}), "buildd2.log")
+  check("the holding buildd answers", up("buildd", "fake.jobs"))
+  sleep(1)
+  $n2 = stream("stream.new", {title: "Second"})
+  $s2 = $n2.v.stream
+  $b2 = stream("stream.build", {stream: $s2, command: ["false"]})
+  check("a held build is submitted", $b2.rc == 0)
+  check("and is still running", stream("stream.status", {stream: $s2}).v.running == 1)
+  -- A forged end from someone other than buildd changes nothing: streamd
+  -- asks buildd, which says the job is still running.
+  $forged = publish("buildd.op.done", json_encode({op: $b2.v.op, job: $b2.v.op, state: "done", rc: 0, log: "/forged"}), {retain: false})
+  sleep(1)
+  check("a forged buildd.op.done does not end the build", stream("stream.status", {stream: $s2}).v.running == 1)
+  $stopped = kill($pids.streamd, 15) and $stopped
+  sleep(1)
+  call("buildd", "fake.finish", {op: $b2.v.op})
+  $pids.streamd = citizen($streamd, "stream", $senv, "streamd.log")
+  check("streamd comes back", up("stream", "stream.list"))
+  $caught = false
+  for $i = 1 to 50
+    $bb = stream("stream.status", {stream: $s2}).v.build
+    if $bb != nil and $bb.state == "done" then
+      $caught = $bb.rc == 1
+      break
+    end
+    sleep(0.2)
+  end
+  check("the build that ended while it was down is caught up, with its rc", $caught)
+  check("a receipt survives the restart", stream("stream.close", {stream: $s, id: "close-1"}).v.state == "closed")
+finally
+  for each $k in keys($pids)
+    try
+      kill($pids[$k], 15)
+    catch $m
+    end
+  end
+  if $bus != nil then $pb.stop($bus) end
+end
+
+$failed = filter($results, fn($r) = not $r.ok)
+print(to_string(len($results) - len($failed)) .. "/" .. to_string(len($results)) .. " passed")
+if len($failed) > 0 then
+  print("logs in " .. $tmp)
+  for each $f in ["streamd.log", "buildd.log", "agent.log", "events"]
+    if is_file($tmp .. "/" .. $f) then
+      print("--- " .. $f)
+      $l = lines(read_file($tmp .. "/" .. $f))
+      for each $x in slice($l, max(0, len($l) - 30))
+        print("  | " .. slice($x, 0, 300))
+      end
+    end
+  end
+  exit(1)
+end
+remove_dir($tmp)

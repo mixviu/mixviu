@@ -1,0 +1,89 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- stream_lib_test: streamd's pure rules (lib/stream.mix) and its journal
+-- (lib/journal.mix), with no Bus and no git.
+-- Run from the checkout root: mix services/streamd/tests/stream_lib_test.mix
+$st = require("../scripts/lib/stream.mix")
+$j = require("../scripts/lib/journal.mix")
+$results = []
+
+fn check($name, $ok)
+  push($results, {name: $name, ok: $ok})
+  print((if $ok then "PASS " else "FAIL " end) .. $name)
+end
+
+fn refuses($name, $code, $f)
+  $got = nil
+  try
+    $f()
+  catch $m, $err
+    $got = $err.code
+  end
+  check($name, $got == $code)
+end
+
+-- Conf.
+$conf = $st.check_conf({repos: {demo: {path: "/home/user/src/demo", worktree_root: "/home/user/src"}}})
+check("conf defaults: prefix, base, remote, buildd repo, services",
+  $conf.repos.demo.prefix == "demo-ws-" and $conf.repos.demo.base == "origin/main" and $conf.repos.demo.remote == "origin" and
+  $conf.repos.demo.buildd_repo == "demo" and $conf.agent_service == "agent" and $conf.agent == "claude")
+refuses("conf without repos", "USAGE", fn() = $st.check_conf({}))
+refuses("relative repo path", "USAGE", fn() = $st.check_conf({repos: {x: {path: "src/x", worktree_root: "/src"}}}))
+refuses("bad repo name", "USAGE", fn() = $st.check_conf({repos: {"Bad Name": {path: "/x", worktree_root: "/y"}}}))
+refuses("a prefix that is a path", "USAGE", fn() = $st.check_conf({repos: {x: {path: "/x", worktree_root: "/y", prefix: "../evil"}}}))
+
+-- Slugs and new.
+check("slug lowercases and joins words", $st.slug("  Fix the Thing!! ") == "fix-the-thing")
+check("slug is bounded and never ends in a dash", len($st.slug("a " .. repeat("b", 60))) <= 40 and not ends_with($st.slug("abc " .. repeat("d", 35) .. " e"), "-"))
+$n = $st.check_new($conf, {title: "Fix it"})
+check("new: the one repo is the default", $n.repo == "demo" and $n.branch == "ws/fix-it" and $n.path == "/home/user/src/demo-ws-fix-it" and $n.base == "origin/main")
+refuses("new: an unknown repo", "UNKNOWN_REPO", fn() = $st.check_new($conf, {repo: "nope", title: "x"}))
+refuses("new: no title", "USAGE", fn() = $st.check_new($conf, {}))
+refuses("new: a title with no letters", "USAGE", fn() = $st.check_new($conf, {title: "!!!"}))
+refuses("new: a base with ..", "USAGE", fn() = $st.check_new($conf, {title: "x", base: "main..evil"}))
+refuses("new: a base with spaces", "USAGE", fn() = $st.check_new($conf, {title: "x", base: "a b"}))
+$two = $st.check_conf({repos: {a: {path: "/a", worktree_root: "/w"}, b: {path: "/b", worktree_root: "/w"}}})
+refuses("new: with two repos one must be named", "USAGE", fn() = $st.check_new($two, {title: "x"}))
+
+-- Builds and ids.
+check("build: kind defaults to check", $st.check_build({command: ["cargo", "check"]}).kind == "check")
+refuses("build: no command", "USAGE", fn() = $st.check_build({}))
+refuses("build: an empty word", "USAGE", fn() = $st.check_build({command: ["cargo", ""]}))
+refuses("build: gold is not a stream build", "USAGE", fn() = $st.check_build({command: ["x"], kind: "gold"}))
+check("ids: minted ids are valid, others not", $st.valid_stream_id($st.mint_id()) and not $st.valid_stream_id("s-../x") and not $st.valid_stream_id(nil))
+check("facts count lines", deep_eq($st.facts("abc\n", " M a\n?? b\n", "", "3\n"), {present: true, head: "abc", dirty: 2, unpushed: 0, behind_base: 3}))
+check("only done with rc 0 is a good build", $st.build_ok("done", 0) and not $st.build_ok("done", 1) and not $st.build_ok("cancelled", nil))
+
+-- Journal.
+$h = $j.open(":memory:")
+check("begin without an id always runs", $j.begin($h, "s", nil, "stream.new", "t").run)
+check("a first id runs", $j.begin($h, "s", "a1", "stream.build", "t").run)
+$j.settle($h, "s", "a1", 0, {op: "job-1"})
+$r = $j.begin($h, "s", "a1", "stream.build", "t")
+check("a retry replays the receipt", not $r.run and $r.rc == 0 and $r.receipt.op == "job-1")
+check("an id reused for another command is refused", $j.begin($h, "s", "a1", "stream.close", "t").rc == 10)
+check("an id is scoped", $j.begin($h, "other", "a1", "stream.build", "t").run)
+$j.begin($h, "s", "a2", "stream.build", "t")
+$j.settle($h, "s", "a2", 15, {error_code: "DIRTY"})
+check("a refusal is forgotten so the id can retry", $j.begin($h, "s", "a2", "stream.build", "t").run)
+$j.begin($h, "s", "a3", "stream.build", "t")
+$cut = $j.begin($h, "s", "a3", "stream.build", "t")
+check("an unanswered command is interrupted, not rerun", not $cut.run and $cut.rc == 15 and $cut.receipt.error_code == "COMMAND_INTERRUPTED")
+check("a bad id is refused", $j.begin($h, "s", "no spaces", "x", "t").rc == 10)
+$e1 = $j.event($h, "s", "created", {title: "t"})
+$e2 = $j.event($h, "s", "build.started", {op: "job-1"})
+$j.event($h, "x", "created", {})
+$clash = nil
+try
+  $j.event($h, "s", "build.started", {kind: "check"})
+catch $m, $err
+  $clash = $err.code
+end
+check("an event field named like the journal's own is refused", $clash == "USAGE")
+check("events take increasing seq per scope", $e1.seq == 1 and $e2.seq == 2 and $j.event($h, "x", "closed", {}).seq == 2)
+$rd = $j.read($h, "s", 0, 1)
+check("read pages with next and more", len($rd.events) == 1 and $rd.more and $rd.next == 1 and $rd.events[0].title == "t")
+check("read after the end is empty", len($j.read($h, "s", 2, 10).events) == 0)
+
+$failed = filter($results, fn($r) = not $r.ok)
+print(to_string(len($results) - len($failed)) .. "/" .. to_string(len($results)) .. " passed")
+if len($failed) > 0 then exit(1) end

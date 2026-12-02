@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- fake_buildd: the slice of buildd's Bus surface streamd uses, for tests.
+-- Run as --name buildd. buildd.submit (detach only) answers {job, ...} and
+-- finishes the job a moment later with buildd.op.done; a command whose
+-- first word is "false" ends with rc 1. With FAKE_BUILDD_HOLD=1 jobs stay
+-- running until fake.finish {op} (which also publishes op.done), so a test
+-- can finish one while streamd is down. buildd.op.get answers from memory.
+$jobs = {}
+$n = 0
+$hold = env("FAKE_BUILDD_HOLD") == "1"
+
+fn body()
+  if type($event.args) == "map" then return $event.args end
+  return {}
+end
+
+fn view($op)
+  $j = $jobs[$op]
+  if $j == nil then return {op: $op, state: "unknown"} end
+  return {op: $op, job: $op, state: $j.state, rc: $j.rc, log: $j.log}
+end
+
+fn finish($op)
+  global $jobs
+  $j = $jobs[$op]
+  if $j == nil or $j.state != "running" then return nil end
+  $jobs[$op].state = "done"
+  $jobs[$op].rc = if $j.command[0] == "false" then 1 else 0 end
+  $jobs[$op].log = "/var/log/fake/" .. $op .. ".log"
+  publish("buildd.op.done", json_encode(view($op)), {retain: false})
+end
+
+on buildd.submit
+  $a = body()
+  if $a.detach != true then return reply(10, {error_code: "BUILDD_CLIENT", error: "supply local client_pid/client_start or detach:true"}) end
+  if not re_match(to_string($a.commit), "^[0-9a-f]{40,64}$") then return reply(10, {error_code: "BUILDD_COMMIT", error: "submit requires an exact full commit"}) end
+  $n = $n + 1
+  $op = "job-" .. to_string($n) .. "-" .. slice(replace(uuid(), "-", ""), 0, 6)
+  $jobs[$op] = {state: "running", command: $a.command, commit: $a.commit, repo: $a.repo, kind: $a.kind, label: $a.label}
+  reply(0, {job: $op, position: 1, estimate_s: 1, owner: $a.owner, joined: false})
+  if not $hold then timer_once(0.3, $op) end
+end
+
+on timer.tick
+  finish($event.args.tag)
+end
+
+on buildd.op.get
+  reply(0, view(to_string(body().op)))
+end
+
+on fake.finish
+  finish(to_string(body().op))
+  reply(0, view(to_string(body().op)))
+end
+
+on fake.jobs
+  reply(0, {jobs: $jobs})
+end

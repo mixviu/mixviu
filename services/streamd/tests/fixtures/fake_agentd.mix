@@ -1,0 +1,52 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- fake_agentd: the slice of agentd's Bus surface streamd uses, for tests.
+-- Run as --name agent. Sessions live in memory. A prompt answers at once
+-- and publishes the turn's stop. fake.kill {session} ends a session WITHOUT
+-- any topic, as a crash streamd never heard about would.
+$sessions = {}
+$by_id = {}
+$n = 0
+
+fn body()
+  if type($event.args) == "map" then return $event.args end
+  return {}
+end
+
+on agent.session.new
+  $a = body()
+  if type($a.id) == "string" and $by_id[$a.id] != nil then return reply(0, {session: $by_id[$a.id]}) end
+  $n = $n + 1
+  $s = "fake" .. to_string($n)
+  $sessions[$s] = {session: $s, cwd: $a.cwd, agent: $a.agent, status: "ready", turn: 0}
+  if type($a.id) == "string" then $by_id[$a.id] = $s end
+  reply(0, {session: $s})
+end
+
+on agent.session.list
+  reply(0, {sessions: values($sessions)})
+end
+
+on agent.session.prompt
+  $a = body()
+  $s = $sessions[to_string($a.session)]
+  if $s == nil or $s.status == "ended" then return reply(14, {error_code: "UNKNOWN_SESSION", message: "no session"}) end
+  $turn = $s.turn + 1
+  $sessions[$s.session].turn = $turn
+  reply(0, {session: $s.session, turn: $turn})
+  publish("agent.session.updated", json_encode({session: $s.session, seq: $turn, kind: "stop", turn: $turn, stop: "end_turn"}), {command: "agent.session.updated"})
+end
+
+on agent.session.close
+  $a = body()
+  $s = $sessions[to_string($a.session)]
+  if $s == nil then return reply(14, {error_code: "UNKNOWN_SESSION", message: "no session"}) end
+  $sessions[$s.session].status = "ended"
+  reply(0, {session: $s.session})
+  publish("agent.session.ended", json_encode({session: $s.session, exit_code: 0}), {command: "agent.session.ended"})
+end
+
+on fake.kill
+  $s = to_string(body().session)
+  if $sessions[$s] != nil then $sessions[$s].status = "ended" end
+  reply(0, {})
+end
