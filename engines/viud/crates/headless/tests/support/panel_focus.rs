@@ -157,6 +157,7 @@ fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
         args
     };
     reporter.call(&bus, "comp.panel.mode", args(json!({"mode":"docked"})), 0);
+    physical_input(&bus, &process, b'e', &mut [&mut prior, &mut top, &mut owner]);
     // Focus without raising: the previous window deliberately differs from
     // the highest visible window, making the restore negative control useful.
     bus.call(

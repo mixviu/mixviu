@@ -118,6 +118,37 @@ pub fn install(
             }
             match command[0] {
                 #[cfg(feature = "test-support")]
+                b'e' => {
+                    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+                    use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
+                    use world::comp::panels::{self, input::{Kind, Scope}};
+                    let id = state.inner.comp.panels.holders.values().find_map(|h| h.id).unwrap();
+                    let window = state.inner.comp.registry.windows().find(|r| r.app_id().is_some_and(|id| id.as_ref() == "focus-prior")).unwrap().id();
+                    let resolve = |id| {
+                        let SurfaceHandle::Wl(object) = state.inner.comp.registry.get(id).unwrap().handle() else { panic!("wl surface") };
+                        WlSurface::from_id(&state.state.output.display_handle, object.clone()).unwrap()
+                    };
+                    let (panel, elsewhere) = (resolve(id), resolve(window));
+                    let saved_input = state.inner.comp.panels.latest_input.clone();
+                    let saved_authority = state.inner.comp.panels.input_authority.clone();
+                    {
+                        let _grant = Scope::begin(&mut state.inner.comp, Kind::Operator);
+                        panels::note_input(&mut state.inner.comp, &panel, panels::input::serial());
+                    }
+                    assert!(panels::input_is_current(&panel, &state.inner.comp, None));
+                    {
+                        let _event = Scope::begin(&mut state.inner.comp, Kind::Revoke);
+                        let serial = panels::input::serial();
+                        panels::note_delivery(&mut state.inner.comp, &elsewhere, serial);
+                        panels::note_delivery(&mut state.inner.comp, &panel, serial);
+                        assert!(!panels::input_is_current(&panel, &state.inner.comp, None), "same-serial delivery resurrected old authority");
+                    }
+                    state.inner.comp.panels.latest_input = saved_input;
+                    state.inner.comp.panels.input_authority = saved_authority;
+                    state.inner.comp.registry.set_title(window, Some("physical-input-e".into())).unwrap();
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
                 b'v' | b'z' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
                     use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};
