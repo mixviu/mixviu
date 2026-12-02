@@ -19,7 +19,7 @@
 //! draws into (the nested window's flipped surface, a KMS buffer, an offscreen
 //! screencopy texture).
 
-use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
+use smithay::backend::renderer::element::{Element, Id, WeakId, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::backend::renderer::{ImportAll, ImportMem, Renderer};
@@ -167,6 +167,28 @@ pub struct Clipped<E> {
     drawn: Clip,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Composition {
+    clip: Clip,
+    drawn: Clip,
+    program: bool,
+    alpha: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Commit {
+    stamp: CommitCounter,
+    buffer: CommitCounter,
+    composition: Composition,
+}
+
+// Elements are rebuilt each frame. Retain a bounded translation history per
+// weak element id, on the renderer thread, rather than feeding wrapper stamps
+// into the client's unrelated damage counter. Dead surfaces are pruned.
+thread_local! {
+    static COMMITS: std::cell::RefCell<std::collections::HashMap<WeakId, std::collections::VecDeque<Commit>>> = Default::default();
+}
+
 impl<E> Clipped<E> {
     /// Retain the shader and its already projected clip for an exit image.
     pub fn snapshot_clip(&self) -> (Option<TexProgram>, Clip) {
@@ -226,25 +248,7 @@ impl<E: Element> Element for Clipped<E> {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        use std::hash::{Hash, Hasher};
-        // This wrapper owns the stamp: damage_since compares it for equality,
-        // never passes it to the client's buffer-damage history. Include the
-        // drawn clip because subpixel changes need not move integer geometry.
-        let mut stamp = std::collections::hash_map::DefaultHasher::new();
-        (
-            self.inner
-                .current_commit()
-                .distance(Some(CommitCounter::default())),
-            self.program.is_some(),
-            self.drawn.rect.loc.x,
-            self.drawn.rect.loc.y,
-            self.drawn.rect.size.w,
-            self.drawn.rect.size.h,
-            self.drawn.radius.to_bits(),
-            self.inner.alpha().to_bits(),
-        )
-            .hash(&mut stamp);
-        CommitCounter::from(stamp.finish() as usize)
+        self.commit().stamp
     }
 
     fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
@@ -268,10 +272,15 @@ impl<E: Element> Element for Clipped<E> {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        if commit == Some(self.current_commit()) {
-            DamageSet::default()
-        } else {
-            DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
+        let current = self.commit();
+        let previous = COMMITS.with_borrow(|histories| {
+            histories.get(&self.id().downgrade())?.iter()
+                .find(|entry| Some(entry.stamp) == commit).copied()
+        });
+        match previous {
+            Some(previous) if previous.composition == current.composition =>
+                self.inner.damage_since(scale, Some(previous.buffer)),
+            _ => DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)]),
         }
     }
 
@@ -294,6 +303,29 @@ impl<E: Element> Element for Clipped<E> {
 }
 
 impl<E: Element> Clipped<E> {
+    fn commit(&self) -> Commit {
+        let buffer = self.inner.current_commit();
+        let composition = Composition {
+            clip: self.clip,
+            drawn: self.drawn,
+            program: self.program.is_some(),
+            alpha: self.inner.alpha(),
+        };
+        COMMITS.with_borrow_mut(|histories| {
+            histories.retain(|id, _| id.upgrade().is_some());
+            let history = histories.entry(self.id().downgrade()).or_default();
+            if let Some(last) = history.back()
+                && last.buffer == buffer && last.composition == composition {
+                return *last;
+            }
+            let mut stamp = history.back().map(|last| last.stamp).unwrap_or_default();
+            stamp.increment();
+            let entry = Commit { stamp, buffer, composition };
+            history.push_back(entry);
+            if history.len() > 64 { history.pop_front(); }
+            entry
+        })
+    }
     /// The inner element's opaque region less the clip's corners, both in the
     /// inner element's space (never the drawn clip's, which a thumbnail has
     /// moved: the wrappers around this element map its regions themselves).
@@ -347,6 +379,38 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn buffer_damage_stays_local_but_composition_damage_is_full() {
+        struct Client { id: Id, buffer: CommitCounter, alpha: f32 }
+        impl Element for Client {
+            fn id(&self) -> &Id { &self.id }
+            fn current_commit(&self) -> CommitCounter { self.buffer }
+            fn src(&self) -> Rectangle<f64, Buffer> { Rectangle::from_size((200.0, 160.0).into()) }
+            fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
+                Rectangle::new((100, 50).into(), (200, 160).into())
+            }
+            fn alpha(&self) -> f32 { self.alpha }
+            fn damage_since(&self, _: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+                if commit == Some(self.buffer) { DamageSet::default() }
+                else { DamageSet::from_slice(&[Rectangle::new((20, 30).into(), (4, 5).into())]) }
+            }
+        }
+        let scale = Scale::from(1.0);
+        let inner = Client { id: Id::new(), buffer: CommitCounter::default(), alpha: 1.0 };
+        let rect = inner.geometry(scale);
+        let mut clipped = Clipped::new(inner, None, Clip { rect, radius: 12.0 });
+        let before = clipped.current_commit();
+        clipped.inner.buffer.increment();
+        assert_eq!(clipped.damage_since(scale, Some(before)).as_ref(),
+            &[Rectangle::new((20, 30).into(), (4, 5).into())]);
+        let before = clipped.current_commit();
+        clipped.set_rescale(0.5001, (0, 0).into());
+        assert_eq!(clipped.damage_since(scale, Some(before)).as_ref(), &[Rectangle::from_size(rect.size)]);
+        let before = clipped.current_commit();
+        clipped.inner.alpha = 0.5;
+        assert_eq!(clipped.damage_since(scale, Some(before)).as_ref(), &[Rectangle::from_size(rect.size)]);
+    }
 
     #[test]
     fn clip_damage_changes_only_with_buffer_or_composition() {
