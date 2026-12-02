@@ -870,6 +870,10 @@ where
     // bars are still painted, they simply stop culling.
     let mut opaque = if bundle_owned { Vec::new() } else { bars };
     if !bundle_owned
+        // The shader removes corner pixels even from an opaque client.
+        // Let the element's rounded opaque regions handle these windows;
+        // depositing the square slot here can cull content behind a corner.
+        && clip.is_none()
         && surface_opaque(&root_surface)
         && let Some(opaque_content) = content.intersection(crop_slot)
     {

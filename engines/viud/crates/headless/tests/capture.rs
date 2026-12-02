@@ -36,6 +36,39 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn floating_csd_is_clipped_and_maximized_content_is_square() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("csd-corners");
+    let mut process = process::spawn_size("csd-corners", &bus.url, "1600x900");
+    // No decoration object and an opaque buffer: the client cannot supply
+    // rounded alpha. Only viud's content clip can remove these pixels.
+    let mut client = Pattern::named(connect(&mut process), "csd-corners", false);
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    let (w, _, pixels) = ppm(&bus, &process, "floating", None);
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
+        pixels[(y * w + x) * 3..][..3].try_into().unwrap()
+    };
+    assert_eq!(at(&pixels, x, y), [18, 20, 25]);
+    assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
+    bus.call("comp.window.maximize", target(&row));
+    pump_patterns(&mut [&mut client]);
+    client.change_buffer();
+    let before = client.state.callbacks;
+    client.commit(true);
+    client.wait_callback(before);
+    let row = bus.window(&mut client);
+    assert_eq!(row["maximized"], true);
+    let (_, _, pixels) = ppm(&bus, &process, "maximized", None);
+    assert_eq!(at(&pixels, 0, 0), rgb(COLOURS[0]));
+}
+
+#[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
     if !process::record_available() {
         return;
