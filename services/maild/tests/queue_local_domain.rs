@@ -163,6 +163,10 @@ async fn recovery_with_snapshot_failure(fail_list: bool) -> anyhow::Result<()> {
             )?,
             "corrupt domain must defer its own row without aborting local delivery"
         );
+        let error: String = db.conn.lock().unwrap().query_row(
+            "SELECT last_error FROM smtp_queue WHERE id=?1", [bad], |r| r.get(0),
+        )?;
+        assert_ne!(error, "remote delivery disabled; held");
     }
     assert_eq!(
         queue::pending(&db.conn, mixed).await?,
@@ -372,6 +376,7 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
                 &built.app_state.db.conn,
                 "",
                 &[
+                    "unknown@example.org".into(),
                     "remote@example.net".into(),
                     "remote@child.example.org".into(),
                     "remote@[192.0.2.1]".into(),
@@ -457,7 +462,7 @@ async fn unknown_authoritative(remote_delivery: bool) -> anyhow::Result<()> {
         );
         assert_eq!(rows[0].id, held);
         assert_eq!(rows[0].attempts, 0);
-        assert!(rows[0].last_error.is_none());
+        assert_eq!(rows[0].last_error.as_deref(), Some("remote delivery disabled; held"));
         assert_eq!(
             queue::pending(&built.app_state.db.conn, held).await?.len(),
             3

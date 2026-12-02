@@ -8,6 +8,77 @@ use mds::Mds;
 use std::sync::Arc;
 
 #[tokio::test]
+async fn cancel_preserves_symlinked_cas_root() -> anyhow::Result<()> {
+    cancel_preserves_alias(true).await
+}
+
+#[tokio::test]
+async fn cancel_preserves_same_inode_payload() -> anyhow::Result<()> {
+    cancel_preserves_alias(false).await
+}
+
+async fn cancel_preserves_alias(root_alias: bool) -> anyhow::Result<()> {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let tmp = tempfile::tempdir()?;
+    let store = Arc::new(SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(
+        tmp.path().join("mds"),
+    )?)));
+    let legacy_root = tmp.path().join("legacy");
+    // Use a symlinked directory alias: unprivileged worker tests do not
+    // require mount privileges. The second case covers aliased file identity
+    // even when the two roots have different canonical paths and inodes.
+    if root_alias {
+        symlink(store.mds().blobs_root(), &legacy_root)?;
+    }
+    let db = Db::connect(
+        tmp.path().join("mail.db").to_str().unwrap(),
+        legacy_root.to_str().unwrap(),
+    ).await?;
+    db.migrate().await?;
+    db.conn.lock().unwrap().execute(
+        "INSERT INTO accounts(id,email,password) VALUES(1,'sender@example.org','unused')", [],
+    )?;
+    let bytes = b"referenced aliased content";
+    let hash = store.mds().put_blob(bytes)?;
+    let cas_path = mds::blob::blob_path(&store.mds().blobs_root(), &hash);
+    let legacy_path = mds::blob::blob_path(&legacy_root, &hash);
+    if !root_alias {
+        std::fs::create_dir_all(legacy_path.parent().unwrap())?;
+        std::fs::hard_link(&cas_path, &legacy_path)?;
+        assert_ne!(legacy_root.canonicalize()?, store.mds().blobs_root().canonicalize()?);
+    }
+    let cas_metadata = std::fs::metadata(&cas_path)?;
+    let legacy_metadata = std::fs::metadata(&legacy_path)?;
+    assert_eq!((legacy_metadata.dev(), legacy_metadata.ino()), (cas_metadata.dev(), cas_metadata.ino()));
+    let blob = uuid::Uuid::new_v4();
+    db.conn.lock().unwrap().execute(
+        "INSERT INTO blobs(id,account_id,hash,size) VALUES(?1,1,?2,?3)",
+        rusqlite::params![blob.to_string(), mds::blob::hex(&hash), bytes.len() as i64],
+    )?;
+    let set = mds::SetId(uuid::Uuid::new_v4());
+    store.mds().create_set(&set)?;
+    let inbox = store.mds().create_container(&set, None, "INBOX", mds::ContainerAttrs {
+        special_use: None, subscribed: true, extra: serde_json::json!({}),
+    })?;
+    store.mds().add_item(&set, &hash, &[mds::Membership {
+        container: inbox, flags: mds::Flags(0), added_at: 0,
+    }])?;
+    let id = queue::enqueue(&db.conn, "", &["remote@example.net".into()], hash).await?;
+    db.conn.lock().unwrap().execute(
+        "UPDATE smtp_queue SET blob_hash=NULL,blob_id=?2 WHERE id=?1",
+        rusqlite::params![id, blob.to_string()],
+    )?;
+    assert!(queue::cancel(&db, &store, id, "operator").await?);
+    assert!(legacy_path.exists(), "aliased payload must stay under MDS ownership");
+    assert_eq!(store.mds().get_blob(&hash)?, bytes, "cancel must keep referenced CAS bytes through aliases");
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(conn.query_row("SELECT done FROM smtp_cancel_payload", [], |r| r.get::<_, i64>(0))?, 1);
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM smtp_queue_audit WHERE queue_id=?1", [id], |r| r.get::<_, i64>(0))?, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancel_is_durable_audited_and_idempotent() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let db = Db::connect(

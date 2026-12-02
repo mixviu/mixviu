@@ -475,6 +475,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         }
         // Hold outbound rows without consuming attempts while the switch is off.
         if !state.config.remote_delivery {
+            let mut hold_reason = "remote delivery disabled; held".to_string();
             // Ownership refusal is local work, including envelopes that also
             // contain remote recipients. Never open an SMTP connection here.
             for recipient in queue::pending(&state.db.conn, entry.id).await? {
@@ -499,6 +500,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                     }
                     Err(error) => {
                         tracing::warn!(queue_id=entry.id,%error,"Domain policy unavailable; holding row");
+                        hold_reason = error.to_string();
                     }
                     Ok(()) => {}
                 }
@@ -506,7 +508,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
             if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
                 queue::mark_delivered(&state.db.conn, entry.id).await?;
             } else {
-                queue::defer_held(&state.db.conn, entry.id, "Domain policy or NDR unavailable")
+                queue::defer_held(&state.db.conn, entry.id, &hold_reason)
                     .await?;
             }
             continue;

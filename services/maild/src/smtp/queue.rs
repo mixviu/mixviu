@@ -9,7 +9,7 @@
 //! `blob_hash` and falls back to `blob_id` so in-flight entries keep
 //! draining across the upgrade.
 
-use std::sync::{Arc, Mutex};
+use std::{os::unix::fs::MetadataExt, sync::{Arc, Mutex}};
 
 use anyhow::Result;
 use mds::BlobHash;
@@ -74,9 +74,9 @@ pub(crate) fn recipient_domain(recipient: &str) -> Option<String> {
         .or_else(|| super::envelope::address_literal(domain).then(String::new))
 }
 
-fn canonical_if_present(path: &std::path::Path) -> std::io::Result<Option<std::path::PathBuf>> {
-    match path.canonicalize() {
-        Ok(path) => Ok(Some(path)),
+fn identity_if_present(path: &std::path::Path) -> std::io::Result<Option<(u64, u64)>> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -115,7 +115,7 @@ pub(crate) async fn retire_terminal(
     }).await?
 }
 
-/// Hold a failed policy/NDR operation without spending SMTP attempts. This
+/// Hold remote work or a failed policy operation without spending SMTP attempts. This
 /// prevents one bad domain record sorting first on every worker pass.
 pub(crate) async fn defer_held(conn: &Arc<Mutex<Connection>>, id: i64, error: &str) -> Result<()> {
     let conn = conn.clone();
@@ -210,11 +210,15 @@ pub(crate) async fn cleanup_cancelled(
                 let legacy_shared: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM blobs WHERE hash=?1)",[&hash],|r|r.get(0))?;
                 let legacy_path = mds::blob::blob_path(&dir, &parsed);
                 if !legacy_shared {
-                    // Compare stable directory identities, not file existence:
-                    // a CAS put/collector may create or remove a file here.
-                    let legacy_real = canonical_if_present(&dir)?;
-                    let cas_real = canonical_if_present(&mds.blobs_root())?;
-                    if legacy_real.is_some() && legacy_real != cas_real {
+                    // Bind mounts can name one directory with different canonical
+                    // paths. Protect both root aliases and hard-linked payloads;
+                    // only the MDS collector may unlink its referenced content.
+                    let legacy_root = identity_if_present(&dir)?;
+                    let cas_root = identity_if_present(&mds.blobs_root())?;
+                    let legacy_file = identity_if_present(&legacy_path)?;
+                    let cas_file = identity_if_present(&mds::blob::blob_path(&mds.blobs_root(), &parsed))?;
+                    if legacy_root.is_some() && legacy_root != cas_root
+                        && legacy_file.is_some() && legacy_file != cas_file {
                         match std::fs::remove_file(&legacy_path) {
                             Ok(()) => {},
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
@@ -222,13 +226,8 @@ pub(crate) async fn cleanup_cancelled(
                         }
                     }
                 }
-                if !shared && mds.collect_unreferenced_blob(&parsed)? {
-                    // Legacy and CAS stores may have different roots.
-                    match std::fs::remove_file(mds::blob::blob_path(&dir,&parsed)) {
-                        Ok(()) => {},
-                        Err(e) if e.kind()==std::io::ErrorKind::NotFound => {},
-                        Err(e) => return Err(e.into()),
-                    }
+                if !shared {
+                    mds.collect_unreferenced_blob(&parsed)?;
                 }
             }
             tx.execute("UPDATE smtp_cancel_payload SET done=1 WHERE audit_id=?1",[audit])?;

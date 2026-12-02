@@ -246,6 +246,9 @@ impl Db {
                 .query_map([], |r| r.get::<_, String>(1))?
                 .collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "ndr_failures");
             if obsolete_cap {
+                // Workspace rusqlite uses bundled SQLite, which guarantees DROP
+                // COLUMN support. No index, view or trigger references this
+                // obsolete draft-only ndr_failures column.
                 conn.execute("ALTER TABLE smtp_delivery DROP COLUMN ndr_failures", [])?;
             }
             conn.execute_batch("CREATE TABLE IF NOT EXISTS smtp_queue_migrations (name TEXT PRIMARY KEY)")?;
