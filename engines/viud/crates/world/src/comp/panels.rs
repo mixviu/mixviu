@@ -50,6 +50,7 @@ pub struct Panels {
         Serial,
     )>,
     /// Entry is tentative until the first delivery; nested entries cannot reset it.
+    /// Only one physical input is in flight at a time, routed synchronously.
     latest_input_pending: bool,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
@@ -94,6 +95,8 @@ pub fn note_input(comp: &mut super::CompState, surface: &WlSurface, serial: Seri
             *saved = (record.generation(), serial);
         }
     }
+    // Delivery can collapse before this call inserts its grant at the same serial.
+    purge_collapsed_authority(&mut comp.panels, serial);
 }
 
 /// Confirm delivery without creating keyboard authority.
@@ -217,6 +220,19 @@ pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
     }
 }
 
+fn purge_collapsed_authority(panels: &mut Panels, serial: Serial) {
+    if !panels.latest_input_pending
+        && panels
+            .latest_input
+            .as_ref()
+            .is_some_and(|(recipient, latest)| recipient.is_none() && *latest == serial)
+    {
+        panels
+            .input_authority
+            .retain(|_, (_, authority)| *authority != serial);
+    }
+}
+
 fn note_latest(
     panels: &mut Panels,
     surface: Option<smithay::reexports::wayland_server::backend::ObjectId>,
@@ -241,6 +257,8 @@ fn note_latest(
             *recipient = None;
         }
         panels.latest_input_pending = false;
+        // Equality blocks this grant now; remove it so later motion cannot revive it.
+        purge_collapsed_authority(panels, serial);
     }
 }
 

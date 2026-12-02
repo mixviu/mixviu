@@ -93,6 +93,7 @@ pub enum SurfaceEvent {
     /// Focus moved while lock/latch/grab policy owned the departure.
     GuardedFocus(Option<SurfaceHandle>),
     /// A real input event forwarded by a world input system to this surface.
+    /// Emit only from a live input or repair scope, retaining that scope's serial.
     InputDelivered {
         surface: WlSurface,
         serial: smithay::utils::Serial,
