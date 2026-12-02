@@ -339,7 +339,11 @@ mod tests {
         use smithay::backend::renderer::element::solid::SolidColorRenderElement;
         let rect = Rectangle::new((100, 50).into(), (200, 160).into());
         let inner = SolidColorRenderElement::new(
-            Id::new(), rect, CommitCounter::default(), [1.0; 4], Kind::Unspecified,
+            Id::new(),
+            rect,
+            CommitCounter::default(),
+            [1.0; 4],
+            Kind::Unspecified,
         );
         let commit = inner.current_commit();
         let clipped = Clipped::new(inner, None, Clip { rect, radius: 12.0 });
