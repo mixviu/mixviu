@@ -4,13 +4,13 @@
 //! noded and testkit-input-probe before running the ignored render-node tests.
 #[path = "support/bus.rs"]
 mod bus;
+#[path = "support/pattern.rs"]
+#[allow(dead_code)]
+mod pattern;
 #[path = "support/process.rs"]
 mod process;
 #[path = "support/seats.rs"]
 mod seats;
-#[path = "support/pattern.rs"]
-#[allow(dead_code)]
-mod pattern;
 
 use bus::{Bus, binary};
 use comp_model::catalogue::{FOCUS_TOPIC_SUFFIX, topic_name};
@@ -138,9 +138,9 @@ fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
     let mut process = process::spawn(1, None, "pointer-off-popup", Some(&bus.url));
     let deadline = Instant::now() + Duration::from_secs(20);
     let stream = loop {
-        if let Ok(stream) = std::os::unix::net::UnixStream::connect(
-            process.root.join("wayland-headless-test"),
-        ) {
+        if let Ok(stream) =
+            std::os::unix::net::UnixStream::connect(process.root.join("wayland-headless-test"))
+        {
             break stream;
         }
         process.assert_running();
@@ -151,9 +151,21 @@ fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
     app.wait_callback(0);
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "pointer-off-popup");
-    bus.call(SERVICE, "comp.input.key", json!({"window":target(&row),"key":"a","action":"press"}));
-    bus.call(SERVICE, "comp.input.pointer.move", json!({"window":target(&row),"x":40,"y":50}));
-    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"window":target(&row),"key":"a","action":"press"}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"window":target(&row),"x":40,"y":50}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.state.pointer_buttons == 0 {
         app.pump();
@@ -164,12 +176,18 @@ fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
     let seats = || bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
     let before = seats();
     assert!(!before["agent"]["keyboard_focus"].is_null(), "{before}");
-    assert_ne!(before["agent"]["keyboard_focus"]["id"], row["id"], "popup must hold keyboard grab");
+    assert_ne!(
+        before["agent"]["keyboard_focus"]["id"], row["id"],
+        "popup must hold keyboard grab"
+    );
     bus.call(SERVICE, "comp.input.pointer.off", json!({}));
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.state.popup_done == 0 || app.state.keyboard_focus.as_ref() != Some(&app.surface) {
         app.pump();
-        assert!(Instant::now() < deadline, "popup_done or parent keyboard enter missing");
+        assert!(
+            Instant::now() < deadline,
+            "popup_done or parent keyboard enter missing"
+        );
         thread::sleep(Duration::from_millis(5));
     }
     let after = seats();
@@ -187,7 +205,11 @@ fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
     }
     assert_eq!(app.state.keyboard_focus.as_ref(), Some(&app.surface));
     bus.call(SERVICE, "comp.input.pointer.off", json!({}));
-    bus.call(SERVICE, "comp.input.key", json!({"key":"a","action":"release"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"key":"a","action":"release"}),
+    );
     popup.destroy();
     surface.destroy();
     app.pump();

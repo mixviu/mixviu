@@ -1546,9 +1546,11 @@ fn release_injected(lp: &mut Loop, seat: SeatKind) {
 
 /// End the agent seat's popup grab and dismiss its popups.
 fn dismiss_agent_popups(lp: &mut Loop) {
-    let root = lp.state.agent_popup_grab.take().and_then(|mut grab| {
-        grab.ungrab(smithay::desktop::PopupUngrabStrategy::All)
-    });
+    let root = lp
+        .state
+        .agent_popup_grab
+        .take()
+        .and_then(|mut grab| grab.ungrab(smithay::desktop::PopupUngrabStrategy::All));
     let Some(agent) = lp.state.seat.agent.clone() else {
         return;
     };
