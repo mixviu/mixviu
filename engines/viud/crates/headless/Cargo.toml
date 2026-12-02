@@ -45,6 +45,8 @@ decor = { workspace = true }
 screencopy = { workspace = true }
 
 [dev-dependencies]
+bus = { workspace = true, features = ["client"] }
+tokio.workspace = true
 settings.workspace = true
 settingsd = { path = "../../../../services/settingsd" }
 inputd-core.workspace = true

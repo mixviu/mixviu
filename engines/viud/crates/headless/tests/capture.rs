@@ -86,28 +86,14 @@ fn capture_admission_native_and_tcp() {
             "target":{"output":"headless-0"},"max_seconds":10}),
         ),
     ] {
-        let output = helper(
-            "call",
-            &bus.root,
-            &[command, &args.to_string()],
-            Some(&bus._owner.url),
-        );
-        assert!(output.status.success());
-        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let reply = bus.tcp_request(command, args);
         assert_eq!(reply["rc"], 10, "{command}: {reply}");
         let body: Value = serde_json::from_str(reply["body"].as_str().unwrap()).unwrap();
         assert_eq!(body["error"], "caller_unverified", "{command}: {body}");
     }
     assert!(!denied_frame.exists());
     assert!(!denied_record.exists());
-    let output = helper(
-        "call",
-        &bus.root,
-        &["comp.info", "{}"],
-        Some(&bus._owner.url),
-    );
-    assert!(output.status.success());
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let reply = bus.tcp_request("comp.info", json!({}));
     assert_eq!(reply["rc"], 0);
     let audit = bus.call("comp.callers", json!({}));
     assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
@@ -345,6 +331,33 @@ struct Bus {
     url: String,
 }
 impl Bus {
+    fn tcp_request(&self, command: &str, args: Value) -> Value {
+        // Mix's normal native discovery deliberately prefers Unix even when
+        // MIX_NODED_URL is TCP. Use the existing explicit transport API here;
+        // no admission switch or alternate wire implementation is involved.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = bus::native_client::NodedClient::connect_anonymous(&self._owner.url)
+                    .await
+                    .unwrap();
+                let (rc, body, _) = client
+                    .call_with_headers_raw_within(
+                        "comp-headless",
+                        command,
+                        &Default::default(),
+                        &args.to_string(),
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    .unwrap();
+                client.close().await;
+                json!({"rc":rc,"body":body})
+            })
+    }
+
     fn window_for(&self, name: &str, patterns: &mut [&mut Pattern]) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
