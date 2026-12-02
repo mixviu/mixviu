@@ -222,11 +222,13 @@ pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
 
 fn purge_collapsed_authority(panels: &mut Panels, serial: Serial) {
     if !panels.latest_input_pending
-        && panels.latest_input.as_ref().is_some_and(|(recipient, latest)| {
-            recipient.is_none() && *latest == serial
-        })
+        && panels
+            .latest_input
+            .as_ref()
+            .is_some_and(|(recipient, latest)| recipient.is_none() && *latest == serial)
     {
-        panels.input_authority
+        panels
+            .input_authority
             .retain(|_, (_, authority)| *authority != serial);
     }
 }
