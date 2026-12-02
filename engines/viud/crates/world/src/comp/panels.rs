@@ -144,6 +144,50 @@ pub fn consume_input(comp: &mut super::CompState, id: SurfaceId) {
     comp.panels.input_authority.remove(&id);
 }
 
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, Resource};
+    struct State;
+    impl Dispatch<WlSurface, ()> for State {
+        fn request(_: &mut Self, _: &Client, _: &WlSurface, _: <WlSurface as Resource>::Request,
+            _: &(), _: &DisplayHandle, _: &mut DataInit<'_, Self>) {}
+    }
+
+    #[test]
+    fn same_serial_delivery_cannot_resurrect_an_earlier_grant() {
+        let display = Display::<State>::new().unwrap();
+        let mut dh = display.handle();
+        let (server, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let client = dh.insert_client(server, std::sync::Arc::new(())).unwrap();
+        let panel = client.create_resource::<WlSurface, (), State>(&dh, 6, ()).unwrap();
+        let other = client.create_resource::<WlSurface, (), State>(&dh, 6, ()).unwrap();
+        for elsewhere in [Some(&other), None] {
+            let mut comp = super::super::CompState::default();
+            let (id, _) = comp.registry.take_role(
+                dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
+                surfaces::SurfaceRole::Layer, None).unwrap();
+            comp.registry.set_mapped(id, true).unwrap();
+            {
+                let _grant = input::Scope::begin(&mut comp, input::Kind::Deliberate);
+                note_input(&mut comp, &panel, input::serial());
+            }
+            assert!(input_is_current(&panel, &comp, None));
+            let _event = input::Scope::begin(&mut comp, input::Kind::Revoke);
+            let serial = input::serial();
+            if let Some(other) = elsewhere {
+                note_delivery(&mut comp, other, serial);
+            } else {
+                note_protocol_input(&mut comp, serial);
+            }
+            let _nested = input::Scope::begin(&mut comp, input::Kind::Motion);
+            note_delivery(&mut comp, &panel, serial);
+            assert!(!input_is_current(&panel, &comp, None),
+                "same-serial delivery resurrected earlier grant");
+        }
+    }
+}
+
 /// Protocol injection is revoke-only even if drained inside synthetic cleanup.
 pub fn note_protocol_input(comp: &mut super::CompState, serial: Serial) {
     // Protocol delivery can be drained after a newer motion confirmation.
