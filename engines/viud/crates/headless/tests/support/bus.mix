@@ -20,6 +20,8 @@ else
   $command = $a[2]
   $body = $a[3]
   $service = if len($a) > 4 then $a[4] else "comp-headless" end
-  send $service $command timeout=10 body=$body
+  -- Sequences permit 60 seconds of delay; include reply slack as well.
+  $timeout = if $command == "comp.input.sequence" then 70 else 10 end
+  send $service $command timeout=$timeout body=$body
   print(json_encode({rc: $rc, body: $result}))
 end

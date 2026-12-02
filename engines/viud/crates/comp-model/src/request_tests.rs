@@ -2019,3 +2019,63 @@ fn display_blank_requires_a_boolean_and_no_extra_arguments() {
         assert!(parse_window_command("comp.display.blank", &args).is_err());
     }
 }
+
+#[test]
+fn pointer_off_is_agent_only_and_has_a_closed_schema() {
+    assert_eq!(
+        parse_input_op("comp.input.pointer.off", &json!({})).unwrap(),
+        InputOp::OnSeat {
+            seat: SeatKind::Agent,
+            op: Box::new(InputOp::PointerOff)
+        }
+    );
+    assert_eq!(
+        parse_input_op("comp.input.pointer.off", &json!({"seat":"agent"})).unwrap(),
+        InputOp::OnSeat {
+            seat: SeatKind::Agent,
+            op: Box::new(InputOp::PointerOff)
+        }
+    );
+    for args in [
+        json!({"x":1}),
+        json!({"seat":"human"}),
+        json!({"seat":null}),
+        json!({"window":{"id":1,"generation":1}}),
+        json!({"hidden":true}),
+    ] {
+        assert!(parse_input_op("comp.input.pointer.off", &args).is_err());
+        assert!(
+            parse_sequence(&json!({"steps":[
+                {"command":"comp.input.pointer.off","args":args}
+            ]}))
+            .is_err()
+        );
+    }
+    // Validation is atomic: an earlier valid human step is never admitted
+    // when a later inherited-human off violates the closed contract.
+    assert!(
+        parse_sequence(&json!({"seat":"human","steps":[
+            {"command":"comp.input.pointer.move","args":{"x":10,"y":20}},
+            {"command":"comp.input.pointer.off"}
+        ]}))
+        .is_err()
+    );
+    assert!(
+        parse_sequence(&json!({"seat":"agent","steps":[
+            {"command":"comp.input.pointer.off","args":{"seat":"agent"}}
+        ]}))
+        .is_ok()
+    );
+    let actions = crate::catalogue::actions();
+    let off = actions["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "comp.input.pointer.off")
+        .unwrap();
+    assert_eq!(off["schema"]["additionalProperties"], false);
+    assert_eq!(
+        off["schema"]["$defs"]["AgentPointerSeat"]["enum"],
+        json!(["agent"])
+    );
+}
