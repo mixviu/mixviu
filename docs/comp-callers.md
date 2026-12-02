@@ -339,3 +339,9 @@ A successful pointer move turns it on again. After ten seconds without agent
 pointer input, an unpressed pointer without a grab turns off automatically.
 Keyboard traffic does not extend that deadline. Ten seconds allows time to
 inspect the result while avoiding a persistent hover.
+
+An active agent input sequence suspends pointer idle expiry, including its
+delays and keyboard steps. Normal expiry resumes when the run ends. Every
+pointer-off call, including a sequence step or repeated off, returns a fresh
+`input_seq` and the standard input reply fields. `release_all` starts a fresh
+idle window after releasing a long-held button.
