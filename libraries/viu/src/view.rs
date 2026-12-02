@@ -1327,7 +1327,7 @@ impl SceneView {
 
                         let colour=color(text(node,"color")).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
-                        let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.); 
+                        let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
                             let cache=natural_size_key(node).with(("paint",if node.ports.get("wrap")==Some(&Value::Bool(true)){width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
                         let paint_id=route.map_or_else(||key.clone(),|(list,_,_)|format!("{list}/{key}"));
                         let galley=self.painted.get(&paint_id,cache).unwrap_or_else(||{
@@ -4039,6 +4039,18 @@ impl PaintedGalleys {
 #[cfg(test)]
 mod round7_tests {
     use super::*;
+    #[test]
+    fn number_without_prepared_measurement_identity_renders() {
+        let mut view = SceneView::new("---\nscene: 1\nname: number\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"number\"}}\n```\n").unwrap();
+        let node = view.tree.nodes.get_mut("root").unwrap();
+        node.ports.remove("__measure_identity");
+        node.ports.insert("number".into(), json!({"from":42,"to":42}));
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(rendered_number(ui, node, &mut view.numbers).as_deref(), Some("42"));
+        });
+    }
+
     #[test]
     fn changing_100kb_text_retains_one_galley_for_500_frames_then_prunes() {
         let source = "---\nscene: 1\nname: retention\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"= $model.text\"}}\n```\n";
