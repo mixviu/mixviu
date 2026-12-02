@@ -586,8 +586,9 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
         let (parent, child) = std::os::unix::net::UnixStream::pair().unwrap();
         let child_fd = child.as_raw_fd();
         // Model another test's Command::spawn paused between fork and exec.
-        // Only async-signal-safe libc calls are allowed in the child. poll's
-        // deadline also bounds the child if the parent panics.
+        // Keep the child to direct libc calls, with no Rust allocation or locks.
+        // On Linux, poll's deadline bounds it if the parent panics; poll is not
+        // guaranteed async-signal-safe by POSIX.
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0, "fork: {}", std::io::Error::last_os_error());
         if pid == 0 {
