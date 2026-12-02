@@ -8,6 +8,7 @@ struct State {
     open: bool,
     selected: usize,
     previous: Option<Id>,
+    content_focus: Option<Id>,
     activate: bool,
     count: usize,
 }
@@ -57,6 +58,12 @@ fn keyboard(ctx: &Context) {
     }
     let key = id(ctx);
     let mut state = ctx.data(|d| d.get_temp::<State>(key)).unwrap_or_default();
+    if !state.open && !crate::menu::is_open(ctx) {
+        state.content_focus = ctx.memory(|m| m.focused());
+    }
+    if state.open {
+        crate::menu::cancel_alt_gesture(ctx);
+    }
     let mut events = ctx.input_mut(|input| std::mem::take(&mut input.events));
     events.retain(|event| {
         if let Event::Key {
@@ -67,9 +74,14 @@ fn keyboard(ctx: &Context) {
             ..
         } = event
             && *modifiers == egui::Modifiers::ALT
+            && state.count > 0
         {
             if !state.open {
-                state.previous = ctx.memory(|m| m.focused());
+                state.previous = if crate::menu::is_open(ctx) {
+                    state.content_focus
+                } else {
+                    ctx.memory(|m| m.focused())
+                };
                 state.selected = 0;
                 state.activate = false;
                 state.open = true;
@@ -147,8 +159,11 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
                     8.0,
                     crate::chrome::Chrome::of(&ctx).metrics.title_bar_height,
                 ),
-        )
-        .show(&ctx, |ui| {
+        );
+    // Keep the content blocked even on the pass that dismisses the menu.
+    // This is the same interaction barrier used by egui::Modal.
+    ctx.memory_mut(|m| m.set_modal_layer(area.layer()));
+    let area = area.show(&ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.interact(
                     egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
@@ -243,6 +258,93 @@ mod tests {
     }
 
     #[test]
+    fn window_command_labels_resolve_in_the_catalogue() {
+        for (key, expected) in [
+            ("window-minimize", "Minimize"),
+            ("window-maximize", "Maximize"),
+            ("window-restore", "Restore"),
+            ("window-close", "Close"),
+        ] {
+            assert_eq!(super::super::label(key), expected);
+        }
+    }
+
+    #[test]
+    fn a_viewport_without_a_header_keeps_its_alt_space_key() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded()
+            .framed(design::Decorations::Client, design::CaptionSide::Auto));
+        let _ = draw_frame(&ctx, egui::RawInput::default(), |_| {});
+        let _ = draw_frame(&ctx, egui::RawInput {
+            events: vec![event_key(Key::Space, egui::Modifiers::ALT)],
+            ..Default::default()
+        }, |ui| {
+            assert!(ui.input(|i| i.key_pressed(Key::Space)));
+        });
+        assert!(!{ let key = id(&ctx); ctx.data(|d| d.get_temp::<State>(key)).unwrap().open });
+    }
+
+    #[test]
+    fn an_outside_press_dismisses_without_activating_or_focusing_content() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded()
+            .framed(design::Decorations::Client, design::CaptionSide::Auto));
+        let at = egui::pos2(300.0, 300.0);
+        let mut content = None;
+        let mut clicked = false;
+        let mut pass = |events| {
+            draw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+                show(ui, &[]);
+                let response = ui.put(egui::Rect::from_center_size(at, egui::vec2(100.0, 30.0)), egui::Button::new("Content"));
+                content = Some(response.id);
+                clicked |= response.clicked();
+                assert!(!response.has_focus());
+            })
+        };
+        let _ = pass(vec![]);
+        let _ = pass(vec![event_key(Key::Space, egui::Modifiers::ALT)]);
+        let _ = pass(vec![]);
+        for pressed in [true, false] {
+            let _ = pass(vec![Event::PointerMoved(at), Event::PointerButton {
+                pos: at, button: egui::PointerButton::Primary, pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            assert!(!{ let key = id(&ctx); ctx.data(|d| d.get_temp::<State>(key)).unwrap().open });
+        }
+        assert!(!clicked);
+        assert_ne!(ctx.memory(|m| m.focused()), content);
+    }
+
+    #[test]
+    fn escape_from_an_app_search_menu_returns_to_content() {
+        let ctx = Context::default();
+        crate::install(&ctx, &crate::Theme::embedded()
+            .framed(design::Decorations::Client, design::CaptionSide::Auto));
+        let content = Id::unique("content");
+        let pass = |events| draw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
+            crate::menu::bar_with(ui, &[crate::menu::Menu {
+                title: "Help".into(), entries: vec![],
+            }], Some(&crate::menu::Search::new(0)));
+            show(ui, &[]);
+            ui.interact(egui::Rect::from_min_size(egui::pos2(300.0, 300.0), egui::vec2(100.0, 30.0)), content, Sense::click());
+        });
+        let _ = pass(vec![]);
+        ctx.memory_mut(|m| m.request_focus(content));
+        let _ = pass(vec![]);
+        crate::menu::open_path(&ctx, &["Help".into()]).unwrap();
+        let _ = pass(vec![]);
+        let search = crate::menu::search_field_id();
+        ctx.memory_mut(|m| m.request_focus(search));
+        let _ = pass(vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(search));
+        let _ = pass(vec![event_key(Key::Space, egui::Modifiers::ALT)]);
+        assert!(!crate::menu::is_open(&ctx));
+        let _ = pass(vec![event_key(Key::Escape, egui::Modifiers::NONE)]);
+        let _ = pass(vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(content));
+    }
+
+    #[test]
     fn exact_chord_is_consumed_before_content_and_escape_restores_focus() {
         let ctx = Context::default();
         crate::install(
@@ -310,6 +412,11 @@ mod tests {
                     &ctx,
                     &crate::Theme::embedded()
                         .framed(design::Decorations::Client, design::CaptionSide::Auto),
+                );
+                let _ = draw_frame(
+                    &ctx,
+                    egui::RawInput::default(),
+                    |ui| { show(ui, &[]); },
                 );
                 let _ = draw_frame(
                     &ctx,

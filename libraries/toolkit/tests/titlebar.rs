@@ -226,6 +226,13 @@ fn alt_space_release_does_not_open_the_application_menu() {
     h.run();
     assert!(!toolkit::menu::is_open(&h.ctx));
     assert_eq!(h.query_all_by_label("Menus").count(), 1);
+    // A fresh bare Alt gesture must not stack the app menu over this menu.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 1);
     h.key_press(egui::Key::Escape);
     h.run();
     assert!(!toolkit::menu::is_open(&h.ctx));
