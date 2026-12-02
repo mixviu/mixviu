@@ -23,6 +23,12 @@ pub struct Constraint {
 
 pub const CONSTRAINTS: &[Constraint] = &[
     Constraint {
+        id: "panel_width_pct",
+        text: "side width is an integer percentage of output logical width, 5 through 50 in steps of 1 (enforced by kind)",
+        check: None,
+        write_only: false,
+    },
+    Constraint {
         id: "panel_pages",
         text: "a page is declared on at most one panel; unknown pages are retained and skipped by the host",
         check: Some(panel_pages),

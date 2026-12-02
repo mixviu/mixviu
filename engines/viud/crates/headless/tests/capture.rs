@@ -4486,3 +4486,29 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
     assert!(reset["clip"].is_null());
     assert_eq!(at(&capture("reset"), 960, 540), rgb(COLOURS[3]));
 }
+
+#[test]
+fn role_retake_without_capture_control() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("role-retake-control");
+    let mut process = process::spawn_size("role-retake-control", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "role-control-original", false);
+    bus.ready();
+    let row = bus.window_for("role-control-original", &mut [&mut pattern]);
+    let window = target(&row);
+    bus.call("comp.window.minimize", window.clone());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut moved = window.clone();
+    moved["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", moved.clone());
+    moved["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", moved);
+    pump_patterns(&mut [&mut pattern]);
+    pattern.retake_role_batched("role-control-successor");
+    let successor = bus.window_for("role-control-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"]);
+    assert_ne!(successor["generation"], row["generation"]);
+}

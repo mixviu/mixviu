@@ -106,6 +106,7 @@ fn filled(values: &Values, m: &registry::Matched, path: &str) -> Value {
 fn closed_members(placeholder: &str) -> Option<&'static [&'static str]> {
     match placeholder {
         "<panel>" => Some(registry::PANELS),
+        "<horizontal_panel>" => Some(&["top", "bottom"]),
         "<category>" => Some(registry::CATEGORIES),
         _ => None,
     }
