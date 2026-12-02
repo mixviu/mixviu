@@ -49,6 +49,8 @@ pub struct Panels {
         Option<smithay::reexports::wayland_server::backend::ObjectId>,
         Serial,
     )>,
+    /// Entry is tentative until the first delivery; nested entries cannot reset it.
+    latest_input_pending: bool,
     pub holders: BTreeMap<(String, String), Holders>,
     /// The union of every edge's enforced layers, as last applied.
     pub enforced: BTreeSet<SurfaceId>,
@@ -204,7 +206,15 @@ pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
     if input::kind() == Some(input::Kind::Repair) {
         return;
     }
-    note_latest(&mut comp.panels, None, serial);
+    if comp
+        .panels
+        .latest_input
+        .as_ref()
+        .is_none_or(|(_, old)| serial > *old)
+    {
+        comp.panels.latest_input = Some((None, serial));
+        comp.panels.latest_input_pending = true;
+    }
 }
 
 fn note_latest(
@@ -212,14 +222,25 @@ fn note_latest(
     surface: Option<smithay::reexports::wayland_server::backend::ObjectId>,
     serial: Serial,
 ) {
-    // Equal serial confirms the actual recipient; nested emulation may deliver
-    // to a different recipient later in this same physical event.
+    // The first delivery confirms tentative routing. Further deliveries at the
+    // same serial can only strengthen the barrier: conflicting recipients mean
+    // input elsewhere for every panel. A confirmed None is likewise permanent.
     if panels
         .latest_input
         .as_ref()
-        .is_none_or(|(_, old)| serial > *old || (serial == *old && surface.is_some()))
+        .is_none_or(|(_, old)| serial > *old)
     {
         panels.latest_input = Some((surface, serial));
+        panels.latest_input_pending = false;
+    } else if let Some((recipient, old)) = &mut panels.latest_input
+        && serial == *old
+    {
+        if panels.latest_input_pending {
+            *recipient = surface;
+        } else if *recipient != surface {
+            *recipient = None;
+        }
+        panels.latest_input_pending = false;
     }
 }
 
