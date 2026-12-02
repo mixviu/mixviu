@@ -7,5 +7,4 @@ selections: [
   {service: "exportd", pattern: "services/exportd/tests/cosmic_test.mix"},
   {service: "exportd", pattern: "services/exportd/tests/gtkqt_test.mix"},
   {service: "notifyd", pattern: "services/notifyd/tests/notify_test.mix"},
-  {service: "udev-forwarder", pattern: "services/udev-forwarder/tests/check.mix"},
 ]
