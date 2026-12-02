@@ -170,28 +170,28 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
         );
     ctx.move_to_top(area.layer());
     let area = area.show(&ctx, |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.interact(
-                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
-                    key.with("focus"),
-                    Sense::focusable_noninteractive(),
-                )
-                .request_focus();
-                for (index, key) in labels.iter().enumerate() {
-                    let response = ui.add(
-                        egui::Button::new(key)
-                            .selected(index == state.selected)
-                            .sense(Sense::CLICK),
-                    );
-                    if response.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-                        state.selected = index;
-                    }
-                    if response.clicked() {
-                        picked = Some(index);
-                    }
+        egui::Frame::menu(ui.style()).show(ui, |ui| {
+            ui.interact(
+                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)),
+                key.with("focus"),
+                Sense::focusable_noninteractive(),
+            )
+            .request_focus();
+            for (index, key) in labels.iter().enumerate() {
+                let response = ui.add(
+                    egui::Button::new(key)
+                        .selected(index == state.selected)
+                        .sense(Sense::CLICK),
+                );
+                if response.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                    state.selected = index;
                 }
-            });
+                if response.clicked() {
+                    picked = Some(index);
+                }
+            }
         });
+    });
     let outside = ctx.input(|i| {
         i.pointer.any_pressed()
             && i.pointer
@@ -278,44 +278,75 @@ mod tests {
     #[test]
     fn a_viewport_without_a_header_keeps_its_alt_space_key() {
         let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded()
-            .framed(design::Decorations::Client, design::CaptionSide::Auto));
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
         let _ = draw_frame(&ctx, egui::RawInput::default(), |_| {});
-        let _ = draw_frame(&ctx, egui::RawInput {
-            events: vec![event_key(Key::Space, egui::Modifiers::ALT)],
-            ..Default::default()
-        }, |ui| {
-            assert!(ui.input(|i| i.key_pressed(Key::Space)));
+        let _ = draw_frame(
+            &ctx,
+            egui::RawInput {
+                events: vec![event_key(Key::Space, egui::Modifiers::ALT)],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(ui.input(|i| i.key_pressed(Key::Space)));
+            },
+        );
+        assert!(!{
+            let key = id(&ctx);
+            ctx.data(|d| d.get_temp::<State>(key)).unwrap().open
         });
-        assert!(!{ let key = id(&ctx); ctx.data(|d| d.get_temp::<State>(key)).unwrap().open });
     }
 
     #[test]
     fn an_outside_press_dismisses_without_activating_or_focusing_content() {
         let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded()
-            .framed(design::Decorations::Client, design::CaptionSide::Auto));
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
         let at = egui::pos2(300.0, 300.0);
         let mut content = None;
         let mut clicked = false;
         let mut pass = |events| {
-            draw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
-                show(ui, &[]);
-                let response = ui.put(egui::Rect::from_center_size(at, egui::vec2(100.0, 30.0)), egui::Button::new("Content"));
-                content = Some(response.id);
-                clicked |= response.clicked();
-                assert!(!response.has_focus());
-            })
+            draw_frame(
+                &ctx,
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(ui, &[]);
+                    let response = ui.put(
+                        egui::Rect::from_center_size(at, egui::vec2(100.0, 30.0)),
+                        egui::Button::new("Content"),
+                    );
+                    content = Some(response.id);
+                    clicked |= response.clicked();
+                    assert!(!response.has_focus());
+                },
+            )
         };
         let _ = pass(vec![]);
         let _ = pass(vec![event_key(Key::Space, egui::Modifiers::ALT)]);
         let _ = pass(vec![]);
         for pressed in [true, false] {
-            let _ = pass(vec![Event::PointerMoved(at), Event::PointerButton {
-                pos: at, button: egui::PointerButton::Primary, pressed,
-                modifiers: egui::Modifiers::NONE,
-            }]);
-            assert!(!{ let key = id(&ctx); ctx.data(|d| d.get_temp::<State>(key)).unwrap().open });
+            let _ = pass(vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+            assert!(!{
+                let key = id(&ctx);
+                ctx.data(|d| d.get_temp::<State>(key)).unwrap().open
+            });
         }
         assert!(!clicked);
         assert_ne!(ctx.memory(|m| m.focused()), content);
@@ -324,16 +355,40 @@ mod tests {
     #[test]
     fn escape_from_an_app_search_menu_returns_to_content() {
         let ctx = Context::default();
-        crate::install(&ctx, &crate::Theme::embedded()
-            .framed(design::Decorations::Client, design::CaptionSide::Auto));
+        crate::install(
+            &ctx,
+            &crate::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Auto),
+        );
         let content = Id::unique("content");
-        let pass = |events| draw_frame(&ctx, egui::RawInput { events, ..Default::default() }, |ui| {
-            crate::menu::bar_with(ui, &[crate::menu::Menu {
-                title: "Help".into(), entries: vec![],
-            }], Some(&crate::menu::Search::new(0)));
-            show(ui, &[]);
-            ui.interact(egui::Rect::from_min_size(egui::pos2(300.0, 300.0), egui::vec2(100.0, 30.0)), content, Sense::click());
-        });
+        let pass = |events| {
+            draw_frame(
+                &ctx,
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::menu::bar_with(
+                        ui,
+                        &[crate::menu::Menu {
+                            title: "Help".into(),
+                            entries: vec![],
+                        }],
+                        Some(&crate::menu::Search::new(0)),
+                    );
+                    show(ui, &[]);
+                    ui.interact(
+                        egui::Rect::from_min_size(
+                            egui::pos2(300.0, 300.0),
+                            egui::vec2(100.0, 30.0),
+                        ),
+                        content,
+                        Sense::click(),
+                    );
+                },
+            )
+        };
         let _ = pass(vec![]);
         ctx.memory_mut(|m| m.request_focus(content));
         let _ = pass(vec![]);
@@ -419,11 +474,9 @@ mod tests {
                     &crate::Theme::embedded()
                         .framed(design::Decorations::Client, design::CaptionSide::Auto),
                 );
-                let _ = draw_frame(
-                    &ctx,
-                    egui::RawInput::default(),
-                    |ui| { show(ui, &[]); },
-                );
+                let _ = draw_frame(&ctx, egui::RawInput::default(), |ui| {
+                    show(ui, &[]);
+                });
                 let _ = draw_frame(
                     &ctx,
                     egui::RawInput {
