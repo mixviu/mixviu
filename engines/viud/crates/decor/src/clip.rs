@@ -250,7 +250,15 @@ impl<E: Element> Element for Clipped<E> {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.inner.damage_since(scale, commit)
+        // The clip is composition state, independent of the client buffer's
+        // commit. A fractional animation step can change its antialiasing
+        // while the rounded integer geometry stays identical. Repaint on a
+        // compositor redraw so a settled window cannot retain that old edge.
+        if self.drawn.radius > 0.0 {
+            DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)])
+        } else {
+            self.inner.damage_since(scale, commit)
+        }
     }
 
     /// The inner element's opaque region less the corners the clip cuts: what
@@ -325,6 +333,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_composition_damages_even_without_a_client_commit() {
+        use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+        let rect = Rectangle::new((100, 50).into(), (200, 160).into());
+        let inner = SolidColorRenderElement::new(
+            Id::new(), rect, CommitCounter::default(), [1.0; 4], Kind::Unspecified,
+        );
+        let commit = inner.current_commit();
+        let clipped = Clipped::new(inner, None, Clip { rect, radius: 12.0 });
+        let damage = clipped.damage_since(Scale::from(1.0), Some(commit));
+        assert_eq!(damage.as_ref(), &[Rectangle::from_size(rect.size)]);
+    }
 
     /// A thumbnail scales the element about the origin, then moves it: the
     /// clip rect and radius follow exactly (it is output-space uniforms).
