@@ -74,7 +74,6 @@ pub fn manifest() -> Vec<bus::CommandDescriptor> {
     [
         CommandDescriptor::new("HELP", &[], "List every command", true),
         CommandDescriptor::new("app.describe", &[], "Describe the service commands", true),
-        CommandDescriptor::new("comp.actions", &[], "List compositor actions and schemas", true),
         CommandDescriptor::new(
             TRUTH_COMMAND,
             &[],
