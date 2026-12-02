@@ -64,6 +64,7 @@ fn check_deck($deck)
         for $primitive in $s.scene[$node].primitives
           if type($primitive)=="map" and type($primitive.effects)=="list" then
             for $fx in $primitive.effects
+              if type($fx)=="map" and type($fx.preset)!="string" then fault("DECK_MOTION",$w..".scene."..$node..".primitives","drawing effect preset must be a string") end
               if type($fx)=="map" and type($fx.preset)=="string" and starts_with($fx.preset,"legacy-") then fault("DECK_MOTION",$w..".scene."..$node..".primitives","legacy drawing effects are internal to the sting host") end
             end
           end
