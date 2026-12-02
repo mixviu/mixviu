@@ -184,9 +184,16 @@ struct Commit {
 
 // Elements are rebuilt each frame. Retain a bounded translation history per
 // weak element id, on the renderer thread, rather than feeding wrapper stamps
-// into the client's unrelated damage counter. Dead surfaces are pruned.
+// into the client's unrelated damage counter. WeakId cannot test Wayland
+// ObjectId liveness, so cap that cache too. Eviction means full damage, with a
+// fresh global stamp that cannot alias a previous entry for the same surface.
+#[derive(Default)]
+struct Histories {
+    next: CommitCounter,
+    entries: std::collections::HashMap<WeakId, std::collections::VecDeque<Commit>>,
+}
 thread_local! {
-    static COMMITS: std::cell::RefCell<std::collections::HashMap<WeakId, std::collections::VecDeque<Commit>>> = Default::default();
+    static COMMITS: std::cell::RefCell<Histories> = Default::default();
 }
 
 impl<E> Clipped<E> {
@@ -274,7 +281,7 @@ impl<E: Element> Element for Clipped<E> {
     ) -> DamageSet<i32, Physical> {
         let current = self.commit();
         let previous = COMMITS.with_borrow(|histories| {
-            histories.get(&self.id().downgrade())?.iter()
+            histories.entries.get(&self.id().downgrade())?.iter()
                 .find(|entry| Some(entry.stamp) == commit).copied()
         });
         match previous {
@@ -313,17 +320,22 @@ impl<E: Element> Clipped<E> {
         };
         COMMITS.with_borrow_mut(|histories| {
             let id = self.id().downgrade();
-            if !histories.contains_key(&id) {
-                histories.retain(|id, _| id.upgrade().is_some());
+            if !histories.entries.contains_key(&id) {
+                histories.entries.retain(|id, _| id.upgrade().is_some());
+                if histories.entries.len() >= 1024 {
+                    let oldest = histories.entries.iter()
+                        .min_by_key(|(_, history)| history.back().map(|entry| entry.stamp))
+                        .map(|(id, _)| id.clone()).unwrap();
+                    histories.entries.remove(&oldest);
+                }
             }
-            let history = histories.entry(id).or_default();
-            if let Some(last) = history.back()
+            if let Some(last) = histories.entries.get(&id).and_then(|history| history.back())
                 && last.buffer == buffer && last.composition == composition {
                 return *last;
             }
-            let mut stamp = history.back().map(|last| last.stamp).unwrap_or_default();
-            stamp.increment();
-            let entry = Commit { stamp, buffer, composition };
+            histories.next.increment();
+            let entry = Commit { stamp: histories.next, buffer, composition };
+            let history = histories.entries.entry(id).or_default();
             history.push_back(entry);
             if history.len() > 64 { history.pop_front(); }
             entry
