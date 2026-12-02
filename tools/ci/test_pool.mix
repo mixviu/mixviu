@@ -36,7 +36,7 @@
 --    argv: unset it in the CI environment.
 -- 3. Binaries in tools/ci/serial-tests.conf.mix run alone afterwards; an
 --    entry for a selected package that matches none of its binaries is an
---    error.
+--    error unless cargo target selection was explicitly narrowed.
 -- 4. Doc-tests: when cargo printed "Doc-tests" lines in the record pass
 --    (that is, when cargo itself would run doc-tests for this selection),
 --    a plain `cargo test --doc --no-fail-fast CARGO_TEST_ARGS` with no
@@ -105,6 +105,7 @@ $flag_of = fn($a) = split($a, "=")[0]
 -- Only cargo's own arguments: anything after `--` belongs to the test harness.
 $dashdash = index_of($cargo_args, "--")
 $cargo_own = if $dashdash < 0 then $cargo_args else slice($cargo_args, 0, $dashdash) end
+$narrow_targets = any($cargo_own, fn($a) = contains(["--lib", "--test", "--tests", "--bin", "--bins", "--example", "--examples", "--bench", "--benches"], $flag_of($a))) and not contains($cargo_own, "--all-targets")
 if contains($cargo_own, "--doc") then refuse("it runs doc-tests itself; do not pass --doc") end
 if len(filter($cargo_own, fn($a) = contains(["-q", "--quiet"], $a))) > 0 then refuse("quiet output hides cargo's Running lines; do not pass -q") end
 if len(filter($cargo_own, fn($a) = $flag_of($a) == "--target")) > 0 then refuse("only the host target is recorded; do not pass --target") end
@@ -335,8 +336,10 @@ try
   end
   -- A serial entry for a package in this selection must name a real test
   -- target (a renamed or misspelt one would silently rejoin the pool);
-  -- entries for packages outside the selection do not apply here.
-  $stale = filter($serial, fn($s) = has_key($selected_pkgs, $s.package) and not has_key($matched, $s.package .. "/" .. $s.target))
+  -- entries for packages outside the selection do not apply here. Explicit
+  -- target selection may omit a valid serial binary from a selected package.
+  -- Full runs retain the stale-entry check, including with --all-targets.
+  $stale = filter($serial, fn($s) = not $narrow_targets and has_key($selected_pkgs, $s.package) and not has_key($matched, $s.package .. "/" .. $s.target))
   for $s in $stale
     print("::error::" .. $serial_path .. ": " .. $s.package .. "/" .. $s.target .. " matches no test binary of " .. $s.package)
   end
