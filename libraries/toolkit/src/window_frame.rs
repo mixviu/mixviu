@@ -29,8 +29,9 @@ pub(crate) fn rounded(ctx: &Context) -> bool {
         && ctx.input(|i| {
             !i.viewport().maximized.unwrap_or(false) && !i.viewport().fullscreen.unwrap_or(false)
         })
-    // Tiled-edge state is absent from egui. Under viud the applied native
-    // report above supplies the shared constrained predicate.
+    // egui has no tiled-edge state. viud reports content_clipped=false for
+    // tiled windows, so they keep the client mask; only maximised/fullscreen
+    // state disables rounding here.
 }
 
 #[cfg(any(test, target_os = "linux"))]

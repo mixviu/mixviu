@@ -108,8 +108,13 @@ fn pixels(device: &wgpu::Device, queue: &wgpu::Queue, alpha: u8, mask: bool) -> 
 #[test]
 fn native_corner_mask_can_be_released_without_changing_source_translucency() {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = ready(instance.request_adapter(&Default::default()))
-        .expect("GPU adapter for private renderer test");
+    let adapter = match ready(instance.request_adapter(&Default::default())) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            eprintln!("skipping native corner mask GPU test: no adapter: {error}");
+            return;
+        }
+    };
     let (device, queue) = ready(adapter.request_device(&Default::default())).unwrap();
     let unmasked = pixels(&device, &queue, 128, false);
     assert!(

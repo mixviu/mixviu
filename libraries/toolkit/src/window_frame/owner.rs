@@ -39,6 +39,32 @@ pub(super) fn key(ctx: &egui::Context) -> egui::Id {
     egui::Id::unique(("toolkit.viud-content-clip", ctx.viewport_id()))
 }
 
+// Any follower exit restores client masking, including failed setup and unwind.
+struct FollowerOwner {
+    ctx: egui::Context,
+    viewport: egui::ViewportId,
+}
+
+impl FollowerOwner {
+    fn clear(&self) {
+        let key = egui::Id::unique(("toolkit.viud-content-clip", self.viewport));
+        let changed = self.ctx.data_mut(|d| {
+            let changed = d.get_temp::<bool>(key) == Some(true);
+            d.insert_temp(key, false);
+            changed
+        });
+        if changed {
+            self.ctx.request_repaint_of(self.viewport);
+        }
+    }
+}
+
+impl Drop for FollowerOwner {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 fn decision(windows: &Value, pid: u32, surface: u32) -> bool {
     windows
         .as_object()
@@ -99,6 +125,10 @@ fn bind(
     let key = egui::Id::unique(("toolkit.viud-content-clip", viewport));
     let live = Arc::new(AtomicBool::new(true));
     let running = live.clone();
+    let owner = FollowerOwner {
+        ctx: ctx.clone(),
+        viewport,
+    };
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     std::thread::Builder::new()
@@ -118,6 +148,8 @@ fn bind(
                 .bounded_incoming(32)
                 .start();
                 let Some(mut incoming) = client.incoming_bounded() else {
+                    owner.clear();
+                    client.close().await;
                     return;
                 };
                 let comp = std::env::var("MIX_VIU_COMP_SERVICE").unwrap_or_else(|_| "comp".into());
@@ -176,14 +208,7 @@ fn bind(
                     }
                     connected = client.is_connected();
                     if !connected {
-                        let changed = ctx.data_mut(|d| {
-                            let changed = d.get_temp::<bool>(key) == Some(true);
-                            d.insert_temp(key, false);
-                            changed
-                        });
-                        if changed {
-                            ctx.request_repaint_of(viewport);
-                        }
+                        owner.clear();
                     }
                     tokio::select! {
                         event = incoming.recv() => {
@@ -193,6 +218,7 @@ fn bind(
                         _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                     }
                 }
+                owner.clear();
                 client.close().await;
             });
         })
@@ -203,6 +229,32 @@ fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ended_follower_stream_restores_client_mask_for_its_viewport() {
+        let ctx = egui::Context::default();
+        let viewport = egui::ViewportId::from_hash_of("child");
+        let root_key = key(&ctx);
+        let child_key = egui::Id::unique(("toolkit.viud-content-clip", viewport));
+        ctx.data_mut(|d| {
+            d.insert_temp(root_key, true);
+            d.insert_temp(child_key, true);
+        });
+        let (sender, mut incoming) = bus::native_client::bounded_incoming_injector(1);
+        let owner = FollowerOwner {
+            ctx: ctx.clone(),
+            viewport,
+        };
+        drop(sender);
+        async move {
+            let _owner = owner;
+            while let Some(_event) = incoming.recv().await {}
+        }
+        .await;
+        assert_eq!(ctx.data(|d| d.get_temp::<bool>(child_key)), Some(false));
+        assert_eq!(ctx.data(|d| d.get_temp::<bool>(root_key)), Some(true));
+    }
+
     #[test]
     fn peer_detection_accepts_a_blocking_wayland_socket_without_mutating_it() {
         use std::os::fd::AsFd;
