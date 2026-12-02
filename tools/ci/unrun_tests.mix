@@ -66,6 +66,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
   $pieces = re_split($source, $pattern); $marks = re_find($source, $pattern)
   $parts = []; $quote = ""; $raw = nil; $block = 0; $line = false
   $strings = []; $interior = []; $is_string = false
+  $lifetime_quote = -1
   for $j = 0 to len($marks) - 1
     $ch = $marks[$j].match; $piece = $pieces[$j]
     if $line then
@@ -108,6 +109,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
             $look = $look .. $marks[$k].match .. substr($pieces[$k + 1], 0, 12)
           end
           $start_quote = re_match($look, "^'(?:\\\\(?:u\\{[0-9a-fA-F_]+\\}|x[0-9a-fA-F]{2}|.)|[^'\\\\\\n])'")
+          if not $start_quote and re_match($look, "^'\\p{XID_Start}\\p{XID_Continue}*") then $lifetime_quote = $j end
         end
       end
       push($parts, $piece); push($parts, if $mask_literals and $start_quote then "@" else $ch end)
@@ -118,9 +120,12 @@ fn lex_text($source, $rust = false, $mask_literals = false)
           $r = re_find($piece, '(?:^|[^\p{XID_Continue}])((?:br|cr|r)(#*))$')
           if len($r) > 0 then
             $prefix_start = len($piece) - len($r[0].groups[0])
-            -- The split piece omits apostrophes: 'r is a lifetime, not raw.
+            -- Only a lifetime-opening apostrophe blocks a raw prefix.
+            -- A closing char/byte-char quote ('a'r"x") does not.
             $lifetime = false
-            if $prefix_start == 0 and $j > 0 then $lifetime = $marks[$j - 1].match == "'" end
+            if $j > 0 then
+              if $prefix_start == 0 then $lifetime = $lifetime_quote == $j - 1 end
+            end
             if not $lifetime then
               $raw = $r[0].groups[1]
               if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. re_replace($r[0].groups[0], '.', "@") end
@@ -194,14 +199,26 @@ fn literals($source, $rust = false, $keep_manifest = false)
 end
 
 fn references($file, $source, $files)
+  return reference_scan($file, $source, $files).found
+end
+
+fn reference_scan($file, $source, $files)
   $found = []
+  $skipped = []
   $pkg = package_root($file, $files)
   $rust = ends_with($file, ".rs")
   for $literal in literals($source, $rust, true)
     $manifest = starts_with($literal, "{}/")
     if $manifest then $literal = substr($literal, 3) end
-    -- Manifest paths cannot escape the package, even to another tracked test.
-    if $manifest and contains(split($literal, "/"), "..") then continue end
+    -- Decide containment after resolving dot components against the package.
+    if $manifest then
+      $normal = normalise($pkg .. "/" .. $literal)
+      if $normal == "" or ($pkg != "." and not starts_with($normal, $pkg .. "/")) then
+        push($skipped, "NOT_REFERENCED " .. $file .. ": manifest path escapes package: {}/" .. $literal)
+        continue
+      end
+      $literal = if $pkg == "." then $normal else substr($normal, len($pkg) + 1) end
+    end
     if not $manifest and not contains($literal, "/") and not test_suffix($literal) then continue end
     $matches = []
     -- Leading slash literals in Mix concatenations are suffixes of $here.
@@ -224,7 +241,7 @@ fn references($file, $source, $files)
       end
     end
   end
-  return unique($found)
+  return {found:unique($found), skipped:$skipped}
 end
 
 fn glob_coverage($source, $expressions, $files)
@@ -327,6 +344,7 @@ fn closure($seeds, $sources, $files, $rules)
   $seen = []
   $pending = $covered
   $errors = []
+  $skipped = []
   while len($pending) > 0
     $file = $pending[0]
     $pending = slice($pending, 1)
@@ -339,14 +357,16 @@ fn closure($seeds, $sources, $files, $rules)
       $errors = concat($errors, selectors($file, $sources[$file], $rules))
     end
     $selected = filter($rules, fn($r) = $r.source == $file)
-    for $ref in unique(concat(references($file, $sources[$file], $files), glob_coverage($sources, $selected, $files)))
+    $scan = reference_scan($file, $sources[$file], $files)
+    $skipped = concat($skipped, $scan.skipped)
+    for $ref in unique(concat($scan.found, glob_coverage($sources, $selected, $files)))
       if not contains($covered, $ref) then
         push($covered, $ref)
         push($pending, $ref)
       end
     end
   end
-  return {covered:$covered, errors:$errors}
+  return {covered:$covered, errors:$errors, skipped:unique($skipped)}
 end
 
 -- Pure audit is exposed for fixture tests. Discovery supplies the graph.
@@ -549,6 +569,9 @@ if contains(args(), "--check") or contains(args(), "--report") then
   end
   $graph = closure(coverage_roots($sources, rust_metadata($sources["tools/ci.mix"])), $sources, $files, $rules)
   $covered = $graph.covered
+  if contains(args(), "--report") then
+    for $note in $graph.skipped print($note) end
+  end
   $entries = load_data("tools/ci/unrun_tests.conf.mix").entries
   -- Integrity rule: growth requires an explicit reviewed change to this pin;
   -- removal requires lowering it in the same PR. Do not regenerate it in CI.
