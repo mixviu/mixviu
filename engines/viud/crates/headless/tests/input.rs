@@ -458,15 +458,15 @@ fn lock_clears_agent_input() {
 
 #[test]
 #[ignore = "needs a GPU render node and built viud, noded and testkit-input-probe"]
-fn scale_two_centres_clamps_and_delivers_logical_coordinates() {
+fn scale_two_starts_off_clamps_and_delivers_logical_coordinates() {
     let bus = Bus::start("scale-two");
     let mut process = process::spawn(2, None, "scale-two", Some(&bus.url));
     let mut probe = Probe::start(&mut process, "headless-scale-two");
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "headless-scale-two");
     let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
-    assert_eq!(seats["agent"]["pointer"]["x"], 320.0, "{seats}");
-    assert_eq!(seats["agent"]["pointer"]["y"], 180.0, "{seats}");
+    assert!(seats["agent"]["pointer"].is_null(), "{seats}");
+    assert!(seats["agent"]["pointer_focus"].is_null(), "{seats}");
     let clamped = bus.call(
         SERVICE,
         "comp.input.pointer.move",
