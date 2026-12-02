@@ -12,12 +12,12 @@ fn changed_packages($metadata, $paths, $entries)
     end
     if $best != nil then
       $pkgs[$best.name] = true
-    elif not ends_with($path, ".md") then
+    else
       $matches = filter($entries, fn($e) = if ends_with($e.prefix, "/") then starts_with($path, $e.prefix) else $path == $e.prefix end)
-      if len($matches) == 0 then return {pkgs: $pkgs, outside: $path} end
+      if len($matches) == 0 and not ends_with($path, ".md") then return {pkgs: $pkgs, outside: $path} end
       for $entry in $matches
         for $pkg in $entry.packages
-          if len(filter($dirs, fn($d) = $d.name == $pkg)) == 0 then raise("POLICY", "unknown outside consumer: " .. $pkg) end
+          if len(filter($dirs, fn($d) = $d.name == $pkg)) == 0 then raise("POLICY", "outside consumer " .. $entry.prefix .. ": unknown package " .. $pkg) end
           $pkgs[$pkg] = true
         end
       end

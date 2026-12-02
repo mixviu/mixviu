@@ -1,6 +1,6 @@
 -- Strict data: repository-relative directory prefixes (trailing /), or files.
 -- Evidence names the reader, not merely a related app. Overlaps are additive.
--- Keep *.md's historical exemption; this map does not change that policy.
+-- Consult the map first, even for Markdown; only unmapped *.md is exempt.
 -- When adding/changing an out-of-package reader, update its consumers here
 -- in the same PR, including indirect Mix imports and subprocess inputs.
 -- A reliable general scanner is not practical: Rust joins/format!/env roots
@@ -15,7 +15,7 @@
     {prefix: "share/scenes/", packages: ["viu", "lib-viu", "headless"], evidence: ["engines/viu/src/store_tests.rs:160", "libraries/viu/src/view_menu_timing_tests.rs:134", "engines/viud/crates/headless/tests/support/panel_snapshot.rs:92", "engines/viud/tests/panel_snapshot_test.mix:52"]},
     {prefix: "share/brand/logos/alien-cyclops.svg", packages: ["viu", "lib-viu"], evidence: ["engines/viu/src/images.rs:13", "libraries/viu/src/view.rs:1372"]},
     {prefix: "share/icons/lucide/", packages: ["viu"], evidence: ["engines/viu/src/images.rs:474"]},
-    {prefix: "share/fonts/", packages: ["toolkit", "lib-viu"], evidence: ["libraries/toolkit/src/fonts/optional.rs:26", "libraries/viu/tests/deck_sting/fonts.rs:5"]},
+    {prefix: "share/fonts/", packages: ["toolkit", "lib-viu", "viu"], evidence: ["engines/viu/src/view.rs:450", "engines/viu/src/appearance.rs:54", "libraries/toolkit/src/fonts.rs:75", "libraries/toolkit/src/fonts/optional.rs:26", "libraries/viu/tests/deck_sting/fonts.rs:5"]},
     {prefix: "share/layout/templates.mx", packages: ["settings"], evidence: ["libraries/settings/tests/seat_unit.rs:27"]},
     {prefix: "etc/env.conf.mix", packages: ["paths", "mix-mcp"], evidence: ["libraries/paths/src/env_tests.rs:44", "services/mix-mcp/tests/empty_session.rs:8"]},
     {prefix: "docs/mix/", packages: ["mix", "mix-shell"], evidence: ["engines/mix/tests/man_pages.rs:35", "libraries/mix-shell/build.rs:21"]},

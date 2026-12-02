@@ -5,6 +5,9 @@
 --
 --   mix tools/ci/test_pool.mix [--jobs N] [--serial FILE]
 --       [--quarantine-out PATH] -- CARGO_TEST_ARGS...
+--   mix tools/ci/test_pool.mix --explain-retry-scope
+-- Reads real Cargo metadata and TEST_POOL_CHANGED_PATHS_FILE, prints the
+-- touched packages and unknown outside path as JSON, then exits without tests.
 -- Caller chooses an external record path; never discover it from stdout.
 -- Records publish atomically after all children, including retries, exit.
 --
@@ -73,8 +76,8 @@
 -- when the report already holds an entry (one retry per run, shared by
 -- every step that uses the same report).
 
-$o = getopt(args(), {jobs: {arg: true}, serial: {arg: true}, "quarantine-out": {arg: true}})
-if len($o.errors) > 0 or len($o.rest) == 0 then
+$o = getopt(args(), {jobs: {arg: true}, serial: {arg: true}, "quarantine-out": {arg: true}, "explain-retry-scope": {}})
+if len($o.errors) > 0 or (len($o.rest) == 0 and not $o.opts["explain-retry-scope"]) then
   eprint("usage: mix tools/ci/test_pool.mix [--jobs N] [--serial FILE] [--quarantine-out PATH] -- CARGO_TEST_ARGS...")
   exit(64)
 end
@@ -135,13 +138,22 @@ $meta_target = $metadata.target_directory
 -- (longest manifest directory), then every package that depends on one of
 -- those through a path dependency of any kind (normal, dev, build), to a
 -- fixed point. A change to libraries/bus thus marks every crate testing
--- against bus. `outside` is the first changed path in no package (*.md
--- excepted) with no consumer mapping, which keeps the whole run strict.
+-- against bus. `outside` is the first changed path in no package with no
+-- consumer mapping (unmapped *.md excepted), keeping the whole run strict.
 -- Mapped outside paths add every listed reader and its path dependents.
 -- Update the map with every new reader (including indirect Mix imports);
 -- computed paths prevent a reliable general reader scan. Evidence and the
 -- map-update rule live in outside-consumers.conf.mix.
 $scope = require("retry_scope.mix")
+if $o.opts["explain-retry-scope"] then
+  $paths_file = env("TEST_POOL_CHANGED_PATHS_FILE", "")
+  if $paths_file == "" or not is_file($paths_file) then refuse("TEST_POOL_CHANGED_PATHS_FILE is missing") end
+  $paths = filter(map(lines(read_file($paths_file)), fn($l) = trim($l)), fn($l) = $l != "")
+  if len($paths) == 0 then refuse("the changed-paths file is empty") end
+  $cp = $scope.changed_packages($metadata, $paths, load_data(path_join(dirname($recorder), "outside-consumers.conf.mix")).entries)
+  print(json_encode({paths: $paths, touched: sort(keys($cp.pkgs)), outside: $cp.outside}))
+  exit(0)
+end
 $retry_report = env("TEST_POOL_RETRY_REPORT", "")
 $retry = {on: false, why: "strict (TEST_POOL_RETRY_REPORT unset)", pkgs: {}}
 -- A hosted Actions run never retries, whatever it sets: main and gold stay strict.

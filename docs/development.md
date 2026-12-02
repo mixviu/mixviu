@@ -38,21 +38,28 @@ hashes identify this seed; when files intentionally evolve, preserve the import
 record and explicitly update the integrity policy rather than disguising edits
 as an unchanged copy.
 
-## Focused window motion checks
+## Merge gate and CI
 
 The merge gate can retry one unrelated failed test binary once, alone.
 `tools/ci/test_pool.mix` marks changed packages and their transitive path
-dependents as touched. For non-Markdown changes outside Cargo packages,
+dependents as touched. For changes outside Cargo packages,
 `tools/ci/outside-consumers.conf.mix` adds the evidenced reader packages and
 their path dependents. All matching entries apply, including overlapping
-prefixes. Unknown outside paths keep the entire run strict. Markdown-only
-changes retain their existing exemption. Hosted CI and gold never retry.
+prefixes. Unknown non-Markdown outside paths keep the entire run strict.
+Mapped Markdown changes add their consumers too; only unmapped Markdown
+retains its exemption. Hosted CI and gold never retry.
 
 Update the consumer map in the same PR as any new outside-file reader,
 including build-time includes, computed paths, Mix imports and subprocess
 inputs. Each entry records reader file:line evidence. A general static scan
 cannot reliably resolve these chains; unknown prefixes fail closed, and
-`tools/ci/retry_scope_check.mix` checks the policy in CI's lint stage.
+`tools/ci/retry_scope_check.mix` checks the policy and validates consumer names
+against the workspace member manifests (including globs) in CI's lint stage.
+On a worker, `mix tools/ci/test_pool.mix --explain-retry-scope` reads real
+Cargo metadata and `TEST_POOL_CHANGED_PATHS_FILE`, prints the touched set
+and unknown outside path as JSON, then exits without running tests.
+
+## Focused window motion checks
 
 On a CBC worker, `mix tools/ci/window_motion.mix native` runs the native motion and
 record acceptance suite. `mix tools/ci/window_motion.mix all-targets PACKAGE...` runs all test

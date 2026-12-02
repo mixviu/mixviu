@@ -4,13 +4,13 @@ $entries = load_data("tools/ci/outside-consumers.conf.mix").entries
 fn check($ok, $why)
   if not $ok then raise("TEST", $why) end
 end
-$names = ["settingsd", "dependent"]
+$consumers = require("outside_consumers.mix")
+$names = $consumers.workspace_names()
+$consumers.validate_entries($entries, $names)
+push($names, "dependent")
 for $e in $entries
   check(type($e.prefix) == "string" and $e.prefix != "" and not starts_with($e.prefix, "/") and not contains(split($e.prefix, "/"), ".."), "invalid prefix")
   check(len($e.packages) > 0 and len($e.evidence) > 0, "missing consumers/evidence")
-  for $pkg in $e.packages
-    if not contains($names, $pkg) then push($names, $pkg) end
-  end
   for $ref in $e.evidence
     $parts = split($ref, ":")
     check(is_file($parts[0]) and to_number($parts[1]) > 0, "missing evidence: " .. $ref)
@@ -27,10 +27,22 @@ check(not allowed(["apps/calc/x.mix"], "dependent"), "consumer path dependents m
 check(not allowed(["share/scenes/topbar/behaviour.mix"], "headless"), "headless scene reader must stay strict")
 check(not allowed(["unknown/file.mix"], "settingsd"), "unknown outside path must make whole run strict")
 check(allowed(["README.md", "unknown/notes.md"], "settingsd"), "Markdown exemption changed")
+check(not allowed(["docs/mix/foo.md"], "mix"), "mapped Markdown must touch mix")
+check(not allowed(["docs/mix/foo.md"], "mix-shell"), "mapped Markdown must touch mix-shell")
+check(not allowed(["apps/osd/panel.mix"], "lib-viu") and not allowed(["apps/osd/panel.mix"], "headless"), "overlapping entries must both apply")
+check(not allowed(["etc/env.conf.mix"], "paths") and not allowed(["etc/env.conf.mix"], "mix-mcp"), "exact file consumers must both apply")
+check(not allowed(["etc/env.conf.mix.bak"], "settingsd"), "file entries must not match suffixes")
 check(not allowed(["pkg/settingsd/src/lib.rs"], "settingsd"), "package path must stay strict")
 check(allowed(["pkg/lib-viu/src/lib.rs"], "settingsd"), "unrelated package must retry")
 check(not allowed(["apps/calc/x.mix", "unknown/file.mix"], "settingsd"), "mixed unknown path must stay strict")
 check(not allowed(["apps/calcish/x.mix"], "lib-viu"), "apps consumer applies throughout apps")
 check(allowed(["share/scenes-unknown/x.mix"], "settingsd") == false, "prefix boundary must stay strict")
 -- The old all-outside-strict policy breaks the #394 assertion above.
-print("retry scope: PASS (11 policy assertions)")
+$rejected = false
+try
+  $consumers.validate_entries([{prefix: "apps/", packages: ["lib-viuu"]}], $names)
+catch $message
+  $rejected = contains($message, "apps/") and contains($message, "lib-viuu")
+end
+check($rejected, "misspelt package must fail with its entry named")
+print("retry scope: PASS (16 policy assertions; real workspace names; misspelling rejected)")
