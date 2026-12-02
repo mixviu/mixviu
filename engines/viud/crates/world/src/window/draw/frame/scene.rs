@@ -765,8 +765,13 @@ where
     let clip = chrome.clip.or_else(|| {
         let theme = decor::window::installed()?;
         content_clip(
-            project_rect(ctx, elem_loc.x as f64, elem_loc.y as f64,
-                slot_size.w as f64, slot_size.h as f64),
+            project_rect(
+                ctx,
+                elem_loc.x as f64,
+                elem_loc.y as f64,
+                slot_size.w as f64,
+                slot_size.h as f64,
+            ),
             theme.deco.metrics.corner_radius * zoom as f32 * ctx.scale as f32,
             theme.clip_floating,
             decor::window::constrained(window) || window.is_fullscreen(),

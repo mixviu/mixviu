@@ -272,12 +272,19 @@ mod tests {
             assert!(chrome.deco.metrics.title_size_px > 0.0);
         }
         for roundness in ["square", "round"] {
-            snapshot.values.insert("appearance.roundness".into(), roundness.into());
-            snapshot.values.insert("window.clip_floating".into(), false.into());
+            snapshot
+                .values
+                .insert("appearance.roundness".into(), roundness.into());
+            snapshot
+                .values
+                .insert("window.clip_floating".into(), false.into());
             let look = build(&snapshot).unwrap();
             for style in ChromeStyle::ALL {
                 let chrome = look.chrome(style);
-                assert_eq!(chrome.deco.metrics.corner_radius > 0.0, roundness == "round");
+                assert_eq!(
+                    chrome.deco.metrics.corner_radius > 0.0,
+                    roundness == "round"
+                );
                 assert!(!chrome.clip_floating);
             }
         }

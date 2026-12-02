@@ -17,7 +17,10 @@ fn running_session_installs_live_roundness_without_recreating_the_context() {
         ui = viu::appearance::install_session(&ctx, &snapshot, "prefs", &file, &ui).unwrap();
         let rounded = roundness == "round";
         assert_eq!(toolkit::field::Style::of(&ctx).radius > 0, rounded);
-        assert_eq!(toolkit::chrome::Chrome::of(&ctx).frame.radius > 0.0, rounded);
+        assert_eq!(
+            toolkit::chrome::Chrome::of(&ctx).frame.radius > 0.0,
+            rounded
+        );
     }
 }
 
