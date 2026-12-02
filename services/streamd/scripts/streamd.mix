@@ -95,6 +95,14 @@ fn begin($command, $scope)
   $S.cmd = nil
   $id = body().id
   $b = $j.begin($DB, $scope, $id, $command, sender())
+  -- A build or agent start cut off before it answered is run again: each
+  -- keeps its own record of the attempt (builds.attempt, agent_attempt)
+  -- keyed by this id, so running again finds and finishes that attempt
+  -- instead of starting another. Other commands stay COMMAND_INTERRUPTED.
+  if not $b.run and $b.interrupted == true and contains(["stream.build", "stream.agent"], $command) then
+    $S.cmd = {scope: $scope, id: $id}
+    return true
+  end
   if not $b.run then
     reply($b.rc, $b.receipt)
     return false

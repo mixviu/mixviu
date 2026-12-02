@@ -390,6 +390,37 @@ try
   stream("stream.status", {stream: $s10})
   $r11 = stream("stream.build", {stream: $s10, command: ["cargo", "fmt"], kind: "fmt", id: "r2"})
   check("a retry of an accepted attempt with no receipt answers from the record", $r11.rc == 0 and $r11.v.op == $key11 and $r11.v.sha == $old10 and $r11.v.replayed == true)
+
+  -- What a real crash leaves: the command's receipt begun but never
+  -- answered (rc NULL) beside the build record. The retry must reach the
+  -- record, not stop at COMMAND_INTERRUPTED, and settle the receipt.
+  fn crashed_build($stream, $id, $sha, $command, $kind)
+    $key = "stream-" .. $stream .. "-" .. $id
+    $req = {repo: "demo", commit: $sha, command: $command, kind: $kind, job: $key, label: "stream " .. $stream,
+      session: "stream-" .. $stream, owner: "stream-" .. $stream, detach: true}
+    $dbc = sqlopen($tmp .. "/state/streams.db", "rw")
+    sqlexec($dbc, "INSERT INTO commands (scope, id, command, sender, at) VALUES (?, ?, 'stream.build', 'test', ?)", [$stream, $id, time()])
+    sqlexec($dbc, "INSERT INTO builds (op, stream, sha, kind, command, submitted, request, accepted, attempt) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+      [$key, $stream, $sha, $kind, json_encode($command), time(), json_encode($req), $key])
+    sqlclose($dbc)
+    return $req
+  end
+  -- (a) buildd accepted it before the crash
+  $reqc = crashed_build($s10, "c1", $old10, ["cargo", "doc"], "check")
+  call("buildd", "buildd.submit", $reqc)
+  $rc1 = stream("stream.build", {stream: $s10, command: ["cargo", "doc"], id: "c1"})
+  check("an interrupted build accepted by buildd is recovered by its retry", $rc1.rc == 0 and $rc1.v.op == $reqc.job and $rc1.v.sha == $old10)
+  check("and its receipt is settled (a further retry answers the same)", stream("stream.build", {stream: $s10, command: ["cargo", "doc"], id: "c1"}).v.op == $reqc.job)
+  call("buildd", "fake.finish", {op: $reqc.job})
+  -- (b) the crash came before buildd got it
+  $reqd = crashed_build($s10, "c2", $old10, ["cargo", "tree"], "check")
+  $rc2 = stream("stream.build", {stream: $s10, command: ["cargo", "tree"], id: "c2"})
+  check("an interrupted build buildd never got is submitted by its retry", $rc2.rc == 0 and $rc2.v.op == $reqd.job and call("buildd", "fake.jobs", {}).v.jobs[$reqd.job] != nil)
+  -- other commands keep COMMAND_INTERRUPTED
+  $dbx = sqlopen($tmp .. "/state/streams.db", "rw")
+  sqlexec($dbx, "INSERT INTO commands (scope, id, command, sender, at) VALUES (?, 'x1', 'stream.close', 'test', ?)", [$s10, time()])
+  sqlclose($dbx)
+  check("an interrupted close stays COMMAND_INTERRUPTED", code(stream("stream.close", {stream: $s10, id: "x1"}).v) == "COMMAND_INTERRUPTED")
 finally
   for each $k in keys($pids)
     try

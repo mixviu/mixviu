@@ -47,7 +47,7 @@ fn begin($h, $scope, $id, $command, $sender)
   if len($rows) > 0 then
     $r = $rows[0]
     if $r.command != $command then return {run: false, rc: 10, receipt: {error_code: "USAGE", message: "id " .. $id .. " was used for " .. $r.command}} end
-    if $r.rc == nil then return {run: false, rc: 15, receipt: {error_code: "COMMAND_INTERRUPTED", message: "command " .. $id .. " was cut off before it answered; it is not run again"}} end
+    if $r.rc == nil then return {run: false, interrupted: true, rc: 15, receipt: {error_code: "COMMAND_INTERRUPTED", message: "command " .. $id .. " was cut off before it answered; it is not run again"}} end
     return {run: false, rc: $r.rc, receipt: json_parse($r.receipt)}
   end
   sqlexec($h, "INSERT INTO commands (scope, id, command, sender, at) VALUES (?, ?, ?, ?, ?)", [$scope, $id, $command, $sender, time()])
