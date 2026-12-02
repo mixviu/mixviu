@@ -155,6 +155,9 @@ fn live_roundness_reaches_compositor_and_real_viu_mask_has_one_edge() {
             .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
             .env("MIX_VIU_COMP_SERVICE", "comp-headless")
             .env("MIX_INSTANCE", "headless-test")
+            // GLES advertises only Opaque in wgpu-hal. The single-mask
+            // reference needs a native surface that actually carries alpha.
+            .env("WGPU_BACKEND", "vulkan")
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
