@@ -65,7 +65,22 @@ if len($failed) > 0 then raise("SERVICE_TEST", join($failed, ", ")) end
 -- The scene loader is a headless Mix citizen too. Exercise its real startup
 -- ordering without bringing up a compositor or touching a desktop Bus.
 if $g.opts.service != nil and $g.opts.service != "scenes" then exit(0) end
-for $case in ["engines/viud/tests/apps_bus_test.mix", "engines/viud/tests/apps_open_test.mix", "engines/viud/tests/editor_app_test.mix", "engines/viud/tests/scene_editor_fixtures_test.mix", "engines/viud/tests/scene_editor_test.mix", "engines/viud/tests/scene_template_test.mix", "engines/viud/tests/scenes_io_test.mix", "engines/viud/tests/toast_summary_test.mix", "engines/viud/tests/network_behaviour_test.mix", "engines/viud/tests/panel_idle_test.mix", "engines/viud/tests/volume_behaviour_test.mix", "share/scenes/lib/popup-menu-test.mix", "engines/viud/tests/scenes_boot_upgrade_test.mix", "engines/viud/tests/scenes_upgrade_retry_test.mix"]
+for $case in [
+  "engines/viud/tests/apps_bus_test.mix",
+  "engines/viud/tests/apps_open_test.mix",
+  "engines/viud/tests/editor_app_test.mix",
+  "engines/viud/tests/scene_editor_fixtures_test.mix",
+  "engines/viud/tests/scene_editor_test.mix",
+  "engines/viud/tests/scene_template_test.mix",
+  "engines/viud/tests/scenes_io_test.mix",
+  "engines/viud/tests/toast_summary_test.mix",
+  "engines/viud/tests/network_behaviour_test.mix",
+  "engines/viud/tests/panel_idle_test.mix",
+  "engines/viud/tests/volume_behaviour_test.mix",
+  "share/scenes/lib/popup-menu-test.mix",
+  "engines/viud/tests/scenes_boot_upgrade_test.mix",
+  "engines/viud/tests/scenes_upgrade_retry_test.mix"
+]
   $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit",
     env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_TEST_SETTINGSD_EXE:$bin .. "/settingsd", MIX_STATS:"off", TZ:"UTC"}})
   print("SERVICE_TEST " .. json_encode({service:"scenes", case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
