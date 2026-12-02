@@ -157,7 +157,9 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
     let size_ratio = theme.interface_size_scale();
     // settingsd seals runtime geometry inputs into each effective context.
     // Its values view (followed by toolkit) resolves this same authored key.
-    let roundness = snapshot.effective.get(CONTEXT)
+    let roundness = snapshot
+        .effective
+        .get(CONTEXT)
         .and_then(|effective| design::geometry::Roundness::from_name(&effective.roundness))
         .ok_or_else(|| unsupported("appearance.roundness", "Unknown roundness"))?;
     let family = match title.generic {
@@ -286,7 +288,10 @@ mod tests {
                 .values
                 .insert("window.clip_floating".into(), false.into());
             snapshot.effective = settings::resolve::values::resolve(
-                &snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
             let look = build(&snapshot).unwrap();
             for style in ChromeStyle::ALL {
                 let chrome = look.chrome(style);

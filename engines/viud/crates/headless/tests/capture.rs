@@ -2,6 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
+#[path = "support/csd_corners.rs"]
+mod csd_corners;
 #[path = "support/fullscreen_security.rs"]
 mod fullscreen_security;
 #[path = "support/osd.rs"]
@@ -13,8 +15,6 @@ mod owned_bus;
 mod panel_snapshot;
 #[path = "support/pattern.rs"]
 mod pattern;
-#[path = "support/csd_corners.rs"]
-mod csd_corners;
 #[path = "support/process.rs"]
 mod process;
 #[path = "support/window_motion.rs"]
@@ -72,9 +72,14 @@ fn floating_csd_is_clipped_and_maximized_content_is_square() {
     // rounded clip would remove. Every sample must carry the client colour.
     for y in 1..4 {
         for x in 1..4 {
-            assert!(at(&pixels, x, y).into_iter().zip(rgb(0xffaa3377))
-                .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
-                "maximised corner ({x},{y}): {:?}", at(&pixels, x, y));
+            assert!(
+                at(&pixels, x, y)
+                    .into_iter()
+                    .zip(rgb(0xffaa3377))
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
+                "maximised corner ({x},{y}): {:?}",
+                at(&pixels, x, y)
+            );
         }
     }
 }
