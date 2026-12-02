@@ -66,7 +66,7 @@ fn keyboard(ctx: &Context) {
                 state.selected = 0;
                 state.activate = false;
                 state.open = true;
-                crate::menu::close(ctx);
+                crate::menu::window_menu_keyboard(ctx);
             }
             return false;
         }

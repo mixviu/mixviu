@@ -205,6 +205,33 @@ fn commands(harness: &Harness<'_>) -> Vec<ViewportCommand> {
 }
 
 #[test]
+fn alt_space_release_does_not_open_the_application_menu() {
+    let mut h = harness();
+    toolkit::install(&h.ctx, &Theme::embedded()
+        .framed(design::Decorations::Client, design::CaptionSide::Right)
+        .with_menus(design::MenuStyle::Bar, design::MenuSide::Left));
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Space);
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 1);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 0);
+    // The next deliberate bare Alt gesture still opens the app menu.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(toolkit::menu::is_open(&h.ctx));
+}
+
+#[test]
 fn caption_buttons_send_their_window_commands() {
     for (label, expected) in [
         ("Minimize", ViewportCommand::Minimized(true)),

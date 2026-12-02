@@ -693,6 +693,21 @@ fn take_keyboard(ctx: &Context) {
     anchored_open(ctx, false);
 }
 
+/// Space belongs to the window menu, so its removal must not turn the
+/// remaining modifier edges into the application menu's bare-Alt gesture.
+pub(crate) fn window_menu_keyboard(ctx: &Context) {
+    close(ctx);
+    take_keyboard(ctx);
+    let key = state_id(ctx);
+    ctx.data_mut(|d| {
+        let mut state: State = d.get_temp(key).unwrap_or_default();
+        state.alt_down = false;
+        state.alt_used = true;
+        state.alt_blocked = true;
+        d.insert_temp(key, state);
+    });
+}
+
 /// Called by the title bar before application content gets its keys. The
 /// anchored menu is painted by its owner later, but shares the bar's input
 /// priority. In particular a focused app editor must never eat menu letters.
