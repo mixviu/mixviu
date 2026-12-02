@@ -904,17 +904,39 @@ mod delivery_tests {
         use world::comp::panels::*;
         let mut h = Harness::new();
         let _window = h.mapped_toplevel(64, 48);
-        let panel = h.wire.inner.space.state.elements().next().unwrap().wl_surface().unwrap().into_owned();
+        let panel = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .next()
+            .unwrap()
+            .wl_surface()
+            .unwrap()
+            .into_owned();
         let _second = h.mapped_toplevel(32, 24);
-        let other = h.wire.inner.space.state.elements().find_map(|w| {
-            let s = w.wl_surface()?.into_owned();
-            (s != panel).then_some(s)
-        }).unwrap();
+        let other = h
+            .wire
+            .inner
+            .space
+            .state
+            .elements()
+            .find_map(|w| {
+                let s = w.wl_surface()?.into_owned();
+                (s != panel).then_some(s)
+            })
+            .unwrap();
         for elsewhere in [Some(&other), None] {
             let mut comp = world::comp::CompState::default();
-            let (id, _) = comp.registry.take_role(
-                dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
-                surfaces::SurfaceRole::Layer, None).unwrap();
+            let (id, _) = comp
+                .registry
+                .take_role(
+                    dispatcher::wire::trait_::surface_event::SurfaceHandle::wl(&panel),
+                    surfaces::SurfaceRole::Layer,
+                    None,
+                )
+                .unwrap();
             comp.registry.set_mapped(id, true).unwrap();
             {
                 let _grant = input::Scope::begin(&mut comp, input::Kind::Deliberate);
@@ -930,8 +952,10 @@ mod delivery_tests {
             }
             let _nested = input::Scope::begin(&mut comp, input::Kind::Motion);
             note_delivery(&mut comp, &panel, serial);
-            assert!(!input_is_current(&panel, &comp, None),
-                "same-serial delivery resurrected earlier grant");
+            assert!(
+                !input_is_current(&panel, &comp, None),
+                "same-serial delivery resurrected earlier grant"
+            );
         }
     }
 }

@@ -1103,7 +1103,9 @@ mod panel_return_tests {
         let (a, b, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
         comp.focused = Some(a);
         comp.panels.keyboard_returns.insert(b, (1, Some(window)));
-        comp.panels.focus_changes.push((Some(a.0), Some(b.0), false));
+        comp.panels
+            .focus_changes
+            .push((Some(a.0), Some(b.0), false));
         // B ends before arbitration consumes the click observation. Its saved
         // window is discarded: the surviving enter has no prior to chain.
         comp.end_panel_authority(b);

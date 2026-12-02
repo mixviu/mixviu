@@ -206,7 +206,12 @@ pub fn note_routed_input(comp: &mut super::CompState, serial: Serial) {
     if input::kind() == Some(input::Kind::Repair) {
         return;
     }
-    if comp.panels.latest_input.as_ref().is_none_or(|(_, old)| serial > *old) {
+    if comp
+        .panels
+        .latest_input
+        .as_ref()
+        .is_none_or(|(_, old)| serial > *old)
+    {
         comp.panels.latest_input = Some((None, serial));
         comp.panels.latest_input_pending = true;
     }

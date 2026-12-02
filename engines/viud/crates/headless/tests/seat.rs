@@ -36,4 +36,3 @@ fn headless_human_seat_keeps_a_keyboard_so_a_window_takes_focus() {
         .and_then(|surface| h.wire.inner.comp.id_for_surface(&surface));
     assert_eq!(focused, Some(id), "comp.window.focus would answer refused");
 }
-
