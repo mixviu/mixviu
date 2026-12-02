@@ -552,7 +552,10 @@ pub fn spawn_size(label: &str, bus: &str, size: &str) -> Process {
 #[allow(dead_code)]
 pub fn spawn_native_size(label: &str, bus: &str, root: &std::path::Path, size: &str) -> Process {
     spawn_options(Options {
-        label, bus: Some(bus), native_root: Some(root), size,
+        label,
+        bus: Some(bus),
+        native_root: Some(root),
+        size,
         ..Options::default()
     })
 }

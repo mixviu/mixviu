@@ -258,7 +258,8 @@ impl<E: Element> Element for Clipped<E> {
         // Enabling/disabling the clip changes damage-counter domains too.
         // A wrapper stamp must never compare equal to an unwrapped buffer's
         // counter and accidentally suppress the first square/rounded draw.
-        self.id.get_or_init(|| self.inner.id().namespaced(0x6373_6463))
+        self.id
+            .get_or_init(|| self.inner.id().namespaced(0x6373_6463))
     }
 
     fn current_commit(&self) -> CommitCounter {
