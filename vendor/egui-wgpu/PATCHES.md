@@ -93,3 +93,13 @@ radius-zero restore, viewport isolation, and an unpainted central gap whose
 pixels match the opaque fill while the corner cuts have zero alpha. It also
 checks that disabled/unsupported rounding keeps the opaque chrome fill and
 unregistered callers retain their previous clear. No dependencies were added.
+
+Corner ownership under viud: toolkit also supplies the viewport-scoped
+`("egui-wgpu.window-mask", viewport_id)` boolean. False skips only the
+final destination-alpha corner pass; the frame radius and rounded border
+geometry remain unchanged. Missing values default to true, preserving other
+compositors and integrations. Toolkit verifies viud via the actual Wayland
+socket peer PID and follows its applied content-clip report over the native
+Bus. General compositor clipping multiplies source colour/alpha by coverage.
+Drop this flag when upstream supports an equivalent single-owner contract;
+retain the real Vulkan headless ownership/AA test and toolkit patch guard.
