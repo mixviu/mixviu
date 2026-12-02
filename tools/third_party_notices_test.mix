@@ -38,10 +38,12 @@ try
   end
   $policy = load_data("tools/third-party.conf.mix")
   assertion(len(filter(lines($r.stdout),fn($line) = starts_with($line,"ATTRIBUTION_OK "))) == len($policy.fallback),"EVERY_ATTRIBUTION_CHECKED")
+  $sorted_rows = true
   for $block in split(read_file($a .. "/share/mixviu/THIRD-PARTY-NOTICES"),"\n\n")
     $rows = filter(lines($block),fn($line) = starts_with($line,"  licenses/"))
-    assertion(deep_eq($rows,sort($rows)),"SORTED_NOTICE_FILES")
+    $sorted_rows = $sorted_rows and deep_eq($rows,sort($rows))
   end
+  assertion($sorted_rows,"SORTED_NOTICE_FILES")
   write_file($b .. "/share/mixviu/licenses/unexpected.txt","unexpected licence")
   fails(["--check","--dest",$b],"LICENSE_FILE_SET")
   $broken = $policy
