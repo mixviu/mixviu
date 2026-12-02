@@ -4038,6 +4038,7 @@ impl PaintedGalleys {
 #[cfg(test)]
 mod round7_tests {
     use super::*;
+    use std::sync::Arc;
     #[test]
     fn oversized_galley_does_not_block_later_admissions() {
         let ctx = egui::Context::default();
