@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- All source classes pass through this helper, including root glob matches.
+fn contained($src, $owner, $label)
+  $base = realpath($owner)
+  $resolved = realpath($src)
+  if $base == nil or $resolved == nil or not starts_with($resolved, $base .. "/") then
+    raise("SOURCE_CONTAINMENT", $label .. ": " .. $src .. " resolves outside " .. $owner)
+  end
+  if not is_file($resolved) then raise("LICENSE_SOURCE", $label .. ": " .. $src) end
+  return $resolved
+end
+fn safe($path)
+  if $path == "" or starts_with($path, "/") or any(split($path,"/"),fn($p) = contains(["", ".", ".."],$p)) then raise("LICENSE_PATH", $path) end
+  return $path
+end
+fn empty_text($src)
+  return trim(read_file($src)) == ""
+end
+fn item($src, $rel, $owner, $label)
+  $resolved = contained($src, $owner, $label)
+  if empty_text($resolved) then raise("EMPTY_LICENSE", $label .. ": " .. $src) end
+  return {src:$resolved, rel:safe($rel), sha256:hash_file($resolved,"sha256"), bytes:stat($resolved).size}
+end
+fn unique_items($items)
+  $seen = {}
+  $out = []
+  for $i in $items
+    if $seen[$i.rel] != nil then
+      if $seen[$i.rel] != $i.sha256 then raise("DEST_COLLISION", $i.rel) end
+    else
+      $seen[$i.rel] = $i.sha256
+      push($out,$i)
+    end
+  end
+  return $out
+end
+-- Inspect each component with lstat before traversing or creating it.
+fn directory($path, $create)
+  $absolute = starts_with($path,"/") ? $path : realpath(".") .. "/" .. $path
+  $current = ""
+  for $part in split($absolute,"/")
+    if $part == "" then continue end
+    if contains([".",".."],$part) then raise("DEST_CONTAINMENT",$path) end
+    $current = $current .. "/" .. $part
+    if exists($current,{follow_symlinks:false}) then
+      $st = stat($current,{follow_symlinks:false})
+      if $st.is_symlink or not $st.is_dir then raise("DEST_CONTAINMENT",$current .. " is not a real directory") end
+    elif $create then
+      mkdir($current,{parents:false})
+      chmod($current,0o755)
+    else
+      raise("DEST_CONTAINMENT",$current .. " is missing")
+    end
+  end
+  return $current
+end
+fn stage($path, $create)
+  $root = directory($path,$create)
+  $base = $root .. "/share/mixviu"
+  directory($base,$create)
+  for $p in walk($base,{follow_symlinks:false,include_dirs:true,strict:true})
+    $st = stat($p,{follow_symlinks:false})
+    if $st.is_symlink then raise("DEST_CONTAINMENT",$p .. " is a symlink") end
+    if $st.is_dir then
+      directory($p,false)
+      if not starts_with(realpath($p),$root .. "/") then raise("DEST_CONTAINMENT",$p) end
+    end
+  end
+  return $base
+end
+fn destination($stage, $rel, $create)
+  $base = directory($stage,$create)
+  $path = $base .. "/" .. safe($rel)
+  directory(dirname($path),$create)
+  if exists($path,{follow_symlinks:false}) then
+    $st = stat($path,{follow_symlinks:false})
+    if $st.is_symlink or not $st.is_file then raise("DEST_CONTAINMENT",$path .. " is not a real file") end
+  end
+  return $path
+end
+fn install($dest, $items, $notice)
+  $base = stage($dest,true)
+  for $i in unique_items($items)
+    $path = destination($base,$i.rel,true)
+    copy($i.src,$path)
+    chmod($path,0o644)
+  end
+  $path = destination($base,"THIRD-PARTY-NOTICES",true)
+  write_file($path,$notice)
+  chmod($path,0o644)
+  -- apps_bundle normalises tar mtimes to the source commit's timestamp.
+  chmod($dest,0o755)
+  chmod($dest .. "/share",0o755)
+  chmod($base,0o755)
+  for $p in walk($base,{include_dirs:true,follow_symlinks:false,strict:true})
+    if stat($p,{follow_symlinks:false}).is_dir then chmod($p,0o755) end
+  end
+end
+fn verify($dest, $items, $notice)
+  $base = stage($dest,false)
+  $path = destination($base,"THIRD-PARTY-NOTICES",false)
+  if not is_file($path) or read_file($path) != $notice then raise("NOTICES_BYTES","notices differ") end
+  for $i in unique_items($items)
+    $path = destination($base,$i.rel,false)
+    if not is_file($path) or hash_file($path,"sha256") != $i.sha256 then raise("LICENSE_BYTES",$i.rel) end
+  end
+end

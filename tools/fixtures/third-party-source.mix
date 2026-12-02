@@ -1,0 +1,37 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Child fixture: use the real discovery/item/install path, then demand refusal.
+$module_dir = args()[0]
+$kind = args()[1]
+$paths = require($module_dir .. "/third_party_files.mix")
+$graph = require($module_dir .. "/third_party_graph.mix")
+$tmp = trim(run_argv_must(["mktemp","-d","/tmp/third-party-source-XXXXXXXX"]))
+$owner = $tmp .. "/" .. ($kind == "extra" ? "repository" : "crate")
+mkdir($owner,{parents:true})
+mkdir($tmp .. "/outside",{parents:true})
+write_file($tmp .. "/outside/LICENSE","Upstream licence text\n")
+$src = $owner .. "/" .. ($kind == "root" ? "LICENSE-MIT" : "native/LICENSE")
+mkdir(dirname($src),{parents:true})
+symlink($tmp .. "/outside/LICENSE",$src)
+$rejected = false
+try
+  if $kind == "root" then
+    $found = $graph.texts({name:"fixture-crate",manifest_path:$owner .. "/Cargo.toml",license_file:nil})
+    $src = $found[0]
+  end
+  $i = $paths.item($src,"licenses/fixture/LICENSE",$owner,"fixture-" .. $kind)
+  $paths.install($tmp .. "/stage",[$i],"fixture notices\n")
+  if read_file($tmp .. "/stage/share/mixviu/licenses/fixture/LICENSE") == "Upstream licence text\n" then print("COPIED_OUTSIDE_FIXTURE") end
+catch $message, $error
+  if $error.code != "SOURCE_CONTAINMENT" then
+    remove_dir($tmp)
+    raise($error.code,$message)
+  end
+  if not contains($message,$owner) then
+    remove_dir($tmp)
+    raise("CONTAINMENT_DIAGNOSTIC",$message)
+  end
+  $rejected = true
+end
+remove_dir($tmp)
+if not $rejected then raise("EXPECTED_SOURCE_CONTAINMENT",$kind .. " fixture copied an outside source") end
+print("PASS SOURCE_CONTAINMENT " .. $kind)

@@ -7,14 +7,22 @@ fn assertion($ok, $name)
   if not $ok then raise($name, "third-party notices test") end
   print("PASS " .. $name)
 end
-fn generate($extra)
-  return run_argv(concat([$mix, "tools/third_party_notices.mix"], $extra), {timeout:1800, max_output:8000000})
+fn generate($extra, $vars = {})
+  return run_argv(concat([$mix, "tools/third_party_notices.mix"], $extra), {timeout:1800, max_output:8000000,env:$vars})
 end
-fn fails($extra, $name)
-  $r = generate($extra)
+fn fails($extra, $name, $vars = {})
+  $r = generate($extra,$vars)
   assertion(not $r.ok and contains($r.stderr, $name), $name)
 end
 try
+  $r = run_argv([$mix,"tools/third_party_paths_test.mix"],{env:{MIX_TEST_MIX_EXE:$mix}})
+  print($r.stdout)
+  if not $r.ok then eprint($r.stderr) end
+  assertion($r.ok,"PATH_FIXTURES")
+  $graph = require("third_party_graph.mix")
+  $parser = filter($graph.closure(dirname(dirname(realpath($0)))),fn($p) = $p.name == "mail-parser")
+  assertion(len($parser) == 1,"MAIL_PARSER_IN_CLOSURE")
+  $parser_dir = "share/mixviu/licenses/" .. $parser[0].name .. "-" .. $parser[0].version
   $a = $tmp .. "/a"
   $b = $tmp .. "/b"
   $r = generate(["--dest", $a])
@@ -24,9 +32,9 @@ try
   assertion(generate(["--check"]).ok, "STANDALONE_CHECK")
   assertion(generate(["--dest", $b]).ok, "SECOND_GENERATION")
   assertion(run_argv(["diff", "-r", $a, $b]).ok, "DETERMINISTIC_BYTES")
-  assertion(not is_dir($a .. "/share/mixviu/licenses/mail-parser-0.11.5/resources"), "NO_FIXTURE_LICENCES")
+  assertion(not is_dir($a .. "/" .. $parser_dir .. "/resources"), "NO_FIXTURE_LICENCES")
   for $name in ["Apache-2.0.txt", "MIT.txt"]
-    assertion(hash_file($a .. "/share/mixviu/licenses/mail-parser-0.11.5/LICENSES/" .. $name, "sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name, "sha256"), "MAIL_PARSER_" .. $name)
+    assertion(hash_file($a .. "/" .. $parser_dir .. "/LICENSES/" .. $name, "sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name, "sha256"), "MAIL_PARSER_" .. $name)
   end
   $policy = load_data("tools/third-party.conf.mix")
   $broken = $policy
@@ -50,9 +58,12 @@ try
     write_file($tmp .. "/policy.mix", data_encode($broken))
     fails(["--check", "--policy", $tmp .. "/policy.mix"], "CRATE_TEXT")
   end
-  $file = $a .. "/share/mixviu/licenses/mail-parser-0.11.5/LICENSES/MIT.txt"
+  $file = $a .. "/" .. $parser_dir .. "/LICENSES/MIT.txt"
   write_file($file, "X" .. slice(read_file($file), 1))
-  fails(["--check", "--dest", $a], "LICENSE_BYTES")
+  $scratch = $tmp .. "/scratch"
+  mkdir($scratch,{parents:true})
+  fails(["--check", "--dest", $a], "LICENSE_BYTES",{TMPDIR:$scratch})
+  assertion(len(ls($scratch)) == 0,"TEMP_CLEANUP_ON_VERIFY_FAILURE")
   if $o.opts.bundle != nil then
     $bundle = $tmp .. "/bundle"
     mkdir($bundle, {parents:true})
@@ -71,7 +82,7 @@ try
     $all = lines(trim(run_argv_must(["find", $bundle .. "/share/mixviu/licenses", "-type", "f"])))
     assertion(all($all, fn($p) = contains($hashed, slice($p,len($bundle)+1))), "BUNDLE_LICENSE_HASH_COVERAGE")
     for $name in ["Apache-2.0.txt", "MIT.txt"]
-      $path = "share/mixviu/licenses/mail-parser-0.11.5/LICENSES/" .. $name
+      $path = $parser_dir .. "/LICENSES/" .. $name
       assertion(hash_file($bundle .. "/" .. $path,"sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name,"sha256"), "BUNDLE_MAIL_PARSER_" .. $name)
       assertion(any($manifest.files, fn($f) = $f.path == $path), "BUNDLE_MANIFEST_MAIL_PARSER_" .. $name)
     end
