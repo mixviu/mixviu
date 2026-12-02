@@ -4,6 +4,21 @@ use bus::native_client::SupervisedClient;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::os::fd::{AsRawFd, BorrowedFd};
+
+// Read-only SO_PEERCRED: do not register winit’s blocking fd in Tokio or
+// change O_NONBLOCK on a duplicate (the status flags would affect winit too).
+fn peer_pid(fd: BorrowedFd<\u0027_>) -> Option<u32> {
+    let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
+    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the live borrowed socket and correctly sized writable ucred
+    // storage remain valid for this synchronous getsockopt call.
+    let rc = unsafe { libc::getsockopt(fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, peer.as_mut_ptr().cast(), &mut size) };
+    if rc != 0 || size as usize != std::mem::size_of::<libc::ucred>() { return None; }
+    // SAFETY: successful SO_PEERCRED initialised exactly one complete ucred.
+    u32::try_from(unsafe { peer.assume_init() }.pid).ok()
+}
+
 use std::time::Duration;
 use wayland_client::Proxy;
 
@@ -51,12 +66,12 @@ pub(super) fn install(
     let RawDisplayHandle::Wayland(display) = display.as_raw() else {
         return;
     };
-    // Borrow winit’s display only to duplicate its poll fd for SO_PEERCRED.
+    // Borrow winit’s display only for a read-only SO_PEERCRED query.
     // Never read or dispatch this connection, including socket hand-offs.
     let backend = unsafe {
         wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast())
     };
-    let Ok(socket) = backend.poll_fd().try_clone_to_owned() else {
+    let Some(server_pid) = peer_pid(backend.poll_fd()) else {
         return;
     };
     let ctx = ctx.clone();
@@ -73,15 +88,6 @@ pub(super) fn install(
                 return;
             };
             runtime.block_on(async move {
-                let socket = std::os::unix::net::UnixStream::from(socket);
-                let Ok(socket) = tokio::net::UnixStream::from_std(socket) else {
-                    return;
-                };
-                let Some(server_pid) = socket.peer_cred().ok().and_then(|peer| peer.pid()) else {
-                    return;
-                };
-                drop(socket); // duplicated fd only; winit still owns its display
-
                 let client = SupervisedClient::connect_options(
                     &format!("toolkit-corners-{}-{surface}", std::process::id()),
                     &bus::client_helpers::resolve_noded_url(),
@@ -120,7 +126,7 @@ pub(super) fn install(
                         let same_display = info
                             .ok()
                             .and_then(Result::ok)
-                            .is_some_and(|path| path.as_u64() == Some(server_pid as u64));
+                            .is_some_and(|path| path.as_u64() == Some(u64::from(server_pid)));
                         let reply = tokio::time::timeout(
                             Duration::from_secs(2),
                             client.call(&comp, "comp.props.get", json!({"path":"windows"})),
@@ -165,6 +171,14 @@ pub(super) fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_detection_accepts_a_blocking_wayland_socket_without_mutating_it() {
+        use std::os::fd::AsFd;
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(peer_pid(socket.as_fd()), Some(std::process::id()));
+        // SAFETY: F_GETFL only reads flags on the live socket fd.
+        assert_eq!(unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) } & libc::O_NONBLOCK, 0);
+    }
     #[test]
     fn only_matching_viud_surface_can_own_the_mask() {
         let mut rows = json!({"s1":{"pid":42,"wayland_surface_id":9,"content_clipped":true}});

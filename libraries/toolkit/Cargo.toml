@@ -89,6 +89,5 @@ design = { workspace = true, features = ["test-design"] }
 tokio = { workspace = true, features = ["test-util"] }
 test-broker = { path = "../test-broker" }
 anyhow.workspace = true
-libc.workspace = true
 egui_kittest.workspace = true
 tempfile.workspace = true
