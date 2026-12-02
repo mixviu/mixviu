@@ -606,11 +606,13 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
                 loop {
                     let ready = libc::poll(&mut fd, 1, -1);
                     if ready > 0 {
-                        libc::_exit(if fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                            0
-                        } else {
-                            1
-                        });
+                        libc::_exit(
+                            if fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                                0
+                            } else {
+                                1
+                            },
+                        );
                     }
                     if ready < 0 && *libc::__errno_location() != libc::EINTR {
                         libc::_exit(1);
