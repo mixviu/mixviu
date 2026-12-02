@@ -330,6 +330,12 @@ impl<E: Element> Element for Clipped<E> {
 }
 
 impl<E: Element> Clipped<E> {
+    /// The client's identity for buffer ownership and exit capture. Rendering
+    /// uses a separate identity because the wrapper owns its damage counter.
+    pub fn source_id(&self) -> &Id {
+        self.inner.id()
+    }
+
     fn commit(&self) -> Commit {
         let buffer = self.inner.current_commit();
         let composition = Composition {
