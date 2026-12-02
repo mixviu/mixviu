@@ -401,11 +401,15 @@ try
   $waiting.scenes.probe.started = monotonic() - 21
   $ready = $waiting
   $ready.scenes.probe.ready = true
+  $ready.scenes.probe.status = "running"
+  $ready = $l.request($ready, "confirm", {name:"probe", generation:$e.generation})
   $ready = $l.ready_timeout($ready, "probe", $e.generation, $e.pid)
   check(len(calls("stop")) == $stops, "ready child survives its expired deadline")
   $waiting = $l.ready_timeout($waiting, "probe", $e.generation + 1, $e.pid)
   $waiting = $l.ready_timeout($waiting, "probe", $e.generation, $e.pid + 1)
   check(len(calls("stop")) == $stops, "readiness deadline fences stale generation and PID")
+  $waiting.scenes.probe.ready = true
+  $waiting.scenes.probe.status = "running"
   for $i = 1 to 5
     $e = $waiting.scenes.probe
     $waiting.scenes.probe.started = monotonic() - 21
@@ -417,12 +421,19 @@ try
   end
   check($waiting.scenes.probe.status == "crash_loop", "never-ready children reach normal crash-loop cap")
   $gen = $s.scenes.probe.generation
+  $_ = refused($s, "confirm", {name:"probe", generation:$gen}, "SCENES_NOT_READY")
   $_ = refused($s, "ready", {name:"probe", generation:"stale"}, "SCENES_STALE_GENERATION")
   $_ = refused($s, "model", {name:"probe", generation:"stale", value:{}}, "SCENES_STALE_GENERATION")
   $s = $l.request($s, "ready", {name:"probe", generation:$gen})
   check($s.rc == 0 and $s.response.publish_model, "ready asks for initial model")
+  check(not $s.scenes.probe.converged, "ready alone is not proof the child received the reply")
+  $s = $l.request($s, "ready", {name:"probe", generation:$gen})
+  check($s.rc == 0 and $s.response.publish_model and not $s.scenes.probe.converged, "same-generation ready is idempotent")
   $s = $l.request($s, "model", {name:"probe", generation:$gen, value:{text:"runtime"}})
   check($s.rc == 0 and $s.scenes.probe.model.text == "runtime", "complete runtime model")
+  check($s.scenes.probe.converged, "first model confirms convergence")
+  $s = $l.request($s, "ready", {name:"probe", generation:$gen})
+  check($s.rc == 0 and $s.scenes.probe.converged, "repeat ready preserves convergence")
   $_ = refused($s, "model", {name:"probe", generation:$gen, value:3}, "SCENES_MODEL")
   $bad = refused($s, "model", {name:"probe", generation:$gen, value:{refuse:true}}, "SCENES_UPSTREAM")
   check(deep_eq($bad.scenes.probe.model, $s.scenes.probe.model) and $bad.scenes.probe.revision == $s.scenes.probe.revision, "refused patch preserves model/revision")
