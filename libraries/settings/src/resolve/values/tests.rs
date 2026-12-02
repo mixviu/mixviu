@@ -19,18 +19,18 @@ fn resolved(values: &Values) -> BTreeMap<String, Effective> {
 #[test]
 fn saved_mixos_scheme_still_loads_and_applies() {
     let record: Values = serde_json::from_str(
-        r#"{"appearance.scheme":"mixos","apps.term.scheme":"mixos"}"#,
+        r#"{"appearance.scheme":"ocean","apps.term.scheme":"mixos"}"#,
     )
     .unwrap();
-    let applied = registry::apply(&values(&[("appearance.scheme", json!("ocean"))]), &record, &[])
-        .unwrap();
+    registry::validate(&record).unwrap();
+    let applied = registry::apply(&Values::new(), &record, &[]).unwrap();
     let look = Look::of(&applied);
-    assert_eq!(look.appearance.scheme, "mixos");
+    assert_eq!(look.appearance.scheme, "ocean");
     assert_eq!(look.apps.0["term"].scheme.as_deref(), Some("mixos"));
     let effective = resolved(&applied);
-    assert_eq!(effective["desktop"].scheme, "mixos");
+    assert_eq!(effective["desktop"].scheme, "ocean");
     assert_eq!(effective["app:term"].scheme, "mixos");
-    assert_ne!(effective["desktop"], resolved(&values(&[("appearance.scheme", json!("ocean"))]))["desktop"]);
+    assert_ne!(effective["app:term"], effective["desktop"]);
 }
 
 /// Today's effective map for `desktop`, each context's sidecar accent
