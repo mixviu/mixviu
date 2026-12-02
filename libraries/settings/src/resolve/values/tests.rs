@@ -18,10 +18,9 @@ fn resolved(values: &Values) -> BTreeMap<String, Effective> {
 
 #[test]
 fn saved_mixos_scheme_still_loads_and_applies() {
-    let record: Values = serde_json::from_str(
-        r#"{"appearance.scheme":"ocean","apps.term.scheme":"mixos"}"#,
-    )
-    .unwrap();
+    let record: Values =
+        serde_json::from_str(r#"{"appearance.scheme":"ocean","apps.term.scheme":"mixos"}"#)
+            .unwrap();
     registry::validate(&record).unwrap();
     let applied = registry::apply(&Values::new(), &record, &[]).unwrap();
     let look = Look::of(&applied);
