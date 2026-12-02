@@ -51,7 +51,12 @@ fn capture_admission_native_and_tcp() {
     assert_eq!(audit["protected_recipient"], true);
     // comp has no action-id dispatcher. Pin both transports so a future
     // comp.execute implementation cannot silently bypass Capture admission.
-    for id in ["capture.frame", "record.start", "record.marker", "record.stop"] {
+    for id in [
+        "capture.frame",
+        "record.start",
+        "record.marker",
+        "record.stop",
+    ] {
         let args = json!({"id":id,"args":{"path":process.root.join("execute-denied.png")}});
         let native = bus.call_rc("comp.execute", args.clone(), 10);
         assert_eq!(native["error_code"], "UNKNOWN_COMMAND");
@@ -169,8 +174,14 @@ fn capture_admission_tcp_recipient_fails_closed_for_native_callers() {
     let session = "00000000-0000-4000-8000-000000000001";
     for (command, args) in [
         ("comp.capture.frame", json!({"path":path})),
-        ("comp.record.start", json!({"path":record_path,"request_id":"denied","target":{"output":"headless-0"},"max_seconds":10})),
-        ("comp.record.marker", json!({"session":session,"label":"denied"})),
+        (
+            "comp.record.start",
+            json!({"path":record_path,"request_id":"denied","target":{"output":"headless-0"},"max_seconds":10}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
         ("comp.record.stop", json!({"session":session})),
     ] {
         // These arguments must remain valid independently of admission.
@@ -204,14 +215,22 @@ fn capture_admission_record_started_while_locked_is_black() {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let status = bus.call("comp.record.status", json!({"session":start["session"]}));
-        if status["frames"].as_u64().unwrap() >= 2 { break; }
-        assert!(Instant::now() < deadline, "locked recording did not advance: {status}");
+        if status["frames"].as_u64().unwrap() >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "locked recording did not advance: {status}"
+        );
         thread::sleep(Duration::from_millis(20));
     }
     bus.call("comp.record.stop", json!({"session":start["session"]}));
     let mut frames = 0;
     vfl_visit(&path, |pixels| {
-        assert!(pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 255]), "locked recording leaked pixels");
+        assert!(
+            pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 255]),
+            "locked recording leaked pixels"
+        );
         frames += 1;
     });
     assert!(frames >= 2);

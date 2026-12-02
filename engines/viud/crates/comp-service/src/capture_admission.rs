@@ -125,7 +125,15 @@ mod tests {
             .filter(|name| command_class(name) == Some(CommandClass::Capture))
             .collect();
         actual.sort_unstable();
-        assert_eq!(actual, ["comp.capture.frame", "comp.record.marker", "comp.record.start", "comp.record.stop"]);
+        assert_eq!(
+            actual,
+            [
+                "comp.capture.frame",
+                "comp.record.marker",
+                "comp.record.start",
+                "comp.record.stop"
+            ]
+        );
         for name in [
             "comp.capture.frame",
             "comp.record.start",
@@ -170,7 +178,12 @@ mod tests {
     #[test]
     fn execute_and_unqualified_aliases_cannot_dispatch_capture() {
         use comp_model::request::classify;
-        for id in ["capture.frame", "record.start", "record.marker", "record.stop"] {
+        for id in [
+            "capture.frame",
+            "record.start",
+            "record.marker",
+            "record.stop",
+        ] {
             let args = serde_json::json!({"id":id,"args":{"path":"/tmp/execute-denied.png"}});
             for command in ["comp.execute", id] {
                 let Err((rc, body)) = classify(command, &args, false) else {
