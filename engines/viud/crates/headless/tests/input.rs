@@ -159,6 +159,7 @@ fn agent_sequence_keeps_pointer_through_idle_gap_and_off_replies_are_numbered() 
         {"command":"comp.input.pointer.move","args":{"window":target(&row),"x":40,"y":50}}
     ]}));
     probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
+    probe.wait_for("PROBE seat \"agent\" leave");
     let text = probe.text();
     let click = text
         .find("PROBE seat \"agent\" button 272 1 40 50")
