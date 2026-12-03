@@ -1,0 +1,22 @@
+-- Focused CBC validation; no review or merge gate.
+fn checked($argv, $vars={})
+  print(join($argv," "))
+  $result=run_argv($argv,{timeout:7200,stdout:"inherit",stderr:"inherit",env:$vars})
+  print("CHILD_RC="..to_string($result.exit_code))
+  if not $result.ok then exit($result.exit_code ?? 124) end
+end
+if contains(args(),"--fmt") then
+  checked(["cargo","fmt","-p","viu","-p","headless"])
+  print(run_argv_must(["git","diff"]))
+  run_argv_must(["git","checkout","-q","--","."])
+  exit(0)
+end
+checked(["cargo","build","--locked","-p","mixd","-p","noded","-p","viu"])
+checked(["cargo","build","--locked","-p","mix"])
+checked(["cargo","build","--release","--locked","-p","viud","--no-default-features","--features","backend-native,test-support"])
+$vars={"MIX_TEST_MIX_EXE":realpath("target/debug/mix"),"MIX_TEST_VIU_EXE":realpath("target/debug/viu"),"MIX_TEST_VIUD_EXE":realpath("target/release/viud"),"MIX_TEST_NODED_EXE":realpath("target/debug/noded")}
+checked(["cargo","test","--locked","-p","viud","-p","headless","--features","viud/test-support,headless/compositor-fixtures","--test","capture","panel_modes_persist","--","--nocapture","--test-threads=1"],$vars)
+if contains(args(),"--live-only") then exit(0) end
+checked(["cargo","clippy","--locked","-p","viu","-p","headless","--all-targets"])
+checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--all-targets"],$vars)
+checked(["cargo","test","--locked","-p","viud","-p","headless","--features","viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)

@@ -2,6 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
 mod order;
+mod mode;
 mod snapshot;
 mod toast;
 use crate::{
@@ -124,6 +125,7 @@ struct State {
     panel_signature: Value,
     panel_preferences: Value,
     settings_snapshot: Option<settings::Snapshot>,
+    mode_writes: Vec<mode::Pending>,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -178,6 +180,7 @@ impl State {
             panel_signature: Value::Null,
             panel_preferences: Value::Null,
             settings_snapshot: None,
+            mode_writes: Vec::new(),
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -290,8 +293,16 @@ impl State {
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
+        self.input_at(output, edge, input, None);
+    }
+    fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
+        let before = self.panel(output, edge).snapshot().mode;
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
+        let after = self.panel(output, edge).snapshot().mode;
+        if before != after {
+            mode::queue(self, edge, after, revision);
+        }
         self.observe_panels();
         self.bus_wake.notify_one();
         self.wake();
@@ -1211,6 +1222,7 @@ async fn worker_connected(
                 consumer.acknowledge(&update);
             }
         }
+        mode::flush(&state, &client).await;
         // Compare all local transitions, including UI deadlines and Bus commands.
         // An unchanged panel generates no RPC. Reconnect clears the cache.
         if client.is_connected() && !comp_dirty {
@@ -1648,7 +1660,7 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            shared.input(&output, edge, input);
+            shared.input_at(&output, edge, input, args.get("expected_revision"));
             json!({"edge":edge,"mode":shared.panel(&output,edge).snapshot().mode.as_str()})
         }
         SceneCommand::Frame => match shared

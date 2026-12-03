@@ -184,6 +184,11 @@ fn page_order_persists_and_fences_managed_records() {
 }
 
 #[test]
+fn panel_modes_persist_through_settings_and_host_restart() {
+    run_case("mode");
+}
+
+#[test]
 fn side_percent_follows_output_width_without_settings_writes() {
     run_case("side-percent");
 }

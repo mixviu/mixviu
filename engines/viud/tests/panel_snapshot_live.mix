@@ -52,7 +52,7 @@ if $config.case == "output-context" then
   $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
 end
 chmod($root, 0o700)
-if $config.case == "side-percent" then $vars.MIX_TEST_RECORD_FIXTURE=$root end
+if contains(["side-percent","mode"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
 $_deadline = timer_once(90, "deadline")
 
@@ -440,6 +440,93 @@ fn side_settings($changes,$operation)
   $status=rpc("settingsd","settings.status",{binding:$binding})
   return rpc("settingsd","settings.apply",{binding:$binding,expected_incarnation:$status.incarnation,expected_revision:$status.revision,operation_id:$operation,changes:$changes})
 end
+fn mode_wait($edge, $mode, $revision=nil)
+  $until=monotonic()+10
+  while true
+    $p=rpc("shell","shell.props.get").panels[$edge]
+    if $p.mode==$mode and ($revision==nil or $p.settings_revision==$revision) then return $p end
+    check(monotonic()<$until,"mode adoption deadline "..$edge.." "..$mode.." "..json_encode($p))
+    sleep(0.025)
+  end
+end
+fn mode_restart()
+  global $restart_control
+  $restart_control.expected_exit=$children.host
+  check(kill($children.host,9),"stop host for mode restart")
+  $until=monotonic()+5
+  while process_alive($children.host) and monotonic()<$until sleep(0.01) end
+  check(not process_alive($children.host),"old mode host still alive")
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+end
+fn mode_case()
+  global $vars
+  $binding={instance:"side-percent",profile:"default"}
+  $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
+  start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+  ready("settingsd","HELP")
+  side_settings({"shell.panels.left.enabled":true,"shell.panels.right.enabled":true,"shell.panels.bottom.autohide":true,"shell.panels.left.autohide":true,"shell.panels.right.autohide":true},"mode-seed")
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+  start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes","scenes.list")
+  for $name in ["launcher","calendar","panel"]
+    rpc("scenes","scenes.install",{template:$name,enable:true})
+    wait_scene_ready($name)
+  end
+  $seed=rpc("settingsd","settings.status",{binding:$binding}).revision
+  for $edge in ["bottom","left","right"]
+    mode_wait($edge,"hidden",$seed)
+  end
+  for $edge in ["bottom","left","right"]
+    write_file($root.."/panel-corner-click",$edge)
+    mode_wait($edge,"pinned")
+    -- Wait for the confirming settings snapshot, then check the echo did not
+    -- toggle again. Restart is deliberately the first persistence oracle:
+    -- skipping the write must fail here, not at a preceding readback check.
+    $until=monotonic()+5
+    while is_file($root.."/panel-corner-click")
+      check(monotonic()<$until,"corner fixture not consumed")
+      sleep(0.025)
+    end
+    sleep(0.3)
+  end
+  mode_restart()
+  for $edge in ["bottom","left","right"]
+    $p=mode_wait($edge,"pinned")
+    $stored=rpc("settingsd","settings.get",{binding:$binding,view:"snapshot"}).snapshot.values
+    check($stored["shell.panels."..$edge..".mode"]=="overlay" and $stored["shell.panels."..$edge..".autohide"]==false,"pinned settings pair differs")
+  end
+  rpc("shell","shell.panel.mode",{edge:"right",mode:"docked"})
+  $until=monotonic()+10
+  while load_data($root.."/profile/desktop.conf.mix").values["shell.panels.right.mode"]!="dock"
+    check(monotonic()<$until,"Bus dock not stored")
+    sleep(0.025)
+  end
+  mode_restart()
+  mode_wait("right","docked")
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  -- The old seed revision is now stale. Local intent must be rolled back.
+  rpc("shell","shell.panel.mode",{edge:"right",mode:"hidden",expected_revision:$seed})
+  mode_wait("right","docked",$revision)
+  rpc("shell","shell.panel.mode",{edge:"left",mode:"hidden"})
+  $until=monotonic()+10
+  while true
+    $stored=load_data($root.."/profile/desktop.conf.mix")
+    if $stored.values["shell.panels.left.autohide"]==true then break end
+    check(monotonic()<$until,"hidden mode not stored")
+    sleep(0.025)
+  end
+  check($stored.values["shell.panels.left.mode"]=="overlay","hide lost stored dock/overlay choice")
+  mode_wait("left","hidden",$stored.revision)
+  $before=read_file($root.."/profile/desktop.conf.mix")
+  rpc("shell","shell.panel.show",{edge:"left"})
+  rpc("shell","shell.panel.mode",{edge:"top",mode:"docked"})
+  sleep(0.3)
+  check(read_file($root.."/profile/desktop.conf.mix")==$before,"transient reveal or top mode wrote settings")
+  check(contains(read_file($root.."/host.log"),"top mode is not persisted"),"top diagnostic missing")
+  print("PANEL_MODES_PERSISTED_AND_REFUSAL_REVERTED")
+end
 fn side_percent_case()
   global $vars
   $vars.MIX_SETTINGS_INSTANCE="side-percent"
@@ -614,6 +701,11 @@ on snapshot.run async
     $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
     start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
+    if $config.case == "mode" then
+      mode_case()
+      $outcome.value={ok:true}
+      return
+    end
     if $config.case == "side-percent" then
       side_percent_case()
       $outcome.value={ok:true}

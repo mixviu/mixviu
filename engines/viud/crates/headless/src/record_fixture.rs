@@ -10,6 +10,21 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
     let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) else {
         return;
     };
+    let click = std::path::Path::new(&root).join("panel-corner-click");
+    if let Ok(edge) = std::fs::read_to_string(&click) {
+        let _ = std::fs::remove_file(click);
+        let size = output.current_mode().unwrap().size;
+        let point = match edge.trim() {
+            "left" => (1.0, 1.0),
+            "bottom" => (1.0, f64::from(size.h - 1)),
+            "right" => (f64::from(size.w - 1), f64::from(size.h - 1)),
+            _ => panic!("invalid fixture corner"),
+        };
+        let corners = &mut state.inner.comp.corners;
+        corners.sample(&output.name(), (f64::from(size.w), f64::from(size.h)), point, (0.0, 0.0), false);
+        assert!(corners.press_with_contact(0x110, vec![], false, true));
+        assert!(corners.release(0x110));
+    }
     if let Ok(width) =
         std::fs::read_to_string(std::path::Path::new(&root).join("panel-output-width"))
         && let Ok(width) = width.trim().parse::<i32>()
