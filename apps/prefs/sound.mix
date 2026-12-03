@@ -1,0 +1,35 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$catalog=require("catalog.mix")
+fn sections($s)
+  $live=$s.sound ?? {ok:false}
+  $blocked=if not $s.connected then "Sound service disconnected" elif ($s.sound_task ?? nil)!=nil then "Sound request in progress" elif not $live.ok then $live.reason ?? "Sound service unavailable" else nil end
+  $default=(filter($live.sinks ?? [],fn($d)=$d.default)[0] ?? {})
+  $rows=[{id:"sound.output",title:"Output device",kind:"choice",presentation:"dropdown",value:$live.default_sink,choices:map($live.sinks ?? [],fn($d)={value:$d.name,label:$d.description}),blocked:$blocked},
+    {id:"sound.volume",title:"Volume",kind:"slider",value:$default.level ?? 0,min:0,max:150,step:1,show_value:true,blocked:$blocked},
+    {id:"sound.mute",title:"Mute",kind:"toggle",value:$default.muted ?? false,blocked:$blocked},
+    {id:"sound.test",title:"Test sound",kind:"buttons",choices:[{value:"test",label:"Test",enabled:($s.values["sound.test_enabled"] ?? true)}],blocked:$blocked}]
+  for $key in ["sound.test_enabled","sound.alerts_enabled"]
+    $def=$catalog.definition($s,$key)
+    push($rows,{id:$key,title:if $key=="sound.test_enabled" then "Enable test sounds" else "Enable alert sounds" end,kind:"toggle",value:$s.queue_changes[$key] ?? $s.values[$key] ?? $def.default,blocked:if $s.revision==nil or $s.uncertain or $s.quitting then "Settings unavailable" else nil end})
+  end
+  $key="sound.test_sound";$def=$catalog.definition($s,$key)
+  push($rows,{id:$key,title:"Test sound choice",kind:"choice",presentation:"dropdown",value:$s.queue_changes[$key] ?? $s.values[$key] ?? $def.default,choices:map($def.variants ?? [],fn($v)={value:$v,label:$v}),blocked:if $s.revision==nil or $s.uncertain or $s.quitting then "Settings unavailable" else nil end})
+  if ($s.sound_message ?? "")!="" then push($rows,{id:"sound.result",title:"",kind:"info",value:$s.sound_message,blocked:nil}) end
+  for $i=0 to len($rows)-1 $rows[$i].shown=true;$rows[$i].inline=true end
+  return [{id:"sound",title:nil,shown:true,rows:$rows}]
+end
+fn request($row,$value)
+  if $row=="sound.output" then return {id:"set_default_output",params:{output:$value}} end
+  if $row=="sound.volume" then return {id:"set_volume",params:{volume:$value}} end
+  if $row=="sound.mute" then return {id:"set_mute",params:{mute:$value}} end
+  if $row=="sound.test" then return {id:"test",params:{}} end
+  raise("ARGUMENT","Unknown sound control")
+end
+fn completed($s,$d)
+  if ($s.sound_task ?? nil)!=$d.tag.owner then return $s end
+  $s.sound_task=nil;$s.sound_read_at=monotonic()
+  $s.sound=$d.body.state ?? {ok:false,reason:$d.body.message ?? "Sound unavailable"}
+  $s.sound_message=$d.body.message ?? ""
+  return $s
+end

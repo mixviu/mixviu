@@ -1,0 +1,20 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$sound=require("sound.mix")
+fn check($ok,$why)
+  if not $ok then raise("SOUND_TEST",$why) end
+end
+$s={connected:true,revision:"1",uncertain:false,quitting:false,queue_changes:{},values:{"sound.test_enabled":true,"sound.alerts_enabled":false},catalog:[],sound:{ok:true,default_sink:"output",sinks:[{name:"output",description:"Speakers",default:true,level:45,muted:false}]}}
+$rows=$sound.sections($s)[0].rows
+check($rows[0].choices[0].value=="output","chooser retains stable node name")
+check($rows[1].value==45 and not $rows[2].value,"volume and mute are live")
+check(not $rows[5].value,"alert toggle uses settings")
+check($sound.request("sound.test",nil).id=="test","test uses sound action")
+check($sound.request("sound.volume",25).params.volume==25,"slider uses sound action")
+$s.sound_task=2
+$stale=$sound.completed($s,{tag:{owner:1},body:{state:{ok:false}}})
+check($stale.sound.ok and $stale.sound_task==2,"stale job cannot replace newer state")
+$s=$sound.completed($s,{tag:{owner:2},body:{state:{ok:false,reason:"pactl missing"},message:"failed"}})
+check(not $s.sound.ok and $sound.sections($s)[0].rows[1].blocked!=nil,"missing service blocks live writes")
+check($sound.sections($s)[0].rows[4].blocked==nil,"preferences remain available without audio")
+print("PASS prefs Sound live controls, settings toggles and owner fencing")
