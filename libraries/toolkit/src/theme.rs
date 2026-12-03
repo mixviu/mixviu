@@ -44,7 +44,7 @@ impl Theme {
         Self::from(theme::Theme::load_from(path))
     }
     pub fn with_choice(&self, choice: &Choice) -> Result<Self, Error> {
-        self.0.with_choice(choice).map(Self::from)
+        self.0.with_choice(choice).map(|theme| Self(theme, self.1))
     }
     pub fn framed(
         self,
