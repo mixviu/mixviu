@@ -1,0 +1,7 @@
+-- Canned test mode only. No live or record entry point.
+$v=require("validate.mix")
+$r=require("runner.mix")
+$f=require("fixtures.mix")
+if not contains(["corners","sound"],$1) then die("usage: mix apps/lessons-lab/run.mix corners|sound") end
+$doc=$v.load(path_join(dirname(script_path()),"samples/"..$1..".json"))
+print(json_encode($r.test_run($doc,$f[$1],true),true))

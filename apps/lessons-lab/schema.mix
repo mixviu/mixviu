@@ -1,0 +1,15 @@
+-- Lab schema: descriptors are data, never learner-supplied source.
+$manifest = {id:"string",title:"string",min_version:"string",max_version:"string",actions:"list",assets:"list"}
+$permission = {app:"string",action:"string",effect:"string"}
+$asset = {path:"string",sha256:"string",bytes:"number",licence:"string",provenance:"string",kind:"string"}
+$common = {id:"string",kind:"string",say:"string?",hold:"number?",on_fail:"string?"}
+$kinds = {
+ narration:{say:"string",asset:"string?"},
+ still:{asset:"string",hold:"number"},
+ clip:{asset:"string",in:"number",out:"number"},
+ deck:{asset:"string",slide:"string",build:"number"},
+ action:{do:"list",expect:"list",timeout_ms:"number"},
+ your_turn:{say:"string",hint:"string",expect:"list",timeout_ms:"number",demo:"list"},
+ agent:{say:"string",prompt:"string",hint:"string",expect:"list",timeout_ms:"number",demo:"list"}
+}
+$expect = {query:"list",path:"list",equals:"any"}

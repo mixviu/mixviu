@@ -1,0 +1,134 @@
+$schema = require("schema.mix")
+fn bad($path,$message)
+  raise("LESSON_INVALID",$path..": "..$message)
+end
+fn need($yes,$path,$message)
+  if not $yes then bad($path,$message) end
+end
+fn check_fields($value,$spec,$path)
+  need(type($value)=="map",$path,"expected object")
+  for $key in keys($value)
+    need(contains(keys($spec),$key),$path.."."..$key,"unknown field")
+  end
+  for $key in keys($spec)
+    $t=$spec[$key];$optional=ends_with($t,"?")
+    if $optional then $t=substr($t,0,length($t)-1) end
+    if not contains(keys($value),$key) then
+      need($optional,$path.."."..$key,"required field")
+    elif $t!="any" then
+      need(type($value[$key])==$t,$path.."."..$key,"expected "..$t)
+      if $t=="string" then need(length($value[$key])>0,$path.."."..$key,"must not be empty") end
+    end
+  end
+end
+fn bounded($v,$lo,$hi,$path)
+  need(type($v)=="number",$path,"expected number")
+  need($v>=$lo and $v<=$hi,$path,"out of range")
+end
+fn forbidden($action)
+  $parts=split($action,".");$leaf=$parts[length($parts)-1]
+  return starts_with($leaf,"vol_") or contains(["mute","pick","execute"],$leaf) or contains(["display.blank","net.write"],$action) or ends_with($action,".display.blank") or ends_with($action,".net.write")
+end
+fn permission($doc,$triple,$path,$read_only=false)
+  need(type($triple)=="list",$path,"expected [app,action,params]")
+  need(length($triple)==3,$path,"expected three items")
+  need(type($triple[0])=="string",$path.."[0]","expected app")
+  need(type($triple[1])=="string",$path.."[1]","expected action")
+  need(type($triple[2])=="map",$path.."[2]","expected params object")
+  need(not forbidden($triple[1]),$path.."[1]","forbidden verb or wrapper")
+  for $a in $doc.manifest.actions
+    if $a.app==$triple[0] and $a.action==$triple[1] then
+      need(not $read_only or $a.effect=="read",$path,"expect query must be read-only")
+      return $a.effect
+    end
+  end
+  bad($path,"action is not declared")
+end
+fn asset_ref($doc,$name,$kind,$path)
+  for $a in $doc.manifest.assets
+    if $a.path==$name then
+      need($a.kind==$kind,$path,"wrong asset kind")
+      return
+    end
+  end
+  bad($path,"asset is not declared")
+end
+fn check($doc)
+  check_fields($doc,{schema:"string",manifest:"map",steps:"list"},"lesson")
+  need($doc.schema=="lesson.v1","lesson.schema","expected lesson.v1")
+  check_fields($doc.manifest,$schema.manifest,"manifest")
+  $seen=[];$i=0
+  for $a in $doc.manifest.actions
+    $p="manifest.actions["..$i.."]";$i=$i+1
+    check_fields($a,$schema.permission,$p)
+    need(not forbidden($a.action),$p..".action","forbidden verb or wrapper")
+    need(contains(["read","write"],$a.effect),$p..".effect","expected read or write")
+    $key=$a.app..":"..$a.action
+    need(not contains($seen,$key),$p,"duplicate action");push($seen,$key)
+  end
+  need(length($doc.manifest.assets)<=256,"manifest.assets","at most 256 assets")
+  $seen=[];$total=0;$i=0
+  for $a in $doc.manifest.assets
+    $p="manifest.assets["..$i.."]";$i=$i+1
+    check_fields($a,$schema.asset,$p)
+    need(re_match($a.path,"^(media|decks)/[A-Za-z0-9_-]+[.][a-z]+$"),$p..".path","expected confined media/decks file")
+    need(not contains($seen,$a.path),$p..".path","duplicate asset");push($seen,$a.path)
+    need(re_match($a.sha256,"^[0-9a-f]{64}$"),$p..".sha256","expected SHA-256 hex")
+    bounded($a.bytes,1,268435456,$p..".bytes")
+    need(floor($a.bytes)==$a.bytes,$p..".bytes","expected integer")
+    $total=$total+$a.bytes
+    $extensions={still:["png","webp"],clip:["webm"],narration:["opus","webm"],deck:["json"]}
+    need(contains(keys($extensions),$a.kind),$p..".kind","unknown media kind")
+    need(contains($extensions[$a.kind],split($a.path,".")[1]),$p..".path","wrong extension")
+  end
+  need($total<=536870912,"manifest.assets","bundle exceeds 512 MiB")
+  need(length($doc.steps)>0 and length($doc.steps)<=128,"steps","expected 1..128 steps")
+  $ids=[];$i=0
+  for $s in $doc.steps
+    $p="steps["..$i.."]";$i=$i+1
+    need(type($s)=="map",$p,"expected step object")
+    need(type($s.kind)=="string" and contains(keys($schema.kinds),$s.kind),$p..".kind","unknown step kind")
+    check_fields($s,merge($schema.common,$schema.kinds[$s.kind]),$p)
+    need(not contains($ids,$s.id),$p..".id","duplicate step id");push($ids,$s.id)
+    if contains(keys($s),"hold") then bounded($s.hold,0,900,$p..".hold") end
+    if contains(keys($s),"asset") then asset_ref($doc,$s.asset,$s.kind,$p..".asset") end
+    if $s.kind=="clip" then
+      bounded($s.in,0,900,$p..".in");bounded($s.out,0,900,$p..".out")
+      need($s.out>$s.in,$p..".out","must follow in")
+    end
+    if $s.kind=="deck" then
+      bounded($s.build,0,255,$p..".build")
+      need(floor($s.build)==$s.build,$p..".build","expected integer")
+    end
+    if contains(keys($s),"expect") then
+      bounded($s.timeout_ms,100,60000,$p..".timeout_ms")
+      need(length($s.expect)>0,$p..".expect","must not be empty")
+      $j=0
+      for $e in $s.expect
+        $ep=$p..".expect["..$j.."]";$j=$j+1
+        check_fields($e,$schema.expect,$ep)
+        permission($doc,$e.query,$ep..".query",true)
+        for $key in $e.path need(type($key)=="string",$ep..".path","expected string keys") end
+      end
+      $name=if $s.kind=="action" then "do" else "demo" end
+      need(length($s[$name])>0,$p.."."..$name,"must not be empty")
+      $j=0
+      for $t in $s[$name]
+        permission($doc,$t,$p.."."..$name.."["..$j.."]");$j=$j+1
+      end
+    end
+  end
+  $i=0
+  for $s in $doc.steps
+    if contains(keys($s),"on_fail") then
+      need(contains(slice($ids,$i+1),$s.on_fail),"steps["..$i.."].on_fail","must target a later step")
+    end
+    $i=$i+1
+  end
+  return $doc
+end
+fn load($path)
+  $source=read_file($path)
+  need(length($source)<=262144,"lesson","document exceeds 256 KiB")
+  return check(json_parse($source))
+end

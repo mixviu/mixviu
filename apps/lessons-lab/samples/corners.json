@@ -1,0 +1,94 @@
+{
+  "manifest": {
+    "actions": [
+      {
+        "action": "shell.panel.pin",
+        "app": "shell",
+        "effect": "write"
+      },
+      {
+        "action": "shell.panel.dock",
+        "app": "shell",
+        "effect": "write"
+      },
+      {
+        "action": "shell.panel.state",
+        "app": "shell",
+        "effect": "read"
+      }
+    ],
+    "assets": [],
+    "id": "corners",
+    "max_version": "0.1.0",
+    "min_version": "0.1.0",
+    "title": "Corners: pin and dock a panel"
+  },
+  "schema": "lesson.v1",
+  "steps": [
+    {
+      "id": "intro",
+      "kind": "narration",
+      "say": "Move to the top-left corner. Left click pins the left panel; right click docks it."
+    },
+    {
+      "do": [
+        [
+          "shell",
+          "shell.panel.pin",
+          {
+            "edge": "left"
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "equals": "pinned",
+          "path": [
+            "mode"
+          ],
+          "query": [
+            "shell",
+            "shell.panel.state",
+            {
+              "edge": "left"
+            }
+          ]
+        }
+      ],
+      "id": "pin",
+      "kind": "action",
+      "timeout_ms": 1000
+    },
+    {
+      "demo": [
+        [
+          "shell",
+          "shell.panel.dock",
+          {
+            "edge": "left"
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "equals": "docked",
+          "path": [
+            "mode"
+          ],
+          "query": [
+            "shell",
+            "shell.panel.state",
+            {
+              "edge": "left"
+            }
+          ]
+        }
+      ],
+      "hint": "Use the right mouse button at the top-left corner. Left click is Pin; right click is Dock.",
+      "id": "dock",
+      "kind": "your_turn",
+      "say": "Right click the top-left corner to dock the panel.",
+      "timeout_ms": 1000
+    }
+  ]
+}

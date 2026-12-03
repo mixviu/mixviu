@@ -1,0 +1,87 @@
+$v=require("validate.mix")
+$r=require("runner.mix")
+$f=require("fixtures.mix")
+fn check_true($yes,$message)
+  if not $yes then raise("TEST",$message) end
+end
+fn refused($f,$code,$path)
+  $caught=false
+  try $f() catch $message,$error
+    $caught=true
+    check_true($error.code==$code,"wrong error: "..$message)
+    check_true(contains($message,$path),"missing path: "..$message)
+  end
+  check_true($caught,"expected refusal at "..$path)
+end
+$base=dirname(script_path())
+$corners=$v.load(path_join($base,"samples/corners.json"))
+$sound=$v.load(path_join($base,"samples/sound.json"))
+for $name in ["corners","sound"]
+  $doc=$v.load(path_join($base,"samples/"..$name..".json"))
+  $result=$r.test_run($doc,$f[$name],true)
+  check_true($result.ok,"sample failed")
+  check_true($result.cursor==length($f[$name]),"unused replies")
+end
+$bad=$corners;$bad.steps[0].surprise=true
+refused(fn()=$v.check($bad),"LESSON_INVALID","steps[0].surprise")
+$bad=$corners;$bad.steps[1].timeout_ms="soon"
+refused(fn()=$v.check($bad),"LESSON_INVALID","steps[1].timeout_ms")
+$bad=$corners;$bad.steps[1].do[0][1]="shell.panel.hide"
+refused(fn()=$v.check($bad),"LESSON_INVALID","steps[1].do[0]")
+$bad=$corners;$bad.steps[2].id=$bad.steps[1].id
+refused(fn()=$v.check($bad),"LESSON_INVALID","steps[2].id")
+$bad=$corners;$bad.steps[2].on_fail=$bad.steps[1].id
+refused(fn()=$v.check($bad),"LESSON_INVALID","steps[2].on_fail")
+$bad=$corners;$bad.steps[1].expect[0].query[1]="shell.panel.pin"
+refused(fn()=$v.check($bad),"LESSON_INVALID","steps[1].expect[0].query")
+for $verb in ["vol_up","sound.vol_down","mute","sound.mute","pick","display.blank","net.write","shell.execute"]
+  $bad=$corners;$bad.manifest.actions[0].action=$verb
+  refused(fn()=$v.check($bad),"LESSON_INVALID","manifest.actions[0].action")
+end
+refused(fn()=$r.test_run($corners,$f.corners),"LESSON_CONSENT","pin")
+refused(fn()=$r.test_run($corners,[],true),"LESSON_TAPE","exhausted")
+$tape=$f.corners;$tape[0].request[2].edge="right"
+refused(fn()=$r.test_run($corners,$tape,true),"LESSON_TAPE","mismatch")
+$tape=$f.corners;$tape[0].rc=10
+$result=$r.test_run($corners,$tape,true)
+check_true(not $result.ok and $result.cursor==1,"Bus error must stop")
+-- One failed read followed by successful authoritative read, no action retry.
+$tape=[$f.corners[0],$f.row("shell","shell.panel.state",{edge:"left"},{mode:"hidden"}),$f.corners[1],$f.corners[2],$f.corners[3]]
+$result=$r.test_run($corners,$tape,true)
+check_true($result.ok and $result.simulated_ms==100,"bounded reread")
+$bad=$corners;$bad.steps[1].timeout_ms=100
+$wrong=$f.row("shell","shell.panel.state",{edge:"left"},{})
+$result=$r.test_run($bad,[$f.corners[0],$wrong,$wrong],true)
+check_true(not $result.ok and $result.simulated_ms==100,"timeout must fail")
+check_true(not $r.matches({},{path:["missing"],equals:nil}),"absent is not null")
+-- Forward failure branch keeps the failure in the receipt.
+$bad.steps[1].on_fail="dock"
+$result=$r.test_run($bad,[$f.corners[0],$wrong,$wrong,$f.corners[2],$f.corners[3]],true)
+check_true(not $result.ok and length($result.outcomes)==3,"failure branch")
+-- All media types validate but consume no replies. Synthetic manifest only.
+$media=$corners;$media.steps=[];$media.manifest.assets=[]
+for $kind in ["narration","still","clip","deck"]
+  $ext={narration:"opus",still:"webp",clip:"webm",deck:"json"}[$kind]
+  $path="media/"..$kind.."."..$ext
+  $media.manifest.assets = push($media.manifest.assets,{path:$path,kind:$kind,bytes:1,sha256:repeat("a",64),licence:"CC0-1.0",provenance:"synthetic test, no file"})
+  $step={id:$kind,kind:$kind,asset:$path}
+  if $kind=="narration" then $step.say="Hello" end
+  if $kind=="still" then $step.hold=1 end
+  if $kind=="clip" then $step.in=1;$step.out=2 end
+  if $kind=="deck" then $step.slide="intro";$step.build=0 end
+  $media.steps = push($media.steps,$step)
+end
+$result=$r.test_run($media,[])
+check_true($result.ok and length($result.log)==4,"all media no-op")
+$bad=$media;$bad.steps[2].out=0
+refused(fn()=$v.check($bad),"LESSON_INVALID","steps[2].out")
+$bad=$media;$bad.manifest.assets[0].path="../escape.opus"
+refused(fn()=$v.check($bad),"LESSON_INVALID","manifest.assets[0].path")
+$bad=$media;$bad.manifest.assets[0].sha256="bad"
+refused(fn()=$v.check($bad),"LESSON_INVALID","manifest.assets[0].sha256")
+-- Agent hand-off uses deterministic demo, never evaluates the prompt.
+$agent=$corners;$agent.steps=[$corners.steps[2]]
+$agent.steps[0].kind="agent";$agent.steps[0].prompt="Please dock my left panel."
+$result=$r.test_run($agent,[$f.corners[2],$f.corners[3]],true)
+check_true($result.ok,"agent demo")
+print("lessons lab: schema refusals, samples, waits, branches, media stubs and agent demo passed")

@@ -1,0 +1,18 @@
+-- Synthetic replies only: these do not establish a native desk oracle.
+fn row($app,$action,$params,$reply,$rc=0)
+  return {request:[$app,$action,$params],reply:$reply,rc:$rc}
+end
+$corners=[
+ row("shell","shell.panel.pin",{edge:"left"},{accepted:true}),
+ row("shell","shell.panel.state",{edge:"left"},{mode:"pinned"}),
+ row("shell","shell.panel.dock",{edge:"left"},{accepted:true}),
+ row("shell","shell.panel.state",{edge:"left"},{mode:"docked"})
+]
+$sound=[
+ row("sound","state",{},{default_output:"speakers"}),
+ row("sound","devices",{},{outputs:[{id:"speakers"},{id:"headphones"}]}),
+ row("sound","set_default_output",{id:"headphones"},{accepted:true}),
+ row("sound","state",{},{default_output:"headphones"}),
+ row("sound","test",{id:"headphones"},{accepted:true}),
+ row("sound","state",{},{default_output:"headphones"})
+]

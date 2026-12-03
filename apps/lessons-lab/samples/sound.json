@@ -1,0 +1,125 @@
+{
+  "manifest": {
+    "actions": [
+      {
+        "action": "state",
+        "app": "sound",
+        "effect": "read"
+      },
+      {
+        "action": "devices",
+        "app": "sound",
+        "effect": "read"
+      },
+      {
+        "action": "set_default_output",
+        "app": "sound",
+        "effect": "write"
+      },
+      {
+        "action": "test",
+        "app": "sound",
+        "effect": "write"
+      }
+    ],
+    "assets": [],
+    "id": "sound-output",
+    "max_version": "0.1.0",
+    "min_version": "0.1.0",
+    "title": "Change your sound output"
+  },
+  "schema": "lesson.v1",
+  "steps": [
+    {
+      "id": "intro",
+      "kind": "narration",
+      "say": "Choose headphones as your output, then play a short test. This lab uses synthetic devices."
+    },
+    {
+      "do": [
+        [
+          "sound",
+          "state",
+          {}
+        ]
+      ],
+      "expect": [
+        {
+          "equals": [
+            {
+              "id": "speakers"
+            },
+            {
+              "id": "headphones"
+            }
+          ],
+          "path": [
+            "outputs"
+          ],
+          "query": [
+            "sound",
+            "devices",
+            {}
+          ]
+        }
+      ],
+      "id": "inventory",
+      "kind": "action",
+      "timeout_ms": 1000
+    },
+    {
+      "do": [
+        [
+          "sound",
+          "set_default_output",
+          {
+            "id": "headphones"
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "equals": "headphones",
+          "path": [
+            "default_output"
+          ],
+          "query": [
+            "sound",
+            "state",
+            {}
+          ]
+        }
+      ],
+      "id": "choose",
+      "kind": "action",
+      "timeout_ms": 1000
+    },
+    {
+      "do": [
+        [
+          "sound",
+          "test",
+          {
+            "id": "headphones"
+          }
+        ]
+      ],
+      "expect": [
+        {
+          "equals": "headphones",
+          "path": [
+            "default_output"
+          ],
+          "query": [
+            "sound",
+            "state",
+            {}
+          ]
+        }
+      ],
+      "id": "test",
+      "kind": "action",
+      "timeout_ms": 1000
+    }
+  ]
+}

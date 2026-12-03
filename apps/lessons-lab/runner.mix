@@ -1,0 +1,72 @@
+-- Pure canned test adapter. No send, call, viu_* or desk connection.
+$v=require("validate.mix")
+fn media_stub($s)
+  if $s.kind=="narration" then return ["planned player.open {path:cached_opus}","planned player.play_range {in:0,out:duration}","wait player.reached {play_id,time}; TTS cache miss: synthesise before run"] end
+  if $s.kind=="still" then return ["planned lessons surface: admitted PNG/WebP raster + minimum hold; no player RPC"] end
+  if $s.kind=="clip" then return ["planned player.open {path:asset}","planned player.fullscreen {enabled:true}","planned player.seek {time:in}","planned player.play_range {in,out}","wait player.reached {play_id,time:out}","planned player.pause {}"] end
+  return ["deck.open {path:asset}","deck.goto {slide,step:build}","deck.play {slides,beats} for timed builds only","deck.state {} until matching play_id finished"]
+end
+fn exchange($state,$triple,$purpose)
+  $n=$state.cursor
+  if $n>=length($state.tape) then raise("LESSON_TAPE","exhausted at "..$purpose) end
+  $row=$state.tape[$n]
+  if not deep_eq($row.request,$triple) then raise("LESSON_TAPE","request mismatch at "..$purpose) end
+  $state.cursor=$n+1
+  $state.log = push($state.log,{purpose:$purpose,request:$triple,rc:$row.rc,reply:$row.reply})
+  $state.last=$row
+  return $state
+end
+fn matches($reply,$e)
+  $value=$reply
+  for $key in $e.path
+    if type($value)!="map" then return false end
+    if not contains(keys($value),$key) then return false end
+    $value=$value[$key]
+  end
+  return deep_eq($value,$e.equals)
+end
+fn test_run($doc,$tape,$consent=false)
+  $doc=$v.check($doc)
+  $r={mode:"test",cursor:0,tape:$tape,log:[],outcomes:[],ok:true,simulated_ms:0}
+  $index=0
+  while $index<length($doc.steps)
+    $s=$doc.steps[$index];$passed=true;$actual=nil
+    if contains(["narration","still","clip","deck"],$s.kind) then
+      $r.log = push($r.log,{step:$s.id,stub:$s.kind,status:"no-op",stands_for:media_stub($s)})
+    else
+      $name=if $s.kind=="action" then "do" else "demo" end
+      for $t in $s[$name]
+        $effect=$v.permission($doc,$t,"steps."..$s.id.."."..$name)
+        if $effect=="write" and not $consent then raise("LESSON_CONSENT","steps."..$s.id..": canned write needs simulated consent") end
+        $r=exchange($r,$t,$s.id.."."..$name)
+        if $r.last.rc!=0 then $passed=false;break end
+      end
+      if $passed then
+        $elapsed=0
+        while true
+          $passed=true
+          for $e in $s.expect
+            $r=exchange($r,$e.query,$s.id..".expect")
+            $actual=$r.last.reply
+            if $r.last.rc!=0 or not matches($actual,$e) then $passed=false end
+          end
+          if $passed or $elapsed>=$s.timeout_ms then break end
+          $elapsed=min($elapsed+100,$s.timeout_ms)
+        end
+        $r.simulated_ms=$r.simulated_ms+$elapsed
+      end
+    end
+    $r.outcomes = push($r.outcomes,{step:$s.id,passed:$passed,actual:$actual,expected:$s.expect ?? [],timeout_ms:$s.timeout_ms ?? 0})
+    if not $passed then
+      $r.ok=false
+      if $s.on_fail==nil then break end
+      $next=$index+1
+      while $doc.steps[$next].id!=$s.on_fail $next=$next+1 end
+      $index=$next
+    else
+      $index=$index+1
+    end
+  end
+  $r.tape=nil
+  return $r
+end
