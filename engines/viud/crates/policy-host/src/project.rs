@@ -789,13 +789,14 @@ fn project_surface(
         foreign_id: window_row.then_some(placement.foreign_id).flatten(),
         generation: record.generation(),
         window: WindowExtras {
+            on_all_workspaces: record.on_all_workspaces(),
             fullscreen_pending: placement.fullscreen_pending,
             window_x,
             window_y,
             window_width,
             window_height,
             pid: window_row.then(|| record.pid()).flatten(),
-            workspace: record.workspace().unwrap_or(0),
+            workspace: if record.on_all_workspaces() { 0 } else { record.workspace().unwrap_or(0) },
         },
     }
 }

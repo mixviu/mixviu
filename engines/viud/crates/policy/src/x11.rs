@@ -49,7 +49,7 @@ pub const fn motif_refuses_server_decorations(flags: u32, decorations: u32) -> b
 /// the `count`. Pure so the sticky refusal is testable: no stock pager can
 /// send it (wmctrl reads `-t -1` as "the current desktop" and sends that).
 pub const fn desktop_request_target(desktop: u32, count: u32) -> Option<u32> {
-    if desktop == u32::MAX || desktop >= count {
+    if desktop != u32::MAX && desktop >= count {
         None
     } else {
         Some(desktop)
@@ -328,14 +328,14 @@ mod tests {
 
     /// Sticky and past-the-count desktop requests are refused.
     #[test]
-    fn a_desktop_request_refuses_sticky_and_past_the_count() {
+    fn a_desktop_request_accepts_sticky_and_refuses_past_the_count() {
         assert_eq!(desktop_request_target(0, 4), Some(0));
         assert_eq!(desktop_request_target(3, 4), Some(3));
         assert_eq!(desktop_request_target(4, 4), None, "past the count");
-        assert_eq!(desktop_request_target(u32::MAX, 4), None, "sticky");
+        assert_eq!(desktop_request_target(u32::MAX, 4), Some(u32::MAX), "sticky");
         assert_eq!(
             desktop_request_target(u32::MAX, u32::MAX),
-            None,
+            Some(u32::MAX),
             "sticky even with no ceiling"
         );
         assert_eq!(desktop_request_target(0, 0), None, "no desktops");

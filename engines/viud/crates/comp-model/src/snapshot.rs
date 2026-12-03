@@ -253,6 +253,7 @@ pub struct SurfaceSnapshot {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowExtras {
+    pub on_all_workspaces: bool,
     pub fullscreen_pending: bool,
     pub window_x: f32,
     pub window_y: f32,
@@ -300,6 +301,7 @@ pub struct LayerSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    pub on_all_workspaces: bool,
     pub fullscreen_pending: bool,
     pub agent_seat: bool,
     pub opacity: f64,
@@ -884,6 +886,7 @@ window_snapshot!(
     visible,
     pid,
     workspace,
+    on_all_workspaces,
 );
 flat_snapshot!(FocusWindowSnapshot, id, generation);
 
@@ -1104,6 +1107,7 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         visible: surface.visible,
         pid: surface.window.pid,
         workspace: surface.window.workspace,
+        on_all_workspaces: surface.window.on_all_workspaces,
         presentation: None,
     }
 }
@@ -1943,6 +1947,12 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         &[L("windows"), S, L("pid")],
         Number,
         "Process id of the client socket peer (a proxy or sandbox may report its own), or null"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("on_all_workspaces")],
+        Bool,
+        "Runtime pin to every workspace; workspace is 0 and occupancy excludes this window",
+        mutable
     ),
     descriptor!(
         &[L("windows"), S, L("workspace")],

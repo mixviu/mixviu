@@ -38,6 +38,7 @@ pub struct SurfaceRecord<H> {
     /// first stamp. A move never bumps `generation`: a moved window is the
     /// same window.
     workspace: Option<u32>,
+    on_all_workspaces: bool,
     band: StackBand,
     app_id: Option<Arc<str>>,
     title: Option<Arc<str>>,
@@ -77,6 +78,10 @@ impl<H> SurfaceRecord<H> {
     pub fn workspace(&self) -> Option<u32> {
         self.workspace
     }
+
+    pub fn on_all_workspaces(&self) -> bool {
+        self.on_all_workspaces
+    }
     pub fn band(&self) -> StackBand {
         self.band
     }
@@ -108,7 +113,7 @@ impl<H> SurfaceRecord<H> {
     /// workspace even though the record keeps its last stamp).
     pub fn workspace_leaf(&self) -> Option<u32> {
         self.workspace
-            .filter(|workspace| self.mapped && self.role.managed_toplevel() && *workspace >= 1)
+            .filter(|workspace| self.mapped && self.role.managed_toplevel() && *workspace >= 1 && !self.on_all_workspaces)
     }
 
     /// Whether this record is a `windows.*` row: a mapped managed toplevel
@@ -290,6 +295,7 @@ impl<H: Clone + Eq + Hash> Registry<H> {
                 minimized: false,
                 focused: false,
                 workspace: None,
+                on_all_workspaces: false,
                 band: StackBand::default(),
                 app_id: None,
                 title: None,
@@ -472,6 +478,12 @@ impl<H: Clone + Eq + Hash> Registry<H> {
             return Err(RegistryError::InvalidWorkspace(workspace));
         }
         self.record_mut(id)?.workspace = Some(workspace);
+        self.record_mut(id)?.on_all_workspaces = false;
+        Ok(())
+    }
+
+    pub fn set_on_all_workspaces(&mut self, id: SurfaceId, on: bool) -> Result<(), RegistryError> {
+        self.record_mut(id)?.on_all_workspaces = on;
         Ok(())
     }
 
