@@ -1594,9 +1594,7 @@ fn render_picked(
     // keeps Space, Left and Right for its text.
     let narrow = vertical
         && chrome.narrow_form != NarrowForm::Cascade
-        && menus
-            .first()
-            .is_some_and(|m| narrow::needed(ui, &chrome, &m.entries, true));
+        && narrow::active(ui, &chrome, &st.nav, menus);
     let mut keyed = false;
     if st.nav.open.is_some() {
         ui.input_mut(|i| {
@@ -2366,7 +2364,14 @@ fn level_rows(
         && moved
         && !heading
     {
-        nav.hover(level, index, menus);
+        if nav.vertical_root && chrome.narrow_form != NarrowForm::Cascade
+            && narrow::needed(ui, chrome, entries, index, level == 0) {
+            nav.close_below(level);
+            nav.highlight[level] = Some(index);
+            nav.depth = level;
+        } else {
+            nav.hover(level, index, menus);
+        }
     }
     if keyed
         && let Some(row) = nav

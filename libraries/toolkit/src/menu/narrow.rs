@@ -3,7 +3,7 @@
 use super::*;
 
 /// Measure actual parent/child pairs, including frame margins. No window breakpoint.
-pub(super) fn needed(ui: &Ui, chrome: &Chrome, entries: &[Entry], root: bool) -> bool {
+pub(super) fn needed(ui: &Ui, chrome: &Chrome, entries: &[Entry], index: usize, root: bool) -> bool {
     let margin = Frame::menu(ui.style()).total_margin().sum().x;
     let parent = Layout::new(
         ui,
@@ -17,14 +17,19 @@ pub(super) fn needed(ui: &Ui, chrome: &Chrome, entries: &[Entry], root: bool) ->
     )
     .size
     .x + margin;
-    entries.iter().filter_map(Entry::row).any(|row| {
+    entries.get(index).and_then(Entry::row).is_some_and(|row| {
         if row.children.is_empty() {
             return false;
         }
         let child = Layout::new(ui, chrome, &row.children, 0.0).size.x + margin;
         parent + chrome.metrics.submenu_gap + child
             > ui.ctx().content_rect().width() - 2.0 * chrome.metrics.edge_gap
-            || needed(ui, chrome, &row.children, false)
+    })
+}
+
+pub(super) fn active(ui: &Ui, chrome: &Chrome, nav: &Nav, menus: &[Menu]) -> bool {
+    (0..nav.levels()).any(|level| {
+        nav.level(menus, level).zip(nav.highlight[level]).is_some_and(|(entries, index)| needed(ui, chrome, entries, index, level == 0))
     })
 }
 
@@ -409,7 +414,7 @@ mod tests {
         open(&mut h, &["Edit"]);
         assert!(h.query_by_label("‹ Edit").is_none());
         assert!(
-            h.get_by_label("View").rect().top() > h.get_by_label("Copy history").rect().bottom()
+            h.get_by_label("View").rect().top() >= h.get_by_label("Copy history").rect().bottom()
         );
         assert!(h.get_by_label("Help").rect().bottom() < 560.0);
         key(&mut h, Key::ArrowLeft);
