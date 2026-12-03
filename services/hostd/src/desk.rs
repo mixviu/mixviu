@@ -70,16 +70,38 @@ pub async fn act(
     act_with(SYSTEMCTL, root, state, command, desk, origin).await
 }
 
-async fn act_with(systemctl: &str, root: &Path, state: &Path, command: &str, desk: &str, origin: &Origin) -> Result<Value, Value> {
+async fn act_with(
+    systemctl: &str,
+    root: &Path,
+    state: &Path,
+    command: &str,
+    desk: &str,
+    origin: &Origin,
+) -> Result<Value, Value> {
     let unit = queue(systemctl, root, command, desk).await?;
-    let action = if command == RESTART { "restart" } else { "stop" };
-    let mut receipt = Receipt::new(command, origin, json!({"desk": desk, "action": action, "unit": unit}));
+    let action = if command == RESTART {
+        "restart"
+    } else {
+        "stop"
+    };
+    let mut receipt = Receipt::new(
+        command,
+        origin,
+        json!({"desk": desk, "action": action, "unit": unit}),
+    );
     receipt.outcome = Outcome::Applied;
-    receipt.save(state).map_err(|e| json!({"status":"internal","message":format!("{e:#}")}))?;
+    receipt
+        .save(state)
+        .map_err(|e| json!({"status":"internal","message":format!("{e:#}")}))?;
     Ok(json!({"desk": desk, "action": action, "unit": unit, "receipt": receipt.id}))
 }
 
-pub(crate) async fn queue(systemctl: &str, root: &Path, command: &str, desk: &str) -> Result<String, Value> {
+pub(crate) async fn queue(
+    systemctl: &str,
+    root: &Path,
+    command: &str,
+    desk: &str,
+) -> Result<String, Value> {
     if in_container(root) {
         tracing::warn!(target: "hostd::audit", command, desk, "desk power refused: hostd runs inside a container");
         return Err(

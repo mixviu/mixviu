@@ -35,8 +35,16 @@ pub struct Command {
 }
 
 pub const COMMANDS: &[Command] = &[
-    Command { name: "desk.power", summary: "Desk power backend availability and refusal reason", tier: Tier::Read },
-    Command { name: "hostd.history", summary: "Local desk power receipts, including refusals", tier: Tier::Read },
+    Command {
+        name: "desk.power",
+        summary: "Desk power backend availability and refusal reason",
+        tier: Tier::Read,
+    },
+    Command {
+        name: "hostd.history",
+        summary: "Local desk power receipts, including refusals",
+        tier: Tier::Read,
+    },
     Command {
         name: "host.info",
         summary: "What this host is: hostname, kernel, OS, MixViu mode, CPU, memory",
@@ -246,7 +254,8 @@ pub async fn dispatch_from(
     if matches!(command_name, desk::RESTART | desk::STOP)
         && let Err(error) = &result
         && error.get("receipt").is_none()
-        && let Err(error) = power::refused(host, command_name, body, origin, error) {
+        && let Err(error) = power::refused(host, command_name, body, origin, error)
+    {
         result = Err(error);
     }
     audit(command_name, origin, &result);
@@ -560,7 +569,8 @@ fn gate(host: &Host, command_name: &str, origin: &Origin, count: bool) -> Result
     if freeze::blocks_writes(&host.state) {
         return Err(refuse("frozen", command_name));
     }
-    if count && !matches!(command_name, desk::RESTART | desk::STOP)
+    if count
+        && !matches!(command_name, desk::RESTART | desk::STOP)
         && !host
             .limiter
             .lock()
@@ -655,8 +665,8 @@ mod tests {
         assert_eq!(
             read_only,
             [
-                true, true, true, true, true, true, true, false, false, false, false, false, false, false,
-                false, false, false
+                true, true, true, true, true, true, true, false, false, false, false, false, false,
+                false, false, false, false
             ]
         );
     }
