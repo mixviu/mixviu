@@ -88,12 +88,11 @@ pub(crate) fn scene_owner_events(
     typing: bool,
     app: bool,
 ) -> Vec<(&'static str, Value)> {
-    let events: Vec<_> = events
-        .iter()
-        .filter(|e| keyboard || !matches!(e, egui::Event::Key { .. }) || app && app_key(e))
-        .cloned()
-        .collect();
-    owner_events(&events, modifiers, keyboard || app, text, typing)
+    if app {
+        owner_events_with_focus(events, modifiers, keyboard, text, typing, true)
+    } else {
+        owner_events(events, modifiers, keyboard, text, typing)
+    }
 }
 #[derive(Debug)]
 struct DroppedPath(std::path::PathBuf);
@@ -415,10 +414,21 @@ pub fn key_name(key: egui::Key) -> &'static str {
 /// channel because not every printable character has an egui Key variant.
 pub(crate) fn owner_events(
     events: &[egui::Event],
+    modifiers: egui::Modifiers,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+) -> Vec<(&'static str, Value)> {
+    owner_events_with_focus(events, modifiers, keyboard, text, typing, false)
+}
+
+fn owner_events_with_focus(
+    events: &[egui::Event],
     mut modifiers: egui::Modifiers,
     keyboard: bool,
     text: bool,
     typing: bool,
+    app: bool,
 ) -> Vec<(&'static str, Value)> {
     let mut out = Vec::new();
     for event in events {
@@ -432,7 +442,7 @@ pub(crate) fn owner_events(
                 ..
             } => {
                 modifiers = *value;
-                if keyboard {
+                if keyboard || app && app_key(event) {
                     out.push(("viu.key", serde_json::json!({"key":key_name(*key),"ctrl":modifiers.ctrl||modifiers.command,"alt":modifiers.alt,"shift":modifiers.shift,"typing":typing})));
                 }
             }
