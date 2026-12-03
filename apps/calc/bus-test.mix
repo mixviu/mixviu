@@ -50,6 +50,11 @@ end
 for $r in $a.rows()
   if $r.shortcut!=nil then
     $parts=split($r.shortcut,"+")
+    -- inputd owns bare function keys and Right-modifier arrows (docs/inputd).
+    -- Side-neutral strings cannot prove Left: refuse single-modifier arrows.
+    $key=$parts[len($parts)-1]
+    $operator=(len($parts)==1 and re_match($key,"^F([1-9]|1[0-9]|2[0-4])$")) or (len($parts)==2 and contains(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Up","Down","Left","Right"],$key) and contains(["Ctrl","Alt","Shift","RightCtrl","RightAlt","RightShift"],$parts[0]))
+    if $operator then raise("TEST","Operator shortcut forbidden: "..$r.shortcut) end
     assert_equal($a.shortcut({key:$parts[len($parts)-1],ctrl:contains($parts,"Ctrl"),shift:contains($parts,"Shift")}),$r.id)
   end
 end

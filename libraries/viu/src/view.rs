@@ -1741,6 +1741,9 @@ impl SceneView {
                         }
                         if !node.ports.contains_key("background_radials") {let mut background_rect=response.rect;if let Some(a)=node.ports.get("background_inset").and_then(Value::as_array).filter(|a|a.len()==4){let v:Vec<f32>=a.iter().map(|v|bounded_layout(v.as_f64().unwrap_or(0.) as f32,1e6)).collect();background_rect.min+=egui::vec2(v[3],v[0]);background_rect.max-=egui::vec2(v[1],v[2]);background_rect.max=background_rect.max.max(background_rect.min);}ui.painter().set(radial_shape,egui::Shape::rect_filled(background_rect,num(node,"radius").unwrap_or(0.),background));}
                         if let Some(radials)=node.ports.get("background_radials") { ui.painter().set(radial_shape,self.backdrops.shape(ui.ctx(),&key,response.rect,background,radials)); }
+                        if let Some(border)=color(text(node,"border")).or_else(||text(node,"border").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))) {
+                            ui.painter().rect_stroke(response.rect,num(node,"radius").unwrap_or(0.),egui::Stroke::new(num(node,"border_width").unwrap_or(1.),border),egui::StrokeKind::Inside);
+                        }
                         if route.is_some_and(|(_, list, _)| text(list, "row") == id)
                             || node.ports.contains_key("on_click")
                             || node.ports.contains_key("on_hover")

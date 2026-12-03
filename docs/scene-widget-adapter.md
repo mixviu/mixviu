@@ -176,3 +176,5 @@ failures may leave delivery unknown; the primitive performs no app retries.
 Protocol, endpoint, authentication, secret ownership and retry policy stay in
 Mix. This facility needs the shared worker's Tokio I/O driver; it does not
 change the embedded interpreter or enable its feature-gated HTTP builtins.
+
+Scene colour roles `design.pair.<name>.surface` and `.foreground` resolve the installed theme’s semantic pair, including its contrast contract and accent choice. Row/column `border` accepts the same colour roles; `border_width` defaults to 1 pt and paints inside without changing geometry.

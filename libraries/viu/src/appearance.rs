@@ -30,6 +30,20 @@ pub struct ResolvedAppearance {
     pub frame: crate::window_frame::Metrics,
 }
 pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
+    // Semantic pairs retain their contrast contract and follow appearance.accent,
+    // even when authored chrome.primary_bg is independent of that accent.
+    if let Some(pair) = name.strip_prefix("pair.") {
+        let (name, member) = pair.rsplit_once('.')?;
+        let theme = ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-resolved-theme")))?;
+        let pair = theme.dictionary().colours.pairs.get(name)?;
+        let value = match member {
+            "surface" => pair.rendered_surface,
+            "foreground" => pair.rendered_foreground,
+            _ => return None,
+        };
+        let [r, g, b, a] = value.to_srgba8();
+        return Some(Color32::from_rgba_unmultiplied(r, g, b, a));
+    }
     if name == "selection.background" {
         return Some(ctx.global_style().visuals.selection.bg_fill);
     }
