@@ -8,7 +8,8 @@ if not $r.ok then exit($r.exit_code) end
 $serial="/tmp/sound-pool-"..uuid()..".mix"
 write_file($serial,"serial_tests: []\n")
 try
-  for $argv in [["cargo","build","--locked","-p","mix"],["target/debug/mix","engines/viud/tests/scenes_test.mix"],["cargo","test","--locked","-p","lib-viu","--lib","scene_fragment"],["cargo","clippy","--locked","-p","lib-viu","--all-targets"],["/opt/mix/bin/mix","tools/ci/test_pool.mix","--jobs","8","--serial",$serial,"--","--locked","-p","lib-viu","--test","app_mix"]]
+  for $argv in [["cargo","build","--locked","-p","mix"],["target/debug/mix","engines/viud/tests/scenes_test.mix"],["cargo","test","--locked","-p","lib-viu","--lib","scene_fragment"],["cargo","test","--locked","-p","lib-viu","--lib","settings_browser"],["cargo","clippy","--locked","-p","lib-viu","--all-targets"],["/opt/mix/bin/mix","tools/ci/test_pool.mix","--jobs","8","--serial",$serial,"--","--locked","-p","lib-viu","--test","app_mix"]]
+    if args()[0]=="--native-only" and ($argv[1]=="build" or $argv[0]=="target/debug/mix") then continue end
     $r=run_argv($argv,{timeout:1200,max_output:16000000})
     print($r)
     if not $r.ok then exit($r.exit_code) end

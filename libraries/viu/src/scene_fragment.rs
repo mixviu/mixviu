@@ -103,9 +103,10 @@ mod tests {
         );
         let ctx = egui::Context::default();
         let mut events = Vec::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             draw(ui, "browser", &row, &mut events);
         });
+        output.textures_delta.clear();
         VIEWS.with(|views| {
             let views = views.borrow();
             let (_, view) = views.values().next().unwrap();
