@@ -1240,46 +1240,43 @@ async fn worker_connected(
         if let Some(snapshot) = snapshot.filter(|_| !hold)
             && let Ok(look) = appearance::build(&snapshot)
         {
-                use settings::view::View;
-                let preferences = crate::preferences::Preferences::prepare(
-                    &settings::view::Panels::of(&snapshot.values),
-                );
-                let mut shared = state.lock().unwrap();
-                if let Ok(preferences) = preferences {
-                    mode::adopted(&mut shared, &snapshot);
-                    let protected: Vec<_> =
-                        shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
-                    let now = shared.started.elapsed();
+            use settings::view::View;
+            let preferences = crate::preferences::Preferences::prepare(
+                &settings::view::Panels::of(&snapshot.values),
+            );
+            let mut shared = state.lock().unwrap();
+            if let Ok(preferences) = preferences {
+                mode::adopted(&mut shared, &snapshot);
+                let protected: Vec<_> = shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
+                let now = shared.started.elapsed();
+                for ((_, edge), panel) in &mut shared.panels {
+                    if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
+                        && record.preference.thickness() > 0.0
+                    {
+                        let _ = panel.restore_thickness(record.preference.thickness());
+                    }
+                }
+                {
                     for ((_, edge), panel) in &mut shared.panels {
                         if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
-                            && record.preference.thickness() > 0.0
+                            && !protected.contains(edge)
                         {
-                            let _ = panel.restore_thickness(record.preference.thickness());
+                            let _ = panel.apply(now, PanelInput::SetMode(record.preference.mode()));
                         }
                     }
-                    {
-                        for ((_, edge), panel) in &mut shared.panels {
-                            if let Some(record) =
-                                shell_edge(edge).and_then(|e| preferences.record(e))
-                                && !protected.contains(edge)
-                            {
-                                    let _ = panel
-                                        .apply(now, PanelInput::SetMode(record.preference.mode()));
-                            }
-                        }
-                    }
-                    shared.preferences = preferences;
-                    shared.settings_snapshot = Some(snapshot.clone());
                 }
-                shared.look = Some(Arc::new(look));
-                shared.look_revision += 1;
-                shared.panel_preferences =
-                    serde_json::to_value(&snapshot.values).expect("accepted preference values");
-                shared.observe_panels();
-                shared.wake();
-                if let Some(update) = update {
-                    consumer.acknowledge(&update);
-                }
+                shared.preferences = preferences;
+                shared.settings_snapshot = Some(snapshot.clone());
+            }
+            shared.look = Some(Arc::new(look));
+            shared.look_revision += 1;
+            shared.panel_preferences =
+                serde_json::to_value(&snapshot.values).expect("accepted preference values");
+            shared.observe_panels();
+            shared.wake();
+            if let Some(update) = update {
+                consumer.acknowledge(&update);
+            }
         }
         let _ = mode::flush(&state, &client).await;
         // Compare all local transitions, including UI deadlines and Bus commands.
