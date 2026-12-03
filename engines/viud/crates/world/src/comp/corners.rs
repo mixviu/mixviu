@@ -411,9 +411,9 @@ fn panel_claim(panels: &super::panels::Panels, output: &str, corner: Corner) -> 
 // Relative motion leaves the accumulator on the inclusive output extent, but
 // samples corners one physical pixel inside it. Use that same half-open sample
 // for buttons, or re-sampling a stationary right/bottom edge resets the corner.
-// See seat/src/pointer/input/motion.rs's relative corner sample: that crate
-// cannot be a world dependency. Keep its last-valid-pixel clamp identical.
-fn clamp_to_last_output_pixel(
+/// Clamp an output-local physical sample to the last valid output pixel.
+/// Shared by motion and button sampling; the hardware accumulator stays intact.
+pub fn clamp_to_last_output_pixel(
     point: Point<f64, Physical>,
     screen: (f64, f64),
 ) -> Point<f64, Physical> {
@@ -505,7 +505,7 @@ fn resample_and_claim(
     modifiers: Vec<&'static str>,
     mut claim_for: impl FnMut(&str, Corner) -> Option<PanelClaim>,
 ) -> bool {
-    if let Some(pointer) = pointer.filter(|_| !corners.suppressed) {
+    let sampled = if let Some(pointer) = pointer.filter(|_| !corners.suppressed) {
         let scale = if pointer.scale.is_finite() && pointer.scale > 0.0 {
             pointer.scale
         } else {
@@ -519,9 +519,11 @@ fn resample_and_claim(
             (0.0, 0.0),
             locked,
         );
+        true
     } else {
         corners.reset();
-    }
+        false
+    };
     if !pressed {
         let Some((claim, corner)) = corners.panel_presses.remove(&button) else {
             return false;
@@ -539,6 +541,11 @@ fn resample_and_claim(
         }
         let clicked = corners.presses.owes_click(button);
         corners.release(button);
+        // Reset keeps ownership but cancels the action. Without a live sample
+        // there is no new corner input observation to publish for this release.
+        if !sampled {
+            return true;
+        }
         if clicked {
             corners.topics.push(CornerTopic::Input {
                 output: claim.0.clone(),
@@ -800,6 +807,29 @@ mod tests {
             Vec::new()
         ));
         assert_click(&corners.take_topics(), "test", Corner::TopRight, &[]);
+    }
+
+    #[test]
+    fn reset_release_keeps_ownership_without_mode_or_when_suppressed() {
+        for suppressed in [false, true] {
+            let output = output("test", (3840, 2160), 2.5);
+            let mut corners = Corners::default();
+            assert!(drive(&mut corners, &output, (3840.0, 0.0), true, Vec::new()));
+            corners.take_topics();
+            corners.set_suppressed(suppressed);
+            // A fresh output with no mode makes the production adapter return
+            // None. The other case reaches the suppressed filter with Some.
+            let modeless = smithay::output::Output::new("modeless".into(), output.physical_properties());
+            let pointer = button_pointer(if suppressed { &output } else { &modeless }, (3840.0, 0.0).into());
+            assert_eq!(pointer.is_some(), suppressed);
+            assert!(resample_and_claim(&mut corners, pointer, 0x110, false, false, Vec::new(), claim));
+            assert!(corners.panel_presses.is_empty());
+            assert!(corners.owned_buttons().is_empty());
+            assert!(corners.take_topics().is_empty());
+            let pointer = button_pointer(if suppressed { &output } else { &modeless }, (3840.0, 0.0).into());
+            assert!(!resample_and_claim(&mut corners, pointer, 0x110, false, false, Vec::new(), claim));
+            assert!(corners.take_topics().is_empty());
+        }
     }
 
     #[test]

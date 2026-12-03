@@ -387,15 +387,12 @@ pub fn relative<I: InputBackend>(
         // The hot corners sample the clamped cursor (just inside the half-open
         // screen) with the push it attempted; a pointer in a corner hotspot pins
         // instead of panning (corner bands win).
-        // Keep this last-valid-output-pixel clamp identical to world's
-        // comp/corners.rs::clamp_to_last_output_pixel (also used for buttons).
         let in_corner = crossed.is_none()
             && world::comp::corners::sample(
                 _loop,
-                Point::<f64, Physical>::from((
-                    mx.clamp(0.0, (pw - 1.0).max(0.0)),
-                    my.clamp(0.0, (ph - 1.0).max(0.0)),
-                )),
+                world::comp::corners::clamp_to_last_output_pixel(
+                    Point::<f64, Physical>::from((mx, my)), (pw, ph),
+                ),
                 (pw, ph),
                 (dt.x * sensitivity, dt.y * sensitivity),
             );
