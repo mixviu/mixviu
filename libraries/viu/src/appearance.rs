@@ -41,12 +41,20 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     .get(name)
     .copied()
 }
-fn accent_button_colours(colours: &mut std::collections::BTreeMap<String, Color32>, theme: &toolkit::Theme) {
+fn accent_button_colours(
+    colours: &mut std::collections::BTreeMap<String, Color32>,
+    theme: &toolkit::Theme,
+) {
     let mut seeds = design::seeds::seeds_of(theme.dictionary())
         .unwrap_or_else(|| design::seeds::seeds_for(theme.context()));
     seeds.accent = theme.accent();
-    let button = design::derive::derive(&seeds, theme.mode(), theme.contrast(), &Default::default()).accent_button;
-    for (role, value) in [("accent_button", button.base), ("accent_button_text", button.on)] {
+    let button =
+        design::derive::derive(&seeds, theme.mode(), theme.contrast(), &Default::default())
+            .accent_button;
+    for (role, value) in [
+        ("accent_button", button.base),
+        ("accent_button_text", button.on),
+    ] {
         let [r, g, b, a] = value.to_srgba8();
         colours.insert(role.into(), Color32::from_rgba_unmultiplied(r, g, b, a));
     }

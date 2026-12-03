@@ -895,6 +895,8 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
                 )
                 .unwrap();
                 let bg = resolve(&view.model()["keys"]["equals"]["background"]);
+                let source = viu::appearance::session_theme(&ctx).accent().unwrap();
+                assert_eq!(bg.to_array(), source.to_srgba8());
                 let ink = resolve(&view.model()["keys"]["equals"]["ink"]);
                 let border = resolve(&view.model()["keys"]["clear"]["border"]);
                 assert_eq!(bg, border, "{scheme} {mode} {accent}");
