@@ -1,119 +1,3 @@
-    fn output(name: &str, size: (i32, i32), scale: f64) -> smithay::output::Output {
-        use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
-        let output = Output::new(name.into(), PhysicalProperties {
-            size: (600, 340).into(), subpixel: Subpixel::Unknown,
-            make: "Example".into(), model: "Panel".into(), serial_number: name.into(),
-        });
-        output.change_current_state(Some(Mode { size: size.into(), refresh: 60000 }),
-            None, Some(Scale::Fractional(scale)), Some((0, 0).into()));
-        output
-    }
-
-    fn claim(output: &str, corner: Corner) -> Option<PanelClaim> {
-        Some((output.into(), corner.summoned_edge().into(), None, Some(1),
-            "shell".into(), "surface".into()))
-    }
-
-    fn drive(corners: &mut Corners, output: &smithay::output::Output,
-        local: (f64, f64), pressed: bool, modifiers: Vec<&'static str>) -> bool {
-        // Same raw-accumulator adapter and resample/claim function as panel_button.
-        resample_and_claim(corners, button_pointer(output, Point::from(local)),
-            0x110, pressed, false, modifiers, claim)
-    }
-
-    fn assert_click(topics: &[CornerTopic], output: &str, corner: Corner, modifiers: &[&str]) {
-        let clicks: Vec<_> = topics.iter().filter_map(|topic| match topic {
-            CornerTopic::ClickedV2 { output, corner, modifiers, .. } =>
-                Some((output.as_str(), *corner, modifiers.as_slice())),
-            _ => None,
-        }).collect();
-        assert_eq!(clicks, [(output, corner, modifiers)]);
-        assert_eq!(topics.iter().filter(|topic| matches!(topic, CornerTopic::Clicked { .. })).count(),
-            usize::from(modifiers.is_empty()));
-    }
-
-    #[test]
-    fn boundary_button_resample_keeps_all_four_corner_clicks() {
-        for (scale, logical) in [(1.0, (3840.0,2160.0)), (1.5, (2560.0,1440.0)),
-            (2.0, (1920.0,1080.0)), (2.5, (1536.0,864.0)), (3.0, (1280.0,720.0))] {
-            let output = output("test", (3840,2160), scale);
-            for inset in [0.0, 1.0] {
-                for (local, corner) in [
-                    ((0.0,0.0), Corner::TopLeft),
-                    ((3840.0-inset,0.0), Corner::TopRight),
-                    ((0.0,2160.0-inset), Corner::BottomLeft),
-                    ((3840.0-inset,2160.0-inset), Corner::BottomRight),
-                ] {
-                    for modifiers in [Vec::new(), vec!["shift"]] {
-                        let mut corners = Corners::default();
-                        // Repeated physical clicks are complete press/release cycles.
-                        for _ in 0..2 {
-                            assert!(drive(&mut corners, &output, local, true, modifiers.clone()),
-                                "seat must stop client routing: scale={scale} {local:?}");
-                            assert_eq!(corners.region.as_ref().unwrap().1, logical);
-                            assert!(drive(&mut corners, &output, local, false, Vec::new()));
-                            assert_click(&corners.take_topics(), "test", corner, &modifiers);
-                            assert!(!drive(&mut corners, &output, local, false, Vec::new()));
-                            assert!(corners.take_topics().is_empty());
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn duplicate_press_without_release_is_suppressed() {
-        let output = output("test", (3840,2160), 2.5);
-        let mut corners = Corners::default();
-        let local = (3840.0,2160.0);
-        assert!(drive(&mut corners, &output, local, true, vec!["shift"]));
-        assert!(drive(&mut corners, &output, local, true, Vec::new()));
-        assert!(drive(&mut corners, &output, local, false, Vec::new()));
-        assert_click(&corners.take_topics(), "test", Corner::BottomRight, &["shift"]);
-    }
-
-    #[test]
-    fn side_by_side_outputs_keep_corner_samples_local_to_cursor_output() {
-        for scale in [1.0, 1.5, 2.0, 2.5, 3.0] {
-            let left = output("left", (3840,2160), scale);
-            let right = output("right", (1920,1080), 1.0);
-            let mut space = smithay::desktop::Space::<smithay::desktop::Window>::default();
-            space.map_output(&left, (0,0));
-            space.map_output(&right, ((3840.0 / scale) as i32,0));
-            assert_eq!(space.output_geometry(&left).unwrap().size.w,
-                space.output_geometry(&right).unwrap().loc.x);
-            let mut corners = Corners::default();
-            // The inclusive shared edge still belongs to left until teleport
-            // changes cursor_output AND the accumulator to right's local entry.
-            for (key, local, expected) in [
-                ("left", (3840.0,0.0), Some(Corner::TopRight)),
-                ("left", (3840.0,2160.0), Some(Corner::BottomRight)),
-                ("left", (2000.0,2160.0), None),
-                ("right", (0.0,0.0), Some(Corner::TopLeft)),
-                ("right", (1.0,500.0), None),
-                ("right", (1920.0,1080.0), Some(Corner::BottomRight)),
-            ] {
-                let selected = select_pointer_output(space.outputs(), Some(key)).unwrap();
-                assert_eq!(selected.name(), key);
-                let consumed = drive(&mut corners, &selected, local, true, Vec::new());
-                assert_eq!(consumed, expected.is_some(), "{key} {local:?}");
-                assert_eq!(drive(&mut corners, &selected, local, false, Vec::new()), consumed);
-                let topics = corners.take_topics();
-                if let Some(corner) = expected {
-                    assert_click(&topics, key, corner, &[]);
-                } else {
-                    assert!(!topics.iter().any(|topic| matches!(topic, CornerTopic::ClickedV2 { .. })));
-                }
-            }
-            // Departure to the neighbour during a press cancels left's action,
-            // but its release is still consumed and cannot reach right's client.
-            assert!(drive(&mut corners, &left, (3840.0,2160.0), true, Vec::new()));
-            assert!(drive(&mut corners, &right, (1.0,500.0), false, Vec::new()));
-            assert!(!corners.take_topics().iter().any(|topic| matches!(topic, CornerTopic::ClickedV2 { .. })));
-        }
-    }
-
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Hot corners on the viud host.
@@ -725,53 +609,119 @@ fn select_pointer_output<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn output(name: &str, size: (i32, i32), scale: f64) -> smithay::output::Output {
+        use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+        let output = Output::new(name.into(), PhysicalProperties {
+            size: (600, 340).into(), subpixel: Subpixel::Unknown,
+            make: "Example".into(), model: "Panel".into(), serial_number: name.into(),
+        });
+        output.change_current_state(Some(Mode { size: size.into(), refresh: 60000 }),
+            None, Some(Scale::Fractional(scale)), Some((0, 0).into()));
+        output
+    }
+
+    fn claim(output: &str, corner: Corner) -> Option<PanelClaim> {
+        Some((output.into(), corner.summoned_edge().into(), None, Some(1),
+            "shell".into(), "surface".into()))
+    }
+
+    fn drive(corners: &mut Corners, output: &smithay::output::Output,
+        local: (f64, f64), pressed: bool, modifiers: Vec<&'static str>) -> bool {
+        // Same raw-accumulator adapter and resample/claim function as panel_button.
+        resample_and_claim(corners, button_pointer(output, Point::from(local)),
+            0x110, pressed, false, modifiers, claim)
+    }
+
+    fn assert_click(topics: &[CornerTopic], output: &str, corner: Corner, modifiers: &[&str]) {
+        let clicks: Vec<_> = topics.iter().filter_map(|topic| match topic {
+            CornerTopic::ClickedV2 { output, corner, modifiers, .. } =>
+                Some((output.as_str(), *corner, modifiers.as_slice())),
+            _ => None,
+        }).collect();
+        assert_eq!(clicks, [(output, corner, modifiers)]);
+        assert_eq!(topics.iter().filter(|topic| matches!(topic, CornerTopic::Clicked { .. })).count(),
+            usize::from(modifiers.is_empty()));
+    }
+
     #[test]
     fn boundary_button_resample_keeps_all_four_corner_clicks() {
-        for (boundary, inside, corner) in [
-            ((0.0, 0.0), (0.0, 0.0), Corner::TopLeft),
-            ((1000.0, 0.0), (999.0, 0.0), Corner::TopRight),
-            ((0.0, 800.0), (0.0, 799.0), Corner::BottomLeft),
-            ((1000.0, 800.0), (999.0, 799.0), Corner::BottomRight),
-        ] {
-            for modifiers in [Vec::new(), vec!["shift"]] {
-                let mut corners = Corners::default();
-                // Relative motion samples inside the half-open output but leaves
-                // the hardware accumulator on its inclusive extent.
-                corners.sample("test", SIZE, inside, (0.0, 0.0), false);
-                let point = button_position(Point::from(boundary), SIZE);
-                corners.sample("test", SIZE, (point.x, point.y), (0.0, 0.0), false);
-                assert_eq!(corners.contact(), Some(corner), "{boundary:?}");
-                assert!(corners.press_with_contact(0x110, modifiers.clone(), false, true));
-                assert!(corners.press_with_contact(0x110, modifiers.clone(), false, true));
-                // The release re-samples the same stationary accumulator too.
-                corners.sample("test", SIZE, (point.x, point.y), (0.0, 0.0), false);
-                assert!(corners.release(0x110));
-                let topics = corners.take_topics();
-                assert_eq!(
-                    topics
-                        .iter()
-                        .filter(|topic| matches!(topic, CornerTopic::ClickedV2 { .. }))
-                        .count(),
-                    1,
-                    "one click authority, including bottom-right"
-                );
-                assert!(topics.iter().any(|topic| matches!(
-                    topic,
-                    CornerTopic::ClickedV2 { corner: actual, modifiers: actual_modifiers, .. }
-                        if *actual == corner && *actual_modifiers == modifiers
-                )));
-                assert_eq!(
-                    topics
-                        .iter()
-                        .filter(|topic| matches!(topic, CornerTopic::Clicked { .. }))
-                        .count(),
-                    usize::from(modifiers.is_empty())
-                );
-                // The legacy button path cannot earn a second click after the
-                // early panel path consumed the release.
-                assert!(!corners.release(0x110));
-                assert!(corners.take_topics().is_empty());
+        for (scale, logical) in [(1.0, (3840.0,2160.0)), (1.5, (2560.0,1440.0)),
+            (2.0, (1920.0,1080.0)), (2.5, (1536.0,864.0)), (3.0, (1280.0,720.0))] {
+            let output = output("test", (3840,2160), scale);
+            for inset in [0.0, 1.0] {
+                for (local, corner) in [
+                    ((0.0,0.0), Corner::TopLeft),
+                    ((3840.0-inset,0.0), Corner::TopRight),
+                    ((0.0,2160.0-inset), Corner::BottomLeft),
+                    ((3840.0-inset,2160.0-inset), Corner::BottomRight),
+                ] {
+                    for modifiers in [Vec::new(), vec!["shift"]] {
+                        let mut corners = Corners::default();
+                        // Repeated physical clicks are complete press/release cycles.
+                        for _ in 0..2 {
+                            assert!(drive(&mut corners, &output, local, true, modifiers.clone()),
+                                "seat must stop client routing: scale={scale} {local:?}");
+                            assert_eq!(corners.region.as_ref().unwrap().1, logical);
+                            assert!(drive(&mut corners, &output, local, false, Vec::new()));
+                            assert_click(&corners.take_topics(), "test", corner, &modifiers);
+                            assert!(!drive(&mut corners, &output, local, false, Vec::new()));
+                            assert!(corners.take_topics().is_empty());
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    #[test]
+    fn duplicate_press_without_release_is_suppressed() {
+        let output = output("test", (3840,2160), 2.5);
+        let mut corners = Corners::default();
+        let local = (3840.0,2160.0);
+        assert!(drive(&mut corners, &output, local, true, vec!["shift"]));
+        assert!(drive(&mut corners, &output, local, true, Vec::new()));
+        assert!(drive(&mut corners, &output, local, false, Vec::new()));
+        assert_click(&corners.take_topics(), "test", Corner::BottomRight, &["shift"]);
+    }
+
+    #[test]
+    fn side_by_side_outputs_keep_corner_samples_local_to_cursor_output() {
+        for scale in [1.0, 1.5, 2.0, 2.5, 3.0] {
+            let left = output("left", (3840,2160), scale);
+            let right = output("right", (1920,1080), 1.0);
+            let mut space = smithay::desktop::Space::<smithay::desktop::Window>::default();
+            space.map_output(&left, (0,0));
+            space.map_output(&right, ((3840.0 / scale) as i32,0));
+            assert_eq!(space.output_geometry(&left).unwrap().size.w,
+                space.output_geometry(&right).unwrap().loc.x);
+            let mut corners = Corners::default();
+            // The inclusive shared edge still belongs to left until teleport
+            // changes cursor_output AND the accumulator to right's local entry.
+            for (key, local, expected) in [
+                ("left", (3840.0,0.0), Some(Corner::TopRight)),
+                ("left", (3840.0,2160.0), Some(Corner::BottomRight)),
+                ("left", (2000.0,2160.0), None),
+                ("right", (0.0,0.0), Some(Corner::TopLeft)),
+                ("right", (1.0,500.0), None),
+                ("right", (1920.0,1080.0), Some(Corner::BottomRight)),
+            ] {
+                let selected = select_pointer_output(space.outputs(), Some(key)).unwrap();
+                assert_eq!(selected.name(), key);
+                let consumed = drive(&mut corners, &selected, local, true, Vec::new());
+                assert_eq!(consumed, expected.is_some(), "{key} {local:?}");
+                assert_eq!(drive(&mut corners, &selected, local, false, Vec::new()), consumed);
+                let topics = corners.take_topics();
+                if let Some(corner) = expected {
+                    assert_click(&topics, key, corner, &[]);
+                } else {
+                    assert!(!topics.iter().any(|topic| matches!(topic, CornerTopic::ClickedV2 { .. })));
+                }
+            }
+            // Departure to the neighbour during a press cancels left's action,
+            // but its release is still consumed and cannot reach right's client.
+            assert!(drive(&mut corners, &left, (3840.0,2160.0), true, Vec::new()));
+            assert!(drive(&mut corners, &right, (1.0,500.0), false, Vec::new()));
+            assert!(!corners.take_topics().iter().any(|topic| matches!(topic, CornerTopic::ClickedV2 { .. })));
         }
     }
 
