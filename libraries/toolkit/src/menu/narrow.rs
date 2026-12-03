@@ -2,6 +2,15 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use super::*;
 
+// Authored accent highlights can fall below AA (Pro's white on blue).
+// Narrow forms use the design's hover/text pair, including in light mode.
+fn colours(chrome: &Chrome) -> Chrome {
+    let mut chrome = chrome.clone();
+    chrome.palette.menu_highlight = chrome.palette.hover;
+    chrome.palette.menu_highlight_text = chrome.palette.text;
+    chrome
+}
+
 /// Measure actual parent/child pairs, including frame margins. No window breakpoint.
 pub(super) fn needed(
     ui: &Ui,
@@ -127,6 +136,8 @@ pub(super) fn show(
     keyed: bool,
     header: Option<(&Search, &mut String)>,
 ) -> (Rect, Option<Cow<'static, str>>) {
+    let chrome = colours(chrome);
+    let chrome = &chrome;
     let ctx = ui.ctx();
     let accordion = chrome.narrow_form == NarrowForm::Accordion;
     let visible = rows(nav, menus, accordion);
@@ -329,7 +340,7 @@ mod tests {
                 });
                 theme.1 = form;
                 crate::install(&ctx, &theme);
-                let p = Chrome::of(&ctx).palette;
+                let p = colours(&Chrome::of(&ctx)).palette;
                 let surface = Frame::menu(&ctx.global_style()).fill;
                 // Back chevron, accordion markers and indented labels all use
                 // paint's text role. Highlighted rows use its paired text role.
