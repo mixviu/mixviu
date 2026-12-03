@@ -521,6 +521,17 @@ grants too; interactivity stays OnDemand. Geometry repair and stationary mapping
 do not create input authority. All native focus-moving paths use the shared
 dispatcher focus hook and the actual focus serial.
 
+A consumed corner right-button release that still owes a click can supply a
+one-shot keyboard handoff. It is bound to that click's serial, output, corner,
+and live panel claim's owner, reporter and generation. Only the bound reporter's
+first focus acquire attempt can use it; that attempt consumes it even if refused.
+The recipient must be the owner's resolved mapped layer and pass every existing
+acquire check. The click serial stands in for delivered input; newer routed or
+delivered input, or a newer keyboard-focus serial, invalidates it, including
+across serial wrap. It expires after one second and on claim change, disconnect
+or lock. Lock, latch and keyboard grabs prevent minting. Left clicks create no
+handoff. Release, focus return and ordinary pointer-enter grants are unchanged.
+
 Authority and saved returns are revoked on layer unmap or role teardown. A new
 role on the same `wl_surface` cannot inherit them. During concurrent destruction,
 only the incarnation that held keyboard focus leaves a pending displaced-window
