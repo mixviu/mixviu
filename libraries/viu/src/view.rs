@@ -4017,7 +4017,6 @@ impl PaintedGalleys {
                 })
                 .sum::<usize>();
         if bytes > PAINTED_BYTES {
-            self.admit = false;
             return;
         }
         while self.bytes + bytes > PAINTED_BYTES {
@@ -4043,6 +4042,35 @@ impl PaintedGalleys {
 #[cfg(test)]
 mod round7_tests {
     use super::*;
+    use std::sync::Arc;
+    #[test]
+    fn oversized_galley_does_not_block_later_admissions() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let small = ui.painter().layout_no_wrap(
+                "small".into(),
+                egui::FontId::default(),
+                Color32::WHITE,
+            );
+            let mut oversized = small.as_ref().clone();
+            // Exercise the capacity charge without laying out megabytes of text.
+            oversized.rows.reserve(PAINTED_BYTES / 256 + 1);
+            let mut cache = PaintedGalleys::default();
+            cache.begin();
+            cache.put(
+                "large".into(),
+                egui::Id::unique("large"),
+                Arc::new(oversized),
+            );
+            assert!(cache.entries.is_empty());
+            assert_eq!(cache.bytes, 0);
+            let key = egui::Id::unique("small");
+            cache.put("small".into(), key, small.clone());
+            assert!(Arc::ptr_eq(&cache.get("small", key).unwrap(), &small));
+            assert!(cache.bytes <= PAINTED_BYTES);
+        });
+        out.drop_without_applying_deltas();
+    }
     #[test]
     fn number_without_prepared_measurement_identity_renders() {
         let mut view = SceneView::new("---\nscene: 1\nname: number\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"number\"}}\n```\n").unwrap();
