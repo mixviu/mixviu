@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 /// name or `#rrggbb`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Look {
+    #[serde(default)]
+    pub narrow_form: String,
     pub appearance: Appearance,
     /// What the `auto` mode resolves from ([`Self::mode`]).
     pub state: State,
@@ -27,6 +29,7 @@ pub struct Look {
 impl View for Look {
     fn read(r: &Reader) -> Self {
         Self {
+            narrow_form: r.text("menu.narrow_form"),
             appearance: View::read(r),
             state: View::read(r),
             framing: View::read(r),
