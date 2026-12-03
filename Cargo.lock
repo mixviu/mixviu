@@ -1579,6 +1579,7 @@ dependencies = [
  "design",
  "ledger",
  "motion",
+ "schemars",
  "serde",
  "serde_json",
  "surfaces",
