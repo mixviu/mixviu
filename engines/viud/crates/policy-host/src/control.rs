@@ -1081,6 +1081,10 @@ pub fn apply_interactive(lp: &mut Loop) {
         lp.inner.comp.drag = None;
         return;
     };
+    // A validated CSD header move is the person's explicit raise affordance.
+    if grab.edges == 0 && grab.start.is_none() {
+        raise_now(lp, grab.id);
+    }
     let shift = lp
         .state
         .seat

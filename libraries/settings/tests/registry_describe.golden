@@ -49,7 +49,8 @@
 {"class":"stored","default":false,"domains":["paint"],"kind":"bool","label":"settings-window-shadow-tiled","page":"desktop/window-management","path":"window.shadow_tiled","since":"1.0.0"}
 {"class":"stored","default":"launcher","domains":["input"],"kind":"enum","label":"settings-window-super-key","page":"desktop/window-management","path":"window.super_key","since":"1.0.0","variants":["launcher","workspaces","applications","none"]}
 {"class":"stored","default":false,"domains":["input"],"kind":"bool","label":"settings-window-edge-gravity","page":"desktop/window-management","path":"window.edge_gravity","since":"1.0.0"}
-{"class":"stored","default":false,"domains":["input"],"kind":"bool","label":"settings-window-focus-follows-cursor","page":"desktop/window-management","path":"window.focus_follows_cursor","since":"1.0.0"}
+{"class":"stored","default":true,"domains":["input"],"kind":"bool","label":"settings-window-focus-follows-cursor","page":"desktop/window-management","path":"window.focus_follows_cursor","since":"1.0.0"}
+{"class":"stored","default":false,"domains":["input"],"kind":"bool","label":"settings-window-click-raises","page":"desktop/window-management","path":"window.click_raises","since":"1.0.0"}
 {"class":"stored","constraints":["C2"],"default":250,"domains":["input"],"kind":"int","label":"settings-window-focus-delay-ms","max":2000,"min":0,"page":"desktop/window-management","path":"window.focus_delay_ms","since":"1.0.0","step":1,"used_when":"window.focus_follows_cursor"}
 {"class":"stored","default":false,"domains":["input"],"kind":"bool","label":"settings-window-cursor-follows-focus","page":"desktop/window-management","path":"window.cursor_follows_focus","since":"1.0.0"}
 {"class":"stored","default":"csd","domains":["paint","layout"],"kind":"enum","label":"settings-window-decorations","mixos_only":true,"page":"desktop/window-management","path":"window.decorations","since":"1.0.0","variants":["auto","csd","ssd"]}

@@ -839,6 +839,7 @@ row-window_management-actions_place = Action icons place
 row-window_management-actions_align = Action icons alignment
 row-window_management-title_align = Title alignment
 row-window_management-focus_follows_cursor = Focus follows cursor
+row-window_management-click_raises = Click raises window
 row-window_management-focus_delay = Focus follows cursor delay in ms
 row-window_management-focus_delay-off = Turn on Focus follows cursor to set its delay.
 row-window_management-cursor_follows_focus = Cursor follows focus

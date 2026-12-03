@@ -34,7 +34,6 @@ pub fn motion(lp: &mut Loop, hit: Option<&SurfaceHit>, serial: Serial) {
     let generation = state.focus_generation;
     let delay = state.focus_delay_ms;
     let Some(target) = target else { return };
-    let Some(hit) = hit.cloned() else { return };
     let _ = lp.loop_handle.insert_source(
         Timer::from_duration(Duration::from_millis(u64::from(delay))),
         move |_, _, lp| {
@@ -42,6 +41,11 @@ pub fn motion(lp: &mut Loop, hit: Option<&SurfaceHit>, serial: Serial) {
                 && lp.inner.pointer().focus_target.as_ref() == Some(&target)
                 && lp.inner.pointer().focus_follows_cursor
                 && !suppressed(lp)
+                && let Some(pointer) = lp.state.seat.seat.get_pointer()
+                && let Some(hit) = world::surface::interface::hit::surface_under_filtered(
+                    lp, pointer.current_location(), &|_| true,
+                )
+                && hit.window().and_then(protocols::window::ident::surface).as_ref() == Some(&target)
                 && let Some(keyboard) = lp.state.seat.seat.get_keyboard()
             {
                 super::native_press::press::apply_focus_with_raise(lp, &hit, &keyboard, serial, false);
