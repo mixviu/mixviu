@@ -764,6 +764,21 @@ mod tests {
     }
 
     #[test]
+    fn dwelled_boundary_release_resamples_before_emitting_click() {
+        let output = output("test", (3840, 2160), 2.5);
+        let mut corners = Corners::default();
+        // Re-sample the resting pointer through the production entry, then
+        // advance its clock instead of sleeping to complete the hover dwell.
+        assert!(!drive(&mut corners, &output, (3839.0, 0.0), false, Vec::new()));
+        corners.clock -= std::time::Duration::from_secs(1);
+        assert!(!drive(&mut corners, &output, (3839.0, 0.0), false, Vec::new()));
+        assert_eq!(corners.engaged(), Some(Corner::TopRight));
+        assert!(drive(&mut corners, &output, (3840.0, 0.0), true, Vec::new()));
+        assert!(drive(&mut corners, &output, (3840.0, 0.0), false, Vec::new()));
+        assert_click(&corners.take_topics(), "test", Corner::TopRight, &[]);
+    }
+
+    #[test]
     fn duplicate_press_without_release_is_suppressed() {
         let output = output("test", (3840, 2160), 2.5);
         let mut corners = Corners::default();
