@@ -18,7 +18,8 @@ fn id(ctx: &Context) -> Id {
 }
 
 pub(super) fn is_open(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp::<State>(id(ctx)))
+    let key = id(ctx);
+    ctx.data(|d| d.get_temp::<State>(key))
         .is_some_and(|s| s.open)
 }
 

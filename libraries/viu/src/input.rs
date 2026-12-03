@@ -24,7 +24,8 @@ pub(crate) fn key_focus(ctx: &egui::Context, app: bool) {
         ctx.add_plugin(AppKeyFocus);
         ctx.data_mut(|d| d.insert_temp(installed, true));
     }
-    ctx.data_mut(|d| d.insert_temp(focus_id(ctx, "app"), app));
+    let id = focus_id(ctx, "app");
+    ctx.data_mut(|d| d.insert_temp(id, app));
 }
 
 struct AppKeyFocus;
@@ -33,10 +34,11 @@ impl egui::Plugin for AppKeyFocus {
         "Scene key focus"
     }
     fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let app_id = focus_id(ctx, "app");
         // Native window/menu input retains its existing ownership, including
         // activation after Alt+Space. A parked header focus is not an open menu.
         if !ctx
-            .data(|d| d.get_temp::<bool>(focus_id(ctx, "app")))
+            .data(|d| d.get_temp::<bool>(app_id))
             .unwrap_or(false)
             || toolkit::titlebar::window_menu_open(ctx)
             || toolkit::menu::is_open(ctx)
@@ -48,7 +50,8 @@ impl egui::Plugin for AppKeyFocus {
         {
             return;
         }
-        ctx.data_mut(|d| d.insert_temp(focus_id(ctx, "events"), raw.events.clone()));
+        let id = focus_id(ctx, "events");
+        ctx.data_mut(|d| d.insert_temp(id, raw.events.clone()));
         raw.events.retain(|e| !app_key(e));
     }
 }
@@ -56,7 +59,8 @@ impl egui::Plugin for AppKeyFocus {
 /// Recover reserved keys in their original order alongside unconsumed keys
 /// and text. Taking the snapshot prevents duplicate delivery on extra passes.
 pub(crate) fn focus_events(ctx: &egui::Context) -> Option<Vec<egui::Event>> {
-    let original = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(focus_id(ctx, "events")))?;
+    let id = focus_id(ctx, "events");
+    let original = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(id))?;
     Some(ctx.input(|i| {
         original
             .into_iter()

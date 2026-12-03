@@ -95,8 +95,17 @@ mod native_bus {
                 );
                 // Park a native focus before any reserved keys are delivered.
                 // A header focus must not steal Space from the app.
-                let id = egui::Id::unique(parked);
-                host.ctx.memory_mut(|m| m.request_focus(id));
+                if parked == "header" {
+                    let tree = toolkit::drive::request(&host.ctx, 999, "ui.tree", &json!({"label":"Toggle light/dark"})).unwrap();
+                    let bits = tree.body["nodes"][0]["id"].as_u64().expect("header widget ID");
+                    // SAFETY: this ID was produced by egui for the header
+                    // widget, so it retains egui's high-entropy hash.
+                    let id = unsafe { egui::Id::from_high_entropy_bits(bits) };
+                    host.ctx.memory_mut(|m| m.request_focus(id));
+                    assert_eq!(host.ctx.memory(|m| m.focused()), Some(id));
+                } else {
+                    host.ctx.memory_mut(|m| m.stop_text_input());
+                }
                 for key in ["Escape", "7", "Tab", "Tab", "Tab", "Space", "6", "Enter"] {
                     if drive {
                         assert_eq!(
