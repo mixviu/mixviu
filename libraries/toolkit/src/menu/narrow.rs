@@ -147,7 +147,12 @@ pub(super) fn show(
     let layout = Layout::new(ui, chrome, &entries, chrome.metrics.menu_min_width);
     let bounds = ctx.content_rect().shrink(chrome.metrics.edge_gap);
     let margin = Frame::menu(ui.style()).total_margin().sum();
-    let width = layout.size.x.min((bounds.width() - margin.x).max(0.0));
+    let gutter = if layout.size.y + margin.y > bounds.bottom() - anchor.bottom() {
+        ui.spacing().scroll.allocated_width()
+    } else {
+        0.0
+    };
+    let width = (layout.size.x + gutter).min((bounds.width() - margin.x).max(0.0));
     let x = anchor
         .left()
         .min(bounds.right() - width - margin.x)

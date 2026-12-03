@@ -1815,8 +1815,13 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
-            let max_width = max_width.map(|width| width.min(layout.size.x));
-            let mut outer = layout.size + margin.sum();
+            let gutter = if layout.size.y + margin.sum().y > bottom - origin.y {
+                ui.spacing().scroll.allocated_width()
+            } else {
+                0.0
+            };
+            let max_width = max_width.map(|width| width.min(layout.size.x + gutter));
+            let mut outer = layout.size + margin.sum() + vec2(gutter, 0.0);
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
             }
