@@ -88,9 +88,11 @@ pub(crate) fn scene_owner_events(
     typing: bool,
     app: bool,
 ) -> Vec<(&'static str, Value)> {
-    let events: Vec<_> = events.iter().filter(|e| {
-        keyboard || !matches!(e, egui::Event::Key { .. }) || app && app_key(e)
-    }).cloned().collect();
+    let events: Vec<_> = events
+        .iter()
+        .filter(|e| keyboard || !matches!(e, egui::Event::Key { .. }) || app && app_key(e))
+        .cloned()
+        .collect();
     owner_events(&events, modifiers, keyboard || app, text, typing)
 }
 #[derive(Debug)]
@@ -453,6 +455,34 @@ pub(crate) fn consume_chord(ctx: &egui::Context, chord: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn app_focus_preserves_other_opt_ins_and_consumed_text_count() {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, true);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = vec![
+            egui::Event::Text("a".into()),
+            egui::Event::Text("a".into()),
+            key(egui::Key::Tab),
+            key(egui::Key::Num7),
+        ];
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            ui.input_mut(|i| { i.events.remove(0); });
+            let events = focus_events(ui.ctx()).unwrap();
+            let delivered = scene_owner_events(&events, egui::Modifiers::NONE, false, true, false, true);
+            assert_eq!(delivered.len(), 2);
+            assert_eq!(delivered[0].0, "viu.text");
+            assert_eq!(delivered[1].1["key"], "Tab");
+            assert!(scene_owner_events(&events, egui::Modifiers::NONE, false, false, false, false).is_empty());
+        }).drop_without_applying_deltas();
+    }
+
     #[test]
     fn app_focus_real_and_drive_have_identical_order_without_host_activation() {
         fn sequence(drive: bool) -> Vec<(&'static str, Value)> {

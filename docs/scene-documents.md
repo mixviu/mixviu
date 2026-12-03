@@ -147,7 +147,7 @@ not Mix map syntax. Required headers are `scene: 1`, `name`, `citizen`;
 and activation. `key_focus: "app"` gives the Mix app its content focus:
 Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
 host traversal, widget activation or a host focus ring in the content.
-The declaration enables key delivery without requiring `keyboard_events` in
+The declaration enables reserved key delivery without requiring `keyboard_events` in
 the model. Real keyboard input and drive `ui.key` use the same input route.
 Other keys, pointer input and opt-in `viu.text` retain their existing behaviour.
 CSD controls and Alt+Space's native window menu retain their own behaviour
