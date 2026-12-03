@@ -215,7 +215,7 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
-    if matches!(case, "order" | "side-percent") {
+    if matches!(case, "order" | "side-percent" | "mode") {
         // Historical top ownership is readable although its old control keys
         // are retired. Only the new pages key is writable on that record.
         let binding = settings::Binding {
