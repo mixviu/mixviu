@@ -1237,8 +1237,9 @@ async fn worker_connected(
                 })
                 .cloned()
         });
-        if let Some(snapshot) = snapshot.filter(|_| !hold) {
-            if let Ok(look) = appearance::build(&snapshot) {
+        if let Some(snapshot) = snapshot.filter(|_| !hold)
+            && let Ok(look) = appearance::build(&snapshot)
+        {
                 use settings::view::View;
                 let preferences = crate::preferences::Preferences::prepare(
                     &settings::view::Panels::of(&snapshot.values),
@@ -1260,11 +1261,10 @@ async fn worker_connected(
                         for ((_, edge), panel) in &mut shared.panels {
                             if let Some(record) =
                                 shell_edge(edge).and_then(|e| preferences.record(e))
+                                && !protected.contains(edge)
                             {
-                                if !protected.contains(edge) {
                                     let _ = panel
                                         .apply(now, PanelInput::SetMode(record.preference.mode()));
-                                }
                             }
                         }
                     }
@@ -1280,7 +1280,6 @@ async fn worker_connected(
                 if let Some(update) = update {
                     consumer.acknowledge(&update);
                 }
-            }
         }
         let _ = mode::flush(&state, &client).await;
         // Compare all local transitions, including UI deadlines and Bus commands.
