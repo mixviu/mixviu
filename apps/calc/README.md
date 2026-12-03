@@ -76,7 +76,7 @@ Menu clicks and shortcuts run the same `calc.execute` actions: Copy result
 (Ctrl+C), Paste expression (Ctrl+V), Backspace, Clear entry (Delete),
 All clear (Esc), Light/dark (Ctrl+Shift+L), and Keyboard shortcuts (F1).
 Copy and paste use clipd; paste applies the expression validator and displays
-a refusal in the hint line. F1 shows the registry shortcut list there.
+a refusal in the hint line. F1 opens a dialog with the registry shortcut list.
 The keypad retains digits, operators, Enter, equals, decimal point and percent.
 
 Calc wraps its naturally sized keypad column in a fill dock. The dock paints

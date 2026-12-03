@@ -125,3 +125,5 @@ on calc.shortcuts
   try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.shortcuts"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
+
+on calc.help.close $state.help_open=false;publish_calc() end
