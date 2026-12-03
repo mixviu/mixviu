@@ -3706,8 +3706,11 @@ mod tests {
             crate::input::key_focus(&ctx, !app);
             let mut raw = egui::RawInput {
                 events: vec![egui::Event::Key {
-                    key: egui::Key::Tab, physical_key: None, pressed: true,
-                    repeat: false, modifiers: egui::Modifiers::NONE,
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
                 }],
                 ..Default::default()
             };
@@ -3717,8 +3720,11 @@ mod tests {
                 assert_eq!(ui.input(|i| i.key_pressed(egui::Key::Tab)), !app);
                 let events = crate::input::scene_events(ui.ctx(), false, false, false);
                 assert_eq!(events.len(), usize::from(app));
-                if app { assert_eq!(events[0].1["key"], "Tab"); }
-            }).drop_without_applying_deltas();
+                if app {
+                    assert_eq!(events[0].1["key"], "Tab");
+                }
+            })
+            .drop_without_applying_deltas();
         }
     }
 
