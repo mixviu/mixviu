@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- A deadline must kill the broker even though the owner cannot run finally.
+$pb = require("lib/private_bus.mix")
+$mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+if len(args()) > 0 then
+  $bus = $pb.start({dir:args()[0], name:"private-bus-parent-death", noded:$noded, export:false})
+  write_file(args()[0] .. "/ready.json", json_encode($bus))
+  sleep(30)
+  return
+end
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/private-bus-parent-death.XXXXXXXX"]))
+$bus = nil
+fn same_process($id)
+  $path = "/proc/" .. to_string($id.pid) .. "/stat"
+  if not is_file($path) then return false end
+  try
+    $s = read_file($path)
+    $fields = split(trim(slice($s, last_index_of($s, ")") + 2)), " ")
+    return $fields[19] == $id.starttime and $fields[0] != "Z"
+  catch $ignored
+    return false
+  end
+end
+try
+  $r = run_argv([$mix, script_path(), $tmp], {timeout:2,
+    env:{MIX_TEST_NODED_EXE:$noded, MIX_TEST_MIX_EXE:$mix}})
+  print("owner result: " .. json_encode($r))
+  if not $r.timed_out then raise("PARENT_DEATH", "owner did not reach deadline") end
+  if not is_file($tmp .. "/ready.json") then raise("PARENT_DEATH", "broker never ready: " .. $r.stderr) end
+  $bus = json_parse(read_file($tmp .. "/ready.json"))
+  $deadline = monotonic() + 2
+  while same_process($bus) and monotonic() < $deadline sleep(0.02) end
+  if same_process($bus) then raise("PARENT_DEATH", "broker survived killed owner: " .. to_string($bus.pid)) end
+  print("PASS private broker dies with killed owner")
+  -- Exercise TERM/wait on an owned child, including a second stop after reaping.
+  $bus = $pb.start({dir:$tmp .. "/stop", name:"private-bus-stop", noded:$noded, export:false})
+  $pb.stop($bus)
+  $pb.stop($bus)
+  if same_process($bus) then raise("PARENT_DEATH", "stop left broker alive") end
+  print("PASS managed broker stop is idempotent")
+finally
+  if $bus != nil then $pb.stop($bus) end
+  -- Also retire the negative control if its owner was killed before ready.json.
+  if is_file($tmp .. "/noded.pid") then $pb.stop(merge(json_parse(read_file($tmp .. "/noded.pid")), {dir:$tmp})) end
+  remove_dir($tmp)
+end

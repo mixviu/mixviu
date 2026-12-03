@@ -31,7 +31,7 @@ fn check($ok, $message)
 end
 
 fn start($name, $script)
-  return spawn([$mix, "--serve", $script, "--name", $name], {detach:true, clear_env:true, env:$vars,
+  return spawn([$mix, "--serve", $script, "--name", $name], {die_with_parent:true, clear_env:true, env:$vars,
     stdout:{file:$tmp .. "/" .. $name .. ".log"}, stderr:"stdout"})
 end
 
