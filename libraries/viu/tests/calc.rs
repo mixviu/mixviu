@@ -72,8 +72,11 @@ mod native_bus {
 
     #[test]
     fn calculator_local_mode_overlays_session_appearance() {
+        let broker = test_broker::Broker::start();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
-        let mut host = Harness::new(Bundle::load(&root, &[]).unwrap());
+        let mut bundle = Bundle::load(&root, &[]).unwrap();
+        bundle.manifest.bus_url = Some(broker.url.clone());
+        let mut host = Harness::new(bundle);
         settle(&mut host, |h| h.ready());
         host.windowed();
         let snapshot = |mode: &str| {
