@@ -10,6 +10,10 @@ use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use crate::strings::Strings;
 pub mod hosting;
+mod window_menu;
+pub(crate) fn install(ctx: &egui::Context) {
+    window_menu::install(ctx);
+}
 use design::{CaptionSide, Decorations};
 use egui::emath::GuiRounding;
 use egui::text::{LayoutJob, TextWrapping};
@@ -219,13 +223,53 @@ pub fn show_with<S>(
     strings: &Strings,
     controls: &mut [Control<'_>],
 ) -> Vec<(&'static str, Origin)> {
+    let mut fired = Vec::new();
+    let mut entries = Vec::new();
+    for (index, control) in controls.iter().enumerate() {
+        match control {
+            Control::Icon { command, .. } | Control::Link { command, .. } => {
+                if let Some(action) = registry.get(command)
+                    && registry.enabled(command, state)
+                {
+                    entries.push((
+                        crate::action::label_text(strings, action.label),
+                        index,
+                        None,
+                    ));
+                }
+            }
+            Control::Combo { label, options, .. } => {
+                for (option, text) in options.iter().enumerate() {
+                    entries.push((format!("{label}: {text}"), index, Some(option)));
+                }
+            }
+        }
+    }
+    if let Some(picked) = window_menu::show(
+        ui,
+        &entries
+            .iter()
+            .map(|entry| entry.0.clone())
+            .collect::<Vec<_>>(),
+    ) && let Some((_, control, option)) = entries.get(picked)
+    {
+        match &mut controls[*control] {
+            Control::Icon { command, .. } | Control::Link { command, .. } => {
+                fired.push((*command, Origin::Ui))
+            }
+            Control::Combo { selected, .. } => {
+                if let Some(option) = option {
+                    **selected = *option;
+                }
+            }
+        }
+    }
     crate::menu::anchored_keyboard(ui.ctx());
     crate::macros::keyboard(ui.ctx());
     let chrome = Chrome::of(ui.ctx());
     let (p, m) = (chrome.palette, chrome.metrics);
     let server = chrome.decorations == Decorations::Server;
     request_decorations(ui.ctx(), server);
-    let mut fired = Vec::new();
     let height = if server
         && controls.is_empty()
         && crate::menu::effective(ui.ctx()) == design::MenuStyle::Titlebar
@@ -239,6 +283,7 @@ pub fn show_with<S>(
         .show_separator_line(!seamless_of(ui.ctx()))
         .frame(Frame::new().fill(p.chrome));
     panel.show(ui, |ui| {
+        header_scope(ui.ctx(), !server);
         use design::title_band::{Alignment, Group};
 
         let bar = ui.max_rect();
@@ -380,7 +425,7 @@ pub fn show_with<S>(
                     ui.interact(
                         gap,
                         ui.scope_id().with(("titlebar-drag", index)),
-                        Sense::click_and_drag(),
+                        Sense::CLICK | Sense::DRAG,
                     )
                 })
                 .collect()
@@ -399,8 +444,7 @@ pub fn show_with<S>(
             let rect = Rect::from_min_size(at, vec2(m.mark, m.mark))
                 .round_to_pixels(ui.pixels_per_point());
             icons::image_of(ui.ctx(), icon, m.mark, p.icon).paint_at(ui, rect);
-            let response =
-                ui.interact(rect, ui.scope_id().with("window-menu-mark"), Sense::click());
+            let response = ui.interact(rect, ui.scope_id().with("window-menu-mark"), Sense::CLICK);
             response.widget_info(|| {
                 WidgetInfo::labeled(Role::Button, true, label("window-system-menu"))
             });
@@ -466,8 +510,23 @@ pub fn show_with<S>(
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
         }
+        header_scope(ui.ctx(), false);
     });
     fired
+}
+
+fn header_scope(ctx: &egui::Context, active: bool) {
+    let key = crate::window_id(ctx.viewport_id(), "header-pointer-only");
+    ctx.data_mut(|d| d.insert_temp(key, active));
+}
+
+pub(crate) fn sense(ui: &Ui, sense: Sense) -> Sense {
+    let key = crate::window_id(ui.ctx().viewport_id(), "header-pointer-only");
+    if ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+        sense - Sense::FOCUSABLE
+    } else {
+        sense
+    }
 }
 
 fn request_window_menu(ctx: &egui::Context, position: Option<Pos2>) {
@@ -871,7 +930,7 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
     let response = ui.interact(
         rect,
         ui.scope_id().with(("toolkit-caption", key)),
-        Sense::click(),
+        Sense::CLICK,
     );
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
     let p = &chrome.palette;
@@ -1024,7 +1083,7 @@ pub fn edges(ui: &mut Ui) {
             zone,
             ui.scope_id()
                 .with(("toolkit-resize", format!("{direction:?}"))),
-            Sense::drag(),
+            Sense::DRAG,
         );
         if response
             .on_hover_cursor(cursor)
