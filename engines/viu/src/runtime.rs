@@ -2160,11 +2160,12 @@ mod idle_tests {
             "hidden".into(),
         ))
         .unwrap();
-        let (checkpoint, complete) = tokio::sync::oneshot::channel();
-        send.send(Outgoing::Checkpoint(checkpoint)).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), complete)
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !state.lock().unwrap().errors.contains_key("panel.mode.bottom") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
             .await
-            .unwrap()
             .unwrap();
         assert_eq!(
             state
