@@ -13,8 +13,8 @@ In your existing shell:
 ```text
 git clone https://github.com/mixviu/mixviu mixviu
 cd mixviu
-CARGO_BUILD_JOBS=2 cargo build --locked -p mix --bin mix
-CARGO_BUILD_JOBS=2 cargo build --locked -p mixd --bin mixd --no-default-features --features noded
+cargo build --locked -p mix --bin mix
+cargo build --locked -p mixd --bin mixd --no-default-features --features noded
 target/debug/mix -c 'print(6 * 7)'
 ```
 
@@ -121,5 +121,5 @@ cleanup. Keep these commands in one REPL so the process IDs remain available.
 ## Where next
 
 Read `mix man overview` and `mix man syntax` (also available in the
-[manual](mix/README.md)), then the [architecture](architecture.md) and
+[manual](../engines/mix/README.md)), then the [architecture](architecture.md) and
 [contributor guide](../CONTRIBUTING.md).
