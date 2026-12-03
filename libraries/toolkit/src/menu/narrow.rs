@@ -118,7 +118,6 @@ pub(super) fn key(nav: &mut Nav, key: NavKey, menus: &[Menu], accordion: bool) -
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "one open menu's inputs")]
 pub(super) fn show(
     ui: &Ui,
     chrome: &Chrome,
