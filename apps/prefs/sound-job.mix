@@ -4,7 +4,8 @@ on job.run
   try
     $message=""
     if $event.args.id!="state" then
-      send "sound" "sound.execute" body=$event.args timeout=12
+      -- A step can read the four-part snapshot (12 s) then write (8 s).
+      send "sound" "sound.execute" body=$event.args timeout=25
       if $rc!=0 or not ($reply.ok ?? false) then $message=($reply ?? {}).message ?? to_string($result)
       elif $event.args.id=="test" then $message="Test sound finished" end
     end
