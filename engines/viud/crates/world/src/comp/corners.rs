@@ -814,20 +814,49 @@ mod tests {
         for suppressed in [false, true] {
             let output = output("test", (3840, 2160), 2.5);
             let mut corners = Corners::default();
-            assert!(drive(&mut corners, &output, (3840.0, 0.0), true, Vec::new()));
+            assert!(drive(
+                &mut corners,
+                &output,
+                (3840.0, 0.0),
+                true,
+                Vec::new()
+            ));
             corners.take_topics();
             corners.set_suppressed(suppressed);
             // A fresh output with no mode makes the production adapter return
             // None. The other case reaches the suppressed filter with Some.
-            let modeless = smithay::output::Output::new("modeless".into(), output.physical_properties());
-            let pointer = button_pointer(if suppressed { &output } else { &modeless }, (3840.0, 0.0).into());
+            let modeless =
+                smithay::output::Output::new("modeless".into(), output.physical_properties());
+            let pointer = button_pointer(
+                if suppressed { &output } else { &modeless },
+                (3840.0, 0.0).into(),
+            );
             assert_eq!(pointer.is_some(), suppressed);
-            assert!(resample_and_claim(&mut corners, pointer, 0x110, false, false, Vec::new(), claim));
+            assert!(resample_and_claim(
+                &mut corners,
+                pointer,
+                0x110,
+                false,
+                false,
+                Vec::new(),
+                claim
+            ));
             assert!(corners.panel_presses.is_empty());
             assert!(corners.owned_buttons().is_empty());
             assert!(corners.take_topics().is_empty());
-            let pointer = button_pointer(if suppressed { &output } else { &modeless }, (3840.0, 0.0).into());
-            assert!(!resample_and_claim(&mut corners, pointer, 0x110, false, false, Vec::new(), claim));
+            let pointer = button_pointer(
+                if suppressed { &output } else { &modeless },
+                (3840.0, 0.0).into(),
+            );
+            assert!(!resample_and_claim(
+                &mut corners,
+                pointer,
+                0x110,
+                false,
+                false,
+                Vec::new(),
+                claim
+            ));
             assert!(corners.take_topics().is_empty());
         }
     }

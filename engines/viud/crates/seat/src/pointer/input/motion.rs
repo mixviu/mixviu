@@ -391,7 +391,8 @@ pub fn relative<I: InputBackend>(
             && world::comp::corners::sample(
                 _loop,
                 world::comp::corners::clamp_to_last_output_pixel(
-                    Point::<f64, Physical>::from((mx, my)), (pw, ph),
+                    Point::<f64, Physical>::from((mx, my)),
+                    (pw, ph),
                 ),
                 (pw, ph),
                 (dt.x * sensitivity, dt.y * sensitivity),
