@@ -691,20 +691,21 @@ citizen: calc
   },
   "root": {"widget": "dock", "children": ["shortcut-help","body"], "placements": {"shortcut-help": {"edge": "top","size": 0}, "body": {"edge": "fill"}}},
   "shortcut-help": {"widget": "control", "definition": {id:"shortcut-help",kind:"dialog-form",label:"Keyboard shortcuts",initial:{open:false,title:"Keyboard shortcuts",body:"",choices:[]},properties:{style:"gold"}}, "on_intent": "calc.help.close"},
-  "body": {
+  "body": {"widget": "column", "background": "design.canvas", "padding": 18, "reserve_height": 0, "children": ["layout"]},
+  "layout": {"widget": "dock", "children": ["hint","keypad","readout"], "placements": {"hint": {"edge": "bottom","size": "content"}, "keypad": {"edge": "bottom","size": "content"}, "readout": {"edge": "fill"}}},
+  "keypad": {
     "background": "design.canvas",
     "children": [
-      "readout",
       "row0",
       "row1",
       "row2",
       "row3",
-      "row4",
-      "hint"
+      "row4"
     ],
     "fill": true,
     "gap": 10,
-    "padding": 18,
+    "padding_top": 10,
+    "padding_bottom": 10,
     "widget": "column"
   },
   "row0": {
