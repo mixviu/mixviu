@@ -23,7 +23,7 @@ pub(super) fn fixture(state: &Shared) -> bool {
         }
     }
     let hold = root.join("panel-mode-hold").exists();
-    if hold { eprintln!("viu: fixture holds echo; flight={} refresh={}", state.lock().unwrap().mode_flight.is_some(), state.lock().unwrap().mode_refresh); }
+    if hold { eprintln!("viu: fixture holds echo"); }
     hold
 }
 
