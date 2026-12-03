@@ -308,6 +308,58 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use settings::view::View as _;
 
+    fn contrast_in_both_modes(accordion: bool) {
+        let linear = |c: Color32| {
+            let [r, g, b, a] = egui::Rgba::from(c).to_array();
+            design::LinearRgba { red: r.into(), green: g.into(), blue: b.into(), alpha: a.into() }
+        };
+        let distance = |a: Color32, b: Color32| {
+            (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap()
+        };
+        let menus = compact_model(&calc());
+        let mut nav = Nav::default();
+        nav.vertical_root = true;
+        nav.open(0);
+        nav.highlight[0] = Some(0);
+        nav.enter(&menus);
+        if accordion {
+            let expanded = rows(&nav, &menus, true);
+            assert!(expanded.iter().any(|(_, _, e)| e.row().is_some_and(|r| r.label.starts_with("▾ "))));
+            assert!(expanded.iter().any(|(_, _, e)| e.row().is_some_and(|r| r.label.starts_with("    "))));
+            nav.close_below(0);
+            assert!(rows(&nav, &menus, true).iter().any(|(_, _, e)| e.row().is_some_and(|r| r.label.starts_with("▸ "))));
+        }
+        for scheme in design::Scheme::ALL {
+            for mode in design::Mode::ALL {
+                let ctx = Context::default();
+                let theme = crate::Theme::for_context(design::DesignContext { scheme, mode, ..Default::default() });
+                crate::install(&ctx, &theme);
+                let p = Chrome::of(&ctx).palette;
+                let surface = Frame::menu(&ctx.style()).fill;
+                // Back chevron, accordion markers and indented labels all use
+                // paint's text role. Highlighted rows use its paired text role.
+                for (ink, background) in [(p.text, surface), (p.menu_highlight_text, p.menu_highlight)] {
+                    assert!(design::contrast_ratio(linear(ink), linear(background)) >= 4.5,
+                        "{scheme:?}/{mode:?}: label contrast, accordion={accordion}");
+                }
+                for ink in [p.text, p.separator, p.menu_highlight] {
+                    assert!(distance(ink, surface) >= 12,
+                        "{scheme:?}/{mode:?}: {ink:?} on {surface:?}, accordion={accordion}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drill_in_colours_are_legible_in_light_and_dark() {
+        contrast_in_both_modes(false);
+    }
+
+    #[test]
+    fn accordion_colours_are_legible_in_light_and_dark() {
+        contrast_in_both_modes(true);
+    }
+
     fn calc() -> Vec<Menu> {
         vec![
             Menu {
