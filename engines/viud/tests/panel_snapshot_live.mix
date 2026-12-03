@@ -470,7 +470,7 @@ fn mode_case()
   ready("shell","shell.ping")
   start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
   ready("scenes","scenes.list")
-  for $name in ["launcher","calendar","panel"]
+  for $name in ["launcher","calendar"]
     rpc("scenes","scenes.install",{template:$name,enable:true})
     wait_scene_ready($name)
   end

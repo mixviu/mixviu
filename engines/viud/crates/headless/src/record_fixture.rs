@@ -28,7 +28,13 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
             (0.0, 0.0),
             false,
         );
-        assert!(corners.press_with_contact(0x110, vec![], false, true));
+        let outward = match edge.trim() {
+            "left" => (-3.0, -3.0),
+            "bottom" => (-3.0, 3.0),
+            _ => (3.0, 3.0),
+        };
+        corners.sample(&output.name(), (f64::from(size.w), f64::from(size.h)), point, outward, false);
+        assert!(corners.press(0x110, vec![], false));
         assert!(corners.release(0x110));
     }
     if let Ok(width) =
