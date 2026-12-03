@@ -796,7 +796,11 @@ fn project_surface(
             window_width,
             window_height,
             pid: window_row.then(|| record.pid()).flatten(),
-            workspace: if record.on_all_workspaces() { 0 } else { record.workspace().unwrap_or(0) },
+            workspace: if record.on_all_workspaces() {
+                0
+            } else {
+                record.workspace().unwrap_or(0)
+            },
         },
     }
 }

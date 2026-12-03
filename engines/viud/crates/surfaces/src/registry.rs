@@ -112,8 +112,12 @@ impl<H> SurfaceRecord<H> {
     /// first map, and null again once unmapped (a withdrawn window is on no
     /// workspace even though the record keeps its last stamp).
     pub fn workspace_leaf(&self) -> Option<u32> {
-        self.workspace
-            .filter(|workspace| self.mapped && self.role.managed_toplevel() && *workspace >= 1 && !self.on_all_workspaces)
+        self.workspace.filter(|workspace| {
+            self.mapped
+                && self.role.managed_toplevel()
+                && *workspace >= 1
+                && !self.on_all_workspaces
+        })
     }
 
     /// Whether this record is a `windows.*` row: a mapped managed toplevel

@@ -109,7 +109,8 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.place"
         | "comp.window.stats.reset"
         | "comp.workspace.switch"
-        | "comp.window.on_all_workspaces" | "comp.window.send_to_workspace"
+        | "comp.window.on_all_workspaces"
+        | "comp.window.send_to_workspace"
         | "comp.workspaces.set_count"
         | "comp.workspace.rename" => Window,
         _ => return None,

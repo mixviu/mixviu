@@ -332,7 +332,11 @@ mod tests {
         assert_eq!(desktop_request_target(0, 4), Some(0));
         assert_eq!(desktop_request_target(3, 4), Some(3));
         assert_eq!(desktop_request_target(4, 4), None, "past the count");
-        assert_eq!(desktop_request_target(u32::MAX, 4), Some(u32::MAX), "sticky");
+        assert_eq!(
+            desktop_request_target(u32::MAX, 4),
+            Some(u32::MAX),
+            "sticky"
+        );
         assert_eq!(
             desktop_request_target(u32::MAX, u32::MAX),
             Some(u32::MAX),

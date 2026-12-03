@@ -138,7 +138,9 @@ pub fn stamp_workspace_at_map<H: Clone + Eq + Hash>(
 /// override-redirect X11 window) has one; everything else is on every
 /// workspace. An unstamped carrier is on none.
 pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    !record.role().carries_workspace() || record.on_all_workspaces() || record.workspace() == Some(current)
+    !record.role().carries_workspace()
+        || record.on_all_workspaces()
+        || record.workspace() == Some(current)
 }
 
 /// The suppression decision: a surface off the current workspace gets no
@@ -217,8 +219,8 @@ pub fn switch_allowed_for<H>(record: &SurfaceRecord<H>, gates: SwitchGates) -> O
         && record.role().managed_toplevel()
         && gates.input_presentable
         && !record.on_all_workspaces())
-        .then_some(record.workspace())
-        .flatten()
+    .then_some(record.workspace())
+    .flatten()
 }
 
 impl WorkspaceState {
