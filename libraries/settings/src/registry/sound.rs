@@ -20,7 +20,12 @@ pub(super) const KEYS: &[K] = &[
     live("sound.input.mute", "bool"),
     K::new("sound.output.amplify", Bool, D::Bool(true)).on(PAGE, &[System]),
     K::new("sound.input.amplify", Bool, D::Bool(false)).on(PAGE, &[System]),
-    K::new("sound.preferred_output", Str(Grammar::DirName, 256), D::Null).on(PAGE, &[System]),
+    K::new(
+        "sound.preferred_output",
+        Str(Grammar::DirName, 256),
+        D::Null,
+    )
+    .on(PAGE, &[System]),
     K::new("sound.test_enabled", Bool, D::Bool(true)).on(PAGE, &[System]),
     K::new("sound.alerts_enabled", Bool, D::Bool(true)).on(PAGE, &[System]),
     K::new("sound.test_sound", Enum(&["chime"]), D::Text("chime")).on(PAGE, &[System]),

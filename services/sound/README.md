@@ -23,4 +23,4 @@ licences. Regenerate with `mix services/sound/generate.mix`; no playback.
 
 Install the rendered sound@ unit and include it in the desk session target,
 using the same session environment as notifyd. This PR does not enable units
-or change a desk. See the worktree's uncommitted last.md for provisioning.
+or change a desk. Confirm the edge tools before enabling the unit.

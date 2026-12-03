@@ -5,7 +5,7 @@ print($r)
 print(run_argv(["git","diff"]))
 print(run_argv(["git","checkout","--","libraries/settings"]))
 if not $r.ok then exit($r.exit_code) end
-for $argv in [["cargo","test","--locked","-p","settings","--test","sound","--test","registry"],["cargo","clippy","--locked","-p","settings","--all-targets"],["cargo","test","--locked","-p","lib-viu","--test","app_mix"]]
+for $argv in [["cargo","test","--locked","-p","settings","--lib","--test","sound","--test","registry"],["cargo","clippy","--locked","-p","settings","--all-targets"],["cargo","test","--locked","-p","lib-viu","--test","app_mix"]]
   $r=run_argv($argv,{timeout:1200,max_output:16000000})
   print($r)
   if not $r.ok then exit($r.exit_code) end

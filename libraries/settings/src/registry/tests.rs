@@ -339,7 +339,7 @@ fn the_counts_match_the_design() {
     assert_eq!(desktop.len(), 171);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
     assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 156);
-    assert_eq!(keys().len(), 210);
+    assert_eq!(keys().len(), 214);
 }
 
 #[test]
