@@ -23,6 +23,23 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
     }
     let mode = std::fs::read_to_string(std::path::Path::new(&root).join("record-input"))
         .unwrap_or_default();
+    if let Some(args) = mode.strip_prefix("device-motion:") {
+        if PREVIOUS.with_borrow(|last| *last == mode) {
+            return;
+        }
+        let coords: Vec<f64> = args.split(':').map(|v| v.parse().unwrap()).collect();
+        let size = output.current_mode().unwrap().size;
+        let event = seat::inject::Abs {
+            time: world::seat::event_time_ms(),
+            nx: coords[0] / f64::from(size.w),
+            ny: coords[1] / f64::from(size.h),
+        };
+        seat::delegate::main::delegate_main::process_input_event::<seat::inject::Injected>(
+            state, &smithay::backend::input::InputEvent::PointerMotionAbsolute { event },
+        );
+        PREVIOUS.with_borrow_mut(|last| *last = mode);
+        return;
+    }
     if mode == "fractional-park" {
         if PREVIOUS.with_borrow(|last| *last == mode) {
             return;

@@ -21,6 +21,8 @@ mod window_motion;
 mod window_motion_retention;
 #[path = "support/window_motion_review.rs"]
 mod window_motion_review;
+#[path = "support/pointer_focus.rs"]
+mod pointer_focus;
 
 use pattern::{COLOURS, Pattern};
 use serde_json::{Value, json};

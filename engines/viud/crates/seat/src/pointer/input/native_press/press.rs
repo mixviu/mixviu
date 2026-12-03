@@ -226,13 +226,13 @@ pub fn apply_focus_with_raise(
 
             // A fullscreen window must stay above its peers even when another
             // window (outside its bounds) is raised.
-            let fullscreen = _loop
+            let fullscreen = raise.then(|| _loop
                 .inner
                 .space_state()
                 .state
                 .elements()
                 .find(|w| w.is_fullscreen() && *w != window)
-                .cloned();
+                .cloned()).flatten();
             if let Some(fullscreen) = fullscreen {
                 _loop
                     .inner

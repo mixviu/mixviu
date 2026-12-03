@@ -322,7 +322,7 @@ fn spawn_options(options: Options<'_>) -> Process {
     let log = root.join("viud.log");
     let stderr = fs::File::create(&log).unwrap();
     let mut command = Command::new(binary);
-    if label.starts_with("record-privacy-") || label.starts_with("fractional-") {
+    if label.starts_with("record-privacy-") || label.starts_with("fractional-") || label.starts_with("pointer-focus-") {
         command.env(paths::env::test::TEST_RECORD_FIXTURE, &root);
     }
     if label == "cold-record" {
