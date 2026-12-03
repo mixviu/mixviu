@@ -429,7 +429,12 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
     use crate::state::CoordinateTrait as _;
     let point = lp.inner.pointer_mut().motion;
     let screen = lp.size_ctx_all().screen_size_physical;
-    sample(lp, button_position(Point::from((point.x, point.y)), screen), screen, (0.0, 0.0));
+    sample(
+        lp,
+        button_position(Point::from((point.x, point.y)), screen),
+        screen,
+        (0.0, 0.0),
+    );
     if !pressed {
         let Some((claim, corner)) = lp.inner.comp.corners.panel_presses.remove(&button) else {
             return false;
