@@ -412,6 +412,10 @@ fn panel_claim(lp: &Loop, output: &str, corner: Corner) -> Option<PanelClaim> {
 /// Early ownership is compositor authority, bound to a live panel incarnation.
 /// Every owned release is consumed even after departure, disconnect or lock;
 /// losing the claim cancels the action, never the ownership of the release.
+fn button_position(point: Point<f64, Physical>, _screen: (f64, f64)) -> Point<f64, Physical> {
+    point
+}
+
 pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
     if !PANEL_INPUT.load(std::sync::atomic::Ordering::Acquire) {
         return false;
@@ -419,7 +423,7 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
     use crate::state::CoordinateTrait as _;
     let point = lp.inner.pointer_mut().motion;
     let screen = lp.size_ctx_all().screen_size_physical;
-    sample(lp, Point::from((point.x, point.y)), screen, (0.0, 0.0));
+    sample(lp, button_position(Point::from((point.x, point.y)), screen), screen, (0.0, 0.0));
     if !pressed {
         let Some((claim, corner)) = lp.inner.comp.corners.panel_presses.remove(&button) else {
             return false;
@@ -554,6 +558,35 @@ fn cursor_output(lp: &Loop) -> Option<(String, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn boundary_button_resample_keeps_all_four_corner_clicks() {
+        for (boundary, inside, corner) in [
+            ((0.0, 0.0), (0.0, 0.0), Corner::TopLeft),
+            ((1000.0, 0.0), (999.0, 0.0), Corner::TopRight),
+            ((0.0, 800.0), (0.0, 799.0), Corner::BottomLeft),
+            ((1000.0, 800.0), (999.0, 799.0), Corner::BottomRight),
+        ] {
+            for modifiers in [Vec::new(), vec!["shift"]] {
+                let mut corners = Corners::default();
+                // Relative motion samples inside the half-open output but leaves
+                // the hardware accumulator on its inclusive extent.
+                corners.sample("test", SIZE, inside, (0.0, 0.0), false);
+                let point = button_position(Point::from(boundary), SIZE);
+                corners.sample("test", SIZE, (point.x, point.y), (0.0, 0.0), false);
+                assert_eq!(corners.contact(), Some(corner), "{boundary:?}");
+                assert!(corners.press_with_contact(0x110, modifiers.clone(), false, true));
+                // The release re-samples the same stationary accumulator too.
+                corners.sample("test", SIZE, (point.x, point.y), (0.0, 0.0), false);
+                assert!(corners.release(0x110));
+                assert!(corners.take_topics().iter().any(|topic| matches!(
+                    topic,
+                    CornerTopic::ClickedV2 { corner: actual, modifiers: actual_modifiers, .. }
+                        if *actual == corner && *actual_modifiers == modifiers
+                )));
+            }
+        }
+    }
+
     #[test]
     fn panel_authority_owns_a_fast_click_before_dwell_and_its_release() {
         let mut corners = Corners::default();
