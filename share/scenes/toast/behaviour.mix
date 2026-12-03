@@ -2,7 +2,7 @@
 -- The toast: notifyd's notifications in the top right corner, on the host's
 -- toast seat (shell.toast.show/hide), which never takes keyboard focus and
 -- never competes with a dialog. A question (a notification with buttons)
--- stays until it has an outcome; the oldest open question shows first, with
+-- or critical notice stays until it has an outcome; the oldest shows first, with
 -- "+N more" for the rest. A passive notification shows for FLASH_S seconds,
 -- then the toast hides (it stays on the Notifications page).
 -- A button answers through notify.action; × dismisses a question
@@ -14,7 +14,7 @@ $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
 -- flash: the passive notification on show and when it hides (time()).
 $state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
-  flash: nil}
+  flash: nil, persistent: false}
 
 fn schedule()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -30,10 +30,14 @@ fn schedule()
   end
 end
 
--- What to show from the open list: the oldest question, else the passive
+fn persistent($note)
+  return len($note.actions ?? []) > 0 or $note.urgency == "critical"
+end
+
+-- What to show from the open list: the oldest question or critical notice, else the passive
 -- notification still within its flash. {note, more} or nil.
 fn pick($open, $flash, $now)
-  $questions = filter($open, fn($n) = len($n.actions ?? []) > 0)
+  $questions = filter($open, fn($n) = persistent($n))
   if len($questions) > 0 then return {note: $questions[0], more: len($questions) - 1} end
   if $flash != nil and $flash.until > $now then
     for each $n in $open
@@ -166,6 +170,7 @@ fn refresh()
   if $shown.ok then
     $state.shown_id = $model.id
     $state.actions = $choice.note.actions ?? []
+    $state.persistent = persistent($choice.note)
     $state.visible = true
   else
     -- Not on screen: no button may answer it. The next event retries.
@@ -204,7 +209,7 @@ end
 -- A new passive notification flashes; the hide is a local timer task.
 on notification.created
   $a = $r.event_args($event)
-  if type($a.id) == "number" and len($a.actions ?? []) == 0 then
+  if type($a.id) == "number" and not persistent($a) then
     $state.flash = {id: $a.id, until: time() + $FLASH_S}
     task_start("toast.flash_end", json_encode({id: $a.id}))
   end
@@ -252,7 +257,7 @@ end
 
 on toast.dismiss async
   if $state.shown_id < 1 then $r.respond($r.failure("not_shown", "no notification is showing")); return end
-  if len($state.actions) > 0 then
+  if $state.persistent then
     $out = $r.call($NOTIFY, "notify.dismiss", {id: $state.shown_id})
     schedule()
     $r.respond($out)
