@@ -500,6 +500,8 @@ pub enum KeySpec {
 /// One `comp.input.*` operation, parsed and bounded on the worker.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputOp {
+    /// Leave the agent pointer's surface and hide its arrow; preserve keyboard state.
+    PointerOff,
     OnSeat {
         seat: SeatKind,
         op: Box<InputOp>,
@@ -536,6 +538,21 @@ pub enum InputOp {
     ReleaseAll,
 }
 
+/// Closed wire contract for pointer-only agent cleanup.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PointerOffArgs {
+    #[serde(default)]
+    pub seat: AgentPointerSeat,
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPointerSeat {
+    #[default]
+    Agent,
+}
+
 impl InputOp {
     /// The most seat events this op can inject. `release_all` releases what
     /// is held, which earlier (capped) commands bounded.
@@ -545,7 +562,10 @@ impl InputOp {
             Self::Targeted { op, .. } => {
                 op.event_bound() + usize::from(matches!(op.as_ref(), Self::PointerButton { .. }))
             }
-            Self::PointerMove { .. } | Self::PointerScroll { .. } | Self::ReleaseAll => 1,
+            Self::PointerOff
+            | Self::PointerMove { .. }
+            | Self::PointerScroll { .. }
+            | Self::ReleaseAll => 1,
             Self::PointerButton { .. } => 2,
             Self::Key { modifiers, .. } => 2 * (modifiers.len() + 2),
             Self::Text(text) => 4 * text.chars().count(),
@@ -1542,6 +1562,11 @@ fn parse_seated_input_op(
     args: &Value,
     seat: SeatKind,
 ) -> Result<InputOp, ControlReply> {
+    // This shared path also validates inherited sequence seats before the
+    // sequence is admitted or any of its earlier steps can run.
+    if command_name == "comp.input.pointer.off" && seat != SeatKind::Agent {
+        return Err(invalid_argument("seat", "string", "agent"));
+    }
     let op = parse_input_payload(command_name, args)?;
     if !matches!(command_name, "comp.input.key" | "comp.input.pointer.button") {
         return Ok(op);
@@ -1591,6 +1616,10 @@ fn parse_seated_input_op(
 fn parse_input_payload(command_name: &str, args: &Value) -> Result<InputOp, ControlReply> {
     let empty = serde_json::Map::new();
     match command_name {
+        "comp.input.pointer.off" => {
+            args_object(args, &empty, &[])?;
+            Ok(InputOp::PointerOff)
+        }
         "comp.input.pointer.move" => {
             const ALLOWED: &[&str] = &[
                 "output",

@@ -50,7 +50,10 @@ assert_equal($view.next_focus(nil,true),"equals")
 assert_equal($view.next_focus(nil,false),"clear")
 assert_equal($view.next_focus("equals",false),"clear")
 assert_equal($view.next_focus("clear",true),"equals")
-$presentation={calc:$c.fresh(),appearance:{scheme:"studio",mode:"dark"},pressed:nil,focus:nil,closed:false}
+$presentation={calc:$c.fresh(),appearance:{scheme:"studio",mode:"dark"},mode:nil,pressed:nil,focus:nil,closed:false}
+assert_equal($view.render($presentation).local_mode,nil)
+$presentation.mode="light"
+assert_equal($view.render($presentation).local_mode,"light")
 assert_equal($view.render($presentation).clear_label,"AC")
 $presentation.calc=press_keys(["0",".","1","+","0",".","2","+"])
 assert_equal($view.render($presentation).pending,"0.3 +")

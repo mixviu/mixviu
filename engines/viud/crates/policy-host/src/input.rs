@@ -153,7 +153,22 @@ pub fn clear_agent(lp: &mut Loop) {
         lp.state
             .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
     }
-    if let Some(pointer) = agent.get_pointer() {
+    pointer_off(lp);
+    lp.inner.comp.injection.agent = Default::default();
+}
+
+/// Release only the agent pointer. Keyboard focus, keys and run ownership survive.
+pub fn pointer_off(lp: &mut Loop) {
+    // Popup grabs need protocol dismissal before removing their pointer and
+    // keyboard halves. Agent-seat DnD is refused by can_start_drag.
+    dismiss_agent_popups(lp);
+    let time = now_ms(lp);
+    if let Some(pointer) = agent_pointer(lp)
+        && (lp.inner.comp.injection.agent_pointer.is_some()
+            || pointer.current_focus().is_some()
+            || !pointer.current_pressed().is_empty()
+            || pointer.is_grabbed())
+    {
         pointer.unset_grab_without_focus_restore(&mut lp.state, SERIAL_COUNTER.next_serial(), time);
         for button in pointer.current_pressed() {
             pointer.button(
@@ -179,11 +194,26 @@ pub fn clear_agent(lp: &mut Loop) {
         pointer.frame(&mut lp.state);
     }
     let injection = &mut lp.inner.comp.injection;
-    injection.agent = Default::default();
+    injection.agent.take_kind(false);
+    injection.agent_pointer_input_at = None;
     // A drawn agent arrow goes with it.
     if injection.agent_pointer.take().is_some() {
         lp.state
             .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
+    }
+}
+
+/// No deadline while a press or any (including implicit or popup) grab is active.
+pub fn pointer_idle_deadline(lp: &Loop) -> Option<std::time::Instant> {
+    let injection = &lp.inner.comp.injection;
+    injection.agent_pointer?;
+    let pointer = agent_pointer(lp)?;
+    injection.agent_pointer_deadline(!pointer.current_pressed().is_empty(), pointer.is_grabbed())
+}
+
+pub fn expire_agent_pointer(lp: &mut Loop) {
+    if pointer_idle_deadline(lp).is_some_and(|deadline| deadline <= std::time::Instant::now()) {
+        pointer_off(lp);
     }
 }
 
@@ -195,6 +225,22 @@ fn payload(
     op: &InputOp,
     target_window: Option<(u64, u64)>,
 ) -> ControlReply {
+    if matches!(op, InputOp::PointerOff) {
+        if seat != SeatKind::Agent {
+            return ControlReply::refused("seat_unavailable", json!({"reason":"agent_only"}));
+        }
+        let injected_at_us = world::comp::injection::monotonic_us();
+        pointer_off(lp);
+        let input_seq = lp.inner.comp.injection.next_seq();
+        return ControlReply::Body(json!({
+            "input_seq": input_seq,
+            "injected_at_us": injected_at_us,
+            "pointer": null,
+            "target": null,
+            "targeted": null,
+            "completed_events": 0,
+        }));
+    }
     // The headless human seat cannot accept synthetic device
     // input. Refuse before targeting/focus or any device handler; cleanup is
     // still safe and must remain available.
@@ -222,6 +268,22 @@ fn payload(
             return reply;
         }
         let facts = agent_seat_facts(lp);
+        // Off is authoritative even if the seat retains a focus record.
+        // A held button prevents idle-off; explicit off releases all holds.
+        // Thus a release refused here cannot strand a held button.
+        if target_window.is_none()
+            && !facts.session_lock
+            && lp.inner.comp.injection.agent_pointer.is_none()
+            && matches!(
+                op,
+                InputOp::PointerButton { .. } | InputOp::PointerScroll { .. }
+            )
+        {
+            return ControlReply::refused(
+                "no_pointer_target",
+                json!({"message":"agent pointer is off; send a pointer move or a targeted call with window and x/y first"}),
+            );
+        }
         if let Err(reply) = agent_preflight(op, &facts) {
             return reply;
         }
@@ -250,6 +312,7 @@ fn payload(
     let mut key_result: (Option<&'static str>, usize, Option<(u64, u64)>) = (None, 0, None);
     let mut button_delivery = None;
     let keyboard = match op {
+        InputOp::PointerOff => unreachable!("cleanup handled before preflight"),
         InputOp::OnSeat { .. } => return input(lp, op),
         InputOp::Targeted {
             id,
@@ -402,6 +465,16 @@ fn payload(
             false
         }
     };
+    if seat == SeatKind::Agent
+        && matches!(
+            op,
+            InputOp::PointerMove { .. }
+                | InputOp::PointerButton { .. }
+                | InputOp::PointerScroll { .. }
+        )
+    {
+        lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
+    }
     let input_seq = lp.inner.comp.injection.next_seq();
     let target = if keyboard {
         key_result.2
@@ -971,6 +1044,7 @@ fn agent_motion(
     time: u32,
 ) {
     lp.inner.comp.injection.agent_pointer = Some(position);
+    lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     // The agent arrow is drawn at this position (seat `pointer::draw`).
     lp.state
         .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
@@ -1482,14 +1556,19 @@ fn release_injected(lp: &mut Loop, seat: SeatKind) {
     }
     if seat == SeatKind::Agent {
         dismiss_agent_popups(lp);
+        // Both bare (both-seat) and explicitly agent-scoped release_all
+        // start a fresh idle window after giving up a long-held button.
+        lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     }
 }
 
 /// End the agent seat's popup grab and dismiss its popups.
 fn dismiss_agent_popups(lp: &mut Loop) {
-    if let Some(mut grab) = lp.state.agent_popup_grab.take() {
-        grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
-    }
+    let root = lp
+        .state
+        .agent_popup_grab
+        .take()
+        .and_then(|mut grab| grab.ungrab(smithay::desktop::PopupUngrabStrategy::All));
     let Some(agent) = lp.state.seat.agent.clone() else {
         return;
     };
@@ -1499,6 +1578,9 @@ fn dismiss_agent_popups(lp: &mut Loop) {
             .unwrap_or(false)
     {
         keyboard.unset_grab(&mut lp.state);
+        // PopupKeyboardGrab::unset does not restore focus. Match Smithay's
+        // normal popup dismissal, returning it to the parent without keys up.
+        keyboard.set_focus(&mut lp.state, root, SERIAL_COUNTER.next_serial());
     }
     if let Some(pointer) = agent.get_pointer()
         && pointer

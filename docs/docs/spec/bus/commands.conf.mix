@@ -612,7 +612,7 @@
     {name:"screenshot.crop", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"annotation::SetCrop"},
     {name:"screenshot.undo", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"screenshot.redo", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
-    {name:"screenshot.export", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
+    {name:"screenshot.export", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending", errors:["PARENT_MISSING"]},
     {name:"screenshot.save", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"screenshot.recent", owner:"screenshot", version:"0.1.1", status:"accepted", class:"query", schema:"pending"},
     {name:"screenshot.select", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
@@ -704,6 +704,8 @@
     {name:"comp.workspaces.list", owner:"viud", version:"0.2.0", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.workspaces.set_count", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.workspace.rename", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.input.pointer.off", owner:"viud", version:"0.1.0", status:"accepted", class:"input", schema:"comp_model::request::PointerOffArgs"},
+    {name:"comp.actions", owner:"viud", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
     {name:"comp.input.pointer.move", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.input.pointer.button", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.input.pointer.scroll", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
@@ -1002,9 +1004,10 @@
     "params": {
       "mode": "hidden|pinned|docked",
       "edge?": "left|right|top|bottom (default bottom)",
-      "output?": "string"
+      "output?": "string",
+      "expected_revision?": "settings revision (canonical decimal string); rejects stale managed mode intent"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.page.set": {
@@ -1038,7 +1041,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.toggle": {
@@ -1054,7 +1057,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.unpin": {
@@ -1062,7 +1065,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.dock": {
@@ -1070,7 +1073,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.show": {

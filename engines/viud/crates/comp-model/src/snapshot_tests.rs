@@ -105,6 +105,8 @@ fn fixture() -> CompSnapshot {
         foreign_id: Some("foreign-2".into()),
         generation: 4,
         window: WindowExtras {
+            wayland_surface_id: 0,
+            content_clipped: false,
             fullscreen_pending: false,
             window_x: 52.0,
             window_y: 72.0,
@@ -159,6 +161,8 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
+            wayland_surface_id: 0,
+            content_clipped: false,
             fullscreen_pending: false,
             agent_seat: false,
             opacity: 1.0,
@@ -240,6 +244,7 @@ fn fixture() -> CompSnapshot {
         session: None,
         occlusion: Default::default(),
         info: InfoSnapshot {
+            wayland_server_pid: 42,
             service: Arc::from("comp-nested"),
             version: Arc::from("0.37.0"),
             backend: "nested",

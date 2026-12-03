@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Scene contract only: standalone Mix cannot observe native layout geometry.
+$scene=json_parse(split(split(read_file(path_join(dirname(script_path()),"scene.mix")),"```mix\n")[1],"```")[0])
+if $scene["source-body"].hidden!='= $model.preview_mode == "preview"' then raise("SCENE_TEST","Preview must hide the source column") end
+if $scene.preview.hidden!='= $model.preview_mode == "source"' then raise("SCENE_TEST","Source mode must hide preview") end
+print("Ced preview visibility scene contracts PASS")

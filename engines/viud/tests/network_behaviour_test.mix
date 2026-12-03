@@ -27,7 +27,10 @@ for $handler in ["net.changed async", "net.retry async", "net.scan async", "net.
     raise("NETWORK_BEHAVIOUR_TEST", "missing internal-event guard: " .. $handler)
   end
 end
-$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-network-behaviour-test.XXXXXXXX"]))
+-- env(name, default) uses the default when unset or empty (mix builtins env).
+$tmp_base = env("TMPDIR", "/tmp")
+$tmp_base = if is_dir($tmp_base) then realpath($tmp_base) ?? "/tmp" else "/tmp" end
+$tmp = trim(run_argv_must(["mktemp", "-d", $tmp_base .. "/mix-network-behaviour-test.XXXXXXXX"]))
 $bus = nil
 $env = nil
 $shell_pid = nil
@@ -440,5 +443,10 @@ finally
   stop_pid($scenes_pid)
   stop_pid($shell_pid)
   if $bus != nil then $pb.stop($bus) end
-  remove_dir($tmp)
+  -- Test-local diagnostic switch; not part of the MIX_* environment contract.
+  if env("NETWORK_BEHAVIOUR_KEEP_TMP") == "1" then
+    print("network behaviour fixtures: " .. $tmp)
+  else
+    remove_dir($tmp)
+  end
 end

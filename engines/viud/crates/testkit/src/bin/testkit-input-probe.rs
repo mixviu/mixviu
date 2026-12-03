@@ -766,6 +766,7 @@ impl Dispatch<wl_pointer::WlPointer, u32> for Probe {
                 format!("motion {surface_x} {surface_y}")
             }
             wl_pointer::Event::Leave { .. } => "leave".into(),
+            wl_pointer::Event::Axis { axis, value, .. } => format!("axis {axis:?} {value}"),
             wl_pointer::Event::Button {
                 button,
                 state: pressed,

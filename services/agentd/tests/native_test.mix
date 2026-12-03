@@ -1,0 +1,292 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- native_test: agentd's native drivers (claude stream-JSON, codex
+-- app-server) over a real Bus, against fake native peers
+-- (fixtures/fake_claude_agent.mix, fixtures/fake_codex_agent.mix).
+-- - A private noded broker, the real notifyd, a topic listener and agentd.
+-- - Per driver: ready, a turn's text and stop reason, the mixos MCP entry
+--   reaching the native config, a permission answered over the Bus, cancel,
+--   close and resume onto the same native session. Plus: claude's thinking
+--   and tool calls; codex's streamed text not repeated by its completed
+--   item, and a failed turn.
+-- Run from the checkout root: mix services/agentd/tests/native_test.mix
+
+$pb = require("../../../tests/lib/private_bus.mix")
+$here = dirname(realpath($0))
+$agentd = realpath($here .. "/../scripts/agentd.mix")
+$notifyd = realpath($here .. "/../../notifyd/scripts/notifyd.mix")
+$listener = realpath($here .. "/fixtures/agent_listener.mix")
+$fake_claude = realpath($here .. "/fixtures/fake_claude_agent.mix")
+$fake_codex = realpath($here .. "/fixtures/fake_codex_agent.mix")
+$mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
+$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$tmp = env("TMPDIR", "/tmp") .. "/agentd-native-test." .. uuid()
+$results = []
+$pids = []
+
+fn check($name, $ok)
+  push($results, {name: $name, ok: $ok})
+  print((if $ok then "PASS " else "FAIL " end) .. $name)
+end
+
+fn decode($v)
+  if type($v) == "string" then
+    try
+      return json_parse($v)
+    catch $m
+    end
+  end
+  return $v
+end
+
+fn agent($command, $body)
+  $b = json_encode($body)
+  send agent $command body=$b timeout=10
+  return {rc: $rc, v: decode($result)}
+end
+
+fn events()
+  if not is_file($tmp .. "/events") then return [] end
+  return filter(split(read_file($tmp .. "/events"), "\n"), fn($l) = $l != "")
+end
+
+fn saw($prefix, $part)
+  for $i = 1 to 100
+    for each $l in events()
+      if starts_with($l, $prefix) and contains($l, $part) then return true end
+    end
+    sleep(0.1)
+  end
+  return false
+end
+
+fn count_lines($part) return len(filter(events(), fn($l) = contains($l, $part))) end
+
+fn citizen($script, $name, $env, $log)
+  return spawn([$mix, "--serve", $script, "--name", $name],
+    {detach: true, env: $env, stdout: {file: $tmp .. "/" .. $log, append: true}, stderr: "stdout"})
+end
+
+-- Wait for the session's next permission line, then answer it.
+fn answer_permission($s, $option)
+  $req = nil
+  for $i = 1 to 100
+    for each $l in events()
+      if starts_with($l, "permission " .. $s .. " ") then $req = split($l, " ")[2] end
+    end
+    if $req != nil then break end
+    sleep(0.1)
+  end
+  if $req == nil then return false end
+  return agent("agent.permission.respond", {session: $s, request: $req, option: $option}).rc == 0
+end
+
+fn exercise($name, $allow)
+  $u = fn($s) = "updated " .. $s .. " "
+  $n = agent("agent.session.new", {agent: $name, cwd: $tmp .. "/ws"})
+  $s = $n.v.session
+  check($name .. ": session starts", $n.rc == 0 and type($s) == "string")
+  check($name .. ": the session becomes ready", saw($u($s), " ready "))
+  sleep(0.5)
+  $set_errors = filter(agent("agent.session.read", {session: $s, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "set")
+  check($name .. ": the configured mode is applied without error", len($set_errors) == 0)
+  agent("agent.session.prompt", {session: $s, content: "hello"})
+  check($name .. ": text streams back", saw($u($s), "agent_message_chunk echo:hello"))
+  check($name .. ": the turn ends with end_turn", saw($u($s), "stop end_turn"))
+  check($name .. ": thinking arrives as a thought", saw($u($s), "agent_thought_chunk"))
+  agent("agent.session.prompt", {session: $s, content: "MCP"})
+  check($name .. ": the mixos MCP entry reaches the native config with this session", saw($u($s), "agent_message_chunk mcp:mixos:" .. $s))
+  saw($u($s), "stop end_turn")
+  sleep(0.3)
+  agent("agent.session.prompt", {session: $s, content: "PERMISSION"})
+  check($name .. ": a permission request reaches the Bus", answer_permission($s, $allow))
+  check($name .. ": and the answer reaches the native agent", saw($u($s), "agent_message_chunk perm:" .. (if $name == "claude" then "allow" else "accept" end)))
+  sleep(0.3)
+  agent("agent.session.prompt", {session: $s, content: "SLOW"})
+  sleep(0.5)
+  $c = agent("agent.session.cancel", {session: $s})
+  check($name .. ": cancel is accepted", $c.rc == 0)
+  check($name .. ": the turn ends cancelled", saw($u($s), "stop cancelled"))
+  return $s
+end
+
+-- Pure driver checks.
+$dcx = require("../scripts/lib/driver_codex.mix")
+$st0 = $dcx.argv({argv: ["codex"]}, nil).state
+$e = $dcx.egress($st0, {jsonrpc: "2.0", id: 7, method: "session/new", params: {cwd: "/w", mcpServers: [{name: "web", type: "http", url: "http://192.0.2.1/"}]}})
+check("codex: an http MCP server is refused, not dropped", len($e.lines) == 0 and len($e.inject) == 1 and contains(to_string($e.inject[0].error.message), "web"))
+$dcl = require("../scripts/lib/driver_claude.mix")
+check("claude: the CLI is told to ask the host for permissions", contains($dcl.argv({argv: ["claude"]}, nil).argv, "--permission-prompt-tool"))
+
+$bus = nil
+mkdir($tmp .. "/ws", {parents: true})
+try
+  $bus = $pb.start({dir: $tmp .. "/bus", name: "agentd-native-test", noded: $noded})
+  $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/notify.json"})
+  $conf = {max_live: 4, agents: {
+    claude: {driver: "claude", argv: [$mix, $fake_claude], mode: "acceptEdits", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
+    codex: {driver: "codex", argv: [$mix, $fake_codex], mode: "read-only", roots: [$tmp .. "/ws"], permission_timeout_s: 20},
+    claudebroken: {driver: "claude", argv: [$mix, $fake_claude, "mcp-broken"], roots: [$tmp .. "/ws"]},
+    codexbroken: {driver: "codex", argv: [$mix, $fake_codex, "mcp-broken"], roots: [$tmp .. "/ws"]}}}
+  write_file($tmp .. "/agent.conf.mix", data_encode($conf))
+  push($pids, citizen($listener, "agentlisten", merge($env, {AGENT_EVENTS: $tmp .. "/events"}), "listener.log"))
+  push($pids, citizen($notifyd, "notify", $env, "notifyd.log"))
+  $agentd_env = merge($env, {MIX_AGENTD_CONF: $tmp .. "/agent.conf.mix",
+    MIX_AGENTD_MCP_EXE: "/bin/true", MIX_AGENTD_DB: $tmp .. "/state/sessions.db"})
+  push($pids, citizen($agentd, "agent", $agentd_env, "agentd.log"))
+  $up = false
+  for $i = 1 to 80
+    if agent("agent.agents", {}).rc == 0 then
+      $up = true
+      break
+    end
+    sleep(0.25)
+  end
+  check("agentd answers agent.agents", $up)
+  sleep(3)
+  $ag = agent("agent.agents", {}).v.agents
+  check("agents list their driver", len(filter($ag, fn($x) = $x.driver == "claude" or $x.driver == "codex")) == 4)
+
+  -- claude
+  $sc = exercise("claude", "allow")
+  agent("agent.session.prompt", {session: $sc, content: "TOOL"})
+  check("claude: a tool_use becomes a tool_call", saw("updated " .. $sc .. " ", " tool_call "))
+  check("claude: its tool_result becomes a completed update", saw("updated " .. $sc .. " ", "agent_message_chunk tool:done"))
+  $tools = filter(agent("agent.session.read", {session: $sc, since: 0}).v.events, fn($e) = $e.kind == "tool_call" or $e.kind == "tool_call_update")
+  check("claude: the tool call carries kind read and a completed result",
+    any($tools, fn($e) = $e.kind == "tool_call" and $e.update.kind == "read") and any($tools, fn($e) = $e.kind == "tool_call_update" and $e.update.status == "completed"))
+  -- A refused mode is an error, and the old mode stays in force.
+  $rej = agent("agent.session.set", {session: $sc, mode: "REJECT"})
+  sleep(0.5)
+  $set_err = filter(agent("agent.session.read", {session: $sc, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "set")
+  check("claude: a mode the CLI refuses is an error, not a success", $rej.rc == 0 and len($set_err) == 1)
+  agent("agent.session.prompt", {session: $sc, content: "MODE"})
+  check("claude: and the configured mode stays in force", saw("updated " .. $sc .. " ", "agent_message_chunk mode:acceptEdits"))
+  sleep(0.3)
+  agent("agent.session.set", {session: $sc, mode: "plan"})
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sc, content: "MODE"})
+  check("claude: an accepted mode takes effect", saw("updated " .. $sc .. " ", "agent_message_chunk mode:plan"))
+  sleep(0.3)
+  -- An API failure reported as subtype success is still a failure.
+  $stops_before = count_lines("updated " .. $sc .. " ")
+  agent("agent.session.prompt", {session: $sc, content: "APIERR"})
+  sleep(1)
+  $perr = filter(agent("agent.session.read", {session: $sc, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "prompt")
+  check("claude: an is_error result is an error event with its message", len($perr) == 1 and contains(json_encode($perr[0].error), "401"))
+  agent("agent.session.prompt", {session: $sc, content: "SID"})
+  saw("updated " .. $sc .. " ", "agent_message_chunk sid:")
+  $first_sid = ""
+  for each $l in events()
+    if starts_with($l, "updated " .. $sc .. " ") and contains($l, "agent_message_chunk sid:") then $first_sid = after($l, "sid:") end
+  end
+  check("claude: a new session runs with --session-id", $first_sid != "" and not contains($first_sid, "resumed"))
+  agent("agent.session.close", {session: $sc})
+  check("claude: close ends the session", saw("ended " .. $sc, ""))
+  $res = agent("agent.session.resume", {session: $sc})
+  check("claude: resume is accepted", $res.rc == 0)
+  check("claude: and comes back via resume", saw("updated " .. $sc .. " ", " resumed "))
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sc, content: "SID"})
+  check("claude: the resumed agent runs with --resume on the same session", saw("updated " .. $sc .. " ", "sid:" .. $first_sid .. ":resumed"))
+
+  -- A session whose MCP servers failed to start (reported inside a success)
+  -- never becomes ready, and a prompt queued behind it never runs.
+  $nb = agent("agent.session.new", {agent: "claudebroken", cwd: $tmp .. "/ws"})
+  agent("agent.session.prompt", {session: $nb.v.session, content: "hello"})
+  check("claude: per-server MCP failures end the session", saw("ended " .. $nb.v.session, ""))
+  $nb_err = filter(agent("agent.session.read", {session: $nb.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
+  check("claude: with an error naming the server", len($nb_err) == 1 and contains(json_encode($nb_err[0].error), "mixos"))
+  sleep(0.5)
+  check("claude: and it never became ready or ran its prompt",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $nb.v.session .. " ") and (contains($l, " ready ") or contains($l, "echo:")))) == 0)
+
+  -- codex
+  $sx = exercise("codex", "accept")
+  check("codex: streamed text is not repeated by its completed item",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $sx .. " ") and contains($l, " agent_message_chunk echo:hello"))) == 1)
+  agent("agent.session.prompt", {session: $sx, content: "THREAD"})
+  saw("updated " .. $sx .. " ", "agent_message_chunk thread:")
+  $thread = ""
+  for each $l in events()
+    if starts_with($l, "updated " .. $sx .. " ") and contains($l, "thread:") then $thread = before(after($l, "thread:"), ":") end
+  end
+  check("codex: a new session starts a thread", starts_with($thread, "th-"))
+  sleep(0.3)
+  -- The sandbox follows the mode on every turn, not just at thread start.
+  agent("agent.session.prompt", {session: $sx, content: "SANDBOX"})
+  check("codex: the configured read-only mode sandboxes the turn", saw("updated " .. $sx .. " ", "sandbox:readOnly:on-request"))
+  sleep(0.3)
+  agent("agent.session.set", {session: $sx, mode: "full-access"})
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sx, content: "SANDBOX"})
+  check("codex: a later mode changes the sandbox too", saw("updated " .. $sx .. " ", "sandbox:dangerFullAccess:never"))
+  sleep(0.3)
+  agent("agent.session.set", {session: $sx, mode: "read-only"})
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sx, content: "SANDBOX"})
+  $back = false
+  for $i = 1 to 100
+    if count_lines("sandbox:readOnly:on-request") == 2 then
+      $back = true
+      break
+    end
+    sleep(0.1)
+  end
+  check("codex: and back to read-only takes the write access away", $back)
+  sleep(0.3)
+  -- An unknown mode asked for at start is refused before any thread, and a
+  -- prompt queued behind it never runs.
+  $bad = agent("agent.session.new", {agent: "codex", cwd: $tmp .. "/ws", mode: "plan"})
+  agent("agent.session.prompt", {session: $bad.v.session, content: "SANDBOX"})
+  check("codex: an unknown requested mode ends the session", saw("ended " .. $bad.v.session, ""))
+  $bad_err = filter(agent("agent.session.read", {session: $bad.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
+  check("codex: with an error naming the mode", len($bad_err) == 1 and contains(json_encode($bad_err[0].error), "plan"))
+  sleep(0.5)
+  check("codex: and its queued prompt never ran",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $bad.v.session .. " ") and (contains($l, "sandbox:") or contains($l, " stop ")))) == 0)
+  -- A thread whose MCP servers then fail to start never becomes ready, and a
+  -- prompt queued behind it never runs.
+  $xb = agent("agent.session.new", {agent: "codexbroken", cwd: $tmp .. "/ws"})
+  agent("agent.session.prompt", {session: $xb.v.session, content: "hello"})
+  check("codex: an MCP server that fails to start ends the session", saw("ended " .. $xb.v.session, ""))
+  $xb_err = filter(agent("agent.session.read", {session: $xb.v.session, since: 0}).v.events, fn($e) = $e.kind == "error" and $e.during == "new")
+  check("codex: with an error naming the server", len($xb_err) == 1 and contains(json_encode($xb_err[0].error), "mixos"))
+  sleep(0.5)
+  check("codex: and it never became ready or ran its prompt",
+    len(filter(events(), fn($l) = starts_with($l, "updated " .. $xb.v.session .. " ") and (contains($l, " ready ") or contains($l, "echo:")))) == 0)
+  agent("agent.session.prompt", {session: $sx, content: "FAIL"})
+  check("codex: a failed turn is an error event", saw("updated " .. $sx .. " ", " error "))
+  sleep(0.3)
+  agent("agent.session.close", {session: $sx})
+  check("codex: close ends the session", saw("ended " .. $sx, ""))
+  check("codex: resume is accepted", agent("agent.session.resume", {session: $sx}).rc == 0)
+  check("codex: and comes back via resume", saw("updated " .. $sx .. " ", " resumed "))
+  sleep(0.5)
+  agent("agent.session.prompt", {session: $sx, content: "THREAD"})
+  check("codex: the resumed agent continues the same thread", saw("updated " .. $sx .. " ", "thread:" .. $thread .. ":resumed"))
+finally
+  for each $p in $pids
+    try
+      kill($p, 15)
+    catch $m
+    end
+  end
+  if $bus != nil then $pb.stop($bus) end
+end
+
+$failed = filter($results, fn($r) = not $r.ok)
+print(to_string(len($results) - len($failed)) .. "/" .. to_string(len($results)) .. " passed")
+if len($failed) > 0 then
+  print("logs in " .. $tmp)
+  for each $f in ["agentd.log", "events"]
+    if is_file($tmp .. "/" .. $f) then
+      print("--- " .. $f)
+      $l = lines(read_file($tmp .. "/" .. $f))
+      for each $x in slice($l, max(0, len($l) - 60))
+        print("  | " .. slice($x, 0, 300))
+      end
+    end
+  end
+  exit(1)
+end
+remove_dir($tmp)
