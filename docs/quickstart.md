@@ -79,13 +79,19 @@ The monitor and traffic logger are disabled for this short session.
 ```mix
 send daily daily.actions
 print($rc)
-print($result)
 send daily daily.execute body={id: "status", params: {date: "2026-12-04"}}
 print($rc)
-print($result)
 ```
 
-REPLY_PENDING
+The long action listing is omitted below with `...`. The REPL displays each
+reply automatically; `print($rc)` then shows its status code.
+
+```text
+...
+0
+{date: 2026-12-04, schema: mixviu.daily.status/1, stages: {manifest.build: {state: pending}, post.write: {state: pending}, review: {state: pending}, screencast.record: {state: pending}, script.write: {state: pending}, tts.render: {state: pending}, video.assemble: {state: pending}, visuals.render: {state: pending}}}
+0
+```
 
 `0` means the request succeeded. `actions` describes the service's interface
 as data; `execute` selects one action by its `id`. A new day's stages are
@@ -104,7 +110,10 @@ run_argv_must(["rm", "-rf", "--", $scratch])
 exit
 ```
 
-SHUTDOWN_PENDING
+```text
+true
+true
+```
 
 If a call fails, inspect the scratch `daily.log` and `noded.log` before
 cleanup. Keep these commands in one REPL so the process IDs remain available.
