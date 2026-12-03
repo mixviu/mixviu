@@ -386,8 +386,8 @@ fn native_restart()
   rpc("shell", "shell.scene.load", {source:"---\nscene: 1\nname: restart-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"top\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Restart probe'}\n```\n"})
   -- Put the old incarnation well above the fresh host's initial watermark.
   for $i = 1 to 12
-    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:440})
-    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:460})
+    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:56})
+    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:80})
   end
   mkdir($root .. "/restart-loader")
   $s = $loader.initial($root .. "/restart-loader", $repo .. "/share/scenes", "shell", "panel-snapshot-gate",
