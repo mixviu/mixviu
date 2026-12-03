@@ -43,7 +43,7 @@ else
   if length($calls.rows)!=2 or $calls.rows[0].args.desk!="deskx" or not deep_eq($IDENTITY,{desk:"deskx",vt:"3"}) then raise("POWER_TEST","configured identity") end
   if $state.notice.restart.text!="in_container" or $state.notice.restart.sent or monotonic()-$state.notice.restart.at>1 then raise("POWER_TEST","refusal notice not recorded") end
 end
-$m=$models.topbar_power({label:"Restart",icon:"",desk:$IDENTITY.desk,vt:$IDENTITY.vt,left:0,sent:false,notice:$state.notice.restart.text ?? ""})
+$m=$models.topbar_power({label:"Restart",icon:"",desk:$IDENTITY.desk,vt:$IDENTITY.vt,left:0,sent:false,notice:($state.notice.restart ?? {}).text ?? ""})
 if $m.enabled!=(env("POWER_CASE")!="missing") then raise("POWER_TEST","power model enabled") end
 if not $m.enabled and not contains($m.tip.title,"$MIX_ETC/desk.env") then raise("POWER_TEST","identity tooltip") end
 if $m.enabled and $m.label!="Power actions aren\'t available on this desk yet" then raise("POWER_TEST","container notice") end
