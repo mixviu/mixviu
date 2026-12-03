@@ -63,7 +63,7 @@ $CONFIRM_S = 5
 $NOTICE_S = 30
 
 $state = {ready: false, clock_armed: false, ticking: false, icons: {}, themed: {}, armed: nil, armed_at: 0,
-  notice: {}}
+  notice: {}, power: {available:false,reason:"unavailable"}}
 
 -- This desk's identity, written into its root by desk_identity.mix: DESK=name,
 -- VT=number. Read here, never inferred from the hostname or the foreground VT.
@@ -137,8 +137,11 @@ end
 
 fn power_model($key, $label, $icon)
   $n = notice($key)
-  return $models.topbar_power({label: $label, icon: icon_path($icon), desk: $IDENTITY.desk, vt: $IDENTITY.vt,
+  $m = $models.topbar_power({label: $label, icon: icon_path($icon), desk: $IDENTITY.desk, vt: $IDENTITY.vt,
     left: armed_left($key), sent: $n.sent, notice: $n.text})
+  $m.enabled = $state.power.available == true
+  if not $m.enabled then $m.tip.subtitle = "Power unavailable: " .. to_string($state.power.reason ?? "unavailable") end
+  return $m
 end
 
 fn build_model()
@@ -188,6 +191,8 @@ fn power_live()
 end
 
 fn power($key)
+  refresh_power()
+  if $state.power.available != true then return $r.failure("power_unavailable", to_string($state.power.reason)) end
   $now = monotonic()
   if armed_left($key) == 0 then
     $state.armed = $key
@@ -300,6 +305,11 @@ fn start_clock()
   end
 end
 
+fn refresh_power()
+  $out = $h.call("desk.power", {})
+  $state.power = $out.ok ? $out.body : {available:false,reason:$out.status}
+end
+
 -- One in-process task for the displayed time. No recovery polling.
 on clock.deadline async
   if len(keys($event.headers)) != 0 then return end
@@ -307,6 +317,7 @@ on clock.deadline async
     while true
       sleep($p.seconds_to_next_minute(time()))
       try
+        refresh_power()
         push_model()
       catch $message
         eprint("topbar clock: " .. to_string($message))
@@ -322,5 +333,6 @@ subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 $ready = $r.ready($ctx)
 if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
 $state.ready = true
+refresh_power()
 push_model()
 start_clock()

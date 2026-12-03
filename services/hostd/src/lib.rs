@@ -13,6 +13,7 @@ pub mod local;
 pub mod neigh;
 pub mod net;
 pub mod networkd;
+pub mod power;
 pub mod rate;
 pub mod receipt;
 pub mod service;

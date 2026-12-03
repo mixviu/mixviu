@@ -37,9 +37,14 @@ blake3.workspace = true
 base64.workspace = true
 curve25519-dalek.workspace = true
 futures-util.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true
 
 [build-dependencies]
 buildinfo.workspace = true

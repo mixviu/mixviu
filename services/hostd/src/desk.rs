@@ -70,8 +70,6 @@ pub async fn act(
     act_with(SYSTEMCTL, root, state, command, desk, origin).await
 }
 
-/// `act`, with the program that starts the unit named: tests pass a
-/// stand-in for `systemctl`.
 async fn act_with(
     systemctl: &str,
     root: &Path,
@@ -80,6 +78,30 @@ async fn act_with(
     desk: &str,
     origin: &Origin,
 ) -> Result<Value, Value> {
+    let unit = queue(systemctl, root, command, desk).await?;
+    let action = if command == RESTART {
+        "restart"
+    } else {
+        "stop"
+    };
+    let mut receipt = Receipt::new(
+        command,
+        origin,
+        json!({"desk": desk, "action": action, "unit": unit}),
+    );
+    receipt.outcome = Outcome::Applied;
+    receipt
+        .save(state)
+        .map_err(|e| json!({"status":"internal","message":format!("{e:#}")}))?;
+    Ok(json!({"desk": desk, "action": action, "unit": unit, "receipt": receipt.id}))
+}
+
+pub(crate) async fn queue(
+    systemctl: &str,
+    root: &Path,
+    command: &str,
+    desk: &str,
+) -> Result<String, Value> {
     if in_container(root) {
         tracing::warn!(target: "hostd::audit", command, desk, "desk power refused: hostd runs inside a container");
         return Err(
@@ -106,22 +128,7 @@ async fn act_with(
             json!({"status":"unit_failed","command":command,"desk":desk,"unit":unit,"message":message}),
         );
     }
-    let action = if command == RESTART {
-        "restart"
-    } else {
-        "stop"
-    };
-    let mut receipt = Receipt::new(
-        command,
-        origin,
-        json!({"desk": desk, "action": action, "unit": unit}),
-    );
-    receipt.outcome = Outcome::Applied;
-    receipt
-        .save(state)
-        .map_err(|e| json!({"status":"internal","command":command,"message":format!("{e:#}")}))?;
-    tracing::info!(target: "hostd::audit", command, desk, %unit, receipt = %receipt.id, "desk power cycle started");
-    Ok(json!({"desk": desk, "action": action, "unit": unit, "receipt": receipt.id}))
+    Ok(unit)
 }
 
 #[cfg(test)]
