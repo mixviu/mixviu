@@ -216,7 +216,6 @@ widgets today. The ordinary app renderer has a separate implementation.
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
 | list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
-
 | spacer | size:n? | `libraries/scene/src/schema.rs:243` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |
 | grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:248` |
@@ -250,6 +249,11 @@ Additional ports (no defaults unless shown):
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:302` |
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:360` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:366` |
+
+SceneView rows with visible descendants outside the measurable families (text,
+image, drawing, spacer, field, button, control, row, column and grid) use native
+layout fallback: the row's `cross_align` and its children's `shrink` and `basis`
+are ignored.
 
 `equal_height: true` on a SceneView row or grid opts into natural row-height
 stretch. Each grid row is independent; row children are top aligned. Put
@@ -637,3 +641,10 @@ outputs are refused with `OUTPUT_NOT_READY`. Content remains on the default
 output: second-output panels and popups arrive with theatre-owned stages (P3),
 as decided on 2026-11-09. This context plumbing does not change scene mounting,
 the compositor's workspace policy or popup recovery keys.
+
+The topbar reads desk identity from `$MIX_ETC/desk.env`, written by
+the CT desk installer (`DESK=<name>` and `VT=<number>`).
+`DESK_IDENTITY` can override the path. Without a configured identity,
+the power buttons are disabled and send no hostd request. A hostd
+`in_container` refusal displays that power actions are not available on
+this desk yet for 30 seconds.

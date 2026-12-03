@@ -83,8 +83,8 @@ impl<R: Read + Seek> Wav<R> {
         }
         // len() counts interleaved values; duration() counts channel frames.
         if u64::from(reader.len()) > MAX_SOURCE_SAMPLES {
-            return Err(Error::InputTooLarge {
-                max_bytes: MAX_SOURCE_BYTES,
+            return Err(Error::InputTooManySamples {
+                max_samples: MAX_SOURCE_SAMPLES,
             });
         }
         let frames =

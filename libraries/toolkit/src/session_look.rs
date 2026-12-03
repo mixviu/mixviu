@@ -378,6 +378,26 @@ fn lay(theme: Theme, base: Overlay, look: &Look) -> Theme {
 mod tests {
     use super::*;
 
+    #[test]
+    fn live_corner_style_updates_fields_and_client_mask_on_the_same_context() {
+        use settings::view::View;
+        let ctx = egui::Context::default();
+        for scheme in ["breeze", "mixos"] {
+            for roundness in ["round", "square", "round"] {
+                let values = std::collections::BTreeMap::from([
+                    ("appearance.scheme".into(), scheme.into()),
+                    ("appearance.roundness".into(), roundness.into()),
+                    ("window.decorations".into(), "csd".into()),
+                ]);
+                let theme = look(&Look::of(&values), None).unwrap();
+                crate::install(&ctx, &theme);
+                let rounded = roundness == "round";
+                assert_eq!(crate::field::Style::of(&ctx).radius > 0, rounded);
+                assert_eq!(crate::chrome::Chrome::of(&ctx).frame.radius > 0.0, rounded);
+            }
+        }
+    }
+
     fn appearance(scheme: &str) -> Appearance {
         Appearance {
             scheme: scheme.into(),

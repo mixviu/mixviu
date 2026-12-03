@@ -140,6 +140,7 @@ pub fn actions(kind: &str) -> Vec<&'static str> {
             "problem",
             "drawer.close",
             "focus.done",
+            "fragment",
         ],
         _ => vec!["set"],
     }

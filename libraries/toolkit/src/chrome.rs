@@ -489,7 +489,10 @@ impl Chrome {
             narrow_form: theme.1,
             menu_side: theme.menu_side(),
             band: theme.band(),
-            frame: design::frame::Frame::resolve(theme.band().style, theme.dictionary()),
+            frame: design::frame::Frame {
+                radius: style.radius_lg as f32,
+                ..design::frame::Frame::resolve(theme.band().style, theme.dictionary())
+            },
         }
     }
 

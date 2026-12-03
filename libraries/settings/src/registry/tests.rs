@@ -311,7 +311,7 @@ fn the_counts_match_the_design() {
         ("shell", (16, 0)),
         ("workspaces", (4, 0)),
         ("displays", (7, 0)),
-        ("sound", (9, 7)),
+        ("sound", (13, 7)),
         ("power", (6, 2)),
         ("input", (23, 0)),
         ("keymaps", (2, 0)),
@@ -337,10 +337,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 172);
+    assert_eq!(desktop.len(), 176);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 157);
-    assert_eq!(keys().len(), 211);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 161);
+    assert_eq!(keys().len(), 215);
 }
 
 #[test]
