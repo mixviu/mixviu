@@ -755,13 +755,22 @@ fn layout_view() -> SceneView {
     .unwrap()
 }
 
+fn calc_theme(ctx: &egui::Context, mode: &str) {
+    let theme = toolkit::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::from_name("studio").unwrap(),
+        mode: design::Mode::from_name(mode).unwrap(),
+        ..Default::default()
+    });
+    viu::appearance::install_theme(ctx, &theme).unwrap();
+}
+
 #[test]
 fn footer_margin_matches_keypad_sides_after_resize() {
     let mut view = layout_view();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
     for mode in ["light", "dark"] {
-        viu::appearance::local_mode(&ctx, mode).unwrap();
+        calc_theme(&ctx, mode);
         for height in [553., 560., 700.] {
             for _ in 0..6 {
                 ctx.run_ui(
@@ -797,7 +806,7 @@ fn operator_background_contrasts_with_canvas_in_both_modes() {
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
     for mode in ["light", "dark"] {
-        viu::appearance::local_mode(&ctx, mode).unwrap();
+        calc_theme(&ctx, mode);
         let canvas = viu::appearance::colour(&ctx, "canvas").unwrap();
         for id in ["divide", "multiply", "subtract", "add"] {
             let role = view.model()["keys"][id]["background"]
