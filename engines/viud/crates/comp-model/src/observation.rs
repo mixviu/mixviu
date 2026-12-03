@@ -1081,9 +1081,12 @@ pub fn validate_set_request(path: &str, value: &Value) -> Result<(), SetValidati
             Err(invalid_value(path, "bool", "true|false"))
         };
     }
-    if parse_window_leaf_path(path)
-        .is_some_and(|(_, leaf)| matches!(leaf, "minimized" | "maximized" | "fullscreen" | "on_all_workspaces"))
-    {
+    if parse_window_leaf_path(path).is_some_and(|(_, leaf)| {
+        matches!(
+            leaf,
+            "minimized" | "maximized" | "fullscreen" | "on_all_workspaces"
+        )
+    }) {
         return if value.is_boolean() {
             Ok(())
         } else {

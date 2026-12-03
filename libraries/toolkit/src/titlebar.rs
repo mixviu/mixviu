@@ -10,8 +10,8 @@ use crate::chrome::Chrome;
 use crate::icons::{self, Icon};
 use crate::strings::Strings;
 pub mod hosting;
-mod window_menu;
 mod pin;
+mod window_menu;
 pub(crate) fn install(ctx: &egui::Context) {
     window_menu::install(ctx);
 }

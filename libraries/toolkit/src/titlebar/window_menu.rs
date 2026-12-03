@@ -200,9 +200,16 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
             for (index, key) in labels.iter().enumerate() {
                 let pin = super::pin::state(&ctx);
                 let pin = pin.lock().unwrap();
-                let label = if index == 4 && pin.row.as_ref().is_some_and(|r| r["on_all_workspaces"] == true) {
+                let label = if index == 4
+                    && pin
+                        .row
+                        .as_ref()
+                        .is_some_and(|r| r["on_all_workspaces"] == true)
+                {
                     format!("✓ {key}")
-                } else { key.clone() };
+                } else {
+                    key.clone()
+                };
                 let response = ui.add(
                     egui::Button::new(label)
                         .selected(index == state.selected)
