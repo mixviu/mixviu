@@ -1,7 +1,9 @@
 //! AV1 Main 8-bit 4:2:0 + optional Opus WebM. Timestamps are container ticks.
 mod reader;
+mod stream;
 mod writer;
 pub use reader::{Cue, Demuxer, Packet, Track};
+pub use stream::{OwnedPacket, Reader};
 pub use writer::{Opus, Video, Writer, av1_config};
 
 #[derive(Debug)]
