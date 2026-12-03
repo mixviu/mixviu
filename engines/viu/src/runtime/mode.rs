@@ -214,7 +214,7 @@ async fn ui_intent_during_apply_is_deferred_before_the_receipt() {
     {
         let mut shared = state.lock().unwrap();
         assert!(shared.mode_flight.as_ref().unwrap().revision.is_none());
-        shared.input("example", "bottom", PanelInput::Hide);
+        shared.input("example", "bottom", PanelInput::SetMode(PanelMode::Docked));
         assert!(shared.mode_writes[0].deferred);
     }
     task.abort();
