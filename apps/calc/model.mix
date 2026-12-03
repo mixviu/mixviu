@@ -1,7 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$frame=require("../../libraries/viu/mix/gold-frame.mix")
+$frame=require("frame.mix")
 $core=require("core.mix")
-$actions=require("actions.mix")
 fn next_focus($focus,$reverse)
   $at=index_of($core.key_ids,$focus)
   if $at<0 then $at=if $reverse then 0 else -1 end end
@@ -21,7 +20,5 @@ fn render($s)
     $m.keys[$id]={background:if $s.pressed==$id or $id=="equals" then "design.primary_bg" elif $operator then "design.chrome" else "design.card" end,ink:if $s.pressed==$id or $id=="equals" then "design.primary_text" else "design.text" end,focused:$s.focus==$id}
   end
   $m.hint=$s.notice ?? "Tab to focus · Space to press · Esc to clear"
-  $m=$frame.apply($m,{icon:"layout-grid",title:"Calculator",native_title:"Calculator",menus:[],toolbar:[{id:"backspace",label:"Backspace",icon:"arrow-left",icon_only:true,enabled:true},{id:"mode",label:"Toggle light/dark",icon:if $s.appearance.mode=="light" then "moon" else "sun" end,icon_only:true,enabled:true}],status:nil,status_visible:false,appearance:$s.appearance,window:{"window.decorations":"csd"}})
-  $m.frame.menu.initial=$actions.menus();$m.values["gold-menu"]=$actions.menus()
-  return $m
+  return $frame.apply($m,{icon:"layout-grid",title:"Calculator",native_title:"Calculator",menus:[],toolbar:[{id:"backspace",label:"Backspace",icon:"arrow-left",icon_only:true,enabled:true},{id:"mode",label:"Toggle light/dark",icon:if $s.appearance.mode=="light" then "moon" else "sun" end,icon_only:true,enabled:true}],status:nil,status_visible:false,appearance:$s.appearance,window:{"window.decorations":"csd"}})
 end

@@ -36,6 +36,8 @@ $state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text))
 assert_equal($state.calc.display,"36")
 $state=$a.invoke($state,{id:"calc.copy"},fn($op,$text)=clipboard($op,$text))
 assert_equal($clip,"36")
+$state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text))
+assert_equal($state.calc.display,"36")
 $clip="1+"
 try $a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text));raise("TEST","Accepted bad paste")
 catch $message,$error assert_equal($error.code,"INVALID_EXPRESSION") end
