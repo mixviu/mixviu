@@ -296,7 +296,9 @@ fn serve(
     let mut opened = false;
     let mut active = false;
     loop {
-        mainloop.loop_().iterate(pw::loop_::Timeout::Finite(Duration::from_millis(5)));
+        mainloop
+            .loop_()
+            .iterate(pw::loop_::Timeout::Finite(Duration::from_millis(5)));
         match stream.state() {
             pw::stream::StreamState::Error(e) => bail!("PipeWire: {e}"),
             pw::stream::StreamState::Unconnected if opened => bail!("PipeWire disconnected"),
