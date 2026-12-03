@@ -736,11 +736,23 @@ fn layout_view() -> SceneView {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
     let bundle = Bundle::load(&root, &[]).unwrap();
     let (tx, ready) = mpsc::channel();
-    let mut runtime = Runtime::with_services(8, Arc::new(move || { let _ = tx.send(()); }), None, Services::default());
+    let mut runtime = Runtime::with_services(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+        Services::default(),
+    );
     runtime.load(bundle.program).unwrap();
     let model = completed(&mut runtime, &ready).model.unwrap();
-    SceneView::with_frame(&std::fs::read_to_string(root.join("scene.mix")).unwrap(), model,
-        &std::fs::read_to_string(root.join("../../libraries/viu/mix/gold-frame.scene.mix")).unwrap()).unwrap()
+    SceneView::with_frame(
+        &std::fs::read_to_string(root.join("scene.mix")).unwrap(),
+        model,
+        &std::fs::read_to_string(root.join("../../libraries/viu/mix/gold-frame.scene.mix"))
+            .unwrap(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -752,12 +764,28 @@ fn footer_margin_matches_keypad_sides_after_resize() {
         viu::appearance::local_mode(&ctx, mode).unwrap();
         for height in [553., 560., 700.] {
             for _ in 0..6 {
-                ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380., height))), ..Default::default() }, |ui| { view.show(ui); }).drop_without_applying_deltas();
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., height),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                )
+                .drop_without_applying_deltas();
             }
             let root = view.geometry["root"];
             let side = view.geometry["row4"].left() - root.left();
             let bottom = root.bottom() - view.geometry["hint"].bottom();
-            assert!((bottom - side).abs() <= 1., "{mode} {height}: bottom={bottom} side={side} {:?}", view.geometry);
+            assert!(
+                (bottom - side).abs() <= 1.,
+                "{mode} {height}: bottom={bottom} side={side} {:?}",
+                view.geometry
+            );
             assert_eq!(view.geometry["key-0"].height(), 54.);
         }
     }
@@ -772,10 +800,20 @@ fn operator_background_contrasts_with_canvas_in_both_modes() {
         viu::appearance::local_mode(&ctx, mode).unwrap();
         let canvas = viu::appearance::colour(&ctx, "canvas").unwrap();
         for id in ["divide", "multiply", "subtract", "add"] {
-            let role = view.model()["keys"][id]["background"].as_str().unwrap().strip_prefix("design.").unwrap();
+            let role = view.model()["keys"][id]["background"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("design.")
+                .unwrap();
             let key = viu::appearance::colour(&ctx, role).unwrap();
-            assert!((0..3).any(|channel| key[channel].abs_diff(canvas[channel]) >= 12), "{mode} {id}: {key:?} vs {canvas:?}");
+            assert!(
+                (0..3).any(|channel| key[channel].abs_diff(canvas[channel]) >= 12),
+                "{mode} {id}: {key:?} vs {canvas:?}"
+            );
         }
-        assert_eq!(view.model()["keys"]["equals"]["background"], "design.primary_bg");
+        assert_eq!(
+            view.model()["keys"]["equals"]["background"],
+            "design.primary_bg"
+        );
     }
 }
