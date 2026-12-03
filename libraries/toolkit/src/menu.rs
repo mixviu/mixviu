@@ -1777,7 +1777,8 @@ fn render_picked(
     let mut frames: Vec<Rect> = Vec::new();
     let mut bars: Vec<Rect> = Vec::new();
     let mut under: Option<(usize, usize)> = None;
-    let narrow = vertical && chrome.narrow_form != NarrowForm::Cascade
+    let narrow = vertical
+        && chrome.narrow_form != NarrowForm::Cascade
         && narrow::active(ui, &chrome, &st.nav, menus);
     if narrow && st.nav.open.is_some() {
         let anchor = titles[0].0;
