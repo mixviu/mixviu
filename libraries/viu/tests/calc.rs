@@ -98,17 +98,37 @@ mod native_bus {
         let mut count = 0;
         for menu in menus["menus"].as_array().unwrap() {
             for row in menu["rows"].as_array().unwrap() {
-                let registered = actions["actions"].as_array().unwrap().iter()
-                    .find(|a| a["id"] == row["id"]).unwrap();
+                let registered = actions["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["id"] == row["id"])
+                    .unwrap();
                 assert_eq!(row["shortcut"], registered["shortcut"]);
                 count += 1;
             }
         }
         assert_eq!(count, 7);
-        assert_eq!(call(&mut host, &rt, &client, "calc.ui.menu.open", json!({"menu":"Edit"})).0, 0);
-        assert_eq!(call(&mut host, &rt, &client, "calc.ui.menu.close", json!({})).0, 0);
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.menu.open",
+                json!({"menu":"Edit"})
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.ui.menu.close", json!({})).0,
+            0
+        );
         let geometry = host.state()["geometry"].clone();
-        assert!((geometry["root"]["max"][1].as_f64().unwrap() - 760.).abs() <= 1., "{geometry}");
+        assert!(
+            (geometry["root"]["max"][1].as_f64().unwrap() - 760.).abs() <= 1.,
+            "{geometry}"
+        );
         for (args, display) in [
             (json!({"expression":"0.1+0.2"}), "0.3"),
             (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),

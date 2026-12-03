@@ -5,6 +5,7 @@ fn checked($argv,$timeout=1800)
   print($r.stdout);print("CALC_CHILD_RC="..to_string($r.exit_code).." duration_ms="..to_string($r.duration_ms))
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","--","--nocapture"])
 checked(["cargo","clippy","--locked","-p","lib-viu","--all-targets"])
 checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--all-targets"])
 $meta=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1","--locked"]))
