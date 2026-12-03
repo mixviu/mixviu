@@ -1229,7 +1229,13 @@ async fn worker_connected(
         let update = consumer.pending().cloned();
         let snapshot = update.as_ref().map(|u| u.snapshot().clone()).or_else(|| {
             let shared = state.lock().unwrap();
-            consumer.applied().filter(|s| consumer.is_confirmed() && (shared.mode_refresh || shared.settings_snapshot.as_ref() != Some(s))).cloned()
+            consumer
+                .applied()
+                .filter(|s| {
+                    consumer.is_confirmed()
+                        && (shared.mode_refresh || shared.settings_snapshot.as_ref() != Some(s))
+                })
+                .cloned()
         });
         if let Some(snapshot) = snapshot.filter(|_| !hold) {
             if let Ok(look) = appearance::build(&snapshot) {
@@ -1267,11 +1273,13 @@ async fn worker_connected(
                 }
                 shared.look = Some(Arc::new(look));
                 shared.look_revision += 1;
-                shared.panel_preferences = serde_json::to_value(&snapshot.values)
-                    .expect("accepted preference values");
+                shared.panel_preferences =
+                    serde_json::to_value(&snapshot.values).expect("accepted preference values");
                 shared.observe_panels();
                 shared.wake();
-                if let Some(update) = update { consumer.acknowledge(&update); }
+                if let Some(update) = update {
+                    consumer.acknowledge(&update);
+                }
             }
         }
         let _ = mode::flush(&state, &client).await;

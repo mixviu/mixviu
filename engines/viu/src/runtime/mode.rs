@@ -23,7 +23,9 @@ pub(super) fn fixture(state: &Shared) -> bool {
         }
     }
     let hold = root.join("panel-mode-hold").exists();
-    if hold { eprintln!("viu: fixture holds echo"); }
+    if hold {
+        eprintln!("viu: fixture holds echo");
+    }
     hold
 }
 
@@ -147,7 +149,12 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
     };
     if rc == 0 {
         let mut shared = state.lock().unwrap();
-        let incarnation = shared.settings_snapshot.as_ref().unwrap().incarnation.clone();
+        let incarnation = shared
+            .settings_snapshot
+            .as_ref()
+            .unwrap()
+            .incarnation
+            .clone();
         shared.mode_flight = Some(Flight {
             revision: serde_json::from_value(reply["revision"].clone()).expect("validated receipt"),
             incarnation,
