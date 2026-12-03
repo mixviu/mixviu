@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Page order is a settings transaction, never a private host file.
+//! Owner-resolved panel settings transactions, never a private host file.
 use super::*;
 
 fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value> {
@@ -29,6 +29,26 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
         let owner = shell_edge(edge).and_then(|e| shared.preferences.record(e)).ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}))?;
         changes.insert(format!("shell.panels.{}.pages", owner.id), pages.clone());
     }
+    transaction(shared, changes, args.get("expected_revision"))
+}
+
+pub(super) fn transaction(
+    shared: &State,
+    changes: BTreeMap<String, Value>,
+    revision: Option<&Value>,
+) -> Result<settings::ApplyRequest, Value> {
+    let snapshot = shared
+        .settings_snapshot
+        .as_ref()
+        .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY"}))?;
+    let expected_revision = revision
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|_| json!({"error_code":"INVALID_ARGUMENT"}))?
+        .unwrap_or(snapshot.revision);
+    if expected_revision != snapshot.revision {
+        return Err(json!({"error_code":"conflict"}));
+    }
     settings::registry::apply(&snapshot.values, &changes, &[]).map_err(
         |diagnostics| json!({"error_code":"INVALID_ARGUMENT","diagnostics":diagnostics}),
     )?;
@@ -37,9 +57,9 @@ fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value
         expected_incarnation: snapshot.incarnation.clone(),
         expected_revision,
         operation_id: format!(
-            "page-order-{}",
+            "panel-settings-{}",
             std::fs::read_to_string("/proc/sys/kernel/random/uuid")
-                .map_err(|error| json!({"error_code":"SETTINGS_UNAVAILABLE","message":format!("Cannot create page-order operation ID: {error}")}))?
+                .map_err(|error| json!({"error_code":"SETTINGS_UNAVAILABLE","message":format!("Cannot create panel operation ID: {error}")}))?
                 .trim()
         ),
         changes,
@@ -64,12 +84,19 @@ pub(super) async fn apply(
         Ok(req) => req,
         Err(error) => return (10, error),
     };
+    submit(client, &req).await
+}
+
+pub(super) async fn submit(
+    client: &bus::SupervisedClient,
+    req: &settings::ApplyRequest,
+) -> (u8, Value) {
     let result = client
         .call_with_headers_raw_within(
             "settingsd",
             "settings.apply",
             &BTreeMap::new(),
-            &serde_json::to_string(&req).unwrap(),
+            &serde_json::to_string(req).unwrap(),
             Duration::from_secs(3),
         )
         .await;
@@ -94,7 +121,7 @@ pub(super) async fn apply(
         reply["message"] = json!(if reply["status"] == "conflict" {
             "Settings changed; refresh Arrange and try again"
         } else {
-            "Settings refused page order"
+            "Settings refused panel change"
         });
         return (10, reply);
     }

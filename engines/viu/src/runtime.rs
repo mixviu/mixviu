@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
+mod mode;
 mod order;
 mod snapshot;
 mod toast;
@@ -124,6 +125,7 @@ struct State {
     panel_signature: Value,
     panel_preferences: Value,
     settings_snapshot: Option<settings::Snapshot>,
+    mode_writes: Vec<mode::Pending>,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -178,6 +180,7 @@ impl State {
             panel_signature: Value::Null,
             panel_preferences: Value::Null,
             settings_snapshot: None,
+            mode_writes: Vec::new(),
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -290,8 +293,16 @@ impl State {
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
+        self.input_at(output, edge, input, None);
+    }
+    fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
+        let before = self.panel(output, edge).snapshot().mode;
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
+        let after = self.panel(output, edge).snapshot().mode;
+        if before != after {
+            mode::queue(self, edge, after, revision);
+        }
         self.observe_panels();
         self.bus_wake.notify_one();
         self.wake();
@@ -1211,6 +1222,7 @@ async fn worker_connected(
                 consumer.acknowledge(&update);
             }
         }
+        let _ = mode::flush(&state, &client).await;
         // Compare all local transitions, including UI deadlines and Bus commands.
         // An unchanged panel generates no RPC. Reconnect clears the cache.
         if client.is_connected() && !comp_dirty {
@@ -1332,9 +1344,10 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
-                let (rc,body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
+                let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
+                if let Some(failure) = mode::flush(&state, &client).await { (rc,body) = failure; }
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
@@ -1648,7 +1661,7 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            shared.input(&output, edge, input);
+            shared.input_at(&output, edge, input, args.get("expected_revision"));
             json!({"edge":edge,"mode":shared.panel(&output,edge).snapshot().mode.as_str()})
         }
         SceneCommand::Frame => match shared
@@ -1922,7 +1935,11 @@ mod idle_tests {
         let comp = idle_bus::Service::start(&broker, "comp").await;
         comp.fail_commands.lock().unwrap().insert(command.into(), 3);
         let state = Arc::new(Mutex::new(State::new()));
-        state.lock().unwrap().panel("example", "bottom");
+        // Keep compositor retry/idle tests on the deliberately local top path.
+        state
+            .lock()
+            .unwrap()
+            .input("example", "top", PanelInput::SetMode(PanelMode::Docked));
         let (client, mut incoming, forward) = idle_bus::native(&broker, "shell").await;
         let (pass, filtered) = tokio::sync::mpsc::unbounded_channel();
         // Registration has its own tests; no fresh sync hint may bypass the
@@ -1968,7 +1985,7 @@ mod idle_tests {
         let before = comp.count("comp.panel.mode");
         send.send(Outgoing::Mode(
             "example".into(),
-            "bottom".into(),
+            "top".into(),
             "hidden".into(),
         ))
         .unwrap();
@@ -2120,7 +2137,7 @@ mod idle_tests {
     }
 
     #[tokio::test]
-    async fn shell_comp_sync_and_modes_survive_missing_settings() {
+    async fn shell_comp_sync_and_mode_refusal_survive_missing_settings() {
         let broker = test_broker::Broker::start();
         let comp = idle_bus::Service::start(&broker, "comp").await;
         let state = Arc::new(Mutex::new(State::new()));
@@ -2143,7 +2160,27 @@ mod idle_tests {
             "hidden".into(),
         ))
         .unwrap();
-        comp.wait("comp.panel.mode", 2).await;
+        let (checkpoint, complete) = tokio::sync::oneshot::channel();
+        send.send(Outgoing::Checkpoint(checkpoint)).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), complete)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .panel("example", "bottom")
+                .snapshot()
+                .mode,
+            PanelMode::Docked
+        );
+        assert!(state.lock().unwrap().errors["panel.mode.bottom"].contains("SETTINGS_NOT_READY"));
+        assert_eq!(
+            comp.count("comp.panel.mode"),
+            1,
+            "refused intent cannot change the reported mode"
+        );
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         settings.wait("settings.get", 1).await;
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2164,7 +2201,11 @@ mod idle_tests {
         let comp = idle_bus::Service::start(&broker, "comp").await;
         let observer = idle_bus::Observer::start(&broker).await;
         let state = Arc::new(Mutex::new(State::new()));
-        state.lock().unwrap().panel("example", "bottom");
+        // Keep compositor retry/idle tests on the deliberately local top path.
+        state
+            .lock()
+            .unwrap()
+            .input("example", "top", PanelInput::SetMode(PanelMode::Docked));
         let (client, mut incoming, forward) = idle_bus::native(&broker, "shell").await;
         // Isolate connection recovery counts from independently capped registry
         // bursts. The registration tests above exercise those deliveries.
@@ -2226,7 +2267,7 @@ mod idle_tests {
         for _ in 0..2 {
             send.send(Outgoing::Mode(
                 "example".into(),
-                "bottom".into(),
+                "top".into(),
                 "docked".into(),
             ))
             .unwrap();
@@ -2240,12 +2281,12 @@ mod idle_tests {
         assert_eq!(comp.count("comp.panel.mode"), 1, "same mode is silent");
         send.send(Outgoing::Mode(
             "example".into(),
-            "bottom".into(),
+            "top".into(),
             "hidden".into(),
         ))
         .unwrap();
         comp.wait("comp.panel.mode", 2).await;
-        send.send(Outgoing::Register("example".into(), "bottom".into()))
+        send.send(Outgoing::Register("example".into(), "top".into()))
             .unwrap();
         comp.wait("comp.panel.mode", 3).await;
         comp.checkpoint("shell").await;
