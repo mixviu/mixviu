@@ -39,7 +39,9 @@ end
 checked($live,$vars)
 checked(["mix",script_path(),"--negative"])
 checked(["cargo","clippy","--locked","-p","viu","-p","viud","-p","headless","--no-default-features","--features","test-support,viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets"])
-checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--features","test-support","--all-targets"],$vars)
+$core=["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--features","test-support","--all-targets"]
+if contains(args(),"--finish") then $core=["cargo","test","--locked","-p","viu","--features","test-support","--all-targets"] end
+checked($core,$vars)
   checked(["cargo","test","--locked","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)
 for $test in ["scenes_test.mix","scene_editor_test.mix","scene_editor_fixtures_test.mix","scene_template_test.mix","scenes_io_test.mix","scenes_boot_upgrade_test.mix","scenes_upgrade_retry_test.mix","scene_reconnect_test.mix","panel_idle_test.mix","panel_snapshot_test.mix"]
   checked(["target/debug/mix","engines/viud/tests/"..$test],$vars)
