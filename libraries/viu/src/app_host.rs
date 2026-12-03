@@ -790,10 +790,11 @@ impl eframe::App for Host {
             self.dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
         }
     }
-    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.windows.raw_input(raw) {
             return;
         }
+        crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.view.app_key_focus());
         raw.dropped_files.append(&mut self.input.dropped);
         if !raw.dropped_files.is_empty() {
             let paths = raw
@@ -1942,25 +1943,18 @@ impl Host {
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
-            let app_events = crate::input::focus_events(ui.ctx());
             let keyboard = self.model["keyboard_events"] == true;
             let text = self.model["text_events"] == true;
             let typing = self.view.text_input_active();
+            let menu = crate::input::native_menu_keys(ui.ctx());
+            let events = crate::input::scene_events(ui.ctx(), keyboard, text, typing);
             ui.input_mut(|input| {
-                let events = crate::input::scene_owner_events(
-                    app_events.as_deref().unwrap_or(&input.events),
-                    input.modifiers,
-                    keyboard,
-                    self.model["text_events"] == true,
-                    typing,
-                    self.view.app_key_focus(),
-                );
                 input.events.retain(|event| {
-                    !(keyboard && matches!(event, egui::Event::Key { .. })
+                    !(!menu && keyboard && matches!(event, egui::Event::Key { .. })
                         || text && matches!(event, egui::Event::Text(_)))
                 });
-                events
-            })
+            });
+            events
         });
         let rect = ui.ctx().content_rect();
         let viewport = [rect.width(), rect.height(), ui.ctx().pixels_per_point()];
@@ -2132,22 +2126,17 @@ impl Host {
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
-            if self.view.app_key_focus()
+            if crate::input::frame_app_focus(ui.ctx())
                 || self.model["keyboard_events"] == true
                 || self.model["text_events"] == true
             {
                 let events = captured.unwrap_or_else(|| {
-                    let app_events = crate::input::focus_events(ui.ctx());
-                    ui.input(|i| {
-                        crate::input::scene_owner_events(
-                            app_events.as_deref().unwrap_or(&i.events),
-                            i.modifiers,
-                            self.model["keyboard_events"] == true,
-                            self.model["text_events"] == true,
-                            self.view.text_input_active(),
-                            self.view.app_key_focus(),
-                        )
-                    })
+                    crate::input::scene_events(
+                        ui.ctx(),
+                        self.model["keyboard_events"] == true,
+                        self.model["text_events"] == true,
+                        self.view.text_input_active(),
+                    )
                 });
                 for (command, body) in events {
                     self.dispatch(command.into(), body, BTreeMap::new(), None);
@@ -3279,6 +3268,7 @@ pub mod test_support {
         }
         /// Feed the platform RawInput path, including all installed input hooks.
         pub fn draw_input(&mut self, events: Vec<egui::Event>) {
+            crate::input::key_focus(&self.ctx, self.host.view.app_key_focus());
             self.ctx
                 .run_ui(
                     egui::RawInput {
