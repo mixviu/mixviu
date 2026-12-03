@@ -37,9 +37,7 @@ impl egui::Plugin for AppKeyFocus {
         let app_id = focus_id(ctx, "app");
         // Native window/menu input retains its existing ownership, including
         // activation after Alt+Space. A parked header focus is not an open menu.
-        if !ctx
-            .data(|d| d.get_temp::<bool>(app_id))
-            .unwrap_or(false)
+        if !ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false)
             || toolkit::titlebar::window_menu_open(ctx)
             || toolkit::menu::is_open(ctx)
             || raw.events.iter().any(|e| {

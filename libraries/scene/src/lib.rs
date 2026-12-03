@@ -3,7 +3,7 @@
 //! Mix Scenes: the renderer-neutral document core.
 //!
 //! A scene is a `---` envelope of headers (`scene`, `name`, `citizen` and
-//! the optional JSON headers `window`, `subscribe`, `targets`, `model`)
+//! the optional JSON headers `window`, `subscribe`, `targets`, `model`, `key_focus`)
 //! followed by one ```` ```mix ```` fence holding a strict-data map of
 //! nodes. This crate parses that document, lints it against the widget
 //! schema, resolves it to a tree with defaults filled and bindings
@@ -182,7 +182,7 @@ pub struct Node {
 pub struct ResolvedScene {
     pub name: String,
     pub citizen: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "KeyFocus::is_host")]
     pub key_focus: KeyFocus,
     pub window: Option<JsonValue>,
     pub subscribe: Option<JsonValue>,
@@ -207,6 +207,12 @@ pub enum KeyFocus {
     #[default]
     Host,
     App,
+}
+
+impl KeyFocus {
+    fn is_host(&self) -> bool {
+        *self == Self::Host
+    }
 }
 
 fn is_empty_model(value: &JsonValue) -> bool {

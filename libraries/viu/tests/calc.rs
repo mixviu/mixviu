@@ -96,8 +96,16 @@ mod native_bus {
                 // Park a native focus before any reserved keys are delivered.
                 // A header focus must not steal Space from the app.
                 if parked == "header" {
-                    let tree = toolkit::drive::request(&host.ctx, 999, "ui.tree", &json!({"label":"Toggle light/dark"})).unwrap();
-                    let bits = tree.body["nodes"][0]["id"].as_u64().expect("header widget ID");
+                    let tree = toolkit::drive::request(
+                        &host.ctx,
+                        999,
+                        "ui.tree",
+                        &json!({"label":"Toggle light/dark"}),
+                    )
+                    .unwrap();
+                    let bits = tree.body["nodes"][0]["id"]
+                        .as_u64()
+                        .expect("header widget ID");
                     // SAFETY: this ID was produced by egui for the header
                     // widget, so it retains egui's high-entropy hash.
                     let id = unsafe { egui::Id::from_high_entropy_bits(bits) };
