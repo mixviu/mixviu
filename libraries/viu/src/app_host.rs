@@ -3260,19 +3260,17 @@ pub mod test_support {
         }
         /// Feed the platform RawInput path, including all installed input hooks.
         pub fn draw_input(&mut self, events: Vec<egui::Event>) {
-            crate::input::key_focus(&self.ctx, self.host.view.app_key_focus());
+            let mut raw = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 760.),
+                )),
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
             self.ctx
-                .run_ui(
-                    egui::RawInput {
-                        events,
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1100., 760.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| self.host.frame(ui),
-                )
+                .run_ui(raw, |ui| self.host.frame(ui))
                 .drop_without_applying_deltas();
         }
         pub fn active_context(&self) -> Value {
@@ -3692,6 +3690,38 @@ fn contexts_wake(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_input_hook_refreshes_scene_focus_before_the_next_batch() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&root, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        for app in [true, false] {
+            let mode = if app { "app" } else { "host" };
+            host.view = crate::view::SceneView::new(&format!(
+                "---\nscene: 1\nname: focus\ncitizen: focus\nkey_focus: \"{mode}\"\n---\n```mix\n{{root:{{widget:\"text\",text:\"Focus\"}}}}\n```\n"
+            )).unwrap();
+            // Simulate a scene accepted after the previous pass. No view is
+            // drawn before this batch, and the cached policy is deliberately stale.
+            crate::input::key_focus(&ctx, !app);
+            let mut raw = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab, physical_key: None, pressed: true,
+                    repeat: false, modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut host, &ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                assert_eq!(crate::input::frame_app_focus(ui.ctx()), app);
+                assert_eq!(ui.input(|i| i.key_pressed(egui::Key::Tab)), !app);
+                let events = crate::input::scene_events(ui.ctx(), false, false, false);
+                assert_eq!(events.len(), usize::from(app));
+                if app { assert_eq!(events[0].1["key"], "Tab"); }
+            }).drop_without_applying_deltas();
+        }
+    }
+
     // Verified against egui 0.37.0 context.rs: request_repaint_of calls
     // ContextImpl::request_repaint under Context::write, which invokes the
     // repaint callback synchronously. The start/completion handshake below

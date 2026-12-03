@@ -154,6 +154,8 @@ CSD controls and Alt+Space's native window menu retain their own behaviour
 while a native menu is open. A parked header focus cannot steal app keys.
 Ownership is fixed when each input batch enters the host; a scene change
 accepted during that batch applies to the next batch.
+A reserved press in a batch whose frame never reaches app dispatch (for example,
+while an error surface is up) reaches neither the app nor a widget and is not replayed.
 Values other than `"host"` and `"app"` are scene errors (`enum-value`).
 App mode with host text fields and app focus exposure through drive or
 accessibility are outside this contract.

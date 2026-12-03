@@ -112,6 +112,7 @@ pub(crate) fn focus_events(ctx: &egui::Context) -> Option<Vec<egui::Event>> {
 
 /// Use the same batch ownership as the raw hook, including capture-mode
 /// delivery before widgets and menu dismissal during the current frame.
+/// On menu frames, capture exclusivity is lifted for all keys, not only the menu's.
 pub(crate) fn scene_events(
     ctx: &egui::Context,
     keyboard: bool,
