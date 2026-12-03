@@ -221,6 +221,73 @@ struct Bus {
     root: PathBuf,
     url: String,
 }
+
+#[test]
+#[ignore = "needs a render node and built viud/noded/Mix"]
+fn pinned_window_survives_workspace_switch() {
+    let bus = Bus::start("workspace-pin");
+    let mut process = process::spawn(1, None, "workspace-pin", Some(&bus.url));
+    let mut a = Pattern::named(connect(&mut process), "pin-a", false);
+    a.wait_callback(0);
+    bus.ready();
+    let row = bus.window_for("pin-a", &mut [&mut a]);
+    a.solid_buffer(0xffff0000);
+    a.commit(true);
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"x":100,"y":100})),
+    );
+    let before = bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0].clone();
+    bus.call(
+        "comp.window.on_all_workspaces",
+        place_args(&row, json!({"on":true})),
+    );
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    let mut b = Pattern::named(connect(&mut process), "pin-b", false);
+    b.wait_callback(0);
+    let other = bus.window_for("pin-b", &mut [&mut a, &mut b]);
+    b.solid_buffer(0xff0000ff);
+    b.commit(true);
+    bus.call(
+        "comp.window.place",
+        place_args(&other, json!({"x":100,"y":100})),
+    );
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    bus.call("comp.window.focus", place_args(&row, json!({"raise":true})));
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    let pinned = bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0].clone();
+    assert_eq!(pinned["visible"], true);
+    assert_eq!(pinned["on_all_workspaces"], true);
+    assert_eq!(pinned["workspace"], 0);
+    assert_eq!(pinned["focused"], true);
+    a.pump();
+    b.pump();
+    let (width, _, pixels) = ppm(&bus, &process, "pin-over-arrival", None);
+    let at = (120 * width + 120) * 3;
+    assert_eq!(
+        &pixels[at..at + 3],
+        &[255, 0, 0],
+        "pinned pixels above arriving window"
+    );
+    for key in ["x", "y", "width", "height"] {
+        assert_eq!(pinned[key], before[key], "{key}");
+    }
+    let workspaces = bus.call("comp.workspaces.list", json!({}));
+    assert_eq!(workspaces["list"][0]["windows"], 0);
+    assert_eq!(workspaces["list"][1]["windows"], 1);
+    bus.call(
+        "comp.window.on_all_workspaces",
+        place_args(&row, json!({"on":false})),
+    );
+    let unpinned = bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0].clone();
+    assert_eq!(unpinned["workspace"], 2);
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    assert_eq!(
+        bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0]["visible"],
+        false
+    );
+    drop(process);
+}
 impl Bus {
     fn window_for(&self, name: &str, patterns: &mut [&mut Pattern]) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);

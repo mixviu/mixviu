@@ -929,6 +929,11 @@ impl CompState {
         placement: Placement,
     ) {
         decor::window::set_constrained(window, placement.constrained());
+        if placement.constrained() && self.registry.get(id).is_some_and(|r| r.on_all_workspaces()) {
+            let current = self.current_workspace();
+            let _ = self.registry.set_workspace(id, current);
+            self.workspaces_changed();
+        }
         protocols::window::shell::set_tiled(window, matches!(placement, Placement::Tiled { .. }));
         if self.placement(id) != placement {
             let output = placement

@@ -84,7 +84,11 @@ pub fn sync_windows(lp: &Loop, ids: impl IntoIterator<Item = SurfaceId>) {
             Some((
                 *window_id,
                 (
-                    record.workspace()?.saturating_sub(1),
+                    if record.on_all_workspaces() {
+                        u32::MAX
+                    } else {
+                        record.workspace()?.saturating_sub(1)
+                    },
                     policy::workspaces::x11_suspended(record, comp.current_workspace()),
                 ),
             ))

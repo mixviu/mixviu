@@ -195,7 +195,8 @@ fn named_window(op: &WindowOp) -> Option<u64> {
         | WindowOp::Menu { id, .. }
         | WindowOp::Action { id, .. }
         | WindowOp::Close { id, .. }
-        | WindowOp::SendToWorkspace { id, .. } => Some(*id),
+        | WindowOp::SendToWorkspace { id, .. }
+        | WindowOp::OnAllWorkspaces { id, .. } => Some(*id),
         WindowOp::Restore { target, .. } => target.map(|(id, _)| id),
         WindowOp::Place(spec) => Some(spec.id),
         _ => None,
@@ -267,6 +268,9 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
             }
             Some(reply)
         }
+        WindowOp::OnAllWorkspaces { id, generation, on } => {
+            Some(on_all_workspaces(lp, *id, *generation, *on))
+        }
         WindowOp::SwitchWorkspace {
             output,
             index,
@@ -274,7 +278,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         } => {
             let comp = &mut lp.inner.comp;
             let default_output = comp.default_output.clone();
-            let (reply, effects) = policy::workspaces::service_switch(
+            let (reply, mut effects) = policy::workspaces::service_switch(
                 &mut comp.workspaces,
                 &comp.registry,
                 default_output.as_ref(),
@@ -282,6 +286,30 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 *index,
                 *wrap,
             );
+            if effects.iter().any(|e| matches!(e, Effect::Settle { .. })) {
+                // Reinsert the pinned windows bottom to top, preserving their
+                // relative order while putting the arriving workspace below.
+                let pinned: Vec<_> = lp
+                    .inner
+                    .drawable_order()
+                    .into_iter()
+                    .rev()
+                    .filter_map(|uuid| lp.inner.comp.registry.id_for_uuid(uuid))
+                    .filter(|id| {
+                        lp.inner
+                            .comp
+                            .registry
+                            .get(*id)
+                            .is_some_and(|r| r.on_all_workspaces())
+                    })
+                    .map(Effect::Raise)
+                    .collect();
+                let at = effects
+                    .iter()
+                    .position(|e| matches!(e, Effect::Settle { .. }))
+                    .unwrap();
+                effects.splice(at..at, pinned);
+            }
             execute(lp, effects);
             Some(reply)
         }
@@ -442,6 +470,52 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
 }
 
 /// `body` with `extra`'s keys added.
+fn on_all_workspaces(lp: &mut Loop, id: u64, generation: u64, on: bool) -> ControlReply {
+    let (sid, window) = match motion_window(lp, id, generation) {
+        Ok(target) => target,
+        Err(reply) => return reply,
+    };
+    let before = lp
+        .inner
+        .comp
+        .registry
+        .get(sid)
+        .is_some_and(|r| r.on_all_workspaces());
+    if before != on {
+        if on {
+            let Some(owner) = lp.inner.world_of_window(&window) else {
+                return ControlReply::refused("not_a_window", serde_json::json!({"id":id}));
+            };
+            let (comp, space) = lp.inner.comp_space_of_mut(owner);
+            world::comp::geometry::set_placement(
+                comp,
+                space,
+                sid,
+                &window,
+                world::comp::Placement::Floating,
+            );
+        } else {
+            let current = lp.inner.comp.current_workspace();
+            let _ = lp.inner.comp.registry.set_workspace(sid, current);
+        }
+        let _ = lp.inner.comp.registry.set_on_all_workspaces(sid, on);
+        lp.inner.comp.workspaces_changed();
+        execute(
+            lp,
+            vec![
+                Effect::Present {
+                    id: sid,
+                    cause: "window.pin",
+                },
+                Effect::Settle { prefer: None },
+            ],
+        );
+    }
+    ControlReply::Body(
+        serde_json::json!({"id":id,"generation":generation,"on_all_workspaces":on,"changed":before != on}),
+    )
+}
+
 fn merged(mut body: Value, extra: Value) -> Value {
     if let (Some(body), Value::Object(extra)) = (body.as_object_mut(), extra) {
         body.extend(extra);
@@ -1203,11 +1277,29 @@ fn set_leaf(
         }
         // A session lock refuses the window-changing leaves.
         if world::comp::session_lock::active(lp)
-            && matches!(leaf, "workspace" | "minimized" | "maximized" | "fullscreen")
+            && matches!(
+                leaf,
+                "workspace" | "minimized" | "maximized" | "fullscreen" | "on_all_workspaces"
+            )
         {
             return Some(ControlReply::Locked);
         }
         return match leaf {
+            "on_all_workspaces" => Some(match value.as_bool() {
+                Some(on) => {
+                    let generation = generation
+                        .or_else(|| {
+                            lp.inner
+                                .comp
+                                .registry
+                                .get(SurfaceId(window))
+                                .map(|r| r.generation())
+                        })
+                        .unwrap_or(0);
+                    on_all_workspaces(lp, window, generation, on)
+                }
+                None => ControlReply::Validation(invalid_value(path, "bool", "true|false")),
+            }),
             "workspace" => Some(set_window_workspace(lp, path, value, window, generation)),
             "minimized" => Some(set_window_minimized(lp, path, value, window, generation)),
             "maximized" | "fullscreen" => {
@@ -1947,15 +2039,25 @@ pub fn apply_client_requests(lp: &mut Loop) {
             WindowRequest::Activate => {
                 let _ = focus_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
-            // `_NET_WM_DESKTOP`: a move without a
-            // switch. All-desktops (sticky) and an index past the count are
-            // refused (decision §8.6.2).
+            // `_NET_WM_DESKTOP`: sticky pins; an ordinary desktop unpins
+            // and moves without switching. Out-of-range indices are refused.
             WindowRequest::Desktop(desktop) => {
                 let Some(desktop) =
                     policy::x11::desktop_request_target(desktop, lp.inner.comp.workspaces.count)
                 else {
                     continue;
                 };
+                let _ = window(
+                    lp,
+                    &WindowOp::OnAllWorkspaces {
+                        id: window_id,
+                        generation,
+                        on: desktop == u32::MAX,
+                    },
+                );
+                if desktop == u32::MAX {
+                    continue;
+                }
                 let index = comp_model::request::WorkspaceIndex::Absolute(desktop + 1);
                 let _ = window(
                     lp,

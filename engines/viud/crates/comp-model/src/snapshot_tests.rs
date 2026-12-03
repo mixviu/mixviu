@@ -105,6 +105,7 @@ fn fixture() -> CompSnapshot {
         foreign_id: Some("foreign-2".into()),
         generation: 4,
         window: WindowExtras {
+            on_all_workspaces: false,
             fullscreen_pending: false,
             window_x: 52.0,
             window_y: 72.0,
@@ -159,6 +160,7 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
+            on_all_workspaces: false,
             fullscreen_pending: false,
             agent_seat: false,
             opacity: 1.0,
@@ -518,9 +520,9 @@ fn mutable_descriptors_match_the_writable_leaves() {
     // and `input.corners.discovery`.
     // Tiling adds eight live, file-persisted leaves.
     #[cfg(feature = "xwayland")]
-    assert_eq!(mutable.len(), 25);
+    assert_eq!(mutable.len(), 26);
     #[cfg(not(feature = "xwayland"))]
-    assert_eq!(mutable.len(), 24);
+    assert_eq!(mutable.len(), 25);
     for path in [
         "input.corners.enabled",
         "input.corners.deadzone_px",

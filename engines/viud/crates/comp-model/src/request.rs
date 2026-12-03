@@ -149,6 +149,11 @@ pub enum WindowOp {
         index: WorkspaceIndex,
         follow: bool,
     },
+    OnAllWorkspaces {
+        id: u64,
+        generation: u64,
+        on: bool,
+    },
     /// `comp.workspaces.set_count`: the `workspaces.count` set (shrinking
     /// strands windows onto the last workspace); `persist` (default true)
     /// also saves it as the count viud starts with.
@@ -1241,6 +1246,19 @@ pub fn parse_window_command(
                 index,
                 name,
                 persist: bool_arg(object, "persist", true)?,
+            }))
+        }
+        "comp.window.on_all_workspaces" => {
+            let object = args_object(args, &empty, &["id", "generation", "on"])?;
+            let (id, generation) = required_target(object)?;
+            let on = object
+                .get("on")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid_argument("on", "boolean", "required"))?;
+            Ok(WindowCommand::Op(WindowOp::OnAllWorkspaces {
+                id,
+                generation,
+                on,
             }))
         }
         "comp.window.send_to_workspace" => {

@@ -138,7 +138,9 @@ pub fn stamp_workspace_at_map<H: Clone + Eq + Hash>(
 /// override-redirect X11 window) has one; everything else is on every
 /// workspace. An unstamped carrier is on none.
 pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    !record.role().carries_workspace() || record.workspace() == Some(current)
+    !record.role().carries_workspace()
+        || record.on_all_workspaces()
+        || record.workspace() == Some(current)
 }
 
 /// The suppression decision: a surface off the current workspace gets no
@@ -215,9 +217,10 @@ pub fn switch_allowed_for<H>(record: &SurfaceRecord<H>, gates: SwitchGates) -> O
     (record.mapped()
         && !record.minimized()
         && record.role().managed_toplevel()
-        && gates.input_presentable)
-        .then_some(record.workspace())
-        .flatten()
+        && gates.input_presentable
+        && !record.on_all_workspaces())
+    .then_some(record.workspace())
+    .flatten()
 }
 
 impl WorkspaceState {
@@ -256,7 +259,7 @@ impl WorkspaceState {
         default_output: Option<&DefaultOutput>,
         record: &SurfaceRecord<H>,
     ) -> bool {
-        workspace_movable(record) && record.workspace() != Some(self.current(default_output))
+        workspace_movable(record) && !on_workspace(record, self.current(default_output))
     }
 
     /// Switch the output `key` (`None` = default) to `target`. A switch to
@@ -286,7 +289,7 @@ impl WorkspaceState {
         let mut leaving = Vec::new();
         let mut arriving = Vec::new();
         for record in registry.surface_rows() {
-            if !record.mapped() || !record.role().managed_toplevel() {
+            if !record.mapped() || !record.role().managed_toplevel() || record.on_all_workspaces() {
                 continue;
             }
             if record.workspace() == Some(from) {

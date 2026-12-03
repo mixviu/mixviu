@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! The `comp.*` catalogue: 54 commands in three families and 14 topics.
+//! The `comp.*` catalogue: 55 commands in three families and 14 topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -109,6 +109,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.window.place"
         | "comp.window.stats.reset"
         | "comp.workspace.switch"
+        | "comp.window.on_all_workspaces"
         | "comp.window.send_to_workspace"
         | "comp.workspaces.set_count"
         | "comp.workspace.rename" => Window,
@@ -190,6 +191,7 @@ pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.window.stats",
     "comp.window.stats.reset",
     "comp.workspace.switch",
+    "comp.window.on_all_workspaces",
     "comp.window.send_to_workspace",
     "comp.workspaces.set_count",
     "comp.workspace.rename",
@@ -252,7 +254,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 17),
-                ("window", 26),
+                ("window", 27),
                 ("input", 6),
                 ("capture", 4),
                 ("debug", 1)
@@ -262,12 +264,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_54_commands_and_14_base_topics() {
+    fn the_surface_is_55_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 26);
-        assert_eq!(WINDOW_COMMANDS.len(), 23);
+        assert_eq!(WINDOW_COMMANDS.len(), 24);
         assert_eq!(INPUT_COMMANDS.len(), 5);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 54, "no command is in two families");
+        assert_eq!(commands.len(), 55, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS
