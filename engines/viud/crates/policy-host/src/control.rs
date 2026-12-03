@@ -2039,9 +2039,8 @@ pub fn apply_client_requests(lp: &mut Loop) {
             WindowRequest::Activate => {
                 let _ = focus_from(lp, window_id, generation, true, ActivationOrigin::Foreign);
             }
-            // `_NET_WM_DESKTOP`: a move without a
-            // switch. All-desktops (sticky) and an index past the count are
-            // refused (decision §8.6.2).
+            // `_NET_WM_DESKTOP`: sticky pins; an ordinary desktop unpins
+            // and moves without switching. Out-of-range indices are refused.
             WindowRequest::Desktop(desktop) => {
                 let Some(desktop) =
                     policy::x11::desktop_request_target(desktop, lp.inner.comp.workspaces.count)
