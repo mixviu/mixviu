@@ -223,12 +223,46 @@ fn corner_handoff_is_one_shot_and_obeys_input_and_claim_fences() {
     owner.pump();
     reporter.call(&bus, "comp.panel.focus", args(true), 10);
     click("right");
+    control.send(b"j").unwrap();
+    control.recv(&mut ack).unwrap();
+    reporter.call(&bus, "comp.panel.focus", args(true), 0);
+    reporter.call(&bus, "comp.panel.focus", args(false), 0);
+    click("right");
+    control.send(b"k").unwrap();
+    control.recv(&mut ack).unwrap();
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    // Restore ordinary serial ordering after the deliberately shifted barrier.
+    bus.call("comp.window.focus", place_args(&row, json!({"raise":false})));
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(true), 0);
+    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"press"}));
+    owner.pump();
+    let (popup_surface, popup) = owner.layer_popup_grabbed(&role, true);
+    owner.pump();
+    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"release"}));
+    click("right");
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    popup.destroy();
+    popup_surface.destroy();
+    owner.pump();
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    reporter.call(&bus, "comp.panel.focus", args(false), 0);
+    click("right");
     surface.attach(None, 0, 0);
     surface.commit();
     owner.pump();
     reporter.call(&bus, "comp.panel.focus", args(true), 10);
     role.destroy();
     surface.destroy();
+    owner.pump();
+    // Same namespace, different live client: neither the old claim nor the
+    // consumed click may authorise that client's replacement layer.
+    click("right");
+    let (foreign_surface, foreign_role) = prior.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    foreign_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    foreign_surface.commit();
+    prior.pump();
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
     println!("CORNER_HANDOFF_CHILD_RC=0");
 }
 
