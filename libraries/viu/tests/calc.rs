@@ -762,6 +762,14 @@ fn calc_theme(ctx: &egui::Context, mode: &str) {
         ..Default::default()
     });
     viu::appearance::install_theme(ctx, &theme).unwrap();
+    if mode == "light" {
+        // foot.png's regression profile: design.chrome aliases the canvas.
+        // Preserve the native card/canvas colours; introduce no literal RGB.
+        let key = egui::Id::unique("viu-design-colours");
+        let mut colours = ctx.data(|d| d.get_temp::<Arc<std::collections::BTreeMap<String, egui::Color32>>>(key)).unwrap().as_ref().clone();
+        colours.insert("chrome".into(), colours["canvas"]);
+        ctx.data_mut(|d| d.insert_temp(key, Arc::new(colours)));
+    }
 }
 
 #[test]
