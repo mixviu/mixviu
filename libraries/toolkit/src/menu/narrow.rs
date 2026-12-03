@@ -338,7 +338,7 @@ mod tests {
                 {
                     assert!(
                         design::contrast_ratio(linear(ink), linear(background)) >= 4.5,
-                        "{scheme:?}/{mode:?}: label contrast, {form:?}"
+                        "{scheme:?}/{mode:?}: {ink:?} on {background:?}, {form:?}"
                     );
                 }
                 for ink in [p.text, p.separator, p.menu_highlight] {
