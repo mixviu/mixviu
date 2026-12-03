@@ -150,7 +150,8 @@ pub fn clear_agent(lp: &mut Loop) {
                 |_, _, _| FilterResult::Forward,
             );
         }
-        keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
     }
     pointer_off(lp);
     lp.inner.comp.injection.agent = Default::default();
@@ -805,7 +806,8 @@ fn agent_targeted(
             if focus_keyboard
                 && let (Some(keyboard), Some(surface)) = (agent.get_keyboard(), surface)
             {
-                keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, Some(surface), SERIAL_COUNTER.next_serial());
             }
             if move_pointer && let (Some(hit), Some(position)) = (hit, position) {
                 agent_motion(lp, Some(hit), position, now_ms(lp));
@@ -1824,7 +1826,8 @@ pub fn hide_window(lp: &mut Loop, id: SurfaceId) {
         if keyboard_here {
             if let Some(keyboard) = handle.get_keyboard() {
                 keyboard.unset_grab(&mut lp.state);
-                keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
+                lp.state
+                    .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
             }
         }
         if pointer_here {

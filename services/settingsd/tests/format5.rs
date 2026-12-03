@@ -584,30 +584,46 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
         let (store, _) = Store::create(dir.path(), binding(), Default::default()).unwrap();
         assert!(Store::open(dir.path(), &binding()).is_err());
         let (parent, child) = std::os::unix::net::UnixStream::pair().unwrap();
+        let parent_fd = parent.as_raw_fd();
         let child_fd = child.as_raw_fd();
         // Model another test's Command::spawn paused between fork and exec.
+        // The child must hold the inherited lock fd throughout Store::open:
+        // an early exit could release the lock and mask a missing Drop unlock.
+        // Wait without a deadline; closing the parent's socket on panic/exit
+        // wakes the child through POLLHUP. Close its inherited parent end too.
         // Keep the child to direct libc calls, with no Rust allocation or locks.
-        // On Linux, poll's deadline bounds it if the parent panics; poll is not
-        // guaranteed async-signal-safe by POSIX.
+        // poll is not guaranteed async-signal-safe by POSIX.
         let pid = unsafe { libc::fork() };
         assert!(pid >= 0, "fork: {}", std::io::Error::last_os_error());
         if pid == 0 {
             unsafe {
+                libc::close(parent_fd);
                 let mut fd = libc::pollfd {
                     fd: child_fd,
                     events: libc::POLLIN,
                     revents: 0,
                 };
-                libc::poll(&mut fd, 1, 60_000);
-                libc::_exit(0);
+                loop {
+                    let ready = libc::poll(&mut fd, 1, -1);
+                    if ready > 0 {
+                        libc::_exit(
+                            if fd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
+                                0
+                            } else {
+                                1
+                            },
+                        );
+                    }
+                    if ready < 0 && *libc::__errno_location() != libc::EINTR {
+                        libc::_exit(1);
+                    }
+                }
             }
         }
         drop(child);
         drop(store);
         let reopened = Store::open(dir.path(), &binding());
         // Reap before asserting, including when the unfixed open fails.
-        // This write only wakes the child. A slow open under worker load may
-        // outlast even its panic-safety deadline, leaving no reader to wake.
         let wake = std::io::Write::write_all(&mut &parent, &[1]);
         let mut status = 0;
         loop {
@@ -621,9 +637,7 @@ fn dropping_a_store_releases_the_writer_before_a_forked_child_exits() {
             );
         }
         assert_eq!(status, 0);
-        if let Err(error) = wake {
-            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
-        }
+        wake.expect("child must stay alive until the parent wakes it");
         let (store, _) =
             reopened.expect("drop must unlock even while a child holds the inherited fd");
         assert!(Store::open(dir.path(), &binding()).is_err());

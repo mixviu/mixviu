@@ -605,7 +605,8 @@ impl Drop for Store {
         // can leave the writer held by an unrelated child paused before exec.
         // Unlock synchronously while we still own the descriptor.
         unsafe {
-            // Best effort: close also releases the lock; never panic in Drop.
+            // Explicit unlock is essential while a forked child holds the fd.
+            // Discard the result: Drop cannot act on failure and must not panic.
             libc::flock(self.writer_lock.as_raw_fd(), libc::LOCK_UN);
         }
     }
