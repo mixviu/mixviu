@@ -586,14 +586,27 @@ mod tests {
                 corners.sample("test", SIZE, (point.x, point.y), (0.0, 0.0), false);
                 assert_eq!(corners.contact(), Some(corner), "{boundary:?}");
                 assert!(corners.press_with_contact(0x110, modifiers.clone(), false, true));
+                assert!(corners.press_with_contact(0x110, modifiers.clone(), false, true));
                 // The release re-samples the same stationary accumulator too.
                 corners.sample("test", SIZE, (point.x, point.y), (0.0, 0.0), false);
                 assert!(corners.release(0x110));
-                assert!(corners.take_topics().iter().any(|topic| matches!(
+                let topics = corners.take_topics();
+                assert_eq!(topics.iter().filter(|topic| matches!(
+                    topic,
+                    CornerTopic::ClickedV2 { .. }
+                )).count(), 1, "one click authority, including bottom-right");
+                assert!(topics.iter().any(|topic| matches!(
                     topic,
                     CornerTopic::ClickedV2 { corner: actual, modifiers: actual_modifiers, .. }
                         if *actual == corner && *actual_modifiers == modifiers
                 )));
+                assert_eq!(topics.iter().filter(|topic| matches!(
+                    topic, CornerTopic::Clicked { .. }
+                )).count(), usize::from(modifiers.is_empty()));
+                // The legacy button path cannot earn a second click after the
+                // early panel path consumed the release.
+                assert!(!corners.release(0x110));
+                assert!(corners.take_topics().is_empty());
             }
         }
     }
