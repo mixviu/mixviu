@@ -176,3 +176,5 @@ failures may leave delivery unknown; the primitive performs no app retries.
 Protocol, endpoint, authentication, secret ownership and retry policy stay in
 Mix. This facility needs the shared worker's Tokio I/O driver; it does not
 change the embedded interpreter or enable its feature-gated HTTP builtins.
+
+Scene roles `design.accent_button` and `design.accent_button_text` expose the design derivation’s strong accent button and its own ink, seeded with the installed theme’s resolved accent. They follow `appearance.accent` without changing `auto`. The existing row/column `outline` accepts these roles too.

@@ -92,7 +92,7 @@
         },
         {
           "args": [],
-          "description": "calc.shortcuts",
+          "description": "Keyboard shortcuts (Ctrl+F1)",
           "name": "calc.shortcuts",
           "read_only": false
         }
@@ -121,7 +121,7 @@
     "service": "calc",
     "size": [
       380,
-      560
+      553
     ],
     "title": "Calculator"
   }

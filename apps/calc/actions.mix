@@ -19,7 +19,7 @@ fn menu_actions()
     {id:"calc.backspace",label:"Backspace",menu:"Edit",shortcut:"Backspace"},
     {id:"calc.entry",label:"Clear entry (C)",menu:"Edit",shortcut:"Delete"},
     {id:"calc.mode",label:"Light/dark",menu:"View",shortcut:"Ctrl+Shift+L"},
-    {id:"calc.shortcuts",label:"Keyboard shortcuts",menu:"Help",shortcut:"F1"}
+    {id:"calc.shortcuts",label:"Keyboard shortcuts",menu:"Help",shortcut:"Ctrl+F1"}
   ],fn($a)=merge($a,{enabled:true,class:"intent",schema:{type:"object",additionalProperties:false}}))
 end
 fn menus()

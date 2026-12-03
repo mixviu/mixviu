@@ -258,6 +258,23 @@ mod native_bus {
             settle(&mut host, |h| h.state()["model"]["display"] == "36");
         }
         assert_eq!(*clipboard.lock().unwrap(), "36");
+        // Start below the compositor: inputd must emit no bare F1 edge to
+        // the app. The native driver alone deliberately bypasses inputd.
+        let resolver = inputd_core::Resolver::new(inputd_core::default_keymap());
+        let mut input = inputd_core::Interceptor::new();
+        let before = host.state()["model"].clone();
+        for edge in [1, 2, 0] {
+            let step = input.key(&resolver, 59, edge);
+            if step.emit {
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"F1"}));
+            }
+            assert!(!step.emit, "operator F1 reached the app input queue");
+        }
+        assert_eq!(host.state()["model"], before);
+        assert!(input.key(&resolver, 29, 1).emit); // Left Ctrl
+        assert!(input.key(&resolver, 59, 1).emit); // Ctrl+F1 is an app chord.
+        assert!(input.key(&resolver, 59, 0).emit);
+        assert!(input.key(&resolver, 29, 0).emit);
         let mode = host.state()["model"]["appearance"]["mode"].clone();
         assert_eq!(
             call(
@@ -276,13 +293,21 @@ mod native_bus {
         for close in ["Escape", "Enter", "Space"] {
             eprintln!("CALC_MODAL_CLOSE={close}");
             assert_eq!(
-                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"F1"})).0,
+                call(
+                    &mut host,
+                    &rt,
+                    &client,
+                    "calc.ui.key",
+                    json!({"key":"F1","modifiers":["ctrl"]})
+                )
+                .0,
                 0
             );
             settle(&mut host, |h| {
                 h.state()["model"]["values"]["shortcut-help"]["open"] == true
             });
             assert!(host.drawn_text().contains("Copy result"));
+            assert!(host.drawn_text().contains("Ctrl+F1"));
             for key in ["7", "Tab"] {
                 assert_eq!(
                     call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
@@ -607,7 +632,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
         assert_eq!(model["keys"][focus]["focused"], true, "{key}");
         assert_eq!(model["keys"]["multiply"]["focused"], false, "{key}");
         assert_eq!(
-            model["keys"]["multiply"]["background"], "design.chrome",
+            model["keys"]["multiply"]["background"], "design.card",
             "{key}"
         );
         assert_eq!(model["display"], "0");
@@ -781,4 +806,192 @@ fn named_highlight_timer_replaces_the_previous_deadline() {
         vec![json!({"timer":"key-release","value":{"press":3}})]
     );
     assert!(timers.poll().0.is_empty());
+}
+
+fn layout_view() -> SceneView {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+    let bundle = Bundle::load(&root, &[]).unwrap();
+    let (tx, ready) = mpsc::channel();
+    let mut runtime = Runtime::with_services(
+        8,
+        Arc::new(move || {
+            let _ = tx.send(());
+        }),
+        None,
+        Services::default(),
+    );
+    runtime.load(bundle.program).unwrap();
+    completed(&mut runtime, &ready);
+    runtime
+        .event("viu.key".into(), json!({"key":"Tab"}))
+        .unwrap();
+    let model = completed(&mut runtime, &ready).model.unwrap();
+    SceneView::with_frame(
+        &std::fs::read_to_string(root.join("scene.mix")).unwrap(),
+        model,
+        &std::fs::read_to_string(root.join("../../libraries/viu/mix/gold-frame.scene.mix"))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn calc_theme(ctx: &egui::Context, mode: &str) {
+    let theme = toolkit::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::from_name("studio").unwrap(),
+        mode: design::Mode::from_name(mode).unwrap(),
+        ..Default::default()
+    });
+    viu::appearance::install_theme(ctx, &theme).unwrap();
+    if mode == "light" {
+        // foot.png's regression profile: design.chrome aliases the canvas.
+        // Preserve the native card/canvas colours; introduce no literal RGB.
+        let key = egui::Id::unique("viu-design-colours");
+        let mut colours = ctx
+            .data(|d| d.get_temp::<Arc<std::collections::BTreeMap<String, egui::Color32>>>(key))
+            .unwrap()
+            .as_ref()
+            .clone();
+        colours.insert("chrome".into(), colours["canvas"]);
+        ctx.data_mut(|d| d.insert_temp(key, Arc::new(colours)));
+    }
+}
+
+#[test]
+fn footer_margin_matches_keypad_sides_after_resize() {
+    let mut view = layout_view();
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    for mode in ["light", "dark"] {
+        calc_theme(&ctx, mode);
+        for height in [553., 560., 700.] {
+            for _ in 0..6 {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(380., height),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        view.show(ui);
+                    },
+                )
+                .drop_without_applying_deltas();
+            }
+            let root = view.geometry["root"];
+            let side = view.geometry["row4"].left() - root.left();
+            let bottom = root.bottom() - view.geometry["hint"].bottom();
+            assert!(
+                (bottom - side).abs() <= 1.,
+                "{mode} {height}: bottom={bottom} side={side} {:?}",
+                view.geometry
+            );
+            assert_eq!(view.geometry["key-0"].height(), 54.);
+        }
+    }
+}
+
+#[test]
+fn operator_background_contrasts_with_canvas_in_both_modes() {
+    let view = layout_view();
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    for mode in ["light", "dark"] {
+        calc_theme(&ctx, mode);
+        let canvas = viu::appearance::colour(&ctx, "canvas").unwrap();
+        for id in ["divide", "multiply", "subtract", "add"] {
+            let role = view.model()["keys"][id]["background"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("design.")
+                .unwrap();
+            let key = viu::appearance::colour(&ctx, role).unwrap();
+            assert!(
+                (0..3).any(|channel| key[channel].abs_diff(canvas[channel]) >= 12),
+                "{mode} {id}: {key:?} vs {canvas:?}"
+            );
+        }
+        assert_eq!(
+            view.model()["keys"]["equals"]["background"],
+            "design.accent_button"
+        );
+    }
+}
+
+#[test]
+fn accent_drives_equals_and_focus_border_in_both_modes() {
+    let mut view = layout_view();
+    let ctx = egui::Context::default();
+    viu::appearance::install(&ctx);
+    let resolve = |role: &Value| {
+        viu::appearance::colour(
+            &ctx,
+            role.as_str().unwrap().strip_prefix("design.").unwrap(),
+        )
+        .unwrap()
+    };
+    for scheme in ["breeze", "studio"] {
+        for mode in ["light", "dark"] {
+            let mut previous = None;
+            for accent in ["auto", "green", "purple"] {
+                viu::appearance::install_session(
+                    &ctx,
+                    &json!({"state":{"values":{
+                        "appearance.scheme":scheme,"appearance.mode":mode,"appearance.accent":accent
+                    }}}),
+                    "calc",
+                    &toolkit::Theme::embedded(),
+                    &Default::default(),
+                )
+                .unwrap();
+                let bg = resolve(&view.model()["keys"]["equals"]["background"]);
+                let source = viu::appearance::session_theme(&ctx).accent().unwrap();
+                assert_eq!(bg.to_array(), source.to_srgba8());
+                let ink = resolve(&view.model()["keys"]["equals"]["ink"]);
+                let border = resolve(&view.model()["keys"]["clear"]["border"]);
+                assert_eq!(bg, border, "{scheme} {mode} {accent}");
+                assert_eq!(view.model()["keys"]["clear"]["background"], "design.card");
+                let card = viu::appearance::colour(&ctx, "card").unwrap();
+                assert!((0..3).any(|c| border[c].abs_diff(card[c]) >= 12));
+                let luminance = |colour: egui::Color32| {
+                    let linear = egui::Rgba::from(colour);
+                    0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+                };
+                let (a, b) = (luminance(bg), luminance(ink));
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                    "{scheme} {mode} {accent}: {bg:?} {ink:?}"
+                );
+                if accent == "auto" {
+                    eprintln!("CALC_AUTO {scheme} {mode} background={bg:?} text={ink:?}");
+                } else {
+                    if let Some(previous) = previous {
+                        assert_ne!(bg, previous);
+                    }
+                    previous = Some(bg);
+                }
+                // Verify scene wiring and the real painted stroke, not just model roles.
+                let mut painted = false;
+                for _ in 0..6 {
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(380., 560.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            view.show(ui);
+                        },
+                    );
+                    painted |= output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
+                        if rect.rect == view.geometry["ringclear"].shrink(0.5) && rect.stroke.color == border && rect.stroke.width == 2.));
+                    output.drop_without_applying_deltas();
+                }
+                assert!(painted, "missing accent border: {scheme} {mode} {accent}");
+            }
+        }
+    }
 }
