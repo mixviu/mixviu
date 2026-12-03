@@ -304,7 +304,15 @@ impl State {
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
         let after = self.panel(output, edge).snapshot().mode;
-        if before != after && !matches!(input, PanelInput::Reveal | PanelInput::ToggleShown | PanelInput::HolderReveal | PanelInput::HolderConceal) {
+        if before != after
+            && !matches!(
+                input,
+                PanelInput::Reveal
+                    | PanelInput::ToggleShown
+                    | PanelInput::HolderReveal
+                    | PanelInput::HolderConceal
+            )
+        {
             mode::queue(self, edge, before, after, revision);
         }
         self.observe_panels();
@@ -852,7 +860,11 @@ async fn report(
     #[cfg(feature = "test-support")]
     if let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) {
         use std::io::Write;
-        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&root).join("panel-mode-history")) {
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::path::Path::new(&root).join("panel-mode-history"))
+        {
             let _ = writeln!(log, "{edge}:{mode}");
         }
     }
@@ -1190,12 +1202,18 @@ async fn worker_connected(
         }
         {
             let mut shared = state.lock().unwrap();
-            if shared.mode_flight.as_ref().is_some_and(|f| Instant::now() >= f.deadline) {
+            if shared
+                .mode_flight
+                .as_ref()
+                .is_some_and(|f| Instant::now() >= f.deadline)
+            {
                 eprintln!("viu: panel mode echo timeout; refreshing settings");
                 shared.mode_flight = None;
                 shared.mode_refresh = true;
             }
-            if shared.mode_refresh && work.is_none() { work = consumer.refresh(); }
+            if shared.mode_refresh && work.is_none() {
+                work = consumer.refresh();
+            }
         }
         // Subscribe and read share one budget, including when settingsd is slow.
         use settings::native::BOOTSTRAP_BUDGET as SETTINGS_WORK_BUDGET;
@@ -1217,7 +1235,8 @@ async fn worker_connected(
                 let mut shared = state.lock().unwrap();
                 if let Ok(preferences) = preferences {
                     mode::adopted(&mut shared, update.snapshot());
-                    let protected: Vec<_> = shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
+                    let protected: Vec<_> =
+                        shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
                     let now = shared.started.elapsed();
                     for ((_, edge), panel) in &mut shared.panels {
                         if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
@@ -1232,7 +1251,8 @@ async fn worker_connected(
                                 shell_edge(edge).and_then(|e| preferences.record(e))
                             {
                                 if !protected.contains(edge) {
-                                    let _ = panel.apply(now, PanelInput::SetMode(record.preference.mode()));
+                                    let _ = panel
+                                        .apply(now, PanelInput::SetMode(record.preference.mode()));
                                 }
                             }
                         }
@@ -1281,7 +1301,14 @@ async fn worker_connected(
         let deadline = consumer
             .retry_deadline()
             .into_iter()
-            .chain(state.lock().unwrap().mode_flight.as_ref().map(|f| f.deadline))
+            .chain(
+                state
+                    .lock()
+                    .unwrap()
+                    .mode_flight
+                    .as_ref()
+                    .map(|f| f.deadline),
+            )
             .chain(comp_retry.filter(|_| client.is_connected()))
             .chain(panel_publish.retry)
             .min();
