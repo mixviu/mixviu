@@ -4,6 +4,8 @@
 mod order;
 mod snapshot;
 mod toast;
+#[cfg(test)]
+mod corner_tests;
 use crate::{
     appearance,
     command::SceneCommand,
@@ -1426,20 +1428,12 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             Some("tr") => "top",
             _ => return,
         };
-        if body["button"] == "left" {
-            let shift = body["modifiers"]
-                .as_array()
-                .is_some_and(|m| m.iter().any(|v| v == "shift"));
-            shared.input(
-                &output,
-                edge,
-                if shift {
-                    PanelInput::DockToggle
-                } else {
-                    PanelInput::PinToggle
-                },
-            );
-        }
+        let input = match body["button"].as_str() {
+            Some("left") => PanelInput::PinToggle,
+            Some("right") => PanelInput::DockToggle,
+            _ => return,
+        };
+        shared.input(&output, edge, input);
     }
 }
 fn dispatch(
@@ -1560,7 +1554,7 @@ fn dispatch_inner(
         SceneCommand::Stats => unreachable!("passive query handled before locking"),
         SceneCommand::Ping => json!({"service":service,"status":"ok","engine":"viu"}),
         SceneCommand::Info => {
-            json!({"service":service,"engine":"viu","commands":SceneCommand::names(service),"pending":["dialogs","corner menus"],"window_previews":false})
+            json!({"service":service,"engine":"viu","commands":SceneCommand::names(service),"pending":["dialogs"],"window_previews":false})
         }
         SceneCommand::List => shared
             .store
