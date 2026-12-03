@@ -1592,8 +1592,11 @@ fn render_picked(
     // Keys apply in arrival order, each repeat its own step; once the menus
     // close, later keys are left for the application. The search field
     // keeps Space, Left and Right for its text.
-    let narrow = vertical && chrome.narrow_form != NarrowForm::Cascade
-        && menus.first().is_some_and(|m| narrow::needed(ui, &chrome, &m.entries, true));
+    let narrow = vertical
+        && chrome.narrow_form != NarrowForm::Cascade
+        && menus
+            .first()
+            .is_some_and(|m| narrow::needed(ui, &chrome, &m.entries, true));
     let mut keyed = false;
     if st.nav.open.is_some() {
         ui.input_mut(|i| {
@@ -1660,7 +1663,12 @@ fn render_picked(
                 } else {
                     let from_results = in_results(&st);
                     let outcome = if narrow {
-                        narrow::key(&mut st.nav, nav, menus, chrome.narrow_form == NarrowForm::Accordion)
+                        narrow::key(
+                            &mut st.nav,
+                            nav,
+                            menus,
+                            chrome.narrow_form == NarrowForm::Accordion,
+                        )
                     } else if vertical {
                         st.nav.key_vertical(nav, menus)
                     } else {
@@ -1776,7 +1784,9 @@ fn render_picked(
         let header = searching(&st).map(|s| (s, &mut st.query));
         let (rect, pick) = narrow::show(ui, &chrome, anchor, &mut st.nav, menus, keyed, header);
         frames.push(rect);
-        if let Some(id) = pick { fired = Some((id, in_results(&st))); }
+        if let Some(id) = pick {
+            fired = Some((id, in_results(&st)));
+        }
     }
     if let Some(open) = st.nav.open.filter(|_| !narrow) {
         let frame = Frame::menu(ui.style());
