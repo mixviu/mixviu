@@ -112,11 +112,17 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
         if shared.mode_flight.is_some() || shared.mode_refresh {
             return None;
         }
+        if shared.mode_writes.is_empty() { return None; }
+        // Reserve the binding before preparing the request or releasing the lock.
+        if let Some(incarnation) = shared.settings_snapshot.as_ref().map(|s| s.incarnation.clone()) {
+            shared.mode_flight = Some(Flight {
+                revision: None,
+                incarnation,
+                deadline: Instant::now() + Duration::from_secs(3),
+            });
+        }
         std::mem::take(&mut shared.mode_writes)
     };
-    if writes.is_empty() {
-        return None;
-    }
     // The binding has a single revision, so submit all records atomically.
     let request = (|| {
         let mut changes = BTreeMap::new();
@@ -144,15 +150,7 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
     })();
     let mut failure = None;
     let (rc, reply) = match request {
-        Ok(request) => {
-            // UI input can arrive on another thread while settingsd replies.
-            state.lock().unwrap().mode_flight = Some(Flight {
-                revision: None,
-                incarnation: request.expected_incarnation.clone(),
-                deadline: Instant::now() + Duration::from_secs(3),
-            });
-            order::submit(client, &request).await
-        }
+        Ok(request) => order::submit(client, &request).await,
         Err(error) => (10, error),
     };
     if rc == 0 {
