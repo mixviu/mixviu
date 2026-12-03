@@ -34,10 +34,10 @@ st_net: {"align":"center","background":"= $model.network.background","children":
 st_net_i: {"h":16,"hidden":"= not $model.network.has_icon","src":"= $model.network.icon","w":16,"widget":"image"}
 st_net_t: {"color":"#a1a9b1","hidden":"= $model.network.has_icon","size":12,"text":"= $model.network.label","widget":"text"}
 gap_p: {"size":12,"widget":"spacer"}
-pw_restart: {"align":"center","background":"= $model.restart.background","children":["pw_restart_i","pw_restart_t"],"height":28,"hover":"#ffffff1a","on_click":"restart","padding":6,"radius":6,"tooltip":"= $model.restart.tip","widget":"row"}
+pw_restart: {"enabled":"= $model.restart.enabled","align":"center","background":"= $model.restart.background","children":["pw_restart_i","pw_restart_t"],"height":28,"hover":"#ffffff1a","on_click":"restart","padding":6,"radius":6,"tooltip":"= $model.restart.tip","widget":"row"}
 pw_restart_i: {"h":16,"hidden":"= not $model.restart.has_icon","src":"= $model.restart.icon","w":16,"widget":"image"}
 pw_restart_t: {"bold":true,"color":"#fcfcfc","hidden":"= not $model.restart.show_label","size":12,"text":"= $model.restart.label","widget":"text"}
-pw_off: {"align":"center","background":"= $model.poweroff.background","children":["pw_off_i","pw_off_t"],"height":28,"hover":"#ffffff1a","on_click":"poweroff","padding":6,"radius":6,"tooltip":"= $model.poweroff.tip","widget":"row"}
+pw_off: {"enabled":"= $model.poweroff.enabled","align":"center","background":"= $model.poweroff.background","children":["pw_off_i","pw_off_t"],"height":28,"hover":"#ffffff1a","on_click":"poweroff","padding":6,"radius":6,"tooltip":"= $model.poweroff.tip","widget":"row"}
 pw_off_i: {"h":16,"hidden":"= not $model.poweroff.has_icon","src":"= $model.poweroff.icon","w":16,"widget":"image"}
 pw_off_t: {"bold":true,"color":"#fcfcfc","hidden":"= not $model.poweroff.show_label","size":12,"text":"= $model.poweroff.label","widget":"text"}
 ```

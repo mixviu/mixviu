@@ -4,7 +4,7 @@
 //! a caller-supplied command, script or shell string.
 use crate::{
     caller::{Origin, Peer},
-    desk, freeze, info, link, net,
+    desk, freeze, info, link, net, power,
     rate::RateLimiter,
     receipt::{Outcome, Receipt},
     txn, unit, wg, wifi,
@@ -35,6 +35,8 @@ pub struct Command {
 }
 
 pub const COMMANDS: &[Command] = &[
+    Command { name: "desk.power", summary: "Desk power backend availability and refusal reason", tier: Tier::Read },
+    Command { name: "hostd.history", summary: "Local desk power receipts, including refusals", tier: Tier::Read },
     Command {
         name: "host.info",
         summary: "What this host is: hostname, kernel, OS, MixViu mode, CPU, memory",
@@ -238,9 +240,15 @@ pub async fn dispatch_from(
         Some(Tier::Write) => WRITE_DEADLINE,
         _ => DEADLINE,
     };
-    let result = tokio::time::timeout(deadline, serve(host, command_name, body, origin, peer))
+    let mut result = tokio::time::timeout(deadline, serve(host, command_name, body, origin, peer))
         .await
         .unwrap_or_else(|_| Err(refuse("timeout", command_name)));
+    if matches!(command_name, desk::RESTART | desk::STOP)
+        && let Err(error) = &result
+        && error.get("receipt").is_none()
+        && let Err(error) = power::refused(host, command_name, body, origin, error) {
+        result = Err(error);
+    }
     audit(command_name, origin, &result);
     result
 }
@@ -265,6 +273,8 @@ async fn serve(
         return Err(refuse("local_only", name));
     }
     match name {
+        "desk.power" => Ok(power::available(&host.root)),
+        "hostd.history" => power::history(host, origin),
         "host.info" => {
             let root = host.root.clone();
             tokio::task::spawn_blocking(move || info::collect(&root))
@@ -289,7 +299,7 @@ async fn serve(
             let desk = request.desk;
             let (command_name, run_desk) = (name.to_owned(), desk.clone());
             write(host, origin, peer, name, move |host, origin| async move {
-                desk::act(&host.root, &host.state, &command_name, &run_desk, &origin).await
+                power::act(&host, &command_name, &run_desk, &origin).await
             })
             .await
         }
@@ -550,7 +560,7 @@ fn gate(host: &Host, command_name: &str, origin: &Origin, count: bool) -> Result
     if freeze::blocks_writes(&host.state) {
         return Err(refuse("frozen", command_name));
     }
-    if count
+    if count && !matches!(command_name, desk::RESTART | desk::STOP)
         && !host
             .limiter
             .lock()
@@ -623,6 +633,8 @@ mod tests {
             names,
             [
                 "HELP",
+                "desk.power",
+                "hostd.history",
                 "host.info",
                 "net.state",
                 "hostd.status",
@@ -643,7 +655,7 @@ mod tests {
         assert_eq!(
             read_only,
             [
-                true, true, true, true, true, false, false, false, false, false, false, false,
+                true, true, true, true, true, true, true, false, false, false, false, false, false, false,
                 false, false, false
             ]
         );
