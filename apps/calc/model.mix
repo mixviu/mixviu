@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$frame=require("../../libraries/viu/mix/gold-frame.mix")
+$frame=require("frame.mix")
 $core=require("core.mix")
+$actions=require("actions.mix")
 fn next_focus($focus,$reverse)
   $at=index_of($core.key_ids,$focus)
   if $at<0 then $at=if $reverse then 0 else -1 end end
@@ -19,5 +20,7 @@ fn render($s)
     $operator=contains(["divide","multiply","subtract","add","equals"],$id)
     $m.keys[$id]={background:if $s.pressed==$id or $id=="equals" then "design.primary_bg" elif $operator then "design.chrome" else "design.card" end,ink:if $s.pressed==$id or $id=="equals" then "design.primary_text" else "design.text" end,focused:$s.focus==$id}
   end
+  $m.values["shortcut-help"]={open:$s.help_open==true,title:"Keyboard shortcuts",body:"Digits, operators, Enter, =, decimal point and % use the keypad.",instance:"keys",grid:map(filter($actions.rows(),fn($a)=$a.shortcut!=nil),fn($a)={label:$a.label,keys:[$a.shortcut]}),grid_striped:true,grid_monospace:true,choices:[{id:"done",label:"Close",enabled:true,default:true}]}
+  $m.hint=$s.notice ?? "Tab to focus · Space to press · Esc to clear"
   return $frame.apply($m,{icon:"layout-grid",title:"Calculator",native_title:"Calculator",menus:[],toolbar:[{id:"backspace",label:"Backspace",icon:"arrow-left",icon_only:true,enabled:true},{id:"mode",label:"Toggle light/dark",icon:if $s.appearance.mode=="light" then "moon" else "sun" end,icon_only:true,enabled:true}],status:nil,status_visible:false,appearance:$s.appearance,window:{"window.decorations":"csd"}})
 end

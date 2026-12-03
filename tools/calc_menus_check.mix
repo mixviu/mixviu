@@ -1,0 +1,27 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focused worker checks; no review, gate record, queue or install.
+fn checked($argv,$timeout=1800)
+  $r=run_argv($argv,{timeout:$timeout,stderr:"stdout",max_output:16000000})
+  print($r.stdout);print("CALC_CHILD_RC="..to_string($r.exit_code).." duration_ms="..to_string($r.duration_ms))
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","--","--nocapture"])
+checked(["cargo","clippy","--locked","-p","lib-viu","--all-targets"])
+checked(["cargo","test","--locked","-p","lib-viu","--features","test-support","--all-targets"])
+$meta=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1","--locked"]))
+$mix=$meta.target_directory.."/debug/mix"
+checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+for $file in ["core-test.mix","bus-test.mix"] checked([$mix,"apps/calc/"..$file],5) end
+-- Two independent controls, restored before leaving this locked checkout.
+$path="apps/calc/actions.mix";$original=read_file($path)
+write_file($path,replace($original,"],menu_actions())", "],[])"))
+$r=run_argv([$mix,"apps/calc/bus-test.mix"],{timeout:5,stderr:"stdout"})
+write_file($path,$original)
+print($r.stdout);print("NEGATIVE_REGISTRY_CHILD_RC="..to_string($r.exit_code))
+if $r.exit_code==0 then exit(1) end
+$path="apps/calc/scene.mix";$original=read_file($path)
+write_file($path,replace(replace($original,"  \"root\": {\"widget\": \"dock\", \"children\": [\"shortcut-help\",\"body\"], \"placements\": {\"shortcut-help\": {\"edge\": \"top\",\"size\": 0}, \"body\": {\"edge\": \"fill\"}}},\n", ""),"  \"body\": {","  \"root\": {"))
+$r=run_argv(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","calculator_actions_and_native_input_cross_the_real_broker","--","--nocapture"],{timeout:60,stderr:"stdout",max_output:1000000})
+write_file($path,$original)
+print($r.stdout);print("NEGATIVE_FOOTER_CHILD_RC="..to_string($r.exit_code))
+if $r.exit_code==0 then exit(1) end

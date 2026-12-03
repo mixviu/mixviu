@@ -9,10 +9,41 @@ assert_equal($a.execute($s,{id:"calc.read"}),$s)
 assert_equal($a.execute($s,{id:"calc.press",params:{key:"="}}).display,"0.5")
 assert_equal($a.execute($s,{id:"calc.clear"}).display,"0")
 assert_equal($a.execute($s,{id:"calc.expression",params:{expression:"6*7"}}).display,"42")
-assert_equal(len($a.rows()),4)
+assert_equal(len($a.rows()),10)
 for $bad in [{id:"unknown"},{id:"calc.press",params:{key:"bogus"}},{expression:"1+"},{id:"calc.clear",params:{extra:1}},{expression:"2+2",id:"calc.read"}]
   $caught=false
   try $ignored=$a.execute($s,$bad) catch $message $caught=true end
   assert_equal($caught,true);assert_equal($s.display,"0.3")
 end
 print("Calculator action contracts passed")
+
+$clip=""
+fn clipboard($op,$text)
+  global $clip
+  if $op=="set" then $clip=$text;return true end
+  return $clip
+end
+$state={calc:$c.expression("12*3"),appearance:{mode:"dark"}}
+$ids=map($a.rows(),fn($r)=$r.id)
+for $menu in $a.menus()
+  for $row in $menu.children
+    assert_equal(contains($ids,$row.id),true)
+    $state=$a.invoke($state,{id:$row.id},fn($op,$text)=clipboard($op,$text))
+  end
+end
+$clip="12*3"
+$state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text))
+assert_equal($state.calc.display,"36")
+$state=$a.invoke($state,{id:"calc.copy"},fn($op,$text)=clipboard($op,$text))
+assert_equal($clip,"36")
+$state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text))
+assert_equal($state.calc.display,"36")
+$clip="1+"
+try $a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text));raise("TEST","Accepted bad paste")
+catch $message,$error assert_equal($error.code,"INVALID_EXPRESSION") end
+for $r in $a.rows()
+  if $r.shortcut!=nil then
+    $parts=split($r.shortcut,"+")
+    assert_equal($a.shortcut({key:$parts[len($parts)-1],ctrl:contains($parts,"Ctrl"),shift:contains($parts,"Shift")}),$r.id)
+  end
+end

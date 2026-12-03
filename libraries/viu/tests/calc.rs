@@ -124,6 +124,35 @@ mod native_bus {
     #[test]
     fn calculator_actions_and_native_input_cross_the_real_broker() {
         let broker = test_broker::Broker::start();
+        let clip = viu::native_bus::Endpoint::start(
+            "clipd".into(),
+            broker.url.clone(),
+            vec![
+                bus::CommandDescriptor::new("clipboard.set", &["data", "mime"], "Set", false),
+                bus::CommandDescriptor::new("clipboard.get", &[], "Get", true),
+            ],
+            "clipd.quit".into(),
+            Arc::new(|| {}),
+        );
+        let clipboard = Arc::new(std::sync::Mutex::new(String::from("12*3")));
+        let text = clipboard.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished = stop.clone();
+        let clipboard_worker = std::thread::spawn(move || {
+            while !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(request) = clip.requests.try_recv() {
+                    let body: Value = serde_json::from_str(&request.body).unwrap();
+                    if request.command == "clipboard.set" {
+                        *text.lock().unwrap() = body["data"].as_str().unwrap().into();
+                    }
+                    let _ = request.reply.send((
+                        0,
+                        json!({"data":*text.lock().unwrap(),"encoding":"utf8","eof":true}),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -143,7 +172,75 @@ mod native_bus {
         settle(&mut host, |h| h.drawn());
         let (rc, actions) = call(&mut host, &rt, &client, "calc.actions", json!({}));
         assert_eq!(rc, 0);
-        assert_eq!(actions["actions"].as_array().unwrap().len(), 4);
+        assert_eq!(actions["actions"].as_array().unwrap().len(), 10);
+        let (rc, menus) = call(&mut host, &rt, &client, "calc.ui.menu.list", json!({}));
+        assert_eq!(rc, 0);
+        let mut count = 0;
+        for menu in menus["menus"].as_array().unwrap() {
+            for row in menu["rows"].as_array().unwrap() {
+                let registered = actions["actions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|a| a["id"] == row["id"])
+                    .unwrap();
+                assert_eq!(row["shortcut"], registered["shortcut"]);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 7);
+        for id in [
+            "calc.paste",
+            "calc.copy",
+            "calc.paste",
+            "calc.backspace",
+            "calc.entry",
+            "calc.clear",
+            "calc.mode",
+            "calc.shortcuts",
+        ] {
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.execute", json!({"id":id})).0,
+                0
+            );
+            if id == "calc.copy" {
+                assert_eq!(*clipboard.lock().unwrap(), "36");
+            }
+        }
+        host.owner_event("calc.help.close", json!({}));
+        settle(&mut host, |h| {
+            h.state()["model"]["values"]["shortcut-help"]["open"] == false
+        });
+        *clipboard.lock().unwrap() = "1+".into();
+        let (rc, bad_paste) = call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.execute",
+            json!({"id":"calc.paste"}),
+        );
+        assert_eq!(rc, 10);
+        assert_eq!(bad_paste["error_code"], "INVALID_EXPRESSION");
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.menu.open",
+                json!({"menu":"Edit"})
+            )
+            .0,
+            0
+        );
+        assert_eq!(
+            call(&mut host, &rt, &client, "calc.ui.menu.close", json!({})).0,
+            0
+        );
+        let geometry = host.state()["geometry"].clone();
+        assert!(
+            (geometry["root"]["max"][1].as_f64().unwrap() - 760.).abs() <= 1.,
+            "{geometry}"
+        );
         for (args, display) in [
             (json!({"expression":"0.1+0.2"}), "0.3"),
             (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),
@@ -303,6 +400,8 @@ mod native_bus {
             settle(&mut host, |h| h.state()["model"]["display"] == display);
         }
         rt.block_on(client.close());
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        clipboard_worker.join().unwrap();
     }
 }
 
@@ -368,7 +467,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
     }
     let actions = call("calc.actions", json!({})).reply.unwrap();
     assert_eq!(actions.rc, 0);
-    assert_eq!(actions.body["actions"].as_array().unwrap().len(), 4);
+    assert_eq!(actions.body["actions"].as_array().unwrap().len(), 10);
     for (args, expected) in [
         (json!({"expression":"0.1+0.2"}), "0.3"),
         (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),

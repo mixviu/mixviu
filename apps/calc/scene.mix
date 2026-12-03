@@ -20,7 +20,7 @@ citizen: calc
     "color": "design.text_dim",
     "fill": true,
     "size": 11,
-    "text": "Tab to focus · Space to press · Esc to clear",
+    "text": "= $model.hint",
     "widget": "text"
   },
   "key-0": {
@@ -689,7 +689,9 @@ citizen: calc
     "radius": 10,
     "widget": "column"
   },
-  "root": {
+  "root": {"widget": "dock", "children": ["shortcut-help","body"], "placements": {"shortcut-help": {"edge": "top","size": 0}, "body": {"edge": "fill"}}},
+  "shortcut-help": {"widget": "control", "definition": {id:"shortcut-help",kind:"dialog-form",label:"Keyboard shortcuts",initial:{open:false,title:"Keyboard shortcuts",body:"",choices:[]},properties:{style:"gold"}}, "on_intent": "calc.help.close"},
+  "body": {
     "background": "design.canvas",
     "children": [
       "readout",
