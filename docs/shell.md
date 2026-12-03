@@ -1,10 +1,7 @@
-# Shell panels
-
-## Panel modes
+# Shell panel modes
 
 `shell.panel.mode {edge:"right", mode:"docked"}` changes a panel immediately.
-Managed bottom, left and right modes persist through settingsd using the owning
-record's ID, which can differ from the physical edge.
+Managed bottom, left and right modes persist through settingsd under their owning record's ID.
 
 | Host mode | Stored `mode` | Stored `autohide` |
 | --- | --- | --- |
