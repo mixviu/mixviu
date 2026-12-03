@@ -5,6 +5,7 @@ pub mod button;
 pub mod chrome;
 pub mod constraint;
 pub mod extent;
+pub mod focus;
 pub mod motion;
 pub mod native_axis;
 pub mod native_motion;

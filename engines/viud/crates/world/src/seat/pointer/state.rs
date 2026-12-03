@@ -16,6 +16,13 @@ pub struct PointerState {
     /// `None` = not in the band. Set/cleared by the seat's `pointer.input/extent`,
     /// stepped by the per-frame hook.
     pub edge_hold: Option<EdgeHold>,
+    pub focus_follows_cursor: bool,
+    pub focus_delay_ms: u32,
+    pub click_raises: bool,
+    /// Invalidates a pending enter when routing or policy changes.
+    pub focus_generation: u64,
+    pub device_motion: bool,
+    pub focus_target: Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
 }
 
 /// An absolute pointer parked in the edge band: the canvas travel it is asking for,
@@ -103,6 +110,12 @@ impl PointerState {
             motion: Point::new(0.0, 0.0),
             element: PointerElement::new(shared_theme()),
             edge_hold: None,
+            focus_follows_cursor: true,
+            focus_delay_ms: 250,
+            click_raises: false,
+            focus_generation: 0,
+            device_motion: false,
+            focus_target: None,
         }
     }
 }
