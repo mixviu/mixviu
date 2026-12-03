@@ -60,11 +60,38 @@ pub(crate) fn focus_events(ctx: &egui::Context) -> Option<Vec<egui::Event>> {
     let id = focus_id(ctx, "events");
     let original = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(id))?;
     Some(ctx.input(|i| {
+        let mut remaining = i.events.clone();
         original
             .into_iter()
-            .filter(|e| app_key(e) || i.events.contains(e))
+            .filter(|e| {
+                if app_key(e) {
+                    return true;
+                }
+                if let Some(at) = remaining.iter().position(|event| event == e) {
+                    remaining.remove(at);
+                    true
+                } else {
+                    false
+                }
+            })
             .collect()
     }))
+}
+
+/// Only the reserved keys gain unconditional delivery from the declaration.
+/// Ordinary keys and text retain their existing model opt-ins.
+pub(crate) fn scene_owner_events(
+    events: &[egui::Event],
+    modifiers: egui::Modifiers,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+    app: bool,
+) -> Vec<(&'static str, Value)> {
+    let events: Vec<_> = events.iter().filter(|e| {
+        keyboard || !matches!(e, egui::Event::Key { .. }) || app && app_key(e)
+    }).cloned().collect();
+    owner_events(&events, modifiers, keyboard || app, text, typing)
 }
 #[derive(Debug)]
 struct DroppedPath(std::path::PathBuf);

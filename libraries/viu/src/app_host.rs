@@ -1943,16 +1943,17 @@ impl Host {
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
             let app_events = crate::input::focus_events(ui.ctx());
-            let keyboard = self.view.app_key_focus() || self.model["keyboard_events"] == true;
+            let keyboard = self.model["keyboard_events"] == true;
             let text = self.model["text_events"] == true;
             let typing = self.view.text_input_active();
             ui.input_mut(|input| {
-                let events = crate::input::owner_events(
+                let events = crate::input::scene_owner_events(
                     app_events.as_deref().unwrap_or(&input.events),
                     input.modifiers,
                     keyboard,
                     self.model["text_events"] == true,
                     typing,
+                    self.view.app_key_focus(),
                 );
                 input.events.retain(|event| {
                     !(keyboard && matches!(event, egui::Event::Key { .. })
@@ -2138,12 +2139,13 @@ impl Host {
                 let events = captured.unwrap_or_else(|| {
                     let app_events = crate::input::focus_events(ui.ctx());
                     ui.input(|i| {
-                        crate::input::owner_events(
+                        crate::input::scene_owner_events(
                             app_events.as_deref().unwrap_or(&i.events),
                             i.modifiers,
-                            self.view.app_key_focus() || self.model["keyboard_events"] == true,
+                            self.model["keyboard_events"] == true,
                             self.model["text_events"] == true,
                             self.view.text_input_active(),
+                            self.view.app_key_focus(),
                         )
                     })
                 });
