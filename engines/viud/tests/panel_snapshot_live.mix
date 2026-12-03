@@ -466,7 +466,7 @@ fn mode_echo($binding)
   send shell shell.panel.mode body=json_encode({edge:"bottom",mode:"docked"}) timeout=5
   check($rc==0,"before-echo second intent refused")
   check(rpc("shell","shell.props.get").panels.bottom.mode=="docked","before-echo second intent lost")
-  check(rpc("settingsd","settings.status",{binding:$binding}).revision==$ack,"before-echo second intent submitted")
+  check(rpc("settingsd","settings.status",{binding:$binding}).revision==$ack,"before-echo second intent submitted ack="..to_string($ack).." status="..json_encode(rpc("settingsd","settings.status",{binding:$binding})))
   run_argv_must(["rm",$root.."/panel-mode-hold"])
   mode_wait("bottom","docked")
   $until=monotonic()+5

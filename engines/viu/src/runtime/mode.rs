@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Optimistic mode changes, fenced against the snapshot already applied here.
 use super::*;
-use settings::view::View;
 
 #[cfg(feature = "test-support")]
 pub(super) fn fixture(state: &Shared) -> bool {
@@ -23,7 +22,9 @@ pub(super) fn fixture(state: &Shared) -> bool {
             );
         }
     }
-    root.join("panel-mode-hold").exists()
+    let hold = root.join("panel-mode-hold").exists();
+    if hold { eprintln!("viu: fixture holds echo; flight={} refresh={}", state.lock().unwrap().mode_flight.is_some(), state.lock().unwrap().mode_refresh); }
+    hold
 }
 
 pub(super) struct Pending {
@@ -56,19 +57,16 @@ pub(super) fn queue(
         let owner = shell_edge(edge)
             .and_then(|e| shared.preferences.record(e))
             .ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}))?;
-        let snapshot = shared
+        shared
             .settings_snapshot
             .as_ref()
             .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY"}))?;
         let path = format!("shell.panels.{}", owner.id);
-        let stored = settings::view::Panels::of(&snapshot.values);
-        let stored = stored
-            .get(&owner.id)
-            .ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED"}))?;
         let value = match mode {
             PanelMode::Pinned => "overlay",
             PanelMode::Docked => "dock",
-            PanelMode::Hidden => &stored.mode,
+            // Replaced with the fresh stored choice at submission below.
+            PanelMode::Hidden => "dock",
         };
         order::transaction(
             shared,
@@ -149,14 +147,10 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
     };
     if rc == 0 {
         let mut shared = state.lock().unwrap();
+        let incarnation = shared.settings_snapshot.as_ref().unwrap().incarnation.clone();
         shared.mode_flight = Some(Flight {
             revision: serde_json::from_value(reply["revision"].clone()).expect("validated receipt"),
-            incarnation: shared
-                .settings_snapshot
-                .as_ref()
-                .unwrap()
-                .incarnation
-                .clone(),
+            incarnation,
             deadline: Instant::now() + Duration::from_secs(2),
         });
         return None;
