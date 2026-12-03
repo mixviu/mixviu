@@ -96,7 +96,7 @@ pub(super) async fn submit(
             "settingsd",
             "settings.apply",
             &BTreeMap::new(),
-            &serde_json::to_string(&req).unwrap(),
+            &serde_json::to_string(req).unwrap(),
             Duration::from_secs(3),
         )
         .await;
