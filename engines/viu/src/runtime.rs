@@ -1661,15 +1661,24 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            if edge != "top" && matches!(input, PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Release | PanelInput::Dock | PanelInput::Hide)
-                && shell_edge(edge).and_then(|e| shared.preferences.record(e)).is_none() {
-                return (10, json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}));
+            if edge != "top"
+                && !matches!(input, PanelInput::Reveal | PanelInput::ToggleShown)
+                && shell_edge(edge)
+                    .and_then(|e| shared.preferences.record(e))
+                    .is_none()
+            {
+                return (
+                    10,
+                    json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}),
+                );
             }
             shared.input_at(&output, edge, input, args.get("expected_revision"));
-            let mode = shared.panel(&output,edge).snapshot().mode.as_str();
+            let mode = shared.panel(&output, edge).snapshot().mode.as_str();
             if edge == "top" {
                 json!({"edge":edge,"mode":mode,"persisted":false,"reason":"TOP_MODE_NOT_PERSISTED"})
-            } else { json!({"edge":edge,"mode":mode}) }
+            } else {
+                json!({"edge":edge,"mode":mode})
+            }
         }
         SceneCommand::Frame => match shared
             .store
@@ -2168,12 +2177,17 @@ mod idle_tests {
         ))
         .unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !state.lock().unwrap().errors.contains_key("panel.mode.bottom") {
+            while !state
+                .lock()
+                .unwrap()
+                .errors
+                .contains_key("panel.mode.bottom")
+            {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-            .await
-            .unwrap();
+        .await
+        .unwrap();
         assert_eq!(
             state
                 .lock()

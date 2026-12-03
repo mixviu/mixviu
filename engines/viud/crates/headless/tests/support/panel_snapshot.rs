@@ -220,27 +220,11 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
-    if matches!(case, "order" | "side-percent" | "mode" | "mode-owner" | "normal" | "publication" | "output-context") {
-        // Historical top ownership is readable although its old control keys
-        // are retired. Only the new pages key is writable on that record.
+    {
+        // Seed and release the private profile before starting any daemon.
         let binding = settings::Binding {
             instance: if case == "order" {
                 "page-order"
-            } else if case == "mode-owner" {
-                settings::registry::Values::from([
-                    ("shell.panels.top.enabled".into(), serde_json::json!(true)),
-                    ("shell.panels.top.edge".into(), serde_json::json!("left")),
-                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
-                    ("shell.panels.left.edge".into(), serde_json::json!("right")),
-                    ("shell.panels.bottom.enabled".into(), serde_json::json!(false)),
-                ])
-            } else if matches!(case, "normal" | "publication") {
-                settings::registry::Values::from([
-                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
-                    ("shell.panels.right.enabled".into(), serde_json::json!(true)),
-                    ("shell.panels.left.autohide".into(), serde_json::json!(true)),
-                    ("shell.panels.right.autohide".into(), serde_json::json!(true)),
-                ])
             } else {
                 "side-percent"
             }
@@ -255,6 +239,27 @@ fn run_case(case: &str) {
                     "shell.panels.top.enabled".into(),
                     serde_json::json!(true),
                 )])
+            } else if case == "mode-owner" {
+                settings::registry::Values::from([
+                    ("shell.panels.top.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.top.edge".into(), serde_json::json!("left")),
+                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.left.edge".into(), serde_json::json!("right")),
+                    (
+                        "shell.panels.bottom.enabled".into(),
+                        serde_json::json!(false),
+                    ),
+                ])
+            } else if matches!(case, "normal" | "publication") {
+                settings::registry::Values::from([
+                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.right.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.left.autohide".into(), serde_json::json!(true)),
+                    (
+                        "shell.panels.right.autohide".into(),
+                        serde_json::json!(true),
+                    ),
+                ])
             } else {
                 Default::default()
             },
