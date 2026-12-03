@@ -86,6 +86,6 @@ The default window is 380×553 pt, fitted to the natural keypad and readout.
 The hint and keypad anchor to the bottom with an 18 pt margin, matching the
 keypad side padding. Taller windows expand the readout area while keys keep
 their 54 pt height. Operator keys use the readout card role in both modes;
-equals and the pressed flash use design.pair.primary.surface with its foreground role. Focus keeps the card and adds a 2 pt border in the same accent surface role. These roles follow appearance.accent in light and dark. Shared frame and terminal geometry are unchanged.
+equals and the pressed flash use design.accent_button with its foreground role. Focus keeps the card and adds a 2 pt border in the same accent surface role. These roles follow appearance.accent in light and dark. Shared frame and terminal geometry are unchanged.
 
 Bare F1–F24 and Right Ctrl/Alt/Shift-only arrows belong to the operator; calc uses none. The shortcut guard runs in the app_mix pool.

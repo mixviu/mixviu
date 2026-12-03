@@ -863,7 +863,7 @@ fn operator_background_contrasts_with_canvas_in_both_modes() {
         }
         assert_eq!(
             view.model()["keys"]["equals"]["background"],
-            "design.pair.primary.surface"
+            "design.accent_button"
         );
     }
 }

@@ -177,4 +177,4 @@ Protocol, endpoint, authentication, secret ownership and retry policy stay in
 Mix. This facility needs the shared worker's Tokio I/O driver; it does not
 change the embedded interpreter or enable its feature-gated HTTP builtins.
 
-Scene colour roles `design.pair.<name>.surface` and `.foreground` resolve the installed theme’s semantic pair, including its contrast contract and accent choice. The existing row/column `outline` accepts these roles too.
+Scene roles `design.accent_button` and `design.accent_button_text` expose the design derivation’s strong accent button and its own ink, seeded with the installed theme’s resolved accent. They follow `appearance.accent` without changing `auto`. The existing row/column `outline` accepts these roles too.
