@@ -71,6 +71,57 @@ mod native_bus {
     }
 
     #[test]
+    fn calculator_local_mode_overlays_session_appearance() {
+        let broker = test_broker::Broker::start();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let mut bundle = Bundle::load(&root, &[]).unwrap();
+        bundle.manifest.bus_url = Some(broker.url.clone());
+        let mut host = Harness::new(bundle);
+        settle(&mut host, |h| h.ready());
+        host.windowed();
+        let snapshot = |mode: &str| {
+            json!({
+                "appearance":{"scheme":"studio","mode":mode},
+                "state":{"lost":false,"values":{"appearance.mode":mode}}
+            })
+        };
+        host.session_snapshot(snapshot("dark"));
+        settle(&mut host, |h| h.callbacks_idle());
+        assert!(host.dark_visuals());
+        assert!(host.state()["model"]["local_mode"].is_null());
+        for (mode, dark, icon) in [("light", false, "moon"), ("dark", true, "sun")] {
+            host.owner_event("viu.frame.intent", json!({"value":{"command":"mode"}}));
+            settle(&mut host, |h| h.state()["model"]["local_mode"] == mode);
+            assert_eq!(
+                host.dark_visuals(),
+                dark,
+                "rendered mode after toolbar toggle"
+            );
+            assert_eq!(
+                host.state()["model"]["values"]["gold-toolbar"][1]["icon"],
+                icon
+            );
+        }
+        // A fresh settings snapshot clears the host's local-choice latch.
+        // The authored choice must be reapplied over the new session base.
+        host.session_snapshot(snapshot("light"));
+        settle(&mut host, |h| h.callbacks_idle());
+        assert!(host.dark_visuals());
+        host.owner_event(
+            "viu.theme.changed",
+            json!({"scheme":"classic","mode":"light"}),
+        );
+        settle(&mut host, |h| {
+            h.state()["model"]["appearance"]["scheme"] == "classic"
+        });
+        assert!(host.dark_visuals());
+        assert_eq!(
+            host.state()["model"]["values"]["gold-toolbar"][1]["icon"],
+            "sun"
+        );
+    }
+
+    #[test]
     fn calculator_actions_and_native_input_cross_the_real_broker() {
         let broker = test_broker::Broker::start();
         let rt = tokio::runtime::Builder::new_multi_thread()
