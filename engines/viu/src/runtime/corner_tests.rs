@@ -11,30 +11,51 @@ const CORNERS: [(&str, &str); 4] = [
 fn fixture() -> Shared {
     let mut state = State::new();
     for (_, edge) in CORNERS {
-        state.contexts.insert(("example".into(), edge.into()), egui::Context::default());
-        state.panel("example", edge).apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Hidden)).unwrap();
+        state
+            .contexts
+            .insert(("example".into(), edge.into()), egui::Context::default());
+        state
+            .panel("example", edge)
+            .apply(Duration::ZERO, PanelInput::SetMode(PanelMode::Hidden))
+            .unwrap();
     }
     Arc::new(Mutex::new(state))
 }
 
 fn click(state: &Shared, corner: &str, button: &str, modifiers: &[&str]) {
-    topic(state, "comp", "comp.corner.clicked.v2", &json!({
-        "output":"example", "corner":corner, "button":button, "modifiers":modifiers
-    }));
+    topic(
+        state,
+        "comp",
+        "comp.corner.clicked.v2",
+        &json!({
+            "output":"example", "corner":corner, "button":button, "modifiers":modifiers
+        }),
+    );
 }
 
 fn modes(state: &Shared, edge: &str, expected: PanelMode) {
     let mut state = state.lock().unwrap();
     for (_, candidate) in CORNERS {
-        assert_eq!(state.panel("example", candidate).snapshot().mode,
-            if candidate == edge { expected } else { PanelMode::Hidden }, "{candidate}");
+        assert_eq!(
+            state.panel("example", candidate).snapshot().mode,
+            if candidate == edge {
+                expected
+            } else {
+                PanelMode::Hidden
+            },
+            "{candidate}"
+        );
     }
 }
 
 #[test]
 fn corner_left_toggles_pin_with_any_modifiers() {
     for (corner, edge) in CORNERS {
-        for modifiers in [vec![], vec!["shift"], vec!["ctrl", "alt", "command", "shift"]] {
+        for modifiers in [
+            vec![],
+            vec!["shift"],
+            vec!["ctrl", "alt", "command", "shift"],
+        ] {
             let state = fixture();
             click(&state, corner, "left", &modifiers);
             modes(&state, edge, PanelMode::Pinned);
@@ -47,7 +68,11 @@ fn corner_left_toggles_pin_with_any_modifiers() {
 #[test]
 fn corner_right_toggles_dock_with_any_modifiers_and_cycles_to_pin() {
     for (corner, edge) in CORNERS {
-        for modifiers in [vec![], vec!["shift"], vec!["ctrl", "alt", "command", "shift"]] {
+        for modifiers in [
+            vec![],
+            vec!["shift"],
+            vec!["ctrl", "alt", "command", "shift"],
+        ] {
             let state = fixture();
             click(&state, corner, "right", &modifiers);
             modes(&state, edge, PanelMode::Docked);
@@ -66,7 +91,8 @@ fn corner_right_toggles_dock_with_any_modifiers_and_cycles_to_pin() {
 fn corner_right_click_compatibility_topics_do_not_toggle_twice() {
     for (corner, edge) in CORNERS {
         let state = fixture();
-        let body = json!({"output":"example", "corner":corner, "button":"right", "phase":"clicked"});
+        let body =
+            json!({"output":"example", "corner":corner, "button":"right", "phase":"clicked"});
         topic(&state, "comp", "comp.corner.input", &body);
         modes(&state, edge, PanelMode::Hidden);
         click(&state, corner, "right", &[]);
@@ -82,7 +108,10 @@ fn corner_middle_click_does_nothing() {
     for (corner, edge) in CORNERS {
         let state = fixture();
         for mode in [PanelMode::Hidden, PanelMode::Pinned, PanelMode::Docked] {
-            state.lock().unwrap().input("example", edge, PanelInput::SetMode(mode));
+            state
+                .lock()
+                .unwrap()
+                .input("example", edge, PanelInput::SetMode(mode));
             for modifiers in [vec![], vec!["shift"]] {
                 click(&state, corner, "middle", &modifiers);
                 modes(&state, edge, mode);

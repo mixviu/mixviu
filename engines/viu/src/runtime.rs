@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
+#[cfg(test)]
+mod corner_tests;
 mod order;
 mod snapshot;
 mod toast;
-#[cfg(test)]
-mod corner_tests;
 use crate::{
     appearance,
     command::SceneCommand,
