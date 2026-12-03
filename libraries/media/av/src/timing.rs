@@ -209,4 +209,3 @@ pub fn video_duration(d: &TimingScan, t: &media_webm::Track<'_>) -> Result<Optio
     }
     Ok(None)
 }
-

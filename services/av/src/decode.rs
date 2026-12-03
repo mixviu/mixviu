@@ -227,35 +227,6 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     };
     while let Some(frame) = session.next_video()? { emit(frame)?; }
     if frames == 0 {
-                    text = format!("#av-framemd5 v1 W{} H{} yuv420p\n", f.width, f.height);
-                }
-                let mut digest = Md5::new();
-                for plane in &f.planes {
-                    digest.update(plane);
-                }
-                text.push_str(&format!(
-                    "{} {:x} {} {}\n",
-                    frames,
-                    digest.finalize(),
-                    frame_bytes,
-                    f.timestamp_ns
-                ));
-                budget.charge(text.len() as u64)?;
-                hashes.write_all(text.as_bytes())?;
-            }
-            frames = next;
-            Ok(())
-        })();
-        write.map_err(|e| media_av1::Error(e.to_string()))
-    };
-    for p in scan.packets().iter().filter(|p| p.track == t.number) {
-        let ns = (p.timestamp as i128 * d.scale_ns as i128)
-            .try_into()
-            .map_err(|_| "TIMESTAMP_OVERFLOW")?;
-        decoder.submit(p.data, ns, &mut emit)?;
-    }
-    decoder.finish(&mut emit)?;
-    if frames == 0 {
         return Err("NO_VIDEO_FRAMES: AV1 stream emitted no video frames".into());
     }
     if let Some(video) = &mut video {
