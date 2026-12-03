@@ -263,7 +263,7 @@ mod tests {
         if flag != "baseline" {
             args.push(flag.clone());
         }
-        let _guard = crate::debug::init("warn,fixture=info", &mut args).unwrap();
+        crate::debug::init("warn,fixture=info", &mut args).unwrap();
         assert_eq!(allocated(), flag == "--debug");
         let initial = query(RecentRequest::default()).unwrap();
         assert_eq!(initial["recording"], flag == "--debug");

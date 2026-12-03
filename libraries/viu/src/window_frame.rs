@@ -173,11 +173,12 @@ pub fn client_of(ctx: &egui::Context) -> bool {
         .unwrap_or(true)
 }
 pub fn request_menu(ctx: &egui::Context, position: Option<egui::Pos2>) {
-    if client_of(ctx) && design::decorations::is_wayland() {
-        if let Some(position) = position {
-            let vp = ctx.viewport_id();
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
-        }
+    if client_of(ctx)
+        && design::decorations::is_wayland()
+        && let Some(position) = position
+    {
+        let vp = ctx.viewport_id();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
     }
 }
 
@@ -517,11 +518,11 @@ impl WindowFrame {
     /// for the shared layout solver while keeping native controls on top.
     pub fn finish_captions(&mut self, ui: &mut Ui, reserved: Option<Rect>) {
         if let Some(mut area) = self.geometry.get("window.captions").copied() {
-            if self.caption_alignment == design::title_band::Alignment::Center {
-                if let Some(rect) = reserved {
-                    area.min.x = rect.min.x;
-                    area.max.x = rect.max.x;
-                }
+            if self.caption_alignment == design::title_band::Alignment::Center
+                && let Some(rect) = reserved
+            {
+                area.min.x = rect.min.x;
+                area.max.x = rect.max.x;
             }
             self.geometry.insert("window.captions".into(), area);
             let (close, geometry) = caption_controls(

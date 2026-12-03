@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
+mod order;
 mod snapshot;
 mod toast;
 use crate::{
@@ -24,6 +25,90 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+#[cfg(test)]
+mod sizing_tests {
+    use super::*;
+
+    #[test]
+    fn fixed_bars_keep_live_thickness_across_frames() {
+        for edge in ["top", "bottom"] {
+            let mut state = State::new();
+            state.outputs = json!({"o":{"name":"o","width":1366,"height":768}});
+            state.preferences = crate::preferences::Preferences::prepare(
+                &crate::preferences::panels_of(&[("shell.panels.top.enabled", json!(true))]),
+            )
+            .unwrap();
+            state.panel("o", edge).restore_thickness(72.0).unwrap();
+            let shared = Arc::new(Mutex::new(state));
+            let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
+            let mut program = Program {
+                edge: edge.into(),
+                state: shared.clone(),
+                send,
+                views: BTreeMap::new(),
+                last: BTreeMap::new(),
+                cold: false,
+                cold_frame: false,
+            };
+            let info = SurfaceInfo {
+                output: Some("o".into()),
+                width: 1366,
+                height: 72,
+                scale: 1.25,
+            };
+            for _ in 0..3 {
+                program.presentation(&egui::Context::default(), &info);
+                assert_eq!(
+                    shared
+                        .lock()
+                        .unwrap()
+                        .panel("o", edge)
+                        .snapshot()
+                        .thickness_px,
+                    72.0,
+                    "fixed bar live thickness overwritten across frames"
+                );
+            }
+            let mut state = shared.lock().unwrap();
+            state.fit_panel("o", edge, 80.0);
+            assert_eq!(state.panel("o", edge).snapshot().thickness_px, 80.0);
+        }
+    }
+
+    #[test]
+    fn side_fit_tracks_geometry_and_percentage_without_frame_resets() {
+        let mut state = State::new();
+        state.outputs = json!({"o":{"name":"o","width":1366,"height":768}});
+        state.preferences = crate::preferences::Preferences::prepare(
+            &crate::preferences::panels_of(&[("shell.panels.left.enabled", json!(true))]),
+        )
+        .unwrap();
+        assert_eq!(
+            state.panel("o", "left").snapshot().thickness_px,
+            314.0,
+            "seed from real output"
+        );
+        state.fit_panel("o", "left", 0.0);
+        state.panel("o", "left").restore_thickness(350.0).unwrap();
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 350.0);
+        state.outputs["o"]["width"] = json!(1536);
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 353.0);
+        state.preferences =
+            crate::preferences::Preferences::prepare(&crate::preferences::panels_of(&[
+                ("shell.panels.left.enabled", json!(true)),
+                ("shell.panels.left.width_pct", json!(30)),
+            ]))
+            .unwrap();
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
+        state.fit_panel("o", "left", 900.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 900.0);
+        state.fit_panel("o", "left", 0.0);
+        assert_eq!(state.panel("o", "left").snapshot().thickness_px, 461.0);
+    }
+}
 fn shell_edge(edge: &str) -> Option<edges::Edge> {
     Some(match edge {
         "left" => edges::Edge::Left,
@@ -38,9 +123,11 @@ struct State {
     panel_revision: u64,
     panel_signature: Value,
     panel_preferences: Value,
+    settings_snapshot: Option<settings::Snapshot>,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
+    percent_fits: BTreeMap<Key, (edges::PanelPreference, f32, f32, f32)>,
     contexts: BTreeMap<Key, egui::Context>,
     wakes: Vec<Arc<dyn Fn() + Send + Sync>>,
     started: Instant,
@@ -59,6 +146,27 @@ struct State {
     bus_wake: Arc<tokio::sync::Notify>,
 }
 impl State {
+    fn output_geometry(&self, output: &str) -> Option<edges::LogicalSize> {
+        let row = self
+            .outputs
+            .as_object()?
+            .values()
+            .find(|r| r["name"] == output)?;
+        edges::LogicalSize::new(
+            row["width"].as_f64()? as f32,
+            row["height"].as_f64()? as f32,
+        )
+        .ok()
+    }
+
+    fn requested_px(&self, output: &str, edge: &str) -> Option<f32> {
+        let record = self.preferences.record(shell_edge(edge)?)?;
+        Some(
+            record
+                .preference
+                .requested_px(self.output_geometry(output)?),
+        )
+    }
     fn new() -> Self {
         use settings::view::View;
         Self {
@@ -69,9 +177,11 @@ impl State {
             panel_revision: 0,
             panel_signature: Value::Null,
             panel_preferences: Value::Null,
+            settings_snapshot: None,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
+            percent_fits: BTreeMap::new(),
             contexts: BTreeMap::new(),
             wakes: Vec::new(),
             started: Instant::now(),
@@ -102,21 +212,34 @@ impl State {
         }
     }
     fn panel(&mut self, output: &str, edge: &str) -> &mut PanelStateMachine {
+        let geometry = self.output_geometry(output);
         self.panels
             .entry((output.into(), edge.into()))
-            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge))
+            .or_insert_with(|| Self::fresh_panel(&self.preferences, edge, geometry))
     }
-    fn fresh_panel(preferences: &crate::preferences::Preferences, edge: &str) -> PanelStateMachine {
+    fn fresh_panel(
+        preferences: &crate::preferences::Preferences,
+        edge: &str,
+        geometry: Option<edges::LogicalSize>,
+    ) -> PanelStateMachine {
         let pref = shell_edge(edge)
             .and_then(|edge| preferences.record(edge))
             .map(|r| r.preference);
-        let thickness = pref.map(|p| p.thickness()).unwrap_or_else(|| {
-            if edge == "left" || edge == "right" {
-                440.0
-            } else {
-                40.0
-            }
-        });
+        let thickness = pref
+            .and_then(|p| {
+                if p.is_percentage() {
+                    geometry.map(|g| p.requested_px(g))
+                } else {
+                    Some(p.thickness())
+                }
+            })
+            .unwrap_or_else(|| {
+                if edge == "left" || edge == "right" {
+                    440.0
+                } else {
+                    40.0
+                }
+            });
         // Preferences are validated at admission; keep read-time fallback
         // construction safe even if an older preference escaped that boundary.
         let thickness = if thickness.is_finite() {
@@ -143,6 +266,29 @@ impl State {
             .unwrap();
         model
     }
+    fn fit_panel(&mut self, output: &str, edge: &str, minimum: f32) {
+        let key = (output.into(), edge.into());
+        let preference = shell_edge(edge)
+            .and_then(|e| self.preferences.record(e))
+            .map(|r| r.preference);
+        let requested = self.requested_px(output, edge);
+        let fit = preference
+            .filter(|p| p.is_percentage())
+            .zip(self.output_geometry(output))
+            .map(|(p, g)| (p, g.width(), g.height(), minimum));
+        let changed = fit.is_some() && self.percent_fits.get(&key) != fit.as_ref();
+        if let Some(fit) = fit {
+            self.percent_fits.insert(key.clone(), fit);
+        } else {
+            self.percent_fits.remove(&key);
+        }
+        let model = self.panel(output, edge);
+        if changed {
+            let _ = model.restore_thickness(requested.unwrap().max(minimum));
+        } else if model.snapshot().thickness_px < minimum {
+            let _ = model.restore_thickness(minimum);
+        }
+    }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
@@ -156,10 +302,7 @@ impl State {
             .scenes()
             .filter_map(|(name, entry)| {
                 let tree = entry.tree();
-                if mount::is_dialog(tree)
-                    || mount::is_toast(tree)
-                    || mount::scene_edge(tree).as_str() != edge
-                {
+                if mount::is_dialog(tree) || mount::is_toast(tree) || self.page_edge(tree) != edge {
                     return None;
                 }
                 let page = mount::page_id(tree);
@@ -249,10 +392,8 @@ impl LayerProgram for Program {
             size.1 = info.height as f32;
         }
         let now = state.started.elapsed();
+        state.fit_panel(output, &self.edge, minimum);
         let model = state.panel(output, &self.edge);
-        if model.snapshot().thickness_px < minimum {
-            let _ = model.restore_thickness(minimum);
-        }
         let before = model.snapshot().mode;
         let _ = model.tick(now);
         let snap = model.snapshot();
@@ -341,7 +482,8 @@ impl LayerProgram for Program {
             }
         }
         for message in messages {
-            if let Some((service, command, body)) = view::event_of(&message) {
+            if let Some((service, command, mut body)) = view::event_of(&message) {
+                stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
                     .send
                     .send(Outgoing::Fire(service.into(), command.into(), body));
@@ -713,6 +855,57 @@ fn comp_retry_after(delay: &mut Duration) -> Instant {
     *delay = (*delay * 2).min(Duration::from_secs(30));
     at
 }
+
+struct PanelPublish {
+    retry: Option<Instant>,
+    delay: Duration,
+}
+impl PanelPublish {
+    fn new() -> Self {
+        Self {
+            retry: None,
+            delay: Duration::from_secs(1),
+        }
+    }
+
+    async fn attempt<F, R>(&mut self, state: &Shared, service: &str, publish: F)
+    where
+        F: FnOnce(Value) -> R,
+        R: std::future::Future<Output = Result<(u8, String), String>>,
+    {
+        // Mutations keep pending set, but cannot bypass a failed publish's deadline.
+        if self.retry.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let notice = {
+            let mut shared = state.lock().unwrap();
+            if std::mem::take(&mut shared.panel_pending) {
+                Some(shared.resolve_output(None).map(|id| shared.panel_snapshot(&id)).unwrap_or_else(|| json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}})))
+            } else {
+                None
+            }
+        };
+        let Some(notice) = notice else {
+            return;
+        };
+        let failure = match publish(notice).await {
+            Ok((0, _)) => None,
+            Ok((rc, body)) => Some(format!("rc={rc}: {body}")),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = failure {
+            eprintln!("{service}: panel notice publish failed: {error}");
+            // Preserve newer mutations and wake the worker to schedule the deadline.
+            self.retry = Some(comp_retry_after(&mut self.delay));
+            let mut shared = state.lock().unwrap();
+            shared.panel_pending = true;
+            shared.bus_wake.notify_one();
+        } else {
+            self.retry = None;
+            self.delay = Duration::from_secs(1);
+        }
+    }
+}
 async fn worker(
     service: String,
     comp: String,
@@ -736,6 +929,74 @@ async fn host_client(service: &str, url: &str) -> Result<bus::SupervisedClient, 
 #[cfg(test)]
 mod baseline_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn panel_publish_refusals_back_off_and_first_success_recovers() {
+        let state = Arc::new(Mutex::new(State::new()));
+        let mut publisher = PanelPublish::new();
+        let mut attempts = Vec::new();
+        let start = Instant::now();
+        // The fake noded keeps the session up but refuses every exchange.
+        // Frequent mutations/wakes must not bypass the publish deadline.
+        while start.elapsed() < Duration::from_millis(2300) {
+            state.lock().unwrap().panel_pending = true;
+            publisher
+                .attempt(&state, "shell", |_| {
+                    attempts.push(Instant::now());
+                    std::future::ready(Ok((10, "busy".into())))
+                })
+                .await;
+            assert!(
+                attempts.len() <= 2,
+                "panel publish backoff must bound repeated refusals"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            attempts.len(),
+            2,
+            "initial attempt and one one-second retry"
+        );
+        assert!(attempts[1].duration_since(attempts[0]) >= Duration::from_secs(1));
+        assert!(state.lock().unwrap().panel_pending);
+        tokio::time::sleep_until(publisher.retry.unwrap().into()).await;
+        publisher
+            .attempt(&state, "shell", |_| {
+                std::future::ready(Ok((0, "ok".into())))
+            })
+            .await;
+        assert!(
+            !state.lock().unwrap().panel_pending,
+            "first success must clear pending work"
+        );
+        assert!(publisher.retry.is_none());
+        // A later failure starts again at one second, not the previous four.
+        state.lock().unwrap().panel_pending = true;
+        publisher
+            .attempt(&state, "shell", |_| {
+                std::future::ready(Ok((10, "busy".into())))
+            })
+            .await;
+        // Assert the backoff state, not wall-clock slack: the reset 1 s step
+        // was used (so the next is 2 s, not 8 s), and the deadline is at most
+        // 1 s away. A loaded worker can only shrink `remaining`.
+        assert_eq!(
+            publisher.delay,
+            Duration::from_secs(2),
+            "success must reset publish backoff"
+        );
+        let remaining = publisher
+            .retry
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        assert!(
+            remaining <= Duration::from_secs(1),
+            "success must reset publish backoff"
+        );
+        let mut delay = Duration::from_secs(30);
+        let _ = comp_retry_after(&mut delay);
+        assert_eq!(delay, Duration::from_secs(30));
+    }
 
     #[tokio::test]
     async fn host_registration_carries_process_and_build_identity() {
@@ -848,6 +1109,7 @@ async fn worker_connected(
     let mut comp_dirty = true;
     let mut comp_retry = None;
     let mut comp_delay = Duration::from_secs(1);
+    let mut panel_publish = PanelPublish::new();
     let mut scenes_refresh = None;
     let mut scenes_refresh_again = false;
     #[cfg(test)]
@@ -855,33 +1117,23 @@ async fn worker_connected(
     #[cfg(test)]
     let mut outgoing_checkpoints: Vec<tokio::sync::oneshot::Sender<()>> = Vec::new();
     loop {
-        let notice = {
-            let mut shared = state.lock().unwrap();
-            if std::mem::take(&mut shared.panel_pending) {
-                Some(shared.resolve_output(None).map(|id| shared.panel_snapshot(&id)).unwrap_or_else(|| json!({"generation":shared.panel_generation,"revision":shared.panel_revision,"panels":{}})))
-            } else {
-                None
-            }
-        };
-        if let Some(notice) = notice {
-            let mut headers = BTreeMap::new();
-            headers.insert("name".into(), format!("{service}.panel.changed"));
-            headers.insert("retain".into(), "false".into());
-            let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
-            let failure = match client
-                .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
-                .await
-            {
-                Ok((0, _, _)) => None,
-                Ok((rc, body, _)) => Some(format!("rc={rc}: {body}")),
-                Err(error) => Some(error.to_string()),
-            };
-            if let Some(error) = failure {
-                eprintln!("{service}: panel notice publish failed: {error}");
-                // Preserve any newer mutation too; rebuild the hint next tick.
-                state.lock().unwrap().panel_pending = true;
-            }
-        }
+        panel_publish
+            .attempt(&state, &service, |notice| {
+                let client = &client;
+                let service = &service;
+                async move {
+                    let mut headers = BTreeMap::new();
+                    headers.insert("name".into(), format!("{service}.panel.changed"));
+                    headers.insert("retain".into(), "false".into());
+                    let wire = format!("---\ncommand: {service}.panel.changed\n---\n{notice}");
+                    client
+                        .call_with_headers_raw("noded", "topic.publish", &headers, &wire)
+                        .await
+                        .map(|(rc, body, _)| (rc, body))
+                        .map_err(|error| error.to_string())
+                }
+            })
+            .await;
         // This samples the Bus epoch coherently, not settingsd availability.
         // Compositor work below is gated directly on the live Bus connection.
         if let Some(live) = settings::native::live_generation(&client) {
@@ -932,12 +1184,10 @@ async fn worker_connected(
                 if let Ok(preferences) = preferences {
                     let now = shared.started.elapsed();
                     for ((_, edge), panel) in &mut shared.panels {
-                        if let Some(edge) = shell_edge(edge) {
-                            if let Some(record) = preferences.record(edge) {
-                                let _ = panel.restore_thickness(record.preference.thickness());
-                                // Appearance-only updates never undo a user's live mode.
-                                // Settings changes remain the owner's accepted request.
-                            }
+                        if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
+                            && record.preference.thickness() > 0.0
+                        {
+                            let _ = panel.restore_thickness(record.preference.thickness());
                         }
                     }
                     if shared.preferences.values() != preferences.values() {
@@ -951,6 +1201,7 @@ async fn worker_connected(
                         }
                     }
                     shared.preferences = preferences;
+                    shared.settings_snapshot = Some(update.snapshot().clone());
                 }
                 shared.look = Some(Arc::new(look));
                 shared.look_revision += 1;
@@ -993,6 +1244,7 @@ async fn worker_connected(
             .retry_deadline()
             .into_iter()
             .chain(comp_retry.filter(|_| client.is_connected()))
+            .chain(panel_publish.retry)
             .min();
         #[cfg(test)]
         if !comp_dirty && deadline.is_none() && consumer.pending().is_none() {
@@ -1081,7 +1333,9 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
-                let (rc,body)=dispatch(&state,&service,&command,&args);
+                let (rc,body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
+                    order::apply(&state, &client, &command, &args).await
+                } else { dispatch(&state,&service,&command,&args) };
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
@@ -1103,10 +1357,34 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
         return;
     }
     if topic == format!("{comp}.props.changed") {
-        if body["path"] == "outputs" {
+        let Some(path) = body["path"].as_str() else {
+            return;
+        };
+        if path == "outputs" {
             shared.outputs = body["new"].clone();
-            shared.observe_panels();
+        } else if let Some(rest) = path.strip_prefix("outputs.") {
+            if rest.contains('.') {
+                let pointer = format!("/{}", rest.replace('.', "/"));
+                let Some(slot) = shared.outputs.pointer_mut(&pointer) else {
+                    return;
+                };
+                *slot = body["new"].clone();
+            } else {
+                if !shared.outputs.is_object() {
+                    shared.outputs = json!({});
+                }
+                let rows = shared.outputs.as_object_mut().unwrap();
+                if body["new"].is_null() {
+                    rows.remove(rest);
+                } else {
+                    rows.insert(rest.into(), body["new"].clone());
+                }
+            }
+        } else {
+            return;
         }
+        shared.observe_panels();
+        shared.wake();
         return;
     }
     if topic == format!("{comp}.corner.input") {
@@ -1182,7 +1460,9 @@ fn dispatch(
     }
     if SceneCommand::parse(service, &command.command) == Some(SceneCommand::Stats) {
         if !args.is_object()
-            || args.get("output").is_some_and(|v| !v.is_string())
+            || args
+                .get("output")
+                .is_some_and(|v| !v.is_null() && !v.is_string())
             || args.get("viewport").is_some_and(|v| v != "root")
         {
             return (10, json!({"error_code":"ARGUMENT"}));
@@ -1212,6 +1492,18 @@ fn dispatch(
     }
     result
 }
+// SurfaceInfo names the Wayland output; behaviours receive the stable Bus key.
+fn stamp_output(body: &mut Value, state: &State, output: &str) {
+    if let Some(body) = body.as_object_mut() {
+        // Surface identity owns this field; never trust a widget-supplied key,
+        // including when the surface output has just disappeared.
+        body.remove("output");
+        if let Some(key) = state.resolve_output(Some(output)) {
+            body.insert("output".into(), json!(key));
+        }
+    }
+}
+
 fn dispatch_inner(
     shared: &mut State,
     service: &str,
@@ -1221,13 +1513,19 @@ fn dispatch_inner(
     let Some(kind) = SceneCommand::parse(service, &command.command) else {
         return (10, json!({"error_code":"UNKNOWN_COMMAND"}));
     };
-    if args.get("output").is_some_and(|value| !value.is_string()) {
+    if args
+        .get("output")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
         return (
             10,
             json!({"error_code":"BAD_ARGUMENT","message":"output must be a string"}),
         );
     }
     let resolved = shared.resolve_output(args["output"].as_str());
+    if args.get("output").is_some_and(|value| !value.is_null()) && resolved.is_none() {
+        return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+    }
     let output = resolved.clone().unwrap_or_default();
     // Bus callers may use the compositor's stable output key; layer clients
     // identify that same output by its Wayland name.
@@ -1299,10 +1597,10 @@ fn dispatch_inner(
             let Some(id) = args["id"].as_str() else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
-            let known = shared.store.pages().seat(id).is_some_and(|seat| {
-                (seat.output == output || seat.output == comp_model::snapshot::output_key(&output))
-                    && seat.edge.as_str() == edge
-            });
+            let known = shared
+                .page_order(&output, edge)
+                .iter()
+                .any(|page| page == id);
             if !known {
                 return (10, json!({"error_code":"UNKNOWN_PAGE"}));
             }

@@ -164,12 +164,12 @@ impl Window {
             if let Some(error) = result.error {
                 return Err(error);
             }
-            if let Some(reply) = result.reply {
-                if reply.rc >= 10 {
-                    self.error = reply.body.to_string();
-                    if self.input_wait {
-                        self.input_error = Some(self.error.clone());
-                    }
+            if let Some(reply) = result.reply
+                && reply.rc >= 10
+            {
+                self.error = reply.body.to_string();
+                if self.input_wait {
+                    self.input_error = Some(self.error.clone());
                 }
             }
             if let Some(model) = result.model {
@@ -259,13 +259,13 @@ impl Window {
                 }
             }
         }
-        if let Some((_, result)) = self.capture.poll(&ctx) {
-            if let Some(reply) = self.capture_reply.take() {
-                let _ = reply.send(match result {
-                    Ok(body) => (0, body),
-                    Err(error) => (20, json!({"error_code":"CAPTURE_FAILED","message":error})),
-                });
-            }
+        if let Some((_, result)) = self.capture.poll(&ctx)
+            && let Some(reply) = self.capture_reply.take()
+        {
+            let _ = reply.send(match result {
+                Ok(body) => (0, body),
+                Err(error) => (20, json!({"error_code":"CAPTURE_FAILED","message":error})),
+            });
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
             self.closed = true;
@@ -303,20 +303,18 @@ impl Window {
                 continue;
             }
             if command == "files.window" {
-                if let Some(size) = args["size"].as_array().filter(|a| a.len() == 2) {
-                    if let (Some(w), Some(h)) = (size[0].as_f64(), size[1].as_f64()) {
-                        if w.is_finite()
-                            && h.is_finite()
-                            && (320.0..=8000.0).contains(&w)
-                            && (240.0..=8000.0).contains(&h)
-                        {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                                w as f32, h as f32,
-                            )));
-                            let _ = reply.send((0, json!({"accepted":true})));
-                            continue;
-                        }
-                    }
+                if let Some(size) = args["size"].as_array().filter(|a| a.len() == 2)
+                    && let (Some(w), Some(h)) = (size[0].as_f64(), size[1].as_f64())
+                    && w.is_finite()
+                    && h.is_finite()
+                    && (320.0..=8000.0).contains(&w)
+                    && (240.0..=8000.0).contains(&h)
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        w as f32, h as f32,
+                    )));
+                    let _ = reply.send((0, json!({"accepted":true})));
+                    continue;
                 }
                 let _ = reply.send((10, json!({"error_code":"INVALID_ARGUMENT"})));
                 continue;
@@ -748,8 +746,8 @@ impl eframe::App for Shell {
                     Pending::Internal,
                 );
             }
-            if let Some(effect) = window.effect.clone() {
-                if self
+            if let Some(effect) = window.effect.clone()
+                && self
                     .engine_call(
                         effect["command"].as_str().unwrap_or(""),
                         effect["body"].clone(),
@@ -757,10 +755,9 @@ impl eframe::App for Shell {
                         Pending::Window(id.clone()),
                     )
                     .is_ok()
-                {
-                    window.effect = None;
-                    window.engine_pending = true;
-                }
+            {
+                window.effect = None;
+                window.engine_pending = true;
             }
         }
         if self.quitting.is_some() && self.pending.is_empty() && self.service.prepared().is_empty()

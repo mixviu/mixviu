@@ -419,7 +419,7 @@ enum AccountAction {
     /// only meaningful "read" of a password is a verification. Runs daemon-side
     /// via `maild.accounts.verify`, reusing the same `auth::basic::verify` path
     /// IMAP/JMAP Basic auth uses — the stored hash never crosses the wire.
-    /// Exit status: 0 = valid, 1 = invalid.
+    /// Exit status: 0 = valid, 1 = invalid, 69 = broker unreachable.
     Verify {
         /// Account email
         email: String,
@@ -641,17 +641,25 @@ fn read_password_stdin() -> Result<String> {
 /// the WireGuard `/24`; a missing or unreachable broker surfaces as
 /// a clear "daemon not reachable" error rather than a stale local
 /// write.
+#[derive(Debug)]
+pub(crate) struct BrokerUnavailable;
+
+impl std::fmt::Display for BrokerUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("broker unavailable")
+    }
+}
+impl std::error::Error for BrokerUnavailable {}
+
 async fn run_account_cli(action: AccountAction) -> Result<()> {
     use std::collections::BTreeMap;
 
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 The CLI now requires the daemon to be running — \
-                 `systemctl start maild` (or equivalent) first."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -1087,11 +1095,9 @@ async fn run_account_overrides_cli(action: AccountOverridesAction) -> Result<()>
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 `maild account-overrides` requires the daemon to be \
-                 running — `systemctl start maild` (or equivalent) first."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     // Render an override row from a `maild.props.get` response body.
@@ -1360,10 +1366,9 @@ async fn run_alias_cli(action: AliasAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 `maild alias` requires the daemon to be running."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     let replace = matches!(action, AliasAction::Set { .. });
@@ -1600,11 +1605,9 @@ async fn run_domain_cli(action: DomainAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 `maild domain` requires the daemon to be \
-                 running — `systemctl start maild` (or equivalent) first."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -1920,11 +1923,9 @@ async fn run_tls_identity_cli(action: TlsIdentityAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 `maild tls-identity` requires the daemon to be \
-                 running — `systemctl start maild` (or equivalent) first."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -2047,12 +2048,9 @@ async fn run_engine_config_cli(action: EngineConfigAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 `maild engine-config` requires the daemon to \
-                 be running — `systemctl start maild` (or \
-                 equivalent) first."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     match action {
@@ -2115,12 +2113,9 @@ async fn run_dkim_cli(action: DkimAction) -> Result<()> {
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 `maild dkim` requires the daemon to be \
-                 running — `systemctl start maild` (or \
-                 equivalent) first."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     let (verb, body) = match action {
@@ -2228,22 +2223,15 @@ fn account_selector(account: &str) -> serde_json::Value {
 /// stale on a mid-apply storage failure (see
 /// `props/tls_identities.rs` projection-apply comments). Helper
 /// shape ≠ verb-level safety guarantee.
-async fn run_inspection_verb_cli(
-    daemon_keyword: &'static str,
-    verb: &'static str,
-    body: &str,
-) -> Result<()> {
+async fn run_inspection_verb_cli(verb: &'static str, body: &str) -> Result<()> {
     use std::collections::BTreeMap;
 
     let client = ::bus::client_helpers::connect_anonymous_default()
         .await
         .map_err(|e| {
-            anyhow::anyhow!(
-                "maild daemon not reachable via broker ({e}). \
-                 `maild {daemon_keyword}` requires the daemon to \
-                 be running — `systemctl start maild` (or \
-                 equivalent) first."
-            )
+            anyhow::Error::new(BrokerUnavailable).context(format!(
+                "maild daemon not reachable via broker ({e}); start maild and noded first"
+            ))
         })?;
 
     let headers: BTreeMap<String, String> = BTreeMap::new();
@@ -2417,17 +2405,17 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                     Some(n) => serde_json::json!({ "top_n": n }).to_string(),
                     None => String::new(),
                 };
-                run_inspection_verb_cli("rules stats", "maild.rules.stats", &body).await?;
+                run_inspection_verb_cli("maild.rules.stats", &body).await?;
             }
             RulesAction::Reload => {
-                run_inspection_verb_cli("rules reload", "maild.rules.reload", "").await?;
+                run_inspection_verb_cli("maild.rules.reload", "").await?;
             }
         },
 
         Command::Bayesian { action } => match action {
             BayesianAction::Stats { account } => {
                 let body = account_selector(&account).to_string();
-                run_inspection_verb_cli("bayesian stats", "maild.bayesian.stats", &body).await?;
+                run_inspection_verb_cli("maild.bayesian.stats", &body).await?;
             }
             BayesianAction::Train {
                 account,
@@ -2439,12 +2427,7 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                 body["email_id"] = serde_json::json!(email_id);
                 body["message_id"] = serde_json::json!(message_id);
                 body["class"] = serde_json::json!(class);
-                run_inspection_verb_cli(
-                    "bayesian train",
-                    "maild.bayesian.train",
-                    &body.to_string(),
-                )
-                .await?;
+                run_inspection_verb_cli("maild.bayesian.train", &body.to_string()).await?;
             }
             BayesianAction::Untrain {
                 account,
@@ -2454,12 +2437,7 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
                 let mut body = account_selector(&account);
                 body["email_id"] = serde_json::json!(email_id);
                 body["message_id"] = serde_json::json!(message_id);
-                run_inspection_verb_cli(
-                    "bayesian untrain",
-                    "maild.bayesian.untrain",
-                    &body.to_string(),
-                )
-                .await?;
+                run_inspection_verb_cli("maild.bayesian.untrain", &body.to_string()).await?;
             }
         },
 
@@ -2474,7 +2452,7 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
             // fail-loud-and-keep; substrate projection can be
             // partially stale on storage failure) are
             // documented at the verb handler, not here.
-            run_inspection_verb_cli("tls reload", "maild.tls.reload", "").await?;
+            run_inspection_verb_cli("maild.tls.reload", "").await?;
         }
 
         Command::Queue { action } => match action {
@@ -2535,45 +2513,8 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
             for listener in listeners {
                 tracing::info!(addr = %listener.local_addr()?, "maild JMAP/DAV listening");
                 let app = built.router.clone();
-                let tls = match (&cfg.tls_cert, &cfg.tls_key) {
-                    (Some(cert), Some(key)) => Some(::config::load_tls_config(cert, key)?),
-                    _ => None,
-                };
-                servers.spawn(async move {
-                    // Use TLS if cert/key configured
-                    if let Some(tls_acceptor) = tls {
-                        tracing::info!("JMAP HTTPS enabled");
-                        loop {
-                            let (stream, _peer) = listener.accept().await?;
-                            let acceptor = tls_acceptor.clone();
-                            let app = app.clone();
-                            tokio::spawn(async move {
-                                match acceptor.accept(stream).await {
-                                    Ok(tls_stream) => {
-                                        let io = hyper_util::rt::TokioIo::new(tls_stream);
-                                        let service =
-                                            hyper_util::service::TowerToHyperService::new(app);
-                                        if let Err(e) =
-                                            hyper_util::server::conn::auto::Builder::new(
-                                                hyper_util::rt::TokioExecutor::new(),
-                                            )
-                                            .serve_connection(io, service)
-                                            .await
-                                        {
-                                            tracing::debug!(error = %e, "HTTPS connection error");
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::debug!(error = %e, "TLS handshake failed");
-                                    }
-                                }
-                            });
-                        }
-                    } else {
-                        axum::serve(listener, app).await?;
-                    }
-                    Ok::<(), anyhow::Error>(())
-                });
+                let tls = built.tls_state().clone();
+                servers.spawn(serve_jmap(listener, app, tls));
             }
             let imap_shutdown = built.imap_handle.clone();
             let _keepalive = built;
@@ -2586,6 +2527,58 @@ async fn async_main(inherited: crate::activation::InheritedSockets) -> Result<()
         }
     }
 
+    Ok(())
+}
+
+/// Serve JMAP/DAV using the same reloadable TLS state as SMTP and IMAP.
+#[doc(hidden)]
+pub async fn serve_jmap(
+    listener: tokio::net::TcpListener,
+    app: axum::Router,
+    tls: crate::bus::tls::TlsReloadState,
+) -> Result<()> {
+    // Mode is decided at listener start; enabling TLS on a plain listener needs
+    // a restart. Configuration, not certificate parsing success, requires HTTPS.
+    let tls_required = !tls.baseline.is_empty() || tls.tls_slot.load_full().is_some();
+    if tls_required {
+        anyhow::ensure!(
+            tls.tls_slot.load_full().is_some(),
+            "JMAP TLS configured but no certificate available"
+        );
+        tracing::info!("JMAP HTTPS enabled");
+        loop {
+            let (stream, _peer) = listener.accept().await?;
+            let Some((_, config)) =
+                crate::tls::current_tls_pair(&tls.tls_slot, &tls.tls_config_cache)
+            else {
+                tracing::warn!("JMAP TLS certificate unavailable; dropping connection");
+                continue;
+            };
+            let acceptor = tokio_rustls::TlsAcceptor::from(config);
+            let app = app.clone();
+            tokio::spawn(async move {
+                match acceptor.accept(stream).await {
+                    Ok(tls_stream) => {
+                        let io = hyper_util::rt::TokioIo::new(tls_stream);
+                        let service = hyper_util::service::TowerToHyperService::new(app);
+                        if let Err(e) = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
+                        .serve_connection(io, service)
+                        .await
+                        {
+                            tracing::debug!(error = %e, "HTTPS connection error");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "TLS handshake failed");
+                    }
+                }
+            });
+        }
+    } else {
+        axum::serve(listener, app).await?;
+    }
     Ok(())
 }
 

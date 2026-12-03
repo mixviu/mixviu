@@ -1,0 +1,77 @@
+{
+  "host": {
+    "app_id": "mixviu.calc",
+    "bus_surface": {
+      "arguments_any": true,
+      "commands": [
+        {
+          "args": [],
+          "description": "List calculator Bus commands and their arguments",
+          "name": "HELP",
+          "read_only": true
+        },
+        {
+          "args": [],
+          "description": "app.describe",
+          "name": "app.describe",
+          "read_only": true
+        },
+        {
+          "args": [],
+          "description": "calc.actions",
+          "name": "calc.actions",
+          "read_only": true
+        },
+        {
+          "args": [
+            "id?",
+            "params?",
+            "expression?"
+          ],
+          "description": "calc.execute",
+          "name": "calc.execute",
+          "read_only": false
+        },
+        {
+          "args": [
+            "key"
+          ],
+          "description": "calc.press",
+          "name": "calc.press",
+          "read_only": false
+        },
+        {
+          "args": [],
+          "description": "calc.read",
+          "name": "calc.read",
+          "read_only": true
+        },
+        {
+          "args": [],
+          "description": "calc.clear",
+          "name": "calc.clear",
+          "read_only": false
+        }
+      ],
+      "describe_list": true
+    },
+    "commands": [
+      "HELP",
+      "app.describe",
+      "calc.actions",
+      "calc.execute",
+      "calc.press",
+      "calc.read",
+      "calc.clear"
+    ],
+    "drive": "calc",
+    "frame": "gold",
+    "reply_timeout_secs": 10,
+    "service": "calc",
+    "size": [
+      380,
+      560
+    ],
+    "title": "Calculator"
+  }
+}

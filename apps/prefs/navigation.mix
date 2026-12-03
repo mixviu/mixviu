@@ -2,6 +2,26 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Adapted from pinned preferences::{navigation,nav,pages}; see provenance.md.
 $pages=json_parse(read_file(path_join(dirname(script_path()),"pages.json")))
+-- Side records share the Dock controls; only their sizing unit differs.
+for $side in ["left","right"]
+  $p=json_parse(replace(json_encode(filter($pages,fn($p)=$p.id=="dock")[0]),"shell.panels.bottom.","shell.panels."..$side.."."))
+  $p.id=$side.."_panel";$p.title=if $side=="left" then "Left panel" else "Right panel" end
+  $p.icon="panel-"..$side
+  $p.sections=filter($p.sections,fn($sec)=$sec.id!="configuration")
+  for $i=0 to len($p.sections)-1
+    -- Output routing is not implemented for side pages yet.
+    $p.sections[$i].rows=filter($p.sections[$i].rows,fn($r)=$r.key!="shell.panels."..$side..".output")
+    for $j=0 to len($p.sections[$i].rows)-1
+      if $p.sections[$i].rows[$j].id=="enabled" then $p.sections[$i].rows[$j].title=$p.title end
+      $p.sections[$i].rows[$j].title=replace($p.sections[$i].rows[$j].title ?? "","dock","panel")
+      if $p.sections[$i].rows[$j].id=="size" then
+        $key="shell.panels."..$side..".width_pct"
+        $p.sections[$i].rows[$j]={id:"size",key:$key,title:"Width (%)",control:{control:"slider",key:$key,min:5,max:50,step:1,scale:1,show_value:true}}
+      end
+    end
+  end
+  push($pages,$p)
+end
 $catalog=require("catalog.mix")
 $labels={}
 $last=nil

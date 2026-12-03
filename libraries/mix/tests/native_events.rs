@@ -18,6 +18,120 @@ use std::{
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[tokio::test(flavor = "current_thread")]
+async fn fs_wait_timeout_and_cancel_preserve_watch() {
+    let d = Directory::new();
+    let mut e = Evaluator::new();
+    e.set_global("root", Value::String(d.0.to_str().unwrap().into()));
+    exec(&mut e, "$h = fs_watch($root, {events: [\"created\"]})")
+        .await
+        .unwrap();
+    let err = exec(&mut e, "fs_wait($h, 1)").await.unwrap_err();
+    assert!(matches!(err, mix::MixError::Structured(info) if info.code == "TYPE_MISMATCH"));
+    for source in [
+        "fs_wait($h, {})",
+        "fs_wait($h, {timeout: 1, extra: true})",
+        "fs_wait($h, {timeout: 0})",
+        "fs_wait($h, {timeout: -1})",
+        "fs_wait($h, {timeout: true})",
+        "fs_wait($h, {timeout: \"1\"})",
+        "fs_wait($h, {timeout: nil})",
+        "fs_wait($h, {timeout: $invalid})",
+        "fs_wait($h, {other: 1})",
+    ] {
+        for invalid in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            e.set_global("invalid", Value::Number(invalid));
+            let err = exec(&mut e, source).await.unwrap_err();
+            assert!(
+                matches!(&err, mix::MixError::Structured(info) if info.code == "FS_WATCH_ARGUMENT"),
+                "{source}: {err:?}"
+            );
+        }
+    }
+    let started = std::time::Instant::now();
+    let batch = tokio::time::timeout(
+        Duration::from_secs(5),
+        exec(&mut e, "fs_wait($h, {timeout: 0.05})"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(45));
+    assert!(started.elapsed() < Duration::from_secs(5));
+    e.set_global("batch", batch);
+    assert_eq!(exec(&mut e, "$batch.timed_out and $batch.watch == $h and len($batch.changes) == 0 and not $batch.overflow").await.unwrap(), Value::Bool(true));
+
+    // Timeout leaves this same watch usable. Nil and omission wait indefinitely;
+    // an enormous finite timeout stays pending until an actual event arrives.
+    for (index, source) in [
+        "fs_wait($h, {timeout: 3})",
+        "fs_wait($h, nil)",
+        "fs_wait($h)",
+        "fs_wait($h, {timeout: 1e300})",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), exec(&mut e, source))
+                .await
+                .is_err()
+        );
+        let path = d.0.join(format!("after-timeout-{index}"));
+        let writer = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            std::fs::write(path, "ready").unwrap();
+        };
+        let (batch, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(5), exec(&mut e, source)),
+            writer
+        );
+        e.set_global("batch", batch.unwrap().unwrap());
+        assert_eq!(
+            exec(
+                &mut e,
+                "not $batch.timed_out and $batch.watch == $h and len($batch.changes) > 0"
+            )
+            .await
+            .unwrap(),
+            Value::Bool(true)
+        );
+    }
+
+    // Drop a pending wait; the registration and its next batch must survive.
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            exec(&mut e, "fs_wait($h, {timeout: 30})")
+        )
+        .await
+        .is_err()
+    );
+    let path = d.0.join("after-cancel");
+    let writer = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::fs::write(path, "ready").unwrap();
+    };
+    let (batch, ()) = tokio::join!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            exec(&mut e, "fs_wait($h, {timeout: 3})")
+        ),
+        writer
+    );
+    e.set_global("batch", batch.unwrap().unwrap());
+    assert_eq!(
+        exec(&mut e, "not $batch.timed_out and len($batch.changes) > 0")
+            .await
+            .unwrap(),
+        Value::Bool(true)
+    );
+    exec(&mut e, "fs_unwatch($h)").await.unwrap();
+    let err = exec(&mut e, "fs_wait($h, {timeout: 1})").await.unwrap_err();
+    assert!(matches!(err, mix::MixError::Structured(info) if info.code == "FS_WATCH_CANCELLED"));
+}
+
 struct Directory(PathBuf);
 impl Directory {
     fn new() -> Self {
@@ -336,6 +450,11 @@ async fn nonserve_wait_and_serve_refusal_use_structured_errors() {
         .unwrap()
         .unwrap();
     assert!(v.to_mix_string().contains("ready"));
+    e.set_global("batch", v);
+    assert_eq!(
+        exec(&mut e, "$batch.timed_out").await.unwrap(),
+        Value::Bool(false)
+    );
     e.set_serve_runtime(Rc::new(Runtime));
     let err = exec(&mut e, "fs_wait($h)").await.unwrap_err();
     assert!(matches!(err, mix::MixError::Structured(info) if info.code == "FS_WAIT_SERVE"));
@@ -481,7 +600,7 @@ fn lint_contracts_capabilities_and_expression_wait_denial() {
     }
     assert!(mix::evaluator::EXPR_MODE_DENIED_BUILTINS.contains(&"fs_wait"));
     assert!(mix::expr_mode_check("fs_wait(\"handle\")").is_err());
-    let bad = "fs_watch()\nfs_wait(1, 2)";
+    let bad = "fs_watch()\nfs_wait(1, 2, 3)";
     let stmts = Parser::new(Lexer::new(bad).tokenize().unwrap(), bad)
         .parse_program()
         .unwrap();

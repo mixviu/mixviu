@@ -78,6 +78,7 @@ pub struct State {
     fractional_received: bool,
     globals: Vec<(u32, String, u32)>,
     configured: bool,
+    configured_surface: Option<XdgSurface>,
     pointers: Vec<WlPointer>,
     pub size: (i32, i32),
     pub callbacks: u64,
@@ -683,6 +684,7 @@ impl Pattern {
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
@@ -692,19 +694,39 @@ impl Pattern {
     }
 
     pub fn retake_role(&mut self, name: &str) {
+        self.retake_role_inner(name, true);
+    }
+
+    pub fn retake_role_batched(&mut self, name: &str) {
+        self.retake_role_inner(name, false);
+    }
+
+    fn retake_role_inner(&mut self, name: &str, sync_destroy: bool) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self._top.destroy();
         self.xdg.destroy();
-        self.queue.roundtrip(&mut self.state).unwrap();
+        if sync_destroy {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         let qh = self.queue.handle();
         self.xdg = self.shell.get_xdg_surface(&self.surface, &qh, ());
         self._top = self.xdg.get_toplevel(&qh, ());
         self._top.set_app_id(name.into());
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
-        while !self.state.configured {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut roundtrips = 0;
+        // A configure already in flight for the retired role may still arrive.
+        // Only the successor's configure authorises its first buffer.
+        while self.state.configured_surface.as_ref() != Some(&self.xdg) {
             self.queue.roundtrip(&mut self.state).unwrap();
+            roundtrips += 1;
+            assert!(
+                Instant::now() < deadline,
+                "retake_role received {roundtrips} roundtrip replies without a configure"
+            );
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
@@ -919,6 +941,7 @@ impl Dispatch<XdgSurface, ()> for State {
             state.log_scale(ScaleEvent::Ack(serial));
             mapping_trace!("PATTERN ack_configure serial={serial}");
             state.configured = true;
+            state.configured_surface = Some(surface.clone());
         }
     }
 }

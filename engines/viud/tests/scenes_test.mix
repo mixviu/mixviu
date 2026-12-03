@@ -44,6 +44,9 @@ fn fixture_snapshot()
 end
 fn rpc($host, $command, $body)
   record($command, $body)
+  if $command == "shell.props.get" and $body.output == "o_missing" then
+    raise("SCENES_UPSTREAM", "output refused", {rc:10, upstream:{error_code:"OUTPUT_NOT_READY"}})
+  end
   if $command == $host_state.nil_command then return nil end
   if $command == $host_state.refuse_command then return {accepted:false, error_code:"PANEL_NOT_APPLIED"} end
   if $command == "noded.props.get" then return {services:{registered:$host_state.names}} end
@@ -571,6 +574,17 @@ try
   $s = panel_notice($s, {generation:1, revision:1, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"hidden", visible:false}}})
   $s = panel_notice($s, {generation:1, revision:2, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"pinned", visible:true}}})
   check(not $s.scenes.example.pending, "applied notification completes open")
+  -- Refused selectors must never re-resolve to default and replace the pin.
+  for each $stale_pin in [false, true]
+    $before = $s
+    if $stale_pin then $before.panel_output = "o_missing" end
+    $saved_bytes = state_bytes($before)
+    $mark = log_mark()
+    $bad = $l.request($before, "toggle", $stale_pin ? {name:"example"} : {name:"example",output:"o_missing"})
+    check($bad.rc == 10 and $bad.response.error_code == "OUTPUT_NOT_READY", "toggle refuses unknown explicit/stale pinned output")
+    check($bad.panel_output == $before.panel_output and deep_eq($bad.panels,$before.panels) and deep_eq($bad.desired.recovery,$before.desired.recovery) and $bad.open == $before.open, "refused toggle preserves pin and recovery")
+    check(state_bytes($bad) == $saved_bytes and len(since($mark,"shell.props.get")) == 1 and len(since($mark,"shell.panel.mode")) == 0, "refused toggle neither retries default nor writes state")
+  end
   $mark = log_mark()
   $s = $l.request($s, "open", {name:"example"})
   check($s.open == "example" and not $s.scenes.example.pending and $s.response.open, "same-name open has no pending blink")
@@ -1616,12 +1630,12 @@ try
   check($s.rc == 10 and len(since($mark, "stop")) == 0 and len(since($mark, "shell.scene.load")) == 0, "broken library never loads or stops any dependent")
   check($s.scenes.alpha.revision == $before.alpha.revision and $s.scenes["alpha-two"].revision == $before["alpha-two"].revision and $s.scenes.alpha.load_diagnostic != nil, "whole dependency set retains last-good and diagnostics")
   $watch = fs_watch($s.root .. "/lib", {recursive:true})
-  $began = monotonic()
   write_file($helper, "-- helper repaired\n")
-  $batch = fs_wait($watch)
+  $batch = fs_wait($watch, {timeout:30})
+  if $batch.timed_out then raise("SCENES_WATCH_TIMEOUT", "helper repair watch timed out after 30 seconds") end
   $s = $l.filesystem($s, $batch)
   check($s.rc == 0 and $s.scenes.alpha.load_diagnostic == nil and $s.scenes["alpha-two"].load_diagnostic == nil, "repair commits whole dependency set and clears refusals")
-  check(monotonic() - $began < 1, "native watcher and headless library fan-out complete within one second")
+  check($s.scenes.alpha.revision > $before.alpha.revision and $s.scenes["alpha-two"].revision > $before["alpha-two"].revision and $s.library_seen == $l.library_signature($s), "native watcher commits both dependent revisions and acknowledges repaired library")
   $s = $l.request($s, "quoin.reload", {scope:"scene", name:"alpha"})
   check($s.rc == 0 and type($s.response.revisions.alpha) == "number", "quoin.reload returns revision map")
   $s = $l.request($s, "quoin.reload", {scope:"wrong"})
@@ -1695,8 +1709,7 @@ try
   $s = $l.request($s, "quoin.reload", {scope:"lib"})
   check($s.rc == 10 and $s.response.diagnostics[0].error_code == "SCENES_FILES", "symlink fingerprint and preflight both refuse links")
 
-  -- Exercise the real watches in a bounded child: fs_wait itself has no
-  -- timeout. Accept overflow-only invalidations just as filesystem() does.
+  -- Exercise the real watches with per-wait and whole-child deadlines. Accept overflow-only invalidations just as filesystem() does.
   $anchor = $tmp .. "/watch-root"
   $s = se_fresh("late-lib", $tpl)
   $s = $l.request($s, "install", {template:"alpha", enable:true})

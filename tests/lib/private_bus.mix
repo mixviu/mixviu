@@ -16,6 +16,8 @@
 --   * writes <dir>/etc/node.conf.mix (admission off, loopback, its own unix
 --     socket under <dir>/run/noded) and an empty-roster <dir>/etc/mesh.conf.mix
 --     (noded will not start without one), and makes etc, var, run/noded, home;
+--   * log: true enables the broker's Bus history (default false/--no-log);
+--     LOGS_DIRECTORY keeps its history inside this broker's private dir;
 --   * starts noded detached with a cleared env (HOME and MIX_* inside <dir>)
 --     on a random loopback port in 47000-47999, retrying up to 10 times;
 --   * readiness is OWNERSHIP, not a pong: noded.info must answer with this
@@ -196,9 +198,12 @@ fn start($opts)
     -- noded refuses to start ("Broker failed to start", nothing logged) without a
     -- mesh config it can read; an owned empty roster keeps it off every other mesh.
     write_file($mesh, json_encode({node_name: $name, peers: []}))
-    $p = spawn([$noded, "serve", "--listen", "127.0.0.1:" .. to_string($port), "--node", $name, "--no-monitor", "--no-log", "--mesh-config", $mesh],
+    $argv = [$noded, "serve", "--listen", "127.0.0.1:" .. to_string($port), "--node", $name, "--no-monitor", "--mesh-config", $mesh]
+    if not ($opts.log ?? false) then push($argv, "--no-log") end
+    $p = spawn($argv,
       {detach: true, clear_env: true, env: {PATH: env("PATH"), USER: env("USER"), HOME: $dir .. "/home",
-        MIX_ETC: $dir .. "/etc", MIX_VAR: $dir .. "/var", MIX_RUN: $dir .. "/run", MIX_NODE_CONFIG: $conf},
+        MIX_ETC: $dir .. "/etc", MIX_VAR: $dir .. "/var", MIX_RUN: $dir .. "/run", MIX_NODE_CONFIG: $conf,
+        LOGS_DIRECTORY: $dir .. "/history"},
         stdout: {file: $log}, stderr: "stdout"})
     $id = {pid: $p, starttime: _starttime($p), noded: $noded, name: $name, conf: $conf}
     $bus = merge($id, {port: $port, url: "ws://127.0.0.1:" .. to_string($port) .. "/ws", dir: $dir, log: $log, before: $before})

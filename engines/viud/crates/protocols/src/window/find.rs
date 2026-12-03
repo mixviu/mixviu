@@ -16,11 +16,20 @@
 
 use smithay::desktop::{Space, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::IsAlive;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::xwayland::X11Surface;
 
-/// Is `surface` this window's own surface?
+/// Is `surface` this live window's own surface?
 pub fn is_surface(window: &Window, surface: &WlSurface) -> bool {
+    // A destroyed xdg role can remain in Space until the next frame refresh.
+    // Its wl_surface may already carry a successor role in this dispatch batch.
+    window.alive() && is_surface_including_dead(window, surface)
+}
+
+/// Surface identity for queued lifecycle ordering, including a retired role.
+/// Fresh commits, input and focus must use [`is_surface`] instead.
+pub fn is_surface_including_dead(window: &Window, surface: &WlSurface) -> bool {
     window.wl_surface().is_some_and(|s| s.as_ref() == surface)
 }
 
@@ -97,7 +106,16 @@ where
     I: IntoIterator<Item = &'a Window>,
 {
     match shell {
-        Shell::Xdg(toplevel) => among(windows, toplevel.wl_surface()),
+        // Queued events name a role instance, including dead roles at teardown.
+        // ToplevelSurface's PartialEq compares only wl_surface, so use the
+        // protocol resource explicitly rather than is_surface/alive here.
+        Shell::Xdg(toplevel) => windows
+            .into_iter()
+            .find(|w| {
+                w.toplevel()
+                    .is_some_and(|t| t.xdg_toplevel() == toplevel.xdg_toplevel())
+            })
+            .cloned(),
         Shell::X11(surface) => by_x11(windows, surface),
     }
 }

@@ -3931,6 +3931,8 @@ dependencies = [
  "scenegraph",
  "screencopy",
  "serde_json",
+ "settings",
+ "settingsd",
  "slots",
  "smithay",
  "tempfile",

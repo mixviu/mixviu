@@ -180,6 +180,7 @@ impl Listener {
     pub(crate) fn title(&self) -> String {
         self.title.lock().unwrap().clone()
     }
+    #[cfg(test)]
     pub(crate) fn watch_title(&self, notify: Arc<tokio::sync::Notify>) {
         let _ = self.title_changed.set(notify);
     }
@@ -1427,7 +1428,12 @@ impl Terminal {
                         }
                     }
                     cells.push(Cell {
-                        c: square.c(),
+                        // Rio keeps HT in the cell where a tab started so copied
+                        // text gets its tab back; it paints as blank.
+                        c: match square.c() {
+                            '\t' => ' ',
+                            c => c,
+                        },
                         extra: if square
                             .extras_id_checked()
                             .and_then(|id| term.grid.extras_table.get(id))
@@ -1580,10 +1586,10 @@ impl Terminal {
             let mut line = Vec::new();
             let mut line_bytes = 2; // JSON-escaped newline.
             for x in 0..cols {
-                // Rio stores untouched cells as NUL; text snapshots use spaces
-                // so blank cells preserve columns without leaking that sentinel.
+                // Rio stores untouched cells as NUL and a tab's first cell as HT;
+                // text snapshots use spaces so blank cells preserve columns.
                 let c = row[Column(x)].c();
-                let c = if c == '\0' { ' ' } else { c };
+                let c = if c == '\0' || c == '\t' { ' ' } else { c };
                 line_bytes += match c {
                     '\\' | '"' => 2,
                     '\u{0000}'..='\u{001f}' => 6,
@@ -2183,6 +2189,26 @@ mod tests {
         assert!(rows.iter().all(|row| row.chars().count() == 80));
         assert_eq!(rows[0], format!("A   B{}", " ".repeat(75)));
         assert!(rows[1..].iter().all(|row| *row == " ".repeat(80)));
+    }
+
+    #[test]
+    fn tab_cells_are_blank_in_grid_and_text_snapshots() {
+        let mut f = GridFixture::new();
+        f.feed(b"16G\t.", |t| cell(t, 0, 8) == '.');
+        assert_eq!(
+            cell(&f.terminal.grid.lock(), 0, 3),
+            '\t',
+            "rio keeps HT for copy"
+        );
+        let grid = f.settled_snapshot();
+        assert_eq!(grid.screen.cells[3].c, ' ', "HT must not reach the painter");
+        assert_eq!(grid.screen.cells[8].c, '.');
+        let snapshot = f.terminal.snapshot();
+        let text = snapshot.split_once("--- screen ---\n").unwrap().1;
+        assert_eq!(
+            text.lines().next().unwrap(),
+            format!("16G     .{}", " ".repeat(71))
+        );
     }
 
     #[test]

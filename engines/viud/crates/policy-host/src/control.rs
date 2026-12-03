@@ -1778,13 +1778,7 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
 /// The engine `Window` behind a registry record, wherever it lives.
 pub(crate) fn window_of(lp: &Loop, id: SurfaceId) -> Option<Window> {
     let handle = lp.inner.comp.registry.get(id)?.handle().clone();
-    lp.inner.all_world_spaces().into_iter().find_map(|space| {
-        let window = space
-            .state
-            .elements()
-            .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(&handle))?;
-        world::comp::window_is_live(&lp.inner.comp, &space.state, window).then(|| window.clone())
-    })
+    world::comp::window_for_handle(&lp.inner.comp, lp.inner.all_world_spaces(), &handle)
 }
 
 /// Raise `id` now: the draw order (hit-testing follows it), the Space, and

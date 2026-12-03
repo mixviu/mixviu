@@ -8,6 +8,88 @@
 const GOLDEN: &str = include_str!("registry_describe.golden");
 
 #[test]
+fn side_records_use_whole_percentages_and_keep_common_defaults() {
+    use serde_json::json;
+    use settings::registry::{Values, apply, effective, lookup};
+    for side in ["left", "right"] {
+        let key = format!("shell.panels.{side}.width_pct");
+        assert_eq!(effective(&Values::new(), &key), Some(json!(23)));
+        let meta = settings::registry::describe_key(lookup(&key).unwrap().def);
+        assert_eq!(
+            (
+                meta["min"].as_i64(),
+                meta["max"].as_i64(),
+                meta["step"].as_i64()
+            ),
+            (Some(5), Some(50), Some(1))
+        );
+        for pct in 5..=50 {
+            assert!(
+                apply(
+                    &Values::new(),
+                    &Values::from([(key.clone(), json!(pct))]),
+                    &[]
+                )
+                .is_ok()
+            );
+        }
+        for bad in [json!(4), json!(51), json!(5.5), json!("23"), json!(true)] {
+            assert!(apply(&Values::new(), &Values::from([(key.clone(), bad)]), &[]).is_err());
+        }
+        assert_eq!(
+            effective(&Values::new(), &format!("shell.panels.{side}.enabled")),
+            Some(json!(false))
+        );
+        assert_eq!(
+            effective(&Values::new(), &format!("shell.panels.{side}.edge")),
+            Some(json!(side))
+        );
+        assert_eq!(
+            effective(&Values::new(), &format!("shell.panels.{side}.pages")),
+            Some(json!([]))
+        );
+        assert!(lookup(&format!("shell.panels.{side}.thickness")).is_err());
+    }
+}
+
+#[test]
+fn page_order_is_bounded_unique_and_retains_uninstalled_identifiers() {
+    use serde_json::json;
+    use settings::registry::{Values, apply};
+    for pages in [
+        json!(["bad page"]),
+        json!([""]),
+        json!(vec!["page"; 33]),
+        json!(["same", "same"]),
+    ] {
+        assert!(
+            apply(
+                &Values::new(),
+                &Values::from([("shell.panels.bottom.pages".into(), pages)]),
+                &[]
+            )
+            .is_err()
+        );
+    }
+    let values = Values::from([
+        (
+            "shell.panels.top.pages".into(),
+            json!(["scene-uninstalled"]),
+        ),
+        (
+            "shell.panels.bottom.pages".into(),
+            json!(["scene-uninstalled"]),
+        ),
+    ]);
+    assert!(apply(&Values::new(), &values, &[]).is_err());
+    let values = Values::from([(
+        "shell.panels.bottom.pages".into(),
+        json!(["scene-uninstalled", "settings.appearance"]),
+    )]);
+    assert_eq!(apply(&Values::new(), &values, &[]).unwrap(), values);
+}
+
+#[test]
 fn decorations_defaults_follow_registry() {
     let value = settings::registry::effective(&Default::default(), "window.decorations").unwrap();
     assert_eq!(value, design::RequestedDecorations::default().name());

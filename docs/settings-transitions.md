@@ -55,7 +55,9 @@ Other entry codes are `pinned`, `replaced` and `retired` (the latter two reuse
 the format-4 migration codes). Retired entries retain the dropped stored value
 as `old`, with `new: null`. Explicit untouched choices produce no entries.
 `sources` records `embedded_rewritten: false`, `appearance_rewritten: false`
-and `resolution_changed`. The accepted receipt's operation id names the
+and `resolution_changed`. This flag compares the final effective map after all
+steps with the sealed stored map for format 6, or the recompiled historical
+registry-default map for legacy inputs. The accepted receipt's operation id names the
 registry interval and revision; its request digest hashes the exact encoded
 sidecar bytes (the same `source_digest` algorithm used for kept bytes). The
 report omits the final content digest to avoid a cycle through that receipt.
@@ -157,14 +159,17 @@ primary never authorises automatic rollback. Mirrors are discarded/refetched
 from the migrated authority, never migrated independently.
 
 Receipts use reserved `design-`, `registry-` and `format-` namespaces. User apply
-and validation reject these prefixes. Historical colliding ids are preserved;
-new internal ids gain a suffix on collision. Migration receipts are exempt from
+and validation reject these prefixes. Historical colliding ids are not removed
+merely to allocate a new id: new internal ids gain a suffix on collision.
+There is no provenance marker to distinguish historical user receipts with these
+prefixes; they count as migration history and can be evicted by its limit.
+Migration receipts are exempt from
 the user receipt cap, including during later user writes. Format-4 migration
 preserves any historical user receipt named `migrate-v2`.
 The two ambiguous legacy ids `migrate-v2` and `downgrade-4` are conservatively
 exempt from eviction too; this does not reserve those old ids for new requests.
 New migration receipts have a separate limit of 32, retaining the newest across
-design, registry and format operations. Current-format writes trim only these
+design, registry and format operations. The migration allowance trims only these
 reserved IDs, never ordinary user receipts or the two ambiguous legacy IDs.
 Older migration evidence remains in immutable kept stores and sidecars. This
 bounds snapshot overhead while keeping recent operation replay evidence.
@@ -173,15 +178,51 @@ Downgrade to format 4 instead enforces the target binary's total receipt cap
 (`MAX_RECEIPTS`). It drops reserved-prefix migration receipts first, oldest first,
 then the oldest remaining receipts if necessary. The two ambiguous legacy IDs
 follow that latter rule because they may belong to historical users. Kept evidence
-retains the full source history. Both reverse and byte-preserving `--from-kept`
+retains the full source history. The new `format-6-4` downgrade receipt is in
+the same drop order: at the user boundary it can be dropped after older migration
+receipts. The kept files remain the evidence even without an in-record downgrade
+receipt. Both reverse and byte-preserving `--from-kept`
 candidates are checked against that total cap, seal and effective interpretation
 before staging; an incompatible kept candidate is refused unchanged.
 
 If identical input bytes encounter a different report during a retry, the new
 report uses `<stem>.report-<report_digest>.migration.mx`. The original report and
 input remain write-once; the receipt still hashes the exact new report bytes.
+Format-4 import applies the same rule to `migration.mx`: a different recomputed
+report uses `migration.report-<report_digest>.mx`. This permits resume after an
+older binary wrote a report containing `new_content_digest`. Old reports remain
+opaque history; they are not deserialised as the current strict report type.
 Rebind uses the same `desktop[.previous].format.registry.design...` stems and
 keeps both registry and design copies for a combined upgrade.
+
+## Client interpretation gates
+
+Snapshots carry `interpretation_revision` in the full, compact and values wire
+forms. Missing or zero revisions mean legacy evidence. Clients apply only an
+exact match with their own compiler revision, independently of the profile's
+applied `design_revision` counter. Older and newer snapshots are both refused
+before resolution or activation. They never acquire a local map under the
+authority's identity. A refusal retains the last validated presentation, or
+the embedded local fallback when no validated presentation exists. It is a
+terminal compatibility diagnostic, with no automatic fresh-read loop.
+
+The presentation cache fingerprint includes the compiler revision alongside
+the cache schema, package version and embedded source digest. Other revisions
+are discarded and refetched; refused snapshots cannot be saved. A fallback
+loaded from a validated cache remains local presentation, and the embedded
+fallback is labelled `Embedded` with an `embedded-presentation` incarnation.
+Neither establishes authority identity or is written back as authority state.
+Mirrors continue to fetch the authority's migrated record and verify it with
+the authority checks before serving it.
+
+Before B2, shipped clients' strict snapshot DTOs reject the new wire field as
+an unknown field. The native decoder returns that error; it does not panic.
+A fresh read reports `invalid_snapshot`, stops automatic retries and retains
+the last applied presentation or allows the embedded fallback. A topic decode
+refusal follows the existing bounded recovery path; its fresh read terminates
+with the same compatibility fault. These clients cannot consume the new wire,
+so the revision-1 bridge gold must carry B2 clients on every desk before any
+revision-2 gold. B2 clients decode future revisions and refuse them explicitly.
 
 ## Serialisation and historical evidence
 
@@ -207,6 +248,11 @@ require compiler tests and review.
 
 ## Legacy bridge and deployment
 
+Per-class allowances can put more than `MAX_RECEIPTS` receipts in a store in
+total. A pre-#365 binary then refuses it, or restores an older acceptable backup
+and resets the incarnation. Rollback therefore means restoring the gold snapshot
+together with its matching binary, never the binary alone.
+
 Bridge release: **PR #361 revision-1 gold SHA pending**. Before any revision-2
 gold, replace this marker and `store::BRIDGE_RELEASE` with PR A's actual shipped
 gold SHA. A source commit is not proof of that deployment.
@@ -222,6 +268,41 @@ Before shipping revision 2, demonstrate that every supported desk profile in the
 private deployment inventory (all five profiles, including the fallback) has
 been opened headlessly at format 6/revision 1 with PR A's gold, or enforce this
 through a gold_ship precheck. Installing a binary alone does not open a profile.
+Use `settingsd status --root /home/user/profile --instance example --profile
+default --json` with the bridge binary to prove readiness without opening the
+profile. It reports `binary` versions, `primary` and `backup` records (presence,
+versions, identity, `content_check`, `can_open`, and any error), and a top-level
+`verdict` based on the primary unless either record has an I/O error:
+
+| Exit | Status result |
+| --- | --- |
+| 0 | ready |
+| 1 | error: invocation, directory/record I/O, output or unknown verdict |
+| 2 | needs_open (migration on open) |
+| 3 | fenced (unsupported or invalid record, including a refused symlink) |
+| 4 | missing primary in an existing accessible root |
+
+Any record open/read I/O failure other than ELOOP reports `verdict: "error"`
+in that record's section and makes the overall verdict `error` (exit 1).
+This includes backup I/O failure beside a ready primary: both records must
+be inspectable before the profile gets a definite verdict. ELOOP remains
+`fenced`, because open refuses symlinked records too. A corrupt but readable
+backup remains `fenced` in its section and does not override a ready primary.
+Exit 2 is reserved for status's `needs_open`; usage errors now exit 1 for
+every settingsd subcommand.
+The root must exist: a nonexistent root is an access error (1), while an
+existing root without a primary is `missing` (4). Help and version requests
+exit 0 without inspecting a profile, unless writing help fails (exit 1);
+a precheck must never pass `--help`,
+`-h`, `--version` or `-V`. Legacy unsealed version fields are null.
+A missing primary stays missing even with a valid backup. Each record's
+`can_open` describes its contents independently, without writer availability or
+recovery; an invalid primary is fenced rather than promising backup recovery.
+For parsable supported formats, status checks content before revision/bridge
+fences to report content integrity. If both fail, its error may name content
+first; open gives header fences priority. Both verdicts remain `fenced`.
+Status takes no lock and writes no files, evidence, receipts or migrations.
+These are sequential observations, so stop writers for a stable bridge precheck.
 Do not ship revision 2 until the separate client equality gates have landed.
 
 The bridge gold must contain an authority binary which recognises revision-2
@@ -239,3 +320,11 @@ Kept bytes equal the pre-migration primary byte-for-byte. Real rollback uses the
 gold snapshot and old binary, losing settings changes made after that snapshot.
 An upgraded binary re-migrating kept bytes is a forward-recovery test, not proof
 of rollback under the old binary.
+# Registry 4: shell page order
+
+Registry 3 → 4 adds `shell.panels.top.pages` and
+`shell.panels.bottom.pages`. Each absent key adopts `[]`; no stored choice is
+rewritten. Migration records an `adopted` entry from null (previously absent)
+to the empty declaration. The host appends unlisted live pages in its existing
+admission order, so adoption does not move pages. The new top page-order key
+is writable independently of the retired top control keys.
