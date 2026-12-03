@@ -12,18 +12,25 @@ end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/private-bus-parent-death.XXXXXXXX"]))
 $bus = nil
 fn same_process($id)
-  $path = "/proc/" .. to_string($id.pid) .. "/stat"
-  if not is_file($path) then return false end
-  try
-    $s = read_file($path)
-    $fields = split(trim(slice($s, last_index_of($s, ")") + 2)), " ")
-    return $fields[19] == $id.starttime and $fields[0] != "Z"
-  catch $ignored
-    return false
+  if not re_match(to_string($id.starttime ?? ""), "^[1-9][0-9]*$") then
+    raise("PARENT_DEATH", "missing or invalid broker start time")
   end
+  $path = "/proc/" .. to_string($id.pid) .. "/stat"
+  if not exists($path) then return false end
+  -- This asserts death: an unreadable/malformed live record must fail closed.
+  $s = read_file($path)
+  $close = last_index_of($s, ")")
+  if $close < 0 then raise("PARENT_DEATH", "malformed broker stat: " .. $path) end
+  $fields = split(trim(slice($s, $close + 2)), " ")
+  if len($fields) < 20 or not re_match($fields[19], "^[1-9][0-9]*$") then
+    raise("PARENT_DEATH", "malformed broker stat fields: " .. $path)
+  end
+  if contains(["Z", "X", "x"], $fields[0]) then return false end
+  if $fields[19] != $id.starttime then raise("PARENT_DEATH", "broker PID identity changed: " .. $path) end
+  return true
 end
 try
-  $r = run_argv([$mix, script_path(), $tmp], {timeout:2,
+  $r = run_argv([$mix, script_path(), $tmp], {timeout:6,
     env:{MIX_TEST_NODED_EXE:$noded, MIX_TEST_MIX_EXE:$mix}})
   print("owner result: " .. json_encode($r))
   if not $r.timed_out then raise("PARENT_DEATH", "owner did not reach deadline") end

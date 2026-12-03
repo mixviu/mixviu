@@ -4,6 +4,8 @@
 -- private_bus.mix — a throwaway, owned noded broker for tests of Bus citizens
 -- written in Mix (component tests/*_test.mix). The noded binary defaults to
 -- <prefix>/bin/noded; pass {noded: <path>} for a fresh build.
+-- start() must run on the evaluator's owning thread; die_with_parent spawns
+-- are refused on other threads.
 --
 --   $pb = require("<relative path to>/tests/lib/private_bus.mix")
 --   $bus = $pb.start({dir: "/var/tmp/my-test.<id>", name: "my-test"})
