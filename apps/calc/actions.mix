@@ -49,7 +49,10 @@ fn invoke($s,$a,$clipboard)
       $s.mode=if $s.appearance.mode=="dark" then "light" else "dark" end
       $s.appearance.mode=$s.mode
     else $s.notice=help_text() end
-  else $s.calc=execute($s.calc,$a) end
+  else
+    $s.calc=execute($s.calc,$a)
+    if $id=="calc.entry" then $s.focus="clear" end
+  end
   return $s
 end
 fn execute($s,$a)
