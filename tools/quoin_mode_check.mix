@@ -48,7 +48,8 @@ else
 end
 end
 if contains(args(),"--finish") then
-  checked(["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--all-targets","loader_reads_a_new_incarnation_after_native_host_restart","--","--nocapture","--test-threads=1"],$vars)
+  checked(["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture","loader_reads_a_new_incarnation_after_native_host_restart","--","--nocapture","--test-threads=1"],$vars)
+  checked(["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","client_egl","--test","feedback","--test","fullscreen_geometry","--test","input","--test","leak","--test","presentation","--test","render_node","--test","seat","--test","sources","--test","thumbnail_clip","--","--test-threads=1"],$vars)
   checked(["cargo","test","--locked","-p","viud","--no-default-features","--features","backend-native,test-support","--all-targets","--","--test-threads=1"],$vars)
 else
   checked(["cargo","test","--locked","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)
