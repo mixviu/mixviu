@@ -325,6 +325,7 @@ pub const FRAMING: [&str; 8] = [
 pub fn in_look(path: &str) -> bool {
     ["appearance", "state", "apps", "tune"].contains(&prefix_of(path).unwrap_or(""))
         || FRAMING.contains(&path)
+        || path == "menu.narrow_form"
         || path == "accessibility.text_scale"
         || path == "accessibility.reduced_motion"
 }
@@ -345,6 +346,7 @@ pub fn look_content(values: &Values, resolved: &Resolved, source_digest: &str) -
         "appearance",
         "state",
         "window",
+        "menu",
         "accessibility",
         "apps",
         "tune",

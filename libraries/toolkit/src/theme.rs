@@ -5,10 +5,10 @@ use design::{CaptionSide, DesignContext, RequestedDecorations};
 use std::path::Path;
 pub use theme::theme::{Choice, Error, Overlay, THEME_FILE, theme_path};
 #[derive(Clone, Debug, PartialEq)]
-pub struct Theme(theme::Theme);
+pub struct Theme(theme::Theme, pub(crate) crate::menu::NarrowForm);
 impl From<theme::Theme> for Theme {
     fn from(theme: theme::Theme) -> Self {
-        Self(theme)
+        Self(theme, crate::menu::NarrowForm::default())
     }
 }
 impl std::ops::Deref for Theme {
@@ -19,51 +19,51 @@ impl std::ops::Deref for Theme {
 }
 impl Theme {
     pub fn embedded() -> Self {
-        Self(theme::Theme::embedded())
+        Self::from(theme::Theme::embedded())
     }
     pub fn for_context(context: DesignContext) -> Self {
-        Self(theme::Theme::for_context(context))
+        Self::from(theme::Theme::for_context(context))
     }
     pub fn from_source(identity: &str, source: &str) -> Result<Self, Error> {
-        theme::Theme::from_source(identity, source).map(Self)
+        theme::Theme::from_source(identity, source).map(Self::from)
     }
     pub fn from_source_in(
         identity: &str,
         source: &str,
         context: DesignContext,
     ) -> Result<Self, Error> {
-        theme::Theme::from_source_in(identity, source, context).map(Self)
+        theme::Theme::from_source_in(identity, source, context).map(Self::from)
     }
     pub fn read(path: &Path) -> Result<Option<Self>, Error> {
-        theme::Theme::read(path).map(|t| t.map(Self))
+        theme::Theme::read(path).map(|t| t.map(Self::from))
     }
     pub fn load() -> Self {
-        Self(theme::Theme::load())
+        Self::from(theme::Theme::load())
     }
     pub fn load_from(path: &Path) -> Self {
-        Self(theme::Theme::load_from(path))
+        Self::from(theme::Theme::load_from(path))
     }
     pub fn with_choice(&self, choice: &Choice) -> Result<Self, Error> {
-        self.0.with_choice(choice).map(Self)
+        self.0.with_choice(choice).map(Self::from)
     }
     pub fn framed(
         self,
         decorations: impl Into<RequestedDecorations>,
         captions: CaptionSide,
     ) -> Self {
-        Self(self.0.framed(decorations, captions))
+        Self(self.0.framed(decorations, captions), self.1)
     }
     pub fn with_menus(self, style: design::MenuStyle, side: design::MenuSide) -> Self {
-        Self(self.0.with_menus(style, side))
+        Self(self.0.with_menus(style, side), self.1)
     }
     pub fn with_band(self, band: design::title_band::Settings) -> Self {
-        Self(self.0.with_band(band))
+        Self(self.0.with_band(band), self.1)
     }
     pub fn with_overlay(self, overlay: Overlay) -> Result<Self, Error> {
-        self.0.with_overlay(overlay).map(Self)
+        self.0.with_overlay(overlay).map(|t| Self(t, self.1))
     }
     pub fn with_ui(self, ui: settings::model::CommonUi) -> Self {
-        Self(self.0.with_ui(ui))
+        Self(self.0.with_ui(ui), self.1)
     }
 }
 impl editor::palette::Theme for Theme {
@@ -101,7 +101,7 @@ mod tests {
     }
     impl Theme {
         fn compile(doc: &DesignSourceDocument, ctx: DesignContext) -> Result<Self, Error> {
-            theme::Theme::compile(doc, ctx).map(Self)
+            theme::Theme::compile(doc, ctx).map(Self::from)
         }
     }
     /// A custom design with no style family keeps deriving the hue

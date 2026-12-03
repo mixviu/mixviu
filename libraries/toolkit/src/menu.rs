@@ -251,6 +251,26 @@ pub enum NavKey {
     Escape,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NarrowForm {
+    #[default]
+    DrillIn,
+    Accordion,
+    Cascade,
+}
+
+impl NarrowForm {
+    pub(crate) fn from_name(name: &str) -> Self {
+        match name {
+            "accordion" => Self::Accordion,
+            "cascade" => Self::Cascade,
+            _ => Self::DrillIn,
+        }
+    }
+}
+
+mod narrow;
+
 /// What a navigation step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -1572,6 +1592,8 @@ fn render_picked(
     // Keys apply in arrival order, each repeat its own step; once the menus
     // close, later keys are left for the application. The search field
     // keeps Space, Left and Right for its text.
+    let narrow = vertical && chrome.narrow_form != NarrowForm::Cascade
+        && menus.first().is_some_and(|m| narrow::needed(ui, &chrome, &m.entries, true));
     let mut keyed = false;
     if st.nav.open.is_some() {
         ui.input_mut(|i| {
@@ -1598,7 +1620,11 @@ fn render_picked(
                 if typing && matches!(key, Key::Space | Key::ArrowLeft | Key::ArrowRight) {
                     return true;
                 }
-                let nav = KEYS.iter().find(|(k, _)| k == key).map(|&(_, nav)| nav);
+                let nav = if narrow && *key == Key::Backspace && !typing {
+                    Some(NavKey::Left)
+                } else {
+                    KEYS.iter().find(|(k, _)| k == key).map(|&(_, nav)| nav)
+                };
                 let Some(nav) = nav.filter(|_| {
                     st.nav.open.is_some() && modifiers.matches_logically(Modifiers::NONE)
                 }) else {
@@ -1743,7 +1769,13 @@ fn render_picked(
     let mut frames: Vec<Rect> = Vec::new();
     let mut bars: Vec<Rect> = Vec::new();
     let mut under: Option<(usize, usize)> = None;
-    if let Some(open) = st.nav.open {
+    if narrow && st.nav.open.is_some() {
+        let anchor = titles[0].0;
+        let (rect, pick) = narrow::show(ui, &chrome, anchor, &mut st.nav, menus, keyed);
+        frames.push(rect);
+        if let Some(id) = pick { fired = Some((id, in_results(&st))); }
+    }
+    if let Some(open) = st.nav.open.filter(|_| !narrow) {
         let frame = Frame::menu(ui.style());
         let margin = frame.total_margin();
         let anchor = titles[open].0;
@@ -1755,12 +1787,7 @@ fn render_picked(
         let bottom = screen.bottom() - metrics.edge_gap;
         // A level taller than the window below the bar scrolls.
         let tallest = (bottom - bar_bottom).max(metrics.menu_row_height + margin.sum().y);
-        // In a narrow folded menu, reserve room for parent and child side
-        // by side. An overlapping child can otherwise cover the parent row
-        // between pointer press and release and activate the wrong command.
-        let compact_width = (vertical && screen.width() < 640.0).then(|| {
-            ((screen.width() - 2.0 * metrics.edge_gap - metrics.submenu_gap) * 0.5).max(0.0)
-        });
+        let compact_width = Some((screen.width() - 2.0 * metrics.edge_gap).max(0.0));
         let max_width = compact_width.map(|width| (width - margin.sum().x).max(0.0));
         let mut level = 0;
         while level < st.nav.levels() {
@@ -1917,7 +1944,7 @@ fn render_picked(
             st.nav.close();
         }
     }
-    if released {
+    if released && !narrow {
         let row = under
             .filter(|_| !st.scroll_press)
             .and_then(|(level, index)| {
