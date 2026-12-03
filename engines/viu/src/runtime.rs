@@ -1222,7 +1222,7 @@ async fn worker_connected(
                 consumer.acknowledge(&update);
             }
         }
-        mode::flush(&state, &client).await;
+        let _ = mode::flush(&state, &client).await;
         // Compare all local transitions, including UI deadlines and Bus commands.
         // An unchanged panel generates no RPC. Reconnect clears the cache.
         if client.is_connected() && !comp_dirty {

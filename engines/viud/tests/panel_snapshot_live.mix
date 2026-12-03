@@ -490,6 +490,8 @@ fn mode_case()
       sleep(0.025)
     end
     sleep(0.3)
+    $echo=rpc("settingsd","settings.status",{binding:$binding}).revision
+    mode_wait($edge,"pinned",$echo)
   end
   mode_restart()
   for $edge in ["bottom","left","right"]

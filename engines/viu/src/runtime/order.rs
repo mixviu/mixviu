@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Page order is a settings transaction, never a private host file.
+//! Owner-resolved panel settings transactions, never a private host file.
 use super::*;
 
 fn request(shared: &State, args: &Value) -> Result<settings::ApplyRequest, Value> {
@@ -59,7 +59,7 @@ pub(super) fn transaction(
         operation_id: format!(
             "panel-settings-{}",
             std::fs::read_to_string("/proc/sys/kernel/random/uuid")
-                .map_err(|error| json!({"error_code":"SETTINGS_UNAVAILABLE","message":format!("Cannot create page-order operation ID: {error}")}))?
+                .map_err(|error| json!({"error_code":"SETTINGS_UNAVAILABLE","message":format!("Cannot create panel operation ID: {error}")}))?
                 .trim()
         ),
         changes,
