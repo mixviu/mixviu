@@ -1001,7 +1001,8 @@
     "params": {
       "mode": "hidden|pinned|docked",
       "edge?": "left|right|top|bottom (default bottom)",
-      "output?": "string"
+      "output?": "string",
+      "expected_revision?": "settings revision (decimal string); rejects stale managed mode intent"
     },
     "reply": "{edge:string,mode:string}",
     "source": "engines/viu/src/runtime.rs:878"

@@ -507,6 +507,8 @@ fn mode_case()
   end
   mode_restart()
   mode_wait("right","docked")
+  $stored=rpc("settingsd","settings.get",{binding:$binding,view:"snapshot"}).snapshot.values
+  check($stored["shell.panels.right.mode"]=="dock" and $stored["shell.panels.right.autohide"]==false,"docked settings pair differs")
   $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
   -- The old seed revision is now stale. Local intent must be rolled back.
   send shell shell.panel.mode body=json_encode({edge:"right",mode:"hidden",expected_revision:$seed}) timeout=3
