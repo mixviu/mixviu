@@ -1952,6 +1952,21 @@ impl Host {
             self.last_viewport = Some(viewport);
         }
         if self.ready {
+            // Window choices overlay the session for framed apps regardless
+            // of whether they expose the native drive API.
+            if self.framed || self.native_drive {
+                if self.model["local_theme"].is_object() {
+                    if let Err(error) =
+                        crate::appearance::local_choice(ui.ctx(), &self.model["local_theme"])
+                    {
+                        self.error = error;
+                    }
+                } else if let Some(mode) = self.model["local_mode"].as_str()
+                    && let Err(error) = crate::appearance::local_mode(ui.ctx(), mode)
+                {
+                    self.error = error;
+                }
+            }
             if self.facilities.macros.is_none() {
                 self.macro_ui.open = self.model["macros_open"] == true;
                 let was_open = self.macro_ui.open;
@@ -2132,17 +2147,6 @@ impl Host {
                 ui.ctx().request_repaint();
             }
             if self.native_drive {
-                if self.model["local_theme"].is_object() {
-                    if let Err(error) =
-                        crate::appearance::local_choice(ui.ctx(), &self.model["local_theme"])
-                    {
-                        self.error = error;
-                    }
-                } else if let Some(mode) = self.model["local_mode"].as_str()
-                    && let Err(error) = crate::appearance::local_mode(ui.ctx(), mode)
-                {
-                    self.error = error;
-                }
                 let reload = self.model["settings_reload"].as_u64().unwrap_or(0);
                 if reload != self.settings_reload {
                     self.settings_reload = reload;
@@ -3255,6 +3259,24 @@ pub mod test_support {
         }
         pub fn active_context(&self) -> Value {
             crate::native_theme::describe(&crate::appearance::session_theme(&self.ctx))
+        }
+        /// Install an accepted settingsd snapshot at the session boundary,
+        /// without a live settings service replacing the fixture during pump.
+        pub fn session_snapshot(&mut self, snapshot: Value) {
+            self.host.session = None;
+            self.host.last_ui = crate::appearance::install_session(
+                &self.ctx,
+                &snapshot,
+                &self.host.app,
+                &self.host.file_theme,
+                &self.host.last_ui,
+            )
+            .unwrap();
+            self.host.session_appearance = Some(snapshot["appearance"].clone());
+            self.owner_event("viu.session", snapshot);
+        }
+        pub fn dark_visuals(&self) -> bool {
+            self.ctx.global_style().visuals.dark_mode
         }
         pub fn design_info(&self) -> Value {
             self.host.design_info()
