@@ -1580,7 +1580,8 @@ fn dismiss_agent_popups(lp: &mut Loop) {
         keyboard.unset_grab(&mut lp.state);
         // PopupKeyboardGrab::unset does not restore focus. Match Smithay's
         // normal popup dismissal, returning it to the parent without keys up.
-        keyboard.set_focus(&mut lp.state, root, SERIAL_COUNTER.next_serial());
+        lp.state
+            .focus_keyboard(&keyboard, root, SERIAL_COUNTER.next_serial());
     }
     if let Some(pointer) = agent.get_pointer()
         && pointer
