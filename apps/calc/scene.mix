@@ -689,7 +689,7 @@ citizen: calc
     "radius": 10,
     "widget": "column"
   },
-  "root": {"widget": "dock", "background": "design.canvas", "children": ["body"], "placements": {"body": {"edge": "fill"}}},
+  "root": {"widget": "dock", "children": ["body"], "placements": {"body": {"edge": "fill"}}},
   "body": {
     "background": "design.canvas",
     "children": [
