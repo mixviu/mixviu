@@ -346,7 +346,9 @@ mod tests {
                         None,
                         false,
                         &crate::Theme::embedded(),
-                    ).with_choice(&crate::theme::Choice::default()).unwrap();
+                    )
+                    .with_choice(&crate::theme::Choice::default())
+                    .unwrap();
                     crate::install(ui.ctx(), &theme);
                     crate::drive::install(ui.ctx(), "calc");
                     let _ = compact_picked(
