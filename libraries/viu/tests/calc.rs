@@ -86,6 +86,8 @@ mod native_bus {
                 let mut host = Harness::new(bundle);
                 settle(&mut host, |h| h.ready() && h.callbacks_idle());
                 host.windowed();
+                host.session_snapshot(json!({"appearance":{"scheme":"studio","mode":"dark"},"state":{"lost":false,"values":{"window.decorations":"csd"}}}));
+                settle(&mut host, |h| h.callbacks_idle());
                 let rt = tokio::runtime::Runtime::new().unwrap();
                 let client = Arc::new(
                     rt.block_on(
@@ -100,12 +102,12 @@ mod native_bus {
                         &host.ctx,
                         999,
                         "ui.tree",
-                        &json!({"label":"Toggle light/dark"}),
+                        &json!({"label":"Menus","exact":true}),
                     )
                     .unwrap();
                     let bits = tree.body["nodes"][0]["id"]
                         .as_u64()
-                        .expect("header widget ID");
+                        .unwrap_or_else(|| panic!("header widget ID: {}", tree.body));
                     // SAFETY: this ID was produced by egui for the header
                     // widget, so it retains egui's high-entropy hash.
                     let id = unsafe { egui::Id::from_high_entropy_bits(bits) };

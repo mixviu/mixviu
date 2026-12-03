@@ -472,15 +472,28 @@ mod tests {
             key(egui::Key::Tab),
             key(egui::Key::Num7),
         ];
-        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-            ui.input_mut(|i| { i.events.remove(0); });
-            let events = focus_events(ui.ctx()).unwrap();
-            let delivered = scene_owner_events(&events, egui::Modifiers::NONE, false, true, false, true);
-            assert_eq!(delivered.len(), 2);
-            assert_eq!(delivered[0].0, "viu.text");
-            assert_eq!(delivered[1].1["key"], "Tab");
-            assert!(scene_owner_events(&events, egui::Modifiers::NONE, false, false, false, false).is_empty());
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.input_mut(|i| {
+                    i.events.remove(0);
+                });
+                let events = focus_events(ui.ctx()).unwrap();
+                let delivered =
+                    scene_owner_events(&events, egui::Modifiers::NONE, false, true, false, true);
+                assert_eq!(delivered.len(), 2);
+                assert_eq!(delivered[0].0, "viu.text");
+                assert_eq!(delivered[1].1["key"], "Tab");
+                assert!(
+                    scene_owner_events(&events, egui::Modifiers::NONE, false, false, false, false)
+                        .is_empty()
+                );
+            },
+        )
+        .drop_without_applying_deltas();
     }
 
     #[test]
