@@ -502,8 +502,7 @@ fn service_panel_focus(lp: &mut Loop) {
     }
 }
 
-/// Only the existing reporter may move its own resolved, mapped layer's
-/// keyboard. This operation cannot adopt an identity or change panel modes.
+/// Recheck the live claim even when no further input has arrived.
 fn expire_corner_handoff(lp: &mut Loop, now: Instant) {
     if lp
         .inner
@@ -534,6 +533,8 @@ fn expire_corner_handoff(lp: &mut Loop, now: Instant) {
     }
 }
 
+/// Only the existing reporter may move its own resolved, mapped layer's
+/// keyboard. This operation cannot adopt an identity or change panel modes.
 fn keyboard_request(
     lp: &mut Loop,
     request: &PanelRequest,
@@ -588,6 +589,7 @@ fn keyboard_request(
         return ControlReply::refused("keyboard_unavailable", json!({}));
     }
     if request.acquire == Some(true) {
+        let mut handed = false;
         if let Some(h) = handoff
             && h.output == request.output
             && h.corner.summoned_edge() == request.edge
@@ -611,13 +613,16 @@ fn keyboard_request(
                 .input_authority
                 .insert(id, (generation, h.serial));
             lp.inner.comp.panels.latest_input = Some((Some(surface.id()), h.serial));
+            handed = true;
         }
         if !world::comp::panels::input_is_current(
             &surface,
             &lp.inner.comp,
             lp.state.keyboard_focus_serial,
         ) {
-            world::comp::panels::consume_input(&mut lp.inner.comp, id);
+            if handed {
+                world::comp::panels::consume_input(&mut lp.inner.comp, id);
+            }
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         remember_keyboard(lp, id);
