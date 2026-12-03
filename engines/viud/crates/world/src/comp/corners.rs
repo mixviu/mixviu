@@ -438,7 +438,13 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
         let corners = &mut lp.inner.comp.corners;
         let clicked = corners.presses.owes_click(button);
         corners.release(button);
-        if clicked && button == 0x111 {
+        if clicked
+            && button == 0x111
+            && matches!(
+                super::panels::input::kind(),
+                Some(super::panels::input::Kind::Deliberate | super::panels::input::Kind::Operator)
+            )
+        {
             use smithay::wayland::input_method::InputMethodSeat as _;
             if !super::session_lock::active(lp)
                 && !super::latch::active(lp)
