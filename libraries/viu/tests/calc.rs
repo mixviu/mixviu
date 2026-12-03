@@ -223,6 +223,7 @@ mod native_bus {
             h.state()["model"]["appearance"]["mode"] != mode
         });
         for close in ["Escape", "Enter", "Space"] {
+            eprintln!("CALC_MODAL_CLOSE={close}");
             assert_eq!(
                 call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"F1"})).0,
                 0
