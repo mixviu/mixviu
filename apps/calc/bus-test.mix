@@ -38,12 +38,34 @@ $state=$a.invoke($state,{id:"calc.copy"},fn($op,$text)=clipboard($op,$text))
 assert_equal($clip,"36")
 $state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text))
 assert_equal($state.calc.display,"36")
-$clip="1+"
-try $a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text));raise("TEST","Accepted bad paste")
-catch $message,$error assert_equal($error.code,"INVALID_EXPRESSION") end
+for $bad in ["1+","",repeat("1",257),42]
+  $clip=$bad
+  $before=$state
+  try $state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text));raise("TEST","Accepted bad paste")
+  catch $message,$error assert_equal($error.code,"INVALID_EXPRESSION") end
+  assert_equal($state,$before)
+  try $a.execute($state.calc,{id:"calc.expression",params:{expression:$bad}});raise("TEST","Accepted bad expression")
+  catch $message,$error assert_equal($error.code,"INVALID_EXPRESSION") end
+end
 for $r in $a.rows()
   if $r.shortcut!=nil then
     $parts=split($r.shortcut,"+")
     assert_equal($a.shortcut({key:$parts[len($parts)-1],ctrl:contains($parts,"Ctrl"),shift:contains($parts,"Shift")}),$r.id)
   end
 end
+-- Native HELP is generated from bus_surface.commands. Check the source data
+-- here (also in app_mix); the host test compares the live HELP response.
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).host
+$descriptors=$contract.bus_surface.commands
+$names=map($descriptors,fn($d)=$d.name)
+assert_equal(len(unique($names)),len($names))
+assert_equal(sort($contract.commands),sort($names))
+assert_equal(sort(filter($names,fn($id)=starts_with($id,"calc.") and not contains(["calc.actions","calc.execute"],$id))),sort($ids))
+for $row in $a.rows()
+  $descriptor=filter($descriptors,fn($d)=$d.name==$row.id)[0]
+  assert_equal($descriptor.args,keys($row.schema.properties ?? {}))
+  assert_equal($descriptor.read_only,$row.class=="query")
+end
+$menu_ids=[]
+for $m in $a.menus() $menu_ids=concat($menu_ids,map($m.children,fn($r)=$r.id)) end
+assert_equal(sort($menu_ids),sort(map(filter($a.rows(),fn($r)=$r.menu!=nil),fn($r)=$r.id)))

@@ -17,6 +17,7 @@ fn invoke($args)
   publish_calc()
 end
 fn intent($id)
+  if $id=="calc.entry" then $state.focus="clear" end
   try invoke({id:$id})
   catch $message,$error $state.notice=$error.code..": "..$message;publish_calc() end
 end
@@ -51,17 +52,22 @@ on calc.press
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.key
+  if not $state.help_open then
   $id=substr($event.args.node,4);$key=$core.key_value($id)
   if $id=="clear" then $key=$view.clear_label($state.calc) end
   tap($id,$key)
+  end
 end
 on viu.key
   $a=$event.args
   $command=$actions.shortcut($a)
-  if $command!=nil then intent($command)
+  if $state.help_open then
+    if contains(["Escape","Enter","Space"],$a.key) and not ($a.ctrl or $a.alt or $a.shift) then $state.help_open=false end
+    publish_calc()
+  elif $command!=nil then intent($command)
   elif $a.key=="Tab" then
     $state.focus=$view.next_focus($state.focus,$a.shift ?? false);publish_calc()
-  elif $a.key=="Space" and $state.focus!=nil then
+  elif $a.key=="Space" and not ($a.ctrl or $a.alt or $a.shift) and $state.focus!=nil then
     $key=$core.key_value($state.focus)
     if $state.focus=="clear" then $key=$view.clear_label($state.calc) end
     tap($state.focus,$key)
@@ -74,14 +80,17 @@ on viu.key
   end
 end
 on viu.text
+  if not $state.help_open then
   $key=$core.text_key($event.args)
   if $key!=nil then tap("multiply",$key) end
+  end
 end
 on viu.timer
   if $event.args.timer=="key-release" then $state.pressed=nil;publish_calc() end
 end
 on viu.frame.intent
   $id=$event.args.value.command
+  -- Depends on the backspace/mode toolbar ids in model.mix (also edited by #437).
   if $id=="backspace" then $id="calc.backspace" elif $id=="mode" then $id="calc.mode" end
   intent($id)
 end
