@@ -96,6 +96,6 @@ subscribe($NOTIFY .. ".changed")
 subscribe($NOTIFY .. ".props.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
-schedule()
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
+if $state.ready then schedule() end

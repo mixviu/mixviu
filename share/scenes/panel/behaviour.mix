@@ -628,7 +628,13 @@ fn services_changed($live)
     $state.windows_dirty = not fetch_windows()
   end
   -- notifyd arrived after the panel: bring the toast up now.
-  if contains($live, $NOTIFY) and not contains($previous, $NOTIFY) then task_start("toast_ensure", "{}") end
+  if contains($live, $NOTIFY) and not contains($previous, $NOTIFY) then
+    try
+      task_start("toast_ensure", "{}")
+    catch $message
+      eprint("panel: toast ensure not scheduled: " .. to_string($message))
+    end
+  end
   if not $state.ready then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
@@ -1131,11 +1137,11 @@ catch $message
   eprint("panel: settings watch unavailable (" .. to_string($message) .. "); edits apply on the next start")
 end
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
 -- Start the first task at top level, after all globals exist. Mix's lazy
 -- shared-scope promotion cannot run inside start_status/resync's frames.
 task_start("toast_ensure", "{}")
 start_status()
-resync()
+if $state.ready then resync() end
 start_clock()

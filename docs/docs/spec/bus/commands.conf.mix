@@ -612,7 +612,7 @@
     {name:"screenshot.crop", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"annotation::SetCrop"},
     {name:"screenshot.undo", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"screenshot.redo", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
-    {name:"screenshot.export", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
+    {name:"screenshot.export", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending", errors:["PARENT_MISSING"]},
     {name:"screenshot.save", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"screenshot.recent", owner:"screenshot", version:"0.1.1", status:"accepted", class:"query", schema:"pending"},
     {name:"screenshot.select", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},

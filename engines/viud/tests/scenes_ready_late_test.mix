@@ -1,0 +1,165 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real Bus, shipped child and loader; no desktop, retry timers or supervisor.
+$repo = realpath(dirname(script_path()) .. "/../../..")
+$pb = require("../../../tests/lib/private_bus.mix")
+$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scenes-late.XXXXXXXX"]))
+$bus = nil
+$pids = {host:nil, loader:nil, child:nil, notice:nil}
+$vars = {}
+
+fn check($ok, $message)
+  if not $ok then raise("SCENES_READY_TEST", $message .. "; evidence: " .. $tmp) end
+end
+fn start($name, $script)
+  return spawn([$mix, "--serve", $script, "--name", $name], {detach:true, clear_env:true, env:$vars,
+    stdout:{file:$tmp .. "/" .. $name .. ".log"}, stderr:"stdout"})
+end
+fn stop($child)
+  if $child == nil or not process_alive($child) then return end
+  $_ = kill($child, 15)
+  $until = monotonic() + 5
+  while process_alive($child) and monotonic() < $until sleep(0.05) end
+  if process_alive($child) then $_ = kill($child, 9) end
+end
+fn call($target, $command, $body = {})
+  $r = run_argv([$mix, $tmp .. "/client.mix", $target, $command, json_encode($body)],
+    {clear_env:true, env:$vars, timeout:30})
+  check($r.ok, "client: " .. $r.stderr)
+  return json_parse($r.stdout)
+end
+fn wait_file($path)
+  $until = monotonic() + 20
+  while monotonic() < $until
+    if is_file($path) then return end
+    sleep(0.05)
+  end
+  check(false, "missing " .. $path)
+end
+fn wait_service($name)
+  $until = monotonic() + 30
+  while monotonic() < $until
+    if call($name, "INFO").rc == 0 then return end
+    sleep(0.05)
+  end
+  check(false, "missing service " .. $name)
+end
+try
+  write_file($tmp .. "/client.mix", 'send $1 $2 body=$3 timeout=25
+print(json_encode({rc:$rc, value:$result}))
+')
+  $bus = $pb.start({dir:$tmp .. "/bus", name:"scenes-late-test", noded:$noded})
+  $vars = merge($pb.client_env($bus), {PATH:env("PATH"), HOME:$tmp .. "/home", MIX_STATS:"off",
+    FIXTURE_DIR:$tmp, SCENE_HOST:"fakeshell", SCENES_SERVICE:"scenes",
+    SCENES_LIB:$repo .. "/share/scenes/lib", SCENES_FIRST_RUN:"0", SCENES_EDITOR_APP:"0",
+    SCENES_DIR:$tmp .. "/scenes", SCENES_TEMPLATES:$tmp .. "/templates"})
+  $host = replace(read_file($repo .. "/engines/viud/tests/fixtures/scene-editor/fake_shell.mix"),
+    'require("../../../scripts/lib/scenes.mix")', 'require("' .. $repo .. '/engines/viud/scripts/lib/scenes.mix")')
+  $host = $host .. '
+on shell.scene.describe
+  reply(0, [{path:"flow", enum:["horizontal"]}, {path:"hidden", type:"bool"}])
+end
+'
+  write_file($tmp .. "/host.mix", $host)
+  $pids.host = start("fakeshell", $tmp .. "/host.mix")
+  wait_service("fakeshell")
+  mkdir($tmp .. "/templates")
+  $child = '$r = require(env("SCENES_LIB") .. "/runtime.mix")
+$ctx = $r.scene_context("late")
+$state = {ready:false, published:false}
+fn handshake()
+  $out = $r.ready($ctx)
+  $state.ready = $out.ok
+  if $state.ready then
+    $model = $r.publish_model($ctx, {name:$ctx.name, generation:$ctx.generation})
+    $state.published = $model.ok
+  else
+    write_file(env("FIXTURE_DIR") .. "/" .. $ctx.name .. ".failed", json_encode($out))
+  end
+end
+on props.changed
+  if $event.headers.topic == "noded.props.changed" and ($event.args ?? {}).path == "services.registered" and is_file(env("FIXTURE_DIR") .. "/" .. $ctx.name .. ".recover") and not $state.ready then handshake() end
+end
+on fixture.child
+  reply(0, {ready:$state.ready, published:$state.published, generation:$ctx.generation})
+end
+subscribe("noded.props.changed")
+-- No standing retry or initial connected-event retry: deliberately exercise
+-- the case where no future registration or connection event is guaranteed.
+handshake()
+'
+  for $name in ["late-event", "late-silent"]
+    mkdir($tmp .. "/templates/" .. $name)
+    write_file($tmp .. "/templates/" .. $name .. "/scene.mix", "---\nscene: 1\nname: " .. $name .. "\ncitizen: scene-" .. $name .. "\nwindow: {\"kind\":\"edge\",\"edge\":\"right\"}\n---\n```mix\nroot: {widget: text, text: 'Late ready'}\n```\n")
+    write_file($tmp .. "/templates/" .. $name .. "/template.conf.mix", "{title:'Late ready'}\n")
+    write_file($tmp .. "/templates/" .. $name .. "/behaviour.mix", $child)
+  end
+  $script = $repo .. "/engines/viud/scripts/scenes.mix"
+  $loader = replace(read_file($script), 'require("lib/', 'require("' .. dirname($script) .. '/lib/')
+  $loader = replace($loader, '$io.panel_contract_spec =', '$native_deadline = $io.ready_deadline
+$io.ready_deadline = fn($name,$generation,$pid,$at)
+  $native_deadline($name,$generation,$pid,$at)
+  $marker = env("FIXTURE_DIR") .. "/" .. $name .. ".blocked"
+  if not is_file($marker) then
+    write_file($marker, "yes")
+    -- Still in the launch handler, holding the real loader writer. Child
+    -- sends scenes.ready during this sleep; it times out but stays queued.
+    sleep(6)
+  end
+end
+$io.panel_contract_spec =')
+  $loader = $loader .. '
+on fixture.row
+  reply(0, $state.scenes[$event.args.name])
+end
+'
+  write_file($tmp .. "/loader.mix", $loader)
+  $pids.loader = start("scenes", $tmp .. "/loader.mix")
+  wait_service("scenes")
+  for $name in ["late-event", "late-silent"]
+    check(call("scenes", "scenes.install", {template:$name, enable:true}).rc == 0, "install " .. $name)
+    wait_file($tmp .. "/" .. $name .. ".failed")
+    $failed = json_parse(read_file($tmp .. "/" .. $name .. ".failed"))
+    check($failed.value.context.command == "scenes.ready" and $failed.value.context.rc == -2, "first child handshake really times out")
+    $old = call("scenes", "fixture.row", {name:$name}).value
+    $belief = call("scene-" .. $name, "fixture.child").value
+    check($old.ready and not $old.converged and not $belief.ready, "late queued request creates optimistic loader readiness without child convergence")
+    if $name == "late-event" then
+      write_file($tmp .. "/" .. $name .. ".recover", "yes")
+      write_file($tmp .. "/notice.mix", 'on ping
+  reply(0, {})
+end
+')
+      $pids.notice = start("late-registration", $tmp .. "/notice.mix")
+    end
+    $until = monotonic() + 35
+    $agreed = false
+    while monotonic() < $until
+      $row = call("scenes", "fixture.row", {name:$name}).value
+      if $row.converged and $row.model.generation == $row.generation then
+        $belief = call("scene-" .. $name, "fixture.child").value
+        if $belief.ready and $belief.published and $belief.generation == $row.generation then
+          check($row.ready and process_alive($row.pid), "final loader and live child agree")
+          if $name == "late-event" then
+            check($row.pid == $old.pid and $row.generation == $old.generation and $row.crashes == 0, "repeat ready recovers same generation without restart")
+          else
+            check($row.pid != $old.pid and $row.generation > $old.generation and $row.crashes == 1 and not process_alive($old.pid), "unconfirmed late ready is supervised despite optimistic ready flag")
+          end
+          $agreed = true
+          break
+        end
+      end
+      sleep(0.1)
+    end
+    check($agreed, "real loader and child must converge with a published model: " .. $name)
+  end
+  print("PASS real late queued ready: registration recovers same generation; no event triggers supervised replacement; both publish model and agree")
+catch $message, $error
+  for $path in glob($tmp .. "/*.log") eprint($path .. "\n" .. read_file($path)) end
+  raise($error.code, $message, $error.details)
+finally
+  for $child in values($pids) stop($child) end
+  if $bus != nil then $pb.stop($bus) end
+  if env("SCENES_READY_KEEP", "0") != "1" then remove_dir($tmp) end
+end
