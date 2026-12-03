@@ -752,3 +752,10 @@ outputs are refused with `OUTPUT_NOT_READY`. Content remains on the default
 output: second-output panels and popups arrive with theatre-owned stages (P3),
 as decided on 2026-11-09. This context plumbing does not change scene mounting,
 the compositor's workspace policy or popup recovery keys.
+
+The topbar reads desk identity from `$MIX_ETC/desk.env`, written by
+the CT desk installer (`DESK=<name>` and `VT=<number>`).
+`DESK_IDENTITY` can override the path. Without a configured identity,
+the power buttons are disabled and send no hostd request. A hostd
+`in_container` refusal displays that power actions are not available on
+this desk yet for 30 seconds.
