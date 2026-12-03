@@ -7,15 +7,17 @@ written in Mix. Most new work is Mix; Rust is for engine primitives.
 
 1. Open an issue first for anything bigger than a fix, so direction is
    settled before code is written. This applies to AI agents too.
-2. Branch from `main`: `fix/…`, `feat/…`, `docs/…`, `infra/…`. One
-   checkpoint per PR (one app, widget or engine change). Small PRs.
-3. Check what you changed: formatting, clippy and the tests of the crates
-   you touched (`mix tools/ci.mix` stages, or `cargo test -p` for those
+2. Fork the repository and create a branch from `main` in your fork:
+   `fix/…`, `feat/…`, `docs/…`, `infra/…`. One checkpoint per PR (one app,
+   widget or engine change). Small PRs.
+3. Run the relevant local checks: formatting, clippy and the tests of the
+   crates you touched (`mix tools/ci.mix` stages, or `cargo test -p` for those
    crates), plus a smoke run. The full `mix tools/ci.mix all` runs once per
    PR, in the merge gate; a PR that changes `tools/ci.mix` runs it once
    before review as well.
-4. Open a PR with the template filled in: risk tier, how tested (run /
-   observed / not tested), how to undo, author and reviewers.
+4. Open a PR from your fork to this repository's `main`, with the template
+   filled in: risk tier, how tested (run / observed / not tested), how to
+   undo and author. The maintainers arrange reviewers.
 5. CI (`ci-ok`, `security-ok`) and the merge gate (`gate-ok`) must pass.
    On a PR, `ci-ok` covers the fast jobs; the full clippy + test leg runs
    on `main` after a merge that changes code, nightly and on demand. A maintainer who is not the
@@ -24,14 +26,30 @@ written in Mix. Most new work is Mix; Rust is for engine primitives.
 
 `main` is protected: no direct pushes, no force pushes, no bypass for anyone.
 
+Fork PRs trigger the hosted workflows that report `ci-ok` and `security-ok`:
+PR CI runs formatting and lint for code changes (docs-only changes skip those
+jobs), while security checks cover dependencies, secrets and workflows.
+The full hosted clippy and test leg runs on code changes merged to `main`,
+nightly and on demand; the maintainers run the full gate (`gate-ok`) before
+merging your PR. See the [README](README.md#contributing) and the
+[CI](.github/workflows/ci.yml) and [security](.github/workflows/security.yml)
+workflows.
+
 ## Agents
 
-Agent work is contribution work. Agents push and open PRs under the
-`mixviu-agent` GitHub App, never as a maintainer. Commit messages carry a
+Agent work is contribution work. The maintainers' own agents push and open
+PRs under the `mixviu-agent` GitHub App, never as a maintainer. Outside
+contributors and their agents use the fork-and-PR flow above; access to
+that App is not required. Commit messages carry a
 `Co-Authored-By:` trailer naming the model. Agents read review findings and
 decide which are valid before a human sees the PR.
 
 ## Mix and Rust
+
+> **Learn Mix.** Start with `mix man`, `mix man overview` and `mix man syntax`.
+> Use `mix builtins` for the builtin reference and `mix lint FILE` to check a
+> script. Read the existing [Mix gotchas](docs/mix/gotchas.md) before writing
+> your first script.
 
 - Scripts, tools and automation are Mix (`.mix`). No Python or shell
   scripts in the repository.
