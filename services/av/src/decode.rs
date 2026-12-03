@@ -12,7 +12,10 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-use media_av::timing::{duration_frame_limit, probe_video_rate, probe_video_rate_with_work, video_duration, MAX_PROBE_CANDIDATES};
+use media_av::timing::{
+    MAX_PROBE_CANDIDATES, duration_frame_limit, probe_video_rate, probe_video_rate_with_work,
+    video_duration,
+};
 
 struct OutputBudget {
     limit: u64,
@@ -89,19 +92,29 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                 "packets": scan.packets().iter().filter(|p| p.track == t.number).count()
             }));
         }
-        let duration = scan.duration.map(|v| v * d.scale_ns as f64 / 1e9).or_else(|| {
-            scan.packets()
-                .iter()
-                .map(|p| {
-                    (p.timestamp as f64 + p.duration.unwrap_or(0) as f64) * d.scale_ns as f64 / 1e9
-                })
-                .reduce(f64::max)
-        });
+        let duration = scan
+            .duration
+            .map(|v| v * d.scale_ns as f64 / 1e9)
+            .or_else(|| {
+                scan.packets()
+                    .iter()
+                    .map(|p| {
+                        (p.timestamp as f64 + p.duration.unwrap_or(0) as f64) * d.scale_ns as f64
+                            / 1e9
+                    })
+                    .reduce(f64::max)
+            });
         let cues = scan.cues;
-        let keyframes = scan.packets().iter().filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1)).count();
+        let keyframes = scan
+            .packets()
+            .iter()
+            .filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1))
+            .count();
         drop(d);
         let mut frames = 0;
-        while session.next_video()?.is_some() { frames += 1; }
+        while session.next_video()?.is_some() {
+            frames += 1;
+        }
         let receipt = json!({"duration":duration, "tracks":tracks,
             "frames":frames, "packets":scan.packets().len(),
             "keyframes":keyframes, "cues":cues});
@@ -225,7 +238,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         })();
         write.map_err(|e| media_av1::Error(e.to_string()))
     };
-    while let Some(frame) = session.next_video()? { emit(frame)?; }
+    while let Some(frame) = session.next_video()? {
+        emit(frame)?;
+    }
     if frames == 0 {
         return Err("NO_VIDEO_FRAMES: AV1 stream emitted no video frames".into());
     }
@@ -338,7 +353,12 @@ fn receipt_line(receipt: &str) -> io::Result<()> {
     writeln!(out, "{receipt}").and_then(|()| out.flush())
 }
 
-fn write_audio(n: usize, mut next: impl FnMut() -> Result<Option<media_av::AudioBlock>>, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
+fn write_audio(
+    n: usize,
+    mut next: impl FnMut() -> Result<Option<media_av::AudioBlock>>,
+    output: &mut File,
+    budget: &mut OutputBudget,
+) -> Result<()> {
     let spec = hound::WavSpec {
         channels: n as u16,
         sample_rate: 48_000,
@@ -352,28 +372,60 @@ fn write_audio(n: usize, mut next: impl FnMut() -> Result<Option<media_av::Audio
     let mut buffered = BufWriter::new(output);
     let mut writer = hound::WavWriter::new(&mut buffered, spec)?;
     while let Some(block) = next()? {
-        budget.charge((block.pcm.len() as u64).checked_mul(4).ok_or("OUTPUT_LIMIT_EXCEEDED")?)?;
-        for sample in block.pcm { writer.write_sample(sample)?; }
+        budget.charge(
+            (block.pcm.len() as u64)
+                .checked_mul(4)
+                .ok_or("OUTPUT_LIMIT_EXCEEDED")?,
+        )?;
+        for sample in block.pcm {
+            writer.write_sample(sample)?;
+        }
     }
     writer.finalize()?;
     buffered.flush()?;
     Ok(())
 }
 
-fn audio_stream(session: &mut media_av::Session, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
+fn audio_stream(
+    session: &mut media_av::Session,
+    output: &mut File,
+    budget: &mut OutputBudget,
+) -> Result<()> {
     let m = session.metadata()?;
-    let t = m.tracks.iter().find(|t| t.codec == "A_OPUS").ok_or("no Opus track")?;
+    let t = m
+        .tracks
+        .iter()
+        .find(|t| t.codec == "A_OPUS")
+        .ok_or("no Opus track")?;
     let n = media_av::AudioDecoder::new(t, m.scale_ns, 0, true)?.channels;
     drop(m);
     write_audio(n, || session.next_audio(), output, budget)
 }
 #[cfg(test)]
 fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
-    let t = d.tracks.iter().find(|t| t.codec == "A_OPUS").ok_or("no Opus track")?;
-    let mut packets = d.packets().iter().filter(|p| p.track == t.number).peekable();
+    let t = d
+        .tracks
+        .iter()
+        .find(|t| t.codec == "A_OPUS")
+        .ok_or("no Opus track")?;
+    let mut packets = d
+        .packets()
+        .iter()
+        .filter(|p| p.track == t.number)
+        .peekable();
     let origin = packets.peek().map_or(0, |p| p.timestamp);
     let mut decoder = media_av::AudioDecoder::new(t, d.scale_ns, origin, true)?;
-    write_audio(decoder.channels, || packets.next().map(|p| decoder.decode(p, d.scale_ns)).transpose(), output, budget)
+    write_audio(
+        decoder.channels,
+        || {
+            packets
+                .next()
+                .map(|p| decoder.decode(p, d.scale_ns))
+                .transpose()
+        },
+        output,
+        budget,
+    )
 }
 
 #[cfg(test)]
