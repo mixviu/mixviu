@@ -270,9 +270,11 @@ impl<'a> Demuxer<'a> {
             return Err(Error::Invalid("missing packet track"));
         }
         // Validate cue targets now; seek never trusts an arbitrary byte offset.
-        d.cues.retain(|cue| !validate_cues || {
-            d.keyframes
-                .contains_key(&(cue.cluster_position, cue.track, cue.timestamp))
+        d.cues.retain(|cue| {
+            !validate_cues || {
+                d.keyframes
+                    .contains_key(&(cue.cluster_position, cue.track, cue.timestamp))
+            }
         });
         Ok(d)
     }
