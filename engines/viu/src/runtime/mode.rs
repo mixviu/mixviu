@@ -14,17 +14,10 @@ pub(super) fn queue(shared: &mut State, edge: &str, mode: PanelMode, revision: O
         eprintln!("viu: top mode is not persisted");
         return;
     }
-    if shell_edge(edge)
-        .and_then(|e| shared.preferences.record(e))
-        .is_none()
-    {
-        eprintln!("viu: unmanaged panel mode on {edge} is not persisted");
-        return;
-    }
     let request = (|| {
         let owner = shell_edge(edge)
             .and_then(|e| shared.preferences.record(e))
-            .ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED"}))?;
+            .ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}))?;
         let snapshot = shared
             .settings_snapshot
             .as_ref()

@@ -22,6 +22,10 @@ The confirming snapshot sets an absolute mode; it never repeats a toggle.
 A refused or failed write restores the stored mode and records a diagnostic.
 Bus callers can supply `expected_revision` to reject an outdated intent.
 
-Top mode changes remain local and log `top mode is not persisted`; the retired
-top settings record remains unchanged. Disabled records own no edge, so
-unmanaged edge modes remain local and log a diagnostic as well.
+Top mode commands apply live, log `top mode is not persisted`, and reply with
+`persisted:false` and reason `TOP_MODE_NOT_PERSISTED`. They send no settings
+transaction. The retired top settings record remains unchanged. A persistent
+mode command on an unmanaged bottom, left or right edge returns
+`PANEL_NOT_MANAGED`. A legacy top record mapped onto another edge reaches
+settingsd's retirement fence; its `retired_key` diagnostic is returned and
+the live mode reverts.
