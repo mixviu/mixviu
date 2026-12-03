@@ -460,7 +460,7 @@ fn mode_restart()
   ready("shell","shell.ping")
 end
 fn mode_case()
-  global $vars
+  global $vars, $restart_control
   $binding={instance:"side-percent",profile:"default"}
   $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
   start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
@@ -531,6 +531,17 @@ fn mode_case()
   sleep(0.3)
   check(read_file($root.."/profile/desktop.conf.mix")==$before,"transient reveal or top mode wrote settings")
   check(contains(read_file($root.."/host.log"),"top mode is not persisted"),"top diagnostic missing")
+  -- Exercise a failed native RPC as well as the stale-revision refusal.
+  $restart_control.expected_exit=$children.settingsd
+  check(kill($children.settingsd,9),"stop owned settingsd for failure test")
+  $until=monotonic()+5
+  while process_alive($children.settingsd) and monotonic()<$until sleep(0.01) end
+  check(not process_alive($children.settingsd),"settingsd did not stop")
+  send shell shell.panel.mode body=json_encode({edge:"right",mode:"pinned"}) timeout=5
+  check($rc!=0,"mode write to unavailable settingsd was accepted")
+  mode_wait("right","docked")
+  check(read_file($root.."/profile/desktop.conf.mix")==$before,"failed write changed stored mode")
+  check(contains(read_file($root.."/host.log"),"panel mode persistence refused"),"failed write diagnostic missing")
   print("PANEL_MODES_PERSISTED_AND_REFUSAL_REVERTED")
 end
 fn side_percent_case()
