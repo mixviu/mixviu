@@ -431,6 +431,7 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
     lint(&SceneDocument {
         name: "test".into(),
         citizen: "c".into(),
+        key_focus: KeyFocus::Host,
         window: None,
         subscribe: None,
         targets: None,
@@ -439,6 +440,21 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
         source: String::new(),
         preparation: PreparationCache::default(),
     })
+}
+
+#[test]
+fn key_focus_contract() {
+    let base = "---\nscene: 1\nname: focus\ncitizen: focus\nHEADER---\n```mix\nroot: {widget: \"text\", text: \"Focus\"}\n```\n";
+    for (header, expected) in [("", KeyFocus::Host), ("key_focus: \"host\"\n", KeyFocus::Host), ("key_focus: \"app\"\n", KeyFocus::App)] {
+        let doc = parse(&base.replace("HEADER", header)).unwrap();
+        assert_eq!(doc.key_focus, expected);
+        assert_eq!(resolve(&doc).unwrap().key_focus, expected);
+        assert_eq!(parse(&to_source(&doc)).unwrap().key_focus, expected);
+    }
+    for value in ["\"other\"", "true", "null", "5"] {
+        let errors = parse(&base.replace("HEADER", &format!("key_focus: {value}\n"))).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "enum-value" && e.line == 1));
+    }
 }
 
 #[test]

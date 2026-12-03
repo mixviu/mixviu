@@ -549,7 +549,12 @@ impl SceneView {
         Ok(())
     }
 
+    pub(crate) fn app_key_focus(&self) -> bool {
+        self.tree.key_focus == scene::KeyFocus::App
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
+        crate::input::key_focus(ui.ctx(), self.app_key_focus());
         if let Err(error) = self.bind_fonts(ui.ctx()) {
             ui.colored_label(Color32::RED, error);
             return Vec::new();
@@ -588,11 +593,15 @@ impl SceneView {
                     .map(|(id, rect)| (id.clone(), *rect)),
             );
             self.frame = Some(frame);
+            crate::input::key_focus(ui.ctx(), self.app_key_focus());
             return events;
         }
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
+        if self.app_key_focus() && !toolkit::titlebar::window_menu_open(ui.ctx()) && !toolkit::menu::is_open(ui.ctx()) {
+            ui.memory_mut(|m| m.stop_text_input());
+        }
         let font_state = ui.fonts(|f| {
             use std::hash::{Hash, Hasher};
             let mut hash = std::collections::hash_map::DefaultHasher::new();

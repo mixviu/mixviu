@@ -17,6 +17,10 @@ fn id(ctx: &Context) -> Id {
     crate::window_id(ctx.viewport_id(), "toolkit.window-menu")
 }
 
+pub(super) fn is_open(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<State>(id(ctx))).is_some_and(|s| s.open)
+}
+
 pub(super) fn install(ctx: &Context) {
     ctx.add_plugin(WindowMenu);
 }

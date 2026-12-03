@@ -1942,14 +1942,15 @@ impl Host {
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
-            let keyboard = self.model["keyboard_events"] == true;
+            let app_events = crate::input::focus_events(ui.ctx());
+            let keyboard = self.view.app_key_focus() || self.model["keyboard_events"] == true;
             let text = self.model["text_events"] == true;
             let typing = self.view.text_input_active();
             ui.input_mut(|input| {
                 let events = crate::input::owner_events(
-                    &input.events,
+                    app_events.as_deref().unwrap_or(&input.events),
                     input.modifiers,
-                    self.model["keyboard_events"] == true,
+                    keyboard,
                     self.model["text_events"] == true,
                     typing,
                 );
@@ -2130,13 +2131,14 @@ impl Host {
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
-            if self.model["keyboard_events"] == true || self.model["text_events"] == true {
+            if self.view.app_key_focus() || self.model["keyboard_events"] == true || self.model["text_events"] == true {
                 let events = captured.unwrap_or_else(|| {
+                    let app_events = crate::input::focus_events(ui.ctx());
                     ui.input(|i| {
                         crate::input::owner_events(
-                            &i.events,
+                            app_events.as_deref().unwrap_or(&i.events),
                             i.modifiers,
-                            self.model["keyboard_events"] == true,
+                            self.view.app_key_focus() || self.model["keyboard_events"] == true,
                             self.model["text_events"] == true,
                             self.view.text_input_active(),
                         )
@@ -3268,9 +3270,14 @@ pub mod test_support {
                 "commands_us":p.by_command.iter().map(|(k,v)|(k.clone(),distribution(v))).collect::<BTreeMap<_,_>>()})
         }
         pub fn draw(&mut self) {
+            self.draw_input(Vec::new());
+        }
+        /// Feed the platform RawInput path, including all installed input hooks.
+        pub fn draw_input(&mut self, events: Vec<egui::Event>) {
             self.ctx
                 .run_ui(
                     egui::RawInput {
+                        events,
                         screen_rect: Some(egui::Rect::from_min_size(
                             egui::Pos2::ZERO,
                             egui::vec2(1100., 760.),

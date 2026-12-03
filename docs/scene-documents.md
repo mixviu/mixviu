@@ -141,7 +141,20 @@ root: {widget: text, text: '= $model.label'}
 Source begins with literal `---\n`; headers are unindented `key: value`
 lines ending at `\n---\n`. A header starting with `[` or `{` must be JSON,
 not Mix map syntax. Required headers are `scene: 1`, `name`, `citizen`;
-`window`, `subscribe`, `targets`, `model` are JSON-valued optional headers.
+`window`, `subscribe`, `targets`, `model`, `key_focus` are JSON-valued optional headers.
+
+`key_focus: "host"` is the default and keeps native widget focus traversal
+and activation. `key_focus: "app"` gives the Mix app its content focus:
+Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
+host traversal, widget activation or a host focus ring in the content.
+The declaration enables key delivery without requiring `keyboard_events` in
+the model. Real keyboard input and drive `ui.key` use the same input route.
+Other keys, pointer input and opt-in `viu.text` retain their existing behaviour.
+CSD controls and Alt+Space's native window menu retain their own behaviour
+while a native menu is open. A parked header focus cannot steal app keys.
+Values other than `"host"` and `"app"` are scene errors (`enum-value`).
+App mode with host text fields and app focus exposure through drive or
+accessibility are outside this contract.
 Exactly one `mix` fence supplies a map of node IDs to node maps. Each node
 needs a string `widget`; every other key is a port. `@` is reserved for
 generated instance IDs. (`libraries/scene/src/envelope.rs:28`,
