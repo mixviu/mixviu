@@ -1,11 +1,7 @@
-# Shell panels
-
-## Panel modes
+# Shell panel modes
 
 `shell.panel.mode {edge:"right", mode:"docked"}` changes a panel immediately.
-The host persists managed bottom, left and right edge modes through settingsd,
-using the ID of the enabled settings record that owns the edge. Record IDs
-need not match physical edges.
+Managed bottom, left and right modes persist through settingsd under their owning record's ID.
 
 | Host mode | Stored `mode` | Stored `autohide` |
 | --- | --- | --- |
@@ -13,15 +9,16 @@ need not match physical edges.
 | `docked` | `dock` | `false` |
 | `hidden` | Preserve the stored `dock` or `overlay` | `true` |
 
-Both keys change in one transaction fenced by the applied snapshot's binding,
-incarnation and revision. Corner pin/dock toggles, chord mode changes and Bus
-panel commands share this write path whenever they change the persistent mode.
-Transient reveal and conceal do not write settings.
+Corner, chord and Bus mode changes share one paired transaction, fenced by the
+applied snapshot's binding, incarnation and revision. Transient reveal and
+conceal never write settings.
 
 The confirming snapshot sets an absolute mode; it never repeats a toggle.
 A refused or failed write restores the stored mode and records a diagnostic.
 Bus callers can supply `expected_revision` to reject an outdated intent.
 
-Top mode changes remain local and log `top mode is not persisted`; the retired
-top settings record remains unchanged. Disabled records own no edge, so
-unmanaged edge modes remain local and log a diagnostic as well.
+Top commands apply live and reply `persisted:false`, reason `TOP_MODE_NOT_PERSISTED`.
+They log `top mode is not persisted` and send no settings transaction.
+Unmanaged bottom, left or right mode commands return `PANEL_NOT_MANAGED`.
+A legacy top record on another edge reaches settingsd's retirement fence:
+the caller receives `retired_key` in the diagnostics and the live mode reverts.
