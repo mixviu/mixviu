@@ -336,7 +336,8 @@ impl<R: Read + Seek> Reader<R> {
                 if self.next > target.end {
                     break;
                 }
-                if p.track == video && p.key_frame && u64::try_from(p.timestamp).ok() == Some(time) {
+                if p.track == video && p.key_frame && u64::try_from(p.timestamp).ok() == Some(time)
+                {
                     (self.next, self.cluster_end, self.base) = before;
                     return Ok(Some(time));
                 }
