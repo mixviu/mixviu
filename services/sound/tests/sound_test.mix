@@ -32,6 +32,13 @@ check("stream volume argv",deep_eq($s.command("set_stream_volume",{stream:12,vol
 check("stream mute argv",deep_eq($s.command("set_stream_mute",{stream:13,mute:false},nil,nil),["pactl","set-sink-input-mute","13","0"]))
 check("output step argv",deep_eq($s.step_command({target:"out",delta:5},$snap),["pactl","set-sink-volume","speakers","50%"]))
 check("stream step argv",deep_eq($s.step_command({target:"stream",stream:12,delta:-5},$snap),["pactl","set-sink-input-volume","12","55%"]))
+$prefs={"sound.preferred_output":"headphones"}
+$follow=$s.preferred_presence($snap,$prefs,nil)
+check("new preference applied",len($follow.argv)>0)
+check("later live pick retained",len($s.preferred_presence($snap,$prefs,$follow.next).argv)==0)
+$gone=$snap;$gone.sinks=[]
+$absent=$s.preferred_presence($gone,$prefs,$follow.next)
+check("returning preference applied",len($s.preferred_presence($snap,$prefs,$absent.next).argv)>0)
 for $bad in [{stream:"12; bad",volume:20},{stream:-1,volume:20},{stream:1.5,volume:20}]
   $refused=false
   try $s.command("set_stream_volume",$bad,nil,nil) catch $m $refused=true end

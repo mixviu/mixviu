@@ -7,6 +7,7 @@ $runtime=env("XDG_RUNTIME_DIR","")
 $node=load_data(mix_path("etc").."/node.conf.mix")
 $binding={instance:$node.node,profile:"default"}
 $values={};$seen=nil;$connected=false;$timer=false
+$preferred=nil
 fn execute($id,$p)
   $s.check_action($id,$p)
   if contains(["state","devices","streams"],$id) then return $audio.snapshot($runtime) end
@@ -41,14 +42,14 @@ end
 -- Serialized follower owns its records. Timer is a bounded hotplug/reconnect
 -- retry, not a second settings writer; every pass reads the current owner.
 fn reconcile()
-  global $values, $seen
+  global $values, $seen, $preferred
   try
     send "settingsd" "settings.get" body={binding:$binding,prefix:"sound"} timeout=3
     if $rc!=0 or type($reply.values)!="map" then return end
     $values=$reply.values;$seen=$reply
     $snapshot=$audio.snapshot($runtime)
-    $argv=$s.preferred_command($snapshot,$values)
-    if len($argv)>0 then $s.run_edge($argv,$runtime,fn($a,$o)=run_argv($a,$o)) end
+    $follow=$s.preferred_presence($snapshot,$values,$preferred)
+    if len($follow.argv)==0 or $s.run_edge($follow.argv,$runtime,fn($a,$o)=run_argv($a,$o)).ok then $preferred=$follow.next end
   catch $m
     eprint("sound: "..to_string($m))
   end
@@ -59,7 +60,7 @@ on bus.connected
   if not $timer then $timer=true;task_start("sound.retry","{}") end
 end
 on bus.disconnected
-  $connected=false;$seen=nil
+  $connected=false;$seen=nil;$preferred=nil
 end
 on settingsd.desktop.keys.default.sound
   if $s.accept($event.headers ?? {},$event.args,$binding,$seen) then reconcile() end

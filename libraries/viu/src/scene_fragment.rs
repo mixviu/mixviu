@@ -9,15 +9,19 @@ thread_local! {
 }
 
 pub(crate) fn validate(row: &Value) -> Result<(), String> {
-    let source = row["source"].as_str().ok_or("fragment needs scene source")?;
+    let source = row["source"]
+        .as_str()
+        .ok_or("fragment needs scene source")?;
     if source.len() > 65536 || !row["model"].is_object() {
         return Err("fragment source/model budget".into());
     }
     let doc = scene::parse(source).map_err(|e| format!("{e:?}"))?;
     // No recursive rich controls, external surfaces or executable imports.
-    if doc.nodes.len() > 128 || doc.nodes.values().any(|n| ![
-        "row", "column", "text", "spacer", "list", "button",
-    ].contains(&n.widget.as_str())) {
+    if doc.nodes.len() > 128
+        || doc.nodes.values().any(|n| {
+            !["row", "column", "text", "spacer", "list", "button"].contains(&n.widget.as_str())
+        })
+    {
         return Err("fragment requires bounded native nodes".into());
     }
     let height = row["height"].as_f64().ok_or("fragment needs height")?;
@@ -30,12 +34,20 @@ pub(crate) fn validate(row: &Value) -> Result<(), String> {
 pub(crate) fn draw(ui: &mut egui::Ui, id: &str, row: &Value, events: &mut Vec<Intent>) {
     let result = VIEWS.with(|views| -> Result<(), String> {
         let mut views = views.borrow_mut();
-        let key = ui.id().with((id, row["id"].as_str()));
+        let key = ui.scope_id().with((id, row["id"].as_str()));
         let source = row["source"].as_str().ok_or("fragment source missing")?;
         if views.get(&key).is_none_or(|(old, _)| old != source) {
             validate(row)?;
-            if views.len() >= 16 { views.clear(); }
-            views.insert(key, (source.into(), SceneView::with_model(source, row["model"].clone())?));
+            if views.len() >= 16 {
+                views.clear();
+            }
+            views.insert(
+                key,
+                (
+                    source.into(),
+                    SceneView::with_model(source, row["model"].clone())?,
+                ),
+            );
         }
         let (_, view) = views.get_mut(&key).unwrap();
         view.apply_model(row["model"].clone())?;
@@ -43,14 +55,19 @@ pub(crate) fn draw(ui: &mut egui::Ui, id: &str, row: &Value, events: &mut Vec<In
         ui.allocate_ui(egui::vec2(ui.available_width().min(400.0), height), |ui| {
             ui.add_enabled_ui(row["blocked"].is_null(), |ui| {
                 for event in view.show(ui) {
-                    events.push(Intent { id: id.into(), action: "fragment".into(),
-                        value: json!({"row":row["id"],"command":event.command,"body":event.body}) });
+                    events.push(Intent {
+                        id: id.into(),
+                        action: "fragment".into(),
+                        value: json!({"row":row["id"],"command":event.command,"body":event.body}),
+                    });
                 }
             });
         });
         Ok(())
     });
-    if let Err(error) = result { ui.colored_label(egui::Color32::RED, error); }
+    if let Err(error) = result {
+        ui.colored_label(egui::Color32::RED, error);
+    }
 }
 
 #[cfg(test)]
@@ -68,12 +85,26 @@ mod tests {
         validate(&row).unwrap();
         let page = json!({"title":"Sound","pages":[],"sections":[{"rows":[row]}]});
         crate::settings_browser::validate(&page).unwrap();
-        assert!(crate::settings_browser::admit(&page,"fragment", &json!({"row":"volume","command":"vol_out_up","body":{}})).is_ok());
-        assert!(crate::settings_browser::admit(&page,"fragment", &json!({"row":"volume","command":"arbitrary","body":{}})).is_err());
+        assert!(
+            crate::settings_browser::admit(
+                &page,
+                "fragment",
+                &json!({"row":"volume","command":"vol_out_up","body":{}})
+            )
+            .is_ok()
+        );
+        assert!(
+            crate::settings_browser::admit(
+                &page,
+                "fragment",
+                &json!({"row":"volume","command":"arbitrary","body":{}})
+            )
+            .is_err()
+        );
         let ctx = egui::Context::default();
         let mut events = Vec::new();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| draw(ui,"browser",&row,&mut events));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui, "browser", &row, &mut events);
         });
         VIEWS.with(|views| {
             let views = views.borrow();

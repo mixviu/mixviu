@@ -6,7 +6,7 @@ fn actions()
     $props={};$required=[]
     if contains(["set_volume","set_input_volume","set_stream_volume"],$id) then $props.volume={type:"number",minimum:0,maximum:150};$required=["volume"] end
     if contains(["set_mute","set_input_mute","set_stream_mute"],$id) then $props.mute={type:"boolean"};$required=["mute"] end
-    if contains(["set_volume","set_mute","set_default_output","test","set_input_volume","set_input_mute","set_default_input","set_stream_volume","set_stream_mute","step_volume"],$id) then $props.output={type:"string",minLength:1,maxLength:256} end
+    if contains(["set_volume","set_mute","set_default_output","test"],$id) then $props.output={type:"string",minLength:1,maxLength:256} end
     if $id=="set_default_output" then $required=["output"] end
     if starts_with($id,"set_input_") or $id=="set_default_input" then $props.input={type:"string",minLength:1,maxLength:256} end
     if $id=="set_default_input" then $required=["input"] end
@@ -77,6 +77,15 @@ fn preferred_command($snapshot,$values)
   if not $snapshot.ok or $want==nil or $want==$snapshot.default_sink then return [] end
   if not any($snapshot.sinks,fn($d)=$d.name==$want) then return [] end
   return command("set_default_output",{output:$want},nil,nil)
+end
+-- Once present/applied, a preference must not undo a later live device pick.
+-- A changed preference or a returning device arms it again.
+fn preferred_presence($snapshot,$values,$previous)
+  $want=$values["sound.preferred_output"]
+  $present=$snapshot.ok and $want!=nil and any($snapshot.sinks ?? [],fn($d)=$d.name==$want)
+  $next={name:$want,present:$present}
+  $argv=if $present and (($previous ?? {}).name!=$want or not (($previous ?? {}).present ?? false)) then preferred_command($snapshot,$values) else [] end
+  return {next:$next,argv:$argv}
 end
 fn accept($headers,$record,$binding,$seen)
   if ($headers.broker_service ?? "")!="settingsd" or ($headers.broker_origin ?? "")!="local" then return false end

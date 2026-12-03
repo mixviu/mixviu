@@ -270,11 +270,15 @@ pub fn admit(value: &Value, action: &str, payload: &Value) -> Result<(), String>
     validate(value)?;
     match action {
         "fragment" => {
-            let row = rows(value).find(|r| r["id"] == payload["row"])
+            let row = rows(value)
+                .find(|r| r["id"] == payload["row"])
                 .ok_or("unknown fragment row")?;
-            if row["kind"] != "scene-fragment" || row["shown"] == false
-                || !row["blocked"].is_null() || !payload["body"].is_object()
-                || !array(&row["commands"]).any(|c| c == &payload["command"]) {
+            if row["kind"] != "scene-fragment"
+                || row["shown"] == false
+                || !row["blocked"].is_null()
+                || !payload["body"].is_object()
+                || !array(&row["commands"]).any(|c| c == &payload["command"])
+            {
                 return Err("fragment event refused".into());
             }
             Ok(())

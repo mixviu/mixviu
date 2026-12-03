@@ -10,6 +10,7 @@ end
 $s={connected:true,revision:"1",uncertain:false,quitting:false,queue_changes:{},values:{"sound.test_enabled":true,"sound.alerts_enabled":false,"sound.preferred_output":"headphones"},catalog:[],sound:$snap}
 $sections=$sound.sections($s);$fragment=$sections[0].rows[0]
 check($fragment.source==$view.scene_source(),"one scene source")
+check(read_file(path_join(dirname(script_path()),"../../share/scenes/volume/scene.mix"))==$view.scene_source(),"generated panel stays in sync")
 check(deep_eq($fragment.model,$models.volume($snap)),"same model as the panel")
 check($fragment.model.has_in and $fragment.model.has_outputs and len($fragment.model.streams)==2,"output/input/app cards present")
 check($sections[1].title=="Preferences" and $sections[1].rows[0].value=="headphones","preferred output remains separate from live output")
