@@ -78,6 +78,9 @@ All clear (Esc), Light/dark (Ctrl+Shift+L), and Keyboard shortcuts (F1).
 Copy and paste use clipd; paste applies the expression validator and displays
 a refusal in the hint line. F1 opens a dialog with the registry shortcut list.
 The keypad retains digits, operators, Enter, equals, decimal point and percent.
+While help is open, `keyboard_capture` routes key/text events to Mix before
+widgets consume them: bare Escape, Enter or Space closes help; other keys are
+swallowed. Closed help keeps normal widget-first input and keypad Tab cycling.
 
 Calc wraps its naturally sized keypad column in a fill dock. The dock paints
 the canvas to the bottom of the window, including surplus resize space;

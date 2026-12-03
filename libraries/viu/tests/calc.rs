@@ -189,6 +189,20 @@ mod native_bus {
             }
         }
         assert_eq!(count, 7);
+        let contract: Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("contract.json")).unwrap())
+                .unwrap();
+        let (rc, help) = call(&mut host, &rt, &client, "HELP", json!({}));
+        assert_eq!(rc, 0);
+        for descriptor in contract["host"]["bus_surface"]["commands"]
+            .as_array()
+            .unwrap()
+        {
+            assert!(
+                help.as_array().unwrap().contains(descriptor),
+                "{descriptor}: {help}"
+            );
+        }
         for id in [
             "calc.paste",
             "calc.copy",
@@ -207,6 +221,10 @@ mod native_bus {
                 assert_eq!(*clipboard.lock().unwrap(), "36");
             }
         }
+        settle(&mut host, |h| {
+            h.state()["model"]["values"]["shortcut-help"]["open"] == true
+        });
+        assert!(host.drawn_text().contains("Keyboard shortcuts"));
         host.owner_event("calc.help.close", json!({}));
         settle(&mut host, |h| {
             h.state()["model"]["values"]["shortcut-help"]["open"] == false
@@ -221,6 +239,112 @@ mod native_bus {
         );
         assert_eq!(rc, 10);
         assert_eq!(bad_paste["error_code"], "INVALID_EXPRESSION");
+        assert_eq!(host.state()["model"]["display"], "0");
+        // Drive emits native key events; owner_events supplies canonical names
+        // and modifier booleans to viu.key, independently of registry strings.
+        *clipboard.lock().unwrap() = "12*3".into();
+        for key in ["v", "c"] {
+            assert_eq!(
+                call(
+                    &mut host,
+                    &rt,
+                    &client,
+                    "calc.ui.key",
+                    json!({"key":key,"modifiers":["ctrl"]})
+                )
+                .0,
+                0
+            );
+            settle(&mut host, |h| h.state()["model"]["display"] == "36");
+        }
+        assert_eq!(*clipboard.lock().unwrap(), "36");
+        let mode = host.state()["model"]["appearance"]["mode"].clone();
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"l","modifiers":["ctrl","shift"]})
+            )
+            .0,
+            0
+        );
+        settle(&mut host, |h| {
+            h.state()["model"]["appearance"]["mode"] != mode
+        });
+        for close in ["Escape", "Enter", "Space"] {
+            eprintln!("CALC_MODAL_CLOSE={close}");
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"F1"})).0,
+                0
+            );
+            settle(&mut host, |h| {
+                h.state()["model"]["values"]["shortcut-help"]["open"] == true
+            });
+            assert!(host.drawn_text().contains("Copy result"));
+            for key in ["7", "Tab"] {
+                assert_eq!(
+                    call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                    0
+                );
+            }
+            assert_eq!(host.state()["model"]["display"], "36");
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":close})).0,
+                0
+            );
+            settle(&mut host, |h| {
+                h.state()["model"]["values"]["shortcut-help"]["open"] == false
+            });
+            assert_eq!(host.state()["model"]["display"], "36");
+        }
+        assert_eq!(
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"Escape"})
+            )
+            .0,
+            0
+        );
+        settle(&mut host, |h| h.state()["model"]["display"] == "0");
+        call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"}));
+        let focus = host.state()["model"]["keys"].clone();
+        call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.execute",
+            json!({"id":"calc.entry"}),
+        );
+        assert_eq!(host.state()["model"]["keys"], focus);
+        for modifiers in [json!(["alt"]), json!(["ctrl"]), json!(["shift"])] {
+            call(
+                &mut host,
+                &rt,
+                &client,
+                "calc.ui.key",
+                json!({"key":"Space","modifiers":modifiers}),
+            );
+            assert_eq!(host.state()["model"]["keys"], focus);
+            assert_eq!(host.state()["model"]["display"], "0");
+        }
+        // Closed help leaves Tab cycling the keypad only.
+        for _ in 0..18 {
+            call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"}));
+            let keys = host.state()["model"]["keys"].clone();
+            assert_eq!(
+                keys.as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|key| key["focused"] == true)
+                    .count(),
+                1
+            );
+        }
         assert_eq!(
             call(
                 &mut host,
@@ -232,9 +356,23 @@ mod native_bus {
             .0,
             0
         );
-        assert_eq!(
-            call(&mut host, &rt, &client, "calc.ui.menu.close", json!({})).0,
-            0
+        call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.ui.click",
+            json!({"label":"Clear entry (C)"}),
+        );
+        settle(&mut host, |h| {
+            h.state()["model"]["keys"]["clear"]["focused"] == true
+        });
+        // Reset focus to the prior last key before the existing input checks.
+        call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.ui.key",
+            json!({"key":"Tab","modifiers":["shift"]}),
         );
         let geometry = host.state()["geometry"].clone();
         assert!(
@@ -399,9 +537,25 @@ mod native_bus {
             );
             settle(&mut host, |h| h.state()["model"]["display"] == display);
         }
-        rt.block_on(client.close());
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         clipboard_worker.join().unwrap();
+        let display = host.state()["model"]["display"].clone();
+        let started = Instant::now();
+        call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.ui.key",
+            json!({"key":"v","modifiers":["ctrl"]}),
+        );
+        settle(&mut host, |h| {
+            h.state()["model"]["hint"]
+                .as_str()
+                .is_some_and(|s| s.contains("clipboard"))
+        });
+        assert!(started.elapsed() < Duration::from_secs(11));
+        assert_eq!(host.state()["model"]["display"], display);
+        rt.block_on(client.close());
     }
 }
 

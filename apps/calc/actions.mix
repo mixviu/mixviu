@@ -35,9 +35,6 @@ fn shortcut($a)
   end
   return nil
 end
-fn help_text()
-  return join(map(filter(rows(),fn($a)=$a.shortcut!=nil),fn($a)=$a.label..": "..$a.shortcut)," · ")
-end
 -- The injected clipboard boundary lets standalone tests use a bounded stub.
 fn invoke($s,$a,$clipboard)
   $id=$a.id
@@ -51,7 +48,6 @@ fn invoke($s,$a,$clipboard)
     else $s.help_open=true end
   else
     $s.calc=execute($s.calc,$a)
-    if $id=="calc.entry" then $s.focus="clear" end
   end
   return $s
 end

@@ -22,5 +22,6 @@ fn render($s)
   end
   $m.values["shortcut-help"]={open:$s.help_open==true,title:"Keyboard shortcuts",body:"Digits, operators, Enter, =, decimal point and % use the keypad.",instance:"keys",grid:map(filter($actions.rows(),fn($a)=$a.shortcut!=nil),fn($a)={label:$a.label,keys:[$a.shortcut]}),grid_striped:true,grid_monospace:true,choices:[{id:"done",label:"Close",enabled:true,default:true}]}
   $m.hint=$s.notice ?? "Tab to focus · Space to press · Esc to clear"
+  $m.keyboard_capture=$s.help_open==true
   return $frame.apply($m,{icon:"layout-grid",title:"Calculator",native_title:"Calculator",menus:[],toolbar:[{id:"backspace",label:"Backspace",icon:"arrow-left",icon_only:true,enabled:true},{id:"mode",label:"Toggle light/dark",icon:if $s.appearance.mode=="light" then "moon" else "sun" end,icon_only:true,enabled:true}],status:nil,status_visible:false,appearance:$s.appearance,window:{"window.decorations":"csd"}})
 end
