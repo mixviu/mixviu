@@ -1659,7 +1659,9 @@ fn render_picked(
                     }
                 } else {
                     let from_results = in_results(&st);
-                    let outcome = if vertical {
+                    let outcome = if narrow {
+                        narrow::key(&mut st.nav, nav, menus, chrome.narrow_form == NarrowForm::Accordion)
+                    } else if vertical {
                         st.nav.key_vertical(nav, menus)
                     } else {
                         st.nav.key(nav, menus)
@@ -1771,7 +1773,8 @@ fn render_picked(
     let mut under: Option<(usize, usize)> = None;
     if narrow && st.nav.open.is_some() {
         let anchor = titles[0].0;
-        let (rect, pick) = narrow::show(ui, &chrome, anchor, &mut st.nav, menus, keyed);
+        let header = searching(&st).map(|s| (s, &mut st.query));
+        let (rect, pick) = narrow::show(ui, &chrome, anchor, &mut st.nav, menus, keyed, header);
         frames.push(rect);
         if let Some(id) = pick { fired = Some((id, in_results(&st))); }
     }
@@ -1801,6 +1804,7 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
+            let max_width = max_width.map(|width| width.min(layout.size.x));
             let mut outer = layout.size + margin.sum();
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
@@ -1810,7 +1814,7 @@ fn render_picked(
                     Some(_) => st.popup_right,
                     None => chrome.menu_side == design::MenuSide::Right,
                 };
-                if compact_width.is_some() {
+                if vertical && screen.width() < outer.x {
                     // The icon is inset further than the popup edge. Use the
                     // window edge so both bounded columns actually fit.
                     origin.x = if right {
