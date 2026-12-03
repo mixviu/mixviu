@@ -242,7 +242,14 @@ mod native_bus {
         for close in ["Escape", "Enter", "Space"] {
             eprintln!("CALC_MODAL_CLOSE={close}");
             assert_eq!(
-                call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"F1","modifiers":["ctrl"]})).0,
+                call(
+                    &mut host,
+                    &rt,
+                    &client,
+                    "calc.ui.key",
+                    json!({"key":"F1","modifiers":["ctrl"]})
+                )
+                .0,
                 0
             );
             settle(&mut host, |h| {
@@ -764,7 +771,9 @@ fn layout_view() -> SceneView {
     );
     runtime.load(bundle.program).unwrap();
     completed(&mut runtime, &ready);
-    runtime.event("viu.key".into(), json!({"key":"Tab"})).unwrap();
+    runtime
+        .event("viu.key".into(), json!({"key":"Tab"}))
+        .unwrap();
     let model = completed(&mut runtime, &ready).model.unwrap();
     SceneView::with_frame(
         &std::fs::read_to_string(root.join("scene.mix")).unwrap(),
@@ -864,14 +873,27 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
     let mut view = layout_view();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
-    let resolve = |role: &Value| viu::appearance::colour(&ctx, role.as_str().unwrap().strip_prefix("design.").unwrap()).unwrap();
+    let resolve = |role: &Value| {
+        viu::appearance::colour(
+            &ctx,
+            role.as_str().unwrap().strip_prefix("design.").unwrap(),
+        )
+        .unwrap()
+    };
     for scheme in ["breeze", "studio"] {
         for mode in ["light", "dark"] {
             let mut previous = None;
             for accent in ["auto", "green", "purple"] {
-                viu::appearance::install_session(&ctx, &json!({"state":{"values":{
-                    "appearance.scheme":scheme,"appearance.mode":mode,"appearance.accent":accent
-                }}}), "calc", &toolkit::Theme::embedded(), &Default::default()).unwrap();
+                viu::appearance::install_session(
+                    &ctx,
+                    &json!({"state":{"values":{
+                        "appearance.scheme":scheme,"appearance.mode":mode,"appearance.accent":accent
+                    }}}),
+                    "calc",
+                    &toolkit::Theme::embedded(),
+                    &Default::default(),
+                )
+                .unwrap();
                 let bg = resolve(&view.model()["keys"]["equals"]["background"]);
                 let ink = resolve(&view.model()["keys"]["equals"]["ink"]);
                 let border = resolve(&view.model()["keys"]["clear"]["border"]);
@@ -884,20 +906,33 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
                     0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
                 };
                 let (a, b) = (luminance(bg), luminance(ink));
-                assert!((a.max(b)+0.05)/(a.min(b)+0.05) >= 4.5, "{scheme} {mode} {accent}: {bg:?} {ink:?}");
+                assert!(
+                    (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
+                    "{scheme} {mode} {accent}: {bg:?} {ink:?}"
+                );
                 if accent == "auto" {
                     eprintln!("CALC_AUTO {scheme} {mode} background={bg:?} text={ink:?}");
                 } else {
-                    if let Some(previous) = previous { assert_ne!(bg, previous); }
+                    if let Some(previous) = previous {
+                        assert_ne!(bg, previous);
+                    }
                     previous = Some(bg);
                 }
                 // Verify scene wiring and the real painted stroke, not just model roles.
                 let mut painted = false;
                 for _ in 0..6 {
-                    let output = ctx.run_ui(egui::RawInput {
-                        screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(380.,560.))),
-                        ..Default::default()
-                    }, |ui| { view.show(ui); });
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(380., 560.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            view.show(ui);
+                        },
+                    );
                     painted |= output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
                         if rect.rect == view.geometry["ringclear"] && rect.stroke.color == border && rect.stroke.width == 2.));
                     output.drop_without_applying_deltas();

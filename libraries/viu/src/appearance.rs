@@ -34,7 +34,8 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     // even when authored chrome.primary_bg is independent of that accent.
     if let Some(pair) = name.strip_prefix("pair.") {
         let (name, member) = pair.rsplit_once('.')?;
-        let theme = ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-resolved-theme")))?;
+        let theme =
+            ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-resolved-theme")))?;
         let pair = theme.dictionary().colours.pairs.get(name)?;
         let value = match member {
             "surface" => pair.rendered_surface,
