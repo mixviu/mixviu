@@ -13,9 +13,9 @@ if contains(args(),"--fmt") then
 end
 checked(["cargo","build","--locked","-p","mixd","-p","noded","-p","viu"])
 checked(["cargo","build","--locked","-p","mix"])
-checked(["cargo","build","--release","--locked","-p","viud","--no-default-features","--features","backend-native,test-support"])
-$vars={"MIX_TEST_MIX_EXE":realpath("target/debug/mix"),"MIX_TEST_VIU_EXE":realpath("target/debug/viu"),"MIX_TEST_VIUD_EXE":realpath("target/release/viud"),"MIX_TEST_NODED_EXE":realpath("target/debug/noded")}
-$live=["cargo","test","--locked","-p","viud","-p","headless","--features","viud/test-support,headless/compositor-fixtures","--test","capture","panel_modes_persist","--","--nocapture","--test-threads=1"]
+checked(["cargo","build","--locked","-p","viud","--no-default-features","--features","backend-native,test-support"])
+$vars={"MIX_TEST_E2E_EXE":realpath("target/debug/mix"),"MIX_TEST_MIX_EXE":realpath("target/debug/mix"),"MIX_TEST_VIU_EXE":realpath("target/debug/viu"),"MIX_TEST_VIUD_EXE":realpath("target/debug/viud"),"MIX_TEST_NODED_EXE":realpath("target/debug/noded")}
+$live=["cargo","test","--locked","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--test","capture","panel_modes_persist","--","--nocapture","--test-threads=1"]
 if contains(args(),"--negative") then
   $path="engines/viu/src/runtime/mode.rs"
   $source=read_file($path)
@@ -38,7 +38,7 @@ checked($live,$vars)
 if contains(args(),"--live-only") then exit(0) end
 checked(["cargo","clippy","--locked","-p","viu","-p","headless","--all-targets"])
 checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--all-targets"],$vars)
-checked(["cargo","test","--locked","-p","viud","-p","headless","--features","viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)
+checked(["cargo","test","--locked","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)
 for $test in ["scenes_test.mix","scene_editor_test.mix","panel_idle_test.mix","panel_snapshot_test.mix"]
   checked(["target/debug/mix","engines/viud/tests/"..$test],$vars)
 end
