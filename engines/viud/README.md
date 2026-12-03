@@ -10,6 +10,22 @@ Its private crates live in `crates/`, its units in `units/` (`viud@`,
 variables are `VIUD_*` (and `MIX_VIUD_CONFIG`). The Bus service is still
 `comp` with its `comp.*` commands: that is the protocol name.
 
+## Window management
+
+`comp.window.on_all_workspaces {id, generation, on}` pins a window at its
+floating geometry across workspace switches. The window menu (Alt+Space or
+the client titlebar mark) has an “On all workspaces” check item. Pinning floats
+a tiled or maximised window; tiling or maximising unpins it. Unpinning assigns
+the workspace currently shown. A switch preserves keyboard focus when the
+pinned window had it, and retains pinned stacking order above arriving windows;
+fullscreen exclusivity still applies.
+
+The runtime flag is exposed as `windows.s<ID>.on_all_workspaces` (writable)
+and in `comp.windows.list`. A pinned window reports workspace `0`; its surface
+workspace is null, and it contributes nothing to `workspaces.list[*].windows`.
+X11 `_NET_WM_DESKTOP=0xFFFFFFFF` sets the same flag. Pinning is not saved across
+restarts; window rules are a follow-up.
+
 `comp.window.place` accepts persistent visual attributes alongside geometry:
 `opacity` (number 0–1), `z` (signed 32-bit integer), `visible` (boolean), and
 `clip` (`{x,y,width,height}` in window-local logical coordinates, non-negative

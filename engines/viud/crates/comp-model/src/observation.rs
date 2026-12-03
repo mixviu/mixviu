@@ -1082,7 +1082,7 @@ pub fn validate_set_request(path: &str, value: &Value) -> Result<(), SetValidati
         };
     }
     if parse_window_leaf_path(path)
-        .is_some_and(|(_, leaf)| matches!(leaf, "minimized" | "maximized" | "fullscreen"))
+        .is_some_and(|(_, leaf)| matches!(leaf, "minimized" | "maximized" | "fullscreen" | "on_all_workspaces"))
     {
         return if value.is_boolean() {
             Ok(())

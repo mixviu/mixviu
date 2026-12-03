@@ -221,6 +221,33 @@ struct Bus {
     root: PathBuf,
     url: String,
 }
+
+#[test]
+#[ignore = "needs a render node and built viud/noded/Mix"]
+fn pinned_window_survives_workspace_switch() {
+    let bus = Bus::start("workspace-pin");
+    let mut process = process::spawn(1, None, "workspace-pin", Some(&bus.url));
+    let mut a = Pattern::named(connect(&mut process), "pin-a", false);
+    a.wait_callback(0);
+    bus.ready();
+    let row = bus.window_for("pin-a", &mut [&mut a]);
+    let before = bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0].clone();
+    bus.call("comp.window.on_all_workspaces", place_args(&row, json!({"on":true})));
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    let pinned = bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0].clone();
+    assert_eq!(pinned["visible"], true);
+    assert_eq!(pinned["on_all_workspaces"], true);
+    assert_eq!(pinned["workspace"], 0);
+    for key in ["x", "y", "width", "height"] { assert_eq!(pinned[key], before[key], "{key}"); }
+    let workspaces = bus.call("comp.workspaces.list", json!({}));
+    for workspace in workspaces["list"].as_array().unwrap() { assert_eq!(workspace["windows"], 0); }
+    bus.call("comp.window.on_all_workspaces", place_args(&row, json!({"on":false})));
+    let unpinned = bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0].clone();
+    assert_eq!(unpinned["workspace"], 2);
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    assert_eq!(bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0]["visible"], false);
+    drop(process);
+}
 impl Bus {
     fn window_for(&self, name: &str, patterns: &mut [&mut Pattern]) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);

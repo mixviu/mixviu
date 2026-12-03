@@ -11,6 +11,7 @@ struct State {
     content_focus: Option<Id>,
     activate: bool,
     count: usize,
+    pin_loaded: bool,
 }
 
 fn id(ctx: &Context) -> Id {
@@ -19,6 +20,19 @@ fn id(ctx: &Context) -> Id {
 
 pub(super) fn install(ctx: &Context) {
     ctx.add_plugin(WindowMenu);
+}
+
+pub(super) fn open(ctx: &Context) {
+    let key = id(ctx);
+    let previous = ctx.memory(|m| m.focused());
+    ctx.data_mut(|d| {
+        let state = d.get_temp_mut_or_default::<State>(key);
+        state.open = true;
+        state.previous = previous;
+        state.selected = 0;
+        state.pin_loaded = false;
+    });
+    ctx.request_repaint();
 }
 
 struct WindowMenu;
@@ -128,11 +142,16 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
     let ctx = ui.ctx().clone();
     let key = id(&ctx);
     let mut state = ctx.data(|d| d.get_temp::<State>(key)).unwrap_or_default();
-    state.count = 4 + extra.len();
+    state.count = 5 + extra.len();
     state.selected = state.selected.min(state.count - 1);
     if !state.open {
+        state.pin_loaded = false;
         ctx.data_mut(|d| d.insert_temp(key, state));
         return None;
+    }
+    if !state.pin_loaded {
+        super::pin::request(&ctx, false);
+        state.pin_loaded = true;
     }
     let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     let labels: Vec<String> = [
@@ -144,6 +163,7 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
             "window-maximize"
         },
         "window-close",
+        "window-on-all-workspaces",
     ]
     .into_iter()
     .map(super::label)
@@ -178,11 +198,17 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
             )
             .request_focus();
             for (index, key) in labels.iter().enumerate() {
+                let pin = super::pin::state(&ctx);
+                let pin = pin.lock().unwrap();
+                let label = if index == 4 && pin.row.as_ref().is_some_and(|r| r["on_all_workspaces"] == true) {
+                    format!("✓ {key}")
+                } else { key.clone() };
                 let response = ui.add(
-                    egui::Button::new(key)
+                    egui::Button::new(label)
                         .selected(index == state.selected)
                         .sense(Sense::CLICK),
                 );
+                drop(pin);
                 if response.hovered() && ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
                     state.selected = index;
                 }
@@ -207,11 +233,12 @@ pub(super) fn show(ui: &mut Ui, extra: &[String]) -> Option<usize> {
             1 => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
             2 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!max)),
             3 => ctx.send_viewport_cmd(ViewportCommand::Close),
+            4 => super::pin::request(&ctx, true),
             _ => {}
         }
     }
     ctx.data_mut(|d| d.insert_temp(key, state));
-    picked.filter(|index| *index >= 4).map(|index| index - 4)
+    picked.filter(|index| *index >= 5).map(|index| index - 5)
 }
 
 #[cfg(test)]

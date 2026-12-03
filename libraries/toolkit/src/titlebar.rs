@@ -11,6 +11,7 @@ use crate::icons::{self, Icon};
 use crate::strings::Strings;
 pub mod hosting;
 mod window_menu;
+mod pin;
 pub(crate) fn install(ctx: &egui::Context) {
     window_menu::install(ctx);
 }
@@ -530,6 +531,10 @@ pub(crate) fn sense(ui: &Ui, sense: Sense) -> Sense {
 }
 
 fn request_window_menu(ctx: &egui::Context, position: Option<Pos2>) {
+    if crate::chrome::Chrome::of(ctx).decorations == design::Decorations::Client {
+        window_menu::open(ctx);
+        return;
+    }
     if Chrome::of(ctx).decorations == Decorations::Client
         && design::decorations::is_wayland()
         && let Some(position) = position
