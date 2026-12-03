@@ -507,7 +507,9 @@ fn mode_case()
   mode_wait("right","docked")
   $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
   -- The old seed revision is now stale. Local intent must be rolled back.
-  rpc("shell","shell.panel.mode",{edge:"right",mode:"hidden",expected_revision:$seed})
+  send shell shell.panel.mode body=json_encode({edge:"right",mode:"hidden",expected_revision:$seed}) timeout=3
+  $refusal=type($result)=="string" ? json_parse($result) : $result
+  check($rc!=0 and $refusal.error_code=="conflict","stale mode write not refused")
   mode_wait("right","docked",$revision)
   rpc("shell","shell.panel.mode",{edge:"left",mode:"hidden"})
   $until=monotonic()+10

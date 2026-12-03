@@ -39,8 +39,9 @@ pub(super) fn queue(shared: &mut State, edge: &str, mode: PanelMode, revision: O
     shared.mode_writes.push(Pending { edge: edge.into(), request });
 }
 
-pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) {
+pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Option<(u8, Value)> {
     let writes = std::mem::take(&mut state.lock().unwrap().mode_writes);
+    let mut failure = None;
     for pending in writes {
         let (rc, reply) = match pending.request {
             Ok(request) => order::submit(client, &request).await,
@@ -58,7 +59,9 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) {
         }
         tracing::warn!(edge = pending.edge, error = %reply, "panel mode persistence refused; restored stored mode");
         shared.errors.insert(format!("panel.mode.{}", pending.edge), reply.to_string());
+        failure = Some((rc, reply));
         shared.observe_panels();
         shared.wake();
     }
+    failure
 }
