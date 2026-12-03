@@ -1,6 +1,13 @@
 -- Deterministic extraction gate. --record refreshes the public captures.
--- Set the process timezone before any date conversion or module loading.
-export TZ = "UTC"
+-- Date checks run in this process. Re-enter natively with UTC before loading
+-- modules; embedded app_mix workers refuse export and do not provide $0.
+if $0 == nil or env("TZ") != "UTC" then
+  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $check = run_argv(concat([$native, script_path()], args()), {env:{TZ:"UTC"}, timeout:5})
+  print($check.stdout)
+  if not $check.ok then raise("SCENE_TEMPLATE_TEST", $check.stderr) end
+  return
+end
 $root = dirname(dirname(dirname(dirname(realpath($0)))))
 $fixtures = dirname(realpath($0)) .. "/fixtures/scenes"
 $old = require("fixtures/scenes/old_builders.mix")
