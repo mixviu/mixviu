@@ -49,6 +49,22 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
+    expire_corner_handoff(lp, Instant::now());
+    // Consume before every early refusal, but only the bound reporter's acquire.
+    let handoff = if request.keyboard
+        && request.acquire == Some(true)
+        && lp
+            .inner
+            .comp
+            .panels
+            .corner_handoff
+            .as_ref()
+            .is_some_and(|h| h.reporter == request.sender)
+    {
+        lp.inner.comp.panels.corner_handoff.take()
+    } else {
+        None
+    };
     let _ = prepare_focus_arbitration(lp);
     if world::comp::session_lock::active(lp)
         && !(request.keyboard && request.acquire == Some(false))
@@ -63,7 +79,7 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         Err(code) => return ControlReply::refused(code, json!({"surface": request.surface})),
     };
     if request.keyboard {
-        return keyboard_request(lp, request, id);
+        return keyboard_request(lp, request, id, handoff);
     }
     // A concealed panel has no layer; its mode still exists. A release also
     // stays valid after the popup's destruction overtakes its RPC.
@@ -269,6 +285,7 @@ fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bo
 
 /// Service holders and deferred restoration at a stable dispatch boundary.
 pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
+    expire_corner_handoff(lp, now);
     let changes = prepare_focus_arbitration(lp);
     let current = lp
         .state
@@ -485,9 +502,45 @@ fn service_panel_focus(lp: &mut Loop) {
     }
 }
 
+/// Recheck the live claim even when no further input has arrived.
+fn expire_corner_handoff(lp: &mut Loop, now: Instant) {
+    if lp
+        .inner
+        .comp
+        .panels
+        .corner_handoff
+        .as_ref()
+        .is_some_and(|h| {
+            now >= h.expires
+                || keyboard_guarded(lp)
+                || !client_alive(lp, &h.owner)
+                || !lp
+                    .inner
+                    .comp
+                    .panels
+                    .holders
+                    .get(&(h.output.clone(), h.corner.summoned_edge().into()))
+                    .is_some_and(|p| {
+                        !p.stalled
+                            && p.owner.as_ref() == Some(&h.owner)
+                            && p.reporter.as_ref() == Some(&h.reporter)
+                            && p.generation == h.generation
+                            && p.surface == h.surface
+                    })
+        })
+    {
+        lp.inner.comp.panels.corner_handoff = None;
+    }
+}
+
 /// Only the existing reporter may move its own resolved, mapped layer's
 /// keyboard. This operation cannot adopt an identity or change panel modes.
-fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>) -> ControlReply {
+fn keyboard_request(
+    lp: &mut Loop,
+    request: &PanelRequest,
+    id: Option<SurfaceId>,
+    handoff: Option<world::comp::panels::CornerHandoff>,
+) -> ControlReply {
     if world::comp::session_lock::active(lp) && request.acquire != Some(false) {
         return ControlReply::Locked;
     }
@@ -536,11 +589,40 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
         return ControlReply::refused("keyboard_unavailable", json!({}));
     }
     if request.acquire == Some(true) {
+        let mut handed = false;
+        if let Some(h) = handoff
+            && h.output == request.output
+            && h.corner.summoned_edge() == request.edge
+            && h.generation == panel.generation
+            && h.surface == panel.surface
+            && panel.owner.as_ref() == Some(&h.owner)
+            && Instant::now() < h.expires
+            && lp
+                .inner
+                .comp
+                .panels
+                .latest_input
+                .as_ref()
+                .is_some_and(|(_, s)| *s == h.serial)
+        {
+            use smithay::reexports::wayland_server::Resource as _;
+            let generation = lp.inner.comp.registry.get(id).unwrap().generation();
+            lp.inner
+                .comp
+                .panels
+                .input_authority
+                .insert(id, (generation, h.serial));
+            lp.inner.comp.panels.latest_input = Some((Some(surface.id()), h.serial));
+            handed = true;
+        }
         if !world::comp::panels::input_is_current(
             &surface,
             &lp.inner.comp,
             lp.state.keyboard_focus_serial,
         ) {
+            if handed {
+                world::comp::panels::consume_input(&mut lp.inner.comp, id);
+            }
             return ControlReply::refused("panel_input_superseded", json!({}));
         }
         remember_keyboard(lp, id);

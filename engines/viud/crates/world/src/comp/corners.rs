@@ -438,6 +438,38 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
         let corners = &mut lp.inner.comp.corners;
         let clicked = corners.presses.owes_click(button);
         corners.release(button);
+        if clicked
+            && button == 0x111
+            && matches!(
+                super::panels::input::kind(),
+                Some(super::panels::input::Kind::Deliberate | super::panels::input::Kind::Operator)
+            )
+        {
+            use smithay::wayland::input_method::InputMethodSeat as _;
+            if !super::session_lock::active(lp)
+                && !super::latch::active(lp)
+                && lp
+                    .state
+                    .seat
+                    .seat
+                    .get_keyboard()
+                    .is_some_and(|k| !k.is_grabbed())
+                && !lp.state.seat.seat.input_method().keyboard_grabbed()
+                && let Some(owner) = claim.2.clone()
+            {
+                lp.inner.comp.panels.corner_handoff = Some(super::panels::CornerHandoff {
+                    output: claim.0.clone(),
+                    corner,
+                    owner,
+                    reporter: claim.4.clone(),
+                    generation: claim.3,
+                    surface: claim.5.clone(),
+                    serial: super::panels::input::serial(),
+                    expires: Instant::now() + std::time::Duration::from_secs(1),
+                });
+            }
+        }
+        let corners = &mut lp.inner.comp.corners;
         if clicked {
             corners.topics.push(CornerTopic::Input {
                 output: claim.0.clone(),

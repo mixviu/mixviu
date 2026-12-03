@@ -32,8 +32,22 @@ use surfaces::SurfaceId;
 /// One edge's holders, keyed `(output name, edge)`.
 pub type Holders = PanelHolders<ClientId, Serial>;
 
+/// A consumed corner click may authorise one request by this exact claim.
+#[derive(Debug)]
+pub struct CornerHandoff {
+    pub output: String,
+    pub corner: policy::corner::Corner,
+    pub owner: ClientId,
+    pub reporter: String,
+    pub generation: Option<u64>,
+    pub surface: String,
+    pub serial: Serial,
+    pub expires: std::time::Instant,
+}
+
 #[derive(Debug, Default)]
 pub struct Panels {
+    pub corner_handoff: Option<CornerHandoff>,
     /// Native furniture's one-shot pinned focus request, fenced by its reporter.
     pub focus_owed: BTreeMap<(String, String), (String, Option<u64>)>,
     /// Focus displaced by an on-demand panel grant, keyed by live layer id.

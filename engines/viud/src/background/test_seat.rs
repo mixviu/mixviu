@@ -118,6 +118,19 @@ pub fn install(
             }
             match command[0] {
                 #[cfg(feature = "test-support")]
+                b'j' | b'k' => {
+                    // Keep the real corner mint and request paths; place their
+                    // serials either side of wrap without billions of events.
+                    let h = state.inner.comp.panels.corner_handoff.as_mut().unwrap();
+                    h.serial = smithay::utils::Serial::from(1);
+                    state.inner.comp.panels.latest_input = Some((None, h.serial));
+                    state.state.keyboard_focus_serial = Some(smithay::utils::Serial::from(
+                        if command[0] == b'j' { u32::MAX } else { 2 },
+                    ));
+                    let _ = socket.send(&command);
+                    return Ok(PostAction::Continue);
+                }
+                #[cfg(feature = "test-support")]
                 b'e' => {
                     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
                     use smithay::reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface};

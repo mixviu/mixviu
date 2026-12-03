@@ -123,6 +123,164 @@ fn physical_input(
 }
 
 #[test]
+fn corner_handoff_is_one_shot_and_obeys_input_and_claim_fences() {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let bus = Bus::start("corner-handoff");
+    let mut process = process::spawn_transitions("corner-handoff", &bus.url);
+    let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
+    prior.wait_callback(0);
+    let mut owner = Pattern::named(connect(&mut process), "focus-owner", false);
+    owner.wait_callback(0);
+    let (mut surface, mut role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    owner.pump();
+    bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    let reporter = Reporter::named(&bus, "corner-handoff-owner");
+    let other = Reporter::named(&bus, "corner-handoff-other");
+    let args = |acquire| {
+        json!({"output":"headless-0", "edge":"bottom",
+        "surface":"viu-panel-bottom", "acquire":acquire})
+    };
+    reporter.call(
+        &bus,
+        "comp.panel.mode",
+        json!({"output":"headless-0", "edge":"bottom",
+        "surface":"viu-panel-bottom", "mode":"docked"}),
+        0,
+    );
+    let row = bus.window_for("focus-prior", &mut [&mut prior, &mut owner]);
+    bus.call(
+        "comp.window.focus",
+        place_args(&row, json!({"raise":false})),
+    );
+    let click = |button| {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":600,"y":100}),
+        );
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":0,"y":719}),
+        );
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":button,"action":"click"}),
+        );
+    };
+    click("right");
+    // Map a fresh role after the consumed click, without entering that layer.
+    role.destroy();
+    surface.destroy();
+    owner.pump();
+    (surface, role) = owner.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    surface.commit();
+    owner.pump();
+    reporter.call(&bus, "comp.panel.focus", args(true), 0);
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    bus.call("comp.input.key", json!({"seat":"human","key":"Escape"}));
+    owner.pump();
+    assert!(
+        owner.state.key_codes.contains(&1),
+        "menu layer missed Escape"
+    );
+    reporter.call(&bus, "comp.panel.focus", args(false), 0);
+    assert_eq!(
+        bus.window_for("focus-prior", &mut [&mut prior, &mut owner])["focused"],
+        true
+    );
+    click("left");
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    click("right");
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":600,"y":100}),
+    );
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    click("right");
+    other.call(&bus, "comp.panel.focus", args(true), 10);
+    reporter.call(&bus, "comp.panel.focus", args(true), 0);
+    reporter.call(&bus, "comp.panel.focus", args(false), 0);
+    click("right");
+    let mut wrong = args(true);
+    wrong["generation"] = json!(99999);
+    reporter.call(&bus, "comp.panel.focus", wrong, 10);
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    click("right");
+    thread::sleep(Duration::from_millis(1100));
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    click("right");
+    let lock = owner.lock_session();
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    lock.unlock_and_destroy();
+    owner.pump();
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    click("right");
+    control.send(b"j").unwrap();
+    control.recv(&mut ack).unwrap();
+    reporter.call(&bus, "comp.panel.focus", args(true), 0);
+    reporter.call(&bus, "comp.panel.focus", args(false), 0);
+    click("right");
+    control.send(b"k").unwrap();
+    control.recv(&mut ack).unwrap();
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    // Restore ordinary serial ordering after the deliberately shifted barrier.
+    bus.call(
+        "comp.window.focus",
+        place_args(&row, json!({"raise":false})),
+    );
+    hover_panel(&bus, true);
+    reporter.call(&bus, "comp.panel.focus", args(true), 0);
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"press"}),
+    );
+    owner.pump();
+    let popup_enters = owner.state.keyboard_enters;
+    let (popup_surface, popup) = owner.layer_popup_grabbed(&role, true);
+    owner.pump();
+    assert!(
+        owner.state.keyboard_enters > popup_enters,
+        "popup never grabbed keyboard"
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"release"}),
+    );
+    click("right");
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    popup.destroy();
+    popup_surface.destroy();
+    owner.pump();
+    bus.call("comp.input.key", json!({"seat":"human","key":"a"}));
+    reporter.call(&bus, "comp.panel.focus", args(false), 0);
+    click("right");
+    surface.attach(None, 0, 0);
+    surface.commit();
+    owner.pump();
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    role.destroy();
+    surface.destroy();
+    owner.pump();
+    // Same namespace, different live client: neither the old claim nor the
+    // consumed click may authorise that client's replacement layer.
+    click("right");
+    let (foreign_surface, foreign_role) = prior.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    foreign_role.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    foreign_surface.commit();
+    prior.pump();
+    reporter.call(&bus, "comp.panel.focus", args(true), 10);
+    println!("CORNER_HANDOFF_CHILD_RC=0");
+}
+
+#[test]
 fn native_panel_focus_restores_prior_and_refuses_dead_or_foreign_layers() {
     if !inactive_fixture_available() {
         return;
