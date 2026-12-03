@@ -281,9 +281,11 @@ mod native_bus {
             assert_eq!(host.state()["model"]["keys"], focus);
             assert_eq!(host.state()["model"]["display"], "0");
         }
-        // Return to the unfocused state expected by the keypad checks below.
+        // Closed help leaves Tab cycling the keypad only.
         for _ in 0..18 {
             call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"}));
+            let keys = host.state()["model"]["keys"].clone();
+            assert_eq!(keys.as_object().unwrap().values().filter(|key| key["focused"] == true).count(), 1);
         }
         assert_eq!(
             call(

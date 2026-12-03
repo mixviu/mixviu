@@ -1942,13 +1942,16 @@ impl Host {
         // An app-owned modal may claim keys before native widgets consume them.
         // Keep normal editor/widget-first delivery when capture is disabled.
         let captured = (self.model["keyboard_capture"] == true).then(|| {
+            let keyboard = self.model["keyboard_events"] == true;
+            let text = self.model["text_events"] == true;
+            let typing = self.view.text_input_active();
             ui.input_mut(|input| {
                 let events = crate::input::owner_events(
                     &input.events, input.modifiers,
                     self.model["keyboard_events"] == true,
-                    self.model["text_events"] == true, false,
+                    self.model["text_events"] == true, typing,
                 );
-                input.events.retain(|event| !matches!(event, egui::Event::Key { .. } | egui::Event::Text(_)));
+                input.events.retain(|event| !(keyboard && matches!(event, egui::Event::Key { .. }) || text && matches!(event, egui::Event::Text(_))));
                 events
             })
         });
