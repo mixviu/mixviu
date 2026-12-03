@@ -10,7 +10,7 @@ if contains(args(),"--fmt") or contains(args(),"--fmt-and-check") then
   run_argv_must(["git","checkout","-q","--","."])
   if not contains(args(),"--fmt-and-check") then exit(0) end
 end
-checked(["cargo","build","--locked","-p","mixd","-p","noded","-p","viu"])
+checked(["cargo","build","--locked","-p","mixd","-p","noded","-p","viu","--features","viu/test-support"])
 checked(["cargo","build","--locked","-p","mix"])
 checked(["cargo","build","--locked","-p","viud","--no-default-features","--features","backend-native,test-support"])
 $vars={"MIX_TEST_E2E_EXE":realpath("target/debug/mix"),"MIX_TEST_MIX_EXE":realpath("target/debug/mix"),"MIX_TEST_VIU_EXE":realpath("target/debug/viu"),"MIX_TEST_VIUD_EXE":realpath("target/debug/viud"),"MIX_TEST_NODED_EXE":realpath("target/debug/noded")}
@@ -18,20 +18,20 @@ $live=["cargo","test","--locked","-p","viud","-p","headless","--no-default-featu
 if contains(args(),"--negative") then
   $path="engines/viu/src/runtime/mode.rs"
   $source=read_file($path)
-  $needle="Ok(request) => order::submit(client, &request).await,"
+  $needle="if shared.mode_flight.is_some() || shared.mode_refresh"
   if not contains($source,$needle) then raise("NEGATIVE","write path moved") end
   try
-    write_file($path,replace($source,$needle,'Ok(_request) => (0, json!({"skipped":true})), '))
-    checked(["cargo","build","--locked","-p","viu"])
+    write_file($path,replace($source,$needle,"if shared.mode_refresh"))
+    checked(["cargo","build","--locked","-p","viu","--features","test-support"])
     $negative_argv=$live
-    $negative_argv[index_of($negative_argv,"panel_mode")]="panel_modes_persist"
+    $negative_argv[index_of($negative_argv,"panel_mode")]="panel_mode_echo"
     $negative=run_argv($negative_argv,{timeout:300,max_output:4000000,env:$vars})
     print($negative.stdout..$negative.stderr)
     print("NEGATIVE_CHILD_RC="..to_string($negative.exit_code))
-    if $negative.exit_code!=101 or not contains($negative.stdout,"mode adoption deadline bottom pinned") then raise("NEGATIVE","restart oracle did not fail as expected") end
+    if $negative.exit_code!=101 or not contains($negative.stdout,"before-echo second intent") then raise("NEGATIVE","restart oracle did not fail as expected") end
   finally
     write_file($path,$source)
-    checked(["cargo","build","--locked","-p","viu"])
+    checked(["cargo","build","--locked","-p","viu","--features","test-support"])
   end
   exit(0)
 end
@@ -39,7 +39,7 @@ if not contains(args(),"--finish") then
 checked($live,$vars)
 checked(["mix",script_path(),"--negative"])
 checked(["cargo","clippy","--locked","-p","viu","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets"])
-checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--all-targets"],$vars)
+checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--features","viu/test-support","--all-targets"],$vars)
 end
 if contains(args(),"--finish") then
   checked(["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture","loader_reads_a_new_incarnation_after_native_host_restart","--","--nocapture","--test-threads=1"],$vars)

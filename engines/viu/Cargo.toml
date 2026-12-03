@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 viu = { path = "../../libraries/viu", package = "lib-viu", default-features = false, features = ["shell-profile"] }
 eframe.workspace = true

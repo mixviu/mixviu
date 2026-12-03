@@ -1002,9 +1002,9 @@
       "mode": "hidden|pinned|docked",
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string",
-      "expected_revision?": "settings revision (decimal string); rejects stale managed mode intent"
+      "expected_revision?": "settings revision (canonical decimal string); rejects stale managed mode intent"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.page.set": {
@@ -1030,7 +1030,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.hide": {
@@ -1038,7 +1038,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.toggle": {
@@ -1046,7 +1046,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.pin": {
@@ -1054,7 +1054,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.unpin": {
@@ -1062,7 +1062,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.dock": {
@@ -1070,7 +1070,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.show": {
@@ -1078,7 +1078,7 @@
       "corner": "tl|bl|br|tr",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.hide": {
@@ -1086,7 +1086,7 @@
       "corner": "tl|bl|br|tr",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.toggle": {
@@ -1094,7 +1094,7 @@
       "corner": "tl|bl|br|tr",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.pin": {
@@ -1102,7 +1102,7 @@
       "corner": "tl|bl|br|tr",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.unpin": {
@@ -1110,7 +1110,7 @@
       "corner": "tl|bl|br|tr",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.toast.show": {

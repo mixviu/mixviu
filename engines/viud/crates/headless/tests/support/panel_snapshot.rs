@@ -189,6 +189,9 @@ fn panel_modes_persist_through_settings_and_host_restart() {
 }
 
 #[test]
+fn panel_mode_echo_coalesces_and_recovers() { run_case("mode-echo"); }
+
+#[test]
 fn panel_mode_uses_record_id_and_surfaces_retired_top_owner() {
     run_case("mode-owner");
 }

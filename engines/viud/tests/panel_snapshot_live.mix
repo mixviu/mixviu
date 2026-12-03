@@ -52,7 +52,7 @@ if $config.case == "output-context" then
   $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
 end
 chmod($root, 0o700)
-if contains(["side-percent","mode"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
+if contains(["side-percent","mode","mode-echo"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
 $_deadline = timer_once(90, "deadline")
 
@@ -459,6 +459,55 @@ fn mode_restart()
   start_child("host",[$viu,"--host"])
   ready("shell","shell.ping")
 end
+fn mode_echo($binding)
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  $ack=rpc("settingsd","settings.status",{binding:$binding}).revision
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"docked"})
+  check(rpc("shell","shell.props.get").panels.bottom.mode=="docked","before-echo second intent lost")
+  check(rpc("settingsd","settings.status",{binding:$binding}).revision==$ack,"before-echo second intent submitted")
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  mode_wait("bottom","docked")
+  $until=monotonic()+5
+  while rpc("settingsd","settings.status",{binding:$binding}).revision==$ack
+    check(monotonic()<$until,"coalesced write not submitted")
+    rpc("shell","shell.props.get")
+    sleep(0.025)
+  end
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","docked",$revision)
+  write_file($root.."/panel-mode-history","")
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  write_file($root.."/panel-mode-batch",json_encode([["bottom","hidden"],["left","docked"]]))
+  mode_wait("bottom","hidden")
+  mode_wait("left","docked")
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  sleep(0.3)
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","hidden",$revision)
+  mode_wait("left","docked",$revision)
+  $history=read_file($root.."/panel-mode-history")
+  check(not contains($history,"bottom:docked") and not contains($history,"left:hidden"),"stale intermediate mode sent to comp: "..$history)
+  check(not contains(read_file($root.."/host.log"),"persistence refused"),"self-conflict surfaced")
+  -- A real writer advances settings behind the held echo. Never rebase/retry.
+  write_file($root.."/panel-mode-hold","hold")
+  side_settings({"shell.panels.left.mode":"overlay","shell.panels.left.autohide":true},"foreign-mode")
+  send shell shell.panel.mode body=json_encode({edge:"left",mode:"pinned"}) timeout=5
+  check($rc!=0,"foreign conflict silently retried")
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("left","hidden",$revision)
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"docked"})
+  sleep(2.2)
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  sleep(0.3)
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","docked",$revision)
+  check(contains(read_file($root.."/host.log"),"panel mode echo timeout"),"in-flight timeout did not refresh")
+end
 fn mode_case()
   global $vars, $restart_control
   $binding={instance:"side-percent",profile:"default"}
@@ -492,6 +541,10 @@ fn mode_case()
   $seed=rpc("settingsd","settings.status",{binding:$binding}).revision
   for $edge in ["bottom","left","right"]
     mode_wait($edge,"hidden",$seed)
+  end
+  if $config.case=="mode-echo" then
+    mode_echo($binding)
+    return
   end
   for $edge in ["bottom","left","right"]
     write_file($root.."/panel-corner-click",$edge)
@@ -725,7 +778,7 @@ on snapshot.run async
     $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
     start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
-    if contains(["mode","mode-owner"],$config.case) then
+    if contains(["mode","mode-owner","mode-echo"],$config.case) then
       mode_case()
       $outcome.value={ok:true}
       return

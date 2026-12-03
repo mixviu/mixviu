@@ -126,6 +126,8 @@ struct State {
     panel_preferences: Value,
     settings_snapshot: Option<settings::Snapshot>,
     mode_writes: Vec<mode::Pending>,
+    mode_flight: Option<mode::Flight>,
+    mode_refresh: bool,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -181,6 +183,8 @@ impl State {
             panel_preferences: Value::Null,
             settings_snapshot: None,
             mode_writes: Vec::new(),
+            mode_flight: None,
+            mode_refresh: false,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -300,8 +304,8 @@ impl State {
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
         let after = self.panel(output, edge).snapshot().mode;
-        if before != after {
-            mode::queue(self, edge, after, revision);
+        if before != after && !matches!(input, PanelInput::Reveal | PanelInput::ToggleShown | PanelInput::HolderReveal | PanelInput::HolderConceal) {
+            mode::queue(self, edge, before, after, revision);
         }
         self.observe_panels();
         self.bus_wake.notify_one();
@@ -845,6 +849,13 @@ async fn report(
     mode: &str,
 ) -> bool {
     let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
+    #[cfg(feature = "test-support")]
+    if let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) {
+        use std::io::Write;
+        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&root).join("panel-mode-history")) {
+            let _ = writeln!(log, "{edge}:{mode}");
+        }
+    }
     matches!(
         tokio::time::timeout(
             Duration::from_secs(1),
@@ -1177,6 +1188,15 @@ async fn worker_connected(
             );
             comp_retry = comp_dirty.then(|| comp_retry_after(&mut comp_delay));
         }
+        {
+            let mut shared = state.lock().unwrap();
+            if shared.mode_flight.as_ref().is_some_and(|f| Instant::now() >= f.deadline) {
+                eprintln!("viu: panel mode echo timeout; refreshing settings");
+                shared.mode_flight = None;
+                shared.mode_refresh = true;
+            }
+            if shared.mode_refresh && work.is_none() { work = consumer.refresh(); }
+        }
         // Subscribe and read share one budget, including when settingsd is slow.
         use settings::native::BOOTSTRAP_BUDGET as SETTINGS_WORK_BUDGET;
         let settings_deadline = tokio::time::Instant::now() + SETTINGS_WORK_BUDGET;
@@ -1184,7 +1204,11 @@ async fn worker_connected(
             let result = settings::native::execute_until(&client, &action, settings_deadline).await;
             work = consumer.complete(&action, result);
         }
-        if let Some(update) = consumer.pending().cloned() {
+        #[cfg(feature = "test-support")]
+        let hold = mode::fixture(&state) && !state.lock().unwrap().mode_refresh;
+        #[cfg(not(feature = "test-support"))]
+        let hold = false;
+        if let Some(update) = consumer.pending().cloned().filter(|_| !hold) {
             if let Ok(look) = appearance::build(update.snapshot()) {
                 use settings::view::View;
                 let preferences = crate::preferences::Preferences::prepare(
@@ -1192,6 +1216,8 @@ async fn worker_connected(
                 );
                 let mut shared = state.lock().unwrap();
                 if let Ok(preferences) = preferences {
+                    mode::adopted(&mut shared, update.snapshot());
+                    let protected: Vec<_> = shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
                     let now = shared.started.elapsed();
                     for ((_, edge), panel) in &mut shared.panels {
                         if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
@@ -1200,13 +1226,14 @@ async fn worker_connected(
                             let _ = panel.restore_thickness(record.preference.thickness());
                         }
                     }
-                    if shared.preferences.values() != preferences.values() {
+                    {
                         for ((_, edge), panel) in &mut shared.panels {
                             if let Some(record) =
                                 shell_edge(edge).and_then(|e| preferences.record(e))
                             {
-                                let _ =
-                                    panel.apply(now, PanelInput::SetMode(record.preference.mode()));
+                                if !protected.contains(edge) {
+                                    let _ = panel.apply(now, PanelInput::SetMode(record.preference.mode()));
+                                }
                             }
                         }
                     }
@@ -1254,6 +1281,7 @@ async fn worker_connected(
         let deadline = consumer
             .retry_deadline()
             .into_iter()
+            .chain(state.lock().unwrap().mode_flight.as_ref().map(|f| f.deadline))
             .chain(comp_retry.filter(|_| client.is_connected()))
             .chain(panel_publish.retry)
             .min();

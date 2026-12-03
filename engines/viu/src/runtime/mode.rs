@@ -3,12 +3,36 @@
 use super::*;
 use settings::view::View;
 
+#[cfg(feature = "test-support")]
+pub(super) fn fixture(state: &Shared) -> bool {
+    let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) else { return false; };
+    let root = std::path::Path::new(&root);
+    let batch = root.join("panel-mode-batch");
+    if let Ok(body) = std::fs::read_to_string(&batch) {
+        let _ = std::fs::remove_file(batch);
+        let entries: Vec<(String, String)> = serde_json::from_str(&body).unwrap();
+        let mut shared = state.lock().unwrap();
+        let output = shared.panels.keys().next().unwrap().0.clone();
+        for (edge, mode) in entries { shared.input(&output, &edge, PanelInput::SetMode(PanelMode::parse(&mode).unwrap())); }
+    }
+    root.join("panel-mode-hold").exists()
+}
+
 pub(super) struct Pending {
-    edge: String,
+    pub edge: String,
+    before: PanelMode,
+    mode: PanelMode,
+    deferred: bool,
     request: Result<settings::ApplyRequest, Value>,
 }
 
-pub(super) fn queue(shared: &mut State, edge: &str, mode: PanelMode, revision: Option<&Value>) {
+pub(super) struct Flight {
+    revision: settings::Revision,
+    incarnation: String,
+    pub deadline: Instant,
+}
+
+pub(super) fn queue(shared: &mut State, edge: &str, before: PanelMode, mode: PanelMode, revision: Option<&Value>) {
     // Top persistence is deliberately deferred pending its ownership ruling.
     if edge == "top" {
         eprintln!("viu: top mode is not persisted");
@@ -41,38 +65,86 @@ pub(super) fn queue(shared: &mut State, edge: &str, mode: PanelMode, revision: O
             revision,
         )
     })();
+    // One latest intent per owning edge; retain the original rollback target.
+    let before = shared.mode_writes.iter().find(|p| p.edge == edge).map_or(before, |p| p.before);
+    shared.mode_writes.retain(|p| p.edge != edge);
     shared.mode_writes.push(Pending {
         edge: edge.into(),
+        before,
+        mode,
+        deferred: shared.mode_flight.is_some(),
         request,
     });
 }
 
+pub(super) fn adopted(shared: &mut State, snapshot: &settings::Snapshot) {
+    if shared.mode_flight.as_ref().is_some_and(|f| f.incarnation != snapshot.incarnation || snapshot.revision >= f.revision) {
+        shared.mode_flight = None;
+    }
+    shared.mode_refresh = false;
+}
+
 pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Option<(u8, Value)> {
-    let writes = std::mem::take(&mut state.lock().unwrap().mode_writes);
+    let writes = {
+        let mut shared = state.lock().unwrap();
+        if shared.mode_flight.is_some() || shared.mode_refresh { return None; }
+        std::mem::take(&mut shared.mode_writes)
+    };
+    if writes.is_empty() { return None; }
+    // The binding has a single revision, so submit all records atomically.
+    let request = (|| {
+        let mut changes = BTreeMap::new();
+        for pending in &writes {
+            let request = pending.request.as_ref().map_err(Clone::clone)?;
+            let shared = state.lock().unwrap();
+            let snapshot = shared.settings_snapshot.as_ref().unwrap();
+            if request.binding != snapshot.binding || request.expected_incarnation != snapshot.incarnation || (!pending.deferred && request.expected_revision != snapshot.revision) {
+                return Err(json!({"error_code":"conflict"}));
+            }
+            let mut values = request.changes.clone();
+            if pending.mode == PanelMode::Hidden {
+                for (key, value) in &mut values {
+                    if key.ends_with(".mode") { *value = snapshot.values.get(key).cloned().unwrap_or(json!("dock")); }
+                }
+            }
+            changes.extend(values);
+        }
+        order::transaction(&state.lock().unwrap(), changes, None)
+    })();
     let mut failure = None;
-    for pending in writes {
-        let (rc, reply) = match pending.request {
+    let (rc, reply) = match request {
             Ok(request) => order::submit(client, &request).await,
             Err(error) => (10, error),
         };
         if rc == 0 {
-            continue;
+            let mut shared = state.lock().unwrap();
+            shared.mode_flight = Some(Flight {
+                revision: serde_json::from_value(reply["revision"].clone()).expect("validated receipt"),
+                incarnation: shared.settings_snapshot.as_ref().unwrap().incarnation.clone(),
+                deadline: Instant::now() + Duration::from_secs(2),
+            });
+            return None;
         }
         let mut shared = state.lock().unwrap();
+        // A genuine refusal is never retried with a newer fence. Refresh first;
+        // adoption restores managed panels even if their preferences are equal.
+        shared.mode_writes.clear();
+        shared.mode_refresh = true;
+    for pending in writes {
         let stored = shell_edge(&pending.edge)
             .and_then(|e| shared.preferences.record(e))
-            .map_or(PanelMode::Hidden, |r| r.preference.mode());
+            .map(|r| r.preference.mode());
         let now = shared.started.elapsed();
         for ((_, edge), panel) in &mut shared.panels {
-            if edge == &pending.edge {
-                let _ = panel.apply(now, PanelInput::SetMode(stored));
+            if edge == &pending.edge && (stored.is_none() || reply["error_code"] != "conflict") {
+                let _ = panel.apply(now, PanelInput::SetMode(stored.unwrap_or(pending.before)));
             }
         }
         eprintln!("viu: panel mode persistence refused; restored stored mode: {reply}");
         shared
             .errors
             .insert(format!("panel.mode.{}", pending.edge), reply.to_string());
-        failure = Some((rc, reply));
+        failure = Some((rc, reply.clone()));
         shared.observe_panels();
         shared.wake();
     }
