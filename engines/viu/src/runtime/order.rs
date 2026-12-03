@@ -37,10 +37,14 @@ pub(super) fn transaction(
     changes: BTreeMap<String, Value>,
     revision: Option<&Value>,
 ) -> Result<settings::ApplyRequest, Value> {
-    let snapshot = shared.settings_snapshot.as_ref()
+    let snapshot = shared
+        .settings_snapshot
+        .as_ref()
         .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY"}))?;
-    let expected_revision = revision.map(|v| serde_json::from_value(v.clone()))
-        .transpose().map_err(|_| json!({"error_code":"INVALID_ARGUMENT"}))?
+    let expected_revision = revision
+        .map(|v| serde_json::from_value(v.clone()))
+        .transpose()
+        .map_err(|_| json!({"error_code":"INVALID_ARGUMENT"}))?
         .unwrap_or(snapshot.revision);
     if expected_revision != snapshot.revision {
         return Err(json!({"error_code":"conflict"}));

@@ -21,7 +21,13 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
             _ => panic!("invalid fixture corner"),
         };
         let corners = &mut state.inner.comp.corners;
-        corners.sample(&output.name(), (f64::from(size.w), f64::from(size.h)), point, (0.0, 0.0), false);
+        corners.sample(
+            &output.name(),
+            (f64::from(size.w), f64::from(size.h)),
+            point,
+            (0.0, 0.0),
+            false,
+        );
         assert!(corners.press_with_contact(0x110, vec![], false, true));
         assert!(corners.release(0x110));
     }

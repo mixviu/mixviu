@@ -14,29 +14,44 @@ pub(super) fn queue(shared: &mut State, edge: &str, mode: PanelMode, revision: O
         tracing::warn!("top mode is not persisted");
         return;
     }
-    if shell_edge(edge).and_then(|e| shared.preferences.record(e)).is_none() {
+    if shell_edge(edge)
+        .and_then(|e| shared.preferences.record(e))
+        .is_none()
+    {
         tracing::warn!(edge, "unmanaged panel mode is not persisted");
         return;
     }
     let request = (|| {
-        let owner = shell_edge(edge).and_then(|e| shared.preferences.record(e))
+        let owner = shell_edge(edge)
+            .and_then(|e| shared.preferences.record(e))
             .ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED"}))?;
-        let snapshot = shared.settings_snapshot.as_ref()
+        let snapshot = shared
+            .settings_snapshot
+            .as_ref()
             .ok_or_else(|| json!({"error_code":"SETTINGS_NOT_READY"}))?;
         let path = format!("shell.panels.{}", owner.id);
         let stored = settings::view::Panels::of(&snapshot.values);
-        let stored = stored.get(&owner.id).ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED"}))?;
+        let stored = stored
+            .get(&owner.id)
+            .ok_or_else(|| json!({"error_code":"PANEL_NOT_MANAGED"}))?;
         let value = match mode {
             PanelMode::Pinned => "overlay",
             PanelMode::Docked => "dock",
             PanelMode::Hidden => &stored.mode,
         };
-        order::transaction(shared, BTreeMap::from([
-            (format!("{path}.mode"), json!(value)),
-            (format!("{path}.autohide"), json!(mode == PanelMode::Hidden)),
-        ]), revision)
+        order::transaction(
+            shared,
+            BTreeMap::from([
+                (format!("{path}.mode"), json!(value)),
+                (format!("{path}.autohide"), json!(mode == PanelMode::Hidden)),
+            ]),
+            revision,
+        )
     })();
-    shared.mode_writes.push(Pending { edge: edge.into(), request });
+    shared.mode_writes.push(Pending {
+        edge: edge.into(),
+        request,
+    });
 }
 
 pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Option<(u8, Value)> {
@@ -47,9 +62,12 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
             Ok(request) => order::submit(client, &request).await,
             Err(error) => (10, error),
         };
-        if rc == 0 { continue; }
+        if rc == 0 {
+            continue;
+        }
         let mut shared = state.lock().unwrap();
-        let stored = shell_edge(&pending.edge).and_then(|e| shared.preferences.record(e))
+        let stored = shell_edge(&pending.edge)
+            .and_then(|e| shared.preferences.record(e))
             .map_or(PanelMode::Hidden, |r| r.preference.mode());
         let now = shared.started.elapsed();
         for ((_, edge), panel) in &mut shared.panels {
@@ -58,7 +76,9 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
             }
         }
         tracing::warn!(edge = pending.edge, error = %reply, "panel mode persistence refused; restored stored mode");
-        shared.errors.insert(format!("panel.mode.{}", pending.edge), reply.to_string());
+        shared
+            .errors
+            .insert(format!("panel.mode.{}", pending.edge), reply.to_string());
         failure = Some((rc, reply));
         shared.observe_panels();
         shared.wake();
