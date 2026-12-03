@@ -106,7 +106,8 @@ mod native_bus {
                     )
                     .unwrap();
                     let bits = tree.body["nodes"][0]["id"]
-                        .as_u64()
+                        .as_str()
+                        .and_then(|id| id.parse::<u64>().ok())
                         .unwrap_or_else(|| panic!("header widget ID: {}", tree.body));
                     // SAFETY: this ID was produced by egui for the header
                     // widget, so it retains egui's high-entropy hash.
