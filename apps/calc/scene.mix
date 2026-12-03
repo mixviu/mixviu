@@ -481,7 +481,7 @@ citizen: calc
     "widget": "column"
   },
   "ring0": {
-    "background": "design.canvas", "border": "= $model.keys[\"0\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"0\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-0"
@@ -492,7 +492,7 @@ citizen: calc
     "widget": "column"
   },
   "ring1": {
-    "background": "design.canvas", "border": "= $model.keys[\"1\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"1\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-1"
@@ -503,7 +503,7 @@ citizen: calc
     "widget": "column"
   },
   "ring2": {
-    "background": "design.canvas", "border": "= $model.keys[\"2\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"2\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-2"
@@ -514,7 +514,7 @@ citizen: calc
     "widget": "column"
   },
   "ring3": {
-    "background": "design.canvas", "border": "= $model.keys[\"3\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"3\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-3"
@@ -525,7 +525,7 @@ citizen: calc
     "widget": "column"
   },
   "ring4": {
-    "background": "design.canvas", "border": "= $model.keys[\"4\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"4\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-4"
@@ -536,7 +536,7 @@ citizen: calc
     "widget": "column"
   },
   "ring5": {
-    "background": "design.canvas", "border": "= $model.keys[\"5\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"5\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-5"
@@ -547,7 +547,7 @@ citizen: calc
     "widget": "column"
   },
   "ring6": {
-    "background": "design.canvas", "border": "= $model.keys[\"6\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"6\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-6"
@@ -558,7 +558,7 @@ citizen: calc
     "widget": "column"
   },
   "ring7": {
-    "background": "design.canvas", "border": "= $model.keys[\"7\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"7\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-7"
@@ -569,7 +569,7 @@ citizen: calc
     "widget": "column"
   },
   "ring8": {
-    "background": "design.canvas", "border": "= $model.keys[\"8\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"8\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-8"
@@ -580,7 +580,7 @@ citizen: calc
     "widget": "column"
   },
   "ring9": {
-    "background": "design.canvas", "border": "= $model.keys[\"9\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"9\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-9"
@@ -591,7 +591,7 @@ citizen: calc
     "widget": "column"
   },
   "ringadd": {
-    "background": "design.canvas", "border": "= $model.keys[\"add\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"add\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-add"
@@ -602,7 +602,7 @@ citizen: calc
     "widget": "column"
   },
   "ringclear": {
-    "background": "design.canvas", "border": "= $model.keys[\"clear\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"clear\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-clear"
@@ -613,7 +613,7 @@ citizen: calc
     "widget": "column"
   },
   "ringdecimal": {
-    "background": "design.canvas", "border": "= $model.keys[\"decimal\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"decimal\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-decimal"
@@ -624,7 +624,7 @@ citizen: calc
     "widget": "column"
   },
   "ringdivide": {
-    "background": "design.canvas", "border": "= $model.keys[\"divide\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"divide\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-divide"
@@ -635,7 +635,7 @@ citizen: calc
     "widget": "column"
   },
   "ringequals": {
-    "background": "design.canvas", "border": "= $model.keys[\"equals\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"equals\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-equals"
@@ -646,7 +646,7 @@ citizen: calc
     "widget": "column"
   },
   "ringmultiply": {
-    "background": "design.canvas", "border": "= $model.keys[\"multiply\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"multiply\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-multiply"
@@ -657,7 +657,7 @@ citizen: calc
     "widget": "column"
   },
   "ringpercent": {
-    "background": "design.canvas", "border": "= $model.keys[\"percent\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"percent\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-percent"
@@ -668,7 +668,7 @@ citizen: calc
     "widget": "column"
   },
   "ringsign": {
-    "background": "design.canvas", "border": "= $model.keys[\"sign\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"sign\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-sign"
@@ -679,7 +679,7 @@ citizen: calc
     "widget": "column"
   },
   "ringsubtract": {
-    "background": "design.canvas", "border": "= $model.keys[\"subtract\"].border", "border_width": 2,
+    "background": "design.canvas", "outline": "= $model.keys[\"subtract\"].border", "outline_width": 2,
     "basis": 0,
     "children": [
       "key-subtract"

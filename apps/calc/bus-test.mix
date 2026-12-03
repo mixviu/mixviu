@@ -74,3 +74,6 @@ end
 $menu_ids=[]
 for $m in $a.menus() $menu_ids=concat($menu_ids,map($m.children,fn($r)=$r.id)) end
 assert_equal(sort($menu_ids),sort(map(filter($a.rows(),fn($r)=$r.menu!=nil),fn($r)=$r.id)))
+$render=require("model.mix").render(merge($state,{focus:"clear",pressed:"9"}))
+assert_equal($render.keys["9"].background,$render.keys.equals.background)
+assert_equal($render.keys["9"].ink,$render.keys.equals.ink)

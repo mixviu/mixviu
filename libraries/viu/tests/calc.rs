@@ -934,7 +934,7 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
                         },
                     );
                     painted |= output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect)
-                        if rect.rect == view.geometry["ringclear"] && rect.stroke.color == border && rect.stroke.width == 2.));
+                        if rect.rect == view.geometry["ringclear"].shrink(0.5) && rect.stroke.color == border && rect.stroke.width == 2.));
                     output.drop_without_applying_deltas();
                 }
                 assert!(painted, "missing accent border: {scheme} {mode} {accent}");
