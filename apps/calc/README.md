@@ -70,3 +70,22 @@ names, scene lint and light/dark layout. Run Rust checks through CBC using
 `mix tools/calc_check.mix` on the worker.
 That script also enables `test-support` for the real-broker/native-input test
 and enforces both standalone suites' five-second limit and a clean worker fmt diff.
+
+The Edit, View and Help menus come from the same registry as `calc.actions`.
+Menu clicks and shortcuts run the same `calc.execute` actions: Copy result
+(Ctrl+C), Paste expression (Ctrl+V), Backspace, Clear entry (Delete),
+All clear (Esc), Light/dark (Ctrl+Shift+L), and Keyboard shortcuts (Ctrl+F1).
+Copy and paste use clipd; paste applies the expression validator and displays
+a refusal in the hint line. Ctrl+F1 opens a dialog with the registry shortcut list.
+The keypad retains digits, operators, Enter, equals, decimal point and percent.
+While help is open, `keyboard_capture` routes key/text events to Mix before
+widgets consume them: bare Escape, Enter or Space closes help; other keys are
+swallowed. Closed help keeps normal widget-first input and keypad Tab cycling.
+
+The default window is 380×553 pt, fitted to the natural keypad and readout.
+The hint and keypad anchor to the bottom with an 18 pt margin, matching the
+keypad side padding. Taller windows expand the readout area while keys keep
+their 54 pt height. Operator keys use the readout card role in both modes;
+equals and the pressed flash use design.accent_button with its foreground role. Focus keeps the card and adds a 2 pt border in the same accent surface role. These roles follow appearance.accent in light and dark. Shared frame and terminal geometry are unchanged.
+
+Bare F1–F24 and Right Ctrl/Alt/Shift-only arrows belong to the operator; calc uses none. The shortcut guard runs in the app_mix pool.

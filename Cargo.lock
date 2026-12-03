@@ -5094,6 +5094,7 @@ dependencies = [
  "fontdb",
  "icons",
  "image",
+ "inputd-core",
  "lib-mix",
  "libc",
  "macros",
