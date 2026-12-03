@@ -480,6 +480,13 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
+        let mut child = egui::RawInput {
+            viewport_id: egui::ViewportId::from_hash_of("host-child"),
+            events: vec![key(egui::Key::Tab)],
+            ..Default::default()
+        };
+        egui::Plugin::input_hook(&mut AppKeyFocus, &ctx, &mut child);
+        assert_eq!(child.events.len(), 1, "root policy leaked into a host child");
         let events = vec![
             egui::Event::Text("a".into()),
             egui::Event::Text("a".into()),
