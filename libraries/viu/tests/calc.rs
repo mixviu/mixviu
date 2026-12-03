@@ -98,17 +98,17 @@ mod native_bus {
                 // Park a native focus before any reserved keys are delivered.
                 // A header focus must not steal Space from the app.
                 if parked == "header" {
-                    let tree = toolkit::drive::request(
-                        &host.ctx,
-                        999,
-                        "ui.tree",
-                        &json!({}),
-                    )
-                    .unwrap();
-                    let header = tree.body["nodes"].as_array().unwrap().iter().find(|node| {
-                        node["role"] == "Button"
-                            && node["rect"][1].as_f64().is_some_and(|y| y < 32.0)
-                    }).unwrap_or_else(|| panic!("header widget: {}", tree.body));
+                    let tree =
+                        toolkit::drive::request(&host.ctx, 999, "ui.tree", &json!({})).unwrap();
+                    let header = tree.body["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|node| {
+                            node["role"] == "Button"
+                                && node["rect"][1].as_f64().is_some_and(|y| y < 32.0)
+                        })
+                        .unwrap_or_else(|| panic!("header widget: {}", tree.body));
                     let bits = header["id"]
                         .as_str()
                         .and_then(|id| id.parse::<u64>().ok())
