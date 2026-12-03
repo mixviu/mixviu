@@ -666,7 +666,7 @@ on prefs.intent
         viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,"edit",$a.value)
         $key=$a.value.row;$v=$a.value.value
         if starts_with($key,"sound.") then
-          if contains(["sound.test_enabled","sound.alerts_enabled"],$key) then $changes={};$changes[$key]=$v;$state=queue_keys($state,$changes)
+          if contains(["sound.test_enabled","sound.alerts_enabled","sound.test_sound"],$key) then $changes={};$changes[$key]=$v;$state=queue_keys($state,$changes)
           else
             $state=sound_request($state,$sound.request($key,$v))
             if $key=="sound.output" then $state=queue_keys($state,{"sound.preferred_output":$v}) end

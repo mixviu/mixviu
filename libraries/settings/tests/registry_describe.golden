@@ -99,7 +99,7 @@
 {"class":"stored","default":null,"domains":["system"],"grammar":"directory_name","kind":"string","label":"settings-sound-preferred-output","max_bytes":256,"page":"system/sound","path":"sound.preferred_output","since":"1.0.0"}
 {"class":"stored","default":true,"domains":["system"],"kind":"bool","label":"settings-sound-test-enabled","page":"system/sound","path":"sound.test_enabled","since":"1.0.0"}
 {"class":"stored","default":true,"domains":["system"],"kind":"bool","label":"settings-sound-alerts-enabled","page":"system/sound","path":"sound.alerts_enabled","since":"1.0.0"}
-{"class":"stored","default":"chime","domains":["system"],"kind":"enum","label":"settings-sound-test-sound","page":"system/sound","path":"sound.test_sound","since":"1.0.0","variants":["chime"]}
+{"class":"stored","default":"chime","domains":["system"],"kind":"enum","label":"settings-sound-test-sound","page":"system/sound","path":"sound.test_sound","since":"1.0.0","variants":["chime","two-tone"]}
 {"class":"applied","default":"balanced","domains":["system"],"kind":"enum","label":"settings-power-profile","owner":"hostd","page":"system/power","path":"power.profile","since":"1.0.0","variants":["battery","balanced","performance"]}
 {"class":"applied","default":null,"domains":["system"],"kind":"int","label":"settings-power-screen-off-s","max":4294967295,"min":1,"owner":"viud","page":"system/power","path":"power.screen_off_s","since":"1.0.0","step":1}
 {"class":"applied","default":null,"domains":["system"],"kind":"int","label":"settings-power-suspend-ac-s","max":7200,"min":900,"owner":"hostd","page":"system/power","path":"power.suspend_ac_s","since":"1.0.0","step":300}

@@ -16,7 +16,9 @@ fn execute($id,$p)
     if which($player)==nil then $player="paplay" end
     if which($player)==nil then return {ok:false,message:"Neither pw-play nor paplay is installed"} end
   end
-  $file=path_join(dirname(script_path()),"chime.wav")
+  $choice=$values["sound.test_sound"] ?? "chime"
+  if not contains(["chime","two-tone"],$choice) then return {ok:false,message:"Unknown test sound"} end
+  $file=path_join(dirname(script_path()),$choice..".wav")
   return $s.run_edge($s.command($id,$p,$player,$file),$runtime,fn($a,$o)=run_argv($a,$o))
 end
 on sound.actions

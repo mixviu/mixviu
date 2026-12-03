@@ -12,14 +12,16 @@ the service currently needs no wpctl calls or parser. No linked audio code.
 The installed `share/scenes/lib/audio.mix` is the existing volume-lab parser.
 
 settingsd owns `sound.preferred_output` (stable node name or null),
-`sound.test_enabled`, `sound.alerts_enabled`, and `sound.test_sound` (chime).
+`sound.test_enabled`, `sound.alerts_enabled`, and `sound.test_sound` (chime or two-tone).
 The service never stores live volume/mute. Preferred output is reapplied when
 it appears; a matching live default absorbs the write's echo. Only local
 settingsd publications for the bound profile trigger a refresh. Reconnection
 and a five-second retry read the current settings owner before applying.
 
 The original generated chime is covered by this repository's MIT/Apache-2.0
-licences. Regenerate with `mix services/sound/generate.mix`; no playback.
+licences. Regenerate with `mix services/sound/generate.mix`; for the alternate,
+`mix services/sound/generate.mix services/sound/scripts/two-tone.wav two-tone`.
+Neither command plays audio.
 
 Install the rendered sound@ unit and include it in the desk session target,
 using the same session environment as notifyd. This PR does not enable units

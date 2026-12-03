@@ -11,7 +11,8 @@ $b=buffer(["RIFF",le(9636,4),"WAVEfmt ",le(16,4),le(1,2),le(1,2),le(16000,4),le(
 for $i=0 to 4799
   $t=$i/16000
   $envelope=min(1,$i/160)*max(0,1-$i/4800)
-  $sample=round(6000*$envelope*(sin(6.283185307179586*660*$t)+sin(6.283185307179586*880*$t))/2)
+  $hz=if $i<2400 then 660 else 880 end
+  $sample=if args()[1]=="two-tone" then round(6000*$envelope*sin(6.283185307179586*$hz*$t)) else round(6000*$envelope*(sin(6.283185307179586*660*$t)+sin(6.283185307179586*880*$t))/2) end
   if $sample<0 then $sample=$sample+65536 end
   buffer_push($b,le($sample,2))
 end

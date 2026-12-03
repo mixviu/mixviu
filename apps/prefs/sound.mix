@@ -13,6 +13,8 @@ fn sections($s)
     $def=$catalog.definition($s,$key)
     push($rows,{id:$key,title:if $key=="sound.test_enabled" then "Enable test sounds" else "Enable alert sounds" end,kind:"toggle",value:$s.queue_changes[$key] ?? $s.values[$key] ?? $def.default,blocked:if $s.revision==nil or $s.uncertain or $s.quitting then "Settings unavailable" else nil end})
   end
+  $key="sound.test_sound";$def=$catalog.definition($s,$key)
+  push($rows,{id:$key,title:"Test sound choice",kind:"choice",presentation:"dropdown",value:$s.queue_changes[$key] ?? $s.values[$key] ?? $def.default,choices:map($def.variants ?? [],fn($v)={value:$v,label:$v}),blocked:if $s.revision==nil or $s.uncertain or $s.quitting then "Settings unavailable" else nil end})
   if ($s.sound_message ?? "")!="" then push($rows,{id:"sound.result",title:"",kind:"info",value:$s.sound_message,blocked:nil}) end
   for $i=0 to len($rows)-1 $rows[$i].shown=true;$rows[$i].inline=true end
   return [{id:"sound",title:nil,shown:true,rows:$rows}]

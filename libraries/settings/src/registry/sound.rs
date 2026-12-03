@@ -28,5 +28,5 @@ pub(super) const KEYS: &[K] = &[
     .on(PAGE, &[System]),
     K::new("sound.test_enabled", Bool, D::Bool(true)).on(PAGE, &[System]),
     K::new("sound.alerts_enabled", Bool, D::Bool(true)).on(PAGE, &[System]),
-    K::new("sound.test_sound", Enum(&["chime"]), D::Text("chime")).on(PAGE, &[System]),
+    K::new("sound.test_sound", Enum(&["chime", "two-tone"]), D::Text("chime")).on(PAGE, &[System]),
 ];
