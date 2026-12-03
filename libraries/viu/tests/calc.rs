@@ -79,26 +79,46 @@ mod native_bus {
                 let broker = test_broker::Broker::start();
                 let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
                 let mut bundle = Bundle::load(&root, &[]).unwrap();
-                bundle.scene = bundle.scene.replacen("scene: 1", "scene: 1\nkey_focus: \"app\"", 1);
+                bundle.scene = bundle
+                    .scene
+                    .replacen("scene: 1", "scene: 1\nkey_focus: \"app\"", 1);
                 bundle.manifest.bus_url = Some(broker.url.clone());
                 let mut host = Harness::new(bundle);
                 settle(&mut host, |h| h.ready() && h.callbacks_idle());
                 host.windowed();
                 let rt = tokio::runtime::Runtime::new().unwrap();
-                let client = Arc::new(rt.block_on(bus::SupervisedClient::connect_options("focus-test", &broker.url).connect()).unwrap());
+                let client = Arc::new(
+                    rt.block_on(
+                        bus::SupervisedClient::connect_options("focus-test", &broker.url).connect(),
+                    )
+                    .unwrap(),
+                );
                 // Park a native focus before any reserved keys are delivered.
                 // A header focus must not steal Space from the app.
                 let id = egui::Id::unique(parked);
                 host.ctx.memory_mut(|m| m.request_focus(id));
                 for key in ["Escape", "7", "Tab", "Tab", "Tab", "Space", "6", "Enter"] {
                     if drive {
-                        assert_eq!(call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0, 0);
+                        assert_eq!(
+                            call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                            0
+                        );
                     } else {
-                        host.draw_input(vec![egui::Event::Key { key: toolkit::drive::key_name(key).unwrap(), physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+                        host.draw_input(vec![egui::Event::Key {
+                            key: toolkit::drive::key_name(key).unwrap(),
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]);
                     }
                     settle(&mut host, |h| h.callbacks_idle());
                 }
-                assert_eq!(host.state()["model"]["display"], "42", "drive={drive} parked={parked}");
+                assert_eq!(
+                    host.state()["model"]["display"],
+                    "42",
+                    "drive={drive} parked={parked}"
+                );
             }
         }
     }

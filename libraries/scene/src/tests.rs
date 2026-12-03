@@ -445,7 +445,11 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
 #[test]
 fn key_focus_contract() {
     let base = "---\nscene: 1\nname: focus\ncitizen: focus\nHEADER---\n```mix\nroot: {widget: \"text\", text: \"Focus\"}\n```\n";
-    for (header, expected) in [("", KeyFocus::Host), ("key_focus: \"host\"\n", KeyFocus::Host), ("key_focus: \"app\"\n", KeyFocus::App)] {
+    for (header, expected) in [
+        ("", KeyFocus::Host),
+        ("key_focus: \"host\"\n", KeyFocus::Host),
+        ("key_focus: \"app\"\n", KeyFocus::App),
+    ] {
         let doc = parse(&base.replace("HEADER", header)).unwrap();
         assert_eq!(doc.key_focus, expected);
         assert_eq!(resolve(&doc).unwrap().key_focus, expected);

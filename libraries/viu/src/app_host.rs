@@ -2131,7 +2131,10 @@ impl Host {
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
-            if self.view.app_key_focus() || self.model["keyboard_events"] == true || self.model["text_events"] == true {
+            if self.view.app_key_focus()
+                || self.model["keyboard_events"] == true
+                || self.model["text_events"] == true
+            {
                 let events = captured.unwrap_or_else(|| {
                     let app_events = crate::input::focus_events(ui.ctx());
                     ui.input(|i| {

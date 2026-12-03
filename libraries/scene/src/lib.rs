@@ -534,7 +534,11 @@ pub fn parse(source: &str) -> Result<SceneDocument, Vec<Diagnostic>> {
                 Some("host") => KeyFocus::Host,
                 Some("app") => KeyFocus::App,
                 _ => {
-                    ds.push(Diagnostic::error("enum-value", 1, "key_focus must be host or app"));
+                    ds.push(Diagnostic::error(
+                        "enum-value",
+                        1,
+                        "key_focus must be host or app",
+                    ));
                     KeyFocus::Host
                 }
             },

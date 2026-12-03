@@ -599,7 +599,10 @@ impl SceneView {
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
-        if self.app_key_focus() && !toolkit::titlebar::window_menu_open(ui.ctx()) && !toolkit::menu::is_open(ui.ctx()) {
+        if self.app_key_focus()
+            && !toolkit::titlebar::window_menu_open(ui.ctx())
+            && !toolkit::menu::is_open(ui.ctx())
+        {
             ui.memory_mut(|m| m.stop_text_input());
         }
         let font_state = ui.fonts(|f| {

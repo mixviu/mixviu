@@ -29,17 +29,25 @@ pub(crate) fn key_focus(ctx: &egui::Context, app: bool) {
 
 struct AppKeyFocus;
 impl egui::Plugin for AppKeyFocus {
-    fn debug_name(&self) -> &'static str { "Scene key focus" }
+    fn debug_name(&self) -> &'static str {
+        "Scene key focus"
+    }
     fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Native window/menu input retains its existing ownership, including
         // activation after Alt+Space. A parked header focus is not an open menu.
-        if !ctx.data(|d| d.get_temp::<bool>(focus_id(ctx, "app"))).unwrap_or(false)
+        if !ctx
+            .data(|d| d.get_temp::<bool>(focus_id(ctx, "app")))
+            .unwrap_or(false)
             || toolkit::titlebar::window_menu_open(ctx)
             || toolkit::menu::is_open(ctx)
-            || raw.events.iter().any(|e| matches!(e, egui::Event::Key {
+            || raw.events.iter().any(|e| {
+                matches!(e, egui::Event::Key {
                 key: egui::Key::Space, modifiers, pressed: true, ..
-            } if *modifiers == egui::Modifiers::ALT))
-        { return; }
+            } if *modifiers == egui::Modifiers::ALT)
+            })
+        {
+            return;
+        }
         ctx.data_mut(|d| d.insert_temp(focus_id(ctx, "events"), raw.events.clone()));
         raw.events.retain(|e| !app_key(e));
     }
@@ -49,7 +57,12 @@ impl egui::Plugin for AppKeyFocus {
 /// and text. Taking the snapshot prevents duplicate delivery on extra passes.
 pub(crate) fn focus_events(ctx: &egui::Context) -> Option<Vec<egui::Event>> {
     let original = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(focus_id(ctx, "events")))?;
-    Some(ctx.input(|i| original.into_iter().filter(|e| app_key(e) || i.events.contains(e)).collect()))
+    Some(ctx.input(|i| {
+        original
+            .into_iter()
+            .filter(|e| app_key(e) || i.events.contains(e))
+            .collect()
+    }))
 }
 #[derive(Debug)]
 struct DroppedPath(std::path::PathBuf);
@@ -420,27 +433,85 @@ mod tests {
             let mut out = Vec::new();
             let widget = egui::Id::unique("host-widget");
             let mut pass = |events| {
-                ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-                    assert!(!ui.interact(egui::Rect::from_min_size(egui::pos2(0., 80.), egui::vec2(80., 30.)), widget, egui::Sense::click()).clicked());
-                    if let Some(events) = focus_events(ui.ctx()) {
-                        out.extend(owner_events(&events, egui::Modifiers::NONE, true, true, false));
-                    }
-                }).drop_without_applying_deltas();
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(
+                            !ui.interact(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(0., 80.),
+                                    egui::vec2(80., 30.)
+                                ),
+                                widget,
+                                egui::Sense::click()
+                            )
+                            .clicked()
+                        );
+                        if let Some(events) = focus_events(ui.ctx()) {
+                            out.extend(owner_events(
+                                &events,
+                                egui::Modifiers::NONE,
+                                true,
+                                true,
+                                false,
+                            ));
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
             };
             pass(vec![]);
-            for (n, (name, shift)) in [("Tab", false), ("Tab", false), ("Tab", true), ("Space", false), ("Enter", true)].into_iter().enumerate() {
+            for (n, (name, shift)) in [
+                ("Tab", false),
+                ("Tab", false),
+                ("Tab", true),
+                ("Space", false),
+                ("Enter", true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 if drive {
-                    assert!(toolkit::drive::request(&ctx, n as u64 + 1, "ui.key", &json!({"key":name,"modifiers":if shift {vec!["shift"]} else {vec![]}})).is_none());
-                    for _ in 0..8 { pass(vec![]); let _ = toolkit::drive::logic(&ctx); }
+                    assert!(
+                        toolkit::drive::request(
+                            &ctx,
+                            n as u64 + 1,
+                            "ui.key",
+                            &json!({"key":name,"modifiers":if shift {vec!["shift"]} else {vec![]}})
+                        )
+                        .is_none()
+                    );
+                    for _ in 0..8 {
+                        pass(vec![]);
+                        let _ = toolkit::drive::logic(&ctx);
+                    }
                 } else {
-                    pass(vec![egui::Event::Key { key: toolkit::drive::key_name(name).unwrap(), physical_key: None, pressed: true, repeat: false, modifiers: if shift {egui::Modifiers::SHIFT} else {egui::Modifiers::NONE} }]);
+                    pass(vec![egui::Event::Key {
+                        key: toolkit::drive::key_name(name).unwrap(),
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: if shift {
+                            egui::Modifiers::SHIFT
+                        } else {
+                            egui::Modifiers::NONE
+                        },
+                    }]);
                 }
                 assert_eq!(ctx.memory(|m| m.focused()), None);
             }
             out
         }
         let real = sequence(false);
-        assert_eq!(real.iter().map(|e| e.1["key"].as_str().unwrap()).collect::<Vec<_>>(), ["Tab", "Tab", "Tab", "Space", "Enter"]);
+        assert_eq!(
+            real.iter()
+                .map(|e| e.1["key"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["Tab", "Tab", "Tab", "Space", "Enter"]
+        );
         assert_eq!(real, sequence(true));
     }
     #[test]
