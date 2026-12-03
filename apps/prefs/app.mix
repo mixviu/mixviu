@@ -658,6 +658,11 @@ on prefs.intent
         $state=gallery_action($state,$action,$v)
         if $row=="gallery.colour" then $state.nav.drawer=nil end
       end
+    elif $a.action=="fragment" then
+      viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$pages.browser($state)},nil,"fragment",$a.value)
+      $req=$sound.fragment_request($state,$a.value.command,$a.value.body)
+      if contains(keys($req),"selected") then $state.sound_selected=$req.selected
+      else $state=sound_request($state,$req) end
     elif contains(["edit","activate"],$a.action) then
       $browser=$pages.browser($state)
       viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,$a.action,$a.value)
@@ -666,10 +671,9 @@ on prefs.intent
         viu_widget_admit({id:"browser",kind:"settings-browser",label:"",initial:$browser},nil,"edit",$a.value)
         $key=$a.value.row;$v=$a.value.value
         if starts_with($key,"sound.") then
-          if contains(["sound.test_enabled","sound.alerts_enabled","sound.test_sound"],$key) then $changes={};$changes[$key]=$v;$state=queue_keys($state,$changes)
+          if contains($sound.setting_keys(),$key) then $changes={};$changes[$key]=$v;$state=queue_keys($state,$changes)
           else
             $state=sound_request($state,$sound.request($key,$v))
-            if $key=="sound.output" then $state=queue_keys($state,{"sound.preferred_output":$v}) end
           end
         elif starts_with($key,"seat.") then
           if $key=="seat.name" then $state.seat_name=$v

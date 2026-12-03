@@ -87,6 +87,7 @@ pub mod header_controls;
 mod media_gallery;
 pub mod media_preview;
 pub mod settings_browser;
+mod scene_fragment;
 
 pub mod process;
 

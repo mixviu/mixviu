@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focused CBC only; no audio processes or desk access.
+$r=run_argv(["cargo","fmt","-p","lib-viu"],{timeout:120})
+print($r)
+print(run_argv(["git","diff"]))
+print(run_argv(["git","checkout","--","libraries/viu"]))
+if not $r.ok then exit($r.exit_code) end
+$serial="/tmp/sound-pool-"..uuid()..".mix"
+write_file($serial,"serial_tests: []\n")
+try
+  for $argv in [["cargo","test","--locked","-p","lib-viu","--lib","scene_fragment"],["cargo","clippy","--locked","-p","lib-viu","--all-targets"],["/opt/mix/bin/mix","tools/ci/test_pool.mix","--jobs","8","--serial",$serial,"--","--locked","-p","lib-viu","--test","app_mix"]]
+    $r=run_argv($argv,{timeout:1200,max_output:16000000})
+    print($r)
+    if not $r.ok then exit($r.exit_code) end
+  end
+finally
+  remove($serial)
+end

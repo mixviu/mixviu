@@ -10,6 +10,11 @@ $values={};$seen=nil;$connected=false;$timer=false
 fn execute($id,$p)
   $s.check_action($id,$p)
   if contains(["state","devices","streams"],$id) then return $audio.snapshot($runtime) end
+  if $id=="step_volume" then
+    $argv=$s.step_command($p,$audio.snapshot($runtime))
+    if len($argv)==0 then return {ok:false,message:"Audio target unavailable"} end
+    return $s.run_edge($argv,$runtime,fn($a,$o)=run_argv($a,$o))
+  end
   $player="pw-play"
   if $id=="test" then
     if ($values["sound.test_enabled"] ?? true)!=true then return {ok:false,message:"Test sound disabled"} end

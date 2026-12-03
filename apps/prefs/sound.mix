@@ -1,28 +1,65 @@
 -- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $catalog=require("catalog.mix")
+$v=require("../../share/scenes/lib/volume-view.mix")
+$m=require("../../share/scenes/lib/models.mix")
+$view_source=$v.scene_source()
+fn volume_model($s)
+  return $v.model($s.sound,{selected:$s.sound_selected ?? nil,note:$s.sound_message ?? ""})
+end
+fn setting_keys()
+  return ["sound.preferred_output","sound.test_enabled","sound.alerts_enabled","sound.test_sound"]
+end
+fn setting_value($s,$key)
+  if contains(keys($s.queue_changes),$key) then return $s.queue_changes[$key] ?? $catalog.definition($s,$key).default end
+  return $s.values[$key] ?? $catalog.definition($s,$key).default
+end
 fn sections($s)
   $live=$s.sound ?? {ok:false}
-  $blocked=if not $s.connected then "Sound service disconnected" elif ($s.sound_task ?? nil)!=nil then "Sound request in progress" elif not $live.ok then $live.reason ?? "Sound service unavailable" else nil end
-  $default=(filter($live.sinks ?? [],fn($d)=$d.default)[0] ?? {})
-  $rows=[{id:"sound.output",title:"Output device",kind:"choice",presentation:"dropdown",value:$live.default_sink,choices:map($live.sinks ?? [],fn($d)={value:$d.name,label:$d.description}),blocked:$blocked},
-    {id:"sound.volume",title:"Volume",kind:"slider",value:$default.level ?? 0,min:0,max:150,step:1,show_value:true,blocked:$blocked},
-    {id:"sound.mute",title:"Mute",kind:"toggle",value:$default.muted ?? false,blocked:$blocked},
-    {id:"sound.test",title:"Test sound",kind:"buttons",choices:[{value:"test",label:"Test",enabled:($s.values["sound.test_enabled"] ?? true)}],blocked:$blocked}]
-  for $key in ["sound.test_enabled","sound.alerts_enabled"]
+  $blocked=if not $s.connected then "Sound service disconnected" elif ($s.sound_task ?? nil)!=nil then "Sound request in progress" else nil end
+  $view=volume_model($s)
+  $fragment={id:"sound.view",title:"",kind:"scene-fragment",source:$view_source,model:$view,height:$v.height($view),commands:$v.commands(),shown:true,blocked:$blocked}
+  $why=if $s.revision==nil or $s.uncertain or $s.quitting then "Settings unavailable" else nil end
+  $preferred=setting_value($s,"sound.preferred_output")
+  $choices=concat([{value:nil,label:"No preferred output"}],map($live.sinks ?? [],fn($d)={value:$d.name,label:$d.description}))
+  if $preferred!=nil and not any($choices,fn($c)=$c.value==$preferred) then push($choices,{value:$preferred,label:$preferred.." (unavailable)"}) end
+  $rows=[{id:"sound.preferred_output",title:"Use this output when it's available",kind:"choice",presentation:"dropdown",value:$preferred,choices:$choices,blocked:$why}]
+  for $key in ["sound.test_enabled","sound.alerts_enabled","sound.test_sound"]
     $def=$catalog.definition($s,$key)
-    push($rows,{id:$key,title:if $key=="sound.test_enabled" then "Enable test sounds" else "Enable alert sounds" end,kind:"toggle",value:$s.queue_changes[$key] ?? $s.values[$key] ?? $def.default,blocked:if $s.revision==nil or $s.uncertain or $s.quitting then "Settings unavailable" else nil end})
+    push($rows,{id:$key,title:{"sound.test_enabled":"Enable test sounds","sound.alerts_enabled":"Enable alert sounds","sound.test_sound":"Test sound choice"}[$key],kind:if $key=="sound.test_sound" then "choice" else "toggle" end,presentation:"dropdown",value:setting_value($s,$key),choices:if $key=="sound.test_sound" then map($def.variants ?? [],fn($v)={value:$v,label:$v}) else nil end,blocked:$why})
   end
-  $key="sound.test_sound";$def=$catalog.definition($s,$key)
-  push($rows,{id:$key,title:"Test sound choice",kind:"choice",presentation:"dropdown",value:$s.queue_changes[$key] ?? $s.values[$key] ?? $def.default,choices:map($def.variants ?? [],fn($v)={value:$v,label:$v}),blocked:if $s.revision==nil or $s.uncertain or $s.quitting then "Settings unavailable" else nil end})
-  if ($s.sound_message ?? "")!="" then push($rows,{id:"sound.result",title:"",kind:"info",value:$s.sound_message,blocked:nil}) end
+  push($rows,{id:"sound.test",title:"Test sound",kind:"buttons",choices:[{value:"test",label:"Test",enabled:setting_value($s,"sound.test_enabled")}],blocked:$blocked})
   for $i=0 to len($rows)-1 $rows[$i].shown=true;$rows[$i].inline=true end
-  return [{id:"sound",title:nil,shown:true,rows:$rows}]
+  return [{id:"volume",title:nil,plain:true,shown:true,rows:[$fragment]},{id:"sound",title:"Preferences",shown:true,rows:$rows}]
+end
+fn fragment_request($s,$command,$body)
+  if not contains($v.commands(),$command) then raise("ARGUMENT","Unknown volume event") end
+  $snap=$s.sound;$item=$body.item ?? {}
+  if $command=="vol_stream_pick" then
+    $stream=filter($snap.streams ?? [],fn($d)="si_"..to_string($d.index)==$item.id)[0]
+    return {selected:($stream ?? {}).index}
+  end
+  if not $m.vol_writes_allowed($snap) then raise("UNAVAILABLE","Audio targets unavailable") end
+  if contains(["vol_output_pick","vol_input_pick"],$command) then
+    $input=$command=="vol_input_pick"
+    $d=filter(if $input then $snap.sources else $snap.sinks end,fn($d)=(if $input then "source_" else "sink_" end)..to_string($d.index)==$item.id)[0]
+    if $d==nil then raise("ARGUMENT","Device disappeared") end
+    return if $input then {id:"set_default_input",params:{input:$d.name}} else {id:"set_default_output",params:{output:$d.name}} end
+  end
+  $parts=split($command,"_");$kind=$parts[1];$op=$parts[2]
+  $d=if $kind=="out" then $m.vol_default($snap.sinks) elif $kind=="in" then $m.vol_default($snap.sources) else $m.vol_stream_target($snap,$s.sound_selected ?? nil) end
+  if $d==nil then raise("UNAVAILABLE","Audio target disappeared") end
+  $p=if $kind=="out" then {output:$d.name} elif $kind=="in" then {input:$d.name} else {stream:$d.index} end
+  if contains(["down","up"],$op) then
+    return {id:"step_volume",params:merge({target:$kind,delta:if $op=="up" then 5 else -5 end},if $kind=="stream" then {stream:$d.index} else {} end)}
+  end
+  $prefix=if $kind=="out" then "set_" elif $kind=="in" then "set_input_" else "set_stream_" end
+  if $op=="mute" then $p.mute=not $d.muted;return {id:$prefix.."mute",params:$p} end
+  if $op!="set" or type($item.pct)!="number" then raise("ARGUMENT","Expected volume segment") end
+  $p.volume=max(0,min($item.pct,min(150,max(100,$d.level))))
+  return {id:$prefix.."volume",params:$p}
 end
 fn request($row,$value)
-  if $row=="sound.output" then return {id:"set_default_output",params:{output:$value}} end
-  if $row=="sound.volume" then return {id:"set_volume",params:{volume:$value}} end
-  if $row=="sound.mute" then return {id:"set_mute",params:{mute:$value}} end
   if $row=="sound.test" then return {id:"test",params:{}} end
   raise("ARGUMENT","Unknown sound control")
 end

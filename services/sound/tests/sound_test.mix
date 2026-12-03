@@ -24,3 +24,16 @@ check("owner accepted",$s.accept($h,$record,$record.binding,nil))
 check("echo ignored",not $s.accept($h,$record,$record.binding,$record))
 check("other owner fenced",not $s.accept({broker_origin:"local",broker_service:"other"},$record,$record.binding,nil))
 check("other binding fenced",not $s.accept($h,$record,{instance:"other",profile:"default"},nil))
+$snap=require("fixture.mix")
+check("input volume argv",deep_eq($s.command("set_input_volume",{input:"mic",volume:35},nil,nil),["pactl","set-source-volume","mic","35%"]))
+check("input mute argv",deep_eq($s.command("set_input_mute",{mute:true},nil,nil),["pactl","set-source-mute","@DEFAULT_SOURCE@","1"]))
+check("input default argv",deep_eq($s.command("set_default_input",{input:"usb_mic"},nil,nil),["pactl","set-default-source","usb_mic"]))
+check("stream volume argv",deep_eq($s.command("set_stream_volume",{stream:12,volume:20},nil,nil),["pactl","set-sink-input-volume","12","20%"]))
+check("stream mute argv",deep_eq($s.command("set_stream_mute",{stream:13,mute:false},nil,nil),["pactl","set-sink-input-mute","13","0"]))
+check("output step argv",deep_eq($s.step_command({target:"out",delta:5},$snap),["pactl","set-sink-volume","speakers","50%"]))
+check("stream step argv",deep_eq($s.step_command({target:"stream",stream:12,delta:-5},$snap),["pactl","set-sink-input-volume","12","55%"]))
+for $bad in [{stream:"12; bad",volume:20},{stream:-1,volume:20},{stream:1.5,volume:20}]
+  $refused=false
+  try $s.command("set_stream_volume",$bad,nil,nil) catch $m $refused=true end
+  check("unsafe stream refused",$refused)
+end
