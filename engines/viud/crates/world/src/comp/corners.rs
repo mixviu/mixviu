@@ -409,13 +409,19 @@ fn panel_claim(lp: &Loop, output: &str, corner: Corner) -> Option<PanelClaim> {
     ))
 }
 
+// Relative motion leaves the accumulator on the inclusive output extent, but
+// samples corners one physical pixel inside it. Use that same half-open sample
+// for buttons, or re-sampling a stationary right/bottom edge resets the corner.
+fn button_position(point: Point<f64, Physical>, screen: (f64, f64)) -> Point<f64, Physical> {
+    Point::from((
+        point.x.clamp(0.0, (screen.0 - 1.0).max(0.0)),
+        point.y.clamp(0.0, (screen.1 - 1.0).max(0.0)),
+    ))
+}
+
 /// Early ownership is compositor authority, bound to a live panel incarnation.
 /// Every owned release is consumed even after departure, disconnect or lock;
 /// losing the claim cancels the action, never the ownership of the release.
-fn button_position(point: Point<f64, Physical>, _screen: (f64, f64)) -> Point<f64, Physical> {
-    point
-}
-
 pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
     if !PANEL_INPUT.load(std::sync::atomic::Ordering::Acquire) {
         return false;
