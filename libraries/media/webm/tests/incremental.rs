@@ -105,7 +105,7 @@ fn truncated_files_and_forged_cues_fail() {
     assert!(Reader::open(Cursor::new(&bytes[..bytes.len() - 1])).is_err());
     let mut bad = bytes.clone();
     let cue = bad.windows(2).rposition(|b| b == [0xf1, 0x01]).unwrap();
-    bad[cue + 2..cue + 10].copy_from_slice(&0u64.to_be_bytes());
+    bad[cue + 9..cue + 17].copy_from_slice(&0u64.to_be_bytes());
     let mut r = Reader::open(Cursor::new(bad)).unwrap();
     let first = r.next_packet().unwrap().unwrap();
     assert!(r.seek(999).is_err());
