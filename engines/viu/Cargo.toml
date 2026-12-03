@@ -33,6 +33,7 @@ paths = { path = "../../libraries/paths" }
 edges.workspace = true
 
 [dev-dependencies]
+furniture = { package = "viu", path = ".", features = ["test-support"] }
 model.workspace = true
 libc.workspace = true
 wayland-client = "=0.31.15"
