@@ -3,7 +3,13 @@
 use super::*;
 
 /// Measure actual parent/child pairs, including frame margins. No window breakpoint.
-pub(super) fn needed(ui: &Ui, chrome: &Chrome, entries: &[Entry], index: usize, root: bool) -> bool {
+pub(super) fn needed(
+    ui: &Ui,
+    chrome: &Chrome,
+    entries: &[Entry],
+    index: usize,
+    root: bool,
+) -> bool {
     let margin = Frame::menu(ui.style()).total_margin().sum().x;
     let parent = Layout::new(
         ui,
@@ -29,7 +35,9 @@ pub(super) fn needed(ui: &Ui, chrome: &Chrome, entries: &[Entry], index: usize, 
 
 pub(super) fn active(ui: &Ui, chrome: &Chrome, nav: &Nav, menus: &[Menu]) -> bool {
     (0..nav.levels()).any(|level| {
-        nav.level(menus, level).zip(nav.highlight[level]).is_some_and(|(entries, index)| needed(ui, chrome, entries, index, level == 0))
+        nav.level(menus, level)
+            .zip(nav.highlight[level])
+            .is_some_and(|(entries, index)| needed(ui, chrome, entries, index, level == 0))
     })
 }
 

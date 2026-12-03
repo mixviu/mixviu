@@ -9,10 +9,16 @@ const GOLDEN: &str = include_str!("registry_describe.golden");
 
 #[test]
 fn narrow_form_is_validated_and_carried_by_the_live_look_topic() {
-    use settings::{registry::{Values, apply}, view::{Look, View}};
+    use settings::{
+        registry::{Values, apply},
+        view::{Look, View},
+    };
     assert_eq!(Look::of(&Values::new()).narrow_form, "drill_in");
     assert!(settings::topics::in_look("menu.narrow_form"));
-    assert_eq!(settings::topics::prefix_of("menu.narrow_form"), Some("menu"));
+    assert_eq!(
+        settings::topics::prefix_of("menu.narrow_form"),
+        Some("menu")
+    );
     for form in ["drill_in", "accordion", "cascade"] {
         let changes = Values::from([("menu.narrow_form".into(), serde_json::json!(form))]);
         let values = apply(&Values::new(), &changes, &[]).unwrap();

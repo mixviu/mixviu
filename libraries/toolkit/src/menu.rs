@@ -1777,6 +1777,8 @@ fn render_picked(
     let mut frames: Vec<Rect> = Vec::new();
     let mut bars: Vec<Rect> = Vec::new();
     let mut under: Option<(usize, usize)> = None;
+    let narrow = vertical && chrome.narrow_form != NarrowForm::Cascade
+        && narrow::active(ui, &chrome, &st.nav, menus);
     if narrow && st.nav.open.is_some() {
         let anchor = titles[0].0;
         let header = searching(&st).map(|s| (s, &mut st.query));
@@ -2364,8 +2366,10 @@ fn level_rows(
         && moved
         && !heading
     {
-        if nav.vertical_root && chrome.narrow_form != NarrowForm::Cascade
-            && narrow::needed(ui, chrome, entries, index, level == 0) {
+        if nav.vertical_root
+            && chrome.narrow_form != NarrowForm::Cascade
+            && narrow::needed(ui, chrome, entries, index, level == 0)
+        {
             nav.close_below(level);
             nav.highlight[level] = Some(index);
             nav.depth = level;
