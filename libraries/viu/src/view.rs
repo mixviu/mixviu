@@ -600,7 +600,7 @@ impl SceneView {
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
         if self.app_key_focus()
-            && !toolkit::titlebar::window_menu_open(ui.ctx())
+            && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
             && !toolkit::menu::is_open(ui.ctx())
         {
             ui.memory_mut(|m| m.stop_text_input());

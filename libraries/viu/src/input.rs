@@ -6,7 +6,11 @@ use serde_json::Value;
 use std::collections::VecDeque;
 
 fn focus_id(ctx: &egui::Context, name: &str) -> egui::Id {
-    egui::Id::unique(("viu.key-focus", ctx.viewport_id(), name))
+    viewport_focus_id(ctx.viewport_id(), name)
+}
+
+fn viewport_focus_id(viewport: egui::ViewportId, name: &str) -> egui::Id {
+    egui::Id::unique(("viu.key-focus", viewport, name))
 }
 
 fn app_key(event: &egui::Event) -> bool {
@@ -34,11 +38,11 @@ impl egui::Plugin for AppKeyFocus {
         "Scene key focus"
     }
     fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let app_id = focus_id(ctx, "app");
+        let app_id = viewport_focus_id(raw.viewport_id, "app");
         // Native window/menu input retains its existing ownership, including
         // activation after Alt+Space. A parked header focus is not an open menu.
         if !ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false)
-            || toolkit::titlebar::window_menu_open(ctx)
+            || toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
             || toolkit::menu::is_open(ctx)
             || raw.events.iter().any(|e| {
                 matches!(e, egui::Event::Key {
@@ -48,7 +52,7 @@ impl egui::Plugin for AppKeyFocus {
         {
             return;
         }
-        let id = focus_id(ctx, "events");
+        let id = viewport_focus_id(raw.viewport_id, "events");
         ctx.data_mut(|d| d.insert_temp(id, raw.events.clone()));
         raw.events.retain(|e| !app_key(e));
     }

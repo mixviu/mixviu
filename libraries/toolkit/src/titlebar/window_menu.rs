@@ -17,8 +17,8 @@ fn id(ctx: &Context) -> Id {
     crate::window_id(ctx.viewport_id(), "toolkit.window-menu")
 }
 
-pub(super) fn is_open(ctx: &Context) -> bool {
-    let key = id(ctx);
+pub(super) fn is_open(ctx: &Context, viewport: egui::ViewportId) -> bool {
+    let key = crate::window_id(viewport, "toolkit.window-menu");
     ctx.data(|d| d.get_temp::<State>(key))
         .is_some_and(|s| s.open)
 }
