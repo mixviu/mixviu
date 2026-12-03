@@ -311,28 +311,41 @@ mod tests {
     fn contrast_in_both_modes(form: NarrowForm) {
         let linear = |c: Color32| {
             let [r, g, b, a] = egui::Rgba::from(c).to_array();
-            design::LinearRgba { red: r.into(), green: g.into(), blue: b.into(), alpha: a.into() }
+            design::LinearRgba {
+                red: r.into(),
+                green: g.into(),
+                blue: b.into(),
+                alpha: a.into(),
+            }
         };
-        let distance = |a: Color32, b: Color32| {
-            (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap()
-        };
+        let distance = |a: Color32, b: Color32| (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap();
         for scheme in design::Scheme::ALL {
             for mode in design::Mode::ALL {
                 let ctx = Context::default();
-                let mut theme = crate::Theme::for_context(design::DesignContext { scheme, mode, ..Default::default() });
+                let mut theme = crate::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
                 theme.1 = form;
                 crate::install(&ctx, &theme);
                 let p = Chrome::of(&ctx).palette;
-                let surface = Frame::menu(&ctx.style()).fill;
+                let surface = Frame::menu(&ctx.global_style()).fill;
                 // Back chevron, accordion markers and indented labels all use
                 // paint's text role. Highlighted rows use its paired text role.
-                for (ink, background) in [(p.text, surface), (p.menu_highlight_text, p.menu_highlight)] {
-                    assert!(design::contrast_ratio(linear(ink), linear(background)) >= 4.5,
-                        "{scheme:?}/{mode:?}: label contrast, {form:?}");
+                for (ink, background) in
+                    [(p.text, surface), (p.menu_highlight_text, p.menu_highlight)]
+                {
+                    assert!(
+                        design::contrast_ratio(linear(ink), linear(background)) >= 4.5,
+                        "{scheme:?}/{mode:?}: label contrast, {form:?}"
+                    );
                 }
                 for ink in [p.text, p.separator, p.menu_highlight] {
-                    assert!(distance(ink, surface) >= 12,
-                        "{scheme:?}/{mode:?}: {ink:?} on {surface:?}, {form:?}");
+                    assert!(
+                        distance(ink, surface) >= 12,
+                        "{scheme:?}/{mode:?}: {ink:?} on {surface:?}, {form:?}"
+                    );
                 }
             }
         }
