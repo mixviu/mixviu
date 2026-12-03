@@ -487,7 +487,10 @@ impl Chrome {
             menu_style: theme.menu_style(),
             menu_side: theme.menu_side(),
             band: theme.band(),
-            frame: design::frame::Frame::resolve(theme.band().style, theme.dictionary()),
+            frame: design::frame::Frame {
+                radius: style.radius_lg as f32,
+                ..design::frame::Frame::resolve(theme.band().style, theme.dictionary())
+            },
         }
     }
 
