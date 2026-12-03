@@ -36,7 +36,8 @@ if contains(args(),"--negative") then
 end
 checked($live,$vars)
 if contains(args(),"--live-only") then exit(0) end
-checked(["cargo","clippy","--locked","-p","viu","-p","headless","--all-targets"])
+checked(["mix",script_path(),"--negative"])
+checked(["cargo","clippy","--locked","-p","viu","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets"])
 checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--all-targets"],$vars)
 checked(["cargo","test","--locked","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)
 for $test in ["scenes_test.mix","scene_editor_test.mix","panel_idle_test.mix","panel_snapshot_test.mix"]

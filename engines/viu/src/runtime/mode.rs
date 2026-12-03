@@ -11,14 +11,14 @@ pub(super) struct Pending {
 pub(super) fn queue(shared: &mut State, edge: &str, mode: PanelMode, revision: Option<&Value>) {
     // Top persistence is deliberately deferred pending its ownership ruling.
     if edge == "top" {
-        tracing::warn!("top mode is not persisted");
+        eprintln!("viu: top mode is not persisted");
         return;
     }
     if shell_edge(edge)
         .and_then(|e| shared.preferences.record(e))
         .is_none()
     {
-        tracing::warn!(edge, "unmanaged panel mode is not persisted");
+        eprintln!("viu: unmanaged panel mode on {edge} is not persisted");
         return;
     }
     let request = (|| {
@@ -75,7 +75,7 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
                 let _ = panel.apply(now, PanelInput::SetMode(stored));
             }
         }
-        tracing::warn!(edge = pending.edge, error = %reply, "panel mode persistence refused; restored stored mode");
+        eprintln!("viu: panel mode persistence refused; restored stored mode: {reply}");
         shared
             .errors
             .insert(format!("panel.mode.{}", pending.edge), reply.to_string());
