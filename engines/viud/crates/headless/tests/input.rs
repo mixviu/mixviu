@@ -344,6 +344,27 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         !seats()["agent"]["pointer"].is_null(),
         "held click grab must survive"
     );
+    // A hold prevents idle-off, so even a release after ten seconds is safe.
+    let releases = probe.text().matches("button 272 0").count();
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"release"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.text().matches("button 272 0").count() == releases {
+        assert!(
+            Instant::now() < deadline,
+            "held button release must deliver"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
+    let leaves = probe.text().matches("PROBE seat \"agent\" leave").count();
     bus.call(SERVICE, "comp.input.release_all", json!({}));
     assert!(
         !seats()["agent"]["pointer"].is_null(),
@@ -355,8 +376,50 @@ fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
         thread::sleep(Duration::from_millis(50));
     }
     assert!(seats()["agent"]["pointer_focus"].is_null());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.text().matches("PROBE seat \"agent\" leave").count() == leaves {
+        assert!(Instant::now() < deadline, "idle-off leave must arrive");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let before = probe.text();
+    for (command, args) in [
+        ("comp.input.pointer.button", json!({"button":"left"})),
+        (
+            "comp.input.pointer.button",
+            json!({"button":"left","action":"release"}),
+        ),
+        ("comp.input.pointer.scroll", json!({"dy":12})),
+    ] {
+        let refused = bus.request(SERVICE, command, args);
+        assert_ne!(refused["rc"], 0, "{refused}");
+        assert_eq!(refused["body"]["error"], "no_pointer_target");
+        assert!(
+            refused["body"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("move")
+        );
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(probe.text(), before, "off input must deliver nothing");
     bus.call(SERVICE, "comp.input.pointer.move", move_args);
     assert!(!seats()["agent"]["pointer"].is_null());
+    let before = probe.text().matches("button 272 1").count();
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.text().matches("button 272 1").count() == before {
+        assert!(
+            Instant::now() < deadline,
+            "fresh move must restore button delivery"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    bus.call(SERVICE, "comp.input.pointer.scroll", json!({"dy":12}));
+    probe.wait_for("PROBE seat \"agent\" axis Value(VerticalScroll) 12");
 }
 
 #[test]

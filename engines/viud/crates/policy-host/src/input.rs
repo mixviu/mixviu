@@ -267,6 +267,22 @@ fn payload(
             return reply;
         }
         let facts = agent_seat_facts(lp);
+        // Off is authoritative even if the seat retains a focus record.
+        // A held button prevents idle-off; explicit off releases all holds.
+        // Thus a release refused here cannot strand a held button.
+        if target_window.is_none()
+            && !facts.session_lock
+            && lp.inner.comp.injection.agent_pointer.is_none()
+            && matches!(
+                op,
+                InputOp::PointerButton { .. } | InputOp::PointerScroll { .. }
+            )
+        {
+            return ControlReply::refused(
+                "no_pointer_target",
+                json!({"message":"agent pointer is off; send a pointer move or a targeted call with window and x/y first"}),
+            );
+        }
         if let Err(reply) = agent_preflight(op, &facts) {
             return reply;
         }
