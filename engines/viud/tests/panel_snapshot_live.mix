@@ -444,7 +444,7 @@ fn mode_wait($edge, $mode, $revision=nil)
   $until=monotonic()+10
   while true
     $p=rpc("shell","shell.props.get").panels[$edge]
-    if $p.mode==$mode and ($revision==nil or $p.settings_revision==$revision) then return $p end
+    if $p.mode==$mode and ($revision==nil or to_number($p.settings_revision)==to_number($revision)) then return $p end
     check(monotonic()<$until,"mode adoption deadline "..$edge.." "..$mode.." "..json_encode($p))
     sleep(0.025)
   end
