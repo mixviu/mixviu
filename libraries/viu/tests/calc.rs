@@ -92,7 +92,23 @@ mod native_bus {
         settle(&mut host, |h| h.drawn());
         let (rc, actions) = call(&mut host, &rt, &client, "calc.actions", json!({}));
         assert_eq!(rc, 0);
-        assert_eq!(actions["actions"].as_array().unwrap().len(), 4);
+        assert_eq!(actions["actions"].as_array().unwrap().len(), 10);
+        let (rc, menus) = call(&mut host, &rt, &client, "calc.ui.menu.list", json!({}));
+        assert_eq!(rc, 0);
+        let mut count = 0;
+        for menu in menus["menus"].as_array().unwrap() {
+            for row in menu["rows"].as_array().unwrap() {
+                let registered = actions["actions"].as_array().unwrap().iter()
+                    .find(|a| a["id"] == row["id"]).unwrap();
+                assert_eq!(row["shortcut"], registered["shortcut"]);
+                count += 1;
+            }
+        }
+        assert_eq!(count, 7);
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.menu.open", json!({"menu":"Edit"})).0, 0);
+        assert_eq!(call(&mut host, &rt, &client, "calc.ui.menu.close", json!({})).0, 0);
+        let geometry = host.state()["geometry"].clone();
+        assert!((geometry["root"]["max"][1].as_f64().unwrap() - 560.).abs() <= 1., "{geometry}");
         for (args, display) in [
             (json!({"expression":"0.1+0.2"}), "0.3"),
             (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),
@@ -317,7 +333,7 @@ fn calculator_real_handlers_scene_and_keyboard() {
     }
     let actions = call("calc.actions", json!({})).reply.unwrap();
     assert_eq!(actions.rc, 0);
-    assert_eq!(actions.body["actions"].as_array().unwrap().len(), 4);
+    assert_eq!(actions.body["actions"].as_array().unwrap().len(), 10);
     for (args, expected) in [
         (json!({"expression":"0.1+0.2"}), "0.3"),
         (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),

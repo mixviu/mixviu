@@ -20,7 +20,7 @@ citizen: calc
     "color": "design.text_dim",
     "fill": true,
     "size": 11,
-    "text": "Tab to focus · Space to press · Esc to clear",
+    "text": "= $model.hint",
     "widget": "text"
   },
   "key-0": {
@@ -689,7 +689,8 @@ citizen: calc
     "radius": 10,
     "widget": "column"
   },
-  "root": {
+  "root": {"widget": "dock", "background": "design.canvas", "children": ["body"], "placements": {"body": {"edge": "fill"}}},
+  "body": {
     "background": "design.canvas",
     "children": [
       "readout",
