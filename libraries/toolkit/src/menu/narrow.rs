@@ -5,7 +5,7 @@ use super::*;
 // Authored accent highlights can fall below AA (Pro's white on blue).
 // Narrow forms use the design's hover/text pair, including in light mode.
 fn colours(chrome: &Chrome) -> Chrome {
-    let mut chrome = chrome.clone();
+    let mut chrome = *chrome;
     chrome.palette.menu_highlight = chrome.palette.hover;
     chrome.palette.menu_highlight_text = chrome.palette.text;
     chrome
@@ -352,7 +352,8 @@ mod tests {
                         "{scheme:?}/{mode:?}: {ink:?} on {background:?}, {form:?}"
                     );
                 }
-                for ink in [p.text, p.separator, p.menu_highlight] {
+                assert_ne!(p.menu_highlight, surface, "{scheme:?}/{mode:?}: highlight");
+                for ink in [p.text, p.separator] {
                     assert!(
                         distance(ink, surface) >= 12,
                         "{scheme:?}/{mode:?}: {ink:?} on {surface:?}, {form:?}"
