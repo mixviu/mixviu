@@ -799,11 +799,15 @@ impl PortStarter {
                                 }
                                 Err(error) => tracing::warn!(%error, "native broker discovery unavailable; TCP recipient is unprotected"),
                             }
-                            connect
+                            let client = connect
                                 .fatal_on_registration_rejection(true)
                                 .connect()
                                 .await
-                                .map_err(|error| classify_connect_error(&service, error))
+                                .map_err(|error| classify_connect_error(&service, error))?;
+                            if !client.protected_recipient().await {
+                                tracing::error!("COMP CAPTURE DISABLED: TCP recipient is unprotected; all capture calls will be refused");
+                            }
+                            Ok(client)
                         }
                     },
                 ));
@@ -1141,6 +1145,8 @@ async fn worker_loop<F, Fut, C>(
     };
     let mut states = client.subscribe_state();
     let mut callers = crate::callers::CallerAudit::default();
+    // SAFETY: geteuid has no preconditions and reads this process's kernel uid.
+    let own_uid = unsafe { libc::geteuid() };
     let (chrome_sender, chrome_receiver) = tokio_mpsc::channel(64);
     let chrome_live = Arc::new(AtomicU64::new(
         client
@@ -1240,6 +1246,27 @@ async fn worker_loop<F, Fut, C>(
                     break;
                 };
                 callers.record(&delivery);
+                let class = comp_model::catalogue::command_class(&delivery.command().command);
+                if class == Some(comp_model::catalogue::CommandClass::Capture) {
+                    if !delivery.protected_recipient() {
+                        tracing::warn!("COMP CAPTURE DISABLED: unprotected recipient; capture admission fails closed");
+                    }
+                    let verdict = crate::capture_admission::admit(
+                        class, delivery.principal(), delivery.protected_recipient(), own_uid);
+                    tracing::info!(
+                        target: "viud::comp::capture",
+                        uid = ?delivery.principal().map(|p| p.unix_uid),
+                        pid = ?delivery.principal().map(|p| p.peer_pid),
+                        command = %delivery.command().command,
+                        verdict = verdict.err().map_or("admit", |r| r.as_str()),
+                        "capture admission");
+                    if let Err(refusal) = verdict {
+                        callers.capture_refused(refusal);
+                        queue_reply(&reply_sender, &reply_timeouts,
+                            PendingReply::new(delivery.into_command(), error(refusal.as_str())));
+                        continue;
+                    }
+                }
                 if delivery.command().command == "comp.callers" && !delivery.command().is_topic_delivery() {
                     let protected = delivery.protected_recipient();
                     queue_reply(&reply_sender, &reply_timeouts,

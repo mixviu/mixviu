@@ -2,6 +2,8 @@
 //! The test owns noded with Drop and PDEATHSIG. A separate TempDir owner
 //! survives test cancellation and removes the directory on pipe EOF.
 #![allow(dead_code)]
+#[path = "account.rs"]
+mod account;
 #[path = "handshake.rs"]
 mod handshake;
 pub use handshake::read_ready;
@@ -98,6 +100,7 @@ impl OwnedBus {
             .env("MIX_ETC", self.root.join("etc"))
             .env("MIX_VAR", self.root.join("var"))
             .env("MIX_RUN", self.root.join("run"))
+            .env("MIX_BROKER_ACCOUNT", account::broker_account())
             .env("MIX_NODE_CONFIG", self.root.join("etc/node.conf.mix"))
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
@@ -233,7 +236,7 @@ fn owner_process() {
     let conf = root.path().join("etc/node.conf.mix");
     fs::write(&conf, serde_json::json!({
         "node":"headless-test", "mesh":"headless-test.invalid", "wg_ip":"127.0.0.1",
-        "noded":{"port":0,"admission":"off","unix_socket":root.path().join("run/noded/bus.sock")}
+        "noded":{"port":0,"admission":"off","account":account::broker_account(),"unix_socket":root.path().join("run/noded/bus.sock")}
     }).to_string()).unwrap();
     let mesh = root.path().join("etc/mesh.conf.mix");
     fs::write(&mesh, r#"{"node_name":"headless-test","peers":[]}"#).unwrap();

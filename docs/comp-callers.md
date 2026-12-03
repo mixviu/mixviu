@@ -81,7 +81,7 @@ on its own 30 Hz clock. A quiet output produces repeats without rendering or
 reading pixels; motion wakeups exist only while a run is active.
 
 `comp.callers` is a read-only Bus command with no required arguments, roles or
-grants. Step 1 observes calls and refuses none on identity grounds. Existing
+grants. Capture admission is enforced; other classes remain observed. Existing
 argument validation and capacity limits still apply.
 
 The recipient prefers the existing verified Unix native-session profile. One
@@ -324,3 +324,35 @@ Human pointer movement cancels pointer and window geometry runs, including
 combined geometry/visual runs. Visual-only runs continue when the human pointer
 moves. Explicit hide holds the last presented visual sample for a later show;
 placement after expiry first persists the run's endpoints.
+
+## Capture admission
+
+`comp.capture.frame` and `comp.record.start|marker|stop` require a protected
+recipient and a broker-verified LocalUnix or SessionBound principal with the
+same uid as viud. Missing principals and TCP recipients return
+`caller_unverified`; other uids (including root) return `caller_uid`. A TCP
+fallback disables all capture and logs an error. Connection options remain
+unchanged. `comp.record.status` and `comp.callers` remain Read.
+
+Only `LocalUnix` and `SessionBound` assurances qualify. The bus enum currently
+contains just those two; foreign wire assurances are rejected by decoding,
+and the admission predicate explicitly refuses any future assurance variant.
+Viud uses its effective uid: when it runs as root, only uid 0 can capture;
+the session user's taskbar is refused. Broker Unix credentials come from the
+kernel peer credentials; normal viud sessions use identical real/effective uids.
+
+`mode: observe` describes the general caller inventory; it does not override
+the Capture class's separate `capture_admission: enforce` policy.
+
+There is no `comp.execute` dispatcher or unqualified capture alias. The
+classifier accepts the literal Capture command names only; execute envelopes
+and unqualified action ids return `UNKNOWN_COMMAND` without capture work.
+
+`comp.callers` reports `capture_admission: enforce` and `capture_refusals`
+counts for both refusal reasons. Each Capture call logs uid, pid, command
+and verdict, without payloads or paths. Screenshot requests while locked
+return `locked`; recording retains its existing black frames.
+
+This blocks unverified and cross-uid capture. It does not separate the taskbar
+from other same-uid processes until step 2 defines roles and grants. Window,
+output, thumbnail and recording paths use the same rule.

@@ -36,6 +36,207 @@ use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
 
 #[test]
+fn capture_admission_native_and_tcp() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-admission");
+    let mut process = process::spawn(1, None, "capture-admission", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut p);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_admission"], "enforce");
+    assert_eq!(audit["protected_recipient"], true);
+    // comp has no action-id dispatcher. Pin both transports so a future
+    // comp.execute implementation cannot silently bypass Capture admission.
+    for id in [
+        "capture.frame",
+        "record.start",
+        "record.marker",
+        "record.stop",
+    ] {
+        let args = json!({"id":id,"args":{"path":process.root.join("execute-denied.png")}});
+        let native = bus.call_rc("comp.execute", args.clone(), 10);
+        assert_eq!(native["error_code"], "UNKNOWN_COMMAND");
+        let tcp = bus.tcp_request("comp.execute", args);
+        assert_eq!(tcp["rc"], 10);
+        let body: Value = serde_json::from_str(tcp["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error_code"], "UNKNOWN_COMMAND");
+    }
+    assert!(!process.root.join("execute-denied.png").exists());
+    for (name, target_args) in [
+        ("output", json!({"output":"headless-0"})),
+        ("window", json!({"window":target(&row)})),
+    ] {
+        let path = process.root.join(format!("{name}.png"));
+        let mut args = target_args;
+        args["path"] = json!(path);
+        bus.call("comp.capture.frame", args);
+        assert!(fs::metadata(path).unwrap().len() > 0);
+    }
+    let path = process.root.join("native.vfl");
+    let start = bus.call(
+        "comp.record.start",
+        json!({"request_id":"native", "path":path,
+        "target":{"output":"headless-0"},"max_seconds":10}),
+    );
+    let session = start["session"].clone();
+    // Every negative command has valid arguments: removing admission must
+    // reach capture/recording, rather than merely fail argument validation.
+    let denied_frame = process.root.join("denied.png");
+    let denied_record = process.root.join("denied.vfl");
+    for (command, args) in [
+        (
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":denied_frame}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
+        ("comp.record.stop", json!({"session":session})),
+        (
+            "comp.record.start",
+            json!({"request_id":"denied","path":denied_record,
+            "target":{"output":"headless-0"},"max_seconds":10}),
+        ),
+    ] {
+        let reply = bus.tcp_request(command, args);
+        assert_eq!(reply["rc"], 10, "{command}: {reply}");
+        let body: Value = serde_json::from_str(reply["body"].as_str().unwrap()).unwrap();
+        assert_eq!(body["error"], "caller_unverified", "{command}: {body}");
+    }
+    assert!(!denied_frame.exists());
+    assert!(!denied_record.exists());
+    let reply = bus.tcp_request("comp.info", json!({}));
+    assert_eq!(reply["rc"], 0);
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+    assert_eq!(audit["capture_refusals"]["caller_uid"], 0);
+    bus.call(
+        "comp.record.marker",
+        json!({"session":session,"label":"native"}),
+    );
+    bus.call("comp.record.stop", json!({"session":session}));
+    assert!(fs::metadata(path).unwrap().len() > 0);
+    // Inspect tracing through the native debug lane, independent of whether
+    // the worker's normal sink is journald or stderr.
+    bus.call("comp.debug.set", json!({"level":"debug"}));
+    let audit_path = process.root.join("audit-denied.png");
+    let denied = bus.tcp_request("comp.capture.frame", json!({"path":audit_path}));
+    assert_eq!(denied["rc"], 10);
+    assert!(!audit_path.exists());
+    let _lock = p.lock_session();
+    let locked_path = process.root.join("locked.png");
+    let refusal = bus.call_rc("comp.capture.frame", json!({"path":locked_path}), 10);
+    assert_eq!(refusal["error"], "locked");
+    assert!(!locked_path.exists());
+    let log = bus.call("comp.debug.recent", json!({"limit":1000}));
+    let audit: Vec<_> = log["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["message"] == "capture admission")
+        .collect();
+    assert_eq!(audit.len(), 2, "{log}");
+    for event in &audit {
+        assert_eq!(event["target"], "viud::comp::capture");
+        let fields = event["fields"].as_object().unwrap();
+        assert_eq!(fields.len(), 4);
+        for field in ["uid", "pid", "command", "verdict"] {
+            assert!(fields.contains_key(field), "{log}");
+        }
+        assert_eq!(fields["command"], "comp.capture.frame");
+    }
+    assert_eq!(audit[0]["fields"]["verdict"], "caller_unverified");
+    assert_eq!(audit[1]["fields"]["verdict"], "admit");
+    bus.call("comp.debug.set", json!({"on":false}));
+}
+
+#[test]
+fn capture_admission_tcp_recipient_fails_closed_for_native_callers() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("capture-tcp-recipient");
+    // No native endpoint is configured in this compositor's placed run root.
+    // Its existing allow_unverified_tcp_fallback policy must remain unchanged.
+    let mut process = process::spawn(1, None, "capture-tcp-recipient", Some(&bus._owner.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["protected_recipient"], false);
+    let path = process.root.join("unprotected.png");
+    let record_path = process.root.join("unprotected.vfl");
+    let session = "00000000-0000-4000-8000-000000000001";
+    for (command, args) in [
+        ("comp.capture.frame", json!({"path":path})),
+        (
+            "comp.record.start",
+            json!({"path":record_path,"request_id":"denied","target":{"output":"headless-0"},"max_seconds":10}),
+        ),
+        (
+            "comp.record.marker",
+            json!({"session":session,"label":"denied"}),
+        ),
+        ("comp.record.stop", json!({"session":session})),
+    ] {
+        // These arguments must remain valid independently of admission.
+        assert!(comp_model::request::classify(command, &args, false).is_ok());
+        let refusal = bus.call_rc(command, args, 10);
+        assert_eq!(
+            refusal["error"], "caller_unverified",
+            "{command}: {refusal}"
+        );
+    }
+    assert!(!path.exists());
+    assert!(!record_path.exists());
+    bus.call("comp.info", json!({}));
+    let audit = bus.call("comp.callers", json!({}));
+    assert_eq!(audit["capture_refusals"]["caller_unverified"], 4);
+}
+
+#[test]
+fn capture_admission_record_started_while_locked_is_black() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("admission-locked-record");
+    let mut process = process::spawn(1, None, "admission-locked-record", Some(&bus.url));
+    let mut p = Pattern::new(connect(&mut process));
+    p.wait_callback(0);
+    bus.ready();
+    let _lock = p.lock_session();
+    let path = process.root.join("locked.vfl");
+    let start = bus.call("comp.record.start", json!({"request_id":"locked","path":path,"target":{"output":"headless-0"},"max_seconds":10}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = bus.call("comp.record.status", json!({"session":start["session"]}));
+        if status["frames"].as_u64().unwrap() >= 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "locked recording did not advance: {status}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    bus.call("comp.record.stop", json!({"session":start["session"]}));
+    let mut frames = 0;
+    vfl_visit(&path, |pixels| {
+        assert!(
+            pixels.chunks_exact(4).all(|p| p == [0, 0, 0, 255]),
+            "locked recording leaked pixels"
+        );
+        frames += 1;
+    });
+    assert!(frames >= 2);
+}
+
+#[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
     if !process::record_available() {
         return;
@@ -222,6 +423,33 @@ struct Bus {
     url: String,
 }
 impl Bus {
+    fn tcp_request(&self, command: &str, args: Value) -> Value {
+        // Mix's normal native discovery deliberately prefers Unix even when
+        // MIX_NODED_URL is TCP. Use the existing explicit transport API here;
+        // no admission switch or alternate wire implementation is involved.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = bus::native_client::NodedClient::connect_anonymous(&self._owner.url)
+                    .await
+                    .unwrap();
+                let (rc, body, _) = client
+                    .call_with_headers_raw_within(
+                        "comp-headless",
+                        command,
+                        &Default::default(),
+                        &args.to_string(),
+                        Duration::from_secs(10),
+                    )
+                    .await
+                    .unwrap();
+                client.close().await;
+                json!({"rc":rc,"body":body})
+            })
+    }
+
     fn window_for(&self, name: &str, patterns: &mut [&mut Pattern]) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -263,7 +491,7 @@ impl Bus {
         Self {
             _capture: capture,
             root: owner.root.clone(),
-            url: owner.url.clone(),
+            url: format!("unix://{}", owner.root.join("run/noded/bus.sock").display()),
             _owner: owner,
         }
     }

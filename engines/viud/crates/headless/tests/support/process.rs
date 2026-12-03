@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
+#[path = "account.rs"]
+mod account;
+
 use std::{
     fs,
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
@@ -385,6 +388,12 @@ fn spawn_options(options: Options<'_>) -> Process {
         command.env_remove(paths::env::test::TEST_PRE_DRAIN_FRAME);
     }
     command
+        .env_remove("MIX_BUS_SOCKET")
+        .env_remove("MIX_NODE_CONFIG");
+    if let Some(socket) = bus.and_then(|url| url.strip_prefix("unix://")) {
+        command.env("MIX_BUS_SOCKET", socket);
+    }
+    command
         .args([
             "--socket",
             "wayland-headless-test",
@@ -401,6 +410,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         .env("MIX_VAR", root.join("var"))
         .env("MIX_RUN", root.join("run"))
         .env("MIX_NODED_URL", bus.unwrap_or("ws://127.0.0.1:1"))
+        .env("MIX_BROKER_ACCOUNT", account::broker_account())
         .env("MIX_VIUD_HEADLESS_REFRESH_HZ", if label == "record-privacy-cursor-epoch" { "30" } else { refresh })
         .env("MIX_TEST_VIUD_AGENT_SEAT_ALLOW", if agent { format!("viu,testkit-input-probe,testkit-ssd-client,testkit-dnd-source,ced-headless-probe,{}", std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy()) } else { String::new() })
         .env("MIX_VIUD_FRAME_TRACE", if trace { "1" } else { "0" })
@@ -413,6 +423,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         // Deliberately request XWayland: --headless must keep it off.
         .env("MIX_VIUD_XWAYLAND", "1")
         .env_remove("NOTIFY_SOCKET")
+        .env_remove("RUST_LOG")
         .env_remove("MIX_VT")
         .stdout(Stdio::from(stderr.try_clone().unwrap()))
         .stderr(stderr);
