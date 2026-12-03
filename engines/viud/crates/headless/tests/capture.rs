@@ -233,7 +233,10 @@ fn pinned_window_survives_workspace_switch() {
     let row = bus.window_for("pin-a", &mut [&mut a]);
     a.solid_buffer(0xffff0000);
     a.commit(true);
-    bus.call("comp.window.place", place_args(&row, json!({"x":100,"y":100})));
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"x":100,"y":100})),
+    );
     let before = bus.call("comp.windows.list", json!({"app_id":"pin-a"}))["windows"][0].clone();
     bus.call(
         "comp.window.on_all_workspaces",
@@ -245,7 +248,10 @@ fn pinned_window_survives_workspace_switch() {
     let other = bus.window_for("pin-b", &mut [&mut a, &mut b]);
     b.solid_buffer(0xff0000ff);
     b.commit(true);
-    bus.call("comp.window.place", place_args(&other, json!({"x":100,"y":100})));
+    bus.call(
+        "comp.window.place",
+        place_args(&other, json!({"x":100,"y":100})),
+    );
     bus.call("comp.workspace.switch", json!({"index":1}));
     bus.call("comp.window.focus", place_args(&row, json!({"raise":true})));
     bus.call("comp.workspace.switch", json!({"index":2}));
@@ -258,7 +264,11 @@ fn pinned_window_survives_workspace_switch() {
     b.pump();
     let (width, _, pixels) = ppm(&bus, &process, "pin-over-arrival", None);
     let at = (120 * width + 120) * 3;
-    assert_eq!(&pixels[at..at + 3], &[255, 0, 0], "pinned pixels above arriving window");
+    assert_eq!(
+        &pixels[at..at + 3],
+        &[255, 0, 0],
+        "pinned pixels above arriving window"
+    );
     for key in ["x", "y", "width", "height"] {
         assert_eq!(pinned[key], before[key], "{key}");
     }
