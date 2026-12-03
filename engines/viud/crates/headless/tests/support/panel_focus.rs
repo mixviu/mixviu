@@ -232,14 +232,23 @@ fn corner_handoff_is_one_shot_and_obeys_input_and_claim_fences() {
     control.recv(&mut ack).unwrap();
     reporter.call(&bus, "comp.panel.focus", args(true), 10);
     // Restore ordinary serial ordering after the deliberately shifted barrier.
-    bus.call("comp.window.focus", place_args(&row, json!({"raise":false})));
+    bus.call(
+        "comp.window.focus",
+        place_args(&row, json!({"raise":false})),
+    );
     hover_panel(&bus, true);
     reporter.call(&bus, "comp.panel.focus", args(true), 0);
-    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"press"}));
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"press"}),
+    );
     owner.pump();
     let (popup_surface, popup) = owner.layer_popup_grabbed(&role, true);
     owner.pump();
-    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"release"}));
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"release"}),
+    );
     click("right");
     reporter.call(&bus, "comp.panel.focus", args(true), 10);
     popup.destroy();
