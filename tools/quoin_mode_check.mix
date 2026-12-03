@@ -15,8 +15,30 @@ checked(["cargo","build","--locked","-p","mixd","-p","noded","-p","viu"])
 checked(["cargo","build","--locked","-p","mix"])
 checked(["cargo","build","--release","--locked","-p","viud","--no-default-features","--features","backend-native,test-support"])
 $vars={"MIX_TEST_MIX_EXE":realpath("target/debug/mix"),"MIX_TEST_VIU_EXE":realpath("target/debug/viu"),"MIX_TEST_VIUD_EXE":realpath("target/release/viud"),"MIX_TEST_NODED_EXE":realpath("target/debug/noded")}
-checked(["cargo","test","--locked","-p","viud","-p","headless","--features","viud/test-support,headless/compositor-fixtures","--test","capture","panel_modes_persist","--","--nocapture","--test-threads=1"],$vars)
+$live=["cargo","test","--locked","-p","viud","-p","headless","--features","viud/test-support,headless/compositor-fixtures","--test","capture","panel_modes_persist","--","--nocapture","--test-threads=1"]
+if contains(args(),"--negative") then
+  $path="engines/viu/src/runtime/mode.rs"
+  $source=read_file($path)
+  $needle="Ok(request) => order::submit(client, &request).await,"
+  if not contains($source,$needle) then raise("NEGATIVE","write path moved") end
+  try
+    write_file($path,replace($source,$needle,'Ok(_request) => (0, json!({"skipped":true})), '))
+    checked(["cargo","build","--locked","-p","viu"])
+    $negative=run_argv($live,{timeout:300,max_output:4000000,env:$vars})
+    print($negative.stdout..$negative.stderr)
+    print("NEGATIVE_CHILD_RC="..to_string($negative.exit_code))
+    if $negative.exit_code!=101 or not contains($negative.stdout,"mode adoption deadline bottom pinned") then raise("NEGATIVE","restart oracle did not fail as expected") end
+  finally
+    write_file($path,$source)
+    checked(["cargo","build","--locked","-p","viu"])
+  end
+  exit(0)
+end
+checked($live,$vars)
 if contains(args(),"--live-only") then exit(0) end
 checked(["cargo","clippy","--locked","-p","viu","-p","headless","--all-targets"])
 checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--all-targets"],$vars)
 checked(["cargo","test","--locked","-p","viud","-p","headless","--features","viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)
+for $test in ["scenes_test.mix","scene_editor_test.mix","panel_idle_test.mix","panel_snapshot_test.mix"]
+  checked(["target/debug/mix","engines/viud/tests/"..$test],$vars)
+end

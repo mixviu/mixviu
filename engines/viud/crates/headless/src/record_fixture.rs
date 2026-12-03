@@ -33,7 +33,13 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
             "bottom" => (-3.0, 3.0),
             _ => (3.0, 3.0),
         };
-        corners.sample(&output.name(), (f64::from(size.w), f64::from(size.h)), point, outward, false);
+        corners.sample(
+            &output.name(),
+            (f64::from(size.w), f64::from(size.h)),
+            point,
+            outward,
+            false,
+        );
         assert!(corners.press(0x110, vec![], false));
         assert!(corners.release(0x110));
     }
