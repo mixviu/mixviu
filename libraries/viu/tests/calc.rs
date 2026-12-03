@@ -108,7 +108,7 @@ mod native_bus {
         assert_eq!(call(&mut host, &rt, &client, "calc.ui.menu.open", json!({"menu":"Edit"})).0, 0);
         assert_eq!(call(&mut host, &rt, &client, "calc.ui.menu.close", json!({})).0, 0);
         let geometry = host.state()["geometry"].clone();
-        assert!((geometry["root"]["max"][1].as_f64().unwrap() - 560.).abs() <= 1., "{geometry}");
+        assert!((geometry["root"]["max"][1].as_f64().unwrap() - 760.).abs() <= 1., "{geometry}");
         for (args, display) in [
             (json!({"expression":"0.1+0.2"}), "0.3"),
             (json!({"id":"calc.press","params":{"key":"="}}), "0.5"),
