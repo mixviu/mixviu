@@ -203,6 +203,18 @@ impl<R: Read + Seek> Reader<R> {
         self.next = self.first;
         self.cluster_end = 0;
     }
+    /// Validate a video cue, then include every packet in its Cluster (audio
+    /// may precede the keyframe). The caller handles codec preroll.
+    pub fn seek_cluster(&mut self, timestamp: u64) -> Result<Option<u64>> {
+        let Some(time) = self.seek(timestamp)? else { return Ok(None); };
+        let meta = self.metadata()?;
+        let video = meta.tracks.iter().find(|t| t.kind == 1).unwrap().number;
+        let cue = meta.cues.iter().rfind(|c| c.track == video && c.timestamp == time).unwrap();
+        let pos = self.segment.checked_add(cue.cluster_position).ok_or(Error::SizeOverflow)?;
+        self.next = pos;
+        self.cluster_end = 0;
+        Ok(Some(time))
+    }
     pub fn next_packet(&mut self) -> Result<Option<OwnedPacket>> {
         while self.next < self.end {
             self.source.seek(SeekFrom::Start(self.next))?;

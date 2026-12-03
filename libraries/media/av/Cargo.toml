@@ -1,0 +1,15 @@
+[package]
+name = "media-av"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+media-webm = { path = "../webm" }
+media-av1 = { path = "../av1", features = ["asm"] }
+media-opus = { path = "../opus" }
+
+[lints]
+workspace = true
