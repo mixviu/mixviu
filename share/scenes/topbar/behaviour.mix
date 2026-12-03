@@ -65,18 +65,24 @@ $NOTICE_S = 30
 $state = {ready: false, clock_armed: false, ticking: false, icons: {}, themed: {}, armed: nil, armed_at: 0,
   notice: {}}
 
--- This desk's identity, written into its root by desk_identity.mix: DESK=name,
--- VT=number. Read here, never inferred from the hostname or the foreground VT.
+-- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
+-- DESK=name and VT=number. Never infer it from hostname or foreground VT.
 fn identity()
   $out = {desk: "unknown", vt: "?"}
+  $path = env("DESK_IDENTITY", mix_path("etc", "desk.env", {tier: "system"}))
+  if not is_file($path) then
+    eprint("topbar identity: not configured (" .. $path .. ")")
+    return $out
+  end
   try
-    for $line in read_lines(env("DESK_IDENTITY", mix_path("etc", "desk.env", {tier: "system"})))
+    for $line in read_lines($path)
       $kv = split_once($line, "=")
       if $kv != nil and $kv[0] == "DESK" then $out.desk = $kv[1] end
       if $kv != nil and $kv[0] == "VT" then $out.vt = $kv[1] end
     end
   catch $message
-    eprint("topbar identity: " .. to_string($message))
+    eprint("topbar identity: unavailable (" .. $path .. ")")
+    return {desk: "unknown", vt: "?"}
   end
   return $out
 end
@@ -188,6 +194,9 @@ fn power_live()
 end
 
 fn power($key)
+  if not $models.topbar_power_enabled($IDENTITY.desk) then
+    return $r.failure("identity_unconfigured", "Desk identity isn't configured ($MIX_ETC/desk.env)")
+  end
   $now = monotonic()
   if armed_left($key) == 0 then
     $state.armed = $key

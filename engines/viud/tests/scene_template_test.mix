@@ -10,6 +10,62 @@ $record = contains(args(), "--record")
 fn check($ok, $message)
   if not $ok then raise("SCENE_TEMPLATE_TEST", $message) end
 end
+-- Real identity reader and power handler, with the hostd boundary recorded.
+$tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
+try
+  $source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
+  $identity = "fn identity()" .. before(after($source, "fn identity()"), "-- Misses are cached")
+  $handler = "fn power($key)" .. before(after($source, "fn power($key)"), "on apps\n")
+  $guard = before(after($handler, "fn power($key)\n"), "  $now = monotonic()")
+  check(contains($guard, "identity_unconfigured"), "guard fixture matches")
+  $prefix = "$models=require(" .. json_encode($root .. "/share/scenes/lib/models.mix") .. ")\n"
+  $prefix = $prefix .. "$r=require(" .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ")\n"
+  $prefix = $prefix .. '$calls={rows:[]}
+fn fake_hostd($command,$args,$timeout)
+  $calls.rows=concat($calls.rows,[{command:$command,args:$args}])
+  return {ok:false,status:"in_container",body:{status:"in_container"}}
+end
+$h={call:fn($c,$a,$t)=fake_hostd($c,$a,$t)}
+$POWER={restart:"desk.restart",poweroff:"desk.stop"}
+$state={armed:nil,notice:{}}
+fn armed_left($key) = 1
+fn push_model() end
+fn start_tick() end
+'
+  $cases = '
+for $key in ["restart","poweroff"]
+  $answer=power($key)
+end
+if env("POWER_CASE")=="missing" then
+  if length($calls.rows)!=0 then raise("POWER_TEST","unknown identity sent a Bus call") end
+  if not deep_eq($IDENTITY,{desk:"unknown",vt:"?"}) then raise("POWER_TEST","missing identity") end
+else
+  if length($calls.rows)!=2 or $calls.rows[0].args.desk!="deskx" or not deep_eq($IDENTITY,{desk:"deskx",vt:"3"}) then raise("POWER_TEST","configured identity") end
+  if $state.notice.restart.text!="in_container" or $state.notice.restart.sent or monotonic()-$state.notice.restart.at>1 then raise("POWER_TEST","refusal notice not recorded") end
+end
+$m=$models.topbar_power({label:"Restart",icon:"",desk:$IDENTITY.desk,vt:$IDENTITY.vt,left:0,sent:false,notice:$state.notice.restart.text ?? ""})
+if $m.enabled!=(env("POWER_CASE")!="missing") then raise("POWER_TEST","power model enabled") end
+if not $m.enabled and not contains($m.tip.title,"$MIX_ETC/desk.env") then raise("POWER_TEST","identity tooltip") end
+if $m.enabled and $m.label!="Power actions aren\'t available on this desk yet" then raise("POWER_TEST","container notice") end
+print("PASS topbar identity and power: "..env("POWER_CASE"))
+'
+  write_file($tmp_power .. "/desk.env", "DESK=deskx\nVT=3\n")
+  for $case in ["configured", "missing", "negative"]
+    $body = $case == "negative" ? replace($handler, $guard, "") : $handler
+    write_file($tmp_power .. "/probe.mix", $prefix .. $identity .. $body .. $cases)
+    $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp_power .. "/probe.mix"], {timeout:4,
+      env:{DESK_IDENTITY:$tmp_power .. ($case == "configured" ? "/desk.env" : "/absent"), POWER_CASE:$case == "configured" ? "configured" : "missing"}})
+    print($out.stdout .. $out.stderr)
+    if $case == "negative" then
+      print("TOPBAR_NEGATIVE_CHILD_RC=" .. to_string($out.exit_code))
+      check(not $out.ok and contains($out.stderr,"unknown identity sent a Bus call"), "guard removal must fail no-call assertion")
+    else
+      check($out.ok, "topbar power child: " .. $case)
+    end
+  end
+finally
+  remove_dir($tmp_power)
+end
 check(date_format(0, "%z") == "+0000", "UTC timezone was not applied")
 for each $name in ["launcher", "calendar", "notes", "network", "volume"]
   $directory = $root .. "/share/scenes/" .. $name
