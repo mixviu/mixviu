@@ -74,10 +74,14 @@ mod native_bus {
     fn calculator_actions_and_native_input_cross_the_real_broker() {
         let broker = test_broker::Broker::start();
         let clip = viu::native_bus::Endpoint::start(
-            "clipd".into(), broker.url.clone(),
-            vec![bus::CommandDescriptor::new("clipboard.set", &["data", "mime"], "Set", false),
-                 bus::CommandDescriptor::new("clipboard.get", &[], "Get", true)],
-            "clipd.quit".into(), Arc::new(|| {}),
+            "clipd".into(),
+            broker.url.clone(),
+            vec![
+                bus::CommandDescriptor::new("clipboard.set", &["data", "mime"], "Set", false),
+                bus::CommandDescriptor::new("clipboard.get", &[], "Get", true),
+            ],
+            "clipd.quit".into(),
+            Arc::new(|| {}),
         );
         let clipboard = Arc::new(std::sync::Mutex::new(String::from("12*3")));
         let text = clipboard.clone();
@@ -90,7 +94,10 @@ mod native_bus {
                     if request.command == "clipboard.set" {
                         *text.lock().unwrap() = body["data"].as_str().unwrap().into();
                     }
-                    let _ = request.reply.send((0, json!({"data":*text.lock().unwrap(),"encoding":"utf8","eof":true})));
+                    let _ = request.reply.send((
+                        0,
+                        json!({"data":*text.lock().unwrap(),"encoding":"utf8","eof":true}),
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -131,14 +138,36 @@ mod native_bus {
             }
         }
         assert_eq!(count, 7);
-        for id in ["calc.paste", "calc.copy", "calc.paste", "calc.backspace", "calc.entry", "calc.clear", "calc.mode", "calc.shortcuts"] {
-            assert_eq!(call(&mut host, &rt, &client, "calc.execute", json!({"id":id})).0, 0);
-            if id == "calc.copy" { assert_eq!(*clipboard.lock().unwrap(), "36"); }
+        for id in [
+            "calc.paste",
+            "calc.copy",
+            "calc.paste",
+            "calc.backspace",
+            "calc.entry",
+            "calc.clear",
+            "calc.mode",
+            "calc.shortcuts",
+        ] {
+            assert_eq!(
+                call(&mut host, &rt, &client, "calc.execute", json!({"id":id})).0,
+                0
+            );
+            if id == "calc.copy" {
+                assert_eq!(*clipboard.lock().unwrap(), "36");
+            }
         }
         host.owner_event("calc.help.close", json!({}));
-        settle(&mut host, |h| h.state()["model"]["values"]["shortcut-help"]["open"] == false);
+        settle(&mut host, |h| {
+            h.state()["model"]["values"]["shortcut-help"]["open"] == false
+        });
         *clipboard.lock().unwrap() = "1+".into();
-        let (rc, bad_paste) = call(&mut host, &rt, &client, "calc.execute", json!({"id":"calc.paste"}));
+        let (rc, bad_paste) = call(
+            &mut host,
+            &rt,
+            &client,
+            "calc.execute",
+            json!({"id":"calc.paste"}),
+        );
         assert_eq!(rc, 10);
         assert_eq!(bad_paste["error_code"], "INVALID_EXPRESSION");
         assert_eq!(
