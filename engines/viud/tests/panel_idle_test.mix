@@ -195,11 +195,7 @@ end
   -- Optional specimen path keeps historical before/after runs out of the
   -- checkout's behaviour file, even if the proof process is killed.
   $behaviour = read_file(args()[1] ?? ($root .. "/share/scenes/panel/behaviour.mix"))
-  -- Normalise the old unused parameter for historical specimens.
-  $behaviour=replace($behaviour,"fn queue_registry($live)","fn queue_registry()")
-  $behaviour=replace($behaviour,"queue_registry($a.new)","queue_registry()")
-  $behaviour=replace($behaviour,"queue_registry(nil)","queue_registry()")
-  $behaviour=replace($behaviour,"if gap($event) then\n      queue_registry()", "if gap($event) then\n      queue_registry() -- gap recovery")
+  $behaviour=replace_must($behaviour,"if gap($event) then\n      queue_registry()", "if gap($event) then\n      queue_registry() -- gap recovery")
   if $case == "legacy-clock" then
     -- The current evaluator requires the first shared-scope promotion at
     -- top level (#143 already repairs this in the shipped behaviour).
@@ -243,8 +239,7 @@ end
     -- The burst below supplies exactly two deliberate hints. A delayed ACP
     -- startup registration is independent work, not an idle/batching failure.
     -- Other cases retain real target arrival/departure coverage.
-    $behaviour=replace($behaviour,"      queue_registry()\n","      return\n")
-    $behaviour=replace($behaviour,"services_changed($a.new)","return")
+    $behaviour=replace_must($behaviour,"      queue_registry()\n","      return\n")
   elif $case == "legacy-clock" then
     -- Exercise the shipped registry handler unchanged, including real noded
     -- arrivals, departures and its capped trailing invalidation.

@@ -1327,7 +1327,7 @@ impl SceneView {
 
                         let colour=color(text(node,"color")).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
-                        let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width());
+                        let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
                             let cache=natural_size_key(node).with(("paint",if node.ports.get("wrap")==Some(&Value::Bool(true)){width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));
                         let paint_id=route.map_or_else(||key.clone(),|(list,_,_)|format!("{list}/{key}"));
                         let galley=self.painted.get(&paint_id,cache).unwrap_or_else(||{
@@ -3140,7 +3140,11 @@ fn rendered_number(
 ) -> Option<String> {
     node.ports.get("number").map(|spec| {
         // Use the stable, list-scoped identity, independent of the animation sample.
-        let identity = node.ports["__measure_identity"].as_u64().unwrap_or(0);
+        let identity = node
+            .ports
+            .get("__measure_identity")
+            .and_then(Value::as_u64)
+            .unwrap_or(node as *const Node as usize as u64);
         numbers.text(
             ui,
             &identity.to_string(),
@@ -4013,7 +4017,6 @@ impl PaintedGalleys {
                 })
                 .sum::<usize>();
         if bytes > PAINTED_BYTES {
-            self.admit = false;
             return;
         }
         while self.bytes + bytes > PAINTED_BYTES {
@@ -4039,6 +4042,52 @@ impl PaintedGalleys {
 #[cfg(test)]
 mod round7_tests {
     use super::*;
+    use std::sync::Arc;
+    #[test]
+    fn oversized_galley_does_not_block_later_admissions() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let small = ui.painter().layout_no_wrap(
+                "small".into(),
+                egui::FontId::default(),
+                Color32::WHITE,
+            );
+            let mut oversized = small.as_ref().clone();
+            // Exercise the capacity charge without laying out megabytes of text.
+            oversized.rows.reserve(PAINTED_BYTES / 256 + 1);
+            let mut cache = PaintedGalleys::default();
+            cache.begin();
+            cache.put(
+                "large".into(),
+                egui::Id::unique("large"),
+                Arc::new(oversized),
+            );
+            assert!(cache.entries.is_empty());
+            assert_eq!(cache.bytes, 0);
+            let key = egui::Id::unique("small");
+            cache.put("small".into(), key, small.clone());
+            assert!(Arc::ptr_eq(&cache.get("small", key).unwrap(), &small));
+            assert!(cache.bytes <= PAINTED_BYTES);
+        });
+        out.drop_without_applying_deltas();
+    }
+    #[test]
+    fn number_without_prepared_measurement_identity_renders() {
+        let mut view = SceneView::new("---\nscene: 1\nname: number\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"number\"}}\n```\n").unwrap();
+        let node = view.tree.nodes.get_mut("root").unwrap();
+        node.ports.shift_remove("__measure_identity");
+        node.ports
+            .insert("number".into(), json!({"from":42,"to":42}));
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert_eq!(
+                rendered_number(ui, node, &mut view.numbers).as_deref(),
+                Some("42")
+            );
+        });
+        output.textures_delta.clear();
+    }
+
     #[test]
     fn changing_100kb_text_retains_one_galley_for_500_frames_then_prunes() {
         let source = "---\nscene: 1\nname: retention\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"= $model.text\"}}\n```\n";

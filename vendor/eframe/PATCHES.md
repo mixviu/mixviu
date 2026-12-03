@@ -65,3 +65,16 @@ Guard: `cargo test -p toolkit --test window_menu_patch`; toolkit title-bar
 tests cover the producer and viewport isolation. Drop this bridge when egui
 supplies an equivalent viewport command. compd currently inherits smithay's
 no-op window-menu handler; the request has no effect there.
+
+## XKB group actions
+
+The shared native event integration consumes logical XKB group actions before
+egui-winit can fall back to their physical key (notably Alt+Space). It records
+a viewport-scoped `eframe.xkb-group-action` flag so toolkit can cancel its
+bare-Alt gesture. Paired releases are consumed even if Alt is released first;
+focus loss clears held keys. XKB keymaps, actions and modifier delivery remain
+unchanged. Both renderers use this path.
+
+Guard: toolkit's `window_menu_patch` and titlebar tests. Drop this patch when
+egui-winit preserves XKB action ownership without the physical-key fallback
+and exposes that ownership to toolkit's modifier-gesture handling.

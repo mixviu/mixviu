@@ -90,6 +90,20 @@ a different shell can use the same host. The volume specimen at
 [the scene-document reference](scene-documents.md) for the current grammar,
 loader contracts and limits.
 
+Clicks on an engaged hot corner control its panel:
+
+| Click | Action |
+|---|---|
+| Left, with any modifiers (including Shift) | Toggle Pin |
+| Right, with any modifiers (including Shift) | Toggle Dock |
+| Any other button | Nothing |
+
+Shift+left toggles Pin; it no longer docks. There is no corner menu.
+Corners map to panel edges: top-left → left, bottom-left → bottom,
+bottom-right → right, top-right → top. `corner.clicked.v2` is the single
+click authority; `corner.input` and legacy `corner.clicked` do not change
+panel modes.
+
 ## Principles
 
 Build useful application behaviour in Mix first, then measure representative

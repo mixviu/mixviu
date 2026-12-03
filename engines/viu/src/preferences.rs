@@ -95,6 +95,7 @@ impl Preferences {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn values(&self) -> [Option<PanelPreference>; 4] {
         std::array::from_fn(|index| self.records[index].as_ref().map(|record| record.preference))
     }

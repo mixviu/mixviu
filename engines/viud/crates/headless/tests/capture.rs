@@ -2,6 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
+#[path = "support/csd_corners.rs"]
+mod csd_corners;
 #[path = "support/fullscreen_security.rs"]
 mod fullscreen_security;
 #[path = "support/osd.rs"]
@@ -34,6 +36,53 @@ use std::{
 };
 use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
+
+#[test]
+fn floating_csd_is_clipped_and_maximized_content_is_square() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("csd-corners");
+    let mut process = process::spawn_size("csd-corners", &bus.url, "1600x900");
+    // No decoration object and an opaque buffer: the client cannot supply
+    // rounded alpha. Only viud's content clip can remove these pixels.
+    let mut client = Pattern::named(connect(&mut process), "headless-pattern", false);
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    let (w, _, pixels) = ppm(&bus, &process, "floating", None);
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
+        pixels[(y * w + x) * 3..][..3].try_into().unwrap()
+    };
+    assert_eq!(at(&pixels, x, y), [18, 20, 25]);
+    assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
+    client.allow_resize();
+    bus.call("comp.window.maximize", target(&row));
+    pump_patterns(&mut [&mut client]);
+    client.change_buffer();
+    let before = client.state.callbacks;
+    client.commit(true);
+    client.wait_callback(before);
+    let row = bus.window(&mut client);
+    assert_eq!(row["maximized"], true);
+    let (_, _, pixels) = ppm(&bus, &process, "maximized", None);
+    // Avoid the outermost filtered texel, but stay inside the corner band a
+    // rounded clip would remove. Every sample must carry the client colour.
+    for y in 1..4 {
+        for x in 1..4 {
+            assert!(
+                at(&pixels, x, y)
+                    .into_iter()
+                    .zip(rgb(0xffaa3377))
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
+                "maximised corner ({x},{y}): {:?}",
+                at(&pixels, x, y)
+            );
+        }
+    }
+}
 
 #[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
@@ -310,6 +359,37 @@ impl Bus {
 
 fn target(row: &Value) -> Value {
     json!({"id":row["id"],"generation":row["generation"]})
+}
+
+#[test]
+fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("pointer-draw-off");
+    let process = process::spawn(1, None, "pointer-draw-off", Some(&bus.url));
+    bus.ready();
+    let capture = |label: &str| {
+        let path = process.root.join(format!("{label}.ppm"));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":path,"format":"ppm","cursor":true}),
+        );
+        fs::read(path).unwrap()
+    };
+    let fresh = capture("fresh");
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("already-off"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(
+        capture("on"),
+        fresh,
+        "positive control: arrow must be drawn"
+    );
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(capture("on-again"), fresh);
 }
 
 fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
