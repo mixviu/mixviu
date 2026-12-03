@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! The `comp.*` catalogue: 54 commands in three families and 14 topics.
+//! The `comp.*` catalogue: 55 commands in three families and 14 topics.
 
 pub use crate::observation::{
     CORNER_CLICKED_TOPIC_SUFFIX, CORNER_CLICKED_V2_TOPIC_SUFFIX, CORNER_ENTERED_TOPIC_SUFFIX,
@@ -264,9 +264,9 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_54_commands_and_14_base_topics() {
+    fn the_surface_is_55_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 26);
-        assert_eq!(WINDOW_COMMANDS.len(), 23);
+        assert_eq!(WINDOW_COMMANDS.len(), 24);
         assert_eq!(INPUT_COMMANDS.len(), 5);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
         assert_eq!(commands.len(), 55, "no command is in two families");
