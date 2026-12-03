@@ -1661,7 +1661,7 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            if edge != "top" && !matches!(input, PanelInput::Reveal)
+            if edge != "top" && matches!(input, PanelInput::SetMode(_) | PanelInput::Pin | PanelInput::Release | PanelInput::Dock | PanelInput::Hide)
                 && shell_edge(edge).and_then(|e| shared.preferences.record(e)).is_none() {
                 return (10, json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}));
             }
