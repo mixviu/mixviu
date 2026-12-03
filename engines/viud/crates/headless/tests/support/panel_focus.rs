@@ -243,8 +243,13 @@ fn corner_handoff_is_one_shot_and_obeys_input_and_claim_fences() {
         json!({"seat":"human","button":"left","action":"press"}),
     );
     owner.pump();
+    let popup_enters = owner.state.keyboard_enters;
     let (popup_surface, popup) = owner.layer_popup_grabbed(&role, true);
     owner.pump();
+    assert!(
+        owner.state.keyboard_enters > popup_enters,
+        "popup never grabbed keyboard"
+    );
     bus.call(
         "comp.input.pointer.button",
         json!({"seat":"human","button":"left","action":"release"}),
