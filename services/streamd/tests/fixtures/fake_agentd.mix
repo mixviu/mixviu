@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- fake_agentd: the slice of agentd's Bus surface streamd uses, for tests.
+-- Run as --name agent. Sessions live in memory. A prompt answers at once
+-- and publishes the turn's stop (and logs it, for agent.session.read).
+-- agent.session.close answers at once and the agent ends a moment later,
+-- as agentd's does; fake.commit_on_close {session} makes that agent commit
+-- a file in its cwd after the close was asked for and before it ends.
+-- fake.kill {session} ends a session WITHOUT any topic, as a crash
+-- streamd never heard about would.
+$sessions = {}
+$by_id = {}
+$n = 0
+
+fn body()
+  if type($event.args) == "map" then return $event.args end
+  return {}
+end
+
+on agent.session.new
+  $a = body()
+  if type($a.id) == "string" and $by_id[$a.id] != nil then return reply(0, {session: $by_id[$a.id]}) end
+  $n = $n + 1
+  $s = "fake" .. to_string($n)
+  $sessions[$s] = {session: $s, cwd: $a.cwd, agent: $a.agent, status: "ready", turn: 0, events: [], commit_on_close: false}
+  if type($a.id) == "string" then $by_id[$a.id] = $s end
+  reply(0, {session: $s})
+end
+
+on agent.session.list
+  reply(0, {sessions: map(values($sessions), fn($x) = {session: $x.session, status: $x.status, cwd: $x.cwd})})
+end
+
+on agent.session.read
+  $a = body()
+  $s = $sessions[to_string($a.session)]
+  if $s == nil then return reply(14, {error_code: "UNKNOWN_SESSION", message: "no session"}) end
+  $since = $a.since ?? 0
+  reply(0, {session: {session: $s.session, status: $s.status}, events: filter($s.events, fn($e) = $e.seq > $since), more: false})
+end
+
+on agent.session.prompt
+  $a = body()
+  $s = $sessions[to_string($a.session)]
+  if $s == nil or $s.status == "ended" then return reply(14, {error_code: "UNKNOWN_SESSION", message: "no session"}) end
+  $turn = $s.turn + 1
+  $ev = {session: $s.session, seq: $turn, kind: "stop", turn: $turn, stop: "end_turn"}
+  $evs = $s.events
+  push($evs, $ev)
+  $sessions[$s.session].events = $evs
+  $sessions[$s.session].turn = $turn
+  reply(0, {session: $s.session, turn: $turn})
+  publish("agent.session.updated", json_encode($ev), {command: "agent.session.updated"})
+end
+
+on agent.session.close
+  $a = body()
+  $s = $sessions[to_string($a.session)]
+  if $s == nil then return reply(14, {error_code: "UNKNOWN_SESSION", message: "no session"}) end
+  $sessions[$s.session].status = "closing"
+  reply(0, {session: $s.session})
+  timer_once(0.5, $s.session)
+end
+
+on timer.tick
+  $id = $event.args.tag
+  $s = $sessions[$id]
+  if $s == nil or $s.status == "ended" or $s.stuck == true then return nil end
+  if $s.commit_on_close then
+    write_file(path_join($s.cwd, "late.txt"), "written after the close was asked for\n")
+    $added = run_argv_must(["git", "-C", $s.cwd, "add", "late.txt"])
+    $committed = run_argv_must(["git", "-C", $s.cwd, "-c", "user.name=Agent", "-c", "user.email=agent@example.invalid", "commit", "-q", "-m", "late"])
+  end
+  $sessions[$id].status = "ended"
+  publish("agent.session.ended", json_encode({session: $id, exit_code: 0}), {command: "agent.session.ended"})
+end
+
+on fake.stuck_on_close
+  $s = to_string(body().session)
+  if $sessions[$s] != nil then $sessions[$s].stuck = true end
+  reply(0, {})
+end
+
+-- End a stuck session now, as agentd would once its agent exits.
+on fake.end
+  $id = to_string(body().session)
+  if $sessions[$id] == nil then return reply(14, {}) end
+  $sessions[$id].status = "ended"
+  reply(0, {})
+  publish("agent.session.ended", json_encode({session: $id, exit_code: 0}), {command: "agent.session.ended"})
+end
+
+on fake.commit_on_close
+  $s = to_string(body().session)
+  if $sessions[$s] != nil then $sessions[$s].commit_on_close = true end
+  reply(0, {})
+end
+
+on fake.kill
+  $s = to_string(body().session)
+  if $sessions[$s] != nil then $sessions[$s].status = "ended" end
+  reply(0, {})
+end
