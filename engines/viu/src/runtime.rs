@@ -1226,15 +1226,20 @@ async fn worker_connected(
         let hold = mode::fixture(&state) && !state.lock().unwrap().mode_refresh;
         #[cfg(not(feature = "test-support"))]
         let hold = false;
-        if let Some(update) = consumer.pending().cloned().filter(|_| !hold) {
-            if let Ok(look) = appearance::build(update.snapshot()) {
+        let update = consumer.pending().cloned();
+        let snapshot = update.as_ref().map(|u| u.snapshot().clone()).or_else(|| {
+            let shared = state.lock().unwrap();
+            consumer.applied().filter(|s| consumer.is_confirmed() && (shared.mode_refresh || shared.settings_snapshot.as_ref() != Some(s))).cloned()
+        });
+        if let Some(snapshot) = snapshot.filter(|_| !hold) {
+            if let Ok(look) = appearance::build(&snapshot) {
                 use settings::view::View;
                 let preferences = crate::preferences::Preferences::prepare(
-                    &settings::view::Panels::of(&update.snapshot().values),
+                    &settings::view::Panels::of(&snapshot.values),
                 );
                 let mut shared = state.lock().unwrap();
                 if let Ok(preferences) = preferences {
-                    mode::adopted(&mut shared, update.snapshot());
+                    mode::adopted(&mut shared, &snapshot);
                     let protected: Vec<_> =
                         shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
                     let now = shared.started.elapsed();
@@ -1258,15 +1263,15 @@ async fn worker_connected(
                         }
                     }
                     shared.preferences = preferences;
-                    shared.settings_snapshot = Some(update.snapshot().clone());
+                    shared.settings_snapshot = Some(snapshot.clone());
                 }
                 shared.look = Some(Arc::new(look));
                 shared.look_revision += 1;
-                shared.panel_preferences = serde_json::to_value(&update.snapshot().values)
+                shared.panel_preferences = serde_json::to_value(&snapshot.values)
                     .expect("accepted preference values");
                 shared.observe_panels();
                 shared.wake();
-                consumer.acknowledge(&update);
+                if let Some(update) = update { consumer.acknowledge(&update); }
             }
         }
         let _ = mode::flush(&state, &client).await;

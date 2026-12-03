@@ -35,19 +35,11 @@ if contains(args(),"--negative") then
   end
   exit(0)
 end
-if not contains(args(),"--finish") then
 checked($live,$vars)
 checked(["mix",script_path(),"--negative"])
 checked(["cargo","clippy","--locked","-p","viu","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets"])
 checked(["cargo","test","--locked","-p","viu","-p","lib-viu","-p","settings","--features","viu/test-support","--all-targets"],$vars)
-end
-if contains(args(),"--finish") then
-  checked(["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","capture","loader_reads_a_new_incarnation_after_native_host_restart","--","--nocapture","--test-threads=1"],$vars)
-  checked(["cargo","test","--locked","-p","headless","--features","compositor-fixtures","--test","client_egl","--test","feedback","--test","fullscreen_geometry","--test","input","--test","leak","--test","presentation","--test","render_node","--test","seat","--test","sources","--test","thumbnail_clip","--","--test-threads=1"],$vars)
-  checked(["cargo","test","--locked","-p","viud","--no-default-features","--features","backend-native,test-support","--all-targets","--","--test-threads=1"],$vars)
-else
   checked(["cargo","test","--locked","-p","viud","-p","headless","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--all-targets","--","--test-threads=1"],$vars)
-end
 for $test in ["scenes_test.mix","scene_editor_test.mix","scene_editor_fixtures_test.mix","scene_template_test.mix","scenes_io_test.mix","scenes_boot_upgrade_test.mix","scenes_upgrade_retry_test.mix","scene_reconnect_test.mix","panel_idle_test.mix","panel_snapshot_test.mix"]
   checked(["target/debug/mix","engines/viud/tests/"..$test],$vars)
 end
