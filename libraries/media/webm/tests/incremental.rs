@@ -167,7 +167,8 @@ fn truncated_files_and_forged_cues_fail() {
 fn invalid_packet_tracks_and_lacing_are_rejected_on_pull() {
     for (offset, value) in [(0, 0x83), (3, 0x82)] {
         let mut bytes = fixture();
-        let block = bytes.windows(2).position(|b| b == [0xa3, 0x01]).unwrap();
+        let simple = [0xa3, 1, 0, 0, 0, 0, 0, 0, 6];
+        let block = bytes.windows(simple.len()).position(|b| b == simple).unwrap();
         bytes[block + 9 + offset] = value;
         let mut r = Reader::open(Cursor::new(bytes)).unwrap();
         assert!(r.next_packet().unwrap().is_some());
