@@ -38,7 +38,7 @@ pub(super) struct Pending {
 }
 
 pub(super) struct Flight {
-    revision: settings::Revision,
+    revision: Option<settings::Revision>,
     incarnation: String,
     pub deadline: Instant,
 }
@@ -99,7 +99,7 @@ pub(super) fn adopted(shared: &mut State, snapshot: &settings::Snapshot) {
     if shared
         .mode_flight
         .as_ref()
-        .is_some_and(|f| f.incarnation != snapshot.incarnation || snapshot.revision >= f.revision)
+        .is_some_and(|f| f.incarnation != snapshot.incarnation || f.revision.is_some_and(|r| snapshot.revision >= r))
     {
         shared.mode_flight = None;
     }
@@ -144,25 +144,26 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
     })();
     let mut failure = None;
     let (rc, reply) = match request {
-        Ok(request) => order::submit(client, &request).await,
+        Ok(request) => {
+            // UI input can arrive on another thread while settingsd replies.
+            state.lock().unwrap().mode_flight = Some(Flight {
+                revision: None,
+                incarnation: request.expected_incarnation.clone(),
+                deadline: Instant::now() + Duration::from_secs(3),
+            });
+            order::submit(client, &request).await
+        }
         Err(error) => (10, error),
     };
     if rc == 0 {
         let mut shared = state.lock().unwrap();
-        let incarnation = shared
-            .settings_snapshot
-            .as_ref()
-            .unwrap()
-            .incarnation
-            .clone();
-        shared.mode_flight = Some(Flight {
-            revision: serde_json::from_value(reply["revision"].clone()).expect("validated receipt"),
-            incarnation,
-            deadline: Instant::now() + Duration::from_secs(2),
-        });
+        let flight = shared.mode_flight.as_mut().expect("submitted flight");
+        flight.revision = Some(serde_json::from_value(reply["revision"].clone()).expect("validated receipt"));
+        flight.deadline = Instant::now() + Duration::from_secs(2);
         return None;
     }
     let mut shared = state.lock().unwrap();
+    shared.mode_flight = None;
     // A genuine refusal is never retried with a newer fence. Refresh first;
     // adoption restores managed panels even if their preferences are equal.
     shared.mode_writes.clear();
@@ -186,4 +187,32 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
         shared.wake();
     }
     failure
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ui_intent_during_apply_is_deferred_before_the_receipt() {
+    let broker = test_broker::Broker::start();
+    let (_settings, mut requests, settings_forward) = idle_bus::native(&broker, "settingsd").await;
+    let (client, _incoming, forward) = idle_bus::native(&broker, "shell").await;
+    let state = Arc::new(Mutex::new(State::new()));
+    {
+        let mut shared = state.lock().unwrap();
+        shared.settings_snapshot = Some(idle_bus::snapshot(1, "first"));
+        shared.input("example", "bottom", PanelInput::Pin);
+    }
+    let pending = state.clone();
+    let task = tokio::spawn(async move { flush(&pending, &client).await });
+    let request = tokio::time::timeout(Duration::from_secs(3), requests.recv()).await.unwrap().unwrap();
+    assert_eq!(request.command, "settings.apply");
+    {
+        let mut shared = state.lock().unwrap();
+        assert!(shared.mode_flight.as_ref().unwrap().revision.is_none());
+        shared.input("example", "bottom", PanelInput::Hide);
+        assert!(shared.mode_writes[0].deferred);
+    }
+    task.abort();
+    let _ = task.await;
+    forward.abort();
+    settings_forward.abort();
 }
