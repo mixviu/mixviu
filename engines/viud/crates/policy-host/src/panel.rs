@@ -51,8 +51,14 @@ pub type PanelCommand = (String, String, String, bool);
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     expire_corner_handoff(lp, Instant::now());
     // Consume before every early refusal, but only the bound reporter's acquire.
-    let handoff = if request.keyboard && request.acquire == Some(true)
-        && lp.inner.comp.panels.corner_handoff.as_ref()
+    let handoff = if request.keyboard
+        && request.acquire == Some(true)
+        && lp
+            .inner
+            .comp
+            .panels
+            .corner_handoff
+            .as_ref()
             .is_some_and(|h| h.reporter == request.sender)
     {
         lp.inner.comp.panels.corner_handoff.take()
@@ -499,19 +505,41 @@ fn service_panel_focus(lp: &mut Loop) {
 /// Only the existing reporter may move its own resolved, mapped layer's
 /// keyboard. This operation cannot adopt an identity or change panel modes.
 fn expire_corner_handoff(lp: &mut Loop, now: Instant) {
-    if lp.inner.comp.panels.corner_handoff.as_ref().is_some_and(|h| {
-        now >= h.expires || keyboard_guarded(lp)
-            || !client_alive(lp, &h.owner)
-            || !lp.inner.comp.panels.holders.get(&(h.output.clone(), h.corner.summoned_edge().into()))
-                .is_some_and(|p| !p.stalled && p.owner.as_ref() == Some(&h.owner)
-                    && p.reporter.as_ref() == Some(&h.reporter) && p.generation == h.generation
-                    && p.surface == h.surface)
-    }) {
+    if lp
+        .inner
+        .comp
+        .panels
+        .corner_handoff
+        .as_ref()
+        .is_some_and(|h| {
+            now >= h.expires
+                || keyboard_guarded(lp)
+                || !client_alive(lp, &h.owner)
+                || !lp
+                    .inner
+                    .comp
+                    .panels
+                    .holders
+                    .get(&(h.output.clone(), h.corner.summoned_edge().into()))
+                    .is_some_and(|p| {
+                        !p.stalled
+                            && p.owner.as_ref() == Some(&h.owner)
+                            && p.reporter.as_ref() == Some(&h.reporter)
+                            && p.generation == h.generation
+                            && p.surface == h.surface
+                    })
+        })
+    {
         lp.inner.comp.panels.corner_handoff = None;
     }
 }
 
-fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>, handoff: Option<world::comp::panels::CornerHandoff>) -> ControlReply {
+fn keyboard_request(
+    lp: &mut Loop,
+    request: &PanelRequest,
+    id: Option<SurfaceId>,
+    handoff: Option<world::comp::panels::CornerHandoff>,
+) -> ControlReply {
     if world::comp::session_lock::active(lp) && request.acquire != Some(false) {
         return ControlReply::Locked;
     }
@@ -567,11 +595,21 @@ fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>
             && h.surface == panel.surface
             && panel.owner.as_ref() == Some(&h.owner)
             && Instant::now() < h.expires
-            && lp.inner.comp.panels.latest_input.as_ref().is_some_and(|(_, s)| *s == h.serial)
+            && lp
+                .inner
+                .comp
+                .panels
+                .latest_input
+                .as_ref()
+                .is_some_and(|(_, s)| *s == h.serial)
         {
             use smithay::reexports::wayland_server::Resource as _;
             let generation = lp.inner.comp.registry.get(id).unwrap().generation();
-            lp.inner.comp.panels.input_authority.insert(id, (generation, h.serial));
+            lp.inner
+                .comp
+                .panels
+                .input_authority
+                .insert(id, (generation, h.serial));
             lp.inner.comp.panels.latest_input = Some((Some(surface.id()), h.serial));
         }
         if !world::comp::panels::input_is_current(

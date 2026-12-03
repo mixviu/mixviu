@@ -124,7 +124,9 @@ fn physical_input(
 
 #[test]
 fn corner_handoff_is_one_shot_and_obeys_input_and_claim_fences() {
-    if !inactive_fixture_available() { return; }
+    if !inactive_fixture_available() {
+        return;
+    }
     let bus = Bus::start("corner-handoff");
     let mut process = process::spawn_transitions("corner-handoff", &bus.url);
     let mut prior = Pattern::named(connect(&mut process), "focus-prior", false);
@@ -142,16 +144,35 @@ fn corner_handoff_is_one_shot_and_obeys_input_and_claim_fences() {
     control.recv(&mut ack).unwrap();
     let reporter = Reporter::named(&bus, "corner-handoff-owner");
     let other = Reporter::named(&bus, "corner-handoff-other");
-    let args = |acquire| json!({"output":"headless-0", "edge":"bottom",
-        "surface":"viu-panel-bottom", "acquire":acquire});
-    reporter.call(&bus, "comp.panel.mode", json!({"output":"headless-0", "edge":"bottom",
-        "surface":"viu-panel-bottom", "mode":"docked"}), 0);
+    let args = |acquire| {
+        json!({"output":"headless-0", "edge":"bottom",
+        "surface":"viu-panel-bottom", "acquire":acquire})
+    };
+    reporter.call(
+        &bus,
+        "comp.panel.mode",
+        json!({"output":"headless-0", "edge":"bottom",
+        "surface":"viu-panel-bottom", "mode":"docked"}),
+        0,
+    );
     let row = bus.window_for("focus-prior", &mut [&mut prior, &mut owner]);
-    bus.call("comp.window.focus", place_args(&row, json!({"raise":false})));
+    bus.call(
+        "comp.window.focus",
+        place_args(&row, json!({"raise":false})),
+    );
     let click = |button| {
-        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":600,"y":100}));
-        bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":0,"y":719}));
-        bus.call("comp.input.pointer.button", json!({"seat":"human","button":button,"action":"click"}));
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":600,"y":100}),
+        );
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":0,"y":719}),
+        );
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"human","button":button,"action":"click"}),
+        );
     };
     click("right");
     // Map a fresh role after the consumed click, without entering that layer.
@@ -166,13 +187,22 @@ fn corner_handoff_is_one_shot_and_obeys_input_and_claim_fences() {
     reporter.call(&bus, "comp.panel.focus", args(true), 10);
     bus.call("comp.input.key", json!({"seat":"human","key":"Escape"}));
     owner.pump();
-    assert!(owner.state.key_codes.contains(&1), "menu layer missed Escape");
+    assert!(
+        owner.state.key_codes.contains(&1),
+        "menu layer missed Escape"
+    );
     reporter.call(&bus, "comp.panel.focus", args(false), 0);
-    assert_eq!(bus.window_for("focus-prior", &mut [&mut prior, &mut owner])["focused"], true);
+    assert_eq!(
+        bus.window_for("focus-prior", &mut [&mut prior, &mut owner])["focused"],
+        true
+    );
     click("left");
     reporter.call(&bus, "comp.panel.focus", args(true), 10);
     click("right");
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":600,"y":100}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":600,"y":100}),
+    );
     reporter.call(&bus, "comp.panel.focus", args(true), 10);
     click("right");
     other.call(&bus, "comp.panel.focus", args(true), 10);

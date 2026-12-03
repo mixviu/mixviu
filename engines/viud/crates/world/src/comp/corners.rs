@@ -442,7 +442,12 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
             use smithay::wayland::input_method::InputMethodSeat as _;
             if !super::session_lock::active(lp)
                 && !super::latch::active(lp)
-                && lp.state.seat.seat.get_keyboard().is_some_and(|k| !k.is_grabbed())
+                && lp
+                    .state
+                    .seat
+                    .seat
+                    .get_keyboard()
+                    .is_some_and(|k| !k.is_grabbed())
                 && !lp.state.seat.seat.input_method().keyboard_grabbed()
                 && let Some(owner) = claim.2.clone()
             {
