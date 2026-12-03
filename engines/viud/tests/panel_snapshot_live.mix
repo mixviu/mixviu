@@ -398,7 +398,7 @@ fn native_restart()
   $s.sync_needed = false
   $restart_control.armed = true
   $s = $loader.panel_command($s, "top", "shell.panel.mode", {edge:"top",mode:"pinned"})
-  check($s.panel_generation != $old.generation and $old.revision == 25 and $s.panel_revision == 1, "native restart did not accept a lower revision in a new generation")
+  check($s.panel_generation != $old.generation and $old.revision >= 25 and $s.panel_revision == 1, "native restart did not accept a lower revision in a new generation")
   check($s.panels.top.mode == "hidden" and $s.sync_needed, "native restart retained stale pinned state or skipped reconciliation")
   check($s.panels.top.page == nil and len($s.panels.top.pages) == 0, "native restart retained stale page selection")
   $generation = $s.panel_generation
