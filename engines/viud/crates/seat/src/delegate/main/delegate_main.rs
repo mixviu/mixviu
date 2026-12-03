@@ -27,7 +27,9 @@ pub fn process_input_event<I: InputBackend>(_loop: &mut Loop, event: &InputEvent
             crate::keyboard::input::keyboard::input_received::<I>(event, _loop);
         }
         InputEvent::PointerMotionAbsolute { event, .. } => {
-            crate::pointer::input::motion::absolute::<I>(event, _loop)
+            _loop.inner.pointer_mut().device_motion = true;
+            crate::pointer::input::motion::absolute::<I>(event, _loop);
+            _loop.inner.pointer_mut().device_motion = false;
         }
         InputEvent::PointerButton { event, .. } => {
             crate::pointer::input::button::button::<I>(event, _loop);
@@ -37,7 +39,9 @@ pub fn process_input_event<I: InputBackend>(_loop: &mut Loop, event: &InputEvent
         }
 
         InputEvent::PointerMotion { event, .. } => {
+            _loop.inner.pointer_mut().device_motion = true;
             crate::pointer::input::motion::relative::<I>(event, _loop);
+            _loop.inner.pointer_mut().device_motion = false;
         }
 
         InputEvent::DeviceAdded { .. } => {}

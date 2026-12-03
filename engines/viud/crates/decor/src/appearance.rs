@@ -56,6 +56,9 @@ pub struct Look {
     pub window_style: ChromeStyle,
     /// `window.gaps`: the inner gap between tiles, in pixels.
     pub gaps: u32,
+    pub focus_follows_cursor: bool,
+    pub focus_delay_ms: u32,
+    pub click_raises: bool,
     chrome: Vec<ChromeTheme>,
 }
 
@@ -189,6 +192,9 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
         text_scale,
         window_style,
         gaps: profile.window.gaps,
+        focus_follows_cursor: profile.window.focus_follows_cursor,
+        focus_delay_ms: profile.window.focus_delay_ms,
+        click_raises: profile.window.click_raises,
         chrome,
     })
 }

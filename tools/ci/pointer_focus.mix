@@ -1,0 +1,19 @@
+-- Focused CBC checks. No review, PR gate or deployment.
+fn checked($argv)
+  $r=run_argv($argv,{timeout:3600,stdout:"inherit",stderr:"inherit"})
+  print({argv:$argv,child_rc:$r.exit_code})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+if args()[0]=="fmt" then
+  checked(["cargo","fmt","-p","settings","-p","decor","-p","world","-p","seat","-p","policy-host","-p","viud","-p","headless"])
+  print("FORMAT_DIFF_BEGIN")
+  print(run_argv_must(["git","diff"]))
+  print("FORMAT_DIFF_END")
+  checked(["git","checkout","-q","--","."])
+elif args()[0]=="test" then
+  checked(["cargo","build","--release","--locked","-p","mixd"])
+  checked(["cargo","test","--locked","-p","settings","-p","settingsd","--all-targets"])
+  checked(["cargo","test","--locked","-p","decor","-p","world","-p","seat","-p","policy-host","-p","viud","-p","headless","--all-targets","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures","--","--test-threads=1"])
+else
+  checked(["cargo","clippy","--locked","-p","settings","-p","settingsd","-p","decor","-p","world","-p","seat","-p","policy-host","-p","viud","-p","headless","--all-targets","--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures"])
+end

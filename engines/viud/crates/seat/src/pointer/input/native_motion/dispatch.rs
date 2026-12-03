@@ -37,6 +37,7 @@ pub fn dispatch(
         true
     });
 
+    crate::pointer::input::focus::motion(_loop, under.as_ref(), serial);
     let ui_target = under.as_ref().and_then(|h| h.ui_handle());
     // Server-side chrome under the pointer (decor), for hover and the
     // resize cursor once the motion has gone out.

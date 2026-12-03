@@ -1225,6 +1225,11 @@ impl CompEngine for Engine<'_> {
         }
     }
     fn native_chrome_theme(&mut self, look: &decor::appearance::Look) {
+        let pointer = self.lp.inner.pointer_mut();
+        pointer.focus_follows_cursor = look.focus_follows_cursor;
+        pointer.focus_delay_ms = look.focus_delay_ms;
+        pointer.click_raises = look.click_raises;
+        pointer.focus_generation = pointer.focus_generation.wrapping_add(1);
         world::comp::region::follow(&look.theme);
         if self.lp.inner.comp.set_tile_gap(look.gaps) {
             policy_host::control::refresh_usable(self.lp);

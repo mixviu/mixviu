@@ -53,7 +53,8 @@ pub(super) const KEYS: &[K] = &[
         &[Input],
     ),
     behaviour("window.edge_gravity"),
-    behaviour("window.focus_follows_cursor"),
+    k("window.focus_follows_cursor", Bool, D::Bool(true), &[Input]),
+    behaviour("window.click_raises"),
     k(
         "window.focus_delay_ms",
         Int {

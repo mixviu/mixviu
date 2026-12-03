@@ -21,6 +21,7 @@ pub struct Window {
     pub super_key: String,
     pub edge_gravity: bool,
     pub focus_follows_cursor: bool,
+    pub click_raises: bool,
     /// Used only while `focus_follows_cursor` (C2).
     pub focus_delay_ms: u32,
     pub cursor_follows_focus: bool,
@@ -81,6 +82,7 @@ impl View for Window {
             super_key: r.text("window.super_key"),
             edge_gravity: r.bool("window.edge_gravity"),
             focus_follows_cursor: r.bool("window.focus_follows_cursor"),
+            click_raises: r.bool("window.click_raises"),
             focus_delay_ms: r.uint("window.focus_delay_ms"),
             cursor_follows_focus: r.bool("window.cursor_follows_focus"),
             framing: View::read(r),

@@ -13,6 +13,8 @@ mod owned_bus;
 mod panel_snapshot;
 #[path = "support/pattern.rs"]
 mod pattern;
+#[path = "support/pointer_focus.rs"]
+mod pointer_focus;
 #[path = "support/process.rs"]
 mod process;
 #[path = "support/window_motion.rs"]

@@ -150,6 +150,18 @@ pub fn apply_focus(
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
 ) {
+    let raise =
+        _loop.inner.pointer().click_raises || matches!(hit, SurfaceHit::WindowChrome { .. });
+    apply_focus_with_raise(_loop, hit, keyboard, serial, raise);
+}
+
+pub fn apply_focus_with_raise(
+    _loop: &mut Loop,
+    hit: &SurfaceHit,
+    keyboard: &KeyboardHandle<Dispatch>,
+    serial: Serial,
+    raise: bool,
+) {
     // Pointer-only OSD input leaves the person's keyboard focus untouched.
     if let SurfaceHit::Layer { surface, .. } = hit
         && protocols::layershell::osd::marked(surface)
@@ -193,16 +205,18 @@ pub fn apply_focus(
         // the window and ends by taking the toplevel's surface for KEYBOARD
         // focus, which is a property of the window, not of where the click fell.
         SurfaceHit::Window { window, .. } | SurfaceHit::WindowChrome { window, .. } => {
-            if let Some(surface) = protocols::window::ident::surface(window) {
-                protocols::window::ident::allow_fullscreen_cover(&surface, true);
-            }
-            _loop
-                .inner
-                .space_state_mut()
-                .state
-                .raise_element(window, true);
-            if let Some(uuid) = window.uuid() {
-                _loop.inner.raise_drawable(uuid);
+            if raise {
+                if let Some(surface) = protocols::window::ident::surface(window) {
+                    protocols::window::ident::allow_fullscreen_cover(&surface, true);
+                }
+                _loop
+                    .inner
+                    .space_state_mut()
+                    .state
+                    .raise_element(window, true);
+                if let Some(uuid) = window.uuid() {
+                    _loop.inner.raise_drawable(uuid);
+                }
             }
 
             for w in _loop.inner.space_state().state.elements() {
@@ -212,13 +226,17 @@ pub fn apply_focus(
 
             // A fullscreen window must stay above its peers even when another
             // window (outside its bounds) is raised.
-            let fullscreen = _loop
-                .inner
-                .space_state()
-                .state
-                .elements()
-                .find(|w| w.is_fullscreen() && *w != window)
-                .cloned();
+            let fullscreen = raise
+                .then(|| {
+                    _loop
+                        .inner
+                        .space_state()
+                        .state
+                        .elements()
+                        .find(|w| w.is_fullscreen() && *w != window)
+                        .cloned()
+                })
+                .flatten();
             if let Some(fullscreen) = fullscreen {
                 _loop
                     .inner
