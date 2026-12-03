@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure control policy; the caller supplies the existing audio parser.
+fn actions()
+  $out=[]
+  for $id in ["state","devices","streams","set_volume","set_mute","set_default_output","test"]
+    $props={};$required=[]
+    if $id=="set_volume" then $props.volume={type:"number",minimum:0,maximum:150};$required=["volume"] end
+    if $id=="set_mute" then $props.mute={type:"boolean"};$required=["mute"] end
+    if contains(["set_volume","set_mute","set_default_output","test"],$id) then $props.output={type:"string",minLength:1,maxLength:256} end
+    if $id=="set_default_output" then $required=["output"] end
+    push($out,{id:$id,label:replace($id,"_"," "),enabled:true,class:if contains(["state","devices","streams"],$id) then "query" else "intent" end,
+      schema:{type:"object",additionalProperties:false,properties:$props,required:$required}})
+  end
+  return $out
+end
+fn check_action($id,$p)
+  $rows=filter(actions(),fn($a)=$a.id==$id)
+  if len($rows)!=1 or type($p)!="map" then raise("ARGUMENT","Unknown action or invalid parameters") end
+  $schema=$rows[0].schema
+  for $k in keys($p)
+    if not contains(keys($schema.properties),$k) then raise("ARGUMENT","Unknown parameter "..$k) end
+  end
+  for $k in $schema.required
+    if not contains(keys($p),$k) then raise("ARGUMENT","Missing "..$k) end
+  end
+  if $p.output!=nil and (type($p.output)!="string" or len($p.output)==0 or len($p.output)>256 or starts_with($p.output,"-")) then raise("ARGUMENT","Expected a stable output node name") end
+  if $id=="set_volume" and (type($p.volume)!="number" or $p.volume<0 or $p.volume>150) then raise("ARGUMENT","Volume must be 0..150") end
+  if $id=="set_mute" and type($p.mute)!="bool" then raise("ARGUMENT","Mute must be boolean") end
+end
+fn command($id,$p,$player,$file)
+  check_action($id,$p)
+  $output=$p.output ?? "@DEFAULT_SINK@"
+  if $id=="set_volume" then return ["pactl","set-sink-volume",$output,to_string(round($p.volume)).."%"] end
+  if $id=="set_mute" then return ["pactl","set-sink-mute",$output,if $p.mute then "1" else "0" end] end
+  if $id=="set_default_output" then return ["pactl","set-default-sink",$output] end
+  if $id=="test" then
+    if $player=="pw-play" then return if $p.output==nil then [$player,$file] else [$player,"--target",$p.output,$file] end end
+    return if $p.output==nil then [$player,$file] else [$player,"--device",$p.output,$file] end
+  end
+  return []
+end
+fn run_edge($argv,$runtime,$runner)
+  try
+    $r=$runner($argv,{timeout:8,env:{XDG_RUNTIME_DIR:$runtime}})
+    return {ok:$r.ok,message:if $r.ok then "" else trim($r.stderr ?? "") end}
+  catch $m
+    return {ok:false,message:to_string($m)}
+  end
+end
+-- No remembered numeric ids or last-applied flag: the live default confirms
+-- our write, absorbs its echo and notices a returning preferred device.
+fn preferred_command($snapshot,$values)
+  $want=$values["sound.preferred_output"]
+  if not $snapshot.ok or $want==nil or $want==$snapshot.default_sink then return [] end
+  if not any($snapshot.sinks,fn($d)=$d.name==$want) then return [] end
+  return command("set_default_output",{output:$want},nil,nil)
+end
+fn accept($headers,$record,$binding,$seen)
+  if ($headers.broker_service ?? "")!="settingsd" or ($headers.broker_origin ?? "")!="local" then return false end
+  if type($record)!="map" or not deep_eq($record.binding,$binding) or type($record.values)!="map" then return false end
+  $rev=to_number(to_string($record.revision ?? ""))
+  if $rev==nil or $record.incarnation==nil then return false end
+  return $seen==nil or $seen.incarnation!=$record.incarnation or $rev>to_number(to_string($seen.revision))
+end

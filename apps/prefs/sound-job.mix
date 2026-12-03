@@ -1,0 +1,16 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+on job.run
+  try
+    $message=""
+    if $event.args.id!="state" then
+      send "sound" "sound.execute" body=$event.args timeout=12
+      if $rc!=0 or not ($reply.ok ?? false) then $message=($reply ?? {}).message ?? to_string($result)
+      elif $event.args.id=="test" then $message="Test sound finished" end
+    end
+    send "sound" "sound.execute" body={id:"state",params:{}} timeout=15
+    reply(0,json_encode({state:if $rc==0 then $reply else {ok:false,reason:to_string($result)} end,message:$message}))
+  catch $m
+    reply(10,json_encode({state:{ok:false,reason:to_string($m)},message:to_string($m)}))
+  end
+end

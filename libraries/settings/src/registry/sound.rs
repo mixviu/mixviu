@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! §2.7 `sound.*`: PipeWire's devices and levels are live (its own state);
-//! only the amplify flags are settings.
-use super::{DefaultValue as D, Domain::*, KeyDef as K, Kind::*};
+//! preferences are stored separately from that live state.
+use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind::*};
 
 const PAGE: &str = "system/sound";
 
@@ -20,4 +20,8 @@ pub(super) const KEYS: &[K] = &[
     live("sound.input.mute", "bool"),
     K::new("sound.output.amplify", Bool, D::Bool(true)).on(PAGE, &[System]),
     K::new("sound.input.amplify", Bool, D::Bool(false)).on(PAGE, &[System]),
+    K::new("sound.preferred_output", Str(Grammar::DirName, 256), D::Null).on(PAGE, &[System]),
+    K::new("sound.test_enabled", Bool, D::Bool(true)).on(PAGE, &[System]),
+    K::new("sound.alerts_enabled", Bool, D::Bool(true)).on(PAGE, &[System]),
+    K::new("sound.test_sound", Enum(&["chime"]), D::Text("chime")).on(PAGE, &[System]),
 ];
