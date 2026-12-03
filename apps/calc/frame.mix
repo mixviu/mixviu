@@ -1,8 +1,0 @@
--- SPDX-License-Identifier: MIT OR Apache-2.0
--- Calc frame policy is separate from the toolbar edited by local-mode.
-$frame=require("../../libraries/viu/mix/gold-frame.mix")
-$actions=require("actions.mix")
-fn apply($model,$options)
-  $options.menus=$actions.menus()
-  return $frame.apply($model,$options)
-end

@@ -41,24 +41,6 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     .get(name)
     .copied()
 }
-fn accent_button_colours(
-    colours: &mut std::collections::BTreeMap<String, Color32>,
-    theme: &toolkit::Theme,
-) {
-    let mut seeds = design::seeds::seeds_of(theme.dictionary())
-        .unwrap_or_else(|| design::seeds::seeds_for(theme.context()));
-    seeds.accent = theme.accent();
-    let button =
-        design::derive::derive(&seeds, theme.mode(), theme.contrast(), &Default::default())
-            .accent_button;
-    for (role, value) in [
-        ("accent_button", button.base),
-        ("accent_button_text", button.on),
-    ] {
-        let [r, g, b, a] = value.to_srgba8();
-        colours.insert(role.into(), Color32::from_rgba_unmultiplied(r, g, b, a));
-    }
-}
 pub fn install(ctx: &egui::Context) {
     crate::fonts::install(ctx, 400, 600);
     crate::icons::install(ctx);
@@ -165,7 +147,6 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
             colours.insert(role.clone(), colour);
         }
     }
-    accent_button_colours(&mut colours, theme);
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -238,7 +219,6 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .keys()
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    accent_button_colours(&mut colours, &theme);
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),
