@@ -41,15 +41,12 @@ struct FocusOwner {
 
 fn focus_owner(ctx: &egui::Context) -> FocusOwner {
     let id = focus_id(ctx, "owner");
-    ctx.data(|d| d.get_temp::<FocusOwner>(id)).unwrap_or_default()
+    ctx.data(|d| d.get_temp::<FocusOwner>(id))
+        .unwrap_or_default()
 }
 
 pub(crate) fn frame_app_focus(ctx: &egui::Context) -> bool {
     focus_owner(ctx).app
-}
-
-pub(crate) fn native_menu_keys(ctx: &egui::Context) -> bool {
-    focus_owner(ctx).menu
 }
 
 fn filtered_key(event: &egui::Event) -> bool {
@@ -66,13 +63,14 @@ impl egui::Plugin for AppKeyFocus {
         let app = ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false);
         // Native window/menu input retains its existing ownership, including
         // activation after Alt+Space. A parked header focus is not an open menu.
-        let menu = app && (toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
-            || toolkit::menu::is_open(ctx)
-            || raw.events.iter().any(|e| {
-                matches!(e, egui::Event::Key {
+        let menu = app
+            && (toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
+                || toolkit::menu::is_open(ctx)
+                || raw.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key {
                 key: egui::Key::Space, modifiers, pressed: true, ..
             } if *modifiers == egui::Modifiers::ALT)
-            }));
+                }));
         let id = viewport_focus_id(raw.viewport_id, "events");
         let owner_id = viewport_focus_id(raw.viewport_id, "owner");
         ctx.data_mut(|d| {
@@ -126,9 +124,30 @@ pub(crate) fn scene_events(
         events.retain(|event| !app_key(event));
     }
     scene_owner_events(
-        &events, ctx.input(|i| i.modifiers), keyboard, text, typing,
+        &events,
+        ctx.input(|i| i.modifiers),
+        keyboard,
+        text,
+        typing,
         owner.app && !owner.menu,
     )
+}
+
+pub(crate) fn capture_scene_events(
+    ctx: &egui::Context,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+) -> Vec<(&'static str, Value)> {
+    let menu = focus_owner(ctx).menu;
+    let events = scene_events(ctx, keyboard, text, typing);
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            !(!menu && keyboard && matches!(event, egui::Event::Key { .. })
+                || text && matches!(event, egui::Event::Text(_)))
+        });
+    });
+    events
 }
 
 /// Only the reserved keys gain unconditional delivery from the declaration.
@@ -521,7 +540,11 @@ mod tests {
 
     fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key {
-            key, physical_key: None, pressed, repeat: false, modifiers,
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
         }
     }
 
@@ -531,26 +554,40 @@ mod tests {
         capture: bool,
     ) -> Vec<(&'static str, Value)> {
         let mut delivered = Vec::new();
-        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
-            if capture {
-                delivered.extend(scene_events(ui.ctx(), true, true, false));
-            }
-            toolkit::titlebar::show_with(
-                ui, "Focus", None, &toolkit::action::Registry::new(), &(),
-                &toolkit::Strings::new(""), &mut [],
-            );
-            if !capture {
-                delivered.extend(scene_events(ui.ctx(), true, true, false));
-            }
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if capture {
+                    delivered.extend(capture_scene_events(ui.ctx(), true, true, false));
+                }
+                toolkit::titlebar::show_with(
+                    ui,
+                    "Focus",
+                    None,
+                    &toolkit::action::Registry::new(),
+                    &(),
+                    &toolkit::Strings::new(""),
+                    &mut [],
+                );
+                if !capture {
+                    delivered.extend(scene_events(ui.ctx(), true, true, false));
+                }
+            },
+        )
+        .drop_without_applying_deltas();
         delivered
     }
 
     fn menu_context() -> egui::Context {
         let ctx = egui::Context::default();
-        toolkit::install(&ctx, &toolkit::Theme::embedded().framed(
-            design::Decorations::Client, design::CaptionSide::Right,
-        ));
+        toolkit::install(
+            &ctx,
+            &toolkit::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Right),
+        );
         toolkit::drive::install(&ctx, "focus");
         key_focus(&ctx, true);
         menu_frame(&ctx, vec![], false);
@@ -570,9 +607,14 @@ mod tests {
                     ] {
                         let ctx = menu_context();
                         if window_menu {
-                            assert!(menu_frame(&ctx, vec![key_event(
-                                egui::Key::Space, true, egui::Modifiers::ALT,
-                            )], capture).is_empty());
+                            assert!(
+                                menu_frame(
+                                    &ctx,
+                                    vec![key_event(egui::Key::Space, true, egui::Modifiers::ALT,)],
+                                    capture
+                                )
+                                .is_empty()
+                            );
                             assert!(toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()));
                         } else {
                             toolkit::menu::toggle(&ctx);
@@ -587,9 +629,18 @@ mod tests {
                                 let _ = toolkit::drive::logic(&ctx);
                             }
                         } else {
-                            assert!(menu_frame(&ctx, vec![key_event(
-                                toolkit::drive::key_name(name).unwrap(), true, modifiers,
-                            )], capture).is_empty());
+                            assert!(
+                                menu_frame(
+                                    &ctx,
+                                    vec![key_event(
+                                        toolkit::drive::key_name(name).unwrap(),
+                                        true,
+                                        modifiers,
+                                    )],
+                                    capture
+                                )
+                                .is_empty()
+                            );
                         }
                     }
                 }
@@ -599,14 +650,44 @@ mod tests {
 
     #[test]
     fn native_menu_press_then_app_release_clears_key_down() {
-        let ctx = menu_context();
         for key in [egui::Key::Enter, egui::Key::Space] {
-            menu_frame(&ctx, vec![key_event(egui::Key::Space, true, egui::Modifiers::ALT)], false);
-            menu_frame(&ctx, vec![key_event(egui::Key::ArrowDown, true, egui::Modifiers::NONE)], false);
-            assert!(menu_frame(&ctx, vec![key_event(key, true, egui::Modifiers::NONE)], false).is_empty());
-            assert!(!toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()));
+            let ctx = menu_context();
+            menu_frame(
+                &ctx,
+                vec![key_event(egui::Key::Space, true, egui::Modifiers::ALT)],
+                false,
+            );
+            menu_frame(
+                &ctx,
+                vec![key_event(egui::Key::Space, false, egui::Modifiers::ALT)],
+                false,
+            );
+            menu_frame(
+                &ctx,
+                vec![key_event(egui::Key::ArrowDown, true, egui::Modifiers::NONE)],
+                false,
+            );
+            assert!(
+                menu_frame(
+                    &ctx,
+                    vec![key_event(key, true, egui::Modifiers::NONE)],
+                    false
+                )
+                .is_empty()
+            );
+            assert!(!toolkit::titlebar::window_menu_open(
+                &ctx,
+                ctx.viewport_id()
+            ));
             assert!(ctx.input(|i| i.key_down(key)));
-            assert!(menu_frame(&ctx, vec![key_event(key, false, egui::Modifiers::NONE)], false).is_empty());
+            assert!(
+                menu_frame(
+                    &ctx,
+                    vec![key_event(key, false, egui::Modifiers::NONE)],
+                    false
+                )
+                .is_empty()
+            );
             assert!(!ctx.input(|i| i.key_down(key)));
         }
     }
@@ -616,43 +697,74 @@ mod tests {
         let ctx = egui::Context::default();
         key_focus(&ctx, true);
         let space = key_event(egui::Key::Space, true, egui::Modifiers::NONE);
-        ctx.run_ui(egui::RawInput { events: vec![space.clone()], ..Default::default() }, |ui| {
-            // A scene can change after the raw hook. Finish the batch using
-            // the owner that filtered it, rather than dropping its keys.
-            key_focus(ui.ctx(), false);
-            assert!(frame_app_focus(ui.ctx()));
-            let events = scene_events(ui.ctx(), false, false, false);
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0].1["key"], "Space");
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![space.clone()],
+                ..Default::default()
+            },
+            |ui| {
+                // A scene can change after the raw hook. Finish the batch using
+                // the owner that filtered it, rather than dropping its keys.
+                key_focus(ui.ctx(), false);
+                assert!(frame_app_focus(ui.ctx()));
+                let events = scene_events(ui.ctx(), false, false, false);
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].1["key"], "Space");
+            },
+        )
+        .drop_without_applying_deltas();
         key_focus(&ctx, true);
-        ctx.run_ui(egui::RawInput { events: vec![space.clone()], ..Default::default() }, |_| {
-            // Deliberately leave the snapshot unread, as on an error surface.
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![space.clone()],
+                ..Default::default()
+            },
+            |_| {
+                // Deliberately leave the snapshot unread, as on an error surface.
+            },
+        )
+        .drop_without_applying_deltas();
         key_focus(&ctx, false);
-        ctx.run_ui(egui::RawInput { events: vec![space], ..Default::default() }, |ui| {
-            assert!(!frame_app_focus(ui.ctx()));
-            assert!(focus_events(ui.ctx()).is_none());
-            assert!(ui.input(|i| i.key_pressed(egui::Key::Space)));
-            assert_eq!(scene_events(ui.ctx(), true, false, false).len(), 1);
-        }).drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![space],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(!frame_app_focus(ui.ctx()));
+                assert!(focus_events(ui.ctx()).is_none());
+                assert!(ui.input(|i| i.key_pressed(egui::Key::Space)));
+                assert_eq!(scene_events(ui.ctx(), true, false, false).len(), 1);
+            },
+        )
+        .drop_without_applying_deltas();
         // Reinstallation is idempotent, including after frames without a view.
         key_focus(&ctx, true);
         key_focus(&ctx, true);
         ctx.run_ui(egui::RawInput::default(), |ui| {
             assert!(scene_events(ui.ctx(), true, true, false).is_empty());
-        }).drop_without_applying_deltas();
-        ctx.run_ui(egui::RawInput { events: vec![key_event(egui::Key::Tab, true, egui::Modifiers::NONE)], ..Default::default() }, |ui| {
-            assert!(!ui.input(|i| i.key_pressed(egui::Key::Tab)));
-            assert_eq!(scene_events(ui.ctx(), false, false, false).len(), 1);
-        }).drop_without_applying_deltas();
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::Tab, true, egui::Modifiers::NONE)],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(!ui.input(|i| i.key_pressed(egui::Key::Tab)));
+                assert_eq!(scene_events(ui.ctx(), false, false, false).len(), 1);
+            },
+        )
+        .drop_without_applying_deltas();
     }
 
     #[test]
     fn focus_merge_preserves_post_hook_text_and_native_ime_behaviour() {
         struct TextPlugin;
         impl egui::Plugin for TextPlugin {
-            fn debug_name(&self) -> &'static str { "test text" }
+            fn debug_name(&self) -> &'static str {
+                "test text"
+            }
             fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
                 ui.input_mut(|i| i.events.push(egui::Event::Text("追加".into())));
             }
@@ -662,12 +774,16 @@ mod tests {
             let ctx = egui::Context::default();
             key_focus(&ctx, app);
             ctx.add_plugin(TextPlugin);
-            ctx.run_ui(egui::RawInput {
-                events: vec![egui::Event::Ime(egui::ImeEvent::Commit("中文".into()))],
-                ..Default::default()
-            }, |ui| {
-                results.push(scene_events(ui.ctx(), false, true, false));
-            }).drop_without_applying_deltas();
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Ime(egui::ImeEvent::Commit("中文".into()))],
+                    ..Default::default()
+                },
+                |ui| {
+                    results.push(scene_events(ui.ctx(), false, true, false));
+                },
+            )
+            .drop_without_applying_deltas();
         }
         assert_eq!(results[0], results[1]);
         assert_eq!(results[1].len(), 1);

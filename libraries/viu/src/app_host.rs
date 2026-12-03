@@ -1946,15 +1946,7 @@ impl Host {
             let keyboard = self.model["keyboard_events"] == true;
             let text = self.model["text_events"] == true;
             let typing = self.view.text_input_active();
-            let menu = crate::input::native_menu_keys(ui.ctx());
-            let events = crate::input::scene_events(ui.ctx(), keyboard, text, typing);
-            ui.input_mut(|input| {
-                input.events.retain(|event| {
-                    !(!menu && keyboard && matches!(event, egui::Event::Key { .. })
-                        || text && matches!(event, egui::Event::Text(_)))
-                });
-            });
-            events
+            crate::input::capture_scene_events(ui.ctx(), keyboard, text, typing)
         });
         let rect = ui.ctx().content_rect();
         let viewport = [rect.width(), rect.height(), ui.ctx().pixels_per_point()];
