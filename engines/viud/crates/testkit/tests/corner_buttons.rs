@@ -20,7 +20,7 @@ fn panel_button_uses_cursor_output_raw_accumulator_and_press_modifiers() {
         world::kind::build::base::spatial(
             world::world::manager::MAIN_WORLD,
             "main",
-            vec![],
+            vec![Box::new(world::seat::system::pointer::base::PointerSystem)],
             &kernel,
         ),
         world::kind::build::base::overlay(world::world::manager::KERNEL, "kernel", vec![], &kernel),
