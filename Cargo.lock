@@ -11090,6 +11090,7 @@ dependencies = [
  "toolkit",
  "tracing",
  "ui",
+ "viu",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",

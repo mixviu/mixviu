@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Client furniture host. No compositor Loop, registry or input hooks.
+mod mode;
 mod order;
 mod snapshot;
 mod toast;
@@ -124,6 +125,9 @@ struct State {
     panel_signature: Value,
     panel_preferences: Value,
     settings_snapshot: Option<settings::Snapshot>,
+    mode_writes: Vec<mode::Pending>,
+    mode_flight: Option<mode::Flight>,
+    mode_refresh: bool,
     panel_pending: bool,
     store: SceneStore,
     panels: BTreeMap<Key, PanelStateMachine>,
@@ -178,6 +182,9 @@ impl State {
             panel_signature: Value::Null,
             panel_preferences: Value::Null,
             settings_snapshot: None,
+            mode_writes: Vec::new(),
+            mode_flight: None,
+            mode_refresh: false,
             panel_pending: false,
             store: SceneStore::default(),
             panels: BTreeMap::new(),
@@ -290,8 +297,24 @@ impl State {
         }
     }
     fn input(&mut self, output: &str, edge: &str, input: PanelInput) {
+        self.input_at(output, edge, input, None);
+    }
+    fn input_at(&mut self, output: &str, edge: &str, input: PanelInput, revision: Option<&Value>) {
+        let before = self.panel(output, edge).snapshot().mode;
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
+        let after = self.panel(output, edge).snapshot().mode;
+        if before != after
+            && !matches!(
+                input,
+                PanelInput::Reveal
+                    | PanelInput::ToggleShown
+                    | PanelInput::HolderReveal
+                    | PanelInput::HolderConceal
+            )
+        {
+            mode::queue(self, edge, before, after, revision);
+        }
         self.observe_panels();
         self.bus_wake.notify_one();
         self.wake();
@@ -834,6 +857,17 @@ async fn report(
     mode: &str,
 ) -> bool {
     let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
+    #[cfg(feature = "test-support")]
+    if let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) {
+        use std::io::Write;
+        if let Ok(mut log) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(std::path::Path::new(&root).join("panel-mode-history"))
+        {
+            let _ = writeln!(log, "{edge}:{mode}");
+        }
+    }
     matches!(
         tokio::time::timeout(
             Duration::from_secs(1),
@@ -1166,6 +1200,21 @@ async fn worker_connected(
             );
             comp_retry = comp_dirty.then(|| comp_retry_after(&mut comp_delay));
         }
+        {
+            let mut shared = state.lock().unwrap();
+            if shared
+                .mode_flight
+                .as_ref()
+                .is_some_and(|f| Instant::now() >= f.deadline)
+            {
+                eprintln!("viu: panel mode echo timeout; refreshing settings");
+                shared.mode_flight = None;
+                shared.mode_refresh = true;
+            }
+            if shared.mode_refresh && work.is_none() {
+                work = consumer.refresh();
+            }
+        }
         // Subscribe and read share one budget, including when settingsd is slow.
         use settings::native::BOOTSTRAP_BUDGET as SETTINGS_WORK_BUDGET;
         let settings_deadline = tokio::time::Instant::now() + SETTINGS_WORK_BUDGET;
@@ -1173,44 +1222,63 @@ async fn worker_connected(
             let result = settings::native::execute_until(&client, &action, settings_deadline).await;
             work = consumer.complete(&action, result);
         }
-        if let Some(update) = consumer.pending().cloned() {
-            if let Ok(look) = appearance::build(update.snapshot()) {
-                use settings::view::View;
-                let preferences = crate::preferences::Preferences::prepare(
-                    &settings::view::Panels::of(&update.snapshot().values),
-                );
-                let mut shared = state.lock().unwrap();
-                if let Ok(preferences) = preferences {
-                    let now = shared.started.elapsed();
+        #[cfg(feature = "test-support")]
+        let hold = mode::fixture(&state) && !state.lock().unwrap().mode_refresh;
+        #[cfg(not(feature = "test-support"))]
+        let hold = false;
+        let update = consumer.pending().cloned();
+        let snapshot = update.as_ref().map(|u| u.snapshot().clone()).or_else(|| {
+            let shared = state.lock().unwrap();
+            consumer
+                .applied()
+                .filter(|s| {
+                    consumer.is_confirmed()
+                        && (shared.mode_refresh || shared.settings_snapshot.as_ref() != Some(s))
+                })
+                .cloned()
+        });
+        if let Some(snapshot) = snapshot.filter(|_| !hold)
+            && let Ok(look) = appearance::build(&snapshot)
+        {
+            use settings::view::View;
+            let preferences = crate::preferences::Preferences::prepare(
+                &settings::view::Panels::of(&snapshot.values),
+            );
+            let mut shared = state.lock().unwrap();
+            if let Ok(preferences) = preferences {
+                mode::adopted(&mut shared, &snapshot);
+                let protected: Vec<_> = shared.mode_writes.iter().map(|p| p.edge.clone()).collect();
+                let now = shared.started.elapsed();
+                for ((_, edge), panel) in &mut shared.panels {
+                    if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
+                        && record.preference.thickness() > 0.0
+                    {
+                        let _ = panel.restore_thickness(record.preference.thickness());
+                    }
+                }
+                {
                     for ((_, edge), panel) in &mut shared.panels {
                         if let Some(record) = shell_edge(edge).and_then(|e| preferences.record(e))
-                            && record.preference.thickness() > 0.0
+                            && !protected.contains(edge)
                         {
-                            let _ = panel.restore_thickness(record.preference.thickness());
+                            let _ = panel.apply(now, PanelInput::SetMode(record.preference.mode()));
                         }
                     }
-                    if shared.preferences.values() != preferences.values() {
-                        for ((_, edge), panel) in &mut shared.panels {
-                            if let Some(record) =
-                                shell_edge(edge).and_then(|e| preferences.record(e))
-                            {
-                                let _ =
-                                    panel.apply(now, PanelInput::SetMode(record.preference.mode()));
-                            }
-                        }
-                    }
-                    shared.preferences = preferences;
-                    shared.settings_snapshot = Some(update.snapshot().clone());
                 }
-                shared.look = Some(Arc::new(look));
-                shared.look_revision += 1;
-                shared.panel_preferences = serde_json::to_value(&update.snapshot().values)
-                    .expect("accepted preference values");
-                shared.observe_panels();
-                shared.wake();
+                shared.preferences = preferences;
+                shared.settings_snapshot = Some(snapshot.clone());
+            }
+            shared.look = Some(Arc::new(look));
+            shared.look_revision += 1;
+            shared.panel_preferences =
+                serde_json::to_value(&snapshot.values).expect("accepted preference values");
+            shared.observe_panels();
+            shared.wake();
+            if let Some(update) = update {
                 consumer.acknowledge(&update);
             }
         }
+        let _ = mode::flush(&state, &client).await;
         // Compare all local transitions, including UI deadlines and Bus commands.
         // An unchanged panel generates no RPC. Reconnect clears the cache.
         if client.is_connected() && !comp_dirty {
@@ -1242,6 +1310,14 @@ async fn worker_connected(
         let deadline = consumer
             .retry_deadline()
             .into_iter()
+            .chain(
+                state
+                    .lock()
+                    .unwrap()
+                    .mode_flight
+                    .as_ref()
+                    .map(|f| f.deadline),
+            )
             .chain(comp_retry.filter(|_| client.is_connected()))
             .chain(panel_publish.retry)
             .min();
@@ -1332,9 +1408,10 @@ async fn worker_connected(
                     continue;
                 }
                 let args=serde_json::from_str::<Value>(&command.body).unwrap_or_else(|_|command.args.clone());
-                let (rc,body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
+                let (mut rc,mut body)=if SceneCommand::parse(&service, &command.command) == Some(SceneCommand::PanelOrder) {
                     order::apply(&state, &client, &command, &args).await
                 } else { dispatch(&state,&service,&command,&args) };
+                if let Some(failure) = mode::flush(&state, &client).await { (rc,body) = failure; }
                 let publications=std::mem::take(&mut state.lock().unwrap().publish);
                 for wire in publications {
                     let mut headers=std::collections::BTreeMap::new();
@@ -1648,8 +1725,24 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            shared.input(&output, edge, input);
-            json!({"edge":edge,"mode":shared.panel(&output,edge).snapshot().mode.as_str()})
+            if edge != "top"
+                && !matches!(input, PanelInput::Reveal | PanelInput::ToggleShown)
+                && shell_edge(edge)
+                    .and_then(|e| shared.preferences.record(e))
+                    .is_none()
+            {
+                return (
+                    10,
+                    json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}),
+                );
+            }
+            shared.input_at(&output, edge, input, args.get("expected_revision"));
+            let mode = shared.panel(&output, edge).snapshot().mode.as_str();
+            if edge == "top" {
+                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"TOP_MODE_NOT_PERSISTED"})
+            } else {
+                json!({"edge":edge,"mode":mode})
+            }
         }
         SceneCommand::Frame => match shared
             .store
@@ -1922,7 +2015,11 @@ mod idle_tests {
         let comp = idle_bus::Service::start(&broker, "comp").await;
         comp.fail_commands.lock().unwrap().insert(command.into(), 3);
         let state = Arc::new(Mutex::new(State::new()));
-        state.lock().unwrap().panel("example", "bottom");
+        // Keep compositor retry/idle tests on the deliberately local top path.
+        state
+            .lock()
+            .unwrap()
+            .input("example", "top", PanelInput::SetMode(PanelMode::Docked));
         let (client, mut incoming, forward) = idle_bus::native(&broker, "shell").await;
         let (pass, filtered) = tokio::sync::mpsc::unbounded_channel();
         // Registration has its own tests; no fresh sync hint may bypass the
@@ -1968,7 +2065,7 @@ mod idle_tests {
         let before = comp.count("comp.panel.mode");
         send.send(Outgoing::Mode(
             "example".into(),
-            "bottom".into(),
+            "top".into(),
             "hidden".into(),
         ))
         .unwrap();
@@ -2120,7 +2217,7 @@ mod idle_tests {
     }
 
     #[tokio::test]
-    async fn shell_comp_sync_and_modes_survive_missing_settings() {
+    async fn shell_comp_sync_and_mode_refusal_survive_missing_settings() {
         let broker = test_broker::Broker::start();
         let comp = idle_bus::Service::start(&broker, "comp").await;
         let state = Arc::new(Mutex::new(State::new()));
@@ -2143,7 +2240,33 @@ mod idle_tests {
             "hidden".into(),
         ))
         .unwrap();
-        comp.wait("comp.panel.mode", 2).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !state
+                .lock()
+                .unwrap()
+                .errors
+                .contains_key("panel.mode.bottom")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            state
+                .lock()
+                .unwrap()
+                .panel("example", "bottom")
+                .snapshot()
+                .mode,
+            PanelMode::Docked
+        );
+        assert!(state.lock().unwrap().errors["panel.mode.bottom"].contains("SETTINGS_NOT_READY"));
+        assert_eq!(
+            comp.count("comp.panel.mode"),
+            1,
+            "refused intent cannot change the reported mode"
+        );
         let settings = idle_bus::Service::start(&broker, "settingsd").await;
         settings.wait("settings.get", 1).await;
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -2164,7 +2287,11 @@ mod idle_tests {
         let comp = idle_bus::Service::start(&broker, "comp").await;
         let observer = idle_bus::Observer::start(&broker).await;
         let state = Arc::new(Mutex::new(State::new()));
-        state.lock().unwrap().panel("example", "bottom");
+        // Keep compositor retry/idle tests on the deliberately local top path.
+        state
+            .lock()
+            .unwrap()
+            .input("example", "top", PanelInput::SetMode(PanelMode::Docked));
         let (client, mut incoming, forward) = idle_bus::native(&broker, "shell").await;
         // Isolate connection recovery counts from independently capped registry
         // bursts. The registration tests above exercise those deliveries.
@@ -2226,7 +2353,7 @@ mod idle_tests {
         for _ in 0..2 {
             send.send(Outgoing::Mode(
                 "example".into(),
-                "bottom".into(),
+                "top".into(),
                 "docked".into(),
             ))
             .unwrap();
@@ -2240,12 +2367,12 @@ mod idle_tests {
         assert_eq!(comp.count("comp.panel.mode"), 1, "same mode is silent");
         send.send(Outgoing::Mode(
             "example".into(),
-            "bottom".into(),
+            "top".into(),
             "hidden".into(),
         ))
         .unwrap();
         comp.wait("comp.panel.mode", 2).await;
-        send.send(Outgoing::Register("example".into(), "bottom".into()))
+        send.send(Outgoing::Register("example".into(), "top".into()))
             .unwrap();
         comp.wait("comp.panel.mode", 3).await;
         comp.checkpoint("shell").await;

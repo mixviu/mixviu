@@ -1003,9 +1003,10 @@
     "params": {
       "mode": "hidden|pinned|docked",
       "edge?": "left|right|top|bottom (default bottom)",
-      "output?": "string"
+      "output?": "string",
+      "expected_revision?": "settings revision (canonical decimal string); rejects stale managed mode intent"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.page.set": {
@@ -1039,7 +1040,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.toggle": {
@@ -1055,7 +1056,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.unpin": {
@@ -1063,7 +1064,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.dock": {
@@ -1071,7 +1072,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.show": {
