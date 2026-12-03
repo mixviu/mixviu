@@ -20,7 +20,7 @@ write_file($path,$original)
 print($r.stdout);print("NEGATIVE_REGISTRY_CHILD_RC="..to_string($r.exit_code))
 if $r.exit_code==0 then exit(1) end
 $path="apps/calc/scene.mix";$original=read_file($path)
-write_file($path,replace(replace($original,"  \"root\": {\"widget\": \"dock\", \"children\": [\"shortcut-help\",\"body\"], \"placements\": {\"shortcut-help\": {\"edge\": \"fill\",\"passthrough\": true}, \"body\": {\"edge\": \"fill\"}}},\n", ""),"  \"body\": {","  \"root\": {"))
+write_file($path,replace(replace($original,"  \"root\": {\"widget\": \"dock\", \"children\": [\"shortcut-help\",\"body\"], \"placements\": {\"shortcut-help\": {\"edge\": \"top\",\"size\": 0}, \"body\": {\"edge\": \"fill\"}}},\n", ""),"  \"body\": {","  \"root\": {"))
 $r=run_argv(["cargo","test","--locked","-p","lib-viu","--features","test-support","--test","calc","calculator_actions_and_native_input_cross_the_real_broker","--","--nocapture"],{timeout:60,stderr:"stdout",max_output:1000000})
 write_file($path,$original)
 print($r.stdout);print("NEGATIVE_FOOTER_CHILD_RC="..to_string($r.exit_code))

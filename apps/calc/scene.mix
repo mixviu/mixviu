@@ -689,7 +689,7 @@ citizen: calc
     "radius": 10,
     "widget": "column"
   },
-  "root": {"widget": "dock", "children": ["shortcut-help","body"], "placements": {"shortcut-help": {"edge": "fill","passthrough": true}, "body": {"edge": "fill"}}},
+  "root": {"widget": "dock", "children": ["shortcut-help","body"], "placements": {"shortcut-help": {"edge": "top","size": 0}, "body": {"edge": "fill"}}},
   "shortcut-help": {"widget": "control", "definition": {id:"shortcut-help",kind:"dialog-form",label:"Keyboard shortcuts",initial:{open:false},properties:{style:"gold"}}, "on_intent": "calc.help.close"},
   "body": {
     "background": "design.canvas",
