@@ -96,11 +96,9 @@ pub(super) fn queue(
 }
 
 pub(super) fn adopted(shared: &mut State, snapshot: &settings::Snapshot) {
-    if shared
-        .mode_flight
-        .as_ref()
-        .is_some_and(|f| f.incarnation != snapshot.incarnation || f.revision.is_some_and(|r| snapshot.revision >= r))
-    {
+    if shared.mode_flight.as_ref().is_some_and(|f| {
+        f.incarnation != snapshot.incarnation || f.revision.is_some_and(|r| snapshot.revision >= r)
+    }) {
         shared.mode_flight = None;
     }
     shared.mode_refresh = false;
@@ -112,9 +110,15 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
         if shared.mode_flight.is_some() || shared.mode_refresh {
             return None;
         }
-        if shared.mode_writes.is_empty() { return None; }
+        if shared.mode_writes.is_empty() {
+            return None;
+        }
         // Reserve the binding before preparing the request or releasing the lock.
-        if let Some(incarnation) = shared.settings_snapshot.as_ref().map(|s| s.incarnation.clone()) {
+        if let Some(incarnation) = shared
+            .settings_snapshot
+            .as_ref()
+            .map(|s| s.incarnation.clone())
+        {
             shared.mode_flight = Some(Flight {
                 revision: None,
                 incarnation,
@@ -156,7 +160,8 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
     if rc == 0 {
         let mut shared = state.lock().unwrap();
         let flight = shared.mode_flight.as_mut().expect("submitted flight");
-        flight.revision = Some(serde_json::from_value(reply["revision"].clone()).expect("validated receipt"));
+        flight.revision =
+            Some(serde_json::from_value(reply["revision"].clone()).expect("validated receipt"));
         flight.deadline = Instant::now() + Duration::from_secs(2);
         return None;
     }
@@ -201,7 +206,10 @@ async fn ui_intent_during_apply_is_deferred_before_the_receipt() {
     }
     let pending = state.clone();
     let task = tokio::spawn(async move { flush(&pending, &client).await });
-    let request = tokio::time::timeout(Duration::from_secs(3), requests.recv()).await.unwrap().unwrap();
+    let request = tokio::time::timeout(Duration::from_secs(3), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(request.command, "settings.apply");
     {
         let mut shared = state.lock().unwrap();
