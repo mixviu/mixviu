@@ -35,7 +35,8 @@ pub fn before_frame(state: &mut Loop, output: &smithay::output::Output) {
             ny: coords[1] / f64::from(size.h),
         };
         seat::delegate::main::delegate_main::process_input_event::<seat::inject::Injected>(
-            state, &smithay::backend::input::InputEvent::PointerMotionAbsolute { event },
+            state,
+            &smithay::backend::input::InputEvent::PointerMotionAbsolute { event },
         );
         PREVIOUS.with_borrow_mut(|last| *last = mode);
         return;

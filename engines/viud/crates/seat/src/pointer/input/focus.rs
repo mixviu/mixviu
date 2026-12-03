@@ -12,15 +12,30 @@ fn suppressed(lp: &Loop) -> bool {
         || world::comp::latch::blocks_window_focus(lp)
         || super::constraint::hand_active(lp)
         || super::constraint::constraint_active(lp)
-        || lp.state.seat.seat.get_pointer().is_none_or(|p| p.is_grabbed())
-        || lp.state.seat.seat.get_keyboard().is_none_or(|k| k.is_grabbed())
-        || lp.inner.surface().registry.as_ref().is_some_and(|r| {
-            r.pointer_grab().is_some() || r.keyboard_focus().is_some()
-        })
+        || lp
+            .state
+            .seat
+            .seat
+            .get_pointer()
+            .is_none_or(|p| p.is_grabbed())
+        || lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_none_or(|k| k.is_grabbed())
+        || lp
+            .inner
+            .surface()
+            .registry
+            .as_ref()
+            .is_some_and(|r| r.pointer_grab().is_some() || r.keyboard_focus().is_some())
 }
 
 pub fn motion(lp: &mut Loop, hit: Option<&SurfaceHit>, serial: Serial) {
-    let target = hit.and_then(SurfaceHit::window).and_then(protocols::window::ident::surface);
+    let target = hit
+        .and_then(SurfaceHit::window)
+        .and_then(protocols::window::ident::surface);
     let allowed = lp.inner.pointer().device_motion
         && lp.inner.pointer().focus_follows_cursor
         && !suppressed(lp);
@@ -43,12 +58,20 @@ pub fn motion(lp: &mut Loop, hit: Option<&SurfaceHit>, serial: Serial) {
                 && !suppressed(lp)
                 && let Some(pointer) = lp.state.seat.seat.get_pointer()
                 && let Some(hit) = world::surface::interface::hit::surface_under_filtered(
-                    lp, pointer.current_location(), &|_| true,
+                    lp,
+                    pointer.current_location(),
+                    &|_| true,
                 )
-                && hit.window().and_then(protocols::window::ident::surface).as_ref() == Some(&target)
+                && hit
+                    .window()
+                    .and_then(protocols::window::ident::surface)
+                    .as_ref()
+                    == Some(&target)
                 && let Some(keyboard) = lp.state.seat.seat.get_keyboard()
             {
-                super::native_press::press::apply_focus_with_raise(lp, &hit, &keyboard, serial, false);
+                super::native_press::press::apply_focus_with_raise(
+                    lp, &hit, &keyboard, serial, false,
+                );
             }
             TimeoutAction::Drop
         },

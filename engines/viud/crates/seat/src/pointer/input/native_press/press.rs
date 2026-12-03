@@ -150,8 +150,8 @@ pub fn apply_focus(
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
 ) {
-    let raise = _loop.inner.pointer().click_raises
-        || matches!(hit, SurfaceHit::WindowChrome { .. });
+    let raise =
+        _loop.inner.pointer().click_raises || matches!(hit, SurfaceHit::WindowChrome { .. });
     apply_focus_with_raise(_loop, hit, keyboard, serial, raise);
 }
 
@@ -206,17 +206,17 @@ pub fn apply_focus_with_raise(
         // focus, which is a property of the window, not of where the click fell.
         SurfaceHit::Window { window, .. } | SurfaceHit::WindowChrome { window, .. } => {
             if raise {
-            if let Some(surface) = protocols::window::ident::surface(window) {
-                protocols::window::ident::allow_fullscreen_cover(&surface, true);
-            }
-            _loop
-                .inner
-                .space_state_mut()
-                .state
-                .raise_element(window, true);
-            if let Some(uuid) = window.uuid() {
-                _loop.inner.raise_drawable(uuid);
-            }
+                if let Some(surface) = protocols::window::ident::surface(window) {
+                    protocols::window::ident::allow_fullscreen_cover(&surface, true);
+                }
+                _loop
+                    .inner
+                    .space_state_mut()
+                    .state
+                    .raise_element(window, true);
+                if let Some(uuid) = window.uuid() {
+                    _loop.inner.raise_drawable(uuid);
+                }
             }
 
             for w in _loop.inner.space_state().state.elements() {
@@ -226,13 +226,17 @@ pub fn apply_focus_with_raise(
 
             // A fullscreen window must stay above its peers even when another
             // window (outside its bounds) is raised.
-            let fullscreen = raise.then(|| _loop
-                .inner
-                .space_state()
-                .state
-                .elements()
-                .find(|w| w.is_fullscreen() && *w != window)
-                .cloned()).flatten();
+            let fullscreen = raise
+                .then(|| {
+                    _loop
+                        .inner
+                        .space_state()
+                        .state
+                        .elements()
+                        .find(|w| w.is_fullscreen() && *w != window)
+                        .cloned()
+                })
+                .flatten();
             if let Some(fullscreen) = fullscreen {
                 _loop
                     .inner

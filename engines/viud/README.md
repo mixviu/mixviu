@@ -1,5 +1,24 @@
 # viud
 
+## Window management and focus
+
+Keyboard focus follows physical pointer motion onto a window's content or
+decorations after `window.focus_delay_ms` (250 ms by default). Entering a
+window activates it without raising it. Moving off before the delay cancels
+the pending focus. Background, panel and layer-surface crossings retain the
+current keyboard focus (sloppy focus); pointer motion never grants a panel
+keyboard authority.
+
+`window.focus_follows_cursor` defaults to true; an explicit stored false keeps
+click-to-focus. `window.click_raises` defaults to false and applies in either
+focus mode. Content clicks focus and deliver input; decorations and validated
+CSD header moves raise. Alt+Tab, taskbar activation, new mappings,
+`xdg_activation` and Bus activation retain their explicit raise behaviour.
+
+Pointer-enter focus is suppressed during grabs, popups, menus, drag-and-drop
+and session lock. Stationary retargets, cursor restores, warps, workspace
+switches and agent input cannot arm pointer-enter focus.
+
 The MixViu Wayland compositor: the gold MixOS compositor (compd) without the in-process
 egui widget toolkit. Furniture and applications run out of process in `viu`.
 `cargo tree --locked -p viud -e normal` must show no `egui`, `egui-wgpu`,
