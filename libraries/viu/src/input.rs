@@ -486,7 +486,11 @@ mod tests {
             ..Default::default()
         };
         egui::Plugin::input_hook(&mut AppKeyFocus, &ctx, &mut child);
-        assert_eq!(child.events.len(), 1, "root policy leaked into a host child");
+        assert_eq!(
+            child.events.len(),
+            1,
+            "root policy leaked into a host child"
+        );
         let events = vec![
             egui::Event::Text("a".into()),
             egui::Event::Text("a".into()),
