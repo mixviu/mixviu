@@ -496,18 +496,18 @@ fn mode_case()
   mode_restart()
   for $edge in ["bottom","left","right"]
     $p=mode_wait($edge,"pinned")
-    $stored=rpc("settingsd","settings.get",{binding:$binding,view:"snapshot"}).snapshot.values
+    $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
     check($stored["shell.panels."..$edge..".mode"]=="overlay" and $stored["shell.panels."..$edge..".autohide"]==false,"pinned settings pair differs")
   end
   rpc("shell","shell.panel.mode",{edge:"right",mode:"docked"})
   $until=monotonic()+10
-  while load_data($root.."/profile/desktop.conf.mix").values["shell.panels.right.mode"]!="dock"
+  while rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values["shell.panels.right.mode"]!="dock"
     check(monotonic()<$until,"Bus dock not stored")
     sleep(0.025)
   end
   mode_restart()
   mode_wait("right","docked")
-  $stored=rpc("settingsd","settings.get",{binding:$binding,view:"snapshot"}).snapshot.values
+  $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
   check($stored["shell.panels.right.mode"]=="dock" and $stored["shell.panels.right.autohide"]==false,"docked settings pair differs")
   $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
   -- The old seed revision is now stale. Local intent must be rolled back.
