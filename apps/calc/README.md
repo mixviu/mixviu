@@ -82,6 +82,8 @@ While help is open, `keyboard_capture` routes key/text events to Mix before
 widgets consume them: bare Escape, Enter or Space closes help; other keys are
 swallowed. Closed help keeps normal widget-first input and keypad Tab cycling.
 
-Calc wraps its naturally sized keypad column in a fill dock. The dock paints
-the canvas to the bottom of the window, including surplus resize space;
-there is no status strip. Shared frame and terminal geometry are unchanged.
+The default window is 380×553 pt, fitted to the natural keypad and readout.
+The hint and keypad anchor to the bottom with an 18 pt margin, matching the
+keypad side padding. Taller windows expand the readout area while keys keep
+their 54 pt height. Operator keys use the readout card role in both modes;
+equals stays primary. Shared frame and terminal geometry are unchanged.
