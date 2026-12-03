@@ -769,12 +769,36 @@ mod tests {
         let mut corners = Corners::default();
         // Re-sample the resting pointer through the production entry, then
         // advance its clock instead of sleeping to complete the hover dwell.
-        assert!(!drive(&mut corners, &output, (3839.0, 0.0), false, Vec::new()));
+        assert!(!drive(
+            &mut corners,
+            &output,
+            (3839.0, 0.0),
+            false,
+            Vec::new()
+        ));
         corners.clock -= std::time::Duration::from_secs(1);
-        assert!(!drive(&mut corners, &output, (3839.0, 0.0), false, Vec::new()));
+        assert!(!drive(
+            &mut corners,
+            &output,
+            (3839.0, 0.0),
+            false,
+            Vec::new()
+        ));
         assert_eq!(corners.engaged(), Some(Corner::TopRight));
-        assert!(drive(&mut corners, &output, (3840.0, 0.0), true, Vec::new()));
-        assert!(drive(&mut corners, &output, (3840.0, 0.0), false, Vec::new()));
+        assert!(drive(
+            &mut corners,
+            &output,
+            (3840.0, 0.0),
+            true,
+            Vec::new()
+        ));
+        assert!(drive(
+            &mut corners,
+            &output,
+            (3840.0, 0.0),
+            false,
+            Vec::new()
+        ));
         assert_click(&corners.take_topics(), "test", Corner::TopRight, &[]);
     }
 
