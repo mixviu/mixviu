@@ -1947,11 +1947,16 @@ impl Host {
             let typing = self.view.text_input_active();
             ui.input_mut(|input| {
                 let events = crate::input::owner_events(
-                    &input.events, input.modifiers,
+                    &input.events,
+                    input.modifiers,
                     self.model["keyboard_events"] == true,
-                    self.model["text_events"] == true, typing,
+                    self.model["text_events"] == true,
+                    typing,
                 );
-                input.events.retain(|event| !(keyboard && matches!(event, egui::Event::Key { .. }) || text && matches!(event, egui::Event::Text(_))));
+                input.events.retain(|event| {
+                    !(keyboard && matches!(event, egui::Event::Key { .. })
+                        || text && matches!(event, egui::Event::Text(_)))
+                });
                 events
             })
         });
@@ -2111,15 +2116,17 @@ impl Host {
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
             if self.model["keyboard_events"] == true || self.model["text_events"] == true {
-                let events = captured.unwrap_or_else(|| ui.input(|i| {
-                    crate::input::owner_events(
-                        &i.events,
-                        i.modifiers,
-                        self.model["keyboard_events"] == true,
-                        self.model["text_events"] == true,
-                        self.view.text_input_active(),
-                    )
-                }));
+                let events = captured.unwrap_or_else(|| {
+                    ui.input(|i| {
+                        crate::input::owner_events(
+                            &i.events,
+                            i.modifiers,
+                            self.model["keyboard_events"] == true,
+                            self.model["text_events"] == true,
+                            self.view.text_input_active(),
+                        )
+                    })
+                });
                 for (command, body) in events {
                     self.dispatch(command.into(), body, BTreeMap::new(), None);
                 }

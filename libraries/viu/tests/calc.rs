@@ -285,7 +285,14 @@ mod native_bus {
         for _ in 0..18 {
             call(&mut host, &rt, &client, "calc.ui.key", json!({"key":"Tab"}));
             let keys = host.state()["model"]["keys"].clone();
-            assert_eq!(keys.as_object().unwrap().values().filter(|key| key["focused"] == true).count(), 1);
+            assert_eq!(
+                keys.as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|key| key["focused"] == true)
+                    .count(),
+                1
+            );
         }
         assert_eq!(
             call(
