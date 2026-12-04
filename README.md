@@ -56,6 +56,18 @@ the same way. A disabled action says why, so an agent can explain it to you.
 MCP is offered only as an edge adapter ([`mix-mcp`](services/mix-mcp)). It
 exposes a few generic tools and never bypasses the Bus.
 
+### The Bus is the beating heart
+
+> **Monitored Bus activity is the very beating heart of a live system.**
+> Watcher, caretaker and doctor agents read it, heal a broken system and
+> improve it with more efficient Bus paths.
+
+Because every click, shortcut, script and agent request crosses the same Bus,
+the Bus shows how the whole system is behaving: what failed, what is wasted,
+and what is slow. A MixViu system is meant to watch that traffic, diagnose
+what goes wrong, repair it and tune itself. This is a core part of the design,
+not an add-on. Self-disclosure (below) is its first piece.
+
 ## Where it is today
 
 MixViu is young and moves fast, with several merges a day. It runs daily, but
