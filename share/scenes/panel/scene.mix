@@ -3,7 +3,7 @@ scene: 1
 name: panel
 citizen: scene-panel
 window: {"chrome":false,"edge":"bottom","h":52,"kind":"edge","title":"Panel"}
-model: {"clock":{"background":null,"date":"","time":""},"launcher":{"background":null,"has_icon":true,"icon":"brand:cyclops"},"network":{"background":null,"has_icon":true,"icon":"icon:unplug"},"notes":{"background":null,"count":"","has_count":false,"has_icon":true,"icon":"icon:bell"},"tasks":[],"tray":[],"tray_empty":true,"volume":{"background":null,"has_icon":true,"icon":"icon:volume-2","shown":false},"workspaces":[]}
+model: {"settings":{"background":null,"icon":"icon:settings","tip":{"title":"Settings"}},"clock":{"background":null,"date":"","time":""},"launcher":{"background":null,"has_icon":true,"icon":"brand:cyclops"},"network":{"background":null,"has_icon":true,"icon":"icon:unplug"},"notes":{"background":null,"count":"","has_count":false,"has_icon":true,"icon":"icon:bell"},"tasks":[],"tray":[],"tray_empty":true,"volume":{"background":null,"has_icon":true,"icon":"icon:volume-2","shown":false},"workspaces":[]}
 ---
 ```mix
 root: {"align":"center","background":"panel.background","children":["launcher_btn","gap1","pager","gap2","tasks","fill","tray","status","clock"],"fill":true,"gap":4,"padding":4,"widget":"row"}
@@ -24,7 +24,7 @@ tray: {"align":"center","flow":"horizontal","gap":2,"hidden":"= $model.tray_empt
 tray_btn: {"align":"center","children":["tray_icon","tray_text"],"height":36,"hover":"panel.hover","padding":6,"radius":6,"tooltip":"= $item.tip","widget":"row"}
 tray_icon: {"color":"panel.foreground","h":20,"hidden":"= not $item.has_icon","src":"= $item.icon","w":20,"widget":"image"}
 tray_text: {"bold":true,"color":"panel.foreground","hidden":"= $item.has_icon","size":12,"text":"= $item.initial","widget":"text"}
-status: {"align":"center","children":["st_notes","st_vol","st_net"],"gap":2,"widget":"row"}
+status: {"align":"center","children":["st_notes","st_vol","st_net","st_settings"],"gap":2,"widget":"row"}
 st_notes: {"align":"center","background":"= $model.notes.background","children":["st_notes_i","st_notes_f","st_notes_n"],"gap":4,"height":36,"hover":"= if $model.notes.background == \"panel.selected\" then \"panel.selected\" else \"panel.hover\" end","on_click":"notes","padding":7,"radius":6,"tooltip":"= $model.notes.tip","widget":"row"}
 st_notes_i: {"color":"= if $model.notes.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","h":20,"hidden":"= not $model.notes.has_icon","src":"= $model.notes.icon","w":20,"widget":"image"}
 st_notes_f: {"color":"= if $model.notes.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","hidden":"= $model.notes.has_icon","size":14,"text":"•","widget":"text"}
@@ -35,6 +35,8 @@ st_vol_f: {"color":"= if $model.volume.background == \"panel.selected\" then \"p
 st_net: {"align":"center","background":"= $model.network.background","children":["st_net_i","st_net_f"],"height":36,"hover":"= if $model.network.background == \"panel.selected\" then \"panel.selected\" else \"panel.hover\" end","on_click":"network","padding":7,"radius":6,"tooltip":"= $model.network.tip","widget":"row"}
 st_net_i: {"color":"= if $model.network.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","h":20,"hidden":"= not $model.network.has_icon","src":"= $model.network.icon","w":20,"widget":"image"}
 st_net_f: {"color":"= if $model.network.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","hidden":"= $model.network.has_icon","size":14,"text":"•","widget":"text"}
+st_settings: {"align":"center","background":"= $model.settings.background","children":["st_settings_i"],"height":36,"hover":"= if $model.settings.background == \"panel.selected\" then \"panel.selected\" else \"panel.hover\" end","on_click":"settings","padding":7,"radius":6,"tooltip":"= $model.settings.tip","widget":"row"}
+st_settings_i: {"color":"= if $model.settings.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","h":20,"src":"= $model.settings.icon","w":20,"widget":"image"}
 clock: {"align":"center","background":"= $model.clock.background","children":["clock_col"],"height":44,"hover":"= if $model.clock.background == \"panel.selected\" then \"panel.selected\" else \"panel.hover\" end","on_click":"calendar","padding":10,"radius":8,"tooltip":"= $model.clock.tip","widget":"row"}
 clock_col: {"align":"center","children":["clock_time","clock_date"],"gap":0,"widget":"column"}
 clock_time: {"bold":true,"color":"= if $model.clock.background == \"panel.selected\" then \"panel.selected-foreground\" else \"panel.foreground\" end","size":19,"text":"= $model.clock.time","widget":"text"}
