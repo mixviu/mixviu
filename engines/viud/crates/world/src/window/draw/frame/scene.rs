@@ -922,7 +922,11 @@ pub fn thumbnail_window(
     }
     // DrawWindow::visible also includes minimisation and workspace membership.
     // A preview retains the explicit visual-policy gate, independent of those.
-    if !state.inner.comp.visually_visible(surfaces::SurfaceId(target.id)) {
+    if !state
+        .inner
+        .comp
+        .visually_visible(surfaces::SurfaceId(target.id))
+    {
         return Err(comp_model::reply::ControlReply::refused(
             "not_visible",
             serde_json::json!({"window":{"id":target.id,"generation":target.generation}}),

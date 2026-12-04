@@ -3318,8 +3318,13 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
     let mut move_args = window.clone();
     move_args["index"] = json!(2);
     bus.call("comp.window.send_to_workspace", move_args);
-    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
-    assert_eq!(bus.call("comp.capture.frame", refused.clone())["window"], window);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    assert_eq!(
+        bus.call("comp.capture.frame", refused.clone())["window"],
+        window
+    );
     let mut shown = window.clone();
     shown["index"] = json!(1);
     bus.call("comp.window.send_to_workspace", shown);
@@ -3360,7 +3365,11 @@ fn hidden_window_thumbnail(minimised: bool) {
     if !process::record_available() {
         return;
     }
-    let label = if minimised { "minimised-thumbnail" } else { "workspace-thumbnail" };
+    let label = if minimised {
+        "minimised-thumbnail"
+    } else {
+        "workspace-thumbnail"
+    };
     let bus = Bus::start(label);
     let mut process = process::spawn_size(label, &bus.url, "640x480");
     let mut pattern = Pattern::named(connect(&mut process), "hidden-thumbnail", false);
@@ -3372,7 +3381,10 @@ fn hidden_window_thumbnail(minimised: bool) {
         "max":{"width":96,"height":64},"cursor":false});
     bus.call("comp.capture.frame", args.clone());
     let expected = fs::read(&path).unwrap();
-    assert!(expected.iter().any(|v| *v > 32), "fixture must contain pixels");
+    assert!(
+        expected.iter().any(|v| *v > 32),
+        "fixture must contain pixels"
+    );
     if minimised {
         bus.call("comp.window.minimize", window);
     } else {
@@ -3382,20 +3394,35 @@ fn hidden_window_thumbnail(minimised: bool) {
         bus.call("comp.window.send_to_workspace", moved);
     }
     fs::remove_file(&path).unwrap();
-    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
     let reply = bus.call("comp.capture.frame", args);
     assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
-    assert_eq!(fs::read(path).unwrap(), expected, "must preserve the last client frame");
+    assert_eq!(
+        fs::read(path).unwrap(),
+        expected,
+        "must preserve the last client frame"
+    );
     pump_patterns(&mut [&mut pattern]);
     let callbacks = pattern.state.callbacks;
     pattern.commit(false);
     pattern.wait_callback(callbacks);
     // Explicit visual hiding still forbids previews, in either hidden state.
-    bus.call("comp.window.place", place_args(&row, json!({"visible":false})));
-    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
-    let refused = bus.call_rc("comp.capture.frame", json!({"window":target(&row),
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"visible":false})),
+    );
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let refused = bus.call_rc(
+        "comp.capture.frame",
+        json!({"window":target(&row),
         "path":process.root.join("private.ppm"),"format":"ppm",
-        "max":{"width":96,"height":64},"cursor":false}), 10);
+        "max":{"width":96,"height":64},"cursor":false}),
+        10,
+    );
     assert_eq!(refused["error"], "not_visible");
     assert!(!process.root.join("private.ppm").exists());
 }
