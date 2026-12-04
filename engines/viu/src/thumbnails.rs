@@ -124,11 +124,14 @@ pub(crate) fn start(client: Arc<bus::SupervisedClient>, comp: String, shared: Sh
                 if let Ok(Ok(reply)) = result {
                     // The request bound is logical; encoded pixels use the
                     // compositor's output scale (the same floor as viud).
-                    let scale = reply["scale"].as_f64()
+                    let scale = reply["scale"]
+                        .as_f64()
                         .filter(|scale| scale.is_finite() && *scale > 0.0)
                         .unwrap_or(1.0);
-                    let physical = ((f64::from(bound.0) * scale).floor() as u32,
-                        (f64::from(bound.1) * scale).floor() as u32);
+                    let physical = (
+                        (f64::from(bound.0) * scale).floor() as u32,
+                        (f64::from(bound.1) * scale).floor() as u32,
+                    );
                     if let Ok(image) = image::open(&path) {
                         let image = image.to_rgba8();
                         if image.width() <= physical.0 && image.height() <= physical.1 {
