@@ -1125,7 +1125,11 @@ async fn worker_connected(
 ) -> Result<(), String> {
     let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
     let client = Arc::new(client);
-    let _previews = crate::thumbnails::start(client.clone(), comp.clone(), state.lock().unwrap().thumbnails.clone());
+    let _previews = crate::thumbnails::start(
+        client.clone(),
+        comp.clone(),
+        state.lock().unwrap().thumbnails.clone(),
+    );
     client
         .subscribe_topic(&format!("{scenes}.changed"))
         .await
@@ -1217,7 +1221,9 @@ async fn worker_connected(
                 shared.window_previews = supports_window_previews(&info);
                 let mut previews = shared.thumbnails.lock().unwrap();
                 previews.bounds = Some(crate::thumbnails::bounds(&info));
-                previews.interval_ms = info["capture_window_max"]["interval_ms"].as_u64().unwrap_or(250);
+                previews.interval_ms = info["capture_window_max"]["interval_ms"]
+                    .as_u64()
+                    .unwrap_or(250);
                 drop(previews);
                 shared.outputs = outputs;
                 shared.observe_panels();
@@ -1948,7 +1954,10 @@ mod idle_tests {
         info["capture_window_max"]["interval_ms"] = json!(0);
         assert!(!supports_window_previews(&info));
         info["capture_window_max"]["interval_ms"] = json!(250);
-        info["capture_window_max"].as_object_mut().unwrap().remove("height");
+        info["capture_window_max"]
+            .as_object_mut()
+            .unwrap()
+            .remove("height");
         assert!(!supports_window_previews(&info));
     }
 

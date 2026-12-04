@@ -43,8 +43,11 @@ fn thumbnail_permit_at(
             .map(|(_, at)| THUMB_INTERVAL.saturating_sub(now.duration_since(*at)))
     });
     if THUMB_ACTIVE.get().is_some() || retry.is_some() {
-        let remaining = THUMB_ACTIVE.get().map(|at| (at + DEADLINE).saturating_duration_since(now));
-        let delay = remaining.map(|hold| hold.max(THUMB_INTERVAL))
+        let remaining = THUMB_ACTIVE
+            .get()
+            .map(|at| (at + DEADLINE).saturating_duration_since(now));
+        let delay = remaining
+            .map(|hold| hold.max(THUMB_INTERVAL))
             .unwrap_or_else(|| retry.unwrap_or(THUMB_INTERVAL));
         return Err(ControlReply::refused(
             "busy",
@@ -299,8 +302,13 @@ mod tests {
         assert_eq!(busy["error"], "busy");
         assert_eq!(busy["retry_after_ms"], DEADLINE.as_millis() as u64);
         let busy = thumbnail_permit_at(b, now + Duration::from_millis(101))
-            .err().unwrap().wire_json();
-        assert_eq!(busy["retry_after_ms"], (DEADLINE - Duration::from_millis(101)).as_millis() as u64);
+            .err()
+            .unwrap()
+            .wire_json();
+        assert_eq!(
+            busy["retry_after_ms"],
+            (DEADLINE - Duration::from_millis(101)).as_millis() as u64
+        );
         drop(permit);
         drop(thumbnail_permit_at(b, now).unwrap());
         let busy = thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1))

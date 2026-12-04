@@ -29,8 +29,8 @@ The panel's buttons are icon-only; names and details are in their tooltips
 only when viud advertises `capture_window_max` in `comp.info` (reported as
 `window_previews` in shell queries). `comp.capture.frame` supplies bounded
 images of current mapped, visible windows; minimised and hidden-workspace
-windows are refused. Loading and drawing those images in task tooltips follows
-in Quoin 10b; this capability alone does not display an image.
+windows are refused. While a task tooltip is shown, viu requests serial captures
+at the advertised interval and draws the resulting texture in the card.
 
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
 Quoin's declared page `settings.appearance`, so `{template:"settings"}`

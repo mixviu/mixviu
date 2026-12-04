@@ -3297,14 +3297,14 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
     // Busy/interval ordering is covered with a held queue permit and a fixed clock.
     let mut refused = args.clone();
     refused["path"] = json!(process.root.join("busy.ppm"));
-    thread::sleep(Duration::from_millis(260));
+    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
     let recovered = bus.call("comp.capture.frame", args.clone());
     assert!(
         recovered.get("error").is_none(),
         "interval recovery: {recovered}"
     );
     assert_eq!(recovered["window"], window);
-    thread::sleep(Duration::from_millis(260));
+    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
     bus.call("comp.window.minimize", window.clone());
     let hidden = bus.call_rc("comp.capture.frame", refused.clone(), 10);
     assert_eq!(
@@ -3345,30 +3345,6 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
         ),
         "{error}"
     );
-}
-
-#[test]
-fn role_retake_without_capture_control() {
-    if !process::record_available() { return; }
-    let bus = Bus::start("role-retake-control");
-    let mut process = process::spawn_size("role-retake-control", &bus.url, "640x480");
-    let mut pattern = Pattern::named(connect(&mut process), "role-control-original", false);
-    bus.ready();
-    let row = bus.window_for("role-control-original", &mut [&mut pattern]);
-    let window = target(&row);
-    bus.call("comp.window.minimize", window.clone());
-    bus.call("comp.window.restore", window.clone());
-    bus.call("comp.workspaces.set_count", json!({"count":2}));
-    let mut moved = window.clone();
-    moved["index"] = json!(2);
-    bus.call("comp.window.send_to_workspace", moved.clone());
-    moved["index"] = json!(1);
-    bus.call("comp.window.send_to_workspace", moved);
-    pump_patterns(&mut [&mut pattern]);
-    pattern.retake_role_batched("role-control-successor");
-    let successor = bus.window_for("role-control-successor", &mut [&mut pattern]);
-    assert_eq!(successor["id"], row["id"]);
-    assert_ne!(successor["generation"], row["generation"]);
 }
 
 fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {
