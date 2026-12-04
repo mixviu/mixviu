@@ -751,10 +751,6 @@ impl PanelStateMachine {
         at: Duration,
     ) -> Result<PanelUpdate, PanelTimeError> {
         let before = self.snapshot();
-        if input == PanelInput::Hold(true) && at >= self.last_update {
-            self.popup_hold = true;
-            self.clear_deadline();
-        }
         let mut effect = self.advance_to(at)?;
         if self.holder_plane == available {
             return Ok(self.update_since(before, effect));
@@ -957,7 +953,8 @@ impl PanelStateMachine {
     /// Command-driven conceal: a transient reveal with neither a compositor
     /// holder nor a local hold (menu, resize, intro, explicit show) ends now.
     fn settle_holders(&mut self) -> Option<PanelEffect> {
-        let local_hold = self.popup_hold || self.menu_hold
+        let local_hold = self.popup_hold
+            || self.menu_hold
             || self.resize_start.is_some()
             || self.intro_until.is_some()
             || self.shown;

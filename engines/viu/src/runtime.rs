@@ -278,7 +278,12 @@ impl State {
         model
     }
     fn release_absent_holders(&mut self, names: &[Value]) {
-        let gone: Vec<_> = self.holds.iter().filter(|(_, (owner, _))| !names.contains(&json!(owner))).map(|(key, _)| key.clone()).collect();
+        let gone: Vec<_> = self
+            .holds
+            .iter()
+            .filter(|(_, (owner, _))| !names.contains(&json!(owner)))
+            .map(|(key, _)| key.clone())
+            .collect();
         for (output, edge) in gone {
             self.holds.remove(&(output.clone(), edge.clone()));
             self.input(&output, &edge, PanelInput::Hold(false));
@@ -1673,22 +1678,41 @@ fn dispatch_inner(
             snapshot
         }
         SceneCommand::PanelHold => {
-            if output.is_empty() { return (10, json!({"error_code":"OUTPUT_NOT_READY"})); }
-            let (Some(owner), Some(held)) = (args["owner"].as_str().filter(|s| !s.is_empty()), args["held"].as_bool()) else {
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
+            let (Some(owner), Some(held)) = (
+                args["owner"].as_str().filter(|s| !s.is_empty()),
+                args["held"].as_bool(),
+            ) else {
                 return (10, json!({"error_code":"BAD_ARGUMENT"}));
             };
             let key = (output.clone(), edge.to_owned());
-            if let Some((holder, _)) = shared.holds.get(&key) && holder != owner {
+            if let Some((holder, _)) = shared.holds.get(&key)
+                && holder != owner
+            {
                 return (10, json!({"error_code":"PANEL_HELD","hold_owner":holder}));
             }
             let page = args.get("page").filter(|p| !p.is_null());
-            if page.is_some_and(|p| p.as_str().is_none()) { return (10, json!({"error_code":"BAD_ARGUMENT"})); }
+            if page.is_some_and(|p| p.as_str().is_none()) {
+                return (10, json!({"error_code":"BAD_ARGUMENT"}));
+            }
             if held {
-                if let Some(page) = page.and_then(Value::as_str) && !shared.page_order(&output, edge).iter().any(|p| p == page) {
+                if let Some(page) = page.and_then(Value::as_str)
+                    && !shared.page_order(&output, edge).iter().any(|p| p == page)
+                {
                     return (10, json!({"error_code":"UNKNOWN_PAGE"}));
                 }
-                shared.holds.insert(key, (owner.into(), page.and_then(Value::as_str).map(str::to_owned)));
-            } else { shared.holds.remove(&key); }
+                shared.holds.insert(
+                    key,
+                    (
+                        owner.into(),
+                        page.and_then(Value::as_str).map(str::to_owned),
+                    ),
+                );
+            } else {
+                shared.holds.remove(&key);
+            }
             shared.input(&output, edge, PanelInput::Hold(held));
             let id = resolved.as_deref().unwrap();
             let mut snapshot = shared.panel_snapshot(id);
