@@ -292,7 +292,7 @@ mod tests {
             let expected = if accent == "auto" {
                 design_accent.clone()
             } else {
-                Some(accent.to_owned())
+                Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
             };
             assert_eq!(updated.theme.accent().map(|a| a.to_hex()), expected);
         }

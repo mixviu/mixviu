@@ -118,7 +118,7 @@ mod tests {
                 if accent == "auto" {
                     design_accent.clone()
                 } else {
-                    Some(accent.into())
+                    Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
                 }
             );
         }
