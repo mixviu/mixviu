@@ -360,11 +360,20 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
-        self.images = crate::images::prepare(
+        if toolkit::icons::stroke_width(&self.theme()).to_bits()
+            != toolkit::icons::stroke_width(&look.theme).to_bits()
+        {
+            self.images = crate::images::prepare(
             &self.content.tree,
             &self.content.lists,
             toolkit::icons::stroke_width(&look.theme),
         );
+            let live: std::collections::BTreeSet<_> = self.images.values().map(|asset| match asset {
+                crate::images::Asset::Svg(svg) => svg.id,
+                crate::images::Asset::Raster(raster) => raster.id,
+            }).collect();
+            self.textures.retain(|(id, _, _), _| live.contains(id));
+        }
         self.look = Some(look);
         self.installed = None;
     }

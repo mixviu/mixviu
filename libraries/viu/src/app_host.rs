@@ -1766,8 +1766,9 @@ impl Host {
         {
             let refresh_key = self.model.get("theme_refresh_key");
             let key_changed = refresh_key.is_some_and(|key| key != &self.session_key);
-            if let Some(snapshot) = session
-                .poll()
+            let polled = session.poll();
+            let session_changed = polled.is_some();
+            if let Some(snapshot) = polled
                 .or_else(|| (self.session_dirty || key_changed).then(|| session.snapshot.clone()))
             {
                 let appearance = snapshot["appearance"].clone();
@@ -1776,7 +1777,7 @@ impl Host {
                     authored["state"]["values"] = self.model["theme_values"].clone();
                     authored["state"]["lost"] = Value::Bool(false);
                 }
-                let installed = if refresh_key.is_none() || key_changed {
+                let installed = if refresh_key.is_none() || key_changed || session_changed {
                     crate::appearance::checked_session_choice(
                         ctx,
                         &authored,
