@@ -400,7 +400,7 @@ fn panel($snap, $icons, $now)
   $network.background = ($open.network ?? false) ? "panel.selected" : nil
   $network.tip = tip(text("network_title"), text($net.up ? ($net.wireless ? "wireless" : "wired") : "offline"), [text("network_hint")])
 
-  $settings = {icon: "icon:settings", background: ($open.settings ?? false) ? "panel.selected" : nil, tip: "Settings"}
+  $settings = {icon: "icon:settings", background: ($open.settings ?? false) ? "panel.selected" : nil, tip: {title: "Settings"}}
 
   return {settings: $settings, launcher: $launcher, workspaces: $workspaces, tasks: $tasks, tray: $tray,
     tray_empty: length($tray) == 0, notes: $notes, volume: $volume, network: $network,
