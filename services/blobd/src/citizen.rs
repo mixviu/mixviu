@@ -722,9 +722,21 @@ impl ReplySink for ClientSink {
 /// `blob.put`, a CAS-walking `blob.gc`) holds one permit, not the
 /// connection (M2).
 pub async fn serve(citizen: Arc<Citizen>, command_max_concurrent: usize) -> Result<()> {
+    serve_until(citizen, command_max_concurrent, shutdown_signal()?, crate::shutdown::Shutdown::default(), &bus::noded_url()).await
+}
+
+pub(crate) async fn serve_until(
+    citizen: Arc<Citizen>,
+    command_max_concurrent: usize,
+    shutdown: impl std::future::Future<Output = Result<()>>,
+    lifecycle: crate::shutdown::Shutdown,
+    url: &str,
+) -> Result<()> {
+    use crate::shutdown::{AbortTask, CLOSE_TIMEOUT};
+    tokio::pin!(shutdown);
     // The fetch dispatcher: one task per admitted download, living
     // across broker reconnects.
-    citizen.fetcher.spawn_dispatcher().await;
+    let _dispatcher = citizen.fetcher.spawn_dispatcher().await.map(AbortTask);
     let build = buildinfo::build_info!();
     let provenance = bus::RegisterProvenance::from_parts(
         build.pkg,
@@ -739,21 +751,42 @@ pub async fn serve(citizen: Arc<Citizen>, command_max_concurrent: usize) -> Resu
 
     let mut delay = BROKER_RECONNECT_FIRST;
     loop {
-        let connection = tokio::time::timeout(
+        let connection = tokio::select! {
+            biased;
+            result = &mut shutdown => {
+                lifecycle.stop.cancel();
+                return result;
+            }
+            connection = tokio::time::timeout(
             OP_TIMEOUT,
             NodedClient::connect_with_provenance(
                 &service,
-                &bus::noded_url(),
+                url,
                 Some(provenance.clone()),
             ),
-        )
-        .await;
+            ) => connection,
+        };
         let registered = match connection {
             Ok(Ok(client)) => {
                 let client = Arc::new(client);
                 info!("registered as '{service}'");
-                run_connection(&citizen, &client, &permits).await;
-                client.close().await;
+                let mut stopped = None;
+                let connection = run_connection(&citizen, &client, &permits, &lifecycle);
+                tokio::pin!(connection);
+                tokio::select! {
+                    biased;
+                    result = &mut shutdown => {
+                        lifecycle.stop.cancel();
+                        stopped = Some(result);
+                        connection.await;
+                    }
+                    _ = &mut connection => {}
+                }
+                citizen.fetcher.set_client(None);
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, client.close()).await;
+                if let Some(result) = stopped {
+                    return result;
+                }
                 true
             }
             Ok(Err(error)) => {
@@ -769,7 +802,10 @@ pub async fn serve(citizen: Arc<Citizen>, command_max_concurrent: usize) -> Resu
             delay = BROKER_RECONNECT_FIRST;
         }
         tokio::select! {
-            _ = shutdown_signal() => return Ok(()),
+            result = &mut shutdown => {
+                lifecycle.stop.cancel();
+                return result;
+            },
             _ = tokio::time::sleep(delay) => {}
         }
         if !registered {
@@ -782,11 +818,12 @@ async fn run_connection(
     citizen: &Arc<Citizen>,
     client: &Arc<NodedClient>,
     permits: &Arc<Semaphore>,
+    lifecycle: &crate::shutdown::Shutdown,
 ) {
     // The fetch machinery resolves and publishes through the live
     // connection; cleared when it ends, whenever it ends.
     citizen.fetcher.set_client(Some(Arc::clone(client)));
-    run_connection_inner(citizen, client, permits).await;
+    run_connection_inner(citizen, client, permits, lifecycle).await;
     citizen.fetcher.set_client(None);
 }
 
@@ -794,15 +831,17 @@ async fn run_connection_inner(
     citizen: &Arc<Citizen>,
     client: &Arc<NodedClient>,
     permits: &Arc<Semaphore>,
+    lifecycle: &crate::shutdown::Shutdown,
 ) {
     let Some(incoming) = client.incoming_async().await else {
         return;
     };
-    serve_commands(
+    serve_commands_until(
         Arc::clone(citizen),
         Arc::new(ClientSink(Arc::clone(client))),
         incoming,
         Arc::clone(permits),
+        lifecycle,
     )
     .await;
 }
@@ -835,14 +874,33 @@ fn takes_command_permit(command_name: &str) -> bool {
 /// needs cross-command ordering (the store serialises what must be
 /// serialised under its own locks). Returns when the incoming channel
 /// closes, after draining the in-flight dispatches.
+#[cfg(test)]
 async fn serve_commands<S: ReplySink>(
+    citizen: Arc<Citizen>,
+    sink: Arc<S>,
+    incoming: mpsc::UnboundedReceiver<IncomingCommand>,
+    permits: Arc<Semaphore>,
+) {
+    serve_commands_until(citizen, sink, incoming, permits, &crate::shutdown::Shutdown::default()).await;
+}
+
+async fn serve_commands_until<S: ReplySink>(
     citizen: Arc<Citizen>,
     sink: Arc<S>,
     mut incoming: mpsc::UnboundedReceiver<IncomingCommand>,
     permits: Arc<Semaphore>,
+    lifecycle: &crate::shutdown::Shutdown,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
-    while let Some(command) = incoming.recv().await {
+    loop {
+        let command = tokio::select! {
+            biased;
+            _ = lifecycle.stop.cancelled() => break,
+            command = incoming.recv() => match command {
+                Some(command) => command,
+                None => break,
+            }
+        };
         let citizen = Arc::clone(&citizen);
         let sink = Arc::clone(&sink);
         let permits = Arc::clone(&permits);
@@ -891,7 +949,12 @@ async fn serve_commands<S: ReplySink>(
     }
     // The channel closed: let the in-flight dispatches answer before
     // the connection is torn down.
-    while tasks.join_next().await.is_some() {}
+    if tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, async {
+        while tasks.join_next().await.is_some() {}
+    }).await.is_err() {
+        lifecycle.cancel.cancel();
+        tasks.abort_all();
+    }
 }
 
 async fn publish_event(client: &Arc<NodedClient>, event: &BusEvent) -> Result<()> {
@@ -912,20 +975,24 @@ async fn publish_event(client: &Arc<NodedClient>, event: &BusEvent) -> Result<()
 }
 
 #[cfg(unix)]
-async fn shutdown_signal() -> Result<()> {
+pub(crate) fn shutdown_signal() -> Result<impl std::future::Future<Output = Result<()>>> {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("install SIGTERM handler")?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        .context("install SIGINT handler")?;
+    Ok(async move {
     tokio::select! {
-        result = tokio::signal::ctrl_c() => result.context("listen for SIGINT"),
+        _ = interrupt.recv() => Ok(()),
         signal = terminate.recv() => signal
             .ok_or_else(|| anyhow!("SIGTERM stream ended"))
             .map(|_| ()),
     }
+    })
 }
 
 #[cfg(not(unix))]
-async fn shutdown_signal() -> Result<()> {
-    tokio::signal::ctrl_c().await.context("listen for Ctrl-C")
+pub(crate) fn shutdown_signal() -> Result<impl std::future::Future<Output = Result<()>>> {
+    Ok(async { tokio::signal::ctrl_c().await.context("listen for Ctrl-C") })
 }
 
 /// The stable discovery surface, including the read-only props interface.
@@ -1098,6 +1165,63 @@ mod tests {
                 Arc::new(fetcher),
             ),
         )
+    }
+
+    #[tokio::test]
+    async fn shutdown_while_registered_closes_bus_connection() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let (_dir, citizen) = citizen();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (registered_tx, registered_rx) = tokio::sync::oneshot::channel();
+        let broker = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let request = bus::parse(&wire).unwrap();
+            assert_eq!(request.get("command"), Some("noded.register"));
+            let reply = BusMessage::new()
+                .with_header("type", "response")
+                .with_header("id", request.get("id").unwrap())
+                .with_header("rc", "0");
+            socket.send(Message::Text(reply.to_wire().into())).await.unwrap();
+            registered_tx.send(()).unwrap();
+            while let Some(message) = socket.next().await {
+                if matches!(message.unwrap(), Message::Close(_)) { return; }
+            }
+            panic!("expected a clean WebSocket close");
+        });
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let service = tokio::spawn(async move {
+            serve_until(Arc::new(citizen), 2, async { stop_rx.await.unwrap(); Ok(()) }, crate::shutdown::Shutdown::default(), &url).await
+        });
+        tokio::time::timeout(Duration::from_secs(3), registered_rx).await.unwrap().unwrap();
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), service).await.unwrap().unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(1), broker).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_interrupts_connecting_and_reconnect_sleep() {
+        for accepts in [true, false] {
+            let (_dir, citizen) = citizen();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+            let service = tokio::spawn(async move {
+                serve_until(Arc::new(citizen), 2, async { stop_rx.await.unwrap(); Ok(()) }, crate::shutdown::Shutdown::default(), &url).await
+            });
+            if accepts {
+                let (_socket, _) = listener.accept().await.unwrap();
+                stop_tx.send(()).unwrap();
+            } else {
+                drop(listener);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                stop_tx.send(()).unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(2), service).await.unwrap().unwrap().unwrap();
+        }
     }
 
     fn command(command_name: &str, from: &str, args: Value) -> IncomingCommand {

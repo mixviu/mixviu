@@ -42,14 +42,20 @@ pub fn main() -> anyhow::Result<()> {
         logging::LogDefaults::daemon("blobd").with_stats(false),
     )
     .expect("logging init failed");
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("build the tokio runtime")
-        .block_on(async_main())
+        .expect("build the tokio runtime");
+    let result = runtime.block_on(async_main());
+    // spawn_blocking cannot be aborted once started. A slow local put or GC
+    // must not turn the bounded dispatch drain into an unbounded runtime drop.
+    runtime.shutdown_timeout(crate::shutdown::CLOSE_TIMEOUT);
+    result
 }
 
 async fn async_main() -> anyhow::Result<()> {
+    let signal = crate::citizen::shutdown_signal()?;
+    let shutdown = crate::shutdown::Shutdown::default();
     let cli = Cli::parse();
     let cfg = match &cli.config {
         Some(path) => {
@@ -106,7 +112,7 @@ async fn async_main() -> anyhow::Result<()> {
     // Lifecycle maintenance is independent of broker connectivity and whether
     // a byte lane is configured. Never overlap sweeps or block the executor.
     let sweep_store = Arc::clone(&store);
-    tokio::spawn(async move {
+    let sweep = crate::shutdown::AbortTask(tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -117,7 +123,7 @@ async fn async_main() -> anyhow::Result<()> {
                 other => warn!("upload expiry sweep: {other:?}"),
             }
         }
-    });
+    }));
 
     // The byte lane. The bind proof runs before any socket is opened —
     // fail closed: the bind IP must be this node's own mesh_addr, never
@@ -125,6 +131,7 @@ async fn async_main() -> anyhow::Result<()> {
     // bind_is_wg, copied). The listener is bound before the citizen is
     // constructed, so lane.bind/lane.port props only exist once the
     // socket is actually listening.
+    let mut lane_task = None;
     let lane = match cfg.lane_bind {
         Some(bind) => {
             let listener = match crate::lane::WgProvenBind::bind(bind, &mesh_addr).await {
@@ -142,14 +149,15 @@ async fn async_main() -> anyhow::Result<()> {
             let lane_store = Arc::clone(&store);
             let max_uploads = cfg.lane_max_uploads;
             let upload_deadline = std::time::Duration::from_secs(cfg.lane_upload_deadline_secs);
-            tokio::spawn(async move {
+            let lane_shutdown = shutdown.clone();
+            lane_task = Some(crate::shutdown::AbortTask(tokio::spawn(async move {
                 if let Err(error) =
-                    crate::lane::serve_lane(listener, lane_store, max_uploads, upload_deadline)
+                    crate::lane::serve_lane_until(listener, lane_store, max_uploads, upload_deadline, lane_shutdown)
                         .await
                 {
                     error!("byte lane stopped: {error}");
                 }
-            });
+            })));
             info!("byte lane listening on {addr}");
             Some(addr)
         }
@@ -173,5 +181,14 @@ async fn async_main() -> anyhow::Result<()> {
         lane,
         fetcher,
     ));
-    crate::citizen::serve(citizen, cfg.command_max_concurrent).await
+    let result = crate::citizen::serve_until(citizen, cfg.command_max_concurrent, signal, shutdown.clone(), &bus::noded_url()).await;
+    drop(sweep);
+    shutdown.stop.cancel();
+    if let Some(mut lane) = lane_task {
+        if tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, &mut lane.0).await.is_err() {
+            shutdown.cancel.cancel();
+            let _ = tokio::time::timeout(crate::shutdown::CLOSE_TIMEOUT, &mut lane.0).await;
+        }
+    }
+    result
 }
