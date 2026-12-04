@@ -423,7 +423,11 @@ impl PanelStateMachine {
                     self.motion.reveal();
                 } else if plane {
                     effect = self.settle_holders().or(effect);
-                } else if !self.menu_hold && !self.pointer_inside && !self.corner_inside {
+                } else if self.mode == PanelMode::Hidden
+                    && !self.menu_hold
+                    && !self.pointer_inside
+                    && !self.corner_inside
+                {
                     self.conceal_now();
                 }
             }
@@ -1144,6 +1148,12 @@ mod intro_tests {
             let snapshot = panel.tick(Duration::from_secs(1)).unwrap().snapshot;
             assert!(!snapshot.mapped);
             assert_eq!(snapshot.mode, PanelMode::Hidden);
+            for input in [PanelInput::Pin, PanelInput::Hold(true), PanelInput::Hold(false)] {
+                panel.apply(Duration::from_secs(1), input).unwrap();
+            }
+            let snapshot = panel.tick(Duration::from_secs(2)).unwrap().snapshot;
+            assert_eq!(snapshot.mode, PanelMode::Pinned);
+            assert_eq!(snapshot.target_fraction, 1.0);
         }
     }
 
