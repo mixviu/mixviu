@@ -82,7 +82,7 @@ pub(crate) fn rasterise(svg: &Svg, width: u32, height: u32) -> Option<egui::Colo
 pub(crate) type Prepared = BTreeMap<(String, String, String), Asset>;
 type FileStamp = (Option<SystemTime>, u64);
 type AssetCache =
-    crate::cache::Cache<(String, u32, Option<String>), (Asset, Option<(PathBuf, FileStamp)>)>;
+    crate::cache::Cache<(String, u32, Option<String>, Option<u32>), (Asset, Option<(PathBuf, FileStamp)>)>;
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     // Accepted limitation: coarse mtimes can hide same-size in-place writes.
@@ -157,6 +157,7 @@ pub(crate) fn fallback_reference(tree: &scene::ResolvedScene, id: &str) -> Optio
 pub(crate) fn prepare(
     tree: &scene::ResolvedScene,
     lists: &crate::templates::PreparedLists,
+    stroke: f32,
 ) -> Prepared {
     // Embedded catalogue sources do not depend on XDG or the filesystem.
     // Keep the shell's fixed glyphs off the search-path validation path too.
@@ -190,6 +191,7 @@ pub(crate) fn prepare(
             tree,
             lists,
             EMBEDDED.get_or_init(Mutex::default),
+            stroke,
             |_, _, _| None,
         );
     }
@@ -203,7 +205,7 @@ pub(crate) fn prepare(
             cache.1.clear();
         }
         let assets = Mutex::new(std::mem::take(&mut cache.1));
-        let prepared = prepare_with(tree, lists, &assets, |source, size, app| {
+        let prepared = prepare_with(tree, lists, &assets, stroke, |source, size, app| {
             if source.starts_with("mix:") {
                 return paths::resolve(source).ok().filter(|path| path.is_file());
             }
@@ -218,6 +220,7 @@ fn prepare_with(
     tree: &scene::ResolvedScene,
     lists: &crate::templates::PreparedLists,
     cache: &Mutex<AssetCache>,
+    stroke: f32,
     resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
 ) -> Prepared {
     let mut prepared = Prepared::new();
@@ -243,7 +246,12 @@ fn prepare_with(
                 .unwrap_or(16.0)
         });
         let size = size[0].max(size[1]).ceil() as u32;
-        let cache_key = (source.to_owned(), size, app.map(str::to_owned));
+        let cache_key = (
+            source.to_owned(),
+            size,
+            app.map(str::to_owned),
+            source.starts_with("icon:").then(|| stroke.to_bits()),
+        );
         if !Path::new(source).is_absolute()
             && let Some(asset) = cache.lock().ok().and_then(|mut cache| {
                 cache
@@ -264,7 +272,7 @@ fn prepare_with(
             source
                 .strip_prefix("icon:")
                 .and_then(viu::icons::Icon::from_name)
-                .map(|icon| (viu::icons::source(icon).into_bytes().into(), true))
+                .map(|icon| (viu::icons::source_at(icon, stroke).into_bytes().into(), true))
         };
         if let Some((bytes, symbolic)) = embedded {
             let asset = Asset::Svg(Svg {
@@ -429,6 +437,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn embedded_icons_use_session_stroke_and_cache_each_weight() {
+        let tree = scene::resolve(&scene::parse(
+            "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+        ).unwrap()).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let cache = Mutex::new(AssetCache::new());
+        let prepare = |stroke| {
+            let images = prepare_with(&tree, &lists, &cache, stroke, |_, _, _| {
+                panic!("embedded icons never search the filesystem")
+            });
+            let Some(Asset::Svg(svg)) = images.get(&key("root", None)) else {
+                panic!("embedded SVG");
+            };
+            assert!(std::str::from_utf8(&svg.bytes).unwrap().contains(
+                &format!("stroke-width=\"{stroke}\"")
+            ));
+            svg.id
+        };
+        let light = prepare(1.5);
+        assert_ne!(light, prepare(2.0));
+        assert_eq!(light, prepare(1.5));
+        assert_eq!(cache.lock().unwrap().len(), 2);
+    }
+
+    #[test]
     fn panel_catalogue_names_all_exist() {
         use sha2::{Digest, Sha256};
         let mut names = BTreeSet::new();
@@ -507,7 +540,7 @@ mod tests {
             let lists = crate::templates::validate_templates(&tree).unwrap();
             let cache = Mutex::new(AssetCache::new());
             let prepare = || {
-                prepare_with(&tree, &lists, &cache, |source, size, app| {
+                prepare_with(&tree, &lists, &cache, 1.5, |source, size, app| {
                     resolver.resolve_in_generation(source, size, 1, app)
                 })
             };
@@ -562,12 +595,12 @@ shown: {widget: "image", src: "visible", w: 20, h: 20}
         let lists = crate::templates::validate_templates(&tree).unwrap();
         let cache = Mutex::new(AssetCache::new());
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/embedded-icon.svg");
-        let first = prepare_with(&tree, &lists, &cache, |source, _, _| {
+        let first = prepare_with(&tree, &lists, &cache, 1.5, |source, _, _| {
             assert_eq!(source, "visible");
             Some(path.clone())
         });
         assert_eq!(first.len(), 1);
-        let second = prepare_with(&tree, &lists, &cache, |_, _, _| {
+        let second = prepare_with(&tree, &lists, &cache, 1.5, |_, _, _| {
             panic!("unchanged inputs must reuse the asset")
         });
         let Some(Asset::Svg(a)) = first.get(&key("shown", None)) else {
@@ -607,7 +640,7 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/icon.png");
         let seen = std::cell::RefCell::new(Vec::new());
         let cache = Mutex::new(AssetCache::new());
-        let images = prepare_with(&tree, &lists, &cache, |source, _, app| {
+        let images = prepare_with(&tree, &lists, &cache, 1.5, |source, _, app| {
             assert!(source.is_empty());
             seen.borrow_mut().push(
                 app.expect("launcher image must retain its desktop ID")
@@ -639,7 +672,7 @@ icon: {widget: "image", src: "", w: 31, h: 31}
             "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", children: [\"launcher_icon\"]}\nlauncher_icon: {widget: \"image\", src: \"\", w: 28, h: 28}\n```\n",
         ).unwrap()).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
-        let images = prepare_with(&tree, &lists, &Mutex::new(AssetCache::new()), |_, _, _| {
+        let images = prepare_with(&tree, &lists, &Mutex::new(AssetCache::new()), 1.5, |_, _, _| {
             panic!("catalogue icons never search the filesystem")
         });
         assert!(
@@ -672,16 +705,16 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         let raster_cache = Mutex::new(AssetCache::new());
         let svg_cache = Mutex::new(AssetCache::new());
         let root = key("root", None);
-        let rasters = prepare_with(&tree, &lists, &raster_cache, |_, _, _| {
+        let rasters = prepare_with(&tree, &lists, &raster_cache, 1.5, |_, _, _| {
             Some(fixtures.join("icon.png"))
         });
-        let svgs = prepare_with(&tree, &lists, &svg_cache, |_, _, _| {
+        let svgs = prepare_with(&tree, &lists, &svg_cache, 1.5, |_, _, _| {
             Some(fixtures.join("embedded-icon.svg"))
         });
         assert!(matches!(rasters.get(&root), Some(Asset::Raster(_))));
         assert!(matches!(svgs.get(&root), Some(Asset::Svg(_))));
         // Reusing a cache bypasses resolution and keeps the same decoded handle.
-        let cached = prepare_with(&tree, &lists, &raster_cache, |_, _, _| {
+        let cached = prepare_with(&tree, &lists, &raster_cache, 1.5, |_, _, _| {
             panic!("cached asset must bypass lookup")
         });
         let (Some(Asset::Raster(first)), Some(Asset::Raster(second))) =
