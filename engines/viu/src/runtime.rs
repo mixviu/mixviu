@@ -879,6 +879,62 @@ async fn report(
         Ok(Ok(_))
     )
 }
+// Keep this projection aligned with decor::appearance::{build, theme_of} and
+// theme::Overlay::from_appearance: authored framing/source, resolved context,
+// legacy font overlay and text scale. Snapshot fences are not look inputs.
+fn same_look_inputs(a: &settings::Snapshot, b: &settings::Snapshot) -> bool {
+    use settings::view::{Accessibility, Appearance, View, Window};
+    let inputs = |s: &settings::Snapshot| {
+        let appearance = Appearance::of(&s.values);
+        let window = Window::of(&s.values);
+        let overlay = &s.desktop.appearance;
+        (
+            s.interpretation_revision,
+            appearance.source,
+            appearance.style,
+            window.framing,
+            window.gaps,
+            window.clip_floating,
+            Accessibility::of(&s.values).text_scale,
+            (overlay.icon_stroke, overlay.font_family.clone(), overlay.font_weight,
+                overlay.font_size, overlay.mono_family.clone()),
+            s.effective.get("desktop").map(|e| (e.scheme.clone(), e.mode.clone(),
+                e.contrast.clone(), e.roundness.clone(), e.icon_stroke)),
+        )
+    };
+    inputs(a) == inputs(b)
+}
+
+fn adopt_look(shared: &mut State, snapshot: &settings::Snapshot) -> Result<(), settings::Diagnostic> {
+    if shared.look.is_none() || !shared.settings_snapshot.as_ref().is_some_and(|old| same_look_inputs(old, snapshot)) {
+        let look = appearance::build(snapshot)?;
+        shared.look = Some(Arc::new(look));
+        shared.look_revision += 1;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn panel_revisions_reuse_the_look_but_appearance_changes_rebuild_it() {
+    let mut shared = State::new();
+    let mut snapshot = appearance::snapshot_of(settings::Desktop::default());
+    adopt_look(&mut shared, &snapshot).unwrap();
+    shared.settings_snapshot = Some(snapshot.clone());
+    let look = shared.look.clone().unwrap();
+    snapshot.revision = settings::Revision(2);
+    snapshot.values.insert("shell.panels.bottom.autohide".into(), json!(true));
+    adopt_look(&mut shared, &snapshot).unwrap();
+    assert_eq!(shared.look_revision, 1);
+    assert!(Arc::ptr_eq(shared.look.as_ref().unwrap(), &look));
+    shared.settings_snapshot = Some(snapshot.clone());
+    snapshot.values.insert("appearance.mode".into(), json!("light"));
+    snapshot.effective = settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    adopt_look(&mut shared, &snapshot).unwrap();
+    assert_eq!(shared.look_revision, 2);
+    assert!(!Arc::ptr_eq(shared.look.as_ref().unwrap(), &look));
+}
+
 async fn recovery_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -1240,7 +1296,10 @@ async fn worker_connected(
                 .cloned()
         });
         if let Some(snapshot) = snapshot.filter(|_| !hold)
-            && let Ok(look) = appearance::build(&snapshot)
+            && let Ok(()) = {
+                let mut shared = state.lock().unwrap();
+                adopt_look(&mut shared, &snapshot)
+            }
         {
             use settings::view::View;
             let preferences = crate::preferences::Preferences::prepare(
@@ -1270,8 +1329,6 @@ async fn worker_connected(
                 shared.preferences = preferences;
                 shared.settings_snapshot = Some(snapshot.clone());
             }
-            shared.look = Some(Arc::new(look));
-            shared.look_revision += 1;
             shared.panel_preferences =
                 serde_json::to_value(&snapshot.values).expect("accepted preference values");
             shared.observe_panels();
