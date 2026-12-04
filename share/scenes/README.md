@@ -172,3 +172,13 @@ loader's internal crash restart for a single scene, not a manual restart.
 Reset is for template changes to a scene's own files. `scenes.reset {name}`
 restores the template defaults and keeps a recovery copy, so it discards the
 user's edits to that scene. Use it on purpose.
+
+## Vertical list scrolling
+
+A vertical `widget: list` has its own scrollbar and a 280 px maximum height
+by default. Set `scroll: false` to lay out all row templates at their natural
+content height without an inner scrollbar. Use this inside a `column` with
+`scroll: true` so the page has one scrollbar using the available panel height.
+Row IDs, templates and event routing are unchanged. `row_height` does not size
+these templates; set the height on the row template when fixed rows are needed.
+Horizontal lists are unaffected.
