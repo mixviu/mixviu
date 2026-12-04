@@ -3351,6 +3351,47 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
     );
 }
 
+#[test]
+fn window_thumbnail_on_another_workspace() {
+    hidden_window_thumbnail(false);
+}
+
+#[test]
+fn window_thumbnail_when_minimised() {
+    hidden_window_thumbnail(true);
+}
+
+fn hidden_window_thumbnail(minimised: bool) {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("hidden-thumbnail");
+    let mut process = process::spawn_size("hidden-thumbnail", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "hidden-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("hidden-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let path = process.root.join("hidden.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false});
+    bus.call("comp.capture.frame", args.clone());
+    let expected = fs::read(&path).unwrap();
+    assert!(expected.iter().any(|v| *v > 32), "fixture must contain pixels");
+    if minimised {
+        bus.call("comp.window.minimize", window);
+    } else {
+        bus.call("comp.workspaces.set_count", json!({"count":2}));
+        let mut moved = window;
+        moved["index"] = json!(2);
+        bus.call("comp.window.send_to_workspace", moved);
+    }
+    fs::remove_file(&path).unwrap();
+    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
+    let reply = bus.call("comp.capture.frame", args);
+    assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
+    assert_eq!(fs::read(path).unwrap(), expected, "must preserve the last client frame");
+}
+
 fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {
     if w <= mw && h <= mh {
         (w, h)
