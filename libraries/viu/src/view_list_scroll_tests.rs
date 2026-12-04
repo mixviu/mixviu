@@ -5,7 +5,7 @@ fn layout(view: &mut SceneView) {
     let ctx = egui::Context::default();
     for frame in 0..3 {
         view.scroll_layouts.clear();
-        let _ = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -18,6 +18,7 @@ fn layout(view: &mut SceneView) {
                 view.show(ui);
             },
         );
+        output.textures_delta.clear();
     }
 }
 
@@ -68,7 +69,13 @@ fn panel_pages_have_one_full_height_scroll_with_tall_models() {
             json!({"has_inputs":true,"has_outputs":true,"has_streams":true,"inputs":rows,"outputs":rows,"streams":rows}),
         ),
     ] {
-        let mut view = SceneView::new(source).unwrap();
+        // The scene host resolves prefix file images before handing them to
+        // SceneView. Use a bundled icon at the same authored size here: this
+        // layout test needs no installed icon tree or raster preparation.
+        let source = source
+            .replace("mix:prefix/share/icons/mixos/scalable/actions/minus-symbolic.svg", "icon:folder")
+            .replace("mix:prefix/share/icons/mixos/scalable/actions/plus-symbolic.svg", "icon:folder");
+        let mut view = SceneView::new(&source).unwrap();
         let mut merged = view.model().clone();
         merged
             .as_object_mut()
