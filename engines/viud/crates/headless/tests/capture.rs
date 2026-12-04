@@ -3381,10 +3381,11 @@ fn hidden_window_thumbnail(minimised: bool) {
         "max":{"width":96,"height":64},"cursor":false});
     bus.call("comp.capture.frame", args.clone());
     let expected = fs::read(&path).unwrap();
-    assert!(
-        expected.iter().any(|v| *v > 32),
-        "fixture must contain pixels"
-    );
+    let pixels = expected.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    for colour in support::pattern::COLOURS {
+        let rgb = [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8];
+        assert!(pixels.chunks_exact(3).any(|p| p == rgb));
+    }
     if minimised {
         bus.call("comp.window.minimize", window);
     } else {
