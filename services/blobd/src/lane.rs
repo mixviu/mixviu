@@ -214,7 +214,14 @@ pub async fn serve_lane(
     max_uploads: usize,
     upload_deadline: Duration,
 ) -> std::io::Result<()> {
-    serve_lane_until(bind, store, max_uploads, upload_deadline, crate::shutdown::Shutdown::default()).await
+    serve_lane_until(
+        bind,
+        store,
+        max_uploads,
+        upload_deadline,
+        crate::shutdown::Shutdown::default(),
+    )
+    .await
 }
 
 pub(crate) async fn serve_lane_until(
@@ -228,16 +235,18 @@ pub(crate) async fn serve_lane_until(
     lane.shutdown = shutdown.clone();
     let lane = Arc::new(lane);
     let stop = shutdown.stop.clone();
-    let router = lane_router(lane).layer(axum::middleware::from_fn(move |request, next: axum::middleware::Next| {
-        let stop = stop.clone();
-        async move {
-            if stop.is_cancelled() {
-                lane_error(StatusCode::SERVICE_UNAVAILABLE, "blobd is stopping")
-            } else {
-                next.run(request).await
+    let router = lane_router(lane).layer(axum::middleware::from_fn(
+        move |request, next: axum::middleware::Next| {
+            let stop = stop.clone();
+            async move {
+                if stop.is_cancelled() {
+                    lane_error(StatusCode::SERVICE_UNAVAILABLE, "blobd is stopping")
+                } else {
+                    next.run(request).await
+                }
             }
-        }
-    }));
+        },
+    ));
     axum::serve(
         bind.listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -601,7 +610,13 @@ impl Lane {
 
         let (tx, rx) = mpsc::channel::<Frame>(PUMP_FRAMES);
         let deadline = tokio::time::Instant::now() + self.upload_deadline;
-        let mut pump = crate::shutdown::AbortTask(tokio::spawn(pump_body_until(body, tx, cap, deadline, self.shutdown.cancel.clone())));
+        let mut pump = crate::shutdown::AbortTask(tokio::spawn(pump_body_until(
+            body,
+            tx,
+            cap,
+            deadline,
+            self.shutdown.cancel.clone(),
+        )));
         let store = Arc::clone(&self.store);
         let landed = tokio::task::spawn_blocking(move || {
             // Cancellation of the handler must not admit a replacement while
@@ -695,7 +710,13 @@ impl Lane {
 /// closed channel signals the reader explicitly (`Eof` or `Abort`);
 /// on a cap, idle or deadline abort the CAS writer's error path
 /// deletes the staging file before the handler answers.
-async fn pump_body_until(body: Body, tx: mpsc::Sender<Frame>, cap: u64, deadline: tokio::time::Instant, cancel: tokio_util::sync::CancellationToken) {
+async fn pump_body_until(
+    body: Body,
+    tx: mpsc::Sender<Frame>,
+    cap: u64,
+    deadline: tokio::time::Instant,
+    cancel: tokio_util::sync::CancellationToken,
+) {
     tokio::select! {
         biased;
         _ = cancel.cancelled() => {},
@@ -1025,29 +1046,57 @@ pub(crate) mod test_support {
 mod tests {
     #[tokio::test]
     async fn shutdown_cancels_upload_and_rolls_back_staging() {
-        use futures_util::StreamExt;
         use super::*;
+        use futures_util::StreamExt;
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(Store::open(dir.path().join("store"), options()).unwrap());
         let reservation = store.reserve_upload("tester", Some(6)).unwrap();
         let (tx, rx) = mpsc::channel(PUMP_FRAMES);
         let (written_tx, written_rx) = tokio::sync::oneshot::channel();
-        let body = Body::from_stream(futures_util::stream::once(async move {
-            written_tx.send(()).unwrap();
-            Ok::<_, io::Error>(axum::body::Bytes::from_static(b"abc"))
-        }).chain(futures_util::stream::pending()));
+        let body = Body::from_stream(
+            futures_util::stream::once(async move {
+                written_tx.send(()).unwrap();
+                Ok::<_, io::Error>(axum::body::Bytes::from_static(b"abc"))
+            })
+            .chain(futures_util::stream::pending()),
+        );
         let cancel = tokio_util::sync::CancellationToken::new();
-        let pump = tokio::spawn(pump_body_until(body, tx, 6, tokio::time::Instant::now() + Duration::from_secs(60), cancel.clone()));
-        let writer_store = store.clone();
-        let writer = tokio::task::spawn_blocking(move || stream_into_store(
-            &writer_store, rx, None, "application/octet-stream".into(), None, "tester".into(), reservation,
+        let pump = tokio::spawn(pump_body_until(
+            body,
+            tx,
+            6,
+            tokio::time::Instant::now() + Duration::from_secs(60),
+            cancel.clone(),
         ));
+        let writer_store = store.clone();
+        let writer = tokio::task::spawn_blocking(move || {
+            stream_into_store(
+                &writer_store,
+                rx,
+                None,
+                "application/octet-stream".into(),
+                None,
+                "tester".into(),
+                reservation,
+            )
+        });
         written_rx.await.unwrap();
         // Simulate expiry of the shutdown drain while the peer still owes bytes.
         cancel.cancel();
         pump.await.unwrap();
-        assert!(tokio::time::timeout(Duration::from_secs(2), writer).await.unwrap().unwrap().is_err());
-        assert!(std::fs::read_dir(store.blobs_root().join(".tmp")).unwrap().next().is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            std::fs::read_dir(store.blobs_root().join(".tmp"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
         assert!(!blob::exists(&store.blobs_root(), blake3::hash(b"abc").as_bytes()).unwrap());
         assert_eq!(store.quota_report(None).unwrap().total.reserved, 0);
         assert_eq!(store.quota_report(None).unwrap().total.used, 0);

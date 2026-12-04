@@ -320,7 +320,13 @@ pub(super) async fn patch(
     );
     let deadline = tokio::time::Instant::now() + lane.upload_deadline.min(remaining);
     let (tx, rx) = mpsc::channel(PUMP_FRAMES);
-    let mut pump = crate::shutdown::AbortTask(tokio::spawn(pump_body_until(body, tx, end - start + 1, deadline, lane.shutdown.cancel.clone())));
+    let mut pump = crate::shutdown::AbortTask(tokio::spawn(pump_body_until(
+        body,
+        tx,
+        end - start + 1,
+        deadline,
+        lane.shutdown.cancel.clone(),
+    )));
     let store = Arc::clone(&lane.store);
     let result = blocking(move || {
         // Guard and transfer permit live with the writer, even if the HTTP

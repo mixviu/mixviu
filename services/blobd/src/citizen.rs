@@ -722,7 +722,14 @@ impl ReplySink for ClientSink {
 /// `blob.put`, a CAS-walking `blob.gc`) holds one permit, not the
 /// connection (M2).
 pub async fn serve(citizen: Arc<Citizen>, command_max_concurrent: usize) -> Result<()> {
-    serve_until(citizen, command_max_concurrent, shutdown_signal()?, crate::shutdown::Shutdown::default(), &bus::noded_url()).await
+    serve_until(
+        citizen,
+        command_max_concurrent,
+        shutdown_signal()?,
+        crate::shutdown::Shutdown::default(),
+        &bus::noded_url(),
+    )
+    .await
 }
 
 pub(crate) async fn serve_until(
@@ -881,7 +888,14 @@ async fn serve_commands<S: ReplySink>(
     incoming: mpsc::UnboundedReceiver<IncomingCommand>,
     permits: Arc<Semaphore>,
 ) {
-    serve_commands_until(citizen, sink, incoming, permits, &crate::shutdown::Shutdown::default()).await;
+    serve_commands_until(
+        citizen,
+        sink,
+        incoming,
+        permits,
+        &crate::shutdown::Shutdown::default(),
+    )
+    .await;
 }
 
 async fn serve_commands_until<S: ReplySink>(
@@ -951,7 +965,10 @@ async fn serve_commands_until<S: ReplySink>(
     // the connection is torn down.
     if tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, async {
         while tasks.join_next().await.is_some() {}
-    }).await.is_err() {
+    })
+    .await
+    .is_err()
+    {
         lifecycle.cancel.cancel();
         tasks.abort_all();
     }
@@ -981,12 +998,12 @@ pub(crate) fn shutdown_signal() -> Result<impl std::future::Future<Output = Resu
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
         .context("install SIGINT handler")?;
     Ok(async move {
-    tokio::select! {
-        _ = interrupt.recv() => Ok(()),
-        signal = terminate.recv() => signal
-            .ok_or_else(|| anyhow!("SIGTERM stream ended"))
-            .map(|_| ()),
-    }
+        tokio::select! {
+            _ = interrupt.recv() => Ok(()),
+            signal = terminate.recv() => signal
+                .ok_or_else(|| anyhow!("SIGTERM stream ended"))
+                .map(|_| ()),
+        }
     })
 }
 
@@ -1185,21 +1202,46 @@ mod tests {
                 .with_header("type", "response")
                 .with_header("id", request.get("id").unwrap())
                 .with_header("rc", "0");
-            socket.send(Message::Text(reply.to_wire().into())).await.unwrap();
+            socket
+                .send(Message::Text(reply.to_wire().into()))
+                .await
+                .unwrap();
             registered_tx.send(()).unwrap();
             while let Some(message) = socket.next().await {
-                if matches!(message.unwrap(), Message::Close(_)) { return; }
+                if matches!(message.unwrap(), Message::Close(_)) {
+                    return;
+                }
             }
             panic!("expected a clean WebSocket close");
         });
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         let service = tokio::spawn(async move {
-            serve_until(Arc::new(citizen), 2, async { stop_rx.await.unwrap(); Ok(()) }, crate::shutdown::Shutdown::default(), &url).await
+            serve_until(
+                Arc::new(citizen),
+                2,
+                async {
+                    stop_rx.await.unwrap();
+                    Ok(())
+                },
+                crate::shutdown::Shutdown::default(),
+                &url,
+            )
+            .await
         });
-        tokio::time::timeout(Duration::from_secs(3), registered_rx).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), registered_rx)
+            .await
+            .unwrap()
+            .unwrap();
         stop_tx.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), service).await.unwrap().unwrap().unwrap();
-        tokio::time::timeout(Duration::from_secs(1), broker).await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), service)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), broker)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1210,7 +1252,17 @@ mod tests {
             let url = format!("ws://{}", listener.local_addr().unwrap());
             let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
             let service = tokio::spawn(async move {
-                serve_until(Arc::new(citizen), 2, async { stop_rx.await.unwrap(); Ok(()) }, crate::shutdown::Shutdown::default(), &url).await
+                serve_until(
+                    Arc::new(citizen),
+                    2,
+                    async {
+                        stop_rx.await.unwrap();
+                        Ok(())
+                    },
+                    crate::shutdown::Shutdown::default(),
+                    &url,
+                )
+                .await
             });
             if accepts {
                 let (_socket, _) = listener.accept().await.unwrap();
@@ -1220,7 +1272,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 stop_tx.send(()).unwrap();
             }
-            tokio::time::timeout(Duration::from_secs(2), service).await.unwrap().unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), service)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
         }
     }
 

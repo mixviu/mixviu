@@ -1023,7 +1023,8 @@ impl Inner {
 
         let (tx, rx) = mpsc::channel::<Frame>(PUMP_FRAMES);
         let deadline = tokio::time::Instant::now() + self.config.deadline;
-        let mut pump = crate::shutdown::AbortTask(tokio::spawn(pump_response(response, tx, cap, deadline)));
+        let mut pump =
+            crate::shutdown::AbortTask(tokio::spawn(pump_response(response, tx, cap, deadline)));
         let reader_store = Arc::clone(&self.store);
         let expected = *hash;
         // The reservation rides inside the write task (its release

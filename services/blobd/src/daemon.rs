@@ -151,9 +151,14 @@ async fn async_main() -> anyhow::Result<()> {
             let upload_deadline = std::time::Duration::from_secs(cfg.lane_upload_deadline_secs);
             let lane_shutdown = shutdown.clone();
             lane_task = Some(crate::shutdown::AbortTask(tokio::spawn(async move {
-                if let Err(error) =
-                    crate::lane::serve_lane_until(listener, lane_store, max_uploads, upload_deadline, lane_shutdown)
-                        .await
+                if let Err(error) = crate::lane::serve_lane_until(
+                    listener,
+                    lane_store,
+                    max_uploads,
+                    upload_deadline,
+                    lane_shutdown,
+                )
+                .await
                 {
                     error!("byte lane stopped: {error}");
                 }
@@ -181,11 +186,21 @@ async fn async_main() -> anyhow::Result<()> {
         lane,
         fetcher,
     ));
-    let result = crate::citizen::serve_until(citizen, cfg.command_max_concurrent, signal, shutdown.clone(), &bus::noded_url()).await;
+    let result = crate::citizen::serve_until(
+        citizen,
+        cfg.command_max_concurrent,
+        signal,
+        shutdown.clone(),
+        &bus::noded_url(),
+    )
+    .await;
     drop(sweep);
     shutdown.stop.cancel();
     if let Some(mut lane) = lane_task {
-        if tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, &mut lane.0).await.is_err() {
+        if tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, &mut lane.0)
+            .await
+            .is_err()
+        {
             shutdown.cancel.cancel();
             let _ = tokio::time::timeout(crate::shutdown::CLOSE_TIMEOUT, &mut lane.0).await;
         }
