@@ -215,11 +215,12 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
 fn managed_state(autohide: bool) -> Shared {
     use settings::view::View;
     let mut snapshot = idle_bus::snapshot(1, "first");
-    snapshot.values.extend(BTreeMap::from([
-        ("shell.panels.bottom.enabled".into(), json!(true)),
-        ("shell.panels.bottom.mode".into(), json!("dock")),
-        ("shell.panels.bottom.autohide".into(), json!(autohide)),
-    ]));
+    // Defaults are implicit in accepted snapshots (bottom: enabled, dock).
+    if autohide {
+        snapshot
+            .values
+            .insert("shell.panels.bottom.autohide".into(), json!(true));
+    }
     let mut shared = State::new();
     shared.preferences =
         crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
