@@ -10,12 +10,12 @@ pub fn install(ctx: &egui::Context) {
 }
 
 pub fn source(icon: Icon) -> String {
-    icon.svg().replace("currentColor", "#ffffff")
+    icons::render(icon, 2.0, icons::Paint::Mask)
 }
 
 /// White-mask Lucide source at the session's resolved stroke width.
 pub fn source_at(icon: Icon, stroke: f32) -> String {
-    source(icon).replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""))
+    icons::render(icon, stroke, icons::Paint::Mask)
 }
 
 /// Cache key depends only on asset identity. Size/DPI are handled by the SVG
@@ -44,7 +44,7 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         "{:02x}{:02x}{:02x}{:02x}",
         mask[0], mask[1], mask[2], mask[3]
     );
-    let bytes = source_at(icon, stroke).replace("#ffffff", &format!("#{mask_key}"));
+    let bytes = icons::render(icon, stroke, icons::Paint::Mask);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(format!(
             "bytes://viu-lucide/{}@{stroke}@{mask_key}.svg",
@@ -82,6 +82,21 @@ pub fn button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn golden_consumer_sources_share_stroke_and_default_bytes() {
+        for icon in [Icon::Bell, Icon::Volume2, Icon::Globe, Icon::X] {
+            for stroke in [1.5, 2.5] {
+                let expected = icons::render(icon, stroke, icons::Paint::Mask);
+                assert_eq!(source_at(icon, stroke), expected);
+                assert_eq!(toolkit::icons::source(icon, stroke), expected);
+                assert!(expected.contains(&format!("stroke-width=\"{stroke}\"")));
+            }
+            let old = icon.svg()
+                .replace("stroke=\"currentColor\"", "stroke=\"#ffffffff\"")
+                .replace("stroke-width=\"2\"", "stroke-width=\"1.5\"");
+            assert_eq!(source_at(icon, 1.5), old);
+        }
+    }
     #[test]
     fn themed_icon_uri_is_accepted_by_the_real_image_loader() {
         let ctx = egui::Context::default();

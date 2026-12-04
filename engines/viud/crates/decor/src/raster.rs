@@ -34,11 +34,7 @@ pub fn icon_image(
         if let Some(image) = cache.get(&key) {
             return Some(image.clone());
         }
-        let [r, g, b, a] = rgba;
-        let svg = icon
-            .svg()
-            .replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
-            .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""));
+        let svg = icons::render(icon, stroke, icons::Paint::Solid(rgba));
         let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).ok()?;
         let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
         let transform = resvg::tiny_skia::Transform::from_scale(
@@ -234,7 +230,8 @@ pub fn titlebar(
         GlyphPolicy::ClusterHover => state.cluster_hovered,
     };
     let titlebar_bottom = band_h * scale;
-    let stroke = (scale * 1.1).max(1.0);
+    let icon_stroke = if state.action_stroke > 0.0 { state.action_stroke } else { theme::icons::DEFAULT_STROKE };
+    let stroke = (scale * 1.1 * icon_stroke / 1.5).max(1.0);
 
     for y in 0..h {
         for x in 0..w {
