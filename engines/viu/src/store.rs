@@ -716,7 +716,6 @@ impl SceneStore {
             | SceneCommand::PanelState
             | SceneCommand::PanelMode
             | SceneCommand::PanelPageSet
-            | SceneCommand::PanelHold
             | SceneCommand::PanelOrder
             | SceneCommand::PanelResize
             | SceneCommand::MenuOpen
