@@ -1,0 +1,11 @@
+-- CBC only. Check strict-member transitive normal/build closure.
+run_argv_must(["cargo", "fmt", "-p", "font-discovery-lab", "--", "--check"])
+$r = run_argv_must(["cargo", "tree", "--locked", "-p", "mix", "-p", "mix-shell", "--all-features", "--edges", "normal,build", "--prefix", "none"])
+for $forbidden in ["font-discovery-lab", "fontdb", "cosmic-text", "egui", "epaint"]
+    if contains($r.stdout, $forbidden) then
+        print("FAIL strict dependency closure: " .. $forbidden)
+        exit(1)
+    end
+end
+print("PASS mix/mix-shell all-features normal/build closure excludes lab and font engines")
+run_argv_must(["cargo", "check", "--locked", "-p", "font-discovery-lab"])

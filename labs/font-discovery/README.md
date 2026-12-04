@@ -3,6 +3,11 @@
 This branch is a disposable discovery lab. No PR, production install or gold.
 The library and CPU probe are an initial specimen, not a release capability.
 
+The miss-only fallback route is stopped: if the selected primary already
+covers Han, `FontProvider::font_for` cannot replace it for the UI language.
+This does not reject script itemisation before font selection or other
+bounded integrations. Those require another design and evidence.
+
 The worker scans explicit user, XDG and system directories. Each result is an
 immutable generation. Duplicate family/style/stretch/weight picks the first
 directory and lexical path; collection indices survive registration. Removed
