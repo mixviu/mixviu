@@ -61,6 +61,9 @@ end
 fn font_event($s,$event)
   if $s.closed then return $s end
   $out=$font.event($s.font,$event,monotonic()*1000);$s.font=$out.state
+  if contains(["read-answered","profile-read"],$event.kind) and $event.usable and not ($event.continued ?? false) and $s.font.pending==nil then
+    $s.font_current=$s.font_profile;$s.font_base=$s.font_profile;$s.zoom_steps=0;$s.zoom=0
+  end
   for $a in $out.actions
     if $a.kind=="debounce" then viu_timer("terminal-font",400,{kind:"terminal-font"})
     elif $a.kind=="read" and $s.font_binding==nil then
@@ -92,7 +95,6 @@ fn font_received($s,$done)
         $s.font_fence={binding:$body.binding,incarnation:$body.incarnation,revision:$body.revision}
         $s.font_binding=$body.binding;$s.font_profile=$body.values["terminal.font.size"] ?? $s.startup.font_px
       end
-      if $s.font.pending==nil then $s.font_current=$s.font_profile;$s.font_base=$s.font_profile;$s.zoom_steps=0;$s.zoom=0 end
     end
     return font_event($s,{kind:"read-answered",usable:$usable,following:$usable,continued:false})
   end
@@ -161,9 +163,10 @@ on viu.session
   $state=$core.accept_look($state,$event.args)
   $configured=$native("clipboard.configure","",{read_allowed:$state.look.values["terminal.clipboard.osc52_read"]==true})
   $state.font_binding=$event.args.state.binding
-  if $state.settings_connected then $state.font_fence={binding:$state.font_binding,incarnation:$event.args.state.incarnation,revision:$event.args.state.revision} end
+  $usable=$state.settings_connected and type($event.args.state.incarnation)=="string" and type($event.args.state.revision)=="string"
+  if $usable then $state.font_fence={binding:$state.font_binding,incarnation:$event.args.state.incarnation,revision:$event.args.state.revision} end
   $state.font_profile=$state.look.values["terminal.font.size"] ?? $state.startup.font_px
-  if $state.font.pending==nil then $state.font_current=$state.font_profile;$state.font_base=$state.font_profile;$state.zoom_steps=0;$state.zoom=0 end
+  $state=font_event($state,{kind:"profile-read",usable:$usable})
   $state=font_event($state,{kind:"read-requested"})
   $state=publish_term($state)
 end
