@@ -73,8 +73,14 @@ fn panel_pages_have_one_full_height_scroll_with_tall_models() {
         // SceneView. Use a bundled icon at the same authored size here: this
         // layout test needs no installed icon tree or raster preparation.
         let source = source
-            .replace("mix:prefix/share/icons/mixos/scalable/actions/minus-symbolic.svg", "icon:folder")
-            .replace("mix:prefix/share/icons/mixos/scalable/actions/plus-symbolic.svg", "icon:folder");
+            .replace(
+                "mix:prefix/share/icons/mixos/scalable/actions/minus-symbolic.svg",
+                "icon:folder",
+            )
+            .replace(
+                "mix:prefix/share/icons/mixos/scalable/actions/plus-symbolic.svg",
+                "icon:folder",
+            );
         let mut view = SceneView::new(&source).unwrap();
         let mut merged = view.model().clone();
         merged
