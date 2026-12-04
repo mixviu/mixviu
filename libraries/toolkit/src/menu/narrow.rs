@@ -548,7 +548,10 @@ mod tests {
         let mut h = harness(380.0, "cascade");
         open(&mut h, &["Edit"]);
         let parent = h.get_by_label("Edit").rect();
-        let st = h.ctx.data(|d| d.get_temp::<State>(state_id(&h.ctx))).unwrap();
+        let st = h
+            .ctx
+            .data(|d| d.get_temp::<State>(state_id(&h.ctx)))
+            .unwrap();
         assert_eq!(st.frames.len(), 2);
         assert!(!st.frames[1].intersects(parent));
     }
