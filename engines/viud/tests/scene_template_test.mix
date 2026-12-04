@@ -74,10 +74,10 @@ finally
   remove_dir($tmp_power)
 end
 check(date_format(0, "%z") == "+0000", "UTC timezone was not applied")
-for each $name in ["launcher", "calendar", "notes", "network", "volume"]
+for each $name in ["launcher", "calendar", "notes", "network", "volume", "settings"]
   $directory = $root .. "/share/scenes/" .. $name
   $metadata = data_parse(read_file($directory .. "/template.conf.mix"))
-  check($metadata.name == $name and $metadata.behaviour == "behaviour.mix", "strict metadata: " .. $name)
+  check($metadata.name == ($name == "settings" ? "quoin-settings" : $name) and $metadata.behaviour == "behaviour.mix", "strict metadata: " .. $name)
   $source = read_file($directory .. "/scene.mix")
   $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
   check($nodes.root.widget == "column", "strict static document: " .. $name)
