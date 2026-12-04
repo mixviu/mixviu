@@ -10,6 +10,8 @@ mod fullscreen_security;
 mod osd;
 #[path = "support/owned_bus.rs"]
 mod owned_bus;
+#[path = "support/panel_focus.rs"]
+mod panel_focus;
 #[cfg(feature = "compositor-fixtures")]
 #[path = "support/panel_snapshot.rs"]
 mod panel_snapshot;
@@ -3077,11 +3079,19 @@ fn inactive_seat_maps_clients_and_captures_output_and_window() {
 
 fn inactive_fixture_available() -> bool {
     let node = process::render_node();
+    let viud = std::env::var_os("MIX_TEST_VIUD_EXE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| binary("viud"));
     let ready = Path::new(&node).exists()
-        && binary("viud").is_file()
+        && viud.is_file()
         && binary("noded").is_file()
         && std::env::var_os("MIX_TEST_MIX_EXE").is_some_and(|path| Path::new(&path).is_file());
     if !ready {
+        assert!(
+            std::env::var("MIX_TEST_REQUIRE_RECORD").as_deref() != Ok("1"),
+            "required native fixture unavailable: render node {node}, viud {}",
+            viud.display()
+        );
         eprintln!(
             "inactive-seat GPU fixture skipped: build viud/backend-native, noded and Mix; set MIX_TEST_MIX_EXE and provide a render node"
         );
