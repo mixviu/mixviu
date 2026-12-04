@@ -280,9 +280,13 @@ mod tests {
         );
         let design_accent = look.theme.accent().map(|a| a.to_hex());
         for accent in ["#e04080", "#40b080", "auto"] {
-            snapshot
-                .values
-                .insert("appearance.accent".into(), accent.into());
+            if accent == "auto" {
+                snapshot.values.remove("appearance.accent");
+            } else {
+                snapshot
+                    .values
+                    .insert("appearance.accent".into(), accent.into());
+            }
             snapshot.effective = settings::resolve::values::resolve(
                 &snapshot.values,
                 settings::EMBEDDED_DEFAULT_SOURCE,
