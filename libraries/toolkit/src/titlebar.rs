@@ -11,6 +11,10 @@ use crate::icons::{self, Icon};
 use crate::strings::Strings;
 pub mod hosting;
 mod window_menu;
+/// Whether the CSD window menu currently owns keyboard input.
+pub fn window_menu_open(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    window_menu::is_open(ctx, viewport)
+}
 pub(crate) fn install(ctx: &egui::Context) {
     window_menu::install(ctx);
 }
