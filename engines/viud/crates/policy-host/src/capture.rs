@@ -321,6 +321,24 @@ mod tests {
             busy["retry_after_ms"],
             (DEADLINE - Duration::from_millis(101)).as_millis() as u64
         );
+        let busy = thumbnail_permit_at(b, now + Duration::from_nanos(1))
+            .err()
+            .unwrap()
+            .wire_json();
+        assert_eq!(
+            busy["retry_after_ms"],
+            DEADLINE.as_millis() as u64,
+            "remaining hold must round up to a whole millisecond"
+        );
+        let busy = thumbnail_permit_at(b, now + DEADLINE - THUMB_INTERVAL / 2)
+            .err()
+            .unwrap()
+            .wire_json();
+        assert_eq!(
+            busy["retry_after_ms"],
+            THUMB_INTERVAL.as_millis() as u64,
+            "an active slot must advertise at least the rate-limit interval"
+        );
         drop(permit);
         drop(thumbnail_permit_at(b, now).unwrap());
         let busy = thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1))
