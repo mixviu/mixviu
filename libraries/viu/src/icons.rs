@@ -45,6 +45,7 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         mask[0], mask[1], mask[2], mask[3]
     );
     let bytes = icons::render(icon, stroke, icons::Paint::Mask);
+    let [r, g, b, a] = icons::tint(colour.to_array(), mask);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(format!(
             "bytes://viu-lucide/{}@{stroke}@{mask_key}.svg",
@@ -53,7 +54,7 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         bytes: bytes.into_bytes().into(),
     })
     .fit_to_exact_size(Vec2::splat(size.clamp(8.0, 64.0)))
-    .tint(colour)
+    .tint(Color32::from_rgba_premultiplied(r, g, b, a))
 }
 
 pub fn button(

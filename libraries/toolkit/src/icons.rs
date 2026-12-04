@@ -62,7 +62,7 @@ pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'stat
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(colour)
+    .tint(mask_tint(colour, crate::style::default_tokens().icon_mask.0))
 }
 
 /// The installed stroke and mask, resolved for the context being drawn.
@@ -80,7 +80,12 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(colour)
+    .tint(mask_tint(colour, crate::chrome::Chrome::of(ctx).style.icon_mask.0))
+}
+
+fn mask_tint(colour: Color32, mask: [u8; 4]) -> Color32 {
+    let [r, g, b, a] = icons::tint(colour.to_array(), mask);
+    Color32::from_rgba_premultiplied(r, g, b, a)
 }
 
 fn mask_string(mask: design::family::style::StyleColour) -> String {
