@@ -17,6 +17,7 @@ fn main() {
         println!("generation={} scan_us={} prepare_us={} names={} faces={} file_bytes={} refused={:?} {}", generation, catalogue.scan.as_micros(), catalogue.prepare.as_micros(), catalogue.names.len(), catalogue.faces.len(), catalogue.file_bytes, catalogue.refused, rss());
         if generation == 1 { continue }
         let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
         ctx.add_font_provider(Arc::new(Provider(catalogue.clone())));
         let mut cosmic = catalogue.cosmic();
         for line in include_str!("../samples.tsv").lines().filter(|l| !l.starts_with('#')) {
@@ -29,7 +30,7 @@ fn main() {
             let uploaded: usize = output.textures_delta.set.values().flatten().map(|d| d.image.width() * d.image.height() * 4).sum();
             let start = Instant::now();
             let mut buffer = Buffer::new(&mut cosmic, Metrics::new(24.0, 32.0));
-            buffer.set_text(&mut cosmic, text, &Attrs::new(), Shaping::Advanced, None);
+            buffer.set_text(text, &Attrs::new(), Shaping::Advanced, None);
             buffer.shape_until_scroll(&mut cosmic, false);
             let missing = buffer.layout_runs().flat_map(|r| r.glyphs).filter(|g| g.glyph_id == 0).count();
             println!("sample={name} egui_layout_raster_us={egui_us} texture_upload_bytes={uploaded} cosmic_shape_us={} cosmic_missing={} {}", start.elapsed().as_micros(), missing, rss());

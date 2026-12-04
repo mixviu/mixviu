@@ -1,0 +1,11 @@
+-- CBC-only focused probe, formatting diff and lockfile receipt.
+$fmt = run_argv(["cargo", "fmt", "-p", "font-discovery-lab"])
+print($fmt)
+print(run_argv(["git", "diff", "--", "labs/font-discovery", "Cargo.lock"]))
+print(run_argv(["git", "checkout", "--", "labs/font-discovery", "Cargo.lock"]))
+$run = run_argv(["cargo", "run", "-p", "font-discovery-lab", "--", "ja"], {timeout: 600})
+print($run.stdout)
+print($run.stderr)
+print(run_argv(["git", "diff", "--", "Cargo.lock"]))
+print(run_argv(["git", "checkout", "--", "Cargo.lock"]))
+exit($run.exit_code)
