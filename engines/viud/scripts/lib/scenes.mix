@@ -2167,13 +2167,6 @@ fn services($s, $names, $reconnect)
     -- Visibility is not replayed: a remounted dialog comes back hidden.
     $s.scenes.editor.visible = false
     try
-    if not $s.holds_started then
-      $s = panel_snapshot($s)
-      for each $edge in keys($s.panels)
-        if $s.panels[$edge].hold_owner == $s.me then $s = hold_command($s, $edge, false, nil) end
-      end
-      $s.holds_started = true
-    end
     -- A broker reconnect need not mean Quoin restarted. Recover the actual
     -- loader-owned mounts so an offline disable cannot leave an old seat up.
     $hosted = $s.io.rpc($s.host, "shell.scenes.list", {})
@@ -2205,6 +2198,13 @@ fn services($s, $names, $reconnect)
       end
     end
     $s = rescan($s, false)
+    if not $s.holds_started then
+      $s = panel_snapshot($s)
+      for each $edge in keys($s.panels)
+        if $s.panels[$edge].hold_owner == $s.me then $s = hold_command($s, $edge, false, nil) end
+      end
+      $s.holds_started = true
+    end
     for each $edge in keys($s.desired.recovery)
       if $s.desired.recovery[$edge].phase == "failed" then continue end
       $s.desired.recovery[$edge].phase = $s.desired.recovery[$edge].name == $s.open ? "select" : "recover"
