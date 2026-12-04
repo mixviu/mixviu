@@ -812,18 +812,46 @@ fn lost_reply_and_later_edit_return_original_receipt_before_revision_conflict() 
     );
 }
 #[test]
-fn no_op_is_durable_without_a_revision_or_snapshot_change() {
+fn no_op_skips_store_writes_and_persists_its_receipt_with_the_next_change() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = authority(dir.path());
+    state.apply(request(&state, "seed", "light")).unwrap();
+    let files = ["desktop.conf.mix", "desktop.previous.conf.mix"].map(|name| dir.path().join(name));
+    // Give existing files an old timestamp so even coarse mtime resolution
+    // detects an atomic replacement during the no-op.
+    for path in &files {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+    }
+    let stored = files.each_ref().map(|path| {
+        (
+            std::fs::read(path).unwrap(),
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+        )
+    });
     let before = state.snapshot.clone();
-    let req = request(&state, "noop", "dark");
+    let req = request(&state, "noop", "light");
     assert_eq!(state.apply(req.clone()).unwrap()["status"], "unchanged");
     assert_eq!(state.snapshot, before);
+    assert_eq!(state.accepted.revision, Revision(2));
+    assert_eq!(state.apply(req.clone()).unwrap()["replayed"], true);
+    for (path, (bytes, modified)) in files.iter().zip(&stored) {
+        assert_eq!(&std::fs::read(path).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+            *modified
+        );
+    }
+    state.apply(request(&state, "next-change", "dark")).unwrap();
     drop(state);
     let (store, data) = Store::open(dir.path(), &binding()).unwrap();
     let mut restored = Authority::new(store, data).unwrap();
     assert_eq!(restored.apply(req).unwrap()["replayed"], true);
-    assert_eq!(restored.accepted.revision, Revision(1));
+    assert_eq!(restored.accepted.revision, Revision(3));
     assert_eq!(
         restored.status(&binding(), Some("never-seen")).unwrap()["status"],
         "unknown_operation"
@@ -878,8 +906,14 @@ fn receipt_eviction_is_unknown_not_invented_expiry_order() {
         "unknown_operation"
     );
     drop(state);
-    let (_, data) = Store::open(dir.path(), &binding()).unwrap();
-    assert_eq!(data.receipts.len(), MAX_RECEIPTS);
+    let (store, data) = Store::open(dir.path(), &binding()).unwrap();
+    assert!(
+        data.receipts.is_empty(),
+        "no real commit persisted the no-ops"
+    );
+    let mut restored = Authority::new(store, data).unwrap();
+    let retry = request(&restored, "noop-1", "dark");
+    assert_eq!(restored.apply(retry).unwrap()["replayed"], false);
 }
 #[test]
 fn corrupt_primary_is_preserved_and_backup_restore_fences_old_history() {
