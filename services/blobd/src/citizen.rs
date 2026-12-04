@@ -1216,7 +1216,10 @@ mod tests {
                 .with_header("from", "tester")
                 .with_header("to", "blobd")
                 .with_header("id", "ready");
-            socket.send(Message::Text(probe.to_wire().into())).await.unwrap();
+            socket
+                .send(Message::Text(probe.to_wire().into()))
+                .await
+                .unwrap();
             let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
             let response = bus::parse(&wire).unwrap();
             assert_eq!(response.get("id"), Some("ready"));

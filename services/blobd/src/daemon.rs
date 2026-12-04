@@ -200,9 +200,9 @@ async fn async_main() -> anyhow::Result<()> {
         && tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, &mut lane.0)
             .await
             .is_err()
-        {
-            shutdown.cancel.cancel();
-            let _ = tokio::time::timeout(crate::shutdown::CLOSE_TIMEOUT, &mut lane.0).await;
+    {
+        shutdown.cancel.cancel();
+        let _ = tokio::time::timeout(crate::shutdown::CLOSE_TIMEOUT, &mut lane.0).await;
     }
     result
 }
