@@ -316,7 +316,7 @@ async fn real_mode_change_submits_exactly_once() {
             &command.command,
             command.id.as_deref(),
             0,
-            &json!({"receipt":{"revision":2}}).to_string(),
+            &json!({"receipt":{"revision":settings::Revision(2)}}).to_string(),
         )
         .await
         .unwrap();
