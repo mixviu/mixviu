@@ -39,7 +39,7 @@ pub(crate) fn paint(
     state.wanted.insert(key, Instant::now());
     if let Some((revision, image)) = state.images.get(&key) {
         // One texture per output context; switching windows releases the old one.
-        let id = egui::Id::new("window-thumbnail");
+        let id = egui::Id::unique("window-thumbnail");
         let cached = ui
             .ctx()
             .data_mut(|data| data.get_temp::<(Key, u64, egui::TextureHandle)>(id));
@@ -226,6 +226,7 @@ mod tests {
             shared.lock().unwrap().images[&(7, 3)].1.pixels[0],
             egui::Color32::from_rgb(12, 34, 56)
         );
+        output.drop_without_applying_deltas();
     }
 
     #[test]
