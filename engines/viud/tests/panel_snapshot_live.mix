@@ -534,9 +534,13 @@ fn mode_case()
     rpc("shell","shell.panel.mode",{edge:"right",mode:"pinned"})
     $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
     check($stored["shell.panels.left.mode"]=="overlay" and $stored["shell.panels.right.mode"]=="dock","mode wrote edge name instead of owning record id")
+    -- An unmanaged edge is Quoin's own: the pin applies live, nothing persists.
+    $before=rpc("settingsd","settings.status",{binding:$binding}).revision
     send shell shell.panel.pin body=json_encode({edge:"bottom"}) timeout=5
-    $refusal=type($result)=="string" ? json_parse($result) : $result
-    check($rc!=0 and $refusal.error_code=="PANEL_NOT_MANAGED","unmanaged mode silently succeeded")
+    $live=type($result)=="string" ? json_parse($result) : $result
+    check($rc==0 and $live.mode=="pinned" and $live.persisted==false and $live.reason=="PANEL_NOT_MANAGED","unmanaged pin not applied live: rc "..to_string($rc).." "..json_encode($live))
+    check(rpc("settingsd","settings.status",{binding:$binding}).revision==$before,"unmanaged pin wrote settings")
+    check(contains(read_file($root.."/host.log"),"bottom mode is not persisted"),"unmanaged diagnostic missing")
     return
   end
   for $name in ["launcher","calendar"]
