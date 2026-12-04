@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Egui-free theme values shared by the compositor and UI adapters.
 pub mod fonts;
+pub mod session_context;
 pub mod theme;
 pub mod ui_scale;
 pub use theme::*;

@@ -92,3 +92,25 @@ pub(crate) fn snapshot_of(desktop: settings::Desktop) -> Snapshot {
         values,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_accent_reaches_scene_host_and_returns_to_design_default() {
+        let mut snapshot = snapshot_of(settings::Desktop::default());
+        let default = build(&snapshot).unwrap();
+        assert_eq!(default.theme.accent(), Theme::embedded().accent());
+        let design_accent = default.theme.accent().map(|a| a.to_hex());
+        for accent in ["#e04080", "#40b080", "auto"] {
+            snapshot.values.insert("appearance.accent".into(), accent.into());
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE,
+            ).unwrap();
+            let look = build(&snapshot).unwrap();
+            assert_eq!(look.theme.accent().map(|a| a.to_hex()),
+                if accent == "auto" { design_accent.clone() } else { Some(accent.into()) });
+        }
+    }
+}
