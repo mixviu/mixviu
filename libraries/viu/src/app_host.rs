@@ -790,10 +790,11 @@ impl eframe::App for Host {
             self.dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
         }
     }
-    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.windows.raw_input(raw) {
             return;
         }
+        crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.view.app_key_focus());
         raw.dropped_files.append(&mut self.input.dropped);
         if !raw.dropped_files.is_empty() {
             let paths = raw
@@ -1945,20 +1946,7 @@ impl Host {
             let keyboard = self.model["keyboard_events"] == true;
             let text = self.model["text_events"] == true;
             let typing = self.view.text_input_active();
-            ui.input_mut(|input| {
-                let events = crate::input::owner_events(
-                    &input.events,
-                    input.modifiers,
-                    self.model["keyboard_events"] == true,
-                    self.model["text_events"] == true,
-                    typing,
-                );
-                input.events.retain(|event| {
-                    !(keyboard && matches!(event, egui::Event::Key { .. })
-                        || text && matches!(event, egui::Event::Text(_)))
-                });
-                events
-            })
+            crate::input::capture_scene_events(ui.ctx(), keyboard, text, typing)
         });
         let rect = ui.ctx().content_rect();
         let viewport = [rect.width(), rect.height(), ui.ctx().pixels_per_point()];
@@ -2130,17 +2118,17 @@ impl Host {
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
-            if self.model["keyboard_events"] == true || self.model["text_events"] == true {
+            if crate::input::frame_app_focus(ui.ctx())
+                || self.model["keyboard_events"] == true
+                || self.model["text_events"] == true
+            {
                 let events = captured.unwrap_or_else(|| {
-                    ui.input(|i| {
-                        crate::input::owner_events(
-                            &i.events,
-                            i.modifiers,
-                            self.model["keyboard_events"] == true,
-                            self.model["text_events"] == true,
-                            self.view.text_input_active(),
-                        )
-                    })
+                    crate::input::scene_events(
+                        ui.ctx(),
+                        self.model["keyboard_events"] == true,
+                        self.model["text_events"] == true,
+                        self.view.text_input_active(),
+                    )
                 });
                 for (command, body) in events {
                     self.dispatch(command.into(), body, BTreeMap::new(), None);
@@ -3268,17 +3256,21 @@ pub mod test_support {
                 "commands_us":p.by_command.iter().map(|(k,v)|(k.clone(),distribution(v))).collect::<BTreeMap<_,_>>()})
         }
         pub fn draw(&mut self) {
+            self.draw_input(Vec::new());
+        }
+        /// Feed the platform RawInput path, including all installed input hooks.
+        pub fn draw_input(&mut self, events: Vec<egui::Event>) {
+            let mut raw = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 760.),
+                )),
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
             self.ctx
-                .run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1100., 760.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| self.host.frame(ui),
-                )
+                .run_ui(raw, |ui| self.host.frame(ui))
                 .drop_without_applying_deltas();
         }
         pub fn active_context(&self) -> Value {
@@ -3698,6 +3690,44 @@ fn contexts_wake(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_input_hook_refreshes_scene_focus_before_the_next_batch() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&root, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        for app in [true, false] {
+            let mode = if app { "app" } else { "host" };
+            host.view = crate::view::SceneView::new(&format!(
+                "---\nscene: 1\nname: focus\ncitizen: focus\nkey_focus: \"{mode}\"\n---\n```mix\n{{root:{{widget:\"text\",text:\"Focus\"}}}}\n```\n"
+            )).unwrap();
+            // Simulate a scene accepted after the previous pass. No view is
+            // drawn before this batch, and the cached policy is deliberately stale.
+            crate::input::key_focus(&ctx, !app);
+            let mut raw = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut host, &ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                assert_eq!(crate::input::frame_app_focus(ui.ctx()), app);
+                assert_eq!(ui.input(|i| i.key_pressed(egui::Key::Tab)), !app);
+                let events = crate::input::scene_events(ui.ctx(), false, false, false);
+                assert_eq!(events.len(), usize::from(app));
+                if app {
+                    assert_eq!(events[0].1["key"], "Tab");
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     // Verified against egui 0.37.0 context.rs: request_repaint_of calls
     // ContextImpl::request_repaint under Context::write, which invokes the
     // repaint callback synchronously. The start/completion handshake below

@@ -25,8 +25,12 @@ running panel. See [the loader manual](../../docs/scene-documents.md) and
 [quoin-panel](panel/).
 
 The panel's buttons are icon-only; names and details are in their tooltips
-(`lib/models.mix`). A task's tooltip also shows a live thumbnail of its
-window, which viud draws into the card while it is up.
+(`lib/models.mix`). The furniture host preserves window thumbnail metadata
+only when viud advertises `capture_window_max` in `comp.info` (reported as
+`window_previews` in shell queries). `comp.capture.frame` supplies bounded
+images of current mapped, visible windows; minimised and hidden-workspace
+windows are refused. While a task tooltip is shown, viu requests serial captures
+at the advertised interval and draws the resulting texture in the card.
 
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
 Quoin's declared page `settings.appearance`, so `{template:"settings"}`
@@ -168,3 +172,13 @@ loader's internal crash restart for a single scene, not a manual restart.
 Reset is for template changes to a scene's own files. `scenes.reset {name}`
 restores the template defaults and keeps a recovery copy, so it discards the
 user's edits to that scene. Use it on purpose.
+
+## Vertical list scrolling
+
+A vertical `widget: list` has its own scrollbar and a 280 px maximum height
+by default. Set `scroll: false` to lay out all row templates at their natural
+content height without an inner scrollbar. Use this inside a `column` with
+`scroll: true` so the page has one scrollbar using the available panel height.
+Row IDs, templates and event routing are unchanged. `row_height` does not size
+these templates; set the height on the row template when fixed rows are needed.
+Horizontal lists are unaffected.
