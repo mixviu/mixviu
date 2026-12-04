@@ -6,7 +6,7 @@ $tables = "$POPUPS = " .. before(after($source, "$POPUPS = "), "\n\n-- The panel
 $toggle = "fn toggle_popup(" .. before(after($source, "fn toggle_popup("), "\non launcher async")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-popup.XXXXXXXX"]))
 try
-  $probe = $tables .. '\n
+  $probe = $tables .. '
 fn check($ok)
   if not $ok then raise("PANEL_POPUP_TEST", "Settings popup contract failed") end
 end
@@ -26,7 +26,7 @@ end
 $r = {call:fn($t,$c,$a)=fake_call($t,$c,$a), event_args:fn($e)=$e}
 fn loader_error($out) = $out.code
 fn schedule() end
-' .. $toggle .. '\n
+' .. $toggle .. '
 for $missing in [false,true]
   $calls.rows = []
   $calls.missing = $missing
