@@ -13,6 +13,8 @@ Type=simple
 ExecStart=@{prefix}/bin/mixtrayd serve
 Restart=on-failure
 RestartSec=5s
+# Five-second command drain, Bus close and runtime teardown margin.
+TimeoutStopSec=10s
 
 [Install]
 WantedBy=default.target
