@@ -238,6 +238,11 @@ async fn coalesced_modes_and_hidden_noop_never_start_a_flight() {
         let state = managed_state(autohide);
         {
             let mut shared = state.lock().unwrap();
+            shared.mode_flight = Some(Flight {
+                revision: Some(settings::Revision(1)),
+                incarnation: "first".into(),
+                deadline: Instant::now() + Duration::from_secs(2),
+            });
             let final_mode = if autohide {
                 PanelMode::Hidden
             } else {
@@ -245,6 +250,15 @@ async fn coalesced_modes_and_hidden_noop_never_start_a_flight() {
             };
             queue(&mut shared, "bottom", final_mode, PanelMode::Pinned, None);
             queue(&mut shared, "bottom", PanelMode::Pinned, final_mode, None);
+        }
+        // Both intents arrived during an earlier flight; its echo unblocks
+        // submission without changing this edge's stored pair.
+        assert!(flush(&state, &client).await.is_none());
+        {
+            let mut shared = state.lock().unwrap();
+            assert!(shared.mode_writes[0].deferred);
+            let snapshot = shared.settings_snapshot.clone().unwrap();
+            adopted(&mut shared, &snapshot);
         }
         assert!(flush(&state, &client).await.is_none());
         tokio::time::sleep(Duration::from_millis(2100)).await;
