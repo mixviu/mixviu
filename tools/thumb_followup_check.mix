@@ -7,8 +7,8 @@ run_check(["cargo", "build", "--locked", "-p", "mixd"])
 run_check(["cargo", "fmt", "-p", "policy-host"])
 print(run_argv_must(["git", "diff"]))
 run_check(["git", "checkout", "-q", "--", "."])
-if args() == ["fmt"] then exit(0) end
-if args() == ["red"] then
+if contains(args(), "fmt") then exit(0) end
+if contains(args(), "red") then
   $path = "engines/viud/crates/policy-host/src/capture.rs"
   $original = read_file($path)
   write_file($path, replace($original, "delay.as_nanos().div_ceil(1_000_000).max(1)", "THUMB_INTERVAL.as_millis()"))
@@ -18,6 +18,6 @@ if args() == ["red"] then
 end
 run_check(["cargo", "clippy", "--locked", "-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "screencopy", "-p", "viu", "--all-targets"])
 run_check(["cargo", "build", "--locked", "-p", "noded", "-p", "viud", "-p", "viu", "--features", "viud/test-support"])
-$vars = {PATH: realpath("target/debug") .. ":" .. env("PATH"), MIX_TEST_VIUD_EXE: realpath("target/debug/viud"), MIX_TEST_VIU_EXE: realpath("target/debug/viu")}
+$vars = {PATH: realpath("target/debug") .. ":" .. env("PATH"), MIX_TEST_REQUIRE_RECORD: "1", MIX_TEST_VIUD_EXE: realpath("target/debug/viud"), MIX_TEST_VIU_EXE: realpath("target/debug/viu")}
 run_check(["cargo", "test", "--locked", "-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "screencopy", "-p", "viu", "--all-targets"], $vars)
 run_check(["cargo", "test", "--locked", "-p", "headless", "--all-targets"], $vars)

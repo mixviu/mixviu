@@ -337,7 +337,10 @@ mod tests {
     fn thumbnail_busy_hint_rounds_up_and_respects_interval() {
         use super::*;
         THUMB_RECENT.with_borrow_mut(Vec::clear);
-        let target = comp_model::capture::CaptureWindow { id: 3, generation: 1 };
+        let target = comp_model::capture::CaptureWindow {
+            id: 3,
+            generation: 1,
+        };
         let now = Instant::now();
         let permit = thumbnail_permit_at(target, now).unwrap();
         let busy = thumbnail_permit_at(target, now + Duration::from_nanos(1))
