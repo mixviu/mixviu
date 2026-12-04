@@ -321,24 +321,6 @@ mod tests {
             busy["retry_after_ms"],
             (DEADLINE - Duration::from_millis(101)).as_millis() as u64
         );
-        let busy = thumbnail_permit_at(b, now + Duration::from_nanos(1))
-            .err()
-            .unwrap()
-            .wire_json();
-        assert_eq!(
-            busy["retry_after_ms"],
-            DEADLINE.as_millis() as u64,
-            "remaining hold must round up to a whole millisecond"
-        );
-        let busy = thumbnail_permit_at(b, now + DEADLINE - THUMB_INTERVAL / 2)
-            .err()
-            .unwrap()
-            .wire_json();
-        assert_eq!(
-            busy["retry_after_ms"],
-            THUMB_INTERVAL.as_millis() as u64,
-            "an active slot must advertise at least the rate-limit interval"
-        );
         drop(permit);
         drop(thumbnail_permit_at(b, now).unwrap());
         let busy = thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1))
@@ -348,6 +330,35 @@ mod tests {
         assert_eq!(busy["error"], "busy");
         assert_eq!(busy["retry_after_ms"], 1);
         drop(thumbnail_permit_at(a, now + THUMB_INTERVAL).unwrap());
+        THUMB_RECENT.with_borrow_mut(Vec::clear);
+    }
+
+    #[test]
+    fn thumbnail_busy_hint_rounds_up_and_respects_interval() {
+        use super::*;
+        THUMB_RECENT.with_borrow_mut(Vec::clear);
+        let target = comp_model::capture::CaptureWindow { id: 3, generation: 1 };
+        let now = Instant::now();
+        let permit = thumbnail_permit_at(target, now).unwrap();
+        let busy = thumbnail_permit_at(target, now + Duration::from_nanos(1))
+            .err()
+            .unwrap()
+            .wire_json();
+        assert_eq!(
+            busy["retry_after_ms"],
+            DEADLINE.as_millis() as u64,
+            "remaining hold must round up to a whole millisecond"
+        );
+        let busy = thumbnail_permit_at(target, now + DEADLINE - THUMB_INTERVAL / 2)
+            .err()
+            .unwrap()
+            .wire_json();
+        assert_eq!(
+            busy["retry_after_ms"],
+            THUMB_INTERVAL.as_millis() as u64,
+            "an active slot must advertise at least the rate-limit interval"
+        );
+        drop(permit);
         THUMB_RECENT.with_borrow_mut(Vec::clear);
     }
 
