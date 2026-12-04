@@ -1127,13 +1127,20 @@ mod intro_tests {
             let update = panel.apply(Duration::ZERO, PanelInput::Hold(true)).unwrap();
             assert_eq!(update.snapshot.mode, PanelMode::Hidden);
             assert!(update.effect.is_none());
-            for input in [PanelInput::Hide, PanelInput::Escape, PanelInput::HolderConceal, PanelInput::SetMode(PanelMode::Hidden)] {
+            for input in [
+                PanelInput::Hide,
+                PanelInput::Escape,
+                PanelInput::HolderConceal,
+                PanelInput::SetMode(PanelMode::Hidden),
+            ] {
                 panel.apply(Duration::ZERO, input).unwrap();
                 let snapshot = panel.tick(Duration::ZERO).unwrap().snapshot;
                 assert!(snapshot.mapped);
                 assert_eq!(snapshot.mode, PanelMode::Hidden);
             }
-            panel.apply(Duration::ZERO, PanelInput::Hold(false)).unwrap();
+            panel
+                .apply(Duration::ZERO, PanelInput::Hold(false))
+                .unwrap();
             let snapshot = panel.tick(Duration::from_secs(1)).unwrap().snapshot;
             assert!(!snapshot.mapped);
             assert_eq!(snapshot.mode, PanelMode::Hidden);
