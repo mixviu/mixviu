@@ -127,6 +127,14 @@ pub(super) fn key(nav: &mut Nav, key: NavKey, menus: &[Menu], accordion: bool) -
     }
 }
 
+fn back_label<'a>(nav: &Nav, menus: &'a [Menu]) -> &'a str {
+    let parent = nav.levels() - 2;
+    nav.level(menus, parent)
+        .and_then(|e| e[nav.highlight[parent]?].row())
+        .map(|r| r.label.as_str())
+        .unwrap_or("")
+}
+
 pub(super) fn show(
     ui: &Ui,
     chrome: &Chrome,
@@ -144,12 +152,7 @@ pub(super) fn show(
     let mut entries: Vec<_> = visible.iter().map(|(_, _, e)| e.clone()).collect();
     let back = !accordion && nav.levels() > 1;
     if back {
-        let parent = nav.levels() - 2;
-        let label = nav
-            .level(menus, parent)
-            .and_then(|e| e[nav.highlight[parent]?].row())
-            .map(|r| r.label.as_str())
-            .unwrap_or("");
+        let label = back_label(nav, menus);
         entries.insert(
             0,
             Entry::Row(Row::command("", format!("‹ {label}"), None, true)),
@@ -519,6 +522,32 @@ mod tests {
                 .skip(i + 1)
                 .all(|b| !a.intersects(*b)))
         );
+    }
+
+    #[test]
+    fn back_label_survives_a_shrinking_menu() {
+        let mut menus = calc();
+        menus[0].entries.push(Entry::Row(Row::submenu(
+            "More",
+            vec![Entry::Row(Row::command("more", "More command", None, true))],
+        )));
+        let mut nav = Nav::default();
+        nav.open(0);
+        nav.hover(0, 5, &menus);
+        assert_eq!(nav.levels(), 2);
+        assert_eq!(back_label(&nav, &menus), "More");
+        menus = calc();
+        assert_eq!(back_label(&nav, &menus), "");
+    }
+
+    #[test]
+    fn narrow_cascade_child_does_not_cover_parent_row() {
+        let mut h = harness(380.0, "cascade");
+        open(&mut h, &["Edit"]);
+        let parent = h.get_by_label("Edit").rect();
+        let st = h.ctx.data(|d| d.get_temp::<State>(state_id(&h.ctx))).unwrap();
+        assert_eq!(st.frames.len(), 2);
+        assert!(!st.frames[1].intersects(parent));
     }
 
     #[test]
