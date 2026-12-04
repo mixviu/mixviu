@@ -113,7 +113,7 @@ pub(super) fn adopted(shared: &mut State, snapshot: &settings::Snapshot) {
 }
 
 pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Option<(u8, Value)> {
-    let writes = {
+    let (writes, request) = {
         let mut shared = state.lock().unwrap();
         if shared.mode_flight.is_some() || shared.mode_refresh {
             return None;
@@ -121,7 +121,42 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
         if shared.mode_writes.is_empty() {
             return None;
         }
-        // Reserve the binding before preparing the request or releasing the lock.
+        let writes = std::mem::take(&mut shared.mode_writes);
+        // Coalesce and compare under the same lock as the flight reservation.
+        let request = (|| {
+            let mut changes = BTreeMap::new();
+            for pending in &writes {
+                let request = pending.request.as_ref().map_err(Clone::clone)?;
+                let snapshot = shared.settings_snapshot.as_ref().unwrap();
+                if request.binding != snapshot.binding
+                    || request.expected_incarnation != snapshot.incarnation
+                    || (!pending.deferred && request.expected_revision != snapshot.revision)
+                {
+                    return Err(json!({"error_code":"conflict"}));
+                }
+                let mut values = request.changes.clone();
+                if pending.mode == PanelMode::Hidden {
+                    for (key, value) in &mut values {
+                        if key.ends_with(".mode") {
+                            *value = snapshot.values.get(key).cloned().unwrap_or(json!("dock"));
+                        }
+                    }
+                }
+                if values.iter().any(|(key, value)| {
+                    settings::registry::effective(&snapshot.values, key).as_ref() != Some(value)
+                }) {
+                    changes.extend(values);
+                }
+            }
+            if changes.is_empty() {
+                return Ok(None);
+            }
+            order::transaction(&shared, changes, None).map(Some)
+        })();
+        if matches!(request, Ok(None)) {
+            return None;
+        }
+        // Reserve only real writes (or preserve the existing refusal path).
         if let Some(incarnation) = shared
             .settings_snapshot
             .as_ref()
@@ -133,36 +168,12 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
                 deadline: Instant::now() + Duration::from_secs(3),
             });
         }
-        std::mem::take(&mut shared.mode_writes)
+        (writes, request)
     };
-    // The binding has a single revision, so submit all records atomically.
-    let request = (|| {
-        let mut changes = BTreeMap::new();
-        for pending in &writes {
-            let request = pending.request.as_ref().map_err(Clone::clone)?;
-            let shared = state.lock().unwrap();
-            let snapshot = shared.settings_snapshot.as_ref().unwrap();
-            if request.binding != snapshot.binding
-                || request.expected_incarnation != snapshot.incarnation
-                || (!pending.deferred && request.expected_revision != snapshot.revision)
-            {
-                return Err(json!({"error_code":"conflict"}));
-            }
-            let mut values = request.changes.clone();
-            if pending.mode == PanelMode::Hidden {
-                for (key, value) in &mut values {
-                    if key.ends_with(".mode") {
-                        *value = snapshot.values.get(key).cloned().unwrap_or(json!("dock"));
-                    }
-                }
-            }
-            changes.extend(values);
-        }
-        order::transaction(&state.lock().unwrap(), changes, None)
-    })();
     let mut failure = None;
     let (rc, reply) = match request {
-        Ok(request) => order::submit(client, &request).await,
+        Ok(Some(request)) => order::submit(client, &request).await,
+        Ok(None) => unreachable!("empty writes do not start a flight"),
         Err(error) => (10, error),
     };
     if rc == 0 {
@@ -198,6 +209,125 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
         shared.wake();
     }
     failure
+}
+
+#[cfg(test)]
+fn managed_state(autohide: bool) -> Shared {
+    use settings::view::View;
+    let mut snapshot = idle_bus::snapshot(1, "first");
+    // Defaults are implicit in accepted snapshots (bottom: enabled, dock).
+    if autohide {
+        snapshot
+            .values
+            .insert("shell.panels.bottom.autohide".into(), json!(true));
+    }
+    let mut shared = State::new();
+    shared.preferences =
+        crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
+            .unwrap();
+    shared.settings_snapshot = Some(snapshot);
+    Arc::new(Mutex::new(shared))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn coalesced_modes_and_hidden_noop_never_start_a_flight() {
+    let broker = test_broker::Broker::start();
+    let (_settings, mut requests, settings_forward) = idle_bus::native(&broker, "settingsd").await;
+    let (client, _incoming, forward) = idle_bus::native(&broker, "shell").await;
+    for autohide in [false, true] {
+        let state = managed_state(autohide);
+        {
+            let mut shared = state.lock().unwrap();
+            shared.mode_flight = Some(Flight {
+                revision: Some(settings::Revision(1)),
+                incarnation: "first".into(),
+                deadline: Instant::now() + Duration::from_secs(2),
+            });
+            let final_mode = if autohide {
+                PanelMode::Hidden
+            } else {
+                PanelMode::Docked
+            };
+            queue(&mut shared, "bottom", final_mode, PanelMode::Pinned, None);
+            queue(&mut shared, "bottom", PanelMode::Pinned, final_mode, None);
+        }
+        // Both intents arrived during an earlier flight; its echo unblocks
+        // submission without changing this edge's stored pair.
+        assert!(flush(&state, &client).await.is_none());
+        {
+            let mut shared = state.lock().unwrap();
+            assert!(shared.mode_writes[0].deferred);
+            let snapshot = shared.settings_snapshot.clone().unwrap();
+            adopted(&mut shared, &snapshot);
+        }
+        assert!(flush(&state, &client).await.is_none());
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert!(flush(&state, &client).await.is_none());
+        let shared = state.lock().unwrap();
+        assert!(shared.mode_writes.is_empty());
+        assert!(
+            shared.mode_flight.is_none(),
+            "no flight deadline can force a refresh"
+        );
+        assert!(!shared.mode_refresh);
+        assert!(requests.try_recv().is_err(), "no settings.apply");
+    }
+    forward.abort();
+    settings_forward.abort();
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn real_mode_change_submits_exactly_once() {
+    let broker = test_broker::Broker::start();
+    let (settings, mut requests, settings_forward) = idle_bus::native(&broker, "settingsd").await;
+    let (client, _incoming, forward) = idle_bus::native(&broker, "shell").await;
+    let state = managed_state(false);
+    queue(
+        &mut state.lock().unwrap(),
+        "bottom",
+        PanelMode::Docked,
+        PanelMode::Pinned,
+        None,
+    );
+    let pending = state.clone();
+    let task = tokio::spawn(async move {
+        assert!(flush(&pending, &client).await.is_none());
+        assert!(flush(&pending, &client).await.is_none());
+    });
+    let command = tokio::time::timeout(Duration::from_secs(3), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(command.command, "settings.apply");
+    let request: settings::ApplyRequest = serde_json::from_str(&command.body).unwrap();
+    assert_eq!(
+        request.changes,
+        BTreeMap::from([
+            ("shell.panels.bottom.mode".into(), json!("overlay")),
+            ("shell.panels.bottom.autohide".into(), json!(false)),
+        ])
+    );
+    settings
+        .respond_parts(
+            command.generation,
+            &command.from,
+            &command.command,
+            command.id.as_deref(),
+            0,
+            &json!({"receipt":{"revision":settings::Revision(2)}}).to_string(),
+        )
+        .await
+        .unwrap();
+    task.await.unwrap();
+    assert!(requests.try_recv().is_err());
+    assert_eq!(
+        state.lock().unwrap().mode_flight.as_ref().unwrap().revision,
+        Some(settings::Revision(2))
+    );
+    forward.abort();
+    settings_forward.abort();
 }
 
 #[cfg(test)]
