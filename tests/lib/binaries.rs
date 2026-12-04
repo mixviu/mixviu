@@ -14,7 +14,9 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
         return if path.is_absolute() {
             path
         } else {
-            std::env::current_dir().expect("test working directory").join(path)
+            std::env::current_dir()
+                .expect("test working directory")
+                .join(path)
         };
     }
     let root = Path::new(manifest)
