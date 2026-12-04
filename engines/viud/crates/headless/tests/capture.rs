@@ -3310,21 +3310,16 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
         comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
     ));
     bus.call("comp.window.minimize", window.clone());
-    let hidden = bus.call_rc("comp.capture.frame", refused.clone(), 10);
-    assert_eq!(
-        hidden["error"], "not_visible",
-        "minimised window must be refused"
-    );
-    assert!(!process.root.join("busy.ppm").exists());
+    let hidden = bus.call("comp.capture.frame", refused.clone());
+    assert_eq!(hidden["window"], window);
+    assert!(process.root.join("busy.ppm").exists());
     bus.call("comp.window.restore", window.clone());
     bus.call("comp.workspaces.set_count", json!({"count":2}));
     let mut move_args = window.clone();
     move_args["index"] = json!(2);
     bus.call("comp.window.send_to_workspace", move_args);
-    assert_eq!(
-        bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"],
-        "not_visible"
-    );
+    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
+    assert_eq!(bus.call("comp.capture.frame", refused.clone())["window"], window);
     let mut shown = window.clone();
     shown["index"] = json!(1);
     bus.call("comp.window.send_to_workspace", shown);
@@ -3391,6 +3386,18 @@ fn hidden_window_thumbnail(minimised: bool) {
     let reply = bus.call("comp.capture.frame", args);
     assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
     assert_eq!(fs::read(path).unwrap(), expected, "must preserve the last client frame");
+    pump_patterns(&mut [&mut pattern]);
+    let callbacks = pattern.state.callbacks;
+    pattern.commit(false);
+    pattern.wait_callback(callbacks);
+    // Explicit visual hiding still forbids previews, in either hidden state.
+    bus.call("comp.window.place", place_args(&row, json!({"visible":false})));
+    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
+    let refused = bus.call_rc("comp.capture.frame", json!({"window":target(&row),
+        "path":process.root.join("private.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}), 10);
+    assert_eq!(refused["error"], "not_visible");
+    assert!(!process.root.join("private.ppm").exists());
 }
 
 fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {

@@ -905,7 +905,7 @@ pub fn capture_window(
     .ok_or(surfaces::WindowTargetError::NotMapped)
 }
 
-/// Require a current, non-empty window visible under policy and in the shown space.
+/// Require a current, non-empty window permitted by visual policy, in any space.
 pub fn thumbnail_window(
     state: &Loop,
     target: comp_model::capture::CaptureWindow,
@@ -920,20 +920,15 @@ pub fn thumbnail_window(
     if let Some(size) = slot_size_of(&window) {
         thumbnail_size(size)?;
     }
-    // Current policy, never the last rendered texture or exit animation.
-    if !window.visible(state)
-        || !state
-            .inner
-            .space_state()
-            .state
-            .elements()
-            .any(|w| w == &window)
-    {
+    // DrawWindow::visible also includes minimisation and workspace membership.
+    // A preview retains the explicit visual-policy gate, independent of those.
+    if !state.inner.comp.visually_visible(surfaces::SurfaceId(target.id)) {
         return Err(comp_model::reply::ControlReply::refused(
             "not_visible",
             serde_json::json!({"window":{"id":target.id,"generation":target.generation}}),
         ));
     }
+    crate::window::draw::thumbnail::captured(&window);
     Ok(window)
 }
 
