@@ -1,5 +1,5 @@
 -- Temporary CBC preparation, removed before the final commit.
-$r = run_argv(["cargo", "metadata", "--format-version", "1", "--no-deps"])
+$r = run_argv(["cargo", "metadata", "--format-version", "1"])
 if not $r.ok then print($r.stderr); exit($r.exit_code) end
 $r = run_argv(["cargo", "fmt", "--all"])
 print($r.stdout)
