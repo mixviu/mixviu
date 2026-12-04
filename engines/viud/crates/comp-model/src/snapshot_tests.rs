@@ -1192,7 +1192,7 @@ fn info_and_windows_list_bodies_are_comps() {
     assert_eq!(rc, 0);
     assert_eq!(
         body.as_ref(),
-        r#"{"backend":"nested","engine":"bevy-0.19/wgpu","event_seq":0,"lost_count":0,"output_count":1,"service":"comp-nested","surface_count":5,"version":"0.37.0"}"#
+        r#"{"backend":"nested","capture_window_max":{"height":512,"in_flight":1,"interval_ms":250,"width":512},"engine":"bevy-0.19/wgpu","event_seq":0,"lost_count":0,"output_count":1,"service":"comp-nested","surface_count":5,"version":"0.37.0"}"#
     );
     let list = |args: Value| {
         let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &args);
