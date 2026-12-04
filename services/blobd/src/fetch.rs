@@ -721,9 +721,7 @@ impl Fetcher {
     /// admitted fetch, each holding a concurrency slot for its whole
     /// download.
     pub async fn spawn_dispatcher(&self) -> Option<tokio::task::JoinHandle<()>> {
-        let Some(mut jobs_rx) = self.0.jobs_rx.lock().await.take() else {
-            return None;
-        };
+        let mut jobs_rx = self.0.jobs_rx.lock().await.take()?;
         let inner = Arc::clone(&self.0);
         Some(tokio::spawn(async move {
             let mut tasks = tokio::task::JoinSet::new();

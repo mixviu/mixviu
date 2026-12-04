@@ -1097,9 +1097,47 @@ mod tests {
                 .next()
                 .is_none()
         );
-        assert!(!blob::exists(&store.blobs_root(), blake3::hash(b"abc").as_bytes()).unwrap());
+        assert!(!blob::exists(&store.blobs_root(), &blob::hash_bytes(b"abc")).unwrap());
         assert_eq!(store.quota_report(None).unwrap().total.reserved, 0);
         assert_eq!(store.quota_report(None).unwrap().total.used, 0);
+    }
+
+    #[tokio::test]
+    async fn shutdown_rolls_back_resumable_upload_chunk() {
+        use super::*;
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("store"), options()).unwrap());
+        let (session, _) = store.upload_create(&crate::core::store::UploadCreate {
+            owner: "tester".into(), size: 6, expected_hash: None,
+            mime: "application/octet-stream".into(), name: None, key: None,
+        }).unwrap();
+        let id = session.id.clone();
+        let (tx, rx) = mpsc::channel(PUMP_FRAMES);
+        let (read_tx, read_rx) = tokio::sync::oneshot::channel();
+        // Signal after the blocking writer has consumed a partial chunk.
+        struct PartialReader {
+            inner: ChannelReader,
+            read: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+        impl Read for PartialReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(out)?;
+                if let Some(read) = self.read.take() { let _ = read.send(()); }
+                Ok(n)
+            }
+        }
+        let writer_store = store.clone();
+        let writer = tokio::task::spawn_blocking(move || {
+            writer_store.upload_append(&id, 0, 5, 6, PartialReader { inner: ChannelReader::new(rx), read: Some(read_tx) })
+        });
+        tx.send(Frame::Data(axum::body::Bytes::from_static(b"abc"))).await.unwrap();
+        read_rx.await.unwrap();
+        // Shutdown cancels the pump, closing its channel without a clean EOF.
+        drop(tx);
+        assert!(tokio::time::timeout(Duration::from_secs(2), writer).await.unwrap().unwrap().is_err());
+        assert_eq!(store.upload_status(&session.id).unwrap().offset, 0);
+        assert!(store.upload_commit(&session.id).is_err());
+        assert!(!blob::exists(&store.blobs_root(), &blob::hash_bytes(b"abc")).unwrap());
     }
     use super::test_support::{options, pseudo_random, test_lane};
     use super::*;

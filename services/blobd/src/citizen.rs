@@ -963,9 +963,7 @@ async fn serve_commands_until<S: ReplySink>(
     }
     // The channel closed: let the in-flight dispatches answer before
     // the connection is torn down.
-    let drain = async {
-        while tasks.join_next().await.is_some() {}
-    };
+    let drain = async { while tasks.join_next().await.is_some() {} };
     tokio::pin!(drain);
     let timed_out = tokio::select! {
         biased;
@@ -1212,6 +1210,17 @@ mod tests {
                 .send(Message::Text(reply.to_wire().into()))
                 .await
                 .unwrap();
+            let probe = BusMessage::new()
+                .with_header("type", "request")
+                .with_header("command", "blob.info")
+                .with_header("from", "tester")
+                .with_header("to", "blobd")
+                .with_header("id", "ready");
+            socket.send(Message::Text(probe.to_wire().into())).await.unwrap();
+            let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let response = bus::parse(&wire).unwrap();
+            assert_eq!(response.get("id"), Some("ready"));
+            assert_eq!(response.get("rc"), Some("0"));
             registered_tx.send(()).unwrap();
             while let Some(message) = socket.next().await {
                 if matches!(message.unwrap(), Message::Close(_)) {

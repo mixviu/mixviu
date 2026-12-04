@@ -196,14 +196,13 @@ async fn async_main() -> anyhow::Result<()> {
     .await;
     drop(sweep);
     shutdown.stop.cancel();
-    if let Some(mut lane) = lane_task {
-        if tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, &mut lane.0)
+    if let Some(mut lane) = lane_task
+        && tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, &mut lane.0)
             .await
             .is_err()
         {
             shutdown.cancel.cancel();
             let _ = tokio::time::timeout(crate::shutdown::CLOSE_TIMEOUT, &mut lane.0).await;
-        }
     }
     result
 }
