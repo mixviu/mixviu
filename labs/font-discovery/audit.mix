@@ -2,7 +2,7 @@
 run_argv_must(["cargo", "fmt", "-p", "font-discovery-lab", "--", "--check"])
 $r = run_argv_must(["cargo", "tree", "--locked", "-p", "mix", "-p", "mix-shell", "--all-features", "--edges", "normal,build", "--prefix", "none"])
 for $forbidden in ["font-discovery-lab", "fontdb", "cosmic-text", "egui", "epaint"]
-    if contains($r.stdout, $forbidden) then
+    if contains($r, $forbidden) then
         print("FAIL strict dependency closure: " .. $forbidden)
         exit(1)
     end
