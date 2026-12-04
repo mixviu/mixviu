@@ -20,10 +20,10 @@ use crate::theme::Theme;
 use egui::{Color32, Image, ImageSource, Vec2};
 use std::borrow::Cow;
 
+pub use icons::Icon;
 /// The stroke used when the design authors none: the shipped baseline, which
 /// matches the `icon.stroke_width` token (1.5 on the 24-unit grid).
 pub use theme::icons::{DEFAULT_STROKE, stroke_width};
-pub use icons::Icon;
 
 fn stroke_key() -> egui::Id {
     egui::Id::unique("toolkit.icon-stroke")
@@ -62,7 +62,10 @@ pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'stat
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(mask_tint(colour, crate::style::default_tokens().icon_mask.0))
+    .tint(mask_tint(
+        colour,
+        crate::style::default_tokens().icon_mask.0,
+    ))
 }
 
 /// The installed stroke and mask, resolved for the context being drawn.
@@ -80,7 +83,10 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(mask_tint(colour, crate::chrome::Chrome::of(ctx).style.icon_mask.0))
+    .tint(mask_tint(
+        colour,
+        crate::chrome::Chrome::of(ctx).style.icon_mask.0,
+    ))
 }
 
 fn mask_tint(colour: Color32, mask: [u8; 4]) -> Color32 {

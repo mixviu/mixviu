@@ -447,14 +447,30 @@ mod tests {
     fn golden_embedded_sources_match_other_consumers() {
         for name in ["bell", "volume-2", "globe", "x"] {
             let icon = viu::icons::Icon::from_name(name).unwrap();
-            let document = format!("---\nscene: 1\nname: golden\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: \"icon:{name}\", w: 24, h: 24}}\n```\n");
+            let document = format!(
+                "---\nscene: 1\nname: golden\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: \"icon:{name}\", w: 24, h: 24}}\n```\n"
+            );
             let tree = scene::resolve(&scene::parse(&document).unwrap()).unwrap();
             let lists = crate::templates::validate_templates(&tree).unwrap();
             for stroke in [1.5, 2.5] {
-                let images = prepare_with(&tree, &lists, &Mutex::new(AssetCache::new()), stroke, |_, _, _| panic!("embedded"));
-                let Some(Asset::Svg(svg)) = images.get(&key("root", None)) else { panic!("SVG") };
-                assert_eq!(svg.bytes.as_ref(), toolkit::icons::source(icon, stroke).as_bytes());
-                assert_eq!(svg.bytes.as_ref(), viu::icons::source_at(icon, stroke).as_bytes());
+                let images = prepare_with(
+                    &tree,
+                    &lists,
+                    &Mutex::new(AssetCache::new()),
+                    stroke,
+                    |_, _, _| panic!("embedded"),
+                );
+                let Some(Asset::Svg(svg)) = images.get(&key("root", None)) else {
+                    panic!("SVG")
+                };
+                assert_eq!(
+                    svg.bytes.as_ref(),
+                    toolkit::icons::source(icon, stroke).as_bytes()
+                );
+                assert_eq!(
+                    svg.bytes.as_ref(),
+                    viu::icons::source_at(icon, stroke).as_bytes()
+                );
             }
         }
     }

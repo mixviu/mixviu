@@ -230,7 +230,11 @@ pub fn titlebar(
         GlyphPolicy::ClusterHover => state.cluster_hovered,
     };
     let titlebar_bottom = band_h * scale;
-    let icon_stroke = if state.action_stroke > 0.0 { state.action_stroke } else { theme::icons::DEFAULT_STROKE };
+    let icon_stroke = if state.action_stroke > 0.0 {
+        state.action_stroke
+    } else {
+        theme::icons::DEFAULT_STROKE
+    };
     let stroke = (scale * 1.1 * icon_stroke / 1.5).max(1.0);
 
     for y in 0..h {
@@ -483,20 +487,36 @@ mod tests {
         s.action_stroke = 0.0;
         let baseline = titlebar(&theme, &layout, &s, 1.0, None).to_argb8888();
         s.action_stroke = 1.5;
-        assert_eq!(baseline, titlebar(&theme, &layout, &s, 1.0, None).to_argb8888());
+        assert_eq!(
+            baseline,
+            titlebar(&theme, &layout, &s, 1.0, None).to_argb8888()
+        );
         s.action_stroke = 2.5;
-        assert_ne!(baseline, titlebar(&theme, &layout, &s, 1.0, None).to_argb8888());
+        assert_ne!(
+            baseline,
+            titlebar(&theme, &layout, &s, 1.0, None).to_argb8888()
+        );
     }
 
     #[test]
     fn golden_icons_match_shared_renderer_pixels_at_each_stroke() {
-        for icon in [icons::Icon::Bell, icons::Icon::Volume2, icons::Icon::Globe, icons::Icon::X] {
+        for icon in [
+            icons::Icon::Bell,
+            icons::Icon::Volume2,
+            icons::Icon::Globe,
+            icons::Icon::X,
+        ] {
             for stroke in [1.5, 2.5] {
                 let svg = icons::render(icon, stroke, icons::Paint::Mask);
                 assert!(svg.contains(&format!("stroke-width=\"{stroke}\"")));
-                let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
+                let tree =
+                    resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
                 let mut pixels = resvg::tiny_skia::Pixmap::new(24, 24).unwrap();
-                resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixels.as_mut());
+                resvg::render(
+                    &tree,
+                    resvg::tiny_skia::Transform::identity(),
+                    &mut pixels.as_mut(),
+                );
                 let actual = icon_image(icon, 24, Srgba::new(1.0, 1.0, 1.0, 1.0), stroke).unwrap();
                 for (a, b) in actual.pixels.iter().zip(pixels.data().chunks_exact(4)) {
                     for (a, b) in a.iter().zip(b) {

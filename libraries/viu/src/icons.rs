@@ -92,7 +92,8 @@ mod tests {
                 assert_eq!(toolkit::icons::source(icon, stroke), expected);
                 assert!(expected.contains(&format!("stroke-width=\"{stroke}\"")));
             }
-            let old = icon.svg()
+            let old = icon
+                .svg()
                 .replace("stroke=\"currentColor\"", "stroke=\"#ffffffff\"")
                 .replace("stroke-width=\"2\"", "stroke-width=\"1.5\"");
             assert_eq!(source_at(icon, 1.5), old);

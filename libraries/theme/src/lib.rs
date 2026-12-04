@@ -13,8 +13,13 @@ pub mod icons {
     /// Session choice, then design metric, then the shipped baseline.
     pub fn stroke_width(theme: &crate::Theme) -> f32 {
         theme.overlay().stroke.unwrap_or_else(|| {
-            theme.dictionary().metrics.get("icon.stroke_width")
-                .filter(|metric| metric.kind == design::ResolvedMetricKind::Px && metric.value > 0.0)
+            theme
+                .dictionary()
+                .metrics
+                .get("icon.stroke_width")
+                .filter(|metric| {
+                    metric.kind == design::ResolvedMetricKind::Px && metric.value > 0.0
+                })
                 .map_or(DEFAULT_STROKE, |metric| metric.value as f32)
         })
     }
@@ -32,7 +37,9 @@ mod icon_tests {
         appearance.icon_stroke = Some(1.5);
         appearance.font_weight = Some(400);
         let resolve = |a: &settings::model::Appearance| {
-            let theme = Theme::embedded().with_overlay(Overlay::from_appearance(a)).unwrap();
+            let theme = Theme::embedded()
+                .with_overlay(Overlay::from_appearance(a))
+                .unwrap();
             (icons::stroke_width(&theme), fonts::weights(&theme))
         };
         let baseline = resolve(&appearance);
