@@ -1931,6 +1931,7 @@ fn hold_command($s, $edge, $held, $page)
   $r = $s.io.rpc($s.host, "shell.panel.hold", $args)
   if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing hold receipt", {}) end
   if $r.accepted == false or $r.applied == false then fail("SCENES_UPSTREAM", "hold refused", {upstream:$r}) end
+  validate_panel_snapshot($s, $r)
   return accept_panel_snapshot($s, $r)
 end
 
