@@ -5,7 +5,7 @@
 //! cosmic-text over the one [`Face`] the caller supplies, so rendering never
 //! depends on the fonts a host happens to have.
 use super::document::{Document, Kind, Shape};
-use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, fontdb};
+use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache};
 use image::{ImageEncoder, RgbaImage};
 use std::{
     io::Write,
@@ -32,15 +32,14 @@ impl std::fmt::Debug for Face {
 impl Face {
     /// A face from font file bytes (TrueType or OpenType).
     pub fn new(data: &[u8]) -> Result<Self, String> {
-        let mut db = fontdb::Database::new();
-        db.load_font_data(data.to_vec());
+        let mut db = ::fonts::cosmic::database(std::iter::once(data));
         let family = db
             .faces()
             .next()
             .and_then(|face| face.families.first().map(|(name, _)| name.clone()))
             .ok_or("the font data holds no usable face")?;
         db.set_sans_serif_family(family.clone());
-        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
+        let fonts = ::fonts::cosmic::build(db);
         Ok(Self {
             family,
             fonts: Mutex::new((fonts, SwashCache::new())),
@@ -366,7 +365,7 @@ mod tests {
     use image::Rgba;
 
     pub(crate) fn face() -> Face {
-        Face::new(include_bytes!("../../assets/fonts/Inter-Regular.ttf")).unwrap()
+        Face::new(::fonts::inter_face(400).1).unwrap()
     }
 
     fn doc() -> Document {

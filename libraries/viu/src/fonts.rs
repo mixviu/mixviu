@@ -2,30 +2,6 @@
 //! Theme-selected bundled faces. The renderer chooses the nearest retained
 //! static face; no font discovery, settings daemon or application policy.
 use egui::{FontData, FontDefinitions, FontFamily, FontId};
-fn face(weight: u16) -> (&'static str, &'static [u8]) {
-    match weight {
-        0..=349 => (
-            "Inter-Light",
-            include_bytes!("../assets/fonts/Inter-Light.ttf"),
-        ),
-        350..=449 => (
-            "Inter-Regular",
-            include_bytes!("../assets/fonts/Inter-Regular.ttf"),
-        ),
-        450..=549 => (
-            "Inter-Medium",
-            include_bytes!("../assets/fonts/Inter-Medium.ttf"),
-        ),
-        550..=649 => (
-            "Inter-SemiBold",
-            include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
-        ),
-        _ => (
-            "Inter-Bold",
-            include_bytes!("../assets/fonts/Inter-Bold.ttf"),
-        ),
-    }
-}
 pub fn install(ctx: &egui::Context, body: u16, heading: u16) {
     install_with_font_directory(ctx, body, heading, &toolkit::fonts::optional::directory());
 }
@@ -55,12 +31,12 @@ pub fn install_with_font_directory(
             .insert(name.into(), FontData::from_static(bytes).into());
         name.to_owned()
     };
-    let body_face = add(face(body));
-    let medium = add(face(body.saturating_add(100)));
-    let heading_face = add(face(heading));
+    let body_face = add(::fonts::inter_face(body));
+    let medium = add(::fonts::inter_face(body.saturating_add(100)));
+    let heading_face = add(::fonts::inter_face(heading));
     let mono = add((
         "JetBrains-Mono",
-        include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
+        ::fonts::mono_face(400).1,
     ));
     fonts
         .families
