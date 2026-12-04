@@ -449,6 +449,7 @@ version = "0.1.2"
 dependencies = [
  "blake3",
  "config",
+ "fonts",
  "hex",
  "serde",
  "serde_json",
@@ -2116,6 +2117,7 @@ dependencies = [
  "cosmic-text",
  "design",
  "dispatcher",
+ "fonts",
  "icons",
  "libc",
  "model",
@@ -3219,6 +3221,14 @@ dependencies = [
  "slotmap",
  "tinyvec",
  "ttf-parser",
+]
+
+[[package]]
+name = "fonts"
+version = "0.1.2"
+dependencies = [
+ "cosmic-text",
+ "epaint_default_fonts",
 ]
 
 [[package]]
@@ -5093,6 +5103,7 @@ dependencies = [
  "egui_plot",
  "files",
  "fontdb",
+ "fonts",
  "icons",
  "image",
  "inputd-core",
@@ -10042,6 +10053,7 @@ dependencies = [
  "assets",
  "config",
  "design",
+ "fonts",
  "settings",
  "tempfile",
 ]
@@ -10441,6 +10453,7 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "files",
+ "fonts",
  "futures",
  "futures-util",
  "icons",

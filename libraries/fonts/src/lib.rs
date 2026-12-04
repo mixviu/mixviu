@@ -11,9 +11,9 @@ pub enum Style {
 /// A catalogue face; collection indices and generations also identify future
 /// discovered faces. Bytes are shared, never re-embedded by a consumer.
 #[derive(Clone, Copy, Debug)]
-pub struct FaceRef {
-    pub name: &'static str,
-    pub family: &'static str,
+pub struct FaceRef<'a> {
+    pub name: &'a str,
+    pub family: &'a str,
     pub weight: u16,
     pub style: Style,
     /// CSS percentage, 100 is normal width.
@@ -21,7 +21,7 @@ pub struct FaceRef {
     pub monospace: bool,
     pub collection_index: u32,
     pub generation: u64,
-    pub bytes: &'static [u8],
+    pub bytes: &'a [u8],
 }
 
 macro_rules! face {
@@ -41,7 +41,7 @@ macro_rules! face {
 }
 
 pub const INTER_WEIGHTS: &[u16] = &[300, 400, 500, 600, 700];
-pub static EMBEDDED: &[FaceRef] = &[
+pub static EMBEDDED: &[FaceRef<'static>] = &[
     face!("Inter-Light", "Inter", 300, false),
     face!("Inter-Regular", "Inter", 400, false),
     face!("Inter-Medium", "Inter", 500, false),
@@ -53,7 +53,7 @@ pub static EMBEDDED: &[FaceRef] = &[
 ];
 
 /// Upstream fallback bytes are reused from the same crate epaint uses.
-pub fn catalogue() -> impl Iterator<Item = FaceRef> {
+pub fn catalogue() -> impl Iterator<Item = FaceRef<'static>> {
     use epaint_default_fonts as f;
     EMBEDDED.iter().copied().chain(
         [

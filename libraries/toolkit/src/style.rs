@@ -127,11 +127,18 @@ pub fn pair_style(theme: &Theme) -> Style {
     style.text_styles.insert(TextStyle::Body, text(ui.size));
     style.text_styles.insert(TextStyle::Button, text(ui.size));
     style.text_styles.insert(TextStyle::Small, text(small.size));
-    style.text_styles.insert(TextStyle::Heading, crate::fonts::heading(display.size));
+    style
+        .text_styles
+        .insert(TextStyle::Heading, crate::fonts::heading(display.size));
     let mono = role(theme::fonts::Role::Mono);
     // Retain the existing mono size policy until the terminal slice.
-    style.text_styles.insert(TextStyle::Monospace, FontId::new(
-        mono.size / theme.interface_size_scale(), FontFamily::Monospace));
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(
+            mono.size / theme.interface_size_scale(),
+            FontFamily::Monospace,
+        ),
+    );
 
     for widget in [
         &mut style.visuals.widgets.noninteractive,
