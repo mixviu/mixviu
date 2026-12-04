@@ -11,7 +11,7 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
             "{variable} is not executable: {}",
             path.display()
         );
-        return path;
+        return std::fs::canonicalize(&path).expect("resolve test binary override");
     }
     let root = Path::new(manifest)
         .ancestors()

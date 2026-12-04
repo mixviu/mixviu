@@ -9,7 +9,7 @@ fn binary($name)
     end
     return $path
   end
-  $root = dirname(script_path() ?? (pwd() .. "/probe.mix"))
+  $root = dirname(script_path() ?? (cwd() .. "/probe.mix"))
   while $root != "/" 
     if is_file($root .. "/Cargo.toml") and contains(read_file($root .. "/Cargo.toml"), "[workspace]") then break end
     $root = dirname($root)
