@@ -12,13 +12,13 @@ nh_t: {"bold":true,"color":"#fcfcfc","size":18,"text":"Notifications","widget":"
 nh_fill: {"widget":"spacer"}
 nh_clear: {"align":"center","background":"#ffffff0f","children":["nh_clear_t"],"height":30,"hover":"#ffffff1a","justify":"center","on_click":"notes_clear","padding":10,"radius":6,"widget":"row"}
 nh_clear_t: {"color":"#fcfcfc","size":12,"text":"Clear all","widget":"text"}
-n_list: {"fill":true,"gap":6,"hidden":"= $model.empty","on_click":"note_close","row":"n_row","row_height":76,"rows":"= $model.rows","widget":"list"}
+n_list: {"fill":true,"gap":6,"hidden":"= $model.empty","on_click":"note_close","scroll":false,"row":"n_row","row_height":76,"rows":"= $model.rows","widget":"list"}
 n_earlier: {"align":"center","children":["n_earlier_t","n_earlier_fill","n_clear_history"],"gap":8,"hidden":"= $model.history_empty","widget":"row"}
 n_earlier_t: {"bold":true,"color":"#a1a9b1","size":14,"text":"Earlier","widget":"text"}
 n_earlier_fill: {"widget":"spacer"}
 n_clear_history: {"align":"center","background":"#ffffff0f","children":["n_clear_history_t"],"height":30,"hover":"#ffffff1a","justify":"center","on_click":"notes_clear_history","padding":10,"radius":6,"widget":"row"}
 n_clear_history_t: {"color":"#fcfcfc","size":12,"text":"Clear history","widget":"text"}
-n_history: {"fill":true,"gap":6,"hidden":"= $model.history_empty","on_click":"note_forget","row":"n_row","row_height":76,"rows":"= $model.history","widget":"list"}
+n_history: {"fill":true,"gap":6,"hidden":"= $model.history_empty","on_click":"note_forget","scroll":false,"row":"n_row","row_height":76,"rows":"= $model.history","widget":"list"}
 n_row: {"align":"center","background":"#2a2e32","children":["n_col"],"gap":10,"height":76,"hover":"#343a40","padding":12,"radius":10,"widget":"row"}
 n_col: {"children":["n_app","n_sum","n_body"],"fill":true,"gap":2,"widget":"column"}
 n_app: {"color":"#6e7680","elide":true,"size":11,"text":"= $item.cells[0]","widget":"text"}
