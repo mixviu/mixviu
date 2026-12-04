@@ -28,3 +28,16 @@ for $i = 1 to 60
   push($many, $row)
 end
 check("history model capped at 50", len($m.notes($many).history) == 50 and $m.notes($many).history[0].id == "60")
+
+-- Execute the actual control handlers with a recording Bus adapter.
+$behaviour = read_file(dirname(realpath($0)) .. "/../behaviour.mix")
+for $case in [{handler: "notes_clear", verb: "notify.close_all"}, {handler: "notes_clear_history", verb: "notify.forget"}]
+  $body = split_once(split_once($behaviour, "on " .. $case.handler .. " async\n")[1], "\nend")[0]
+  $fixture = '$NOTIFY="notify"
+$r={call:fn($target,$verb,$body); print($verb .. " " .. json_encode($body)); return {ok:true}; end, respond:fn($out)=nil}
+fn schedule()
+end
+'
+  $out = run_argv(["mix", "-c", $fixture .. $body], {timeout: 2})
+  check($case.handler .. " calls only its own verb", $out.ok and trim($out.stdout) == $case.verb .. " {}")
+end

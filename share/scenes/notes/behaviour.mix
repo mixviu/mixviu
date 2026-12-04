@@ -62,7 +62,11 @@ end
 -- Clear all closes the notes without buttons; questions stay until answered.
 on notes_clear async
   $out = $r.call($NOTIFY, "notify.close_all", {})
-  if $out.ok then $out = $r.call($NOTIFY, "notify.forget", {}) end
+  schedule()
+  $r.respond($out)
+end
+on notes_clear_history async
+  $out = $r.call($NOTIFY, "notify.forget", {})
   schedule()
   $r.respond($out)
 end

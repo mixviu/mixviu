@@ -125,9 +125,13 @@ try
 
   -- close_all closes passive notes, leaves questions open.
   $open_q = call("notify.send", {summary: "Still asking", urgency: "low", actions: [{id: "ok", label: "OK"}]})
+  $settled_before_clear = filter(call("notify.list", {all: true}).v, fn($r) = $r.status == "done")
   $ca = call("notify.close_all", {})
   check("close_all closed the passive note only", $ca.rc == 0 and deep_eq($ca.v.closed, [1]))
   check("the question is still open", call("notify.get", {id: $open_q.v.id}).v.status == "open")
+  $after_clear = call("notify.list", {all: true}).v
+  check("Clear all preserves every settled history record unchanged", deep_eq(filter($after_clear, fn($r) = contains([2, 3, 4], $r.id)), $settled_before_clear))
+  check("Clear all adds the newly closed record to history", $after_clear[0].id == 1 and $after_clear[0].outcome.kind == "closed" and len($after_clear) == 5)
 
   -- Restart: open records survive and their timeouts are re-armed.
   $forget = call("notify.forget", {ids: [1, $open_q.v.id, 999]})
