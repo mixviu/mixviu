@@ -144,13 +144,13 @@ fn covers(data: &FontData, cluster: &str) -> bool {
 pub struct Provider(pub Arc<Catalogue>);
 impl FontProvider for Provider {
     fn fonts_for_family(&self, _family: &FontFamily) -> Vec<FontInsert> {
-        self.0.faces.iter().find(|f| f.family == self.0.policy.primary).map(|f| vec![FontInsert::new(format!("lab:{}:{}", self.0.generation, f.family), f.data.clone(), vec![])]).unwrap_or_default()
+        self.0.faces.iter().find(|f| f.family == self.0.policy.primary).map(|f| vec![FontInsert::new(&format!("lab:{}:{}", self.0.generation, f.family), f.data.clone(), vec![])]).unwrap_or_default()
     }
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
         let script = request.cluster.chars().map(|c| c.script()).find(|s| !matches!(s, Script::Common | Script::Inherited)).unwrap_or(Script::Common);
         for family in self.0.policy.families(script) {
             if let Some(face) = self.0.faces.iter().find(|f| f.family == *family && covers(&f.data, request.cluster)) {
-                return Some(FontInsert::new(format!("lab:{}:{}", self.0.generation, face.family), face.data.clone(), vec![]));
+                return Some(FontInsert::new(&format!("lab:{}:{}", self.0.generation, face.family), face.data.clone(), vec![]));
             }
         }
         None
