@@ -49,9 +49,15 @@ pub fn track_uri(ctx: &egui::Context, owner: &'static str, uri: &str) {
 
 pub fn forget_uris(ctx: &egui::Context, owner: &'static str) {
     let uris = ctx.data_mut(|d| {
-        std::mem::take(d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(egui::Id::unique(owner)))
+        std::mem::take(
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(egui::Id::unique(
+                owner,
+            )),
+        )
     });
-    for uri in uris { ctx.forget_image(&uri); }
+    for uri in uris {
+        ctx.forget_image(&uri);
+    }
 }
 
 /// The icon stroke width installed on `ctx`, else [`DEFAULT_STROKE`]: the

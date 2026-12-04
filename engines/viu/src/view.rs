@@ -364,14 +364,18 @@ impl SceneUi {
             != toolkit::icons::stroke_width(&look.theme).to_bits()
         {
             self.images = crate::images::prepare(
-            &self.content.tree,
-            &self.content.lists,
-            toolkit::icons::stroke_width(&look.theme),
-        );
-            let live: std::collections::BTreeSet<_> = self.images.values().map(|asset| match asset {
-                crate::images::Asset::Svg(svg) => svg.id,
-                crate::images::Asset::Raster(raster) => raster.id,
-            }).collect();
+                &self.content.tree,
+                &self.content.lists,
+                toolkit::icons::stroke_width(&look.theme),
+            );
+            let live: std::collections::BTreeSet<_> = self
+                .images
+                .values()
+                .map(|asset| match asset {
+                    crate::images::Asset::Svg(svg) => svg.id,
+                    crate::images::Asset::Raster(raster) => raster.id,
+                })
+                .collect();
             self.textures.retain(|(id, _, _), _| live.contains(id));
         }
         self.look = Some(look);

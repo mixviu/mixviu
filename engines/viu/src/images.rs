@@ -231,15 +231,22 @@ fn owned_icon(path: &Path) -> Option<viu::icons::Icon> {
     static ALIASES: OnceLock<serde_json::Value> = OnceLock::new();
     let manifest = ALIASES.get_or_init(|| {
         let source = include_str!("../../../share/icons/manifest.conf.mix")
-            .lines().filter(|line| !line.trim_start().starts_with("--"))
-            .collect::<Vec<_>>().join("\n");
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
         serde_json::from_str(&source).expect("icon manifest")
     });
     let name = path.file_stem()?.to_str()?;
     manifest["icons"].as_array()?.iter().find_map(|alias| {
         (alias["name"].as_str() == Some(name)
             && alias["context"].as_str() == context.file_name()?.to_str())
-            .then(|| alias["source"].as_str().and_then(viu::icons::Icon::from_name)).flatten()
+        .then(|| {
+            alias["source"]
+                .as_str()
+                .and_then(viu::icons::Icon::from_name)
+        })
+        .flatten()
     })
 }
 
@@ -251,7 +258,10 @@ fn prepare_with(
     resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
 ) -> Prepared {
     let mut prepared = Prepared::new();
-    cache.lock().unwrap().retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
+    cache
+        .lock()
+        .unwrap()
+        .retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
     let mut insert = |key, id: &str, node: &scene::Node, app: Option<&str>| {
         if node.family != "image" || crate::view::flag(node, "hidden") {
             return;
@@ -274,10 +284,16 @@ fn prepare_with(
                 .unwrap_or(16.0)
         });
         let size = size[0].max(size[1]).ceil() as u32;
-        if !Path::new(source).is_absolute() && !source.starts_with("icon:")
-            && let Some(asset) = cache.lock().unwrap()
+        if !Path::new(source).is_absolute()
+            && !source.starts_with("icon:")
+            && let Some(asset) = cache
+                .lock()
+                .unwrap()
                 .get(&(source.to_owned(), size, app.map(str::to_owned), None))
-                .filter(|(_, file)| file.as_ref().is_none_or(|(path, stamp)| file_stamp(path) == Some(*stamp)))
+                .filter(|(_, file)| {
+                    file.as_ref()
+                        .is_none_or(|(path, stamp)| file_stamp(path) == Some(*stamp))
+                })
                 .map(|(asset, _)| asset.clone())
         {
             prepared.insert(key, asset);
@@ -285,7 +301,8 @@ fn prepare_with(
         }
         // Resolve theme precedence before recognising one of our installed aliases.
         let path = (!source.starts_with("icon:") && source != "brand:cyclops")
-            .then(|| resolve(source, size, app)).flatten();
+            .then(|| resolve(source, size, app))
+            .flatten();
         let owned = path.as_deref().and_then(owned_icon);
         let cache_key = (
             source.to_owned(),
@@ -310,9 +327,12 @@ fn prepare_with(
         let embedded: Option<(Arc<[u8]>, bool)> = if source == "brand:cyclops" {
             Some((BRAND.into(), false))
         } else {
-            owned.or_else(|| source
-                .strip_prefix("icon:")
-                .and_then(viu::icons::Icon::from_name))
+            owned
+                .or_else(|| {
+                    source
+                        .strip_prefix("icon:")
+                        .and_then(viu::icons::Icon::from_name)
+                })
                 .map(|icon| {
                     (
                         viu::icons::source_at(icon, stroke).into_bytes().into(),
@@ -543,9 +563,24 @@ mod tests {
 
     #[test]
     fn only_owned_manifest_aliases_take_stroke() {
-        assert_eq!(owned_icon(Path::new("/usr/share/icons/mixos/scalable/status/notifications-symbolic.svg")), Some(viu::icons::Icon::Bell));
-        assert_eq!(owned_icon(Path::new("/usr/share/icons/breeze/scalable/status/notifications-symbolic.svg")), None);
-        assert_eq!(owned_icon(Path::new("/usr/share/icons/mixos/scalable/actions/window-close-symbolic.svg")), None);
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/mixos/scalable/status/notifications-symbolic.svg"
+            )),
+            Some(viu::icons::Icon::Bell)
+        );
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/breeze/scalable/status/notifications-symbolic.svg"
+            )),
+            None
+        );
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/mixos/scalable/actions/window-close-symbolic.svg"
+            )),
+            None
+        );
     }
 
     #[test]

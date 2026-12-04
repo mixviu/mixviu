@@ -679,7 +679,9 @@ fn text_in_row(rt: &UiRuntime<SceneUi>, list: &str, item: &str, id: &str) -> egu
 #[test]
 fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
     let mut ui = SceneUi::new(content(
-        "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n", None, true,
+        "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+        None,
+        true,
     ));
     let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
         crate::images::Asset::Svg(svg) => svg.id,
@@ -687,13 +689,21 @@ fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() 
     };
     let before = id(&ui);
     let ctx = egui::Context::default();
-    ui.textures.insert((before, 20, 20), ctx.load_texture("old", egui::ColorImage::new([1, 1], vec![Color32::WHITE]), Default::default()));
+    ui.textures.insert(
+        (before, 20, 20),
+        ctx.load_texture(
+            "old",
+            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+            Default::default(),
+        ),
+    );
     ui.apply_appearance(crate::appearance::fixture("light", 1.0));
     assert_eq!(before, id(&ui));
     assert_eq!(ui.textures.len(), 1);
     let mut desktop = settings::Desktop::default();
     desktop.appearance.icon_stroke = Some(2.5);
-    let look = Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+    let look =
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
     ui.apply_appearance(look.clone());
     assert_ne!(before, id(&ui));
     assert!(ui.textures.is_empty());
