@@ -3181,12 +3181,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
+name = "font-discovery-lab"
+version = "0.0.0"
+dependencies = [
+ "cosmic-text",
+ "egui",
+ "fontdb",
+ "ttf-parser",
+ "unicode-script",
+]
+
+[[package]]
 name = "font-types"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b38ad915f6dadd993ced50848a8291a543bd41ca62bc10740d5e64e2ab4cfd7"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "font-discovery-lab"
+version = "0.0.0"
+dependencies = [
+ "cosmic-text",
+ "egui",
+ "fontdb",
+ "ttf-parser",
+ "unicode-script",
 ]
 
 [[package]]
