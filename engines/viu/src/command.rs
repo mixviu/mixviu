@@ -39,6 +39,7 @@ pub enum SceneCommand {
     PanelMode,
     /// `shell.panel.page.set {edge, id}`.
     PanelPageSet,
+    PanelHold,
     /// `shell.panel.order {edges}`: settingsd's managed panel page order.
     PanelOrder,
     /// `shell.panel.resize {edge, thickness_px}` (N2b).
@@ -115,6 +116,7 @@ impl SceneCommand {
             "panel.state" => Self::PanelState,
             "panel.mode" => Self::PanelMode,
             "panel.page.set" => Self::PanelPageSet,
+            "panel.hold" => Self::PanelHold,
             "panel.order" => Self::PanelOrder,
             "panel.resize" => Self::PanelResize,
             "corner.menu.open" => Self::MenuOpen,
@@ -183,6 +185,7 @@ impl SceneCommand {
                 | Self::ToastHide
                 | Self::PanelMode
                 | Self::PanelPageSet
+                | Self::PanelHold
                 | Self::PanelOrder
                 | Self::PanelResize
                 | Self::MenuOpen
@@ -216,6 +219,7 @@ impl SceneCommand {
             "panel.state",
             "panel.mode",
             "panel.page.set",
+            "panel.hold",
             "panel.order",
             "panel.resize",
             "panel.show",

@@ -92,11 +92,18 @@ impl State {
 
     pub(super) fn effective_page(&self, output: &str, edge: &str) -> Option<String> {
         let pages = self.page_order(output, edge);
-        self.selected
+        self.holds
             .get(&(output.into(), edge.into()))
+            .and_then(|(_, page)| page.as_ref())
             .filter(|page| pages.contains(page))
             .cloned()
-            .or_else(|| pages.first().cloned())
+            .or_else(|| {
+                self.selected
+                    .get(&(output.into(), edge.into()))
+                    .filter(|page| pages.contains(page))
+                    .cloned()
+                    .or_else(|| pages.first().cloned())
+            })
     }
 
     fn panel_row(&self, id: &str, edge: &str) -> Value {
@@ -119,6 +126,8 @@ impl State {
             "pages":pages,"page":page,"declared":self.declared(edge),
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
+            "held":self.holds.contains_key(&(output.clone(), edge.into())),
+            "hold_owner":self.holds.get(&(output.clone(), edge.into())).map(|(owner, _)| owner),
             "width_px":p.settled_thickness_px,
             "requested_px":self.requested_px(&output, edge),"fitted_px":null,
             "presented_px":p.thickness_px,"reserved_px":p.exclusive_zone_px,
@@ -140,6 +149,18 @@ impl State {
     // Fraction is intentionally excluded. Presentation calls this after tick,
     // so the final mapped transition wakes an otherwise idle Bus worker.
     pub(super) fn observe_panels(&mut self) {
+        let lost: Vec<_> = self
+            .holds
+            .keys()
+            .filter(|(output, _)| self.resolve_output(Some(output)).is_none())
+            .cloned()
+            .collect();
+        for key in lost {
+            self.holds.remove(&key);
+            if let Some(panel) = self.panels.get_mut(&key) {
+                let _ = panel.apply(self.started.elapsed(), PanelInput::Hold(false));
+            }
+        }
         let ids: Vec<_> = self
             .outputs
             .as_object()
@@ -238,6 +259,91 @@ pub(super) fn valid(value: &Value) -> bool {
 mod tests {
     use super::*;
     use crate::preferences::Preferences;
+
+    #[tokio::test]
+    async fn holds_never_write_settings_and_user_mode_still_does() {
+        let broker = test_broker::Broker::start();
+        let (_settings, mut requests, settings_forward) =
+            idle_bus::native(&broker, "settingsd").await;
+        let (client, _incoming, forward) = idle_bus::native(&broker, "shell").await;
+        let mut shared = state();
+        shared.settings_snapshot = Some(idle_bus::snapshot(1, "first"));
+        shared.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.left.enabled", json!(true)),
+            ("shell.panels.left.autohide", json!(true)),
+        ]))
+        .unwrap();
+        let source = "---\nscene: 1\nname: popup\ncitizen: loader\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"panel\":\"popup\"}\n---\n```mix\nroot: {widget: text, text: hello}\n```\n";
+        shared
+            .store
+            .request_mounted(
+                SceneCommand::Load,
+                "",
+                &json!({"source":source}),
+                Some(&SceneMount {
+                    output: "z",
+                    owner: "loader",
+                    accepted_at: 1,
+                }),
+            )
+            .unwrap();
+        let command = bus::IncomingCommand {
+            generation: 0,
+            from: "loader".into(),
+            command: "shell.panel.hold".into(),
+            id: None,
+            args: json!({}),
+            body: "{}".into(),
+            headers: BTreeMap::new(),
+        };
+        let hold = json!({"edge":"left","owner":"loader","held":true,"page":"popup"});
+        let before = shared.panel("z", "left").snapshot().mode;
+        for _ in 0..2 {
+            let (rc, row) = dispatch_inner(&mut shared, "shell", &command, &hold);
+            assert_eq!(rc, 0);
+            assert_eq!(row["held"], true);
+            assert_eq!(row["visible"], true);
+        }
+        let (_, refused) = dispatch_inner(
+            &mut shared,
+            "shell",
+            &command,
+            &json!({"edge":"left","owner":"other","held":true}),
+        );
+        assert_eq!(refused["error_code"], "PANEL_HELD");
+        assert_eq!(refused["hold_owner"], "loader");
+        dispatch_inner(
+            &mut shared,
+            "shell",
+            &command,
+            &json!({"edge":"left","owner":"loader","held":false}),
+        );
+        assert_eq!(shared.panel("z", "left").snapshot().mode, before);
+        assert!(shared.selected.is_empty());
+        let state = Arc::new(Mutex::new(shared));
+        mode::flush(&state, &client).await;
+        assert!(requests.try_recv().is_err());
+        {
+            let mut shared = state.lock().unwrap();
+            dispatch_inner(&mut shared, "shell", &command, &hold);
+            shared.input("z", "left", PanelInput::SetMode(PanelMode::Docked));
+            assert_eq!(shared.mode_writes.len(), 1);
+            shared.release_absent_holders(&[]);
+            assert!(shared.holds.is_empty());
+            assert_eq!(shared.panel("z", "left").snapshot().mode, PanelMode::Docked);
+        }
+        let pending = state.clone();
+        let task = tokio::spawn(async move { mode::flush(&pending, &client).await });
+        let request = tokio::time::timeout(Duration::from_secs(3), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.command, "settings.apply");
+        assert!(requests.try_recv().is_err());
+        task.abort();
+        forward.abort();
+        settings_forward.abort();
+    }
 
     #[test]
     fn fractions_are_finite_before_serialisation() {

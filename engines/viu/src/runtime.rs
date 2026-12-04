@@ -164,6 +164,7 @@ struct State {
     output_size: BTreeMap<String, (f32, f32)>,
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
+    holds: BTreeMap<Key, (String, Option<String>)>,
     errors: BTreeMap<String, String>,
     bus_wake: Arc<tokio::sync::Notify>,
 }
@@ -222,6 +223,7 @@ impl State {
             tips: BTreeMap::new(),
             output_size: BTreeMap::new(),
             selected: BTreeMap::new(),
+            holds: BTreeMap::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
             preferences: crate::preferences::Preferences::prepare(&settings::view::Panels::of(
@@ -292,6 +294,18 @@ impl State {
             )
             .unwrap();
         model
+    }
+    fn release_absent_holders(&mut self, names: &[Value]) {
+        let gone: Vec<_> = self
+            .holds
+            .iter()
+            .filter(|(_, (owner, _))| !names.contains(&json!(owner)))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for (output, edge) in gone {
+            self.holds.remove(&(output.clone(), edge.clone()));
+            self.input(&output, &edge, PanelInput::Hold(false));
+        }
     }
     fn fit_panel(&mut self, output: &str, edge: &str, minimum: f32) {
         let key = (output.into(), edge.into());
@@ -1506,6 +1520,9 @@ async fn worker_connected(
                             // Names-only native registry hints cannot identify
                             // which incarnation changed. Re-sync per delivery
                             // until native discovery carries registration ids.
+                            if body["path"] == "services.registered" && let Some(names) = body["new"].as_array() {
+                                state.lock().unwrap().release_absent_holders(names);
+                            }
                             let arrived = body["path"] == "services.registered" && body["new"].as_array().is_some_and(|names| names.contains(&json!(comp)));
                             let left = body["path"] == "services.registered" && !arrived && body["old"].as_array().is_some_and(|names| names.contains(&json!(comp)));
                             if arrived || left {
@@ -1775,6 +1792,49 @@ fn dispatch_inner(
                 return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
             };
             let mut snapshot = shared.panel_snapshot(&id);
+            let row = snapshot["panels"][edge].as_object().unwrap().clone();
+            snapshot.as_object_mut().unwrap().extend(row);
+            snapshot
+        }
+        SceneCommand::PanelHold => {
+            if output.is_empty() {
+                return (10, json!({"error_code":"OUTPUT_NOT_READY"}));
+            }
+            let (Some(owner), Some(held)) = (
+                args["owner"].as_str().filter(|s| !s.is_empty()),
+                args["held"].as_bool(),
+            ) else {
+                return (10, json!({"error_code":"BAD_ARGUMENT"}));
+            };
+            let key = (output.clone(), edge.to_owned());
+            if let Some((holder, _)) = shared.holds.get(&key)
+                && holder != owner
+            {
+                return (10, json!({"error_code":"PANEL_HELD","hold_owner":holder}));
+            }
+            let page = args.get("page").filter(|p| !p.is_null());
+            if page.is_some_and(|p| p.as_str().is_none()) {
+                return (10, json!({"error_code":"BAD_ARGUMENT"}));
+            }
+            if held {
+                if let Some(page) = page.and_then(Value::as_str)
+                    && !shared.page_order(&output, edge).iter().any(|p| p == page)
+                {
+                    return (10, json!({"error_code":"UNKNOWN_PAGE"}));
+                }
+                shared.holds.insert(
+                    key,
+                    (
+                        owner.into(),
+                        page.and_then(Value::as_str).map(str::to_owned),
+                    ),
+                );
+            } else {
+                shared.holds.remove(&key);
+            }
+            shared.input(&output, edge, PanelInput::Hold(held));
+            let id = resolved.as_deref().unwrap();
+            let mut snapshot = shared.panel_snapshot(id);
             let row = snapshot["panels"][edge].as_object().unwrap().clone();
             snapshot.as_object_mut().unwrap().extend(row);
             snapshot
