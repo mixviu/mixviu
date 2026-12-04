@@ -20,12 +20,14 @@ submit together from the newly adopted revision.
 
 The confirming snapshot sets an absolute mode; it never repeats a toggle.
 A conflict refreshes authoritative settings, drops refused intents and restores
-the stored mode with a diagnostic. An unmanaged input restores its prior mode.
+the stored mode with a diagnostic. An unmanaged input keeps its live mode.
 After two seconds without an echo, the host refreshes settings to recover the queue.
 Bus callers can supply `expected_revision` to reject an outdated intent.
 
 Top commands apply live and reply `persisted:false`, reason `TOP_MODE_NOT_PERSISTED`.
 They log `top mode is not persisted` and send no settings transaction.
-Unmanaged bottom, left or right mode commands return `PANEL_NOT_MANAGED`.
+An edge whose record is disabled belongs to Quoin's own model: its mode commands
+also apply live and reply `persisted:false`, reason `PANEL_NOT_MANAGED`, with no
+settings transaction. The scenes loader relies on this to pin an edge for a popup.
 A legacy top record on another edge reaches settingsd's retirement fence:
 the caller receives `retired_key` in the diagnostics and the live mode reverts.
