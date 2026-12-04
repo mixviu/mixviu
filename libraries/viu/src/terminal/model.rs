@@ -912,7 +912,7 @@ impl Terminal {
         #[cfg(not(test))]
         let program = ::paths::bin("mix");
         #[cfg(test)]
-        let program = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
+        let program = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
         Self::start_session_with_launch(
             settings,
             native,
@@ -2490,7 +2490,3 @@ mod tests {
         assert!(t.take_clipboard_requests().is_empty());
     }
 }
-
-#[cfg(test)]
-#[path = "../../../../tests/lib/binaries.rs"]
-mod test_binaries;

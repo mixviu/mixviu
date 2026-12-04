@@ -4528,6 +4528,4 @@ fn role_retake_without_capture_control() {
     assert_ne!(successor["generation"], row["generation"]);
 }
 
-#[cfg(test)]
-#[path = "../../../../../tests/lib/binaries.rs"]
-mod test_binaries;
+use owned_bus::test_binaries;

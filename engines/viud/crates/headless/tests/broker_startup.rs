@@ -21,6 +21,4 @@ fn private_broker_diagnoses_exit_and_retries_only_bind_conflicts() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[cfg(test)]
-#[path = "../../../../../tests/lib/binaries.rs"]
-mod test_binaries;
+use bus::test_binaries;

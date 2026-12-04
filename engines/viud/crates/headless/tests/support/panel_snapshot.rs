@@ -424,6 +424,4 @@ fn run_case(case: &str) {
     assert!(output.contains("LIVE_RESULT {\"ok\":true}"));
 }
 
-#[cfg(test)]
-#[path = "../../../../../../tests/lib/binaries.rs"]
-mod test_binaries;
+use super::test_binaries;

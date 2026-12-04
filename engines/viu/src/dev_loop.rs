@@ -86,7 +86,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     pub(crate) fn test_mix() -> std::path::PathBuf {
-        super::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
+        crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
     }
 
     #[test]
@@ -172,7 +172,3 @@ pub(crate) mod tests {
         assert!(!errors["alpha"].contains("open Scene Editor"));
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/lib/binaries.rs"]
-mod test_binaries;

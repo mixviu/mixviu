@@ -289,6 +289,4 @@ fn ced_wgpu_agent_typing_and_idle_ssim() {
     println!("APP_ARTIFACTS {}", artifacts.display());
 }
 
-#[cfg(test)]
-#[path = "../../../../../tests/lib/binaries.rs"]
-mod test_binaries;
+use bus::test_binaries;

@@ -239,4 +239,4 @@ fn owner_process() {
 
 #[cfg(test)]
 #[path = "../../../../../../tests/lib/binaries.rs"]
-mod test_binaries;
+pub mod test_binaries;

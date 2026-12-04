@@ -101,3 +101,7 @@ pub mod network_map;
 mod numbers;
 pub mod saved_state;
 mod spans;
+
+#[cfg(test)]
+#[path = "../../../tests/lib/binaries.rs"]
+mod test_binaries;

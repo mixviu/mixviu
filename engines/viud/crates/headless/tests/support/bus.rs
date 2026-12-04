@@ -138,6 +138,4 @@ fn mix_binary() -> std::ffi::OsString {
     test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string()
 }
 
-#[cfg(test)]
-#[path = "../../../../../../tests/lib/binaries.rs"]
-mod test_binaries;
+pub use owned_bus::test_binaries;
