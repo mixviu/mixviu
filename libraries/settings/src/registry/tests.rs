@@ -307,6 +307,7 @@ fn the_counts_match_the_design() {
         ("wallpaper", (13, 0)),
         ("appearance", (27, 0)),
         ("window", (22, 0)),
+        ("menu", (1, 0)),
         ("shell", (16, 0)),
         ("workspaces", (4, 0)),
         ("displays", (7, 0)),
@@ -336,10 +337,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 175);
+    assert_eq!(desktop.len(), 176);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 160);
-    assert_eq!(keys().len(), 214);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 161);
+    assert_eq!(keys().len(), 215);
 }
 
 #[test]
