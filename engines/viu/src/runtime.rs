@@ -3,6 +3,8 @@
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
+#[cfg(test)]
+mod tip_placement_tests;
 mod mode;
 mod order;
 mod snapshot;
@@ -145,7 +147,6 @@ struct State {
     publish: Vec<String>,
     hover: Value,
     tips: BTreeMap<String, (String, view::tip::TipAt)>,
-    output_size: BTreeMap<String, (f32, f32)>,
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
     errors: BTreeMap<String, String>,
@@ -202,7 +203,6 @@ impl State {
             publish: Vec::new(),
             hover: Value::Null,
             tips: BTreeMap::new(),
-            output_size: BTreeMap::new(),
             selected: BTreeMap::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
@@ -410,12 +410,6 @@ impl LayerProgram for Program {
                 .as_f64()
             })
             .unwrap_or(0.0) as f32;
-        let size = state.output_size.entry(output.into()).or_default();
-        if self.edge == "top" || self.edge == "bottom" {
-            size.0 = info.width as f32;
-        } else {
-            size.1 = info.height as f32;
-        }
         let now = state.started.elapsed();
         state.fit_panel(output, &self.edge, minimum);
         let model = state.panel(output, &self.edge);
@@ -679,10 +673,12 @@ impl LayerProgram for TooltipProgram {
             Outcome::Wait(delay) => ctx.request_repaint_after(delay),
             Outcome::Same => {}
         }
+        // Panel configures describe the surface after exclusive-zone layout,
+        // not the output. Placement and layer-shell margins use full output
+        // logical pixels; the compositor alone converts them to physical.
         let mut size = shared
-            .output_size
-            .get(output)
-            .copied()
+            .output_geometry(output)
+            .map(|size| (size.width(), size.height()))
             .unwrap_or((0.0, 0.0));
         let want = if let Some(at) = &card.shown {
             if let Some(values) = hover["output_size"].as_array() {
