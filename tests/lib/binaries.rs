@@ -44,8 +44,7 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
         .join(name);
     assert!(
         executable(&path),
-        "build the tree's {name} first: cargo build -p {}, or set {variable}",
-        name
+        "build the tree's {name} first: cargo build -p {name}, or set {variable}"
     );
     path
 }
