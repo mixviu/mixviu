@@ -104,13 +104,23 @@ mod tests {
         assert_eq!(default.theme.accent(), Theme::embedded().accent());
         let design_accent = default.theme.accent().map(|a| a.to_hex());
         for accent in ["#e04080", "#40b080", "auto"] {
-            snapshot.values.insert("appearance.accent".into(), accent.into());
+            snapshot
+                .values
+                .insert("appearance.accent".into(), accent.into());
             snapshot.effective = settings::resolve::values::resolve(
-                &snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE,
-            ).unwrap();
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
             let look = build(&snapshot).unwrap();
-            assert_eq!(look.theme.accent().map(|a| a.to_hex()),
-                if accent == "auto" { design_accent.clone() } else { Some(accent.into()) });
+            assert_eq!(
+                look.theme.accent().map(|a| a.to_hex()),
+                if accent == "auto" {
+                    design_accent.clone()
+                } else {
+                    Some(accent.into())
+                }
+            );
         }
     }
 }

@@ -274,13 +274,20 @@ mod tests {
         let look = build(&snapshot).unwrap();
         assert_eq!(look.theme.mode(), Mode::Light);
         assert_eq!(look.text_scale, 1.5);
-        assert_eq!(look.theme.accent(), Theme::for_context(look.theme.context().clone()).accent());
+        assert_eq!(
+            look.theme.accent(),
+            Theme::for_context(look.theme.context().clone()).accent()
+        );
         let design_accent = look.theme.accent().map(|a| a.to_hex());
         for accent in ["#e04080", "#40b080", "auto"] {
-            snapshot.values.insert("appearance.accent".into(), accent.into());
+            snapshot
+                .values
+                .insert("appearance.accent".into(), accent.into());
             snapshot.effective = settings::resolve::values::resolve(
-                &snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE,
-            ).unwrap();
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
             let updated = build(&snapshot).unwrap();
             let expected = if accent == "auto" {
                 design_accent.clone()
