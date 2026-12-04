@@ -142,7 +142,9 @@ pub(super) async fn flush(state: &Shared, client: &bus::SupervisedClient) -> Opt
                         }
                     }
                 }
-                if values.iter().any(|(key, value)| settings::registry::effective(&snapshot.values, key).as_ref() != Some(value)) {
+                if values.iter().any(|(key, value)| {
+                    settings::registry::effective(&snapshot.values, key).as_ref() != Some(value)
+                }) {
                     changes.extend(values);
                 }
             }
@@ -219,9 +221,9 @@ fn managed_state(autohide: bool) -> Shared {
         ("shell.panels.bottom.autohide".into(), json!(autohide)),
     ]));
     let mut shared = State::new();
-    shared.preferences = crate::preferences::Preferences::prepare(
-        &settings::view::Panels::of(&snapshot.values),
-    ).unwrap();
+    shared.preferences =
+        crate::preferences::Preferences::prepare(&settings::view::Panels::of(&snapshot.values))
+            .unwrap();
     shared.settings_snapshot = Some(snapshot);
     Arc::new(Mutex::new(shared))
 }
@@ -236,7 +238,11 @@ async fn coalesced_modes_and_hidden_noop_never_start_a_flight() {
         let state = managed_state(autohide);
         {
             let mut shared = state.lock().unwrap();
-            let final_mode = if autohide { PanelMode::Hidden } else { PanelMode::Docked };
+            let final_mode = if autohide {
+                PanelMode::Hidden
+            } else {
+                PanelMode::Docked
+            };
             queue(&mut shared, "bottom", final_mode, PanelMode::Pinned, None);
             queue(&mut shared, "bottom", PanelMode::Pinned, final_mode, None);
         }
@@ -245,7 +251,10 @@ async fn coalesced_modes_and_hidden_noop_never_start_a_flight() {
         assert!(flush(&state, &client).await.is_none());
         let shared = state.lock().unwrap();
         assert!(shared.mode_writes.is_empty());
-        assert!(shared.mode_flight.is_none(), "no flight deadline can force a refresh");
+        assert!(
+            shared.mode_flight.is_none(),
+            "no flight deadline can force a refresh"
+        );
         assert!(!shared.mode_refresh);
         assert!(requests.try_recv().is_err(), "no settings.apply");
     }
@@ -260,24 +269,48 @@ async fn real_mode_change_submits_exactly_once() {
     let (settings, mut requests, settings_forward) = idle_bus::native(&broker, "settingsd").await;
     let (client, _incoming, forward) = idle_bus::native(&broker, "shell").await;
     let state = managed_state(false);
-    queue(&mut state.lock().unwrap(), "bottom", PanelMode::Docked, PanelMode::Pinned, None);
+    queue(
+        &mut state.lock().unwrap(),
+        "bottom",
+        PanelMode::Docked,
+        PanelMode::Pinned,
+        None,
+    );
     let pending = state.clone();
     let task = tokio::spawn(async move {
         assert!(flush(&pending, &client).await.is_none());
         assert!(flush(&pending, &client).await.is_none());
     });
-    let command = tokio::time::timeout(Duration::from_secs(3), requests.recv()).await.unwrap().unwrap();
+    let command = tokio::time::timeout(Duration::from_secs(3), requests.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(command.command, "settings.apply");
     let request: settings::ApplyRequest = serde_json::from_str(&command.body).unwrap();
-    assert_eq!(request.changes, BTreeMap::from([
-        ("shell.panels.bottom.mode".into(), json!("overlay")),
-        ("shell.panels.bottom.autohide".into(), json!(false)),
-    ]));
-    settings.respond_parts(command.generation, &command.from, &command.command,
-        command.id.as_deref(), 0, &json!({"receipt":{"revision":2}}).to_string()).await.unwrap();
+    assert_eq!(
+        request.changes,
+        BTreeMap::from([
+            ("shell.panels.bottom.mode".into(), json!("overlay")),
+            ("shell.panels.bottom.autohide".into(), json!(false)),
+        ])
+    );
+    settings
+        .respond_parts(
+            command.generation,
+            &command.from,
+            &command.command,
+            command.id.as_deref(),
+            0,
+            &json!({"receipt":{"revision":2}}).to_string(),
+        )
+        .await
+        .unwrap();
     task.await.unwrap();
     assert!(requests.try_recv().is_err());
-    assert_eq!(state.lock().unwrap().mode_flight.as_ref().unwrap().revision, Some(settings::Revision(2)));
+    assert_eq!(
+        state.lock().unwrap().mode_flight.as_ref().unwrap().revision,
+        Some(settings::Revision(2))
+    );
     forward.abort();
     settings_forward.abort();
 }

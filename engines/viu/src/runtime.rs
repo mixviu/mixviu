@@ -896,17 +896,37 @@ fn same_look_inputs(a: &settings::Snapshot, b: &settings::Snapshot) -> bool {
             window.gaps,
             window.clip_floating,
             Accessibility::of(&s.values).text_scale,
-            (overlay.icon_stroke, overlay.font_family.clone(), overlay.font_weight,
-                overlay.font_size, overlay.mono_family.clone()),
-            s.effective.get("desktop").map(|e| (e.scheme.clone(), e.mode.clone(),
-                e.contrast.clone(), e.roundness.clone(), e.icon_stroke)),
+            (
+                overlay.icon_stroke,
+                overlay.font_family.clone(),
+                overlay.font_weight,
+                overlay.font_size,
+                overlay.mono_family.clone(),
+            ),
+            s.effective.get("desktop").map(|e| {
+                (
+                    e.scheme.clone(),
+                    e.mode.clone(),
+                    e.contrast.clone(),
+                    e.roundness.clone(),
+                    e.icon_stroke,
+                )
+            }),
         )
     };
     inputs(a) == inputs(b)
 }
 
-fn adopt_look(shared: &mut State, snapshot: &settings::Snapshot) -> Result<(), settings::Diagnostic> {
-    if shared.look.is_none() || !shared.settings_snapshot.as_ref().is_some_and(|old| same_look_inputs(old, snapshot)) {
+fn adopt_look(
+    shared: &mut State,
+    snapshot: &settings::Snapshot,
+) -> Result<(), settings::Diagnostic> {
+    if shared.look.is_none()
+        || !shared
+            .settings_snapshot
+            .as_ref()
+            .is_some_and(|old| same_look_inputs(old, snapshot))
+    {
         let look = appearance::build(snapshot)?;
         shared.look = Some(Arc::new(look));
         shared.look_revision += 1;
@@ -923,13 +943,19 @@ fn panel_revisions_reuse_the_look_but_appearance_changes_rebuild_it() {
     shared.settings_snapshot = Some(snapshot.clone());
     let look = shared.look.clone().unwrap();
     snapshot.revision = settings::Revision(2);
-    snapshot.values.insert("shell.panels.bottom.autohide".into(), json!(true));
+    snapshot
+        .values
+        .insert("shell.panels.bottom.autohide".into(), json!(true));
     adopt_look(&mut shared, &snapshot).unwrap();
     assert_eq!(shared.look_revision, 1);
     assert!(Arc::ptr_eq(shared.look.as_ref().unwrap(), &look));
     shared.settings_snapshot = Some(snapshot.clone());
-    snapshot.values.insert("appearance.mode".into(), json!("light"));
-    snapshot.effective = settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    snapshot
+        .values
+        .insert("appearance.mode".into(), json!("light"));
+    snapshot.effective =
+        settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+            .unwrap();
     adopt_look(&mut shared, &snapshot).unwrap();
     assert_eq!(shared.look_revision, 2);
     assert!(!Arc::ptr_eq(shared.look.as_ref().unwrap(), &look));
