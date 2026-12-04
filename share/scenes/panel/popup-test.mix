@@ -1,0 +1,54 @@
+-- host: viu
+-- Exercise the shipped toggle function with a recorded loader boundary.
+$root = dirname(dirname(dirname(dirname(realpath(script_path())))))
+$source = read_file($root .. "/share/scenes/panel/behaviour.mix")
+$tables = "$POPUPS = " .. before(after($source, "$POPUPS = "), "\n\n-- The panel's own settings")
+$toggle = "fn toggle_popup(" .. before(after($source, "fn toggle_popup("), "\non launcher async")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-popup.XXXXXXXX"]))
+try
+  $probe = $tables .. '\n
+fn check($ok)
+  if not $ok then raise("PANEL_POPUP_TEST", "Settings popup contract failed") end
+end
+$ctx = {loader:"scenes"}
+$state = {open:{}}
+$calls = {rows:[], missing:false, installed:false, open:false}
+fn fake_call($target, $command, $args)
+  $calls.rows = concat($calls.rows, [{command:$command,args:$args}])
+  if $command == "scenes.install" then
+    $calls.installed = true
+    return {ok:true,value:{}}
+  end
+  if $calls.missing and not $calls.installed then return {ok:false,code:"SCENES_NOT_FOUND"} end
+  $calls.open = not $calls.open
+  return {ok:true,value:{open:$calls.open}}
+end
+$r = {call:fn($t,$c,$a)=fake_call($t,$c,$a), event_args:fn($e)=$e}
+fn loader_error($out) = $out.code
+fn schedule() end
+' .. $toggle .. '\n
+for $missing in [false,true]
+  $calls.rows = []
+  $calls.missing = $missing
+  $calls.installed = false
+  $calls.open = false
+  $out = toggle_popup("settings", {output:"o_example"})
+  check($out.ok and $state.open.settings and not $state.open.volume)
+  check($calls.rows[0].args.name == "quoin-settings" and $calls.rows[0].args.output == "o_example")
+  check(len($calls.rows) == ($missing ? 3 : 1))
+  if $missing then
+    check($calls.rows[1].command == "scenes.install")
+    check(deep_eq($calls.rows[1].args, {template:"settings",name:"quoin-settings",enable:true}))
+  end
+  $out = toggle_popup("settings", {})
+  check($out.ok and not $state.open.settings)
+end
+print("PASS Settings toggles quoin-settings; first click installs template settings")
+'
+  write_file($tmp .. "/probe.mix", $probe)
+  $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp .. "/probe.mix"], {timeout:4})
+  print($out.stdout .. $out.stderr)
+  if not $out.ok then raise("PANEL_POPUP_TEST", "popup probe failed") end
+finally
+  remove_dir($tmp)
+end
