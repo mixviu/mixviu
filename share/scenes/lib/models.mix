@@ -66,13 +66,28 @@ end
 -- Input is the service's oldest-first snapshot, as in the legacy builder.
 fn notes($notes)
   $rows = []
+  $history = []
+  $count = 0
   for each $n in reverse($notes)
-    if length($rows) >= 50 then break end
     $app = $n.app ?? ""
     if $app == "" then $app = "Notification" end
-    push($rows, {id: to_string($n.id), cells: [$p.short_title($app, 60), $p.short_title($n.summary ?? "", 120), $p.short_title($n.body ?? "", 240)]})
+    if $n.outcome == nil then
+      $count = $count + 1
+      if length($rows) < 50 then
+        push($rows, {id: to_string($n.id), cells: [$p.short_title($app, 60), $p.short_title($n.summary ?? "", 120), $p.short_title($n.body ?? "", 240)]})
+      end
+    elif length($history) < 50 then
+      $outcome = $n.outcome.kind
+      if $outcome == "action" then
+        $outcome = $n.outcome.action
+        for $a in $n.actions
+          if $a.id == $n.outcome.action then $outcome = $a.label end
+        end
+      end
+      push($history, {id: to_string($n.id), cells: [$p.short_title($app, 60) .. " · " .. ($n.outcome.at ?? $n.created_at ?? ""), $p.short_title($n.summary ?? "", 120), $outcome]})
+    end
   end
-  return {rows: $rows, count: length($notes), empty: length($rows) == 0}
+  return {rows: $rows, history: $history, count: $count, empty: length($rows) == 0, history_empty: length($history) == 0}
 end
 
 -- A path from a name -> path map, trying one fallback name; "" when neither
