@@ -69,9 +69,14 @@ pub fn start(
         let target = spec.window.expect("validated thumbnail target");
         match world::window::draw::frame::scene::thumbnail_window(lp, target) {
             Ok(window) => Some(window),
-            Err(error) => { answer(error); return; }
+            Err(error) => {
+                answer(error);
+                return;
+            }
         }
-    } else { None };
+    } else {
+        None
+    };
     let permit = if thumbnail.is_some() {
         match thumbnail_permit(spec.window.expect("validated thumbnail target")) {
             Ok(permit) => Some(permit),
@@ -85,30 +90,32 @@ pub fn start(
     };
     // Admission consumes the per-window interval even if output resolution below fails.
     let window_output = if let Some(target) = spec.window {
-        let window = if let Some(window) = thumbnail { window } else {
-        let id = match lp
-            .inner
-            .comp
-            .registry
-            .resolve_window_target(target.id, Some(target.generation))
-        {
-            Ok(record) => record.id(),
-            Err(error) => {
+        let window = if let Some(window) = thumbnail {
+            window
+        } else {
+            let id = match lp
+                .inner
+                .comp
+                .registry
+                .resolve_window_target(target.id, Some(target.generation))
+            {
+                Ok(record) => record.id(),
+                Err(error) => {
+                    answer(ControlReply::WindowTarget {
+                        id: target.id,
+                        error,
+                    });
+                    return;
+                }
+            };
+            let Some(window) = crate::control::window_of(lp, id) else {
                 answer(ControlReply::WindowTarget {
                     id: target.id,
-                    error,
+                    error: surfaces::WindowTargetError::NotMapped,
                 });
                 return;
-            }
-        };
-        let Some(window) = crate::control::window_of(lp, id) else {
-            answer(ControlReply::WindowTarget {
-                id: target.id,
-                error: surfaces::WindowTargetError::NotMapped,
-            });
-            return;
-        };
-        window
+            };
+            window
         };
         // Resolve in its owning world, even if that world is currently parked.
         lp.inner.all_world_spaces().iter().find_map(|space| {
@@ -315,7 +322,9 @@ mod tests {
             (DEADLINE - Duration::from_millis(101)).as_millis() as u64
         );
         let busy = thumbnail_permit_at(b, now + DEADLINE - Duration::from_nanos(1))
-            .err().unwrap().wire_json();
+            .err()
+            .unwrap()
+            .wire_json();
         assert_eq!(busy["retry_after_ms"], THUMB_INTERVAL.as_millis() as u64);
         drop(permit);
         drop(thumbnail_permit_at(b, now).unwrap());

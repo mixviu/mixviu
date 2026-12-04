@@ -90,7 +90,11 @@ pub(crate) fn start(client: Arc<bus::SupervisedClient>, comp: String, shared: Sh
                 .as_nanos()
         ));
         use std::os::unix::fs::DirBuilderExt;
-        if std::fs::DirBuilder::new().mode(0o700).create(&root).is_err() {
+        if std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .is_err()
+        {
             return;
         }
         let _cleanup = CaptureDir(root.clone());
