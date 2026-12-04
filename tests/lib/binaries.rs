@@ -11,7 +11,11 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
             "{variable} is not executable: {}",
             path.display()
         );
-        return std::fs::canonicalize(&path).expect("resolve test binary override");
+        return if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir().expect("test working directory").join(path)
+        };
     }
     let root = Path::new(manifest)
         .ancestors()
@@ -41,7 +45,7 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
     assert!(
         executable(&path),
         "build the tree's {name} first: cargo build -p {}, or set {variable}",
-        if name == "noded" { "mixd" } else { name }
+        name
     );
     path
 }

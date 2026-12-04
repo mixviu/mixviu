@@ -16,8 +16,7 @@ fn binary($name)
   end
   $path = $root .. "/target/debug/" .. $name
   if not is_file($path) or not access($path, "x") then
-    $package = if $name == "noded" then "mixd" else $name end
-    raise("TEST_BINARY", "build the tree's " .. $name .. " first: cargo build -p " .. $package .. ", or set " .. $variable)
+    raise("TEST_BINARY", "build the tree's " .. $name .. " first: cargo build -p " .. $name .. ", or set " .. $variable)
   end
   return $path
 end
