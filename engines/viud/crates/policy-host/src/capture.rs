@@ -65,13 +65,15 @@ pub fn start(
     admitted: Instant,
     answer: impl FnOnce(ControlReply) + 'static,
 ) {
-    let permit = if spec.max.is_some() {
+    let thumbnail = if spec.max.is_some() {
         let target = spec.window.expect("validated thumbnail target");
-        if let Err(error) = world::window::draw::frame::scene::thumbnail_window(lp, target) {
-            answer(error);
-            return;
+        match world::window::draw::frame::scene::thumbnail_window(lp, target) {
+            Ok(window) => Some(window),
+            Err(error) => { answer(error); return; }
         }
-        match thumbnail_permit(target) {
+    } else { None };
+    let permit = if thumbnail.is_some() {
+        match thumbnail_permit(spec.window.expect("validated thumbnail target")) {
             Ok(permit) => Some(permit),
             Err(error) => {
                 answer(error);
@@ -83,6 +85,7 @@ pub fn start(
     };
     // Admission consumes the per-window interval even if output resolution below fails.
     let window_output = if let Some(target) = spec.window {
+        let window = if let Some(window) = thumbnail { window } else {
         let id = match lp
             .inner
             .comp
@@ -104,6 +107,8 @@ pub fn start(
                 error: surfaces::WindowTargetError::NotMapped,
             });
             return;
+        };
+        window
         };
         // Resolve in its owning world, even if that world is currently parked.
         lp.inner.all_world_spaces().iter().find_map(|space| {
@@ -309,6 +314,9 @@ mod tests {
             busy["retry_after_ms"],
             (DEADLINE - Duration::from_millis(101)).as_millis() as u64
         );
+        let busy = thumbnail_permit_at(b, now + DEADLINE - Duration::from_nanos(1))
+            .err().unwrap().wire_json();
+        assert_eq!(busy["retry_after_ms"], THUMB_INTERVAL.as_millis() as u64);
         drop(permit);
         drop(thumbnail_permit_at(b, now).unwrap());
         let busy = thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1))

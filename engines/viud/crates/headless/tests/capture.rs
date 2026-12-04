@@ -3297,14 +3297,18 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
     // Busy/interval ordering is covered with a held queue permit and a fixed clock.
     let mut refused = args.clone();
     refused["path"] = json!(process.root.join("busy.ppm"));
-    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
     let recovered = bus.call("comp.capture.frame", args.clone());
     assert!(
         recovered.get("error").is_none(),
         "interval recovery: {recovered}"
     );
     assert_eq!(recovered["window"], window);
-    thread::sleep(Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10));
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
     bus.call("comp.window.minimize", window.clone());
     let hidden = bus.call_rc("comp.capture.frame", refused.clone(), 10);
     assert_eq!(

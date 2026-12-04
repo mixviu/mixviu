@@ -40,7 +40,9 @@ pub(crate) fn paint(
     if let Some((revision, image)) = state.images.get(&key) {
         // One texture per output context; switching windows releases the old one.
         let id = egui::Id::new("window-thumbnail");
-        let cached = ui.ctx().data_mut(|data| data.get_temp::<(Key, u64, egui::TextureHandle)>(id));
+        let cached = ui
+            .ctx()
+            .data_mut(|data| data.get_temp::<(Key, u64, egui::TextureHandle)>(id));
         let texture = match cached.filter(|(old_key, old, _)| *old_key == key && old == revision) {
             Some((_, _, texture)) => texture,
             None => {
@@ -49,7 +51,8 @@ pub(crate) fn paint(
                     image.clone(),
                     egui::TextureOptions::LINEAR,
                 );
-                ui.ctx().data_mut(|data| data.insert_temp(id, (key, *revision, texture.clone())));
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(id, (key, *revision, texture.clone())));
                 texture
             }
         };
@@ -86,7 +89,8 @@ pub(crate) fn start(client: Arc<bus::SupervisedClient>, comp: String, shared: Sh
                 .unwrap()
                 .as_nanos()
         ));
-        if std::fs::create_dir(&root).is_err() {
+        use std::os::unix::fs::DirBuilderExt;
+        if std::fs::DirBuilder::new().mode(0o700).create(&root).is_err() {
             return;
         }
         let _cleanup = CaptureDir(root.clone());
@@ -148,31 +152,76 @@ mod tests {
     async fn visible_card_requests_bounded_pixels_and_uploads_a_texture() {
         let broker = test_broker::Broker::start();
         let comp = bus::SupervisedClient::connect_options("comp", &broker.url)
-            .verified_unix(broker.options()).connect().await.unwrap();
+            .verified_unix(broker.options())
+            .connect()
+            .await
+            .unwrap();
         let mut deliveries = comp.deliveries().unwrap();
         let client = bus::SupervisedClient::connect_options("thumbnail-test", &broker.url)
-            .verified_unix(broker.options()).connect().await.unwrap();
+            .verified_unix(broker.options())
+            .connect()
+            .await
+            .unwrap();
         let shared = Shared::default();
         shared.lock().unwrap().bounds = Some((96, 64));
         let _worker = start(Arc::new(client), "comp".into(), shared.clone());
-        assert!(tokio::time::timeout(Duration::from_millis(150), deliveries.recv()).await.is_err(), "idle cards must cause no capture traffic");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), deliveries.recv())
+                .await
+                .is_err(),
+            "idle cards must cause no capture traffic"
+        );
         let ctx = egui::Context::default();
-        let target = crate::view::tip::Thumbnail { id: 7, generation: 3, w: 96.0, h: 64.0 };
-        let draw = || ctx.run_ui(egui::RawInput::default(), |ui| paint(ui, ui.max_rect(), &target, &shared));
+        let target = crate::view::tip::Thumbnail {
+            id: 7,
+            generation: 3,
+            w: 96.0,
+            h: 64.0,
+        };
+        let draw = || {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint(ui, ui.max_rect(), &target, &shared)
+            })
+        };
         draw().drop_without_applying_deltas();
-        let request = tokio::time::timeout(Duration::from_secs(2), deliveries.recv()).await.unwrap().unwrap().into_command();
+        let request = tokio::time::timeout(Duration::from_secs(2), deliveries.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .into_command();
         assert_eq!(request.command, "comp.capture.frame");
         let args: Value = serde_json::from_str(&request.body).unwrap();
         assert_eq!(args["window"], json!({"id":7,"generation":3}));
         assert_eq!(args["max"], json!({"width":96,"height":64}));
-        image::RgbaImage::from_pixel(96, 64, image::Rgba([12, 34, 56, 255])).save(args["path"].as_str().unwrap()).unwrap();
-        comp.respond_parts(request.generation, &request.from, &request.command, request.id.as_deref(), 0, "{}").await.unwrap();
+        image::RgbaImage::from_pixel(96, 64, image::Rgba([12, 34, 56, 255]))
+            .save(args["path"].as_str().unwrap())
+            .unwrap();
+        comp.respond_parts(
+            request.generation,
+            &request.from,
+            &request.command,
+            request.id.as_deref(),
+            0,
+            "{}",
+        )
+        .await
+        .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
-            while shared.lock().unwrap().images.is_empty() { tokio::task::yield_now().await; }
-        }).await.unwrap();
+            while shared.lock().unwrap().images.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         let output = draw();
-        assert!(!output.textures_delta.set.is_empty(), "captured pixels must reach egui's texture upload");
-        assert_eq!(shared.lock().unwrap().images[&(7, 3)].1.pixels[0], egui::Color32::from_rgb(12, 34, 56));
+        assert!(
+            !output.textures_delta.set.is_empty(),
+            "captured pixels must reach egui's texture upload"
+        );
+        assert_eq!(
+            shared.lock().unwrap().images[&(7, 3)].1.pixels[0],
+            egui::Color32::from_rgb(12, 34, 56)
+        );
     }
 
     #[test]
