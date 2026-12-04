@@ -1220,10 +1220,23 @@ mod tests {
                 .send(Message::Text(probe.to_wire().into()))
                 .await
                 .unwrap();
-            let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
-            let response = bus::parse(&wire).unwrap();
-            assert_eq!(response.get("id"), Some("ready"));
-            assert_eq!(response.get("rc"), Some("0"));
+            loop {
+                let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let response = bus::parse(&wire).unwrap();
+                if response.get("id") == Some("ready") {
+                    assert_eq!(response.get("rc"), Some("0"));
+                    break;
+                }
+                // Registration also starts the native manifest publisher.
+                let reply = BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("id", response.get("id").unwrap())
+                    .with_header("rc", "0");
+                socket
+                    .send(Message::Text(reply.to_wire().into()))
+                    .await
+                    .unwrap();
+            }
             registered_tx.send(()).unwrap();
             while let Some(message) = socket.next().await {
                 if matches!(message.unwrap(), Message::Close(_)) {
