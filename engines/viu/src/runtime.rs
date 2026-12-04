@@ -1720,21 +1720,19 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            if edge != "top"
-                && !matches!(input, PanelInput::Reveal | PanelInput::ToggleShown)
+            // A disabled record leaves its edge to Quoin's own model: the mode
+            // applies live and is not persisted, as on top. Refusing it broke
+            // the scenes loader, which pins an edge to open a popup scene.
+            let unmanaged = edge != "top"
                 && shell_edge(edge)
                     .and_then(|e| shared.preferences.record(e))
-                    .is_none()
-            {
-                return (
-                    10,
-                    json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}),
-                );
-            }
+                    .is_none();
             shared.input_at(&output, edge, input, args.get("expected_revision"));
             let mode = shared.panel(&output, edge).snapshot().mode.as_str();
             if edge == "top" {
                 json!({"edge":edge,"mode":mode,"persisted":false,"reason":"TOP_MODE_NOT_PERSISTED"})
+            } else if unmanaged {
+                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"PANEL_NOT_MANAGED"})
             } else {
                 json!({"edge":edge,"mode":mode})
             }
