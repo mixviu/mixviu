@@ -963,14 +963,20 @@ async fn serve_commands_until<S: ReplySink>(
     }
     // The channel closed: let the in-flight dispatches answer before
     // the connection is torn down.
-    if tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, async {
+    let drain = async {
         while tasks.join_next().await.is_some() {}
-    })
-    .await
-    .is_err()
-    {
+    };
+    tokio::pin!(drain);
+    let timed_out = tokio::select! {
+        biased;
+        _ = lifecycle.stop.cancelled() => {
+            tokio::time::timeout(crate::shutdown::DRAIN_TIMEOUT, &mut drain).await.is_err()
+        }
+        _ = &mut drain => false,
+    };
+    if timed_out {
         lifecycle.cancel.cancel();
-        tasks.abort_all();
+        // Dropping the JoinSet aborts the async dispatch wrappers.
     }
 }
 
