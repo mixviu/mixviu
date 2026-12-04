@@ -13,6 +13,11 @@ pub fn source(icon: Icon) -> String {
     icon.svg().replace("currentColor", "#ffffff")
 }
 
+/// White-mask Lucide source at the session's resolved stroke width.
+pub fn source_at(icon: Icon, stroke: f32) -> String {
+    source(icon).replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""))
+}
+
 /// Cache key depends only on asset identity. Size/DPI are handled by the SVG
 /// loader and tint is applied by the GPU; no per-colour texture cache growth.
 pub fn image(icon: Icon, size: f32, colour: Color32) -> Image<'static> {
@@ -39,10 +44,7 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         "{:02x}{:02x}{:02x}{:02x}",
         mask[0], mask[1], mask[2], mask[3]
     );
-    let bytes = icon
-        .svg()
-        .replace("currentColor", &format!("#{mask_key}"))
-        .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""));
+    let bytes = source_at(icon, stroke).replace("#ffffff", &format!("#{mask_key}"));
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(format!(
             "bytes://viu-lucide/{}@{stroke}@{mask_key}.svg",
