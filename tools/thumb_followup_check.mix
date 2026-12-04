@@ -1,12 +1,12 @@
-fn step($argv, $vars = {})
+fn run_check($argv, $vars = {})
   print(join($argv, " "))
   $r = run_argv($argv, {env: $vars, timeout: 14400, stdout: "inherit", stderr: "inherit"})
   if $r.exit_code != 0 then exit($r.exit_code ?? 1) end
 end
-step(["cargo", "build", "--locked", "-p", "mixd"])
-step(["cargo", "fmt", "-p", "policy-host"])
+run_check(["cargo", "build", "--locked", "-p", "mixd"])
+run_check(["cargo", "fmt", "-p", "policy-host"])
 print(run_argv_must(["git", "diff"]))
-step(["git", "checkout", "-q", "--", "."])
+run_check(["git", "checkout", "-q", "--", "."])
 if args() == ["fmt"] then exit(0) end
 if args() == ["red"] then
   $path = "engines/viud/crates/policy-host/src/capture.rs"
@@ -16,8 +16,8 @@ if args() == ["red"] then
   write_file($path, $original)
   exit($r.exit_code ?? 1)
 end
-step(["cargo", "clippy", "--locked", "-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "screencopy", "-p", "viu", "--all-targets"])
-step(["cargo", "build", "--locked", "-p", "noded", "-p", "viud", "-p", "viu", "--features", "viud/test-support"])
+run_check(["cargo", "clippy", "--locked", "-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "screencopy", "-p", "viu", "--all-targets"])
+run_check(["cargo", "build", "--locked", "-p", "noded", "-p", "viud", "-p", "viu", "--features", "viud/test-support"])
 $vars = {PATH: realpath("target/debug") .. ":" .. env("PATH"), MIX_TEST_VIUD_EXE: realpath("target/debug/viud"), MIX_TEST_VIU_EXE: realpath("target/debug/viu")}
-step(["cargo", "test", "--locked", "-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "screencopy", "-p", "viu", "--all-targets"], $vars)
-step(["cargo", "test", "--locked", "-p", "headless", "--all-targets"], $vars)
+run_check(["cargo", "test", "--locked", "-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "screencopy", "-p", "viu", "--all-targets"], $vars)
+run_check(["cargo", "test", "--locked", "-p", "headless", "--all-targets"], $vars)
