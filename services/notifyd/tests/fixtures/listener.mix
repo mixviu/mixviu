@@ -22,6 +22,9 @@ end
 on notification.presented
   record()
 end
+on notification.forgotten
+  append_file($file, "notification.forgotten " .. json_encode($event.args.ids) .. "\n")
+end
 subscribe("notify.changed")
 on listener.ready
   reply(0, "{}")
