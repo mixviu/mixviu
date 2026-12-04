@@ -358,6 +358,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             .enum_values = &["start", "center", "end", "stretch", "baseline"];
     }
     if f == "list" {
+        ports.push(p("scroll", "bool", false, None));
         ports
             .iter_mut()
             .find(|p| p.name == "flow")
