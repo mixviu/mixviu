@@ -6,8 +6,8 @@ window: {"edge":"right","kind":"edge","panel":"settings.appearance","title":"Set
 model: {"fade_reason":"","motion":{"fade":"○ Fade (unavailable)","slide":"○ Slide"},"schemes":{"crimson":{"accent":"#00000000","background":"#00000000","mark":"○"},"forest":{"accent":"#00000000","background":"#00000000","mark":"○"},"mono":{"accent":"#00000000","background":"#00000000","mark":"○"},"ocean":{"accent":"#00000000","background":"#00000000","mark":"○"},"stone":{"accent":"#00000000","background":"#00000000","mark":"○"},"sunset":{"accent":"#00000000","background":"#00000000","mark":"○"}},"sizes":{"bottom":"","left":"","right":"","top":""}}
 ---
 ```mix
-root: {"children":["viewport"],"fill":true,"min_height":0,"widget":"column"}
-viewport: {"basis":0,"grow":1,"min_height":0,"row":"content","row_height":760,"rows":[{"cells":[],"id":"appearance"}],"shrink":1,"widget":"list"}
+root: {"children":["viewport"],"fill":true,"min_height":0,"scroll":true,"widget":"column"}
+viewport: {"basis":0,"grow":1,"min_height":0,"scroll":false,"row":"content","row_height":760,"rows":[{"cells":[],"id":"appearance"}],"shrink":1,"widget":"list"}
 content: {"children":["title","theme_head","scheme_ocean","scheme_crimson","scheme_stone","scheme_forest","scheme_sunset","scheme_mono","motion_head","motion_slide","motion_fade","fade_reason","size_head","size_top","size_bottom","size_left","size_right"],"gap":10,"padding":12,"widget":"column"}
 title: {"bold":true,"color":"#fcfcfc","size":16,"text":"Appearance","widget":"text"}
 theme_head: {"bold":true,"color":"#fcfcfc","size":13,"text":"Colour scheme","widget":"text"}
