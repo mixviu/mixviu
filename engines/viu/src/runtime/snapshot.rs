@@ -5,6 +5,14 @@ use super::*;
 const CONTRACT: &str = include_str!("../../../../share/scenes/panel-snapshot.mix");
 const EDGES: [&str; 4] = ["left", "right", "top", "bottom"];
 
+fn finite_fraction(fraction: f32) -> f32 {
+    if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 fn ordered_page_ids(mut pages: Vec<(u64, String, String)>) -> Vec<String> {
     pages.sort();
     let mut seen = std::collections::BTreeSet::new();
@@ -25,6 +33,16 @@ fn parse_contract(source: &str) -> Value {
 }
 
 impl State {
+    pub(super) fn declared(&self, edge: &str) -> Vec<String> {
+        shell_edge(edge)
+            .and_then(|e| self.preferences.record(e))
+            .map(|r| r.pages.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn page_edge(&self, tree: &scene::ResolvedScene) -> String {
+        mount::scene_edge(tree).as_str().to_owned()
+    }
     pub(super) fn resolve_output(&self, selector: Option<&str>) -> Option<String> {
         let rows = self.outputs.as_object()?;
         let (id, row) = if let Some(selector) = selector {
@@ -40,26 +58,36 @@ impl State {
         row["name"].as_str().map(|_| id.clone())
     }
 
-    fn page_order(&self, output: &str, edge: &str) -> Vec<String> {
+    pub(super) fn page_order(&self, output_name: &str, edge: &str) -> Vec<String> {
         let pages: Vec<_> = self
             .store
             .scenes()
             .filter_map(|(name, entry)| {
                 let tree = entry.tree();
-                if mount::is_dialog(tree)
-                    || mount::is_toast(tree)
-                    || mount::scene_edge(tree).as_str() != edge
-                {
+                if mount::is_dialog(tree) || mount::is_toast(tree) || self.page_edge(tree) != edge {
                     return None;
                 }
                 let page = mount::page_id(tree);
                 let seat = self.store.pages().seat(&page)?;
-                (seat.output == output || seat.output == comp_model::snapshot::output_key(output))
-                    .then(|| (seat.accepted_at, name.to_owned(), page))
+                (seat.output == output_name
+                    || seat.output == comp_model::snapshot::output_key(output_name))
+                .then(|| (seat.accepted_at, name.to_owned(), page))
             })
             .collect();
         // Store admission refuses collisions; dedupe also protects legacy state.
-        ordered_page_ids(pages)
+        let live = ordered_page_ids(pages);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ordered: Vec<_> = self
+            .declared(edge)
+            .into_iter()
+            .filter(|id| live.contains(id) && seen.insert(id.clone()))
+            .collect();
+        for id in live {
+            if !ordered.contains(&id) {
+                ordered.push(id);
+            }
+        }
+        ordered
     }
 
     pub(super) fn effective_page(&self, output: &str, edge: &str) -> Option<String> {
@@ -82,14 +110,17 @@ impl State {
             .panels
             .get(&(output.clone(), edge.into()))
             .map(|panel| panel.snapshot())
-            .unwrap_or_else(|| Self::fresh_panel(&self.preferences, edge).snapshot());
+            .unwrap_or_else(|| {
+                Self::fresh_panel(&self.preferences, edge, self.output_geometry(&output)).snapshot()
+            });
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
-            "visible":p.mapped && page.is_some(),"fraction":p.visible_fraction.clamp(0.0, 1.0),
-            "pages":pages,"page":page,"declared":[],
+            "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
+            "pages":pages,"page":page,"declared":self.declared(edge),
+            "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
             "width_px":p.settled_thickness_px,
-            "requested_px":owner.map(|r| r.preference.thickness()),"fitted_px":null,
+            "requested_px":self.requested_px(&output, edge),"fitted_px":null,
             "presented_px":p.thickness_px,"reserved_px":p.exclusive_zone_px,
             "max_thickness_px":null})
     }
@@ -206,6 +237,16 @@ pub(super) fn valid(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preferences::Preferences;
+
+    #[test]
+    fn fractions_are_finite_before_serialisation() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.5, 2.0] {
+            let fraction = finite_fraction(value);
+            assert!(fraction.is_finite() && (0.0..=1.0).contains(&fraction));
+            assert!(json!(fraction).is_number());
+        }
+    }
 
     #[test]
     fn duplicate_page_ids_keep_first_order_and_load_refuses_collision() {
@@ -219,6 +260,11 @@ mod tests {
             "duplicate page ids must keep first ordered occurrence"
         );
         let mut state = state();
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.bottom.edge", json!("left")),
+            ("shell.panels.bottom.pages", json!(["shared", "shared"])),
+        ]))
+        .unwrap();
         let mount = SceneMount {
             output: "z",
             owner: "loader",
@@ -356,13 +402,35 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
-        for output in [json!(7), Value::Null, json!([])] {
+        let default_props = observer
+            .call("shell", "shell.props.get", json!({"output":null}))
+            .await
+            .unwrap();
+        assert_eq!(default_props["output"], props["output"]);
+        for output in [json!(7), json!([])] {
             let error = observer
                 .call("shell", "shell.props.get", json!({"output":output}))
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
+        let oversized = observer
+            .call(
+                "shell",
+                "shell.panel.resize",
+                json!({"edge":"left","thickness_px":1e300}),
+            )
+            .await;
+        assert!(
+            matches!(&oversized, Err(error) if error.to_string().contains("PANEL_RESIZE_REJECTED")),
+            "huge finite resize must be refused: {oversized:?}"
+        );
+        assert!(valid(
+            &observer
+                .call("shell", "shell.props.get", json!({}))
+                .await
+                .unwrap()
+        ));
         let before = state.lock().unwrap().panel_revision;
         observer
             .call(
@@ -454,7 +522,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(themed["revision"], appearance["revision"]);
-        assert_eq!(themed["panels"], props["panels"]);
+        let mut expected = props["panels"].clone();
+        for edge in EDGES {
+            assert_eq!(expected[edge]["settings_revision"], "2");
+            expected[edge]["settings_revision"] = json!("3");
+        }
+        assert_eq!(themed["panels"], expected);
         // No dialog presenter exists in this PR: the idle seat is stable,
         // rather than a fictional dialog transition/publication oracle.
         assert_eq!(props["dialog"], json!({"occupied":false}));
@@ -467,18 +540,19 @@ mod tests {
             "a passive read must not revise state"
         );
         // The Bus oracle is independent of a loader or its retry timer.
+        // Top is deliberately local: this publication oracle needs no settings write.
         revision = again["revision"].as_u64().unwrap();
         state
             .lock()
             .unwrap()
-            .input("a", "left", PanelInput::SetMode(PanelMode::Pinned));
+            .input("a", "top", PanelInput::SetMode(PanelMode::Pinned));
         let pinned = notice(&mut hints, revision).await;
         let at = state.lock().unwrap().started.elapsed() + Duration::from_secs(2);
         {
             let mut state = state.lock().unwrap();
-            state.panel("a", "left").tick(at).unwrap();
+            state.panel("a", "top").tick(at).unwrap();
             state
-                .panel("a", "left")
+                .panel("a", "top")
                 .apply(at, PanelInput::SetMode(PanelMode::Hidden))
                 .unwrap();
             state.observe_panels();
@@ -487,7 +561,7 @@ mod tests {
         {
             let mut state = state.lock().unwrap();
             state
-                .panel("a", "left")
+                .panel("a", "top")
                 .tick(at + Duration::from_secs(1))
                 .unwrap();
             state.observe_panels();
@@ -495,13 +569,56 @@ mod tests {
         let unmapped = notice(&mut hints, hiding["revision"].as_u64().unwrap()).await;
         assert_eq!(unmapped["generation"], initial["generation"]);
         assert!(
-            !state.lock().unwrap().panel_snapshot("o_a")["panels"]["left"]["mapped"]
+            !state.lock().unwrap().panel_snapshot("o_a")["panels"]["top"]["mapped"]
                 .as_bool()
                 .unwrap()
         );
         worker.abort();
         forward.abort();
         observer_forward.abort();
+    }
+
+    #[test]
+    fn native_output_leaf_and_row_events_update_percentage_geometry() {
+        let mut state = State::new();
+        state.outputs = json!({"o_z":{"name":"z","default":true,"width":1920,"height":1080}});
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.left.enabled", json!(true)),
+            ("shell.panels.left.width_pct", json!(40)),
+        ]))
+        .unwrap();
+        let shared = Arc::new(Mutex::new(state));
+        assert_eq!(
+            shared.lock().unwrap().requested_px("z", "left"),
+            Some(768.0)
+        );
+        topic(
+            &shared,
+            "comp",
+            "comp.props.changed",
+            &json!({"path":"outputs.o_z.width","new":2400}),
+        );
+        assert_eq!(
+            shared.lock().unwrap().requested_px("z", "left"),
+            Some(960.0)
+        );
+        topic(
+            &shared,
+            "comp",
+            "comp.props.changed",
+            &json!({"path":"outputs.o_z","new":null}),
+        );
+        assert!(shared.lock().unwrap().resolve_output(Some("z")).is_none());
+        topic(
+            &shared,
+            "comp",
+            "comp.props.changed",
+            &json!({"path":"outputs.o_z","new":{"name":"z","default":true,"width":1920,"height":1080}}),
+        );
+        assert_eq!(
+            shared.lock().unwrap().requested_px("z", "left"),
+            Some(768.0)
+        );
     }
 
     fn state() -> State {
@@ -512,6 +629,17 @@ mod tests {
             .contexts
             .insert(("a".into(), "bottom".into()), egui::Context::default());
         state
+    }
+
+    #[test]
+    fn unknown_side_geometry_has_null_request() {
+        let mut state = state();
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[(
+            "shell.panels.left.enabled",
+            json!(true),
+        )]))
+        .unwrap();
+        assert!(state.panel_snapshot("o_z")["panels"]["left"]["requested_px"].is_null());
     }
 
     #[test]

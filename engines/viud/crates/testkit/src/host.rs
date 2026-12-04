@@ -59,6 +59,8 @@ impl world::comp::fullscreen::FullscreenService for TestHost {
 }
 
 pub struct TestHost {
+    /// Keep retired roles until an explicit Space refresh, as the render loop does.
+    pub defer_dead_window_refresh: bool,
     pub space: SpaceState,
     pub other_space: SpaceState,
     pub active_world: usize,
@@ -106,6 +108,7 @@ impl TestHost {
         let mut other_space = Space::default();
         other_space.map_output(&output, (0, 0));
         Self {
+            defer_dead_window_refresh: false,
             space: SpaceState { state: space },
             other_space: SpaceState { state: other_space },
             active_world: 0,
@@ -360,12 +363,22 @@ impl WireTrait for TestHost {
             .all_world_spaces()
             .into_iter()
             .flat_map(|space| space.state.elements())
-            .find(|window| window.toplevel() == Some(&surface))
+            .find(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.xdg_toplevel() == surface.xdg_toplevel())
+            })
             .cloned();
         if let Some(window) = gone {
-            self.owning_space_mut(surface.wl_surface())
-                .state
-                .unmap_elem(&window);
+            if !self.defer_dead_window_refresh {
+                // Teardown owns this exact Window even after live surface
+                // lookup stops finding its retired role.
+                if self.other_space.state.element_location(&window).is_some() {
+                    self.other_space.state.unmap_elem(&window);
+                } else {
+                    self.space.state.unmap_elem(&window);
+                }
+            }
             self.enqueue_lifecycle(WindowLifecycleEvent::Destroyed(
                 window.uuid().unwrap(),
                 Vec::new(),

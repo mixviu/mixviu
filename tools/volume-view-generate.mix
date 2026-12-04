@@ -1,0 +1,4 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$v=require("../share/scenes/lib/volume-view.mix")
+write_file("share/scenes/volume/scene.mix",$v.scene_source())
+write_file("services/sound/tests/volume-model.json",json_encode($v.model(require("../services/sound/tests/fixture.mix"))).."\n")

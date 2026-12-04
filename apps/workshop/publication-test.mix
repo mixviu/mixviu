@@ -32,7 +32,7 @@ for $pair in [[{},$long_root],[$long_root,{}],[{a:1},[]],[1,{a:1}]]
   check($refused,"differ must refuse invalid root edits itself")
 end
 check($publication.requires_full({appearance:{}},{appearance:{mode:"dark"}}),"appearance is a host input")
-for $key in ["local_theme","local_mode","theme_values","theme_refresh_key","settings_reload","keyboard_events","on_shortcut"]
+for $key in ["local_theme","local_mode","theme_values","theme_refresh_key","settings_reload","keyboard_events","text_events","on_shortcut"]
   $before={};$after={};$before[$key]=nil;$after[$key]="changed"
   check($publication.requires_full($before,$after),"native host input requires full publication: "..$key)
 end

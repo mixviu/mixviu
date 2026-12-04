@@ -6,7 +6,7 @@ use serde_json::Value;
 // Keep the choice latch keyed identically across install and overlay calls.
 #[allow(deprecated)]
 fn local_choice_key() -> egui::Id {
-    egui::Id::new("viu-local-choice")
+    egui::Id::unique("viu-local-choice")
 }
 pub fn session_theme(ctx: &egui::Context) -> toolkit::Theme {
     ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-session-theme")))
@@ -40,6 +40,24 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     })?
     .get(name)
     .copied()
+}
+fn accent_button_colours(
+    colours: &mut std::collections::BTreeMap<String, Color32>,
+    theme: &toolkit::Theme,
+) {
+    let mut seeds = design::seeds::seeds_of(theme.dictionary())
+        .unwrap_or_else(|| design::seeds::seeds_for(theme.context()));
+    seeds.accent = theme.accent();
+    let button =
+        design::derive::derive(&seeds, theme.mode(), theme.contrast(), &Default::default())
+            .accent_button;
+    for (role, value) in [
+        ("accent_button", button.base),
+        ("accent_button_text", button.on),
+    ] {
+        let [r, g, b, a] = value.to_srgba8();
+        colours.insert(role.into(), Color32::from_rgba_unmultiplied(r, g, b, a));
+    }
 }
 pub fn install(ctx: &egui::Context) {
     crate::fonts::install(ctx, 400, 600);
@@ -147,6 +165,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
             colours.insert(role.clone(), colour);
         }
     }
+    accent_button_colours(&mut colours, theme);
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -198,7 +217,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     let choice = toolkit::theme::Choice {
         scheme: value["theme"].as_str().and_then(design::Scheme::from_name),
         mode: value["mode"].as_str().and_then(design::Mode::from_name),
-        style: value["style"].as_str().map(|s| design::Style::from_name(s)),
+        style: value["style"].as_str().map(design::Style::from_name),
         decorations: value["decorations"]
             .as_str()
             .and_then(design::RequestedDecorations::from_name),
@@ -219,6 +238,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .keys()
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
+    accent_button_colours(&mut colours, &theme);
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -236,11 +256,13 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
     Ok(())
 }
 pub fn apply(ctx: &egui::Context, description: &Value, accent: [u8; 3]) {
-    let mut style = egui::Style::default();
-    style.visuals = if description["mode"] == "light" {
-        egui::Visuals::light()
-    } else {
-        egui::Visuals::dark()
+    let mut style = egui::Style {
+        visuals: if description["mode"] == "light" {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        },
+        ..Default::default()
     };
     let body = description["body"]
         .as_f64()

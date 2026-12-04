@@ -18,5 +18,6 @@ pub use command::SceneCommand;
 pub const DEFAULT_SERVICE: &str = "shell";
 
 pub(crate) mod tooltip;
+mod thumbnails;
 
 pub(crate) mod preferences;

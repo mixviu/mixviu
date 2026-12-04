@@ -47,6 +47,7 @@ pub fn snapshot(revision: u64, incarnation: &str) -> settings::Snapshot {
     let values = settings::registry::Values::from([("window.gaps".into(), json!(revision * 4))]);
     settings::Snapshot {
         schema: settings::SCHEMA,
+        interpretation_revision: settings::interpretation_revision(),
         binding: settings::session::binding().unwrap(),
         incarnation: incarnation.into(),
         revision: settings::Revision(revision),

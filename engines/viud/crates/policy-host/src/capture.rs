@@ -16,13 +16,13 @@ pub(super) const DEADLINE: Duration = Duration::from_secs(3);
 const THUMB_INTERVAL: Duration =
     Duration::from_millis(comp_model::capture::WINDOW_THUMB_INTERVAL_MS);
 thread_local! {
-    static THUMB_ACTIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static THUMB_ACTIVE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     static THUMB_RECENT: std::cell::RefCell<Vec<(comp_model::capture::CaptureWindow, Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 struct ThumbnailPermit;
 impl Drop for ThumbnailPermit {
     fn drop(&mut self) {
-        THUMB_ACTIVE.set(false);
+        THUMB_ACTIVE.set(None);
     }
 }
 fn thumbnail_permit(
@@ -42,13 +42,16 @@ fn thumbnail_permit_at(
             .find(|(w, _)| *w == target)
             .map(|(_, at)| THUMB_INTERVAL.saturating_sub(now.duration_since(*at)))
     });
-    if THUMB_ACTIVE.get() || retry.is_some() {
+    if THUMB_ACTIVE.get().is_some() || retry.is_some() {
+        let remaining = THUMB_ACTIVE.get().map(|at| (at + DEADLINE).saturating_duration_since(now));
+        let delay = remaining.map(|hold| hold.max(THUMB_INTERVAL))
+            .unwrap_or_else(|| retry.unwrap_or(THUMB_INTERVAL));
         return Err(ControlReply::refused(
             "busy",
-            json!({"retry_after_ms":retry.unwrap_or(THUMB_INTERVAL).as_millis().max(1)}),
+            json!({"retry_after_ms":delay.as_nanos().div_ceil(1_000_000).max(1)}),
         ));
     }
-    THUMB_ACTIVE.set(true);
+    THUMB_ACTIVE.set(Some(now));
     THUMB_RECENT.with_borrow_mut(|recent| recent.push((target, now)));
     Ok(ThumbnailPermit)
 }
@@ -294,7 +297,10 @@ mod tests {
             .expect("global in-flight limit")
             .wire_json();
         assert_eq!(busy["error"], "busy");
-        assert_eq!(busy["retry_after_ms"], 250);
+        assert_eq!(busy["retry_after_ms"], DEADLINE.as_millis() as u64);
+        let busy = thumbnail_permit_at(b, now + Duration::from_millis(101))
+            .err().unwrap().wire_json();
+        assert_eq!(busy["retry_after_ms"], (DEADLINE - Duration::from_millis(101)).as_millis() as u64);
         drop(permit);
         drop(thumbnail_permit_at(b, now).unwrap());
         let busy = thumbnail_permit_at(a, now + THUMB_INTERVAL - Duration::from_millis(1))

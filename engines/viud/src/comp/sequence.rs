@@ -89,6 +89,12 @@ impl Sequences {
         self.runs.is_empty()
     }
 
+    /// Includes delayed and yielded runs, and mixed-seat sequences that use
+    /// agent input anywhere in the run.
+    pub(super) fn uses_agent(&self) -> bool {
+        self.runs.values().any(|entry| entry.run.uses_agent())
+    }
+
     /// Continue every run a timer or a yield made ready.
     pub(super) fn service(&mut self, lp: &mut Loop, handle: &LoopHandle<'static, Loop>) {
         let ready: Vec<(u64, bool)> = self.ready.borrow_mut().drain(..).collect();

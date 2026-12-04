@@ -693,6 +693,25 @@ fn take_keyboard(ctx: &Context) {
     anchored_open(ctx, false);
 }
 
+/// Space belongs to the window menu, so its removal must not turn the
+/// remaining modifier edges into the application menu's bare-Alt gesture.
+pub(crate) fn window_menu_keyboard(ctx: &Context) {
+    close(ctx);
+    take_keyboard(ctx);
+    cancel_alt_gesture(ctx);
+}
+
+pub(crate) fn cancel_alt_gesture(ctx: &Context) {
+    let key = state_id(ctx);
+    ctx.data_mut(|d| {
+        let mut state: State = d.get_temp(key).unwrap_or_default();
+        state.alt_down = false;
+        state.alt_used = true;
+        state.alt_blocked = true;
+        d.insert_temp(key, state);
+    });
+}
+
 /// Called by the title bar before application content gets its keys. The
 /// anchored menu is painted by its owner later, but shares the bar's input
 /// priority. In particular a focused app editor must never eat menu letters.
@@ -1394,7 +1413,8 @@ fn render_picked(
                 galley.size().x + 2.0 * chrome.metrics.menu_title_padding.x,
                 chrome.metrics.menu_title_height,
             );
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let (rect, response) =
+                ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
             let at = (rect.center() - galley.size() / 2.0).round_to_pixels(ppp);
             ui.painter().galley(at, galley, chrome.palette.text_dim);
@@ -1427,7 +1447,8 @@ fn render_picked(
                 galley.size().x + 2.0 * chrome.metrics.menu_title_padding.x,
                 chrome.metrics.menu_title_height,
             );
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let (rect, response) =
+                ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
             if response.hovered() {
                 ui.painter()
@@ -1669,7 +1690,8 @@ fn render_picked(
             galley.size().x + 2.0 * metrics.menu_title_padding.x,
             metrics.menu_title_height,
         );
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let (rect, response) =
+            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
         let open = st.nav.open == Some(index);
         if pressed && response.hovered() {
@@ -1712,7 +1734,9 @@ fn render_picked(
         && before.open_menu() != Some(s.menu)
     {
         st.query.clear();
-        st.focus_search = true;
+        // Arrow navigation stays on the menu titles. A pointer opening Help
+        // gives its search field the keyboard after the pointer settles.
+        st.focus_search = !keyed;
     }
     // Focus waits for the pointer to settle: egui hands focus back from a
     // field on the frame of any press or click that lands elsewhere, which
@@ -2279,7 +2303,11 @@ fn level_rows(
     let mut under = None;
     let mut activated = None;
     for (index, (entry, row_rect)) in entries.iter().zip(&rows).enumerate() {
-        let response = ui.interact(*row_rect, id.with(index), Sense::click());
+        let response = ui.interact(
+            *row_rect,
+            id.with(index),
+            crate::titlebar::sense(ui, Sense::click()),
+        );
         if let Entry::Row(row) = entry {
             response.widget_info(|| WidgetInfo::labeled(Role::Button, row.enabled, &row.label));
             if let Some(checked) = row.checked {

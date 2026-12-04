@@ -9,6 +9,100 @@ use settings::{registry::Values, *};
 fn old() -> Accepted {
     crate::test_design::fixture()
 }
+
+#[test]
+fn client_interpretation_refetch_cache_mirror_and_fallback_match_migrated_authority() {
+    use settings::{cache, consumer::Consumer, fallback::PresentationKind};
+    let mut record = old();
+    record.registry_version = 2;
+    record.values.remove("window.decorations");
+    record.effective_map = record.resolve().unwrap().0;
+    record.effective_digest = digest(&record.effective_map).unwrap();
+    record.seal().unwrap();
+    let stale = crate::mirror::Cache::of(&record, "example").unwrap();
+    let (root, _) = install(&record);
+    let (writer, accepted) = Store::open(root.path(), &record.binding).unwrap();
+    assert_ne!(accepted.effective_map, record.effective_map);
+    assert_ne!(
+        accepted.effective_map,
+        settings::resolve::values::resolve(&Values::new(), EMBEDDED_DEFAULT_SOURCE).unwrap()
+    );
+    let authority = crate::authority::Authority::new(writer, accepted.clone()).unwrap();
+    let current =
+        settings::compact::decode(serde_json::to_value(authority.snapshot_v3().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(current.interpretation_revision, 1);
+    let mut client = Consumer::for_shell(record.binding.clone()).unwrap();
+    let subscribe = client.connected(1).unwrap();
+    let read = client.complete(&subscribe, Ok(None)).unwrap();
+    client.complete(&read, Ok(Some(current.clone())));
+    assert!(client.acknowledge(&client.pending().unwrap().clone()));
+    let cache_root = tempfile::tempdir().unwrap();
+    let mut cache_writer = cache::Writer::open(cache_root.path(), &client).unwrap();
+    cache_writer.write(&client.cache_save().unwrap()).unwrap();
+    let candidate = cache::load(cache_root.path(), &client).unwrap();
+    assert_eq!(candidate.snapshot().effective, accepted.effective_map);
+
+    let (design_root, _) = install(&accepted);
+    let future = revision_two(|| {
+        let (_, migrated) = Store::open(design_root.path(), &record.binding).unwrap();
+        assert_eq!(migrated.interpretation_revision, 2);
+        let snapshot =
+            crate::authority::snapshot(&migrated, migrated.effective_map.clone()).unwrap();
+        settings::compact::decode(
+            serde_json::to_value(
+                settings::compact::encode_values(&snapshot, &migrated.values).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    });
+    assert!(
+        future
+            .effective
+            .values()
+            .all(|e| e.design.non_text.contains_key("window_border"))
+    );
+    assert!(client.observe(1, future).is_none());
+    assert_eq!(client.applied(), Some(&current));
+    assert!(client.retry_deadline().is_none());
+    assert_eq!(
+        cache::load(cache_root.path(), &client).unwrap().snapshot(),
+        &current
+    );
+    let read = client.refresh().unwrap();
+    client.complete(&read, Ok(Some(current.clone())));
+    assert!(client.is_confirmed());
+
+    let mirror_root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        mirror_root.path().join(crate::mirror::CACHE),
+        encode(&stale).unwrap(),
+    )
+    .unwrap();
+    let (mirror, origin) =
+        crate::mirror::open(mirror_root.path(), &record.binding, "example", || {
+            crate::mirror::Cache::of(&accepted, "example")
+        })
+        .unwrap();
+    assert!(matches!(origin, crate::mirror::Origin::Rebuilt { .. }));
+    let mirrored = crate::authority::Authority::mirror(&mirror).unwrap();
+    assert_eq!(mirrored.snapshot.effective, accepted.effective_map);
+    let mut offline = Consumer::for_shell(record.binding.clone()).unwrap();
+    let request = offline.fallback_request().unwrap();
+    let prepared = request
+        .prepare(Some(candidate), |snapshot, _, _| {
+            assert_eq!(snapshot.effective, accepted.effective_map);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(prepared.kind(), PresentationKind::Cached);
+    assert!(offline.complete_fallback(&request, Ok(prepared)));
+    assert!(offline.acknowledge(&offline.pending().unwrap().clone()));
+    assert_eq!(offline.applied().unwrap().effective, accepted.effective_map);
+    assert!(offline.current().is_none());
+    assert!(offline.cache_save().is_none());
+}
 fn contents(root: &tempfile::TempDir, name: &str) -> String {
     String::from_utf8(bytes(root, name)).unwrap()
 }
@@ -188,6 +282,14 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
 }
 #[test]
 fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
+    let current = registry::REGISTRY_VERSION;
+    // Current backups isolate the design guard; older ones exercise both steps.
+    for backup_registry in [current, current.checked_sub(1).unwrap()] {
+        mixed_registry_backup_recovery(backup_registry);
+    }
+}
+
+fn mixed_registry_backup_recovery(backup_registry: u32) {
     let mut record = old();
     record.registry_version = 2;
     record.values.remove("window.decorations");
@@ -199,7 +301,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     let mut backup_record = record.clone();
-    backup_record.registry_version = 3;
+    backup_record.registry_version = backup_registry;
     backup_record.effective_map = backup_record.resolve().unwrap().0;
     backup_record.effective_digest = digest(&backup_record.effective_map).unwrap();
     backup_record.seal().unwrap();
@@ -209,7 +311,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         let (_, next) = Store::open(root.path(), &record.binding).unwrap();
         assert_eq!(
             (next.registry_version, next.interpretation_revision),
-            (3, 2)
+            (registry::REGISTRY_VERSION, 2)
         );
         assert_eq!(
             next.values["appearance.source"],
@@ -241,7 +343,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         assert_eq!(
             bytes(
                 &root,
-                "desktop.previous.format6.registry3.design1-2.conf.mix"
+                &format!("desktop.previous.format6.registry{backup_registry}.design1-2.conf.mix")
             ),
             backup_text.as_bytes()
         );

@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- fake_codex_agent: a minimal `codex app-server` peer (JSON-RPC 2.0 lines on
+-- stdio) for agentd's native-driver tests. No model. Prompt text drives it:
+--   PERMISSION  a commandExecution needing approval; echo perm:<decision>
+--   SLOW        hold the turn until turn/interrupt, then end it interrupted
+--   MCP         echo mcp:<config mcp_servers names>:<MIX_AGENTD_SESSION of mixos>
+--   THREAD      echo thread:<thread id>:<started|resumed>
+--   FAIL        end the turn failed
+--   SANDBOX     echo sandbox:<sandboxPolicy.type>:<approvalPolicy> of this turn
+-- A first argument mcp-broken reports every MCP server failed at start.
+--   anything    a reasoning delta, a plan, then echo:<text> as deltas (and a
+--               completed item repeating the text, which must not repeat)
+if len(args()) == 0 or args()[len(args()) - 1] != "app-server" then
+  eprint("fake codex: expected the app-server subcommand")
+  exit(2)
+end
+$mcp_broken = len(args()) > 1 and args()[0] == "mcp-broken"
+$thread = nil
+$how = "started"
+$mcp = {}
+$turns = 0
+$initialized = false
+
+fn out($m)
+  $m.jsonrpc = "2.0"
+  print(json_encode($m))
+end
+fn note($method, $params) out({method: $method, params: $params}) end
+fn answer($id, $result) out({id: $id, result: $result}) end
+fn next_msg()
+  $l = readline()
+  if $l == nil or $l == "" then exit(0) end
+  return json_parse($l)
+end
+fn deltas($turn, $item, $text)
+  global $thread
+  note("item/started", {threadId: $thread, turnId: $turn, item: {type: "agentMessage", id: $item, text: ""}})
+  note("item/agentMessage/delta", {threadId: $thread, turnId: $turn, itemId: $item, delta: $text})
+  note("item/completed", {threadId: $thread, turnId: $turn, item: {type: "agentMessage", id: $item, text: $text}})
+end
+fn complete($turn, $status, $error)
+  global $thread
+  note("turn/completed", {threadId: $thread, turn: {id: $turn, status: $status, error: $error}})
+end
+
+loop
+  $m = next_msg()
+  if $m.method == "initialize" then answer($m.id, {userAgent: "fake-codex/1"})
+  elif $m.method == "initialized" then $initialized = true
+  elif $m.method == "thread/start" or $m.method == "thread/resume" then
+    if not $initialized then
+      out({id: $m.id, error: {code: -32600, message: "not initialized"}})
+      continue
+    end
+    $mcp = (($m.params.config ?? {}).mcp_servers) ?? {}
+    if $m.method == "thread/start" then
+      $thread = "th-" .. slice(replace(uuid(), "-", ""), 0, 8)
+    else
+      $thread = $m.params.threadId
+      $how = "resumed"
+    end
+    answer($m.id, {thread: {id: $thread}})
+    for each $name in sort(keys($mcp))
+      note("mcpServer/startupStatus/updated", {threadId: $thread, name: $name, status: if $mcp_broken then "failed" else "ready" end,
+        error: if $mcp_broken then "spawn failed: No such file or directory" else nil end})
+    end
+  elif $m.method == "turn/start" then
+    $turns = $turns + 1
+    $turn = "turn-" .. to_string($turns)
+    answer($m.id, {turn: {id: $turn, status: "inProgress"}})
+    $text = ""
+    for each $b in $m.params.input if $b.type == "text" then $text = $text .. $b.text end end
+    if $text == "PERMISSION" then
+      note("item/started", {threadId: $thread, turnId: $turn, item: {type: "commandExecution", id: "cmd-1", command: "ls", cwd: "/x", status: "inProgress"}})
+      out({id: 50, method: "item/commandExecution/requestApproval", params: {threadId: $thread, turnId: $turn, itemId: "cmd-1", command: "ls", startedAtMs: 1}})
+      $decision = nil
+      while $decision == nil
+        $r = next_msg()
+        if $r.id == 50 and $r.method == nil then $decision = $r.result.decision end
+      end
+      $ok = $decision == "accept"
+      note("item/completed", {threadId: $thread, turnId: $turn, item: {type: "commandExecution", id: "cmd-1", command: "ls", cwd: "/x",
+        status: if $ok then "completed" else "declined" end, aggregatedOutput: if $ok then "a.txt" else nil end}})
+      deltas($turn, "msg-p", "perm:" .. $decision)
+      complete($turn, "completed", nil)
+    elif $text == "SLOW" then
+      $stopped = false
+      while not $stopped
+        $r = next_msg()
+        if $r.method == "turn/interrupt" then
+          answer($r.id, {})
+          $stopped = true
+        end
+      end
+      complete($turn, "interrupted", nil)
+    elif $text == "MCP" then
+      $who = if $mcp.mixos != nil then $mcp.mixos.env.MIX_AGENTD_SESSION ?? "-" else "-" end
+      deltas($turn, "msg-m", "mcp:" .. join(sort(keys($mcp)), ",") .. ":" .. $who)
+      complete($turn, "completed", nil)
+    elif $text == "THREAD" then
+      deltas($turn, "msg-t", "thread:" .. $thread .. ":" .. $how)
+      complete($turn, "completed", nil)
+    elif $text == "SANDBOX" then
+      $sp = $m.params.sandboxPolicy ?? {}
+      deltas($turn, "msg-s" .. to_string($turns), "sandbox:" .. to_string($sp.type ?? "none") .. ":" .. to_string($m.params.approvalPolicy ?? "none"))
+      complete($turn, "completed", nil)
+    elif $text == "FAIL" then
+      complete($turn, "failed", {message: "boom"})
+    else
+      note("item/reasoning/textDelta", {threadId: $thread, turnId: $turn, itemId: "r-1", delta: "thinking:" .. $text})
+      note("turn/plan/updated", {threadId: $thread, turnId: $turn, plan: [{step: "reply", status: "inProgress"}]})
+      deltas($turn, "msg-" .. to_string($turns), "echo:" .. $text)
+      complete($turn, "completed", nil)
+    end
+  elif $m.id != nil and $m.method != nil then
+    out({id: $m.id, error: {code: -32601, message: "fake codex does not know " .. $m.method}})
+  end
+end

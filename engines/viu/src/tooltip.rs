@@ -62,6 +62,7 @@ pub(crate) struct TooltipUi {
     pub(crate) tip: Tip,
     pub(crate) look: Option<Arc<crate::appearance::Look>>,
     pub(crate) installed: Option<usize>,
+    pub(crate) previews: crate::thumbnails::Shared,
 }
 
 impl TooltipUi {
@@ -170,6 +171,9 @@ impl TooltipUi {
                 RADIUS / 2.0,
                 crate::view::colour(palette.secondary.surface),
             );
+            if let Some(target) = &self.tip.thumbnail {
+                crate::thumbnails::paint(ui, well, target, &self.previews);
+            }
         }
         for line in &laid.lines {
             painter.text(
@@ -247,6 +251,7 @@ mod tests {
                     tip: tip.clone(),
                     look: look.clone(),
                     installed: None,
+                    previews: Default::default(),
                 },
                 (240, 120),
                 1.0,

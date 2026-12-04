@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! CI's scoped compositor-fixtures pass supplies all four exact binaries.
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::{
     fs,
@@ -17,6 +18,32 @@ fn kill_group(pid: u32) {
     }
 }
 
+struct BoundedChild {
+    child: Child,
+    active: bool,
+}
+impl BoundedChild {
+    fn stop(&mut self) {
+        if self.active {
+            kill_group(self.child.id());
+            let _ = self.child.wait();
+            self.active = false;
+        }
+    }
+}
+impl Drop for BoundedChild {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn live_process(pid: u64) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit_once(") ")
+            .is_some_and(|(_, state)| !state.starts_with('Z'))
+    })
+}
+
 fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::Output> {
     let logs = tempfile::tempdir()?;
     let stdout = logs.path().join("stdout.log");
@@ -25,19 +52,25 @@ fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::
         .process_group(0)
         .stdout(fs::File::create(&stdout)?)
         .stderr(fs::File::create(&stderr)?);
-    let mut child = command.spawn()?;
+    let mut child = BoundedChild {
+        child: command.spawn()?,
+        active: true,
+    };
     let until = Instant::now() + Duration::from_secs(seconds);
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(std::process::Output {
+        if let Some(status) = child.child.try_wait()? {
+            // try_wait reaped the child: disarm before fallible reads, because
+            // its pid can now be reused by an unrelated process group.
+            child.active = false;
+            let output = std::process::Output {
                 status,
                 stdout: fs::read(&stdout)?,
                 stderr: fs::read(&stderr)?,
-            });
+            };
+            return Ok(output);
         }
         if Instant::now() >= until {
-            kill_group(child.id());
-            let _ = child.wait();
+            child.stop();
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 format!(
@@ -59,6 +92,20 @@ fn loader_panel_snapshot_read_fence_survives_restart_and_failed_reads() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_test.mix");
     let mut command = Command::new(mix);
     command.arg(script);
+    let root = tempfile::tempdir().unwrap();
+    for (key, name) in [
+        ("HOME", "home"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_STATE_HOME", "state"),
+        ("XDG_RUNTIME_DIR", "run"),
+    ] {
+        let path = root.path().join(name);
+        fs::create_dir_all(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        command.env(key, path);
+    }
     let output = bounded(command, 30).expect("bounded fence runner");
     println!(
         "PANEL_FENCE_CHILD_STATUS={}\n{}",
@@ -122,8 +169,38 @@ impl Drop for Harness {
 }
 
 #[test]
+fn furniture_events_carry_output_context() {
+    run_case("output-context");
+}
+
+#[test]
 fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     run_case("normal");
+}
+
+#[test]
+fn page_order_persists_and_fences_managed_records() {
+    run_case("order");
+}
+
+#[test]
+fn panel_modes_persist_through_settings_and_host_restart() {
+    run_case("mode");
+}
+
+#[test]
+fn panel_mode_echo_coalesces_and_recovers() {
+    run_case("mode-echo");
+}
+
+#[test]
+fn panel_mode_uses_record_id_and_surfaces_retired_top_owner() {
+    run_case("mode-owner");
+}
+
+#[test]
+fn side_percent_follows_output_width_without_settings_writes() {
+    run_case("side-percent");
 }
 
 #[test]
@@ -148,6 +225,55 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
+    {
+        // Seed and release the private profile before starting any daemon.
+        let binding = settings::Binding {
+            instance: if case == "order" {
+                "page-order"
+            } else {
+                "side-percent"
+            }
+            .into(),
+            profile: "default".into(),
+        };
+        let _seed = settingsd::store::Store::create(
+            &root.path().join("profile"),
+            binding,
+            if case == "order" {
+                settings::registry::Values::from([(
+                    "shell.panels.top.enabled".into(),
+                    serde_json::json!(true),
+                )])
+            } else if case == "mode-owner" {
+                settings::registry::Values::from([
+                    ("shell.panels.top.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.top.edge".into(), serde_json::json!("left")),
+                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.left.edge".into(), serde_json::json!("right")),
+                    (
+                        "shell.panels.bottom.enabled".into(),
+                        serde_json::json!(false),
+                    ),
+                ])
+            } else if matches!(case, "normal" | "publication") {
+                settings::registry::Values::from([
+                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.right.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.left.autohide".into(), serde_json::json!(true)),
+                    (
+                        "shell.panels.right.autohide".into(),
+                        serde_json::json!(true),
+                    ),
+                ])
+            } else {
+                Default::default()
+            },
+        )
+        .unwrap();
+    }
+    // Use the freshly built multi-call service host, never a stale standalone.
+    let settingsd = root.path().join("settingsd");
+    std::os::unix::fs::symlink(super::binary("mixd"), &settingsd).unwrap();
     let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
     let viud =
         PathBuf::from(std::env::var_os("MIX_TEST_VIUD_EXE").expect("CI supplies native viud"));
@@ -166,8 +292,33 @@ fn run_case(case: &str) {
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).process_group(0).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
-            "viud":viud,"viu":viu,"noded":noded,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
+            "viud":viud,"viu":viu,"noded":noded,"settingsd":settingsd,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
+    let stop_window = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let window_thread = (case == "output-context").then(|| {
+        let root = root.path().to_owned();
+        let stop = stop_window.clone();
+        thread::spawn(move || {
+            let socket = root.join("wayland-panel-snapshot");
+            let until = Instant::now() + Duration::from_secs(30);
+            while !socket.exists() {
+                assert!(Instant::now() < until, "context compositor socket deadline");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let mut window = super::Pattern::named(
+                std::os::unix::net::UnixStream::connect(socket).unwrap(),
+                "output-context-window",
+                false,
+            );
+            while !stop.load(std::sync::atomic::Ordering::Relaxed)
+                && !root.join("context-window-stop").exists()
+                && Instant::now() < until + Duration::from_secs(90)
+            {
+                window.pump();
+                thread::sleep(Duration::from_millis(10));
+            }
+        })
+    });
     let mut harness = Harness {
         child,
         root,
@@ -186,6 +337,16 @@ fn run_case(case: &str) {
                 .trim()
                 .parse()
                 .unwrap();
+            assert!(
+                harness.child.try_wait().unwrap().is_none() && live_process(managed),
+                "timeout requires a live managed harness"
+            );
+            for name in ["compositor", "host", "loader"] {
+                let pid = children[name]
+                    .as_u64()
+                    .expect("timeout requires named native children");
+                assert!(live_process(pid), "timeout requires live {name}");
+            }
             let mut pids: Vec<_> = children
                 .as_object()
                 .unwrap()
@@ -234,6 +395,16 @@ fn run_case(case: &str) {
         );
         thread::sleep(Duration::from_millis(25));
     };
+    stop_window.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(window) = window_thread {
+        let joined = window.join();
+        if let Err(error) = &joined {
+            eprintln!("owned context window thread failed: {error:?}");
+        }
+        if status.success() {
+            joined.expect("owned context window thread");
+        }
+    }
     let output = fs::read_to_string(&log).unwrap();
     println!("PANEL_SNAPSHOT_CHILD_STATUS={status}\n{output}");
     assert!(status.success(), "live harness failed: {output}");

@@ -48,7 +48,6 @@ pub struct OutputSignature {
 }
 
 /// Output-local displayed logical pixels, matching `comp.region.select`.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureRegion {
     pub x: i32,

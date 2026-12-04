@@ -758,6 +758,13 @@ fn literal_leading_equals_escape() {
     .unwrap();
     assert_eq!(r.nodes["root"].ports["text"], json!("= x"));
     assert_eq!(r.nodes["a"].ports["text"], json!("=x"));
+    let bare = doc("root: {widget: \"text\", text: \"=\"}");
+    assert!(lint(&bare).is_empty());
+    assert_eq!(
+        resolve(&bare).unwrap().nodes["root"].ports["text"],
+        json!("=")
+    );
+    assert!(bindings::compile(&bare).unwrap().bindings.is_empty());
 }
 
 #[test]

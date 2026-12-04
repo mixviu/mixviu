@@ -13,6 +13,9 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+#[path = "status.rs"]
+pub mod status;
+
 /// The sealed profile's format.
 ///
 /// History: formats 1 to 4 held the typed [`Desktop`] record and are
@@ -54,6 +57,37 @@ fn format_one() -> u32 {
 pub(crate) const PRIMARY: &str = "desktop.conf.mix";
 pub(crate) const BACKUP: &str = "desktop.previous.conf.mix";
 pub(crate) const LOCK: &str = "writer.lock";
+
+fn header_fence(text: &str) -> anyhow::Result<()> {
+    #[derive(Deserialize)]
+    struct Header {
+        #[serde(default = "format_one")]
+        format: u32,
+        #[serde(default = "registry_two")]
+        registry_version: u32,
+        #[serde(default)]
+        interpretation_revision: u32,
+    }
+    let Ok(h) = strict::from_str::<Header>(text) else {
+        return Ok(());
+    };
+    legacy_fence(h.format)?;
+    anyhow::ensure!(
+        h.format <= FORMAT,
+        "accepted format {} is newer than {FORMAT}",
+        h.format
+    );
+    anyhow::ensure!(
+        h.registry_version <= registry::REGISTRY_VERSION,
+        "accepted registry {} is newer than supported registry {}",
+        h.registry_version,
+        registry::REGISTRY_VERSION
+    );
+    if h.format == FORMAT {
+        supported_interpretation(h.interpretation_revision)?;
+    }
+    Ok(())
+}
 
 const MAX_STORE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -469,6 +503,11 @@ impl Stored {
     /// The record in `text`, by the format its header names. Nothing is
     /// verified.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let record = Self::parse_record(text)?;
+        legacy_fence(record.format())?;
+        Ok(record)
+    }
+    fn parse_record(text: &str) -> anyhow::Result<Self> {
         #[derive(Deserialize)]
         struct Header {
             #[serde(default = "one")]
@@ -478,7 +517,6 @@ impl Stored {
             1
         }
         let header: Header = strict::from_str(text)?;
-        legacy_fence(header.format)?;
         anyhow::ensure!(
             header.format <= FORMAT,
             "accepted format {} is newer than {FORMAT}",
@@ -553,7 +591,7 @@ impl Accepted {
 pub struct Store {
     root: PathBuf,
     directory: File,
-    _lock: File,
+    writer_lock: File,
     pub recovering: bool,
     pub restored: bool,
     /// This open migrated an older record to the current format.
@@ -567,7 +605,9 @@ impl Drop for Store {
         // can leave the writer held by an unrelated child paused before exec.
         // Unlock synchronously while we still own the descriptor.
         unsafe {
-            libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+            // Explicit unlock is essential while a forked child holds the fd.
+            // Discard the result: Drop cannot act on failure and must not panic.
+            libc::flock(self.writer_lock.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -634,7 +674,7 @@ impl Store {
         Ok(Self {
             root: root.into(),
             directory,
-            _lock: lock,
+            writer_lock: lock,
             recovering: false,
             restored: false,
             migrated: false,
@@ -1067,33 +1107,8 @@ impl Store {
                 return Err(e);
             }
         };
-        #[derive(Deserialize)]
-        struct Header {
-            #[serde(default = "format_one")]
-            format: u32,
-            #[serde(default = "registry_two")]
-            registry_version: u32,
-            #[serde(default)]
-            interpretation_revision: u32,
-        }
-        if let Ok(text) = std::str::from_utf8(&bytes)
-            && let Ok(h) = strict::from_str::<Header>(text)
-        {
-            legacy_fence(h.format)?;
-            anyhow::ensure!(
-                h.format <= FORMAT,
-                "accepted format {} is newer than {FORMAT}",
-                h.format
-            );
-            anyhow::ensure!(
-                h.registry_version <= registry::REGISTRY_VERSION,
-                "accepted registry {} is newer than supported registry {}",
-                h.registry_version,
-                registry::REGISTRY_VERSION
-            );
-            if h.format == FORMAT {
-                supported_interpretation(h.interpretation_revision)?;
-            }
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            header_fence(text)?;
         }
         Ok(())
     }
@@ -1172,7 +1187,7 @@ impl Store {
             "profile directory replaced or detached; restart required"
         );
         let lock = open_in(&self.directory, LOCK, libc::O_RDONLY)?.metadata()?;
-        let held_lock = self._lock.metadata()?;
+        let held_lock = self.writer_lock.metadata()?;
         anyhow::ensure!(
             lock.dev() == held_lock.dev() && lock.ino() == held_lock.ino(),
             "profile writer lock replaced; restart required"

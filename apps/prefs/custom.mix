@@ -169,7 +169,9 @@ fn email_sections($s)
   $mail=[row($s,"email.mail.page_size","email-page-size","number",{slider:true}),row($s,"email.mail.mark_read_on_open","email-mark-read","toggle",{}),row($s,"email.mail.confirm_delete","email-confirm-delete","toggle",{}),row($s,"email.mail.quote_on_reply","email-quote-on-reply","toggle",{}),row($s,"email.mail.reply_position","email-reply-position","choice",{presentation:"radio"})]
   return [section("email-accounts",nil,$rows),section("email-mail","email-mail",$mail),text_controls($s,"email.reader","text-reader"),text_controls($s,"email.composer","text-composer"),section("email-reset",nil,[$reset])]
 end
+$sound=require("sound.mix")
 fn sections($s,$page)
+  if $page=="sound" then return $sound.sections($s) end
   if $page=="agent_seat" then return agent_seat($s) end
   if $page=="term" then return terminal($s) end
   if $page=="ced" then return [text_controls($s,"ced.editor","text-editor")] end

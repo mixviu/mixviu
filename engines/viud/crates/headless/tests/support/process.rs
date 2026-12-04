@@ -231,6 +231,7 @@ struct Options<'a> {
     size: &'a str,
     preferences: Option<serde_json::Value>,
     osd: bool,
+    native_root: Option<&'a std::path::Path>,
 }
 
 impl Default for Options<'_> {
@@ -248,6 +249,7 @@ impl Default for Options<'_> {
             size: "1280x720",
             preferences: None,
             osd: false,
+            native_root: None,
         }
     }
 }
@@ -266,6 +268,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         size,
         preferences,
         osd,
+        native_root,
     } = options;
     assert!(
         !label.is_empty(),
@@ -458,6 +461,14 @@ fn spawn_options(options: Options<'_>) -> Process {
         child_control = Some(child);
     }
     let started = Instant::now();
+    if let Some(root) = native_root {
+        command
+            .env("MIX_RUN", root.join("run"))
+            .env("MIX_ETC", root.join("etc"))
+            .env("MIX_VAR", root.join("var"))
+            .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
+            .env("MIX_SETTINGS_INSTANCE", "headless-test");
+    }
     let oom_before = oom_evidence();
     // This isolated test child contains no private session data. Let an optional
     // debugger child inspect it before the harness watchdog kills it.
@@ -587,6 +598,17 @@ pub fn spawn_size(label: &str, bus: &str, size: &str) -> Process {
     spawn_options(Options {
         label,
         bus: Some(bus),
+        size,
+        ..Options::default()
+    })
+}
+
+#[allow(dead_code)]
+pub fn spawn_native_size(label: &str, bus: &str, root: &std::path::Path, size: &str) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        native_root: Some(root),
         size,
         ..Options::default()
     })

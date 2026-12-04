@@ -6,7 +6,7 @@ Design source admission and runtime context errors follow
 Baseline: `881e405162dc42a20361cce53a68ffe1f7225c39` (2026-11-09).
 This describes the parser, loader and generic `viu --host` separately: accepting
 a port does not prove that every renderer implements it. The schema is in
-`libraries/scene/src/schema.rs:89`; the current host dispatch is in
+`libraries/scene/src/schema.rs`, function `schema`; the current host dispatch is in
 `engines/viu/src/runtime.rs`, function `dispatch_inner`. Later parity phases must update this baseline.
 
 ## Directory and lifecycle
@@ -216,7 +216,6 @@ widgets today. The ordinary app renderer has a separate implementation.
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
 | list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
-
 | spacer | size:n? | `libraries/scene/src/schema.rs:243` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |
 | grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:248` |
@@ -250,6 +249,11 @@ Additional ports (no defaults unless shown):
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:302` |
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:360` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:366` |
+
+SceneView rows with visible descendants outside the measurable families (text,
+image, drawing, spacer, field, button, control, row, column and grid) use native
+layout fallback: the row's `cross_align` and its children's `shrink` and `basis`
+are ignored.
 
 `equal_height: true` on a SceneView row or grid opts into natural row-height
 stretch. Each grid row is independent; row children are top aligned. Put
@@ -310,8 +314,10 @@ string id and string-list cells (additional fields can be read through item).
 
 A string port beginning with `=` followed by whitespace is compiled as one
 expression; `=` alone is an empty expression error. `=foo` and a leading
-space before `=` are literals. `== text` escapes the literal `= text`.
-(`libraries/scene/src/bindings.rs:151`.)
+space before `=` are literals. A bare `=` is also a literal (for an equals
+key label); `= ` still refuses as an empty expression.
+`== text` escapes the literal `= text`.
+(`libraries/scene/src/bindings.rs`.)
 `children`, `row`, `widget` cannot bind. Only `$model` and template-only
 `$item` roots are allowed. There is no `$src`, `$instance`, sources declaration
 or structural `repeat`. The nineteen-family schema has no repeater.
@@ -485,13 +491,48 @@ compositor outputs at one-second ticks. (`engines/viu/src/runtime.rs`,
 functions `worker_connected` and `topic`.)
 
 Current host limits matter to consumers: scene.layout returns
-SCENE_NOT_RENDERED; dialog, menu and panel.order paths fall through to
+SCENE_NOT_RENDERED; dialog and menu paths fall through to
 NOT_IMPLEMENTED.
 Registration does not imply those operations work.
 (`engines/viu/src/runtime.rs`, `dispatch_inner`;
 `engines/viud/scripts/lib/scenes.mix`, `request`.)
 
+The common scene dispatch (`dispatch_inner`) rejects a present non-string
+`edge` or `output` with `BAD_ARGUMENT`, including commands that otherwise do
+not use those selectors. `shell.ui.stats` has separate validation: a non-string
+`output` returns `ARGUMENT`, and `edge` is ignored.
+
 ## Shell panel snapshots
+
+Page order is stored in `shell.panels.<panel>.pages` in settingsd. Each list
+contains at most 32 scene page identifiers (ASCII letters, digits, `.`, `_`,
+`-`, 1-256 bytes). A page can be declared on only one panel. Unknown
+identifiers remain stored but do not render; newly installed pages become
+available without rewriting the declaration. The default `[]` preserves the
+host's current admission order: declared live pages first, then unlisted live
+pages in admission order. Arrange saves the fenced order for managed endpoints
+before moving the scene. With one managed edge it writes only that owner's
+page key; with neither managed it moves without an order write. If the move
+fails after saving order, the destination skips the absent page and the source
+shows it as unlisted; retry Arrange to finish. Repeating `scenes.move` to the
+same edge is harmless: it writes only a changed document, then reconciles it
+(`engines/viud/scripts/lib/scenes.mix:2714`).
+
+`shell.panel.order {edges:{bottom:["scene-panel"]}}` resolves each named
+edge's `settings_owner` and writes exactly those records' page keys in one
+`settings.apply`. An unmanaged edge returns `PANEL_NOT_MANAGED`. The fence is
+on the destination record, not caller identity. Existing broker locality
+checks remain in force. Top's new `pages` key is active; its retired control
+keys stay retired. Order is global; per-output routing remains separate.
+
+The reply contains the applied settings `revision`. Each panel snapshot also
+offers `settings_revision` (a decimal string, null before settings bootstrap).
+Arrange submits this as optional `expected_revision`; other callers default
+to the host's current settings snapshot. A stale write returns rc 10 with
+`status` and `error_code` both `conflict`; refresh and retry explicitly.
+The legacy editor and standalone editor adapter share this Arrange path; the
+standalone editor UI is absent from this tree. Changes publish
+`shell.panel.changed`, and settingsd restores the order after a host restart.
 
 The field and semantic reference is
 [`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
@@ -592,3 +633,18 @@ clicks omit it. Topbar Mix behaviour records each button visit before hover
 RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
 repeated presses and keyboard activation toggle. Ordinary handlers serialize
 visit updates across RPCs; guarded hover-open cannot close a pressed popup.
+# Output context
+
+The furniture host stamps each panel, popup and toast event with the surface's
+stable output key. Furniture commands accept an optional `output`; unavailable
+outputs are refused with `OUTPUT_NOT_READY`. Content remains on the default
+output: second-output panels and popups arrive with theatre-owned stages (P3),
+as decided on 2026-11-09. This context plumbing does not change scene mounting,
+the compositor's workspace policy or popup recovery keys.
+
+The topbar reads desk identity from `$MIX_ETC/desk.env`, written by
+the CT desk installer (`DESK=<name>` and `VT=<number>`).
+`DESK_IDENTITY` can override the path. Without a configured identity,
+the power buttons are disabled and send no hostd request. A hostd
+`in_container` refusal displays that power actions are not available on
+this desk yet for 30 seconds.

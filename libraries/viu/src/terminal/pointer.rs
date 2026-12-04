@@ -386,7 +386,7 @@ mod tests {
                 );
                 Placement {
                     handle: format!("vt-{}", i + 1),
-                    id: egui::Id::new(i),
+                    id: egui::Id::unique(i),
                     area,
                     grid: area,
                     cell: (10.0, 10.0),

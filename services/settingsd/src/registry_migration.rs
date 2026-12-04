@@ -313,6 +313,86 @@ mod tests {
         text
     }
     #[test]
+    fn registry_three_adopts_empty_page_declarations_without_rewriting_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = Accepted::initial(
+            old(registry::Values::new()).binding,
+            registry::Values::new(),
+        )
+        .unwrap();
+        record.registry_version = 3;
+        record.seal().unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        let before = encode(&record).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), &before).unwrap();
+        let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(next.values, record.values);
+        assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-5-2");
+        let report: Value = strict::from_str(
+            &std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx"))
+                .unwrap(),
+        )
+        .unwrap();
+        for panel in ["top", "bottom"] {
+            let key = format!("shell.panels.{panel}.pages");
+            assert_eq!(registry::effective(&next.values, &key), Some(json!([])));
+            assert!(
+                report["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["key"] == key
+                        && e["code"] == "adopted"
+                        && e["old"].is_null()
+                        && e["new"] == json!([]))
+            );
+        }
+    }
+
+    #[test]
+    fn registry_four_adopts_side_records_without_rewriting_authored_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let values = registry::Values::from([("shell.panels.bottom.opacity".into(), json!(0.7))]);
+        let mut record = Accepted::initial(old(registry::Values::new()).binding, values).unwrap();
+        record.registry_version = 4;
+        record.effective_map = record.resolve().unwrap().0;
+        record.effective_digest = settings::digest(&record.effective_map).unwrap();
+        record.seal().unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), encode(&record).unwrap()).unwrap();
+        let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(next.values, record.values);
+        assert_eq!(next.interpretation_revision, 1);
+        assert_eq!(next.registry_version, 5);
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-5-2");
+        let report: Value = strict::from_str(
+            &std::fs::read_to_string(dir.path().join("desktop.format6.registry4.migration.mx"))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            next.receipts.last().unwrap().request_digest,
+            report_digest(&report).unwrap()
+        );
+        for side in ["left", "right"] {
+            let key = format!("shell.panels.{side}.width_pct");
+            assert_eq!(registry::effective(&next.values, &key), Some(json!(23)));
+            assert!(
+                report["entries"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["key"] == key
+                        && e["code"] == "adopted"
+                        && e["old"].is_null()
+                        // Strict-data reports decode numbers as f64.
+                        && e["new"].as_f64() == Some(23.0))
+            );
+        }
+    }
+
+    #[test]
     fn adopt_keep_reseal_and_restore_format5_reader() {
         let dir = tempfile::tempdir().unwrap();
         let record = old(registry::Values::new());
@@ -329,7 +409,10 @@ mod tests {
             crate::migration::dry_run(dir.path(), &record.binding, None).unwrap()["status"],
             "current"
         );
-        assert_eq!((next.format, next.registry_version), (6, 3));
+        assert_eq!(
+            (next.format, next.registry_version),
+            (6, registry::REGISTRY_VERSION)
+        );
         assert_eq!(
             next.interpretation_revision,
             design::INTERPRETATION_REVISION
@@ -452,11 +535,23 @@ mod tests {
         )]));
         let (next, report) = plan(explicit.clone(), &text(&explicit)).unwrap();
         assert_eq!(next.values["window.decorations"], "auto");
-        assert_eq!(report["entries"], json!([]));
+        assert!(
+            !report["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["key"] == "window.decorations")
+        );
         let absent = old(registry::Values::new());
         let mut table = t::declared();
         table[0].defaults[0].policy = t::Policy::Pin;
-        let (next, report) = plan_with(absent.clone(), &text(&absent), 3, &table).unwrap();
+        let (next, report) = plan_with(
+            absent.clone(),
+            &text(&absent),
+            registry::REGISTRY_VERSION,
+            &table,
+        )
+        .unwrap();
         assert_eq!(next.values["window.decorations"], "auto");
         assert_eq!(report["entries"][0]["code"], "pinned");
         assert_eq!(absent.resolve().unwrap().0, next.resolve().unwrap().0);
@@ -536,7 +631,10 @@ mod tests {
             let (store, accepted) = Store::open(dir.path(), &record.binding).unwrap();
             assert!(store.migrated);
             assert_eq!(store.restored, backup);
-            assert_eq!((accepted.format, accepted.registry_version), (FORMAT, 3));
+            assert_eq!(
+                (accepted.format, accepted.registry_version),
+                (FORMAT, registry::REGISTRY_VERSION)
+            );
             assert!(!accepted.values.contains_key("window.decorations"));
             assert_eq!(accepted.effective().unwrap()["desktop"].decorations, "csd");
             let reopened =
@@ -584,7 +682,10 @@ mod tests {
         let Stored::Current(migrated) = Stored::parse(&backup_text).unwrap() else {
             panic!("backup")
         };
-        assert_eq!((migrated.format, migrated.registry_version), (FORMAT, 3));
+        assert_eq!(
+            (migrated.format, migrated.registry_version),
+            (FORMAT, registry::REGISTRY_VERSION)
+        );
         migrated.check(&record.binding).unwrap();
         migrated.effective().unwrap();
         drop(store);
@@ -617,7 +718,8 @@ mod tests {
             before
         );
         let interval = format!(
-            "desktop.format5.registry2.to3.{}.conf.mix",
+            "desktop.format5.registry2.to{}.{}.conf.mix",
+            registry::REGISTRY_VERSION,
             settings::source_digest(&later_text)
         );
         assert_eq!(
@@ -689,15 +791,24 @@ mod tests {
         assert_eq!(next.effective().unwrap(), record.effective().unwrap());
         assert_eq!(next.design_revision, record.design_revision);
         assert_eq!(
-            report["entries"],
-            json!([{"from":2,"to":3,"code":"sparsified","key":"window.decorations","old":"csd","new":null}])
+            report["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["key"] == "window.decorations")
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![
+                json!({"from":2,"to":3,"code":"sparsified","key":"window.decorations","old":"csd","new":null})
+            ]
         );
     }
     #[test]
     fn a_user_receipt_cannot_collide_with_the_migration_receipt() {
         let mut record = old(registry::Values::new());
+        let id = format!("registry-2-{}-2", registry::REGISTRY_VERSION);
         record.receipts.push(Receipt {
-            operation_id: "registry-2-3-2".into(),
+            operation_id: id.clone(),
             request_digest: "a".repeat(64),
             incarnation: record.incarnation.clone(),
             revision: record.revision,
@@ -706,8 +817,8 @@ mod tests {
         record.seal().unwrap();
         let (next, _) = plan(record.clone(), &text(&record)).unwrap();
         assert_eq!(next.receipts.len(), 2);
-        assert_eq!(next.receipts[0].operation_id, "registry-2-3-2");
-        assert_eq!(next.receipts[1].operation_id, "registry-2-3-2-1");
+        assert_eq!(next.receipts[0].operation_id, id);
+        assert_eq!(next.receipts[1].operation_id, format!("{id}-1"));
         next.check(&record.binding).unwrap();
     }
     #[test]
@@ -781,7 +892,7 @@ mod tests {
             registry::Values::new(),
         )
         .unwrap();
-        record.registry_version = 4;
+        record.registry_version = registry::REGISTRY_VERSION + 1;
         record.seal().unwrap();
         let backup = old(registry::Values::new());
         backup.check(&record.binding).unwrap();
@@ -795,7 +906,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("registry 4") && error.contains("registry 3"),
+            error.contains("registry 6") && error.contains("registry 5"),
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
@@ -808,7 +919,7 @@ mod tests {
     fn two_steps_remap_retire_and_sources_untouched() {
         let mut table = t::declared();
         table.push(t::Transition {
-            from: 3,
+            from: registry::REGISTRY_VERSION,
             defaults: vec![],
             remaps: vec![t::Remap {
                 key: "window.decorations",
@@ -823,14 +934,22 @@ mod tests {
         ]));
         // A future registry cannot pass publication preflight. Exercise its
         // data steps independently rather than pretending this binary serves it.
-        assert!(plan_with(record.clone(), &text(&record), 4, &table).is_err());
-        let steps = t::chain(2, 4, &table).unwrap();
+        assert!(
+            plan_with(
+                record.clone(),
+                &text(&record),
+                registry::REGISTRY_VERSION + 1,
+                &table
+            )
+            .is_err()
+        );
+        let steps = t::chain(2, registry::REGISTRY_VERSION + 1, &table).unwrap();
         let mut values = record.values.clone();
         let entries = t::apply(&mut values, &steps);
         assert_eq!(values["window.decorations"], "ssd");
         assert!(!values.contains_key("apps.example.scheme"));
-        assert_eq!(entries[0].code, settings::migrate::REPLACED);
-        assert_eq!(entries[1].code, settings::migrate::RETIRED);
+        assert_eq!(entries[entries.len() - 2].code, settings::migrate::REPLACED);
+        assert_eq!(entries[entries.len() - 1].code, settings::migrate::RETIRED);
         assert_eq!(
             values.get("appearance.source"),
             record.values.get("appearance.source")

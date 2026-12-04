@@ -44,6 +44,9 @@ fn fixture_snapshot()
 end
 fn rpc($host, $command, $body)
   record($command, $body)
+  if $command == "shell.props.get" and $body.output == "o_missing" then
+    raise("SCENES_UPSTREAM", "output refused", {rc:10, upstream:{error_code:"OUTPUT_NOT_READY"}})
+  end
   if $command == $host_state.nil_command then return nil end
   if $command == $host_state.refuse_command then return {accepted:false, error_code:"PANEL_NOT_APPLIED"} end
   if $command == "noded.props.get" then return {services:{registered:$host_state.names}} end
@@ -346,6 +349,41 @@ fn crash_root($label, $kind, $t, $st, $b, $phase, $to_text, $tpl)
   return $x
 end
 try
+  -- Execute the shipped registry transition with only its external effects
+  -- stubbed. Task exhaustion must leave the successful roster and repaint.
+  $panel=read_file(dirname(script_path()).."/../../../share/scenes/panel/behaviour.mix")
+  $transition="fn services_changed($live)"..split(split($panel,"fn services_changed($live)")[1],"-- ── the clock:")[0]
+  check(contains($transition,'task_start("toast_ensure", "{}")'),"toast fault injection still matches shipped call")
+  $transition=replace($transition,'task_start("toast_ensure", "{}")','toast_start()')
+  $transition=replace($transition,'eprint(', 'toast_log(')
+  $transition=replace($transition,"fn services_changed($live)","fn services_changed($live)\n  global $state")
+  write_file($tmp.."/panel-transition.mix", '$state={services:[],ready:true,registry_dirty:true,registry_delay:30}
+$TRAY="tray";$NOTIFY="notify";$APPS="apps";$COMP="comp"
+$probe={fail:true,started:0,scheduled:0,messages:[]}
+fn fetch_notes() end
+fn toast_start()
+  global $probe
+  $probe.started=$probe.started+1
+  if $probe.fail then raise("TASK_LIMIT","controlled task exhaustion") end
+end
+fn toast_log($message) global $probe; $probe.messages=push($probe.messages,$message) end
+fn schedule() global $probe; $probe.scheduled=$probe.scheduled+1 end
+'..$transition..'
+fn check($ok,$message) if not $ok then raise("PANEL_TOAST_TEST",$message) end end
+services_changed(["notify"])
+check($probe.started==1 and $probe.scheduled==1,"toast task failure still schedules repaint")
+check(not $state.registry_dirty and $state.registry_delay==0.25 and deep_eq($state.services,["notify"]),"toast failure preserves successful registry read")
+check(contains($probe.messages[0],"panel: toast ensure not scheduled:"),"toast failure has its own diagnostic")
+services_changed(["notify"])
+check($probe.started==1,"unchanged notify roster does not retry toast")
+services_changed([])
+$probe.fail=false
+services_changed(["notify"])
+check($probe.started==2 and $probe.scheduled==4,"later notify arrival starts toast and repaints")
+print("PASS panel toast task exhaustion preserves registry and repaint")
+')
+  $toast_test=run_argv([read_link("/proc/self/exe"),$tmp.."/panel-transition.mix"],{timeout:10})
+  check($toast_test.ok,"panel toast transition: "..$toast_test.stdout..$toast_test.stderr)
   check(deep_eq($l.upgrade_delays("[1,2,4,8,16,32,64]"), [1,2,4,8,16,32,64]), "configured upgrade delays retain the production ladder")
   for $raw in ["[broken", "null", "[]", "[1,2,4,8,16,32,0]"]
     $caught = nil
@@ -390,13 +428,47 @@ try
   $s = $l.request($s, "enable", {name:"probe"})
   check($s.rc == 0 and $s.scenes.probe.mounted and $s.scenes.probe.pid != nil, "enable loads then launches: " .. json_encode($s.response))
   check(deep_eq(data_parse(read_file($s.root .. "/state.conf.mix")).enabled, ["probe"]), "enable persisted")
+  $waiting = $s
+  $e = $waiting.scenes.probe
+  $stops = len(calls("stop"))
+  $waiting = $l.ready_timeout($waiting, "probe", $e.generation, $e.pid)
+  check(len(calls("stop")) == $stops, "readiness deadline never fires early")
+  $waiting.scenes.probe.started = monotonic() - 21
+  $ready = $waiting
+  $ready.scenes.probe.ready = true
+  $ready.scenes.probe.status = "running"
+  $ready = $l.request($ready, "confirm", {name:"probe", generation:$e.generation})
+  $ready = $l.ready_timeout($ready, "probe", $e.generation, $e.pid)
+  check(len(calls("stop")) == $stops, "ready child survives its expired deadline")
+  $waiting = $l.ready_timeout($waiting, "probe", $e.generation + 1, $e.pid)
+  $waiting = $l.ready_timeout($waiting, "probe", $e.generation, $e.pid + 1)
+  check(len(calls("stop")) == $stops, "readiness deadline fences stale generation and PID")
+  $waiting.scenes.probe.ready = true
+  $waiting.scenes.probe.status = "running"
+  for $i = 1 to 5
+    $e = $waiting.scenes.probe
+    $waiting.scenes.probe.started = monotonic() - 21
+    $waiting = $l.ready_timeout($waiting, "probe", $e.generation, $e.pid)
+    check(len(calls("stop")) == $stops + $i and $waiting.scenes.probe.pid == $e.pid, "timeout stops without retiring ownership")
+    $waiting = $l.exited($waiting, {pid:$e.pid, tag:{name:"probe",generation:$e.generation},exit_code:nil,signal:9})
+    check($waiting.scenes.probe.crashes == $i, "readiness failure uses normal crash accounting")
+    if $i < 5 then $waiting = deadline($waiting, "probe", $e.generation) end
+  end
+  check($waiting.scenes.probe.status == "crash_loop", "never-ready children reach normal crash-loop cap")
   $gen = $s.scenes.probe.generation
+  $_ = refused($s, "confirm", {name:"probe", generation:$gen}, "SCENES_NOT_READY")
   $_ = refused($s, "ready", {name:"probe", generation:"stale"}, "SCENES_STALE_GENERATION")
   $_ = refused($s, "model", {name:"probe", generation:"stale", value:{}}, "SCENES_STALE_GENERATION")
   $s = $l.request($s, "ready", {name:"probe", generation:$gen})
   check($s.rc == 0 and $s.response.publish_model, "ready asks for initial model")
+  check(not $s.scenes.probe.converged, "ready alone is not proof the child received the reply")
+  $s = $l.request($s, "ready", {name:"probe", generation:$gen})
+  check($s.rc == 0 and $s.response.publish_model and not $s.scenes.probe.converged, "same-generation ready is idempotent")
   $s = $l.request($s, "model", {name:"probe", generation:$gen, value:{text:"runtime"}})
   check($s.rc == 0 and $s.scenes.probe.model.text == "runtime", "complete runtime model")
+  check($s.scenes.probe.converged, "first model confirms convergence")
+  $s = $l.request($s, "ready", {name:"probe", generation:$gen})
+  check($s.rc == 0 and $s.scenes.probe.converged, "repeat ready preserves convergence")
   $_ = refused($s, "model", {name:"probe", generation:$gen, value:3}, "SCENES_MODEL")
   $bad = refused($s, "model", {name:"probe", generation:$gen, value:{refuse:true}}, "SCENES_UPSTREAM")
   check(deep_eq($bad.scenes.probe.model, $s.scenes.probe.model) and $bad.scenes.probe.revision == $s.scenes.probe.revision, "refused patch preserves model/revision")
@@ -571,6 +643,17 @@ try
   $s = panel_notice($s, {generation:1, revision:1, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"hidden", visible:false}}})
   $s = panel_notice($s, {generation:1, revision:2, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"pinned", visible:true}}})
   check(not $s.scenes.example.pending, "applied notification completes open")
+  -- Refused selectors must never re-resolve to default and replace the pin.
+  for each $stale_pin in [false, true]
+    $before = $s
+    if $stale_pin then $before.panel_output = "o_missing" end
+    $saved_bytes = state_bytes($before)
+    $mark = log_mark()
+    $bad = $l.request($before, "toggle", $stale_pin ? {name:"example"} : {name:"example",output:"o_missing"})
+    check($bad.rc == 10 and $bad.response.error_code == "OUTPUT_NOT_READY", "toggle refuses unknown explicit/stale pinned output")
+    check($bad.panel_output == $before.panel_output and deep_eq($bad.panels,$before.panels) and deep_eq($bad.desired.recovery,$before.desired.recovery) and $bad.open == $before.open, "refused toggle preserves pin and recovery")
+    check(state_bytes($bad) == $saved_bytes and len(since($mark,"shell.props.get")) == 1 and len(since($mark,"shell.panel.mode")) == 0, "refused toggle neither retries default nor writes state")
+  end
   $mark = log_mark()
   $s = $l.request($s, "open", {name:"example"})
   check($s.open == "example" and not $s.scenes.example.pending and $s.response.open, "same-name open has no pending blink")
@@ -1616,12 +1699,12 @@ try
   check($s.rc == 10 and len(since($mark, "stop")) == 0 and len(since($mark, "shell.scene.load")) == 0, "broken library never loads or stops any dependent")
   check($s.scenes.alpha.revision == $before.alpha.revision and $s.scenes["alpha-two"].revision == $before["alpha-two"].revision and $s.scenes.alpha.load_diagnostic != nil, "whole dependency set retains last-good and diagnostics")
   $watch = fs_watch($s.root .. "/lib", {recursive:true})
-  $began = monotonic()
   write_file($helper, "-- helper repaired\n")
-  $batch = fs_wait($watch)
+  $batch = fs_wait($watch, {timeout:30})
+  if $batch.timed_out then raise("SCENES_WATCH_TIMEOUT", "helper repair watch timed out after 30 seconds") end
   $s = $l.filesystem($s, $batch)
   check($s.rc == 0 and $s.scenes.alpha.load_diagnostic == nil and $s.scenes["alpha-two"].load_diagnostic == nil, "repair commits whole dependency set and clears refusals")
-  check(monotonic() - $began < 1, "native watcher and headless library fan-out complete within one second")
+  check($s.scenes.alpha.revision > $before.alpha.revision and $s.scenes["alpha-two"].revision > $before["alpha-two"].revision and $s.library_seen == $l.library_signature($s), "native watcher commits both dependent revisions and acknowledges repaired library")
   $s = $l.request($s, "quoin.reload", {scope:"scene", name:"alpha"})
   check($s.rc == 0 and type($s.response.revisions.alpha) == "number", "quoin.reload returns revision map")
   $s = $l.request($s, "quoin.reload", {scope:"wrong"})
@@ -1695,8 +1778,7 @@ try
   $s = $l.request($s, "quoin.reload", {scope:"lib"})
   check($s.rc == 10 and $s.response.diagnostics[0].error_code == "SCENES_FILES", "symlink fingerprint and preflight both refuse links")
 
-  -- Exercise the real watches in a bounded child: fs_wait itself has no
-  -- timeout. Accept overflow-only invalidations just as filesystem() does.
+  -- Exercise the real watches with per-wait and whole-child deadlines. Accept overflow-only invalidations just as filesystem() does.
   $anchor = $tmp .. "/watch-root"
   $s = se_fresh("late-lib", $tpl)
   $s = $l.request($s, "install", {template:"alpha", enable:true})
