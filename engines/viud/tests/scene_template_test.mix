@@ -693,7 +693,7 @@ for each $id, $node in fence($panel_source)
     $tipped = $tipped + 1
   end
 end
-check($tipped == 8, "launcher, pager, tasks, tray, notes, volume, network and clock have tips (" .. to_string($tipped) .. ")")
+check($tipped == 9, "launcher, pager, tasks, tray, notes, volume, network, settings and clock have tips (" .. to_string($tipped) .. ")")
 
 -- ── the network popup: read-only links, addresses, route and DNS ─────────
 $net_lib = require($root .. "/share/scenes/lib/network.mix")
