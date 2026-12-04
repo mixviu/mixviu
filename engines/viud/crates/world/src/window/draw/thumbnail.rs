@@ -15,7 +15,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
 
 use smithay::backend::renderer::element::utils::{
     CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement,
@@ -51,24 +50,6 @@ thread_local! {
     /// Every window drawn as a thumbnail since tips began asking: their
     /// captured-pass rasters are released when the asking stops.
     static PREVIEWED: RefCell<Vec<Window>> = const { RefCell::new(Vec::new()) };
-    /// Bounded file captures renew these leases; no separate keepalive RPC.
-    static CAPTURED: RefCell<Vec<(Window, Instant)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Keep clients used by the capture-to-texture tip path awake between captures.
-/// Expiry also releases closed clients when a tip or its host disappears.
-pub fn captured(window: &Window) {
-    CAPTURED.with_borrow_mut(|windows| {
-        windows.retain(|(w, at)| w != window && at.elapsed() < Duration::from_secs(2));
-        windows.push((window.clone(), Instant::now()));
-    });
-}
-
-pub fn captured_windows() -> Vec<Window> {
-    CAPTURED.with_borrow_mut(|windows| {
-        windows.retain(|(_, at)| at.elapsed() < Duration::from_secs(2));
-        windows.iter().map(|(w, _)| w.clone()).collect()
-    })
 }
 
 /// Who sends a previewed window's frame callbacks, from what each output's
@@ -141,7 +122,7 @@ impl<T: PartialEq + Clone> Owners<T> {
 /// Whether some tip asks for a thumbnail now (when not, nothing here does
 /// any work).
 pub fn asked() -> bool {
-    REQUESTS.with_borrow(|r| !r.is_empty()) || !captured_windows().is_empty()
+    REQUESTS.with_borrow(|r| !r.is_empty())
 }
 
 /// Record what output `output`'s scene just drew ([`Owners::note`]), and
@@ -187,18 +168,7 @@ pub fn paced() -> Vec<(Window, String)> {
     if !asked() {
         return Vec::new();
     }
-    OWNERS.with_borrow(|owners| {
-        let mut paced = owners.paced();
-        for window in captured_windows() {
-            if !owners.drawn.values().any(|d| d.in_place.contains(&window))
-                && !paced.iter().any(|(w, _)| w == &window)
-            {
-                // The callback path falls back to the current output.
-                paced.push((window, String::new()));
-            }
-        }
-        paced
-    })
+    OWNERS.with_borrow(Owners::paced)
 }
 
 /// Replace the requested thumbnails (empty: none).
