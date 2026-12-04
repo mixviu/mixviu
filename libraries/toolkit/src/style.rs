@@ -36,7 +36,9 @@
 //! | faces and weights | [`crate::fonts`]: each role's weight selects its static face |
 
 use crate::theme::Theme;
-use design::{LinearRgba, Mode, ResolvedColours, TypographyRole};
+use design::{LinearRgba, Mode, ResolvedColours};
+#[cfg(test)]
+use design::TypographyRole;
 use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, Style, TextStyle, Visuals};
 
 /// A design colour (linear-light sRGB) as the egui colour it renders as.

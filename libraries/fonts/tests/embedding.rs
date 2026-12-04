@@ -14,7 +14,10 @@ fn consumers_share_the_catalogue_instead_of_embedding_fonts() {
         "engines/viud/crates/decor/src/text.rs",
     ] {
         let text = std::fs::read_to_string(root.join(file)).unwrap();
-        assert!(!text.contains("include_bytes!"), "duplicate embedding in {file}");
+        assert!(
+            !text.contains("include_bytes!"),
+            "duplicate embedding in {file}"
+        );
     }
     let mut files = std::collections::BTreeSet::new();
     for face in fonts::EMBEDDED {

@@ -1,9 +1,0 @@
--- Temporary CBC test runner, removed from the final tree.
-$r = run_argv(["cargo", "build", "--locked", "-p", "mixd"], {timeout: 1800})
-print($r.stdout)
-print($r.stderr)
-if not $r.ok then exit($r.exit_code) end
-$r = run_argv(["cargo", "test", "--locked", "--all-targets", "--no-fail-fast", "-p", "viud", "-p", "viu"], {timeout: 3600, max_output: 64000000})
-print($r.stdout)
-print($r.stderr)
-exit($r.exit_code)

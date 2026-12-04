@@ -128,24 +128,6 @@ pub mod cosmic {
     use super::EMBEDDED;
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn every_embedded_file_has_one_catalogue_entry_and_byte_source() {
-        let faces: Vec<_> = super::catalogue().collect();
-        let mut names = std::collections::BTreeSet::new();
-        let mut sources = std::collections::BTreeSet::new();
-        for f in faces {
-            assert!(names.insert(f.name));
-            assert!(sources.insert((f.bytes.as_ptr() as usize, f.bytes.len())));
-        }
-        assert!(std::ptr::eq(
-            super::inter_face(400).1,
-            super::EMBEDDED[1].bytes
-        ));
-    }
-}
-
 pub const FILES: &[&str] = &[
     "LiberationSans-Regular.ttf",
     "LiberationSans-Bold.ttf",
@@ -192,3 +174,22 @@ pub fn match_weight(request: f32, weights: impl Iterator<Item = u16>) -> Option<
         a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_embedded_file_has_one_catalogue_entry_and_byte_source() {
+        let faces: Vec<_> = super::catalogue().collect();
+        let mut names = std::collections::BTreeSet::new();
+        let mut sources = std::collections::BTreeSet::new();
+        for f in faces {
+            assert!(names.insert(f.name));
+            assert!(sources.insert((f.bytes.as_ptr() as usize, f.bytes.len())));
+        }
+        assert!(std::ptr::eq(
+            super::inter_face(400).1,
+            super::EMBEDDED[1].bytes
+        ));
+    }
+}
+
