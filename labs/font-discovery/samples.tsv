@@ -1,0 +1,8 @@
+# id followed by a tab and the exact Unicode input. Goldens still required.
+japanese	日本語のファイル一覧：東京、大阪、京都。
+han	骨直令逸遍葛辻
+hindi	हिन्दी क्ष त्र ज्ञ श्र क्त स्त्र
+thai	ภาษาไทย กำลัง ทดสอบ น้ำ
+arabic	العربية السلام عليكم
+mixed	Files العربية report-2026.txt
+emoji	👨‍👩‍👧‍👦 👍🏽 🇦🇺 🇯🇵 🏳️‍🌈
