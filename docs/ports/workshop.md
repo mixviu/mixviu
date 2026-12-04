@@ -250,8 +250,7 @@ Tested repair source: `5484446d1a990f81bc4367260aae6948e79cd42c`.
 CBC `20261107-113242-1ad7b79e` passed with no worker diff: Workshop and
 ports_round4 tests, native Bus and launch unit tests, all 72 scene tests,
 format check and the Viu debug build. The unchanged hundred-row timing test
-passed. The saved complete log was read:
-`20261107-113242-cachyos-5484446d1a99-20261107-113242-1ad7b79e-91ef16f5.log`.
+passed. The saved complete log was read.
 This used the documented one-app visual-check light override, with six jobs,
 nice 15 and idle I/O in the CBC shadow checkout. The exact worker command was
 `mix light-visual-check.mix`, which invokes `mix apps/workshop/gate.mix` and
