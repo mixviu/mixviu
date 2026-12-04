@@ -26,7 +26,7 @@ fn list_opt_out_gives_parent_all_rows_and_default_retains_cap() {
     for opt_out in [false, true] {
         let scroll = if opt_out { ",scroll:false" } else { "" };
         let source = format!(
-            "---\nscene: 1\nname: lists\ncitizen: test\n---\n```mix\n{{root:{{widget:\"column\",scroll:true,gap:0,children:[\"items\"]}},items:{{widget:\"list\",row:\"item\",rows:'= $model.rows'{scroll}}},item:{{widget:\"column\",height:100,children:[]}}}}\n```\n"
+            "---\nscene: 1\nname: lists\ncitizen: test\n---\n```mix\n{{root:{{widget:\"column\",scroll:true,gap:0,children:[\"items\"]}},items:{{widget:\"list\",row:\"item\",row_height:100,rows:'= $model.rows'{scroll}}},item:{{widget:\"column\",height:100,children:[]}}}}\n```\n"
         );
         let rows: Vec<_> = (0..10)
             .map(|i| json!({"id":i.to_string(),"cells":[]}))
