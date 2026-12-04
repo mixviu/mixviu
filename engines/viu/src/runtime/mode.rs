@@ -55,6 +55,14 @@ pub(super) fn queue(
         eprintln!("viu: top mode is not persisted");
         return;
     }
+    // An edge with no enabled record is Quoin's own: live only, no write.
+    if shell_edge(edge)
+        .and_then(|e| shared.preferences.record(e))
+        .is_none()
+    {
+        eprintln!("viu: {edge} mode is not persisted (no settings record manages it)");
+        return;
+    }
     let request = (|| {
         let owner = shell_edge(edge)
             .and_then(|e| shared.preferences.record(e))
