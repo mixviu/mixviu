@@ -20,7 +20,7 @@ mod watch;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bus::client_helpers::{connect_anonymous_default, connect_default};
+use bus::client_helpers::connect_anonymous_default;
 use bus::native_client::{IncomingCommand, NodedClient};
 use bus::{RC_ERROR, RC_SUCCESS};
 use serde_json::{Value, json};
@@ -39,8 +39,16 @@ const SSH_USAGE: &str = "usage: mixtrayd ssh probe [ID...] | create NAME HOSTNAM
 /// after 60 s, so a wait answers well inside that and the popup asks again.
 const WAIT: Duration = Duration::from_secs(45);
 
-#[tokio::main]
-pub async fn main() -> anyhow::Result<()> {
+pub fn main() -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(async_main());
+    runtime.shutdown_timeout(CLOSE_TIMEOUT);
+    result
+}
+
+async fn async_main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         None | Some("serve") => serve().await,
@@ -87,24 +95,128 @@ fn ssh_request(args: &[String]) -> Option<Value> {
 /// command in its own task, so a long `mixtrayd.wait` never holds up another
 /// command.
 async fn serve() -> anyhow::Result<()> {
+    let shutdown = shutdown_signal()?;
     let (rev_tx, rev_rx) = revision::channel(0u64);
     let ssh = Ssh::new(rev_tx.clone());
     ssh.watch();
-    watch::spawn(rev_tx);
-    let client = Arc::new(connect_default(SERVICE).await?);
-    let mut incoming = client
-        .incoming_async()
-        .await
-        .ok_or_else(|| anyhow::anyhow!("the Bus client has no command stream"))?;
-    while let Some(cmd) = incoming.recv().await {
-        // Topic deliveries carry no command; only commands get a reply.
-        if cmd.command.is_empty() {
-            continue;
-        }
-        let (client, ssh, rev) = (Arc::clone(&client), Arc::clone(&ssh), rev_rx.clone());
-        tokio::spawn(async move { handle(&client, &ssh, rev, &cmd).await });
-    }
+    let watchers = watch::spawn(rev_tx);
+    serve_until(
+        &bus::client_helpers::resolve_noded_url(),
+        shutdown,
+        ssh.clone(),
+        rev_rx,
+        || {
+            for watcher in &watchers {
+                watcher.abort();
+            }
+            ssh.stop_watch();
+        },
+    )
+    .await;
     Ok(())
+}
+
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+const RECONNECT_FIRST: Duration = Duration::from_millis(250);
+const RECONNECT_CAP: Duration = Duration::from_secs(30);
+
+fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = interrupt.recv() => {},
+        }
+    })
+}
+
+async fn serve_until(
+    url: &str,
+    shutdown: impl std::future::Future<Output = ()>,
+    ssh: Arc<Ssh>,
+    rev_rx: revision::Receiver<u64>,
+    stop_watchers: impl FnOnce(),
+) {
+    tokio::pin!(shutdown);
+    let mut stop_watchers = Some(stop_watchers);
+    let mut delay = RECONNECT_FIRST;
+    loop {
+        let connection = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            connection = NodedClient::connect(SERVICE, url) => connection,
+        };
+        let registered = match connection {
+            Ok(client) => {
+                let client = Arc::new(client);
+                let mut tasks = tokio::task::JoinSet::new();
+                let session = async {
+                    if let Some(mut incoming) = client.incoming_async().await {
+                        while let Some(cmd) = incoming.recv().await {
+                            while tasks.try_join_next().is_some() {}
+                            if cmd.command.is_empty() {
+                                continue;
+                            }
+                            let (client, ssh, rev) = (client.clone(), ssh.clone(), rev_rx.clone());
+                            tasks.spawn(async move { handle(&client, &ssh, rev, &cmd).await });
+                        }
+                    }
+                };
+                let mut stopped = {
+                    tokio::pin!(session);
+                    tokio::select! {
+                        biased;
+                        _ = &mut shutdown => true,
+                        _ = &mut session => false,
+                    }
+                };
+                if stopped {
+                    stop_watchers.take().unwrap()();
+                }
+                // Long polls may outlive the drain; JoinSet aborts them at the bound.
+                {
+                    let drain = tokio::time::timeout(DRAIN_TIMEOUT, async {
+                        while tasks.join_next().await.is_some() {}
+                    });
+                    tokio::pin!(drain);
+                    tokio::select! {
+                        biased;
+                        _ = &mut shutdown, if !stopped => {
+                            stopped = true;
+                            stop_watchers.take().unwrap()();
+                            let _ = drain.await;
+                        }
+                        _ = &mut drain => {},
+                    }
+                }
+                tasks.shutdown().await;
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, client.close()).await;
+                if stopped {
+                    return;
+                }
+                true
+            }
+            Err(error) => {
+                eprintln!("mixtrayd: broker unavailable: {error}");
+                false
+            }
+        };
+        if registered {
+            delay = RECONNECT_FIRST;
+        }
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            _ = tokio::time::sleep(delay) => {},
+        }
+        if !registered {
+            delay = delay.saturating_mul(2).min(RECONNECT_CAP);
+        }
+    }
+    stop_watchers.take().unwrap()();
 }
 
 async fn handle(
@@ -225,6 +337,129 @@ async fn command_client(command_name: &str, args: Value) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn broker_drop_reconnects_then_shutdown_closes_connected_session() {
+        use bus::bus::BusMessage;
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (ready_tx, mut ready_rx) = tokio::sync::mpsc::channel(2);
+        let broker = tokio::spawn(async move {
+            for session in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let request = bus::parse(&wire).unwrap();
+                assert_eq!(request.get("command"), Some("noded.register"));
+                let reply = BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("id", request.get("id").unwrap())
+                    .with_header("rc", "0");
+                socket
+                    .send(Message::Text(reply.to_wire().into()))
+                    .await
+                    .unwrap();
+                let ping = BusMessage::new()
+                    .with_header("type", "request")
+                    .with_header("command", COMMAND_PING)
+                    .with_header("from", "tester")
+                    .with_header("to", SERVICE)
+                    .with_header("id", "ready");
+                socket
+                    .send(Message::Text(ping.to_wire().into()))
+                    .await
+                    .unwrap();
+                loop {
+                    let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                    let response = bus::parse(&wire).unwrap();
+                    if response.get("id") == Some("ready") {
+                        break;
+                    }
+                    let reply = BusMessage::new()
+                        .with_header("type", "response")
+                        .with_header("id", response.get("id").unwrap())
+                        .with_header("rc", "0");
+                    socket
+                        .send(Message::Text(reply.to_wire().into()))
+                        .await
+                        .unwrap();
+                }
+                ready_tx.send(session).await.unwrap();
+                if session == 0 {
+                    drop(socket);
+                    continue;
+                }
+                while let Some(message) = socket.next().await {
+                    if matches!(message.unwrap(), Message::Close(_)) {
+                        return;
+                    }
+                }
+                panic!("expected clean Bus close");
+            }
+        });
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+        let (rev_tx, rev_rx) = revision::channel(0);
+        let ssh = Ssh::at(std::path::PathBuf::from("/nonexistent-test-ssh"), rev_tx);
+        let service = tokio::spawn(async move {
+            serve_until(
+                &url,
+                async {
+                    let _ = stop_rx.await;
+                },
+                ssh,
+                rev_rx,
+                || {},
+            )
+            .await;
+        });
+        for expected in 0..2 {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(3), ready_rx.recv())
+                    .await
+                    .unwrap(),
+                Some(expected)
+            );
+            assert!(!service.is_finished());
+        }
+        stop_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), service)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), broker)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_interrupts_unavailable_broker() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (rev_tx, rev_rx) = revision::channel(0);
+        let ssh = Ssh::at("/nonexistent-test-ssh".into(), rev_tx);
+        let service = tokio::spawn(async move {
+            serve_until(
+                &url,
+                async {
+                    let _ = rx.await;
+                },
+                ssh,
+                rev_rx,
+                || {},
+            )
+            .await;
+        });
+        let _socket = listener.accept().await.unwrap();
+        tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), service)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(String::from).collect()
