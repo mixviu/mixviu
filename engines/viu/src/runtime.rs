@@ -408,8 +408,8 @@ impl LayerProgram for Program {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if !state.contexts.contains_key(&key) {
-            state.contexts.insert(key, ctx.clone());
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key) {
+            entry.insert(ctx.clone());
             let _ = self
                 .send
                 .send(Outgoing::Register(output.into(), self.edge.clone()));
@@ -449,15 +449,14 @@ impl LayerProgram for Program {
         if mode_changed {
             state.bus_wake.notify_one();
         }
-        if !has_content || !snap.mapped {
-            if state
+        if (!has_content || !snap.mapped)
+            && state
                 .tips
                 .get(output)
                 .is_some_and(|(edge, _)| edge == &self.edge)
-            {
-                state.tips.remove(output);
-                state.wake();
-            }
+        {
+            state.tips.remove(output);
+            state.wake();
         }
         let margin = match self.edge.as_str() {
             "left" => (0, 0, 0, -offset),
@@ -514,14 +513,14 @@ impl LayerProgram for Program {
         }
         let mut messages = Vec::new();
         entry.1.show(ui, &mut messages);
-        if let Some(error) = self.state.lock().unwrap().errors.get(&name) {
-            if crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor")) {
-                let _ = self.send.send(Outgoing::Fire(
-                    crate::dev_loop::scenes_service(),
-                    "scenes.editor.open".into(),
-                    json!({"scene":name}),
-                ));
-            }
+        if let Some(error) = self.state.lock().unwrap().errors.get(&name)
+            && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
+        {
+            let _ = self.send.send(Outgoing::Fire(
+                crate::dev_loop::scenes_service(),
+                "scenes.editor.open".into(),
+                json!({"scene":name}),
+            ));
         }
         for message in messages {
             if let Some((service, command, mut body)) = view::event_of(&message) {
@@ -726,7 +725,7 @@ impl LayerProgram for TooltipProgram {
                 let thickness = shared
                     .panels
                     .get(&(output.into(), edge.clone()))
-                    .map_or(40.0, |p| p.snapshot().thickness_px as f32);
+                    .map_or(40.0, |p| p.snapshot().thickness_px);
                 let scene = match edge.as_str() {
                     "left" => (0.0, 0.0, thickness, size.1),
                     "right" => (size.0 - thickness, 0.0, thickness, size.1),
@@ -1437,11 +1436,10 @@ async fn worker_connected(
                         if scenes_refresh.is_some() {scenes_refresh_again=true;}
                         else {scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));}
                     }
-                    if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local") {
-                        if let Ok(body)=serde_json::from_str::<Value>(&command.body) {
+                    if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
+                        && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
                             if command.topic()==Some(format!("{comp}.props.changed").as_str()) && (body["gap"]==true || command.header("gap")==Some("true")) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                             topic(&state,&comp,command.topic().unwrap_or(""),&body);
-                        }
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
                     continue;
