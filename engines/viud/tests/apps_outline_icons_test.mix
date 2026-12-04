@@ -1,0 +1,46 @@
+-- Selected-theme aliases, using only a temporary fixture tree.
+$a = require("../scripts/lib/apps.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-outline-icons.XXXXXXXX"]))
+fn fixture($path, $content)
+  mkdir(dirname($tmp .. "/" .. $path))
+  write_file($tmp .. "/" .. $path, $content)
+end
+fn check($condition, $message)
+  if not $condition then raise("OUTLINE_ICONS", $message) end
+end
+try
+  for $theme in ["selected", "parent", "hicolor"]
+    fixture("icons/" .. $theme .. "/index.theme", "[Icon Theme]\nName=Fixture\nDirectories=scalable/apps\n" ..
+      ($theme == "selected" ? "Inherits=parent\n" : "") ..
+      "[scalable/apps]\nSize=48\nType=Scalable\nMinSize=16\nMaxSize=512\n")
+  end
+  for $name in ["firefox", "org.mozilla.Thunderbird", "thunderbird"]
+    fixture("icons/selected/scalable/apps/" .. $name .. "-symbolic.svg", "")
+    fixture("icons/hicolor/scalable/apps/" .. $name .. ".png", "")
+  end
+  fixture("icons/hicolor/scalable/apps/unaliased.png", "")
+  fixture("icons/hicolor/scalable/apps/unaliased-symbolic.svg", "")
+  fixture("icons/parent/scalable/apps/unaliased-symbolic.svg", "")
+  fixture("absolute.png", "")
+  $ctx = {icon_dirs: [$tmp .. "/icons"], pixmaps: $tmp .. "/pixmaps", cache: {}}
+  for $name in ["firefox", "org.mozilla.Thunderbird", "thunderbird"]
+    for $size in [16, 48, 128]
+      $r = $a.resolve_icon($ctx, $name, $size, 1, "selected")
+      $ctx = $r.ctx
+      check($r.hit != nil and $r.hit.path == $tmp .. "/icons/selected/scalable/apps/" .. $name .. "-symbolic.svg", "selected alias must beat hicolor: " .. $name)
+    end
+  end
+  $r = $a.resolve_icon($ctx, "unaliased", 48, 1, "selected")
+  check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/unaliased.png", "inherited/fallback aliases must not replace artwork")
+  $r = $a.resolve_icon($ctx, "firefox", 48, 1, "absent")
+  check($r.hit != nil and $r.hit.path == $tmp .. "/icons/hicolor/scalable/apps/firefox.png", "another theme keeps original artwork")
+  $r = $a.resolve_icon($ctx, "firefox-symbolic", 48, 1, "selected")
+  check($r.hit != nil and $r.hit.path == $tmp .. "/icons/selected/scalable/apps/firefox-symbolic.svg", "explicit symbolic name")
+  $r = $a.resolve_icon($ctx, $tmp .. "/absolute.png", 48, 1, "selected")
+  check($r.hit != nil and $r.hit.path == $tmp .. "/absolute.png", "absolute artwork stays explicit")
+  print("PASS selected-theme outline aliases and unchanged foreign artwork")
+catch $err
+  run_argv_must(["rm", "-rf", $tmp])
+  raise("OUTLINE_ICONS", to_string($err))
+end
+run_argv_must(["rm", "-rf", $tmp])
