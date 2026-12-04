@@ -29,6 +29,7 @@ use comp_model::reply::ControlReply;
 use comp_model::snapshot::EdgeCounts;
 use dispatcher::state::RedrawReason;
 use dispatcher::wire::trait_::surface_event::SurfaceHandle;
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 use policy::panel::{
     Claim, ENFORCE_GRACE, Membership, PROBE_TIMEOUT, PanelOp, PointerHold, PopupRestore, Probe,
     apply_panel_request, panel_claim, resolve_panel_surface,
@@ -48,7 +49,10 @@ pub type PanelCommand = (String, String, String, bool);
 /// resolve the exact namespace on the named output, fence the incarnation by
 /// Wayland client, apply the request, owe the verdict.
 pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
-    if world::comp::session_lock::active(lp) {
+    let _ = prepare_focus_arbitration(lp);
+    if world::comp::session_lock::active(lp)
+        && !(request.keyboard && request.acquire == Some(false))
+    {
         return ControlReply::Locked;
     }
     if !live_outputs(lp).contains(&request.output) {
@@ -58,6 +62,9 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         Ok(id) => id,
         Err(code) => return ControlReply::refused(code, json!({"surface": request.surface})),
     };
+    if request.keyboard {
+        return keyboard_request(lp, request, id);
+    }
     // A concealed panel has no layer; its mode still exists. A release also
     // stays valid after the popup's destruction overtakes its RPC.
     if id.is_none() && request.acquire == Some(true) {
@@ -216,18 +223,134 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     ControlReply::Body(json!({"accepted": true, "surface": request.surface}))
 }
 
-/// One pass at a stable dispatch boundary (the holders and the popup
-/// restoration after the focus edge). Returns the next deadline.
+/// Apply the shared input/focus fence before inspecting authority or returns.
+fn prepare_focus_arbitration(lp: &mut Loop) -> Vec<(Option<u64>, Option<u64>, bool)> {
+    // Every arbitration (RPC grant/release or owed grant) first applies all
+    // surface events, then processes focus changes in arrival order, then decides.
+    lp.flush_surface_events();
+    let changes = std::mem::take(&mut lp.inner.comp.panels.focus_changes);
+    let current = lp
+        .state
+        .seat
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+        .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
+        .map(|id| id.0);
+    for (to, from, guarded) in changes.iter().copied() {
+        let prior = to.and_then(|_| keyboard_prior(lp, from.map(SurfaceId)));
+        // A deliberate departure (for example click-away) owns its new
+        // target. Never restore over that target when the panel later closes.
+        lp.inner.comp.panels.note_departure(from, guarded);
+        // OnDemand clicks also displace a window, without an explicit grant.
+        // Ignore old enters overtaken by a release or another focus move.
+        if let Some(to) = to.filter(|to| Some(*to) == current).map(SurfaceId)
+            && lp
+                .inner
+                .comp
+                .panels
+                .holders
+                .values()
+                .any(|panel| panel.id == Some(to))
+            && let Some(record) = lp.inner.comp.registry.get(to)
+        {
+            let generation = record.generation();
+            remember_click(
+                &mut lp.inner.comp.panels.keyboard_returns,
+                to,
+                generation,
+                prior,
+            );
+        }
+        note_popup_focus(lp, to, from);
+    }
+    changes
+}
+
+/// Service holders and deferred restoration at a stable dispatch boundary.
 pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
+    let changes = prepare_focus_arbitration(lp);
+    let current = lp
+        .state
+        .seat
+        .seat
+        .get_keyboard()
+        .and_then(|k| k.current_focus())
+        .and_then(|s| lp.inner.comp.id_for_surface(&s))
+        .map(|id| id.0);
+    // Teardown has already revoked the incarnation's authority and return.
+    // Only the focused incarnation leaves one pending displaced target.
+    let pending = if !keyboard_guarded(lp) {
+        lp.inner.comp.panels.ended_return.take()
+    } else {
+        None
+    };
+    if let Some((ended, prior)) = pending {
+        // A recreated role can only keep this handoff after fresh input in
+        // its new generation; it never inherits the ended role's authority.
+        let successor = current.map(SurfaceId).filter(|id| {
+            layer_facts(lp, *id).is_some_and(|(mapped, _)| mapped)
+                && (*id != ended || lp.inner.comp.panels.input_authority.contains_key(id))
+                && lp
+                    .inner
+                    .comp
+                    .panels
+                    .holders
+                    .values()
+                    .any(|panel| panel.id == Some(*id))
+        });
+        if let Some(successor) = successor
+            && let Some(record) = lp.inner.comp.registry.get(successor)
+        {
+            let generation = record.generation();
+            // A new click from a live window supersedes the ended layer's
+            // baseline. A click directly from that ended layer keeps its chain.
+            let chosen = changes
+                .iter()
+                .rev()
+                .find(|(to, _, _)| *to == Some(successor.0))
+                .and_then(|(_, from, _)| from.map(SurfaceId))
+                .filter(|from| {
+                    *from != ended
+                        && lp
+                            .inner
+                            .comp
+                            .registry
+                            .get(*from)
+                            .is_some_and(|r| r.mapped())
+                })
+                .map(|from| keyboard_prior(lp, Some(from)));
+            let prior = chosen.unwrap_or(prior);
+            handoff_return(
+                &mut lp.inner.comp.panels.keyboard_returns,
+                ended,
+                prior,
+                successor,
+                generation,
+            );
+        } else if current == Some(ended.0)
+            || current.is_none_or(|id| {
+                !lp.inner
+                    .comp
+                    .registry
+                    .get(SurfaceId(id))
+                    .is_some_and(|r| r.mapped())
+            })
+        {
+            restore_target(lp, prior);
+        }
+    }
+
     // Layer acks and keyboard focus changes since the last pass.
     let acks = std::mem::take(&mut lp.inner.comp.panels.layer_acks);
     for (id, serial) in acks {
         let client = layer_facts(lp, id).and_then(|(_, client)| client);
         note_layer_ack(lp, id, client, serial, now);
     }
-    let changes = std::mem::take(&mut lp.inner.comp.panels.focus_changes);
-    for (to, from) in changes {
-        note_popup_focus(lp, to, from);
+    if !keyboard_guarded(lp) {
+        for id in std::mem::take(&mut lp.inner.comp.panels.released_returns) {
+            release_keyboard(lp, id);
+        }
     }
     if lp.inner.comp.panels.holders.is_empty() {
         lp.inner.comp.panels.focus_owed.clear();
@@ -306,7 +429,8 @@ pub fn service(lp: &mut Loop, now: Instant) -> Option<Instant> {
 /// reports never steal focus back from an application. Lock/grabs win.
 fn service_panel_focus(lp: &mut Loop) {
     use smithay::wayland::input_method::InputMethodSeat as _;
-    if world::comp::session_lock::active(lp) {
+    let _ = prepare_focus_arbitration(lp);
+    if keyboard_guarded(lp) {
         lp.inner.comp.panels.focus_owed.clear();
         return;
     }
@@ -334,19 +458,304 @@ fn service_panel_focus(lp: &mut Loop) {
             lp.inner.comp.panels.focus_owed.insert(key, claim);
             continue;
         };
-        if world::comp::panels::concealed(&surface) || world::comp::latch::active(lp) {
+        if world::comp::panels::concealed(&surface)
+            || world::comp::latch::active(lp)
+            || !world::comp::panels::input_is_current(
+                &surface,
+                &lp.inner.comp,
+                lp.state.keyboard_focus_serial,
+            )
+        {
             continue;
         }
         if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
             if keyboard.is_grabbed() || lp.state.seat.seat.input_method().keyboard_grabbed() {
                 continue;
             }
-            keyboard.set_focus(
-                &mut lp.state,
+            if let Some(id) = panel.id {
+                remember_keyboard(lp, id);
+                world::comp::panels::consume_grant(&mut lp.inner.comp, id);
+            }
+            lp.state.focus_keyboard(
+                &keyboard,
                 Some(surface),
                 smithay::utils::SERIAL_COUNTER.next_serial(),
             );
         }
+    }
+}
+
+/// Only the existing reporter may move its own resolved, mapped layer's
+/// keyboard. This operation cannot adopt an identity or change panel modes.
+fn keyboard_request(lp: &mut Loop, request: &PanelRequest, id: Option<SurfaceId>) -> ControlReply {
+    if world::comp::session_lock::active(lp) && request.acquire != Some(false) {
+        return ControlReply::Locked;
+    }
+    use smithay::wayland::input_method::InputMethodSeat as _;
+    let key = (request.output.clone(), request.edge.clone());
+    let Some(panel) = lp.inner.comp.panels.holders.get(&key) else {
+        return ControlReply::refused("unknown_panel", json!({}));
+    };
+    if panel.stalled
+        || request.sender.is_empty()
+        || panel.reporter.as_ref() != Some(&request.sender)
+        || panel.generation != request.generation
+        || panel.reported_surface.as_ref() != Some(&request.surface)
+    {
+        return ControlReply::refused("panel_reporter_mismatch", json!({}));
+    }
+    let Some(id) = id.filter(|id| panel.id == Some(*id)) else {
+        return ControlReply::refused("unknown_panel_surface", json!({}));
+    };
+    if !layer_facts(lp, id)
+        .is_some_and(|(mapped, owner)| mapped && owner.is_some() && owner == panel.owner)
+    {
+        return ControlReply::refused("panel_owner_mismatch", json!({}));
+    }
+    let Some(surface) = surface_of(lp, id) else {
+        return ControlReply::refused("unknown_panel_surface", json!({}));
+    };
+    if request.acquire == Some(false) {
+        lp.inner.comp.panels.focus_owed.remove(&key);
+        world::comp::panels::consume_input(&mut lp.inner.comp, id);
+        if keyboard_guarded(lp) {
+            lp.inner.comp.panels.released_returns.insert(id);
+        } else {
+            release_keyboard(lp, id);
+        }
+        return ControlReply::Body(json!({"accepted":true,"surface":request.surface}));
+    }
+    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
+        return ControlReply::refused("no_keyboard", json!({}));
+    };
+    if world::comp::panels::concealed(&surface)
+        || world::comp::latch::active(lp)
+        || keyboard.is_grabbed()
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
+    {
+        return ControlReply::refused("keyboard_unavailable", json!({}));
+    }
+    if request.acquire == Some(true) {
+        if !world::comp::panels::input_is_current(
+            &surface,
+            &lp.inner.comp,
+            lp.state.keyboard_focus_serial,
+        ) {
+            return ControlReply::refused("panel_input_superseded", json!({}));
+        }
+        remember_keyboard(lp, id);
+        world::comp::panels::consume_grant(&mut lp.inner.comp, id);
+        lp.state.focus_keyboard(
+            &keyboard,
+            Some(surface),
+            smithay::utils::SERIAL_COUNTER.next_serial(),
+        );
+    }
+    ControlReply::Body(json!({"accepted":true,"surface":request.surface}))
+}
+
+fn keyboard_guarded(lp: &Loop) -> bool {
+    use smithay::wayland::input_method::InputMethodSeat as _;
+    world::comp::session_lock::active(lp)
+        || world::comp::latch::active(lp)
+        || lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_none_or(|k| k.is_grabbed())
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
+}
+
+fn release_keyboard(lp: &mut Loop, id: SurfaceId) {
+    lp.inner.comp.panels.released_returns.remove(&id);
+    let Some(keyboard) = lp.state.seat.seat.get_keyboard() else {
+        return;
+    };
+    let Some(surface) = surface_of(lp, id) else {
+        return;
+    };
+    if keyboard.current_focus().as_ref() == Some(&surface) {
+        restore_keyboard(lp, id);
+    } else if let Some((_, prior)) = lp.inner.comp.panels.keyboard_returns.remove(&id)
+        && let Some(current) = keyboard
+            .current_focus()
+            .as_ref()
+            .and_then(|surface| lp.inner.comp.id_for_surface(surface))
+        && lp
+            .inner
+            .comp
+            .panels
+            .holders
+            .values()
+            .any(|panel| panel.id == Some(current))
+    {
+        let Some(record) = lp.inner.comp.registry.get(current) else {
+            return;
+        };
+        let generation = record.generation();
+        handoff_return(
+            &mut lp.inner.comp.panels.keyboard_returns,
+            id,
+            prior,
+            current,
+            generation,
+        );
+    }
+}
+
+fn remember_keyboard(lp: &mut Loop, id: SurfaceId) {
+    let prior = lp
+        .state
+        .seat
+        .seat
+        .get_keyboard()
+        .and_then(|keyboard| keyboard.current_focus())
+        .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
+    let pending = lp.inner.comp.panels.ended_return;
+    let inherits_pending =
+        pending.is_some_and(|(ended, _)| prior.is_none_or(|prior| prior == ended));
+    if prior != Some(id) || inherits_pending {
+        let prior = keyboard_prior(lp, prior);
+        let Some(record) = lp.inner.comp.registry.get(id) else {
+            return;
+        };
+        let generation = record.generation();
+        lp.inner
+            .comp
+            .panels
+            .keyboard_returns
+            .insert(id, (generation, prior));
+        if inherits_pending || pending.is_some_and(|(ended, _)| ended == id) {
+            lp.inner.comp.panels.ended_return = None;
+        }
+    }
+}
+
+fn handoff_return(
+    returns: &mut BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
+    ended: SurfaceId,
+    prior: Option<SurfaceId>,
+    current: SurfaceId,
+    generation: u64,
+) {
+    let saved = returns.entry(current).or_insert((generation, prior));
+    if saved.0 != generation || saved.1 == Some(ended) {
+        *saved = (generation, prior);
+    }
+}
+
+#[test]
+fn ended_panel_handoff_preserves_a_successors_newer_window() {
+    let (a, b, first, second) = (SurfaceId(1), SurfaceId(2), SurfaceId(101), SurfaceId(102));
+    let mut returns = BTreeMap::new();
+    handoff_return(&mut returns, a, Some(first), b, 2);
+    assert_eq!(returns[&b], (2, Some(first)));
+    returns.insert(b, (2, Some(a)));
+    handoff_return(&mut returns, a, Some(first), b, 2);
+    assert_eq!(returns[&b], (2, Some(first)));
+    returns.insert(b, (2, Some(second)));
+    handoff_return(&mut returns, a, Some(first), b, 2);
+    assert_eq!(returns[&b], (2, Some(second)));
+}
+
+fn remember_click(
+    returns: &mut BTreeMap<SurfaceId, (u64, Option<SurfaceId>)>,
+    to: SurfaceId,
+    generation: u64,
+    prior: Option<SurfaceId>,
+) {
+    returns.entry(to).or_insert((generation, prior));
+}
+
+#[test]
+fn delayed_panel_enter_keeps_original_window() {
+    let (window, a, b) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
+    let mut returns = BTreeMap::from([(b, (1, Some(window)))]);
+    // A's out-of-order release has removed its entry before B's enter
+    // observation arrives. That enter still names A as its previous focus.
+    remember_click(&mut returns, b, 1, Some(a));
+    assert_eq!(
+        returns[&b].1,
+        Some(window),
+        "delayed enter overwrote original window"
+    );
+}
+
+/// A transfer between panels retains the original target, regardless of reporter.
+fn keyboard_prior(lp: &Loop, prior: Option<SurfaceId>) -> Option<SurfaceId> {
+    let panels = &lp.inner.comp.panels;
+    if let Some((ended, original)) = panels.ended_return
+        && prior.is_none_or(|prior| prior == ended)
+    {
+        return original;
+    }
+    if let Some(previous) = prior
+        && let Some((generation, original)) = panels.keyboard_returns.get(&previous)
+        && lp
+            .inner
+            .comp
+            .registry
+            .get(previous)
+            .is_some_and(|r| r.generation() == *generation)
+    {
+        *original
+    } else {
+        prior
+    }
+}
+
+fn restore_keyboard(lp: &mut Loop, id: SurfaceId) {
+    use smithay::wayland::input_method::InputMethodSeat as _;
+    if world::comp::session_lock::active(lp)
+        || world::comp::latch::active(lp)
+        || lp
+            .state
+            .seat
+            .seat
+            .get_keyboard()
+            .is_none_or(|keyboard| keyboard.is_grabbed())
+        || lp.state.seat.seat.input_method().keyboard_grabbed()
+    {
+        return;
+    }
+    let Some((_, prior)) = lp.inner.comp.panels.keyboard_returns.remove(&id) else {
+        return;
+    };
+    world::comp::panels::consume_input(&mut lp.inner.comp, id);
+    restore_target(lp, prior);
+}
+
+fn restore_target(lp: &mut Loop, prior: Option<SurfaceId>) {
+    let target = prior
+        .filter(|prior| {
+            lp.inner.comp.registry.get(*prior).is_some_and(|r| {
+                r.mapped()
+                    && !r.minimized()
+                    && r.workspace() == Some(lp.inner.comp.current_workspace())
+                    && r.uuid()
+                        .is_some_and(|uuid| lp.inner.drawable_order().contains(&uuid))
+            }) && crate::control::window_of(lp, *prior).is_some_and(|window| {
+                crate::control::drawn(lp, &window)
+                    && !lp
+                        .inner
+                        .host_space()
+                        .state
+                        .outputs_for_element(&window)
+                        .is_empty()
+            })
+        })
+        .and_then(|prior| surface_of(lp, prior))
+        .or_else(|| world::comp::latch::fallback(lp));
+    if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
+        if keyboard.is_grabbed() {
+            return;
+        }
+        lp.state.focus_keyboard(
+            &keyboard,
+            target,
+            smithay::utils::SERIAL_COUNTER.next_serial(),
+        );
     }
 }
 
@@ -604,8 +1013,10 @@ fn apply_enforcement(lp: &mut Loop) {
             .and_then(|surface| lp.inner.comp.id_for_surface(&surface))
             .is_some_and(|id| enforced.contains(&id))
     {
-        keyboard.set_focus(
-            &mut lp.state,
+        // Eviction intentionally clears the stalled panel's return: this
+        // unguarded departure must not later restore over the settled focus.
+        lp.state.focus_keyboard(
+            &keyboard,
             None,
             smithay::utils::SERIAL_COUNTER.next_serial(),
         );
@@ -727,8 +1138,8 @@ fn service_popup_restores(lp: &mut Loop) {
         let Some(surface) = surface_of(lp, SurfaceId(prior)).filter(|_| mapped) else {
             continue;
         };
-        keyboard.set_focus(
-            &mut lp.state,
+        lp.state.focus_keyboard(
+            &keyboard,
             Some(surface),
             smithay::utils::SERIAL_COUNTER.next_serial(),
         );
