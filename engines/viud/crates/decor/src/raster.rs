@@ -483,6 +483,7 @@ mod tests {
     fn caption_default_pixels_are_unchanged_and_heavier_stroke_repaints() {
         let theme = mac();
         let mut s = state();
+        s.cluster_hovered = true;
         let layout = s.layout(&theme);
         s.action_stroke = 0.0;
         let baseline = titlebar(&theme, &layout, &s, 1.0, None).to_argb8888();

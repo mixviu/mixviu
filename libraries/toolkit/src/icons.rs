@@ -15,8 +15,8 @@
 //! The mask is a rendering device, not a UI colour: every visible colour is
 //! the tint.
 
+#[cfg(test)]
 use crate::theme::Theme;
-
 use egui::{Color32, Image, ImageSource, Vec2};
 use std::borrow::Cow;
 
