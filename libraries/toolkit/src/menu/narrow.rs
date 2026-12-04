@@ -130,7 +130,8 @@ pub(super) fn key(nav: &mut Nav, key: NavKey, menus: &[Menu], accordion: bool) -
 fn back_label<'a>(nav: &Nav, menus: &'a [Menu]) -> &'a str {
     let parent = nav.levels() - 2;
     nav.level(menus, parent)
-        .and_then(|e| e[nav.highlight[parent]?].row())
+        .and_then(|e| e.get(nav.highlight[parent]?))
+        .and_then(Entry::row)
         .map(|r| r.label.as_str())
         .unwrap_or("")
 }
@@ -241,8 +242,10 @@ pub(super) fn show(
                                 }
                             });
                             if let Some((level, index, _)) = model {
-                                let original =
-                                    nav.level(menus, *level).and_then(|e| e[*index].row());
+                                let original = nav
+                                    .level(menus, *level)
+                                    .and_then(|e| e.get(*index))
+                                    .and_then(Entry::row);
                                 if original.is_some_and(|r| nav.submenu(r, *level)) {
                                     ctx.accesskit_node_builder(response.id, |node| {
                                         node.set_role(egui::accesskit::Role::MenuItem);
