@@ -81,6 +81,8 @@ impl PanelMode {
 pub enum PanelInput {
     /// Interim corner-menu hold; replaced by compositor popup ownership later.
     MenuHold(bool),
+    /// Transient popup ownership, independent of persistent mode.
+    Hold(bool),
     Reveal,
     /// Toggle transient visibility when `Hidden`; persistent panels ignore it (the
     /// same law as [`PanelInput::Hide`]). The direction binds at Model time
@@ -146,6 +148,7 @@ impl PanelInput {
                 | Self::PointerEntered
                 | Self::HolderReveal
                 | Self::MenuHold(true)
+                | Self::Hold(true)
                 | Self::ResizeStarted
                 | Self::Pin
                 | Self::PinToggle
@@ -276,6 +279,7 @@ pub enum PanelWake {
 #[derive(Clone, Debug)]
 pub struct PanelStateMachine {
     menu_hold: bool,
+    popup_hold: bool,
     config: PanelConfig,
     mode: PanelMode,
     transient_revealed: bool,
@@ -344,6 +348,7 @@ impl PanelStateMachine {
             verdict_due: None,
             latch_local: false,
             menu_hold: false,
+            popup_hold: false,
             config,
             mode: PanelMode::Hidden,
             transient_revealed: false,
@@ -369,6 +374,10 @@ impl PanelStateMachine {
         // Acquire before advancing a grace deadline at the same timestamp.
         if input == PanelInput::MenuHold(true) && at >= self.last_update {
             self.menu_hold = true;
+            self.clear_deadline();
+        }
+        if input == PanelInput::Hold(true) && at >= self.last_update {
+            self.popup_hold = true;
             self.clear_deadline();
         }
         let mut effect = self.advance_to(at)?;
@@ -406,6 +415,18 @@ impl PanelStateMachine {
         }
         let plane = self.holder_plane;
         match input {
+            PanelInput::Hold(held) => {
+                self.popup_hold = held;
+                self.clear_deadline();
+                if held {
+                    self.transient_revealed = true;
+                    self.motion.reveal();
+                } else if plane {
+                    effect = self.settle_holders().or(effect);
+                } else if !self.menu_hold && !self.pointer_inside && !self.corner_inside {
+                    self.conceal_now();
+                }
+            }
             PanelInput::MenuHold(open) => {
                 self.menu_hold = open;
                 self.clear_deadline();
@@ -631,12 +652,22 @@ impl PanelStateMachine {
                 }
             }
         }
+        if self.popup_hold {
+            self.transient_revealed = true;
+            self.clear_deadline();
+            self.motion.reveal();
+        }
         Ok(self.update_since(before, effect))
     }
 
     pub fn tick(&mut self, at: Duration) -> Result<PanelUpdate, PanelTimeError> {
         let before = self.snapshot();
         let effect = self.advance_to(at)?;
+        if self.popup_hold {
+            self.transient_revealed = true;
+            self.clear_deadline();
+            self.motion.reveal();
+        }
         Ok(self.update_since(before, effect))
     }
 
@@ -687,6 +718,7 @@ impl PanelStateMachine {
             || self.resize_start.is_some()
             || self.menu_hold;
         self.menu_hold = false;
+        self.popup_hold = false;
         if let Some(start) = self.resize_start.take() {
             self.config.thickness_px = start;
         }
@@ -719,6 +751,10 @@ impl PanelStateMachine {
         at: Duration,
     ) -> Result<PanelUpdate, PanelTimeError> {
         let before = self.snapshot();
+        if input == PanelInput::Hold(true) && at >= self.last_update {
+            self.popup_hold = true;
+            self.clear_deadline();
+        }
         let mut effect = self.advance_to(at)?;
         if self.holder_plane == available {
             return Ok(self.update_since(before, effect));
@@ -747,6 +783,11 @@ impl PanelStateMachine {
             } else if !hinted && !self.shown && self.intro_until.is_none() {
                 self.arm_deadline(at, ConcealReason::Grace);
             }
+        }
+        if self.popup_hold {
+            self.transient_revealed = true;
+            self.clear_deadline();
+            self.motion.reveal();
         }
         Ok(self.update_since(before, effect))
     }
@@ -916,7 +957,7 @@ impl PanelStateMachine {
     /// Command-driven conceal: a transient reveal with neither a compositor
     /// holder nor a local hold (menu, resize, intro, explicit show) ends now.
     fn settle_holders(&mut self) -> Option<PanelEffect> {
-        let local_hold = self.menu_hold
+        let local_hold = self.popup_hold || self.menu_hold
             || self.resize_start.is_some()
             || self.intro_until.is_some()
             || self.shown;
@@ -956,6 +997,9 @@ impl PanelStateMachine {
     }
 
     fn conceal_now(&mut self) {
+        if self.popup_hold {
+            return;
+        }
         self.transient_revealed = false;
         self.shown = false;
         self.clear_deadline();
@@ -990,7 +1034,7 @@ impl PanelStateMachine {
 
     fn arm_deadline(&mut self, at: Duration, reason: ConcealReason) {
         // Command-driven, the conceal delay is the compositor's alone.
-        if self.resize_start.is_some() || self.menu_hold || self.holder_plane {
+        if self.resize_start.is_some() || self.menu_hold || self.popup_hold || self.holder_plane {
             return;
         }
         self.hide_at = Some(at + self.config.grace);

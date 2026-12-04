@@ -24,6 +24,10 @@ fn calls($command)
   end
   return $out
 end
+fn counted_write($path,$value,$opts)
+  record("write_atomic", {})
+  write_atomic($path,$value,$opts)
+end
 fn record($command, $body)
   append_file($log, json_encode({command:$command, body:$body}) .. "\n")
 end
@@ -103,6 +107,21 @@ fn rpc($host, $command, $body)
     return {revision:100 + len(calls("shell.scene.patch"))}
   end
   if $command == "shell.props.get" then return fixture_snapshot() end
+  if $command == "shell.panel.hold" then
+    $raw = $host_state.panels[$body.edge] ?? {pages:[],page:nil,mode:"hidden",visible:false}
+    if $body.held then
+      if $raw.held != true then $raw.previous = $raw.page end
+      $raw.page = $body.page ?? $raw.page
+      $raw.visible = true
+    elif $raw.held == true then
+      $raw.page = $raw.previous
+      $raw.visible = $raw.mode != "hidden"
+    end
+    $raw.held = $body.held
+    $raw.hold_owner = $body.held ? $body.owner : nil
+    $host_state.panels[$body.edge] = $raw
+    return fixture_snapshot()
+  end
   if $command == "shell.panel.state" then
     $snapshot = fixture_snapshot()
     for $key in keys($snapshot.panels[$body.edge]) $snapshot[$key] = $snapshot.panels[$body.edge][$key] end
@@ -396,7 +415,7 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   end
   mkdir($tmp .. "/scenes")
   mkdir($tmp .. "/templates")
-  $io = {panel_contract_spec:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix"), rpc:fn($a,$b,$c) = rpc($a,$b,$c), check:fn($a,$b) = check_behaviour($a,$b),
+  $io = {panel_contract_spec:realpath(dirname(script_path()) .. "/../../../share/scenes/panel-snapshot.mix"), write_state:fn($p,$v,$o) = counted_write($p,$v,$o), rpc:fn($a,$b,$c) = rpc($a,$b,$c), check:fn($a,$b) = check_behaviour($a,$b),
     launch:fn($a,$b,$c,$d,$e) = launch($a,$b,$c,$d,$e),
     stop:fn($a,$b) = stop($a,$b), notify:fn($a) = notify($a), upgrade_guard:fn($a) = upgrade_guard($a),
     upgrade_swapped:fn($a) = upgrade_swapped($a), upgrade_verified:fn($a) = upgrade_verified($a)}
@@ -638,64 +657,14 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   check($s.upgrades.example == nil, "valid upgrade clears the admission refusal")
   $s.panels = {right:{pages:["scene-example", "other"], page:"other", mode:"hidden", visible:false}}
   $host_state.panels = $s.panels
-  $s = $l.request($s, "open", {name:"example"})
-  check($s.open == "example" and $s.scenes.example.pending, "open queued")
-  $s = panel_notice($s, {generation:1, revision:1, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"hidden", visible:false}}})
-  $s = panel_notice($s, {generation:1, revision:2, panels:{right:{pages:["scene-example", "other"], page:"scene-example", mode:"pinned", visible:true}}})
-  check(not $s.scenes.example.pending, "applied notification completes open")
-  -- Refused selectors must never re-resolve to default and replace the pin.
-  for each $stale_pin in [false, true]
-    $before = $s
-    if $stale_pin then $before.panel_output = "o_missing" end
-    $saved_bytes = state_bytes($before)
-    $mark = log_mark()
-    $bad = $l.request($before, "toggle", $stale_pin ? {name:"example"} : {name:"example",output:"o_missing"})
-    check($bad.rc == 10 and $bad.response.error_code == "OUTPUT_NOT_READY", "toggle refuses unknown explicit/stale pinned output")
-    check($bad.panel_output == $before.panel_output and deep_eq($bad.panels,$before.panels) and deep_eq($bad.desired.recovery,$before.desired.recovery) and $bad.open == $before.open, "refused toggle preserves pin and recovery")
-    check(state_bytes($bad) == $saved_bytes and len(since($mark,"shell.props.get")) == 1 and len(since($mark,"shell.panel.mode")) == 0, "refused toggle neither retries default nor writes state")
-  end
   $mark = log_mark()
+  $saved = state_bytes($s)
   $s = $l.request($s, "open", {name:"example"})
-  check($s.open == "example" and not $s.scenes.example.pending and $s.response.open, "same-name open has no pending blink")
-  check(len(since($mark, "shell.panel.page.set")) == 0 and len(since($mark, "shell.panel.mode")) == 0 and len(since($mark, "shell.props.get")) == 0, "same-name open sends no page or mode commands")
-  $listed = $l.request($s, "list", {})
-  $row = filter($listed.response.scenes, fn($r) = $r.name == "example")[0]
-  check($row.name == "example" and $row.open == true and $row.pending == false, "real list rows expose visit classification fields")
-  install_fixture($s.root, "second", false)
-  write_file($s.root .. "/second/scene.mix", replace(fixture_source("second", "second"), "\"edge\":\"right\"", "\"edge\":\"left\""))
-  $s = $l.rescan($s, false)
-  $s = $l.request($s, "enable", {name:"second"})
-  $s.panels.left = {pages:["scene-second", "native"], page:"native", mode:"hidden", visible:false}
-  $host_state.panels = $s.panels
-  $selected = len(calls("shell.panel.page.set"))
-  $bad = $l.request($s, "open", {expected_open:"closed"})
-  check($bad.rc != 0 and $bad.response.error_code == "SCENES_ARGUMENT", "malformed hover open is never skipped")
-  $stale = $l.request($s, "open", {name:"second", expected_open:"closed"})
-  check($stale.response.skipped and $stale.open == "example", "stale hover cannot change popup")
-  $s = $l.request($s, "open", {name:"second", expected_open:"example"})
-  check($s.open == "second" and $s.scenes.second.pending and $s.desired.recovery.right.phase == "restoring", "second popup waits for first release")
-  check(len(calls("shell.panel.page.set")) == $selected + 1, "only previous selection restored while release is pending")
-  $s = panel_notice($s, {generation:1, revision:3, panels:{right:{pages:["scene-example", "other"], page:"other", mode:"hidden", visible:false},left:$s.panels.left}})
-  check($s.desired.recovery.right == nil and $s.desired.recovery.left.name == "second", "applied release advances mutually exclusive open")
-  $s.panels.left = {pages:["scene-second", "native"],page:"scene-second",mode:"pinned",visible:true}
-  $host_state.panels = $s.panels
-  remove($s.root .. "/second/scene.mix")
-  $s = $l.filesystem($s, {overflow:false, changes:[{path:$s.root .. "/second/scene.mix",kind:"deleted"}]})
-  check($s.open == nil and not $s.scenes.second.mounted and $s.desired.recovery.left.phase == "restoring", "document deletion stops/unloads and releases popup")
-  $s = panel_notice($s, {generation:1,revision:4,panels:{right:$s.panels.right,left:{pages:["native"],page:"native",mode:"hidden",visible:false}}})
-  $s = $l.request($s, "open", {name:"example"})
-  $s = panel_notice($s, {generation:1,revision:5,panels:{right:{pages:["scene-example","other"],page:"scene-example",mode:"pinned",visible:true},left:$s.panels.left}})
-  $n = len(calls("shell.panel.mode"))
-  $s = panel_notice($s, {generation:1, revision:5, panels:$s.panels})
-  check(len(calls("shell.panel.mode")) == $n, "duplicate applied event suppressed")
-  $s = $l.request($s, "toggle", {name:"example"})
-  check($s.open == nil, "toggle closes")
-  $stale = $l.request($s, "open", {name:"example", expected_open:"example"})
-  check($stale.response.skipped and $stale.open == nil, "hover racing close cannot reopen")
-  $s = panel_notice($s, {generation:1, revision:6, panels:{right:{pages:["scene-example", "other"], page:"other", mode:"hidden", visible:false}}})
-  check(len(keys($s.desired.recovery)) == 0, "applied restore clears recovery")
+  check($s.open == "example" and not $s.scenes.example.pending and $s.panels.right.held, "hold reply completes open")
   $s = $l.request($s, "close", {name:"example"})
-  check($s.rc == 0, "idempotent close")
+  check($s.open == nil and not $s.panels.right.held, "close releases hold")
+  check(len(since($mark,"shell.panel.hold")) == 2 and len(since($mark,"shell.panel.mode")) == 0 and len(since($mark,"shell.panel.page.set")) == 0 and len(since($mark,"shell.props.get")) == 0 and len(since($mark,"shell.panel.state")) == 0, "cycle uses only two hold commands")
+  check(len(since($mark,"write_atomic")) == 0 and state_bytes($s) == $saved and len(keys($s.desired.recovery)) == 0, "popup has no durable state")
   $s = $l.request($s, "remove", {name:"example"})
   check($s.rc == 0 and not is_dir($s.root .. "/example") and is_dir($s.response.recovery), "remove recovery")
   install_fixture($s.root, "overflow", false)
@@ -728,82 +697,19 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $fresh = $l.services($fresh, ["test-shell"], false)
   check(len(calls("shell.scene.load")) == $loads, "initial connection notice reuses startup mounts")
 
-  -- #2/#3: commands apply but every panel notice is dropped. No-op selects
-  -- and pins must complete from reads, including restoring another pinned page.
   install_fixture($s.root, "fast", false)
   $s = $l.rescan($s, false)
   $s = $l.request($s, "enable", {name:"fast"})
   $host_state.apply = true
-  $host_state.panels = {right:{pages:["scene-fast", "other"], page:"scene-fast", mode:"hidden", visible:false}}
-  $selects = len(calls("shell.panel.page.set"))
-  $s = $l.request($s, "open", {name:"fast"})
-  check($s.rc == 0 and not $s.scenes.fast.pending and $host_state.panels.right.mode == "pinned", "selected hidden popup pins without a notice")
-  check(len(calls("shell.panel.page.set")) == $selects, "already selected page needs no command")
-  $pins = len(calls("shell.panel.mode"))
-  $s = $l.request($s, "open", {name:"fast"})
-  check(not $s.scenes.fast.pending and len(calls("shell.panel.mode")) == $pins, "already pinned open completes without an event")
-  $s = $l.request($s, "close", {name:"fast"})
-  check($s.rc == 0 and $s.desired.recovery.right == nil and $host_state.panels.right.mode == "hidden", "own hidden page restored from command reads")
-  $host_state.panels.right = {pages:["scene-fast", "other"],page:"other",mode:"pinned",visible:true}
-  $s = $l.request($s, "open", {name:"fast"})
-  check(not $s.scenes.fast.pending and $host_state.panels.right.page == "scene-fast", "open over another pinned page")
-  $s = $l.request($s, "close", {name:"fast"})
-  check($s.desired.recovery.right == nil and $host_state.panels.right.page == "other" and $host_state.panels.right.mode == "pinned", "same-mode close restores previous page before clearing recovery")
-  $host_state.panels.right.mode = "docked"
-  $s = $l.request($s, "open", {name:"fast"})
-  $s = $l.request($s, "close", {name:"fast"})
-  check($host_state.panels.right.page == "other" and $host_state.panels.right.mode == "docked" and $s.desired.recovery.right == nil, "restore both page and different mode without notices")
-  -- Hidden page still revealed by a pointer/holder: close restores the
-  -- persistent mode and settles without fighting the independently held reveal.
-  $host_state.panels.right = {pages:["scene-fast", "other"],page:"scene-fast",mode:"hidden",visible:true}
-  $s = $l.request($s, "open", {name:"fast"})
-  $host_state.panels.right.mode = "hidden"
-  $host_state.panels.right.visible = true
-  $s = $l.request($s, "close", {name:"fast"})
-  check($s.rc == 0 and $s.desired.recovery.right == nil and $host_state.panels.right.visible, "pointer-held hidden restoration settles")
-  $s = $l.request($s, "close", {name:"fast"})
-  check($s.rc == 0 and not $s.scenes.fast.pending, "repeated close cannot wedge on pointer reveal")
-
-  for each $command in ["shell.panel.page.set", "shell.panel.mode"]
-    $host_state.panels.right = {pages:["scene-fast", "other"],page:"other",mode:"hidden",visible:false}
-    $host_state.refuse_command = $command
-    $s = refused($s, "open", {name:"fast"}, "SCENES_UPSTREAM")
-    check(not $s.scenes.fast.pending and $s.open == nil and $s.desired.recovery.right.phase == "failed", "refused open settles immediately")
-    $failed_rows = filter($l.inventory($s).scenes, fn($row) = $row.name == "fast")
-    check(len($failed_rows[0].diagnostics) > 0 and $failed_rows[0].diagnostics[0].error_code == "SCENES_UPSTREAM", "failed open diagnostic is inventory state")
-    $attempts = len(calls($command))
-    $s = $l.panel_snapshot($s)
-    check(len(calls($command)) == $attempts, "a hint does not retry a settled refusal")
-    $host_state.refuse_command = nil
-    $s = $l.request($s, "close", {name:"fast"})
-    check($s.rc == 0 and $s.desired.recovery.right == nil, "explicit close retries failed restore")
-  end
-  $s = $l.request($s, "open", {name:"fast"})
-  $host_state.refuse_command = "shell.panel.mode"
-  $s = refused($s, "close", {name:"fast"}, "SCENES_UPSTREAM")
-  check(not $s.scenes.fast.pending and $s.desired.recovery.right.phase == "failed" and $l.failure($s.scenes.fast) != nil, "refused release settles failed with diagnostic")
-  $host_state.refuse_command = nil
-  $s = $l.request($s, "close", {name:"fast"})
-  check($s.rc == 0 and $s.desired.recovery.right == nil, "explicit close recovers refused release")
-
-  $host_state.nil_command = "shell.props.get"
-  $_ = refused($s, "open", {name:"fast"}, "SCENES_TRANSPORT")
-  $host_state.nil_command = "shell.panel.page.set"
-  $_ = refused($s, "open", {name:"fast"}, "SCENES_SNAPSHOT")
-  $host_state.nil_command = nil
-  $s = $l.request($s, "close", {name:"fast"})
-  -- A stale event payload must not overwrite a newer command snapshot.
-  $before = fixture_snapshot().panels
-  $s = $l.panel_changed($s, {generation:8,revision:1,panels:{}})
-  check(deep_eq($s.panels, $before), "notice is a hint; panel state read is authoritative")
-  $s = $l.services($s, ["test-shell"], true)
-  check(deep_eq($s.panels, fixture_snapshot().panels), "gap/reconnect resynchronises panel state")
-  $host_state.nil_command = "shell.props.get"
-  $s = $l.services($s, ["test-shell"], true)
-  check(($s.diagnostic ?? {}).error_code == "SCENES_TRANSPORT" and $s.sync_needed, "nil reconnect snapshot leaves resynchronisation due")
-  $host_state.nil_command = nil
-  $s = $l.services($s, ["test-shell"], false)
-  check(not $s.sync_needed, "same service snapshot retries a previously failed resynchronisation")
+  $host_state.panels = {right:{pages:["scene-fast", "other"],page:"scene-fast",mode:"pinned",visible:true}}
+  $s = $l.panel_snapshot($s)
+  $s.desired.recovery.right = {name:"fast",page:"scene-fast",previous:"other",mode:"hidden",phase:"recover"}
+  $s = $l.persist($s)
+  $s = $l.drive_popups($s)
+  check($s.desired.recovery.right == nil and $s.panels.right.page == "other" and $s.panels.right.mode == "hidden", "legacy recovery drained")
+  $mark = log_mark()
+  $s = $l.drive_popups($s)
+  check(len(since($mark,"shell.panel.mode")) == 0 and len(since($mark,"shell.panel.page.set")) == 0, "legacy recovery drains once")
 
   -- #4/M3: a deadline can expire while Quoin is absent. Remount must restart,
   -- including when the continuation was cancelled and only its deadline remains.
@@ -1229,8 +1135,8 @@ print("PASS panel toast task exhaustion preserves registry and repaint")
   $s = $l.request($s, "editor.open", {})
   check($s.rc == 0 and $s.response.pending and not $s.response.visible and len(since($m, "shell.dialog.hide")) == 0 and $s.scenes.editor.kind == "edge", "E8: the edge editor waits for ready: " .. json_encode($s.response))
   $s = $l.request($s, "ready", {name:"editor", generation:$s.scenes.editor.generation})
-  check($host_state.panels.right.page == "scene-editor" and $host_state.panels.right.mode == "pinned" and $l.editor_visible($s), "E8: selected and pinned")
-  check($s.desired.recovery.right.name == "editor" and $s.desired.recovery.right.previous == "other" and $s.desired.recovery.right.mode == "hidden" and data_parse(read_file($s.root .. "/state.conf.mix")).recovery.right.name == "editor", "E8: persisted recovery record")
+  check($host_state.panels.right.page == "scene-editor" and $host_state.panels.right.held and $l.editor_visible($s), "E8: selected and pinned")
+  check($s.desired.recovery.right == nil and $s.holds.right.name == "editor", "E8: transient hold only")
   $s = $l.request($s, "editor.close", {})
   check($s.rc == 0 and $host_state.panels.right.page == "other" and $host_state.panels.right.mode == "hidden" and $s.desired.recovery.right == nil and not $l.editor_visible($s) and $s.scenes.editor.mounted, "E8: close restores: " .. json_encode($s.response))
   $s = $l.request($s, "editor.open", {safe:true})

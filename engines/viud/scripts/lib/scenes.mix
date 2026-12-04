@@ -212,7 +212,7 @@ fn initial($root, $templates, $host, $me, $io)
     state_ok:true, state_error:nil,
     scenes:{editor:editor_entry($templates)}, retiring:{}, panels:{}, panel_revision:0, panel_generation:nil, open:nil,
     dialog:nil, dialog_capable:nil, first_run_enabled:env("SCENES_FIRST_RUN", "1") != "0",
-    recovery_attempted:{}, recovery_diagnostics:{}, faults:[],
+    recovery_attempted:{}, recovery_diagnostics:{}, faults:[], holds:{}, holds_started:false,
     host_live:false, sync_needed:true, services:nil, legacy:"quoin-panel", connection:nil, revision:0, published:"",
     sequence:$sequence, diagnostic:nil, response:{}, rc:0}
   $s.library_seen = library_signature($s)
@@ -395,7 +395,8 @@ fn persist($s)
   -- origin. state_ok is only ever the outcome of read_state (plan rule 12).
   require_state($s)
   $source = data_encode($s.desired, true) .. "\n"
-  write_atomic(state_file($s), $source, {durability:"full", mode:0o600, max_bytes:65536})
+  $writer = $s.io.write_state ?? fn($path,$source,$opts) = write_atomic($path,$source,$opts)
+  $writer(state_file($s), $source, {durability:"full", mode:0o600, max_bytes:65536})
   $s.state_digest = hash_sha256($source)
   return $s
 end
@@ -1864,7 +1865,7 @@ fn drive_popups($s)
     $s.open = nil
     $s.rc = 10
     $s.response = $diagnostic
-    return persist($s)
+    return $s
   end
 end
 
@@ -1874,7 +1875,6 @@ fn drive_popups_inner($s)
   for each $edge in keys($s.desired.recovery)
     $r = $s.desired.recovery[$edge]
     if $r.phase == "failed" then continue end
-    if $s.open == $r.name then continue end
     $p = $s.panels[$edge]
     if $p == nil then continue end
     $previous = $r.previous ?? $r.page
@@ -1906,33 +1906,35 @@ fn drive_popups_inner($s)
       $s = persist($s)
     end
   end
+  for each $edge in keys($s.holds)
+    $h = $s.holds[$edge]
+    if $h.name != $s.open then
+      $s = hold_command($s, $edge, false, nil)
+      $s.holds = delete($s.holds, $edge)
+    end
+  end
   if $s.open == nil then return $s end
   $e = $s.scenes[$s.open]
   if $e == nil or not $e.enabled or not $e.mounted or not $e.ready then return $s end
-  -- Other popup release is an applied-state prerequisite for the next open.
-  for each $edge in keys($s.desired.recovery)
-    if $s.desired.recovery[$edge].name != $s.open and $s.desired.recovery[$edge].phase != "failed" then return $s end
-  end
   $p = $s.panels[$e.edge]
   if $p == nil or not contains($p.pages, $e.page) then return $s end
-  if $s.desired.recovery[$e.edge] == nil then
-    $s.desired.recovery[$e.edge] = {name:$s.open, page:$e.page, previous:$p.page, mode:$p.mode, phase:"select"}
-    $s = persist($s)
-  end
-  if $p.page != $e.page then
-    $s = panel_command($s, $e.edge, "shell.panel.page.set", {edge:$e.edge, id:$e.page})
+  if $p.held != true or $p.hold_owner != $s.me or $p.page != $e.page then
+    $s.holds[$e.edge] = {name:$s.open}
+    $s = hold_command($s, $e.edge, true, $e.page)
     $p = $s.panels[$e.edge]
   end
-  if $p.page == $e.page and $p.mode != "pinned" then
-    $s.desired.recovery[$e.edge].phase = "pinning"
-    $s = persist($s)
-    $s = panel_command($s, $e.edge, "shell.panel.mode", {edge:$e.edge, mode:"pinned"})
-    $p = $s.panels[$e.edge]
-  end
-  if $p.page == $e.page and $p.visible and $p.mode == "pinned" then
-    $s.scenes[$s.open].pending = false
-  end
+  if $p.visible and $p.held then $s.scenes[$s.open].pending = false end
   return $s
+end
+
+fn hold_command($s, $edge, $held, $page)
+  $args = {edge:$edge,owner:$s.me,held:$held}
+  if $page != nil then $args.page = $page end
+  if $s.panel_output != nil then $args.output = $s.panel_output end
+  $r = $s.io.rpc($s.host, "shell.panel.hold", $args)
+  if type($r) != "map" then fail("SCENES_SNAPSHOT", "missing hold receipt", {}) end
+  if $r.accepted == false or $r.applied == false then fail("SCENES_UPSTREAM", "hold refused", {upstream:$r}) end
+  return accept_panel_snapshot($s, $r)
 end
 
 fn panel_command($s, $edge, $command, $args)
@@ -2051,6 +2053,7 @@ fn accept_panel_snapshot($s, $snapshot)
     -- The pinned output disappeared. Its recovery must never alter a new seat.
     $s.open = nil
     $s.desired.recovery = {}
+    $s.holds = {}
     for $name in keys($s.scenes) $s.scenes[$name].pending = false end
   end
   if $s.panel_generation != nil and $s.panel_generation != $snapshot.generation then $s.sync_needed = true end
@@ -2061,7 +2064,6 @@ fn accept_panel_snapshot($s, $snapshot)
   $s.panel_output = $snapshot.output
   if contains(["shell.props.get","shell.panel.state"], (($s.diagnostic ?? {}).context ?? {}).command) then $s.diagnostic = nil end
   $s.panel_retry_needed = false
-  if $output_changed then $s = persist($s) end
   return $s
 end
 
@@ -2163,6 +2165,12 @@ fn services($s, $names, $reconnect)
     end
   end
   if $returning then
+    if not $s.holds_started then
+      for each $edge in ["left","right","top","bottom"]
+        $s = hold_command($s, $edge, false, nil)
+      end
+      $s.holds_started = true
+    end
     $s.sync_needed = true
     $s.dialog_capable = nil
     -- Visibility is not replayed: a remounted dialog comes back hidden.
@@ -3281,8 +3289,10 @@ fn request($s, $command, $args)
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
       -- Snapshot before saving the page/mode we will later restore.
       $output = $args.output ?? $s.panel_output
-      $snapshot = panel_read($s, "shell.props.get", $output == nil ? {} : {output:$output}, true)
-      $s = accept_panel_snapshot($s, $snapshot)
+      if $args.output != nil and $args.output != $s.panel_output then
+        $snapshot = panel_read($s, "shell.props.get", {output:$args.output}, true)
+        $s = accept_panel_snapshot($s, $snapshot)
+      end
       -- Only an explicit command retries a settled failed popup attempt.
       for each $edge in keys($s.desired.recovery)
         if $s.desired.recovery[$edge].phase == "failed" then $s.desired.recovery[$edge].phase = "recover" end
