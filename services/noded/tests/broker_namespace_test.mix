@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Native installed/candidate-artifact test in disposable user/mount/PID/network namespaces.
@@ -107,7 +108,7 @@ try
   end
   copy_elf($root,$mix_source,"/opt/mix/bin/mix",$cache)
   check(hash_file($root .. "/opt/mix/bin/mix","sha256")==hash_file($mix_source,"sha256"),"fixture Mix artifact copy differs")
-  $candidate=env("MIX_TEST_NODED_EXE","/opt/mix/bin/noded")
+  $candidate=$test_bins.binary("noded")
   check(type($candidate)=="string" and starts_with($candidate,"/") and is_file($candidate),"explicit native noded artifact absent")
   if $pin_test then
     check(re_match($noded_expected,"^[0-9a-f]{64}$") and hash_file($candidate,"sha256")==$noded_expected,"explicit noded candidate hash differs")

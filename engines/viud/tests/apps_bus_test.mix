@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Real isolated noded + the production apps citizen driven over the Bus:
 -- list/get/launch/reload/props against fixture desktop files, and the icon
@@ -12,13 +13,13 @@
 -- checks assume that directory has no bundled aliases. Every fixture "binary"
 -- is a Mix script that records its argv and exits; no real app launches.
 -- Needs a fresh mix and noded: MIX_TEST_MIX_EXE and MIX_TEST_NODED_EXE when set,
--- else /opt/mix/bin/mix and /opt/mix/bin/noded.
+-- else the checkout's target/debug/mix and target/debug/noded.
 --   mix engines/viud/tests/apps_bus_test.mix      (MIX_ROOT overrides the root)
 $root = env("MIX_ROOT") != "" ? env("MIX_ROOT") : realpath(dirname(realpath($0)) .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
 $scripts = $root .. "/engines/viud/scripts"
-$mix = env("MIX_TEST_MIX_EXE") != "" ? env("MIX_TEST_MIX_EXE") : "/opt/mix/bin/mix"
-$noded = env("MIX_TEST_NODED_EXE") != "" ? env("MIX_TEST_NODED_EXE") : "/opt/mix/bin/noded"
+$mix = $test_bins.binary("mix")
+$noded = $test_bins.binary("noded")
 $icons_install = $root .. "/share/icons/install.mix"
 $brand_install = $root .. "/share/brand/install.mix"
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/mix-apps-bus-test.XXXXXXXX"]))

@@ -849,7 +849,7 @@ mod tests {
             let prefix = home.path().join("prefix");
             std::fs::create_dir_all(prefix.join("bin")).unwrap();
             let mix =
-                std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "/opt/mix/bin/mix".into());
+                test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).to_string_lossy().into_owned();
             std::os::unix::fs::symlink(&mix, prefix.join("bin/mix")).unwrap();
             let mixd = std::path::Path::new(&mix).parent().unwrap().join("mixd");
             std::os::unix::fs::symlink(mixd, prefix.join("bin/mixd")).unwrap();
@@ -1640,3 +1640,7 @@ end
         assert_eq!((s.cols, s.rows), (80, 24));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/lib/binaries.rs"]
+mod test_binaries;

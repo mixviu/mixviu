@@ -72,13 +72,7 @@ impl OwnedBus {
     }
 
     fn spawn_broker(&mut self, death_signal: bool) {
-        let bin = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("noded");
+        let bin = test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR"));
         let log = fs::File::create(self.root.join("noded.log")).unwrap();
         let mut command = Command::new(bin);
         command
@@ -136,7 +130,7 @@ impl OwnedBus {
         // through the unique Unix endpoint without guessing a TCP address.
         let mut query = Broker(
             Command::new(
-                std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
+                test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string(),
             )
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -244,3 +238,7 @@ fn owner_process() {
     // All owned resources are gone; skip libtest writing to a dead parent.
     std::process::exit(0);
 }
+
+#[cfg(test)]
+#[path = "../../../../../../tests/lib/binaries.rs"]
+mod test_binaries;

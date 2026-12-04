@@ -7,7 +7,7 @@ mod bus;
 fn private_broker_diagnoses_exit_and_retries_only_bind_conflicts() {
     let root = std::env::temp_dir().join(format!("broker-startup-{}", std::process::id()));
     let output = std::process::Command::new(
-        std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
+        test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string(),
     )
     .arg(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -20,3 +20,7 @@ fn private_broker_diagnoses_exit_and_retries_only_bind_conflicts() {
     assert!(output.status.success(), "{output:?}");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/lib/binaries.rs"]
+mod test_binaries;
