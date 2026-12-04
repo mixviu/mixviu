@@ -1148,7 +1148,11 @@ mod intro_tests {
             let snapshot = panel.tick(Duration::from_secs(1)).unwrap().snapshot;
             assert!(!snapshot.mapped);
             assert_eq!(snapshot.mode, PanelMode::Hidden);
-            for input in [PanelInput::Pin, PanelInput::Hold(true), PanelInput::Hold(false)] {
+            for input in [
+                PanelInput::Pin,
+                PanelInput::Hold(true),
+                PanelInput::Hold(false),
+            ] {
                 panel.apply(Duration::from_secs(1), input).unwrap();
             }
             let snapshot = panel.tick(Duration::from_secs(2)).unwrap().snapshot;
