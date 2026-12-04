@@ -63,6 +63,10 @@ only after a measured, diagnosed performance failure.
   behaviours. Scene documents describe composition and bindings; Mix
   behaviours make the decisions. The same widgets serve shell surfaces and
   ordinary application windows, as Wayland clients of viud.
+- **The Bus, the beating heart.** Every boundary is the Bus, so monitored Bus
+  activity is the very beating heart of a live system: watcher, caretaker and
+  doctor agents read it, heal a broken system and improve it with more
+  efficient Bus paths. Self-disclosure (the Bus history) is its first piece.
 
 **How agents reach it.** There is one transport, the Bus (`owner.verb`
 commands, routed by the node daemon). Each application exposes its actions as
