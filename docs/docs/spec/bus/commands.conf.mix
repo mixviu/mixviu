@@ -673,7 +673,6 @@
     {name:"comp.input.sequence", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.motion.run", owner:"viud", version:"0.2.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.panel.hold", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
-    {name:"comp.panel.focus", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.panel.mode", owner:"viud", version:"0.1.11", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.info", owner:"viud", version:"0.1.11", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.session.get", owner:"viud", version:"0.1.0", status:"draft", class:"query", schema:"pending"},

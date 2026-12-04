@@ -38,7 +38,6 @@ pub fn initialize(
 }
 
 pub fn input<I: InputBackend>(_loop: &mut Loop, input_event: &InputEvent<I>) {
-    let _input = world::comp::panels::input::Scope::device(&mut _loop.inner.comp, input_event);
     // The human-input point: the comp policy's host passthrough gate and
     // human-activity record (`input.seats`, `last_origin`).
     if !world::comp::injection::human_input(_loop, input_event) {

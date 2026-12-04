@@ -349,8 +349,7 @@ impl WireTrait for Orchestrator {
         // surface that held the keyboard lets go, since keys go UI-first when
         // the registry holds them (seat should_forward). Moving the seat's
         // focus to None (a click on UI, a scene dialog's grab) clears nothing.
-        if let dispatcher::wire::trait_::surface_event::SurfaceEvent::Focus(Some(_))
-        | dispatcher::wire::trait_::surface_event::SurfaceEvent::GuardedFocus(Some(_)) = &event
+        if let dispatcher::wire::trait_::surface_event::SurfaceEvent::Focus(Some(_)) = &event
             && let Some(registry) = self.surface_mut().registry.as_mut()
         {
             registry.set_keyboard_focus(None);

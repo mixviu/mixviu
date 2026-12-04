@@ -10,6 +10,7 @@ use slots::storage::token::base::{Token, TokenMut};
 use slots::trait_::system::base::{BufferCx, System, SystemCx, WorldBuilder};
 use smithay::backend::input::ButtonState;
 use smithay::input::pointer::ButtonEvent;
+use smithay::utils::SERIAL_COUNTER;
 use std::any::Any;
 
 pub static CANVAS: Token<CanvasState> = Token::new();
@@ -64,7 +65,7 @@ impl System for CanvasSystem {
         cx.write(&CANVAS_BUF, CanvasCmd::PanUpdating(false));
 
         // The wayland pointer button-up goes to the window under the pointer.
-        let serial = crate::comp::panels::input::serial();
+        let serial = SERIAL_COUNTER.next_serial();
         let time = crate::canvas::system::press::now_msec();
         if let Some(dispatch) = cx
             .seat
@@ -81,14 +82,6 @@ impl System for CanvasSystem {
                     time,
                 },
             );
-            if let Some(surface) = pointer.current_focus() {
-                dispatch.push_surface_event(
-                    dispatcher::wire::trait_::surface_event::SurfaceEvent::InputDelivered {
-                        surface,
-                        serial,
-                    },
-                );
-            }
             pointer.frame(dispatch);
         }
 

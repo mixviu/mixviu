@@ -343,20 +343,8 @@ pub struct CompState {
 
 impl CompState {
     pub fn apply(&mut self, event: SurfaceEvent) {
-        // Input authority is private bookkeeping, not an observable model edit.
-        if !matches!(
-            &event,
-            SurfaceEvent::InputDelivered { .. } | SurfaceEvent::InputRouted(_)
-        ) {
-            self.revision = self.revision.wrapping_add(1);
-        }
-        let guarded_focus = matches!(&event, SurfaceEvent::GuardedFocus(_));
+        self.revision = self.revision.wrapping_add(1);
         match event {
-            SurfaceEvent::InputRouted(serial) => panels::note_protocol_input(self, serial),
-            // Private input bookkeeping deliberately does not bump scene revision.
-            SurfaceEvent::InputDelivered { surface, serial } => {
-                panels::note_delivery(self, &surface, serial)
-            }
             SurfaceEvent::RoleTaken {
                 handle,
                 role,
@@ -365,7 +353,6 @@ impl CompState {
                 let parent = parent.and_then(|parent| self.registry.id_for_handle(&parent));
                 match self.registry.take_role(handle, role, parent) {
                     Ok((id, _)) => {
-                        self.end_panel_authority(id);
                         self.touched();
                         self.placed.remove(&id);
                         self.presentation.forget(id);
@@ -474,7 +461,7 @@ impl CompState {
                     }
                 }
             }
-            SurfaceEvent::Focus(handle) | SurfaceEvent::GuardedFocus(handle) => {
+            SurfaceEvent::Focus(handle) => {
                 let next = handle.and_then(|handle| self.registry.id_for_handle(&handle));
                 if next == self.focused {
                     return;
@@ -486,15 +473,7 @@ impl CompState {
                 }
                 if !self.panels.is_empty() {
                     let change = (next.map(|id| id.0), self.focused.map(|id| id.0));
-                    if guarded_focus && let Some(from) = self.focused {
-                        self.panels.protected_returns.insert(from);
-                    }
-                    if let Some(to) = next {
-                        self.panels.protected_returns.remove(&to);
-                    }
-                    self.panels
-                        .focus_changes
-                        .push((change.0, change.1, guarded_focus));
+                    self.panels.focus_changes.push(change);
                     self.panels.last_focus_change = Some(change);
                 }
                 if let Some(previous) = self.focused.take() {
@@ -589,21 +568,7 @@ impl CompState {
         self.content = self.content.wrapping_add(1);
     }
 
-    fn end_panel_authority(&mut self, id: SurfaceId) {
-        self.panels.forget_focus_endpoint(id);
-        self.panels.released_returns.remove(&id);
-        let protected = self.panels.protected_returns.remove(&id);
-        self.panels.input_authority.remove(&id);
-        let saved = self.panels.keyboard_returns.remove(&id);
-        if (self.focused == Some(id) || (protected && self.panels.ended_return.is_none()))
-            && let Some((_, prior)) = saved
-        {
-            self.panels.ended_return = Some((id, prior));
-        }
-    }
-
     fn forget(&mut self, id: SurfaceId) {
-        self.end_panel_authority(id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
         self.fullscreen.forget(id);
@@ -639,9 +604,6 @@ impl CompState {
     /// The mapped flag, stamping the workspace on the false→true edge.
     /// Returns whether it changed.
     fn set_mapped(&mut self, id: SurfaceId, mapped: bool) -> bool {
-        if !mapped {
-            self.end_panel_authority(id);
-        }
         let was_mapped = self.registry.get(id).is_some_and(|record| record.mapped());
         let changed = self.registry.set_mapped(id, mapped).unwrap_or(false);
         if changed {
@@ -1054,119 +1016,5 @@ impl CompState {
     /// Whether a layer surface named its output.
     pub fn layer_explicit(&self, handle: &SurfaceHandle) -> bool {
         self.layer_explicit.contains(handle)
-    }
-}
-
-#[cfg(test)]
-mod panel_return_tests {
-    use super::*;
-
-    #[test]
-    fn role_end_discards_queued_focus_before_recreation() {
-        let mut comp = CompState::default();
-        let (w, p) = (SurfaceId(1), SurfaceId(2));
-        comp.panels
-            .focus_changes
-            .push((Some(p.0), Some(w.0), false));
-        comp.panels.last_focus_change = Some((Some(p.0), Some(w.0)));
-        comp.end_panel_authority(p);
-        assert!(
-            comp.panels.focus_changes == vec![(None, Some(w.0), false)],
-            "ended incarnation retained queued focus"
-        );
-        assert_eq!(comp.panels.last_focus_change, Some((None, Some(w.0))));
-        assert!(comp.panels.keyboard_returns.is_empty());
-    }
-
-    #[test]
-    fn ended_target_keeps_the_survivors_departure_in_order() {
-        let mut comp = CompState::default();
-        let (a, b, w) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
-        comp.panels.keyboard_returns.insert(a, (1, Some(w)));
-        comp.panels.protected_returns.insert(a);
-        comp.panels.focus_changes = vec![(Some(b.0), Some(a.0), false), (Some(9), Some(8), true)];
-        comp.end_panel_authority(b);
-        assert_eq!(
-            comp.panels.focus_changes,
-            vec![(None, Some(a.0), false), (Some(9), Some(8), true)],
-            "teardown lost survivor departure"
-        );
-        for (_, from, guarded) in std::mem::take(&mut comp.panels.focus_changes) {
-            comp.panels.note_departure(from, guarded);
-        }
-        assert!(
-            !comp.panels.keyboard_returns.contains_key(&a),
-            "survivor kept stale return"
-        );
-        assert!(!comp.panels.protected_returns.contains(&a));
-    }
-
-    #[test]
-    fn ended_source_keeps_the_survivors_enter_in_order() {
-        let mut comp = CompState::default();
-        let (a, b) = (SurfaceId(1), SurfaceId(2));
-        comp.panels.focus_changes = vec![(Some(9), Some(8), true), (Some(a.0), Some(b.0), false)];
-        comp.panels.last_focus_change = Some((Some(a.0), Some(b.0)));
-        comp.end_panel_authority(b);
-        assert_eq!(
-            comp.panels.focus_changes,
-            vec![(Some(9), Some(8), true), (Some(a.0), None, false)],
-            "teardown lost survivor enter"
-        );
-        assert_eq!(comp.panels.last_focus_change, Some((Some(a.0), None)));
-    }
-
-    #[test]
-    fn click_from_ended_panel_to_survivor_in_one_flush_uses_fallback() {
-        let mut comp = CompState::default();
-        let (a, b, window) = (SurfaceId(1), SurfaceId(2), SurfaceId(3));
-        comp.focused = Some(a);
-        comp.panels.keyboard_returns.insert(b, (1, Some(window)));
-        comp.panels
-            .focus_changes
-            .push((Some(a.0), Some(b.0), false));
-        // B ends before arbitration consumes the click observation. Its saved
-        // window is discarded: the surviving enter has no prior to chain.
-        comp.end_panel_authority(b);
-        assert_eq!(comp.panels.ended_return, None);
-        assert!(!comp.panels.keyboard_returns.contains_key(&b));
-        assert_eq!(comp.panels.focus_changes, vec![(Some(a.0), None, false)]);
-    }
-
-    #[test]
-    fn interrupted_end_keeps_a_return_without_overriding_the_focused_end() {
-        let mut comp = CompState::default();
-        let a = SurfaceId(1);
-        let b = SurfaceId(2);
-        comp.focused = Some(b);
-        comp.panels
-            .keyboard_returns
-            .insert(a, (1, Some(SurfaceId(101))));
-        comp.panels
-            .keyboard_returns
-            .insert(b, (1, Some(SurfaceId(102))));
-        comp.panels.protected_returns.insert(a);
-        comp.end_panel_authority(a);
-        assert_eq!(comp.panels.ended_return, Some((a, Some(SurfaceId(101)))));
-        comp.end_panel_authority(b);
-        assert_eq!(comp.panels.ended_return, Some((b, Some(SurfaceId(102)))));
-        assert!(comp.panels.protected_returns.is_empty());
-    }
-
-    #[test]
-    fn concurrent_panel_ends_keep_only_the_focused_displaced_window() {
-        let mut comp = CompState::default();
-        let (a, b, first, second) = (SurfaceId(1), SurfaceId(2), SurfaceId(101), SurfaceId(102));
-        comp.focused = Some(a);
-        comp.panels.keyboard_returns.insert(a, (1, Some(first)));
-        comp.panels.keyboard_returns.insert(b, (2, Some(second)));
-        comp.end_panel_authority(a);
-        comp.end_panel_authority(b);
-        assert_eq!(
-            comp.panels.ended_return,
-            Some((a, Some(first))),
-            "unfocused teardown replaced displaced window"
-        );
-        assert!(comp.panels.keyboard_returns.is_empty());
     }
 }
