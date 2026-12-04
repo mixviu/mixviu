@@ -3365,8 +3365,9 @@ fn hidden_window_thumbnail(minimised: bool) {
     if !process::record_available() {
         return;
     }
-    let bus = Bus::start("hidden-thumbnail");
-    let mut process = process::spawn_size("hidden-thumbnail", &bus.url, "640x480");
+    let label = if minimised { "minimised-thumbnail" } else { "workspace-thumbnail" };
+    let bus = Bus::start(label);
+    let mut process = process::spawn_size(label, &bus.url, "640x480");
     let mut pattern = Pattern::named(connect(&mut process), "hidden-thumbnail", false);
     bus.ready();
     let row = bus.window_for("hidden-thumbnail", &mut [&mut pattern]);
