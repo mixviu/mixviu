@@ -69,7 +69,7 @@ impl BrokerFixture {
         let root = self.directory.path();
         let log = std::fs::File::create(root.join("broker.log")).unwrap();
         self.daemon = Daemon(Some(
-            Command::new(std::env::var("MIX_TEST_NODED_EXE").unwrap())
+            Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
                 .args([
                     "serve",
                     "--listen",
@@ -414,3 +414,7 @@ fn shared_bootstrap_deadline_bounds_subscribe_and_a_hung_authority_read() {
         silent.close().await;
     });
 }
+
+#[cfg(test)]
+#[path = "../../../tests/lib/binaries.rs"]
+mod test_binaries;

@@ -129,27 +129,25 @@ impl OwnedBus {
         // noded.peers diagnostic reports listener.local_addr().port(), reached
         // through the unique Unix endpoint without guessing a TCP address.
         let mut query = Broker(
-            Command::new(
-                test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string(),
-            )
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/support/bus.mix"
-            ))
-            .arg("discover")
-            .arg(&self.root)
-            .env(
-                "MIX_NODED_URL",
-                format!("unix://{}", self.root.join("run/noded/bus.sock").display()),
-            )
-            .env("MIX_RUN", self.root.join("run"))
-            .env("MIX_ETC", self.root.join("etc"))
-            .env("MIX_VAR", self.root.join("var"))
-            .env("MIX_NODE_CONFIG", self.root.join("etc/node.conf.mix"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/support/bus.mix"
+                ))
+                .arg("discover")
+                .arg(&self.root)
+                .env(
+                    "MIX_NODED_URL",
+                    format!("unix://{}", self.root.join("run/noded/bus.sock").display()),
+                )
+                .env("MIX_RUN", self.root.join("run"))
+                .env("MIX_ETC", self.root.join("etc"))
+                .env("MIX_VAR", self.root.join("var"))
+                .env("MIX_NODE_CONFIG", self.root.join("etc/node.conf.mix"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
         );
         let record = read_ready(
             &mut query.0.stdout.take().unwrap(),

@@ -50,7 +50,9 @@ fn isolated_term_bundle_load() {
     let root = tempfile::tempdir().unwrap();
     let prefix = root.path().join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
-    let mix = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).to_string_lossy().into_owned();
+    let mix = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
+        .to_string_lossy()
+        .into_owned();
     std::os::unix::fs::symlink(&mix, prefix.join("bin/mix")).unwrap();
     std::os::unix::fs::symlink(
         std::path::Path::new(&mix).parent().unwrap().join("mixd"),

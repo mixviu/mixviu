@@ -274,7 +274,8 @@ fn run_case(case: &str) {
     // Use the freshly built multi-call service host, never a stale standalone.
     let settingsd = root.path().join("settingsd");
     std::os::unix::fs::symlink(super::binary("mixd"), &settingsd).unwrap();
-    let mix = PathBuf::from(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
+    let mix =
+        PathBuf::from(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     let viud =
         PathBuf::from(std::env::var_os("MIX_TEST_VIUD_EXE").expect("CI supplies native viud"));
     let viu = PathBuf::from(std::env::var_os("MIX_TEST_VIU_EXE").expect("CI supplies built viu"));

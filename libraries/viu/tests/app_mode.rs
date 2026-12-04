@@ -205,7 +205,9 @@ fn every_app_executes_the_mode_contract_and_restores_its_choice() {
     let home = tempfile::tempdir().unwrap();
     let prefix = home.path().join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
-    let mix = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).to_string_lossy().into_owned();
+    let mix = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
+        .to_string_lossy()
+        .into_owned();
     std::os::unix::fs::symlink(&mix, prefix.join("bin/mix")).unwrap();
     std::os::unix::fs::symlink(
         std::path::Path::new(&mix).parent().unwrap().join("mixd"),

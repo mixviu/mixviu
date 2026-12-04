@@ -3282,19 +3282,18 @@ struct BlankObserver(std::process::Child);
 
 impl BlankObserver {
     fn start(bus: &Bus) -> Self {
-        let child = Command::new(
-            test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string(),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
-        .args(["--name", "blank-observer"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .spawn()
-        .expect("start blank observer on private broker");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
+                .args(["--name", "blank-observer"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .spawn()
+                .expect("start blank observer on private broker");
         let observer = Self(child);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3358,20 +3357,22 @@ struct SettingsFixture {
 impl SettingsFixture {
     fn start(bus: &Bus) -> Self {
         let state = bus.root.join("settings-fixture.json");
-        let child = Command::new(
-            test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string(),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/settings-fixture.mix"))
-        .args(["--name", "settingsd"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .env("MIX_TEST_SETTINGS_STATE", &state)
-        .spawn()
-        .expect("start isolated settings fixture");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/support/settings-fixture.mix"),
+                )
+                .args(["--name", "settingsd"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .env("MIX_TEST_SETTINGS_STATE", &state)
+                .spawn()
+                .expect("start isolated settings fixture");
         let fixture = Self { child, state };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -4036,9 +4037,8 @@ fn moved_window_clip_is_local_to_surface_origin() {
     assert_eq!(at(left + 70, top + 30), [18, 20, 25]);
 }
 fn helper(action: &str, root: &Path, rest: &[&str], url: Option<&str>) -> Output {
-    let mut command = Command::new(
-        test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string(),
-    );
+    let mut command =
+        Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bus.mix"))
         .arg(action)

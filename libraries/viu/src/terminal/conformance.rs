@@ -571,7 +571,9 @@ fn real_mix_login_input_resize_exit_and_reap() {
     let mut t = Terminal::start_session_e2e(
         settings,
         &Unbound,
-        &test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).to_string_lossy().into_owned(),
+        &test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
+            .to_string_lossy()
+            .into_owned(),
         home.path().to_str().unwrap().into(),
         vec![
             ("HOME".into(), home.path().to_str().unwrap().into()),
