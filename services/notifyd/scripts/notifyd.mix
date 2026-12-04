@@ -12,7 +12,10 @@
 --   notify.send     {summary, body?, app?, source?, actions?: [{id, label}],
 --                    urgency?, timeout_ms?, request_id?, thread?} -> {id, status}
 --   notify.get      {id}               the record, with its outcome once set
---   notify.list     {all?}             open records (all: every record), oldest first
+--   notify.list     {all?, settled_limit?: 0..200} oldest first; limit caps
+--                                      newest settled records only, never open ones
+--   notify.forget   {ids?: [number]}   delete settled history; open/unknown ids skipped
+--                                      omitted ids clears all settled records
 --   notify.present  {id, surface, ref} record a local surface's presentation
 --   notify.action   {id, action}       the human pressed a button
 --   notify.dismiss  {id}               the human closed it without choosing
@@ -22,7 +25,8 @@
 -- send replies at once; nothing waits for the human. The outcome is published
 -- on the topic "<name>.changed" with inner command notification.answered, and
 -- notify.get reads it afterwards. Other inner commands: notification.created,
--- notification.closed (any outcome that is not a button press).
+-- notification.closed (any outcome that is not a button press),
+-- notification.forgotten ({ids}: removed settled IDs).
 -- present records a surface; action, dismiss, close and close_all settle
 -- a notification. Every broker-stamped caller, local or mesh, may use them.
 -- Replies: rc 0 with JSON; rc 10 bad request;
@@ -124,8 +128,28 @@ on notify.get desc "one notification by id, with its outcome once it has one"
   end
 end
 
-on notify.list desc "open notifications, oldest first (all: true for every record)"
-  reply(0, json_encode($n.list($S, body())))
+on notify.list desc "open notifications, oldest first; all:true includes history, settled_limit:0..200 caps newest settled only"
+  try
+    reply(0, json_encode($n.list($S, body())))
+  catch $m, $err
+    fail($err.code, $m)
+  end
+end
+
+on notify.forget desc "delete settled history {ids?:[number]}; omitted ids clears history; open and unknown ids skipped"
+  if stamped_caller() then
+    try
+      $out = $n.forget($S, body())
+      if len($out.forgotten) > 0 then
+        save($out.state)
+        $S = $out.state
+        publish(serve_name() .. ".changed", json_encode({ids: $out.forgotten}), {command: "notification.forgotten"})
+      end
+      reply(0, json_encode({forgotten: $out.forgotten}))
+    catch $m, $err
+      fail($err.code ?? "SAVE_FAILED", $m)
+    end
+  end
 end
 
 on notify.action desc "the human pressed button {action} on notification {id}"

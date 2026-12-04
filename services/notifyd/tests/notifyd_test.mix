@@ -130,6 +130,12 @@ try
   check("the question is still open", call("notify.get", {id: $open_q.v.id}).v.status == "open")
 
   -- Restart: open records survive and their timeouts are re-armed.
+  $forget = call("notify.forget", {ids: [1, $open_q.v.id, 999]})
+  check("forget skips open and unknown records", $forget.rc == 0 and deep_eq($forget.v.forgotten, [1]))
+  check("forget event published", saw("notification.forgotten [1]"))
+  check("forgotten record is gone", call("notify.get", {id: 1}).rc == 14)
+  $clear = call("notify.forget", {})
+  check("forget all clears only settled history", $clear.rc == 0 and len(call("notify.list", {all: true}).v) == 1 and call("notify.get", {id: $open_q.v.id}).v.status == "open")
   $t = call("notify.send", {summary: "Across a restart", actions: [{id: "ok", label: "OK"}], timeout_ms: 4000})
   call("notify.present", {id: $open_q.v.id, surface: "plasma", ref: "50"})
   send notify QUIT timeout=5
@@ -138,6 +144,7 @@ try
   push($pids, start_notifyd($env))
   check("notifyd answers after restart", wait_for("notify.list", {}))
   check("the open question survived", call("notify.get", {id: $open_q.v.id}).v.status == "open")
+  check("forgotten history stays gone after restart", call("notify.get", {id: 1}).rc == 14 and call("notify.get", {id: 2}).rc == 14)
   check("presentation survived service restart", call("notify.get", {id: $open_q.v.id}).v.presented.plasma == "50")
   check("urgency survived service restart", call("notify.get", {id: $open_q.v.id}).v.urgency == "low")
   check("ids continue after restart", call("notify.send", {summary: "next"}).v.id == $t.v.id + 1)

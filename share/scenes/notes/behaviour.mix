@@ -20,7 +20,7 @@ fn schedule()
   end
 end
 fn snapshot()
-  $out = $r.call($NOTIFY, "notify.list", {})
+  $out = $r.call($NOTIFY, "notify.list", {all: true, settled_limit: 50})
   if not $out.ok then return $out end
   if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
   return {ok: true, rc: 0, value: $out.value}
@@ -50,9 +50,19 @@ on note_close async
   if $out.ok then schedule() end
   $r.respond($out)
 end
+on note_forget async
+  $id = $r.item_id($event)
+  if $id == nil or not re_match($id, "^[0-9]+$") then
+    $r.respond($r.failure("invalid_args", "item.id must be a notification ID")); return
+  end
+  $out = $r.call($NOTIFY, "notify.forget", {ids: [to_number($id)]})
+  if $out.ok then schedule() end
+  $r.respond($out)
+end
 -- Clear all closes the notes without buttons; questions stay until answered.
 on notes_clear async
   $out = $r.call($NOTIFY, "notify.close_all", {})
+  if $out.ok then $out = $r.call($NOTIFY, "notify.forget", {}) end
   schedule()
   $r.respond($out)
 end
@@ -84,6 +94,9 @@ on notification.closed
   schedule()
 end
 on notification.answered
+  schedule()
+end
+on notification.forgotten
   schedule()
 end
 on bus.connected

@@ -91,6 +91,15 @@ check("view hides the clock fields", $n.list($s, {})[0].deadline_t == nil and $n
 check("view of an answered record says done", $n.list($s, {all: true})[1].status == "done")
 
 -- Expiry.
+$forgot = $n.forget($s, {ids: [1, 2, 999]})
+check("forget skips open and unknown ids", deep_eq($forgot.forgotten, [2]) and len($forgot.state.records) == 1 and $n.is_open($forgot.state.records[0]))
+check("forget survives restore", $n.find($n.restore(json_encode($forgot.state)), 2) == nil)
+check("forget all keeps open records", deep_eq($n.forget($s, {}).state, $forgot.state))
+refuses("forget validates ids", "USAGE", fn() = $n.forget($s, {ids: [1.5]}))
+check("zero settled limit keeps open records", deep_eq($n.list($s, {all: true, settled_limit: 0}), $n.list($s, {})))
+refuses("list validates settled limit", "USAGE", fn() = $n.list($s, {all: true, settled_limit: -1}))
+
+-- Expiry.
 $e = $n.add($s, {summary: "Waiting", actions: $yes_no, timeout_ms: 1000}, 200, $T)
 $s = $e.state
 check("nothing due before the deadline", len($n.due($s, 200.5)) == 0)
@@ -117,6 +126,9 @@ for $i = 1 to 205
 end
 check("history capped at 200", len($big.records) == 200)
 check("the open record survives trimming", $big.records[0].summary == "keep me" and $n.is_open($big.records[0]))
+check("bounded history includes all open and newest 50 settled", len($n.list($big, {all: true, settled_limit: 50})) == 51 and $n.list($big, {all: true, settled_limit: 50})[1].id == 157)
+$recent = $n.settle($big, 1, "action", "yes", "2026-12-04T03:30:00Z").state
+check("history bound uses settlement time rather than creation time", $n.list($recent, {all: true, settled_limit: 1})[0].id == 1)
 
 -- Restore.
 $back = $n.restore(json_encode($s))

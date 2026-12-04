@@ -1,0 +1,30 @@
+-- host: viu
+-- Standalone pure scene model check; no Bus or sleeps.
+$m = require("../../lib/models.mix")
+fn check($name, $ok)
+  if not $ok then raise("HISTORY_TEST", $name) end
+  print("PASS " .. $name)
+end
+$open = {id: 1, summary: "Question", app: "Test", body: "Waiting", actions: [{id: "yes", label: "Go ahead"}], outcome: nil}
+$history = []
+for $kind in ["action", "dismissed", "expired", "closed"]
+  $row = $open
+  $row.id = len($history) + 2
+  $row.outcome = {kind: $kind, action: "yes", at: "2026-12-04T03:30:00Z"}
+  push($history, $row)
+end
+$model = $m.notes(concat([$open], $history))
+check("open rows and count exclude history", $model.count == 1 and len($model.rows) == 1 and $model.rows[0].id == "1")
+check("history newest first", $model.history[0].id == "5" and $model.history[3].id == "2")
+check("all outcome labels", deep_eq(map($model.history, fn($r) = $r.cells[2]), ["closed", "expired", "dismissed", "Go ahead"]))
+check("history shows app summary and time", $model.history[0].cells[0] == "Test · 2026-12-04T03:30:00Z" and $model.history[0].cells[1] == "Question")
+$model = $m.notes($history)
+check("history alone has zero open count", $model.count == 0 and $model.empty and not $model.history_empty)
+check("empty snapshot hides both lists", $m.notes([]).empty and $m.notes([]).history_empty)
+$many = []
+for $i = 1 to 60
+  $row = $history[0]
+  $row.id = $i
+  push($many, $row)
+end
+check("history model capped at 50", len($m.notes($many).history) == 50 and $m.notes($many).history[0].id == "60")
