@@ -820,13 +820,19 @@ fn no_op_skips_store_writes_and_persists_its_receipt_with_the_next_change() {
     // Give existing files an old timestamp so even coarse mtime resolution
     // detects an atomic replacement during the no-op.
     for path in &files {
-        std::fs::File::options().write(true).open(path).unwrap()
-            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
     }
-    let stored = files.each_ref().map(|path| (
-        std::fs::read(path).unwrap(),
-        std::fs::metadata(path).unwrap().modified().unwrap(),
-    ));
+    let stored = files.each_ref().map(|path| {
+        (
+            std::fs::read(path).unwrap(),
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+        )
+    });
     let before = state.snapshot.clone();
     let req = request(&state, "noop", "light");
     assert_eq!(state.apply(req.clone()).unwrap()["status"], "unchanged");
@@ -835,7 +841,10 @@ fn no_op_skips_store_writes_and_persists_its_receipt_with_the_next_change() {
     assert_eq!(state.apply(req.clone()).unwrap()["replayed"], true);
     for (path, (bytes, modified)) in files.iter().zip(&stored) {
         assert_eq!(&std::fs::read(path).unwrap(), bytes);
-        assert_eq!(std::fs::metadata(path).unwrap().modified().unwrap(), *modified);
+        assert_eq!(
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+            *modified
+        );
     }
     state.apply(request(&state, "next-change", "dark")).unwrap();
     drop(state);
@@ -898,7 +907,10 @@ fn receipt_eviction_is_unknown_not_invented_expiry_order() {
     );
     drop(state);
     let (store, data) = Store::open(dir.path(), &binding()).unwrap();
-    assert!(data.receipts.is_empty(), "no real commit persisted the no-ops");
+    assert!(
+        data.receipts.is_empty(),
+        "no real commit persisted the no-ops"
+    );
     let mut restored = Authority::new(store, data).unwrap();
     let retry = request(&restored, "noop-1", "dark");
     assert_eq!(restored.apply(retry).unwrap()["replayed"], false);
