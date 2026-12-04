@@ -14,7 +14,7 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
             let shared = Arc::new(Mutex::new(state));
             let (send, _receive) = tokio::sync::mpsc::unbounded_channel();
             let mut panel = Program {
-                edge: "left".into(),
+                edge: "bottom".into(),
                 state: shared.clone(),
                 send,
                 views: BTreeMap::new(),
@@ -22,21 +22,55 @@ fn panel_tips_use_full_output_logical_geometry_at_fractional_scales() {
                 cold: false,
                 cold_frame: false,
             };
+            panel.presentation(
+                &egui::Context::default(),
+                &SurfaceInfo {
+                    output: Some("o".into()),
+                    width: 1536,
+                    height: 52,
+                    scale,
+                },
+            );
+            panel.edge = "left".into();
             // A panel configure is a surface extent, potentially reduced by
             // other exclusive zones. It must never supply output dimensions.
-            panel.presentation(&egui::Context::default(), &SurfaceInfo {
-                output: Some("o".into()), width: 440, height: 320, scale,
-            });
-            shared.lock().unwrap().tips.insert("o".into(), (edge.into(), view::tip::TipAt {
-                tip: view::tip::Tip { title: "Launcher".into(), ..Default::default() },
-                anchor: (100.0, 6.0, 40.0, 40.0),
-                size: (120.0, 40.0),
-                thumb: None,
-            }));
-            let mut program = TooltipProgram { state: shared, cards: BTreeMap::new() };
-            let presentation = program.presentation(&egui::Context::default(), &SurfaceInfo {
-                output: Some("o".into()), width: 320, height: 100, scale,
-            });
+            panel.presentation(
+                &egui::Context::default(),
+                &SurfaceInfo {
+                    output: Some("o".into()),
+                    width: 440,
+                    height: 320,
+                    scale,
+                },
+            );
+            shared.lock().unwrap().tips.insert(
+                "o".into(),
+                (
+                    edge.into(),
+                    view::tip::TipAt {
+                        tip: view::tip::Tip {
+                            title: "Launcher".into(),
+                            ..Default::default()
+                        },
+                        anchor: (100.0, 6.0, 40.0, 40.0),
+                        size: (120.0, 40.0),
+                        thumb: None,
+                    },
+                ),
+            );
+            let mut program = TooltipProgram {
+                state: shared,
+                cards: BTreeMap::new(),
+            };
+            let presentation = program.presentation(
+                &egui::Context::default(),
+                &SurfaceInfo {
+                    output: Some("o".into()),
+                    width: 320,
+                    height: 100,
+                    scale,
+                },
+            );
             assert!(presentation.visible);
             let (top, _, _, left) = presentation.margin.unwrap();
             let (width, height) = presentation.size.unwrap();

@@ -3,11 +3,11 @@
 //! Client furniture host. No compositor Loop, registry or input hooks.
 #[cfg(test)]
 mod corner_tests;
-#[cfg(test)]
-mod tip_placement_tests;
 mod mode;
 mod order;
 mod snapshot;
+#[cfg(test)]
+mod tip_placement_tests;
 mod toast;
 use crate::{
     appearance,
