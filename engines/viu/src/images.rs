@@ -81,8 +81,10 @@ pub(crate) fn rasterise(svg: &Svg, width: u32, height: u32) -> Option<egui::Colo
 
 pub(crate) type Prepared = BTreeMap<(String, String, String), Asset>;
 type FileStamp = (Option<SystemTime>, u64);
-type AssetCache =
-    crate::cache::Cache<(String, u32, Option<String>, Option<u32>), (Asset, Option<(PathBuf, FileStamp)>)>;
+type AssetCache = crate::cache::Cache<
+    (String, u32, Option<String>, Option<u32>),
+    (Asset, Option<(PathBuf, FileStamp)>),
+>;
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     // Accepted limitation: coarse mtimes can hide same-size in-place writes.
@@ -272,7 +274,12 @@ fn prepare_with(
             source
                 .strip_prefix("icon:")
                 .and_then(viu::icons::Icon::from_name)
-                .map(|icon| (viu::icons::source_at(icon, stroke).into_bytes().into(), true))
+                .map(|icon| {
+                    (
+                        viu::icons::source_at(icon, stroke).into_bytes().into(),
+                        true,
+                    )
+                })
         };
         if let Some((bytes, symbolic)) = embedded {
             let asset = Asset::Svg(Svg {
@@ -450,9 +457,11 @@ mod tests {
             let Some(Asset::Svg(svg)) = images.get(&key("root", None)) else {
                 panic!("embedded SVG");
             };
-            assert!(std::str::from_utf8(&svg.bytes).unwrap().contains(
-                &format!("stroke-width=\"{stroke}\"")
-            ));
+            assert!(
+                std::str::from_utf8(&svg.bytes)
+                    .unwrap()
+                    .contains(&format!("stroke-width=\"{stroke}\""))
+            );
             svg.id
         };
         let light = prepare(1.5);
@@ -672,9 +681,13 @@ icon: {widget: "image", src: "", w: 31, h: 31}
             "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", children: [\"launcher_icon\"]}\nlauncher_icon: {widget: \"image\", src: \"\", w: 28, h: 28}\n```\n",
         ).unwrap()).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
-        let images = prepare_with(&tree, &lists, &Mutex::new(AssetCache::new()), 1.5, |_, _, _| {
-            panic!("catalogue icons never search the filesystem")
-        });
+        let images = prepare_with(
+            &tree,
+            &lists,
+            &Mutex::new(AssetCache::new()),
+            1.5,
+            |_, _, _| panic!("catalogue icons never search the filesystem"),
+        );
         assert!(
             matches!(
                 images.get(&key("launcher_icon", None)),
