@@ -2,7 +2,11 @@
 //! Shared immutable font catalogue. No discovery, settings or GUI dependency.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Style { Normal, Italic, Oblique }
+pub enum Style {
+    Normal,
+    Italic,
+    Oblique,
+}
 
 /// A catalogue face; collection indices and generations also identify future
 /// discovered faces. Bytes are shared, never re-embedded by a consumer.
@@ -22,10 +26,17 @@ pub struct FaceRef {
 
 macro_rules! face {
     ($name:literal, $family:literal, $weight:literal, $mono:literal) => {
-        FaceRef { name: $name, family: $family, weight: $weight,
-            style: Style::Normal, stretch: 100, monospace: $mono,
-            collection_index: 0, generation: 0,
-            bytes: include_bytes!(concat!("../../toolkit/assets/fonts/", $name, ".ttf")) }
+        FaceRef {
+            name: $name,
+            family: $family,
+            weight: $weight,
+            style: Style::Normal,
+            stretch: 100,
+            monospace: $mono,
+            collection_index: 0,
+            generation: 0,
+            bytes: include_bytes!(concat!("../../toolkit/assets/fonts/", $name, ".ttf")),
+        }
     };
 }
 
@@ -44,25 +55,46 @@ pub static EMBEDDED: &[FaceRef] = &[
 /// Upstream fallback bytes are reused from the same crate epaint uses.
 pub fn catalogue() -> impl Iterator<Item = FaceRef> {
     use epaint_default_fonts as f;
-    EMBEDDED.iter().copied().chain([
-        ("Hack", "Hack", 400, true, f::HACK_REGULAR),
-        ("Ubuntu", "Ubuntu", 300, false, f::UBUNTU_LIGHT),
-        ("NotoEmoji", "Noto Emoji", 400, false, f::NOTO_EMOJI_REGULAR),
-        ("EmojiIcon", "Emoji Icon Font", 400, false, f::EMOJI_ICON),
-        ("egui-icons", "egui-icons", 400, false, f::EGUI_ICONS),
-    ].into_iter().map(|(name, family, weight, monospace, bytes)| FaceRef {
-        name, family, weight, monospace, bytes, style: Style::Normal,
-        stretch: 100, collection_index: 0, generation: 0,
-    }))
+    EMBEDDED.iter().copied().chain(
+        [
+            ("Hack", "Hack", 400, true, f::HACK_REGULAR),
+            ("Ubuntu", "Ubuntu", 300, false, f::UBUNTU_LIGHT),
+            ("NotoEmoji", "Noto Emoji", 400, false, f::NOTO_EMOJI_REGULAR),
+            ("EmojiIcon", "Emoji Icon Font", 400, false, f::EMOJI_ICON),
+            ("egui-icons", "egui-icons", 400, false, f::EGUI_ICONS),
+        ]
+        .into_iter()
+        .map(|(name, family, weight, monospace, bytes)| FaceRef {
+            name,
+            family,
+            weight,
+            monospace,
+            bytes,
+            style: Style::Normal,
+            stretch: 100,
+            collection_index: 0,
+            generation: 0,
+        }),
+    )
 }
 
 /// Preserve the shipped midpoint selection (ties take the heavier face).
 pub fn inter_face(weight: u16) -> (&'static str, &'static [u8]) {
-    let i = match weight { 0..=349 => 0, 350..=449 => 1, 450..=549 => 2, 550..=649 => 3, _ => 4 };
+    let i = match weight {
+        0..=349 => 0,
+        350..=449 => 1,
+        450..=549 => 2,
+        550..=649 => 3,
+        _ => 4,
+    };
     (EMBEDDED[i].name, EMBEDDED[i].bytes)
 }
 pub fn mono_face(weight: u16) -> (&'static str, &'static [u8]) {
-    let i = match weight { 0..=349 => 5, 350..=449 => 6, _ => 7 };
+    let i = match weight {
+        0..=349 => 5,
+        350..=449 => 6,
+        _ => 7,
+    };
     (EMBEDDED[i].name, EMBEDDED[i].bytes)
 }
 
@@ -73,15 +105,22 @@ pub mod cosmic {
     /// decoration passes the desktop faces. Neither discovers host fonts.
     pub fn database<'a>(faces: impl IntoIterator<Item = &'a [u8]>) -> fontdb::Database {
         let mut db = fontdb::Database::new();
-        for bytes in faces { db.load_font_data(bytes.to_vec()); }
+        for bytes in faces {
+            db.load_font_data(bytes.to_vec());
+        }
         db
     }
     pub fn build(db: fontdb::Database) -> FontSystem {
         FontSystem::new_with_locale_and_db("en-US".into(), db)
     }
     pub fn desktop() -> FontSystem {
-        let mut db = database(EMBEDDED.iter().take(5).map(|f| f.bytes)
-            .chain(std::iter::once(super::mono_face(400).1)));
+        let mut db = database(
+            EMBEDDED
+                .iter()
+                .take(5)
+                .map(|f| f.bytes)
+                .chain(std::iter::once(super::mono_face(400).1)),
+        );
         db.set_sans_serif_family("Inter");
         db.set_monospace_family("JetBrains Mono");
         build(db)
@@ -100,7 +139,10 @@ mod tests {
             assert!(names.insert(f.name));
             assert!(sources.insert((f.bytes.as_ptr() as usize, f.bytes.len())));
         }
-        assert!(std::ptr::eq(super::inter_face(400).1, super::EMBEDDED[1].bytes));
+        assert!(std::ptr::eq(
+            super::inter_face(400).1,
+            super::EMBEDDED[1].bytes
+        ));
     }
 }
 
@@ -122,7 +164,6 @@ pub const FACES: &[(&str, u16, &str)] = &[
     ("Noto Sans Mono", 700, FILES[5]),
     ("Noto Sans", 400, FILES[3]),
 ];
-
 
 /// CSS Fonts 4 §5.2 static weight search, including fractional requests.
 /// https://www.w3.org/TR/css-fonts-4/#font-style-matching
@@ -151,4 +192,3 @@ pub fn match_weight(request: f32, weights: impl Iterator<Item = u16>) -> Option<
         a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
     })
 }
-

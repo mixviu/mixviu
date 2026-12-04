@@ -101,21 +101,6 @@ pub fn style(theme: &Theme) -> Style {
     style
 }
 
-/// Scale the interface's text to the session's font size, when it names one.
-/// Every style but the monospace one moves by the same ratio, so the headings
-/// keep their place above the body. The design's own size changes nothing.
-fn apply_interface_size(style: &mut Style, theme: &Theme) {
-    let ratio = theme.interface_size_scale();
-    if (ratio - 1.0).abs() < f32::EPSILON {
-        return;
-    }
-    for (text, font) in style.text_styles.iter_mut() {
-        if *text != TextStyle::Monospace {
-            font.size *= ratio;
-        }
-    }
-}
-
 /// The pair-based style of the table above, for any scheme. The chrome
 /// palette of a hue scheme is read back from it, and a chrome scheme falls
 /// back on it for any role its design leaves out.
@@ -134,30 +119,19 @@ pub fn pair_style(theme: &Theme) -> Style {
     spacing.interact_size = egui::Vec2::splat(tokens.interact as f32);
     spacing.window_margin = Margin::same(tokens.window_margin as i8);
     spacing.menu_margin = Margin::same(tokens.menu_margin as i8);
-    let typography = theme.typography();
-    let ui = design::active_typography(Some(typography), TypographyRole::Ui);
-    let small = design::active_typography(Some(typography), TypographyRole::Small);
-    let display = design::active_typography(Some(typography), TypographyRole::UiDisplay);
-    let body = ui.font_size as f32;
+    let role = |r| theme::fonts::resolve(theme, r, theme.ui().text_scale as f32);
+    let ui = role(theme::fonts::Role::Body);
+    let small = role(theme::fonts::Role::Caption);
+    let display = role(theme::fonts::Role::Heading);
     let text = |size: f32| FontId::new(size, FontFamily::Proportional);
-    style.text_styles.insert(TextStyle::Body, text(body));
-    style.text_styles.insert(TextStyle::Button, text(body));
-    style
-        .text_styles
-        .insert(TextStyle::Small, text(small.font_size as f32));
-    style.text_styles.insert(
-        TextStyle::Heading,
-        crate::fonts::heading(display.font_size as f32),
-    );
-    let mono = design::active_typography(Some(typography), TypographyRole::Mono);
-    style.text_styles.insert(
-        TextStyle::Monospace,
-        FontId::new(mono.font_size as f32, FontFamily::Monospace),
-    );
-    for font in style.text_styles.values_mut() {
-        font.size *= theme.ui().text_scale as f32;
-    }
-    apply_interface_size(&mut style, theme);
+    style.text_styles.insert(TextStyle::Body, text(ui.size));
+    style.text_styles.insert(TextStyle::Button, text(ui.size));
+    style.text_styles.insert(TextStyle::Small, text(small.size));
+    style.text_styles.insert(TextStyle::Heading, crate::fonts::heading(display.size));
+    let mono = role(theme::fonts::Role::Mono);
+    // Retain the existing mono size policy until the terminal slice.
+    style.text_styles.insert(TextStyle::Monospace, FontId::new(
+        mono.size / theme.interface_size_scale(), FontFamily::Monospace));
 
     for widget in [
         &mut style.visuals.widgets.noninteractive,

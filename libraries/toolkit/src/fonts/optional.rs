@@ -3,7 +3,7 @@
 use egui::{FontData, FontDefinitions, FontFamily};
 use std::path::{Path, PathBuf};
 
-pub use ::fonts::{FILES, FACES, match_weight};
+pub use ::fonts::{FACES, FILES, match_weight};
 
 pub fn directory() -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/fonts");

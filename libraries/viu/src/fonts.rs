@@ -34,10 +34,7 @@ pub fn install_with_font_directory(
     let body_face = add(::fonts::inter_face(body));
     let medium = add(::fonts::inter_face(body.saturating_add(100)));
     let heading_face = add(::fonts::inter_face(heading));
-    let mono = add((
-        "JetBrains-Mono",
-        ::fonts::mono_face(400).1,
-    ));
+    let mono = add(("JetBrains-Mono", ::fonts::mono_face(400).1));
     fonts
         .families
         .entry(FontFamily::Proportional)

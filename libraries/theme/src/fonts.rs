@@ -6,9 +6,10 @@ use design::TypographyRole;
 pub const CHROME_WEIGHT: u16 = 400;
 
 /// Static Inter weights available to interface controls and title renderers.
-
-pub use fonts::{inter_face, INTER_WEIGHTS};
-pub fn mono_face() -> (&'static str, &'static [u8]) { fonts::mono_face(400) }
+pub use fonts::{INTER_WEIGHTS, inter_face};
+pub fn mono_face() -> (&'static str, &'static [u8]) {
+    fonts::mono_face(400)
+}
 
 /// Body and display weights, with the session override preserving the
 /// design's display offset and clamping it to the bundled range.
@@ -32,7 +33,13 @@ pub fn weights(theme: &Theme) -> (u16, u16) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role { Body, Heading, Caption, Mono, Title }
+pub enum Role {
+    Body,
+    Heading,
+    Caption,
+    Mono,
+    Title,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
@@ -59,9 +66,18 @@ pub fn resolve(theme: &Theme, role: Role, text_scale: f32) -> TextStyle {
         Role::Title if theme.overlay().weight.is_some() => heading,
         _ => record.weight,
     };
-    let family = if role == Role::Mono { theme.overlay().mono.as_ref() }
-        else { theme.overlay().family.as_ref() }.unwrap_or(&record.family).clone();
+    let family = if role == Role::Mono {
+        theme.overlay().mono.as_ref()
+    } else {
+        theme.overlay().family.as_ref()
+    }
+    .unwrap_or(&record.family)
+    .clone();
     let scale = theme.interface_size_scale() * text_scale;
-    TextStyle { family, weight, size: record.font_size as f32 * scale,
-        line_height: record.line_height.map(|h| h as f32 * scale) }
+    TextStyle {
+        family,
+        weight,
+        size: record.font_size as f32 * scale,
+        line_height: record.line_height.map(|h| h as f32 * scale),
+    }
 }
