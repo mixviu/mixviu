@@ -3382,7 +3382,7 @@ fn hidden_window_thumbnail(minimised: bool) {
     bus.call("comp.capture.frame", args.clone());
     let expected = fs::read(&path).unwrap();
     let pixels = expected.splitn(4, |b| *b == b'\n').nth(3).unwrap();
-    for colour in support::pattern::COLOURS {
+    for colour in COLOURS {
         let rgb = [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8];
         assert!(pixels.chunks_exact(3).any(|p| p == rgb));
     }
