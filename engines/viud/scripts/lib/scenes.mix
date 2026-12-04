@@ -1839,10 +1839,7 @@ fn drive_popups($s)
   try
     return drive_popups_inner($s)
   catch $message, $error
-    -- Commands may have applied before a later refusal. Recover the durable
-    -- record, settle this attempt, and retain it for an explicit user retry.
-    $s.state_digest = ""
-    $s = load_state($s)
+    -- Settle refusals in memory. Legacy restore records remain retryable.
     $diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     if panel_transient($error) then
       $s.panel_retry_needed = true
@@ -2165,17 +2162,18 @@ fn services($s, $names, $reconnect)
     end
   end
   if $returning then
-    if not $s.holds_started then
-      for each $edge in ["left","right","top","bottom"]
-        $s = hold_command($s, $edge, false, nil)
-      end
-      $s.holds_started = true
-    end
     $s.sync_needed = true
     $s.dialog_capable = nil
     -- Visibility is not replayed: a remounted dialog comes back hidden.
     $s.scenes.editor.visible = false
     try
+    if not $s.holds_started then
+      $s = panel_snapshot($s)
+      for each $edge in keys($s.panels)
+        if $s.panels[$edge].hold_owner == $s.me then $s = hold_command($s, $edge, false, nil) end
+      end
+      $s.holds_started = true
+    end
     -- A broker reconnect need not mean Quoin restarted. Recover the actual
     -- loader-owned mounts so an offline disable cannot leave an old seat up.
     $hosted = $s.io.rpc($s.host, "shell.scenes.list", {})
@@ -3287,8 +3285,7 @@ fn request($s, $command, $args)
         return $s
       end
       $opening = $command == "open" or ($command == "toggle" and $s.open != $name)
-      -- Snapshot before saving the page/mode we will later restore.
-      $output = $args.output ?? $s.panel_output
+      -- Explicit output changes are resolved before claiming a hold.
       if $args.output != nil and $args.output != $s.panel_output then
         $snapshot = panel_read($s, "shell.props.get", {output:$args.output}, true)
         $s = accept_panel_snapshot($s, $snapshot)

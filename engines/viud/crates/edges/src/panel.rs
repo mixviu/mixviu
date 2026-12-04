@@ -1120,6 +1120,27 @@ mod intro_tests {
     use super::*;
 
     #[test]
+    fn popup_hold_reveals_and_blocks_conceal_without_changing_mode() {
+        for plane in [false, true] {
+            let mut panel = panel();
+            panel.set_holder_plane(plane, Duration::ZERO).unwrap();
+            let update = panel.apply(Duration::ZERO, PanelInput::Hold(true)).unwrap();
+            assert_eq!(update.snapshot.mode, PanelMode::Hidden);
+            assert!(update.effect.is_none());
+            for input in [PanelInput::Hide, PanelInput::Escape, PanelInput::HolderConceal, PanelInput::SetMode(PanelMode::Hidden)] {
+                panel.apply(Duration::ZERO, input).unwrap();
+                let snapshot = panel.tick(Duration::ZERO).unwrap().snapshot;
+                assert!(snapshot.mapped);
+                assert_eq!(snapshot.mode, PanelMode::Hidden);
+            }
+            panel.apply(Duration::ZERO, PanelInput::Hold(false)).unwrap();
+            let snapshot = panel.tick(Duration::from_secs(1)).unwrap().snapshot;
+            assert!(!snapshot.mapped);
+            assert_eq!(snapshot.mode, PanelMode::Hidden);
+        }
+    }
+
+    #[test]
     fn open_menu_holds_reveal_until_closed() {
         for persistent in [None, Some(PanelMode::Pinned), Some(PanelMode::Docked)] {
             let mut panel = panel();
