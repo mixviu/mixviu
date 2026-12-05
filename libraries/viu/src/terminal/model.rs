@@ -2234,7 +2234,12 @@ mod tests {
         // Powerline joins use the neighbouring segment's background as ink.
         // Include both ends of every PUA range, including supplementary chars.
         for glyph in [
-            '\u{e000}', '\u{e0b0}', '\u{f8ff}', '\u{f0000}', '\u{ffffd}', '\u{100000}',
+            '\u{e000}',
+            '\u{e0b0}',
+            '\u{f8ff}',
+            '\u{f0000}',
+            '\u{ffffd}',
+            '\u{100000}',
             '\u{10fffd}',
         ] {
             let input = format!("\x1b[48;2;40;40;40m \x1b[38;2;40;40;40;48;2;60;56;54m{glyph}A");
