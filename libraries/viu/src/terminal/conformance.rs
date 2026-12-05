@@ -131,23 +131,24 @@ fn sgr_truecolour_inverse_bold_and_reset_reach_captured_cells() {
     let t = Terminal::from_test_vt(
         12,
         2,
-        b"D\x1b[38;2;12;34;56;48;2;78;90;123mA\x1b[7mB\x1b[27;1mC\x1b[0mE",
+        b"D\x1b[38;2;150;170;190;48;2;10;20;40mA\x1b[7mB\x1b[27;1mC\x1b[0mE",
     );
     let s = t.screen(false);
     assert_eq!(
         (s.cells[1].fg, s.cells[1].bg),
-        ([12, 34, 56], [78, 90, 123])
+        ([150, 170, 190], [10, 20, 40])
     );
     assert_eq!(
         (s.cells[2].fg, s.cells[2].bg),
-        ([78, 90, 123], [12, 34, 56])
+        ([10, 20, 40], [150, 170, 190])
     );
-    // Gold brightens bold foregrounds by 40, even for truecolour, rather
-    // than synthesising a heavier face. Keep that captured-cell contract.
+    // Bold moves the foreground 40 away from its background (brighter on a
+    // dark one), even for truecolour, rather than synthesising a heavier
+    // face. The pair is readable, so the contrast floor leaves it alone.
     assert!(s.cells[3].bold);
     assert_eq!(
         (s.cells[3].fg, s.cells[3].bg),
-        ([52, 74, 96], [78, 90, 123])
+        ([190, 210, 230], [10, 20, 40])
     );
     assert!(!s.cells[4].bold);
     assert_eq!(
@@ -155,6 +156,40 @@ fn sgr_truecolour_inverse_bold_and_reset_reach_captured_cells() {
         (s.cells[0].fg, s.cells[0].bg)
     );
     assert_eq!(s.cursor, (5, 0));
+}
+
+#[test]
+fn light_background_bold_darkens_and_faint_colours_reach_the_floor() {
+    // Bold dark text on a light surface gets darker, not fainter; a
+    // dark-terminal light blue (xterm-256 153) is pulled to 4.5:1.
+    let t = Terminal::from_test_vt(
+        12,
+        2,
+        b"\x1b[48;2;222;222;224m\x1b[1;38;2;48;48;54mB\x1b[0;48;2;222;222;224;38;5;153mL",
+    );
+    let s = t.screen(false);
+    assert!(s.cells[0].bold);
+    assert_eq!(
+        (s.cells[0].fg, s.cells[0].bg),
+        ([8, 8, 14], [222, 222, 224])
+    );
+    let lum = |c: [u8; 3]| {
+        let lin = |v: u8| {
+            let c = f32::from(v) / 255.0;
+            if c <= 0.040_45 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    };
+    let (f, b) = (lum(s.cells[1].fg), lum(s.cells[1].bg));
+    assert!(
+        (b + 0.05) / (f + 0.05) >= 4.5,
+        "153 on light: {:?}",
+        s.cells[1].fg
+    );
 }
 
 #[test]
