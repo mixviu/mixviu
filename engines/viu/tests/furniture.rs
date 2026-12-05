@@ -128,6 +128,9 @@ async fn furniture_theme_captures() {
                 .await
                 .unwrap();
             println!("CAPTURE_LOAD {mode} {name} {loaded}");
+            let edge = match name { "panel" => "bottom", "topbar" => "top", _ => "right" };
+            client.call("shell", "shell.panel.page.set", json!({"output":"headless-0","edge":edge,"id":name})).await.unwrap();
+            client.call("shell", "shell.panel.pin", json!({"output":"headless-0","edge":edge})).await.unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
             let path = format!("/tmp/furniture-theme-{mode}-{name}.png");
             let reply = client.call("comp-headless", "comp.capture.frame", json!({"output":"headless-0","path":path,"format":"png","cursor":false,"region":{"x":0,"y":0,"width":1280,"height":720}})).await.unwrap();
