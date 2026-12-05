@@ -105,6 +105,7 @@ pub fn definitions(theme: &Theme) -> FontDefinitions {
 
 /// Install `theme`'s fonts on `ctx`.
 pub fn install(ctx: &egui::Context, theme: &Theme) {
+    if font_discovery_lab::native_install(ctx, theme.overlay().family.as_deref(), theme.overlay().mono.as_deref()) { return; }
     ctx.set_fonts(definitions(theme));
 }
 

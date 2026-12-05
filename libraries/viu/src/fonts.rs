@@ -38,6 +38,7 @@ pub fn install_with_font_directory(
     heading: u16,
     dir: &std::path::Path,
 ) {
+    if font_discovery_lab::native_install(ctx, None, None) { return; }
     let key = egui::Id::unique("viu-font-weights");
     let bundle_key = egui::Id::unique("viu-font-directory");
     if ctx.data(|d| d.get_temp::<(u16, u16)>(key)) == Some((body, heading))

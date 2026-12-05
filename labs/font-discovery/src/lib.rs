@@ -348,3 +348,30 @@ impl Catalogue {
         )
     }
 }
+
+/// Disposable native wiring, opt-in on the staging desk only. These variables
+/// are lab controls, not settings keys or the future policy contract.
+pub fn native_catalogue(primary: Option<&str>, mono: Option<&str>) -> Option<Arc<Catalogue>> {
+    if std::env::var("FONT_LAB_NATIVE").as_deref() != Ok("1") { return None; }
+    let policy = Policy {
+        role: Role::Ui,
+        language: std::env::var("FONT_LAB_LANGUAGE").unwrap_or("ja".into()),
+        primary: primary.map(str::to_owned).or_else(|| std::env::var("FONT_LAB_PRIMARY").ok()).unwrap_or("Noto Sans".into()),
+        mono: mono.map(str::to_owned).or_else(|| std::env::var("FONT_LAB_MONO").ok()).unwrap_or("Noto Sans Mono".into()),
+        eager: std::env::var("FONT_LAB_CHAIN").as_deref() != Ok("lazy"),
+    };
+    Some(Arc::new(discover(1, directories(None), policy, Caps::default()).recv().expect("lab native catalogue worker")))
+}
+pub fn native_install(ctx: &egui::Context, primary: Option<&str>, mono: Option<&str>) -> bool {
+    if std::env::var("FONT_LAB_NATIVE").as_deref() != Ok("1") { return false; }
+    let key = egui::Id::new("font-lab-native-choice");
+    let choice = (primary.unwrap_or("").to_owned(), mono.unwrap_or("").to_owned());
+    if ctx.data(|d| d.get_temp::<(String,String)>(key)) == Some(choice.clone()) { return true; }
+    let cat = native_catalogue(primary, mono).unwrap();
+    let mut definitions = egui::FontDefinitions::empty();
+    for name in ["medium", "heading", "viu-medium", "viu-heading"] { definitions.families.insert(FontFamily::Name(name.into()), vec![]); }
+    ctx.set_fonts(definitions);
+    ctx.set_font_providers(vec![Arc::new(Provider(cat))]);
+    ctx.data_mut(|d| d.insert_temp(key, choice));
+    true
+}

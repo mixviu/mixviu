@@ -71,6 +71,9 @@ pub fn title_width(title: &str, family: &DecoFontFamily, size: f32, weight: u16)
 fn font_system() -> &'static Mutex<FontSystem> {
     static FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
     FONTS.get_or_init(|| {
+        if let Some(cat) = font_discovery_lab::native_catalogue(None, None) {
+            return Mutex::new(std::thread::spawn(move || cat.cosmic()).join().expect("lab cosmic worker"));
+        }
         let mut db = fontdb::Database::new();
         for &weight in theme::fonts::INTER_WEIGHTS {
             db.load_font_data(theme::fonts::inter_face(weight).1.to_vec());

@@ -21,6 +21,7 @@ warnings = "allow"
 mod_module_files = "deny"
 
 [dependencies]
+font-discovery-lab = { path = "../../../../labs/font-discovery" }
 tracing.workspace = true
 settings.workspace = true
 theme.workspace = true

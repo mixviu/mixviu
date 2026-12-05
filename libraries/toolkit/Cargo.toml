@@ -20,6 +20,7 @@ contract = "none"
 mod_module_files = "deny"
 
 [dependencies]
+font-discovery-lab = { path = "../../labs/font-discovery" }
 motion = { path = "../motion" }
 theme.workspace = true
 files.workspace = true

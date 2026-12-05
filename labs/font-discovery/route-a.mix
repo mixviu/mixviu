@@ -2,7 +2,14 @@
 $build = run_argv(["cargo", "build", "--release", "-p", "font-discovery-lab", "--bins"], {timeout: 1200})
 print($build)
 if not $build.ok then exit($build.exit_code) end
-$meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1"]).stdout)
+$meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1"]))
+$release = $meta.target_directory .. "/release/"
+for each $probe in ["atlas", "memory"]
+  $r = run_argv(["env", "XDG_DATA_HOME=/var/tmp/font-lab-route-a", $release .. $probe], {timeout: 600})
+  print($r.stdout)
+  print($r.stderr)
+  if not $r.ok then exit($r.exit_code) end
+end
 $bin = $meta.target_directory .. "/release/matrix"
 for each $variant in ["eager", "lazy"]
   for each $language in ["en", "ja", "ko", "zh-Hans", "zh-Hant", "zh-HK"]
