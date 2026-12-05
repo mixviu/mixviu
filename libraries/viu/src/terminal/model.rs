@@ -2223,8 +2223,7 @@ mod tests {
 
     #[test]
     fn contrast_floor_preserves_equal_foreground_and_background() {
-        let terminal =
-            Terminal::from_test_vt(8, 2, b"\x1b[38;2;51;51;51;48;2;51;51;51mA");
+        let terminal = Terminal::from_test_vt(8, 2, b"\x1b[38;2;51;51;51;48;2;51;51;51mA");
         let snapshot = terminal.grid_snapshot();
         let cell = &snapshot.screen.cells[0];
         assert_eq!(cell.c, 'A');
@@ -2234,8 +2233,7 @@ mod tests {
 
     #[test]
     fn contrast_floor_still_lifts_ordinary_text() {
-        let terminal =
-            Terminal::from_test_vt(8, 2, b"\x1b[38;2;60;64;68;48;2;51;52;53mA");
+        let terminal = Terminal::from_test_vt(8, 2, b"\x1b[38;2;60;64;68;48;2;51;52;53mA");
         let snapshot = terminal.grid_snapshot();
         let cell = &snapshot.screen.cells[0];
         assert_eq!(cell.c, 'A');
