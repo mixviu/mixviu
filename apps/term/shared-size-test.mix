@@ -8,4 +8,6 @@ for $app in ["term","ced"]
   $source=read_file(path_join(dirname(script_path()),"../"..$app.."/core.mix"))
   check(contains($source,"$text_pane.size("),$app.." reads the shared text-pane resolver")
 end
+$app=read_file(path_join(dirname(script_path()),"app.mix"))
+check(not contains($app,"$state.startup.font_px"),"offline startup also uses the shared profile size")
 print("shared text-pane size: one key, common default and legacy isolation PASS")

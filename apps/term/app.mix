@@ -12,7 +12,7 @@ $context_options=$ctx.options ?? {}
 $state.window_title=$context_options.title ?? "Term"
 $state.headless=$app_startup.headless ?? false
 $state.startup=$app_startup.settings ?? {font_px:$pane.size,scrollback:1000,cursor:"underline",TERM:"xterm-256color"}
-$state.font_current=$state.startup.font_px;$state.font_profile=$state.startup.font_px;$state.font_base=$state.startup.font_px
+$state.font_profile=$text_pane.size($state.look.values);$state.font_current=$state.font_profile;$state.font_base=$state.font_profile
 $state.layout=$model.open_tab($model.initial(),$native("create","",{pane_id:1,term:$state.startup.TERM,scrollback:$state.startup.scrollback}),nil)
 $state.identity=$native("identity","",{})
 $actions=require("actions.mix");$controls=require("controls.mix")
