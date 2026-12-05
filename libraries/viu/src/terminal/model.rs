@@ -1386,13 +1386,10 @@ impl Terminal {
                     let mut bg = colour(style.bg);
                     let bold = style.flags.contains(StyleFlags::BOLD);
                     if bold {
-                        fg = embolden(fg, bg);
+                        fg = fg.map(|v| v.saturating_add(40));
                     }
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
-                    }
-                    if !style.flags.contains(StyleFlags::HIDDEN) {
-                        fg = ensure_contrast(fg, bg, MIN_TEXT_CONTRAST);
                     }
                     if selection.is_some_and(|range| {
                         let point = rio_vt::crosswords::pos::Pos::new(
@@ -1709,132 +1706,6 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.shutdown();
-    }
-}
-
-/// Floor on the WCAG contrast ratio between a cell's text and its background
-/// (4.5:1 is the WCAG AA level for body text). Programs written for a dark
-/// terminal emit fixed light colours (xterm-256 153, light greys) that vanish
-/// on a light scheme; the floor keeps them readable in both modes.
-const MIN_TEXT_CONTRAST: f32 = 4.5;
-
-/// WCAG relative luminance of an sRGB colour.
-fn luminance(rgb: [u8; 3]) -> f32 {
-    let lin = |v: u8| {
-        let c = f32::from(v) / 255.0;
-        if c <= 0.040_45 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
-}
-
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-}
-
-/// Black on a light background, white on a dark one: whichever contrasts more.
-fn away_target(bg: [u8; 3]) -> [u8; 3] {
-    if contrast(bg, [0, 0, 0]) >= contrast(bg, [255, 255, 255]) {
-        [0, 0, 0]
-    } else {
-        [255, 255, 255]
-    }
-}
-
-/// Bold is drawn as stronger colour: move the text 40 levels away from the
-/// background (brighter on dark, darker on light). Always brightening made
-/// bold text fainter than plain text on a light scheme.
-fn embolden(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
-    if away_target(bg) == [0, 0, 0] {
-        fg.map(|v| v.saturating_sub(40))
-    } else {
-        fg.map(|v| v.saturating_add(40))
-    }
-}
-
-/// Raise `fg` toward black or white (away from `bg`) by the smallest mix that
-/// reaches `min` contrast; colours that already pass are returned unchanged,
-/// so a scheme's own palette is never altered where it is readable.
-fn ensure_contrast(fg: [u8; 3], bg: [u8; 3], min: f32) -> [u8; 3] {
-    if contrast(fg, bg) >= min {
-        return fg;
-    }
-    let target = away_target(bg);
-    let mix = |t: f32| -> [u8; 3] {
-        let m = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
-        [
-            m(fg[0], target[0]),
-            m(fg[1], target[1]),
-            m(fg[2], target[2]),
-        ]
-    };
-    if contrast(target, bg) < min {
-        return target;
-    }
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..12 {
-        let mid = (lo + hi) / 2.0;
-        if contrast(mix(mid), bg) >= min {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    mix(hi)
-}
-
-#[cfg(test)]
-mod contrast_tests {
-    use super::*;
-
-    const LIGHT_BG: [u8; 3] = [222, 222, 224];
-    const DARK_BG: [u8; 3] = [24, 24, 28];
-
-    #[test]
-    fn bold_darkens_on_light_and_brightens_on_dark() {
-        assert_eq!(embolden([48, 48, 54], LIGHT_BG), [8, 8, 14]);
-        assert_eq!(embolden([200, 200, 200], DARK_BG), [240, 240, 240]);
-    }
-
-    #[test]
-    fn readable_colours_are_untouched() {
-        assert_eq!(
-            ensure_contrast([48, 48, 54], LIGHT_BG, MIN_TEXT_CONTRAST),
-            [48, 48, 54]
-        );
-        assert_eq!(
-            ensure_contrast([175, 215, 255], DARK_BG, MIN_TEXT_CONTRAST),
-            [175, 215, 255]
-        );
-    }
-
-    #[test]
-    fn dark_theme_light_blue_is_raised_on_a_light_surface() {
-        let fixed = ensure_contrast([175, 215, 255], LIGHT_BG, MIN_TEXT_CONTRAST);
-        assert!(contrast(fixed, LIGHT_BG) >= MIN_TEXT_CONTRAST);
-        // Still blue-ish: the mix keeps the hue's channel order.
-        assert!(fixed[2] > fixed[0]);
-        // Smallest move: one level less mix would fail the floor.
-        let one_lighter = fixed.map(|v| v.saturating_add(2));
-        assert!(contrast(one_lighter, LIGHT_BG) < MIN_TEXT_CONTRAST + 0.2);
-    }
-
-    #[test]
-    fn faint_text_on_dark_is_lifted() {
-        let fixed = ensure_contrast([60, 60, 64], DARK_BG, MIN_TEXT_CONTRAST);
-        assert!(contrast(fixed, DARK_BG) >= MIN_TEXT_CONTRAST);
-        assert!(fixed[0] > 60);
-    }
-
-    #[test]
-    fn mid_grey_background_still_reaches_the_floor() {
-        let bg = [119, 119, 119];
-        let fixed = ensure_contrast([119, 119, 119], bg, MIN_TEXT_CONTRAST);
-        assert!(contrast(fixed, bg) >= MIN_TEXT_CONTRAST);
     }
 }
 
@@ -2222,11 +2093,7 @@ mod tests {
         assert!(light.dirty_rows.iter().all(|dirty| *dirty));
         assert_eq!(light.screen.cells[0].fg, [20, 20, 20]);
         assert_eq!(light.screen.cells[0].bg, [250, 250, 250]);
-        // Same ANSI red; only the contrast floor adjusts it on the light surface.
-        assert_eq!(
-            light.screen.cells[1].fg,
-            ensure_contrast(red, [250, 250, 250], MIN_TEXT_CONTRAST)
-        );
+        assert_eq!(light.screen.cells[1].fg, red);
         assert_eq!(light.screen.cells[2].bg, [18, 52, 86]);
         assert_eq!(light.screen.cells[3].fg, [20, 20, 20]);
         assert_ne!(light.screen.cells[3].fg, light.screen.cells[4].fg);
