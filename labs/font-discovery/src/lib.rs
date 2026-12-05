@@ -19,32 +19,99 @@ use unicode_script::{Script, UnicodeScript};
 // Return only structural language/script/region; extension values are not scripts.
 fn language_parts(tag: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
     let p: Vec<_> = tag.split('-').collect();
-    if p.iter().any(|s| s.is_empty() || s.len() > 8 || !s.bytes().all(|c| c.is_ascii_alphanumeric())) { return None; }
-    if matches!(tag, "en-gb-oed" | "i-ami" | "i-bnn" | "i-default" | "i-enochian" | "i-hak" | "i-klingon" | "i-lux" | "i-mingo" | "i-navajo" | "i-pwn" | "i-tao" | "i-tay" | "i-tsu" | "sgn-be-fr" | "sgn-be-nl" | "sgn-ch-de") { return Some((tag,None,None)); }
-    if p[0] == "x" { return (p.len() > 1).then_some(("x",None,None)); }
+    if p.iter()
+        .any(|s| s.is_empty() || s.len() > 8 || !s.bytes().all(|c| c.is_ascii_alphanumeric()))
+    {
+        return None;
+    }
+    if matches!(
+        tag,
+        "en-gb-oed"
+            | "i-ami"
+            | "i-bnn"
+            | "i-default"
+            | "i-enochian"
+            | "i-hak"
+            | "i-klingon"
+            | "i-lux"
+            | "i-mingo"
+            | "i-navajo"
+            | "i-pwn"
+            | "i-tao"
+            | "i-tay"
+            | "i-tsu"
+            | "sgn-be-fr"
+            | "sgn-be-nl"
+            | "sgn-ch-de"
+    ) {
+        return Some((tag, None, None));
+    }
+    if p[0] == "x" {
+        return (p.len() > 1).then_some(("x", None, None));
+    }
     let alpha = |s: &str| s.bytes().all(|c| c.is_ascii_alphabetic());
-    if !(2..=8).contains(&p[0].len()) || !alpha(p[0]) { return None; }
+    if !(2..=8).contains(&p[0].len()) || !alpha(p[0]) {
+        return None;
+    }
     let mut i = 1;
     if p[0].len() <= 3 {
         for _ in 0..3 {
-            if i < p.len() && p[i].len() == 3 && alpha(p[i]) { i += 1; } else { break; }
+            if i < p.len() && p[i].len() == 3 && alpha(p[i]) {
+                i += 1;
+            } else {
+                break;
+            }
         }
     }
-    let script = if i < p.len() && p[i].len() == 4 && alpha(p[i]) { let value=p[i]; i+=1; Some(value) } else { None };
-    let region = if i < p.len() && ((p[i].len() == 2 && alpha(p[i])) || (p[i].len() == 3 && p[i].bytes().all(|c| c.is_ascii_digit()))) { let value=p[i]; i+=1; Some(value) } else { None };
+    let script = if i < p.len() && p[i].len() == 4 && alpha(p[i]) {
+        let value = p[i];
+        i += 1;
+        Some(value)
+    } else {
+        None
+    };
+    let region = if i < p.len()
+        && ((p[i].len() == 2 && alpha(p[i]))
+            || (p[i].len() == 3 && p[i].bytes().all(|c| c.is_ascii_digit())))
+    {
+        let value = p[i];
+        i += 1;
+        Some(value)
+    } else {
+        None
+    };
     let mut variants = BTreeSet::new();
-    while i < p.len() && ((5..=8).contains(&p[i].len()) || (p[i].len() == 4 && p[i].as_bytes()[0].is_ascii_digit())) {
-        if !variants.insert(p[i]) { return None; } i += 1;
+    while i < p.len()
+        && ((5..=8).contains(&p[i].len())
+            || (p[i].len() == 4 && p[i].as_bytes()[0].is_ascii_digit()))
+    {
+        if !variants.insert(p[i]) {
+            return None;
+        }
+        i += 1;
     }
     let mut extensions = BTreeSet::new();
     while i < p.len() && p[i].len() == 1 && p[i] != "x" {
-        if !extensions.insert(p[i]) { return None; }
-        i += 1; let start = i;
-        while i < p.len() && p[i].len() >= 2 { i += 1; }
-        if i == start { return None; }
+        if !extensions.insert(p[i]) {
+            return None;
+        }
+        i += 1;
+        let start = i;
+        while i < p.len() && p[i].len() >= 2 {
+            i += 1;
+        }
+        if i == start {
+            return None;
+        }
     }
-    if i < p.len() && p[i] == "x" { i += 1; if i == p.len() { return None; } i = p.len(); }
-    (i == p.len()).then_some((p[0],script,region))
+    if i < p.len() && p[i] == "x" {
+        i += 1;
+        if i == p.len() {
+            return None;
+        }
+        i = p.len();
+    }
+    (i == p.len()).then_some((p[0], script, region))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +139,7 @@ impl Policy {
             | Script::Hangul
             | Script::Bopomofo => {
                 let lang = self.language.replace('_', "-").to_ascii_lowercase();
-                let (language, script, region) = language_parts(&lang).unwrap_or(("",None,None));
+                let (language, script, region) = language_parts(&lang).unwrap_or(("", None, None));
                 if language == "ja" {
                     &["Noto Sans CJK JP"]
                 } else if language == "ko" {
@@ -329,18 +396,55 @@ mod language_tests {
     #[test]
     fn ruling_language_table_uses_structural_subtags() {
         for (language, expected) in [
-            ("ja_JP", "JP"), ("ko-KR", "KR"), ("zh-MO", "HK"),
-            ("zh-Hant-CN", "TC"), ("zh-Hans-TW", "SC"),
-            ("en-Hant", "SC"), ("zh-u-co-hant", "SC"),
-            ("zh-TW-u-co-hans", "TC"), ("ja-x", "SC"),
-            ("ja-a", "SC"), ("zh-CN-Hant", "SC"),
-            ("ja-1901-1901", "SC"), ("x-hant", "SC"), ("i-klingon", "SC"),
+            ("ja_JP", "JP"),
+            ("ko-KR", "KR"),
+            ("zh-MO", "HK"),
+            ("zh-Hant-CN", "TC"),
+            ("zh-Hans-TW", "SC"),
+            ("en-Hant", "SC"),
+            ("zh-u-co-hant", "SC"),
+            ("zh-TW-u-co-hans", "TC"),
+            ("ja-x", "SC"),
+            ("ja-a", "SC"),
+            ("zh-CN-Hant", "SC"),
+            ("ja-1901-1901", "SC"),
+            ("x-hant", "SC"),
+            ("i-klingon", "SC"),
         ] {
-            let policy=Policy {role:Role::Ui,language:language.into(),primary:"Noto Sans".into(),mono:"Noto Sans Mono".into(),eager:true};
-            assert_eq!(policy.families(Script::Han)[0], format!("Noto Sans CJK {expected}"), "{language}");
+            let policy = Policy {
+                role: Role::Ui,
+                language: language.into(),
+                primary: "Noto Sans".into(),
+                mono: "Noto Sans Mono".into(),
+                eager: true,
+            };
+            assert_eq!(
+                policy.families(Script::Han)[0],
+                format!("Noto Sans CJK {expected}"),
+                "{language}"
+            );
         }
-        for valid in ["en", "zh-cmn-hant-tw", "en-u-ca-gregory-x-example", "x-hant", "i-klingon", "en-gb-oed"] { assert!(language_parts(valid).is_some(), "{valid}"); }
-        for invalid in ["ja-x", "ja-a", "ja-1901-1901", "en-a-abc-a-def", "zh-cn-hant", "ja--jp", "ja-!!"] { assert!(language_parts(invalid).is_none(), "{invalid}"); }
+        for valid in [
+            "en",
+            "zh-cmn-hant-tw",
+            "en-u-ca-gregory-x-example",
+            "x-hant",
+            "i-klingon",
+            "en-gb-oed",
+        ] {
+            assert!(language_parts(valid).is_some(), "{valid}");
+        }
+        for invalid in [
+            "ja-x",
+            "ja-a",
+            "ja-1901-1901",
+            "en-a-abc-a-def",
+            "zh-cn-hant",
+            "ja--jp",
+            "ja-!!",
+        ] {
+            assert!(language_parts(invalid).is_none(), "{invalid}");
+        }
     }
 }
 
@@ -393,13 +497,31 @@ impl FontProvider for Provider {
             script = Script::Han;
         }
         let mut families = if *request.family == FontFamily::Monospace
-            && !matches!(script, Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo | Script::Devanagari | Script::Thai | Script::Arabic)
-        { vec!["Noto Sans Mono"] } else { self.0.policy.families(script).to_vec() };
+            && !matches!(
+                script,
+                Script::Han
+                    | Script::Hiragana
+                    | Script::Katakana
+                    | Script::Hangul
+                    | Script::Bopomofo
+                    | Script::Devanagari
+                    | Script::Thai
+                    | Script::Arabic
+            ) {
+            vec!["Noto Sans Mono"]
+        } else {
+            self.0.policy.families(script).to_vec()
+        };
         // P1 step 3 is fixed even before those faces have been discovered.
         // The colour face must stay after every text candidate.
         families.push("Noto Sans Mono");
         families.extend(self.0.policy.families(Script::Han));
-        families.extend(["Noto Sans Devanagari", "Noto Sans Thai", "Noto Sans Arabic", "Noto Sans"]);
+        families.extend([
+            "Noto Sans Devanagari",
+            "Noto Sans Thai",
+            "Noto Sans Arabic",
+            "Noto Sans",
+        ]);
         families.retain(|family| *family != "Noto Color Emoji");
         families.push("Noto Color Emoji");
         for family in families {
