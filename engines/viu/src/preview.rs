@@ -109,7 +109,7 @@ impl Preview {
 }
 impl eframe::App for Preview {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        viu::appearance::clear_color(visuals, false)
+        viu::appearance::clear_color(visuals.panel_fill, false)
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

@@ -224,7 +224,7 @@ impl Window {
             ui.painter().rect_filled(
                 ui.max_rect(),
                 0.0,
-                crate::appearance::colour(&ctx, "dock").unwrap_or(ui.visuals().panel_fill),
+                crate::appearance::root_surface(&ctx, ui.visuals()),
             );
         }
         if framed {
@@ -445,6 +445,7 @@ enum Pending {
     Internal,
 }
 struct Shell {
+    clear_context: egui::Context,
     app_dir: PathBuf,
     profile: PathBuf,
     topic: String,
@@ -571,7 +572,7 @@ fn caller_key(request: &Request) -> String {
 }
 impl eframe::App for Shell {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        crate::appearance::clear_color(visuals, true)
+        crate::appearance::clear_color(crate::appearance::root_surface(&self.clear_context, visuals), true)
     }
 
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
@@ -938,6 +939,7 @@ pub fn run(
                 })
                 .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
             Ok(Box::new(Shell {
+                clear_context: cc.egui_ctx.clone(),
                 app_dir,
                 profile,
                 topic,
