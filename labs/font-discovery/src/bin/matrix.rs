@@ -35,19 +35,31 @@ fn oracle(cat: &Catalogue, mono: bool, cluster: &str) -> String {
         "ja" | "ja-jp" => "Noto Sans CJK JP",
         "ko" | "ko-kr" => "Noto Sans CJK KR",
         "zh-hant" | "zh-hant-cn" | "zh-tw" => "Noto Sans CJK TC",
-        "zh-hk" | "zh-mo" if cat.faces.iter().any(|f| f.family == "Noto Sans CJK HK") => "Noto Sans CJK HK",
+        "zh-hk" | "zh-mo" if cat.faces.iter().any(|f| f.family == "Noto Sans CJK HK") => {
+            "Noto Sans CJK HK"
+        }
         "zh-hk" | "zh-mo" => "Noto Sans CJK TC",
         _ => "Noto Sans CJK SC",
     };
     chain.push(match script {
-        Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo => han,
+        Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo => {
+            han
+        }
         Script::Devanagari => "Noto Sans Devanagari",
         Script::Thai => "Noto Sans Thai",
         Script::Arabic => "Noto Sans Arabic",
         _ if mono => "Noto Sans Mono",
         _ => "Noto Sans",
     });
-    chain.extend(["Noto Sans Mono", han, "Noto Sans Devanagari", "Noto Sans Thai", "Noto Sans Arabic", "Noto Sans", "Noto Color Emoji"]);
+    chain.extend([
+        "Noto Sans Mono",
+        han,
+        "Noto Sans Devanagari",
+        "Noto Sans Thai",
+        "Noto Sans Arabic",
+        "Noto Sans",
+        "Noto Color Emoji",
+    ]);
     chain
         .into_iter()
         .find(|n| cat.faces.iter().any(|f| f.family == *n && supports(f, c)))
@@ -80,7 +92,10 @@ fn main() {
         .unwrap(),
     );
     if std::env::args().nth(4).as_deref() == Some("without-hk") {
-        Arc::get_mut(&mut cat).unwrap().faces.retain(|f| f.family != "Noto Sans CJK HK");
+        Arc::get_mut(&mut cat)
+            .unwrap()
+            .faces
+            .retain(|f| f.family != "Noto Sans CJK HK");
         println!("fixture_without_hk=true");
     }
     assert!(
