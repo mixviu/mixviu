@@ -23,13 +23,22 @@ native GPU readback. The viewport may be omitted when exactly one is open.
 Fit is the default; double-click toggles 1:1, Ctrl+wheel or +/- zooms, and
 dragging pans. Left/Right and Home/End navigate; Enter or the toolbar button
 toggles fullscreen and Escape leaves it. No function key is bound.
-PNG, JPEG, WebP and GIF use the existing decoders. GIF playback follows file
+PNG, JPEG, WebP, GIF and SVG use the existing decoders. GIF playback follows file
 delays (zero delay uses 100 ms), pauses when unfocused or minimised, and
-refuses more than 256 frames or 64 MiB of decoded pixels. SVG is excluded.
+refuses more than 256 frames or 64 MiB of decoded pixels.
+SVG uses the existing resvg raster-images build, without text/fonts. Its
+retained vector tree is rasterised at device scale again when zoom grows
+more than 25% (or shrinks below half the texture size). The footer notes
+`text not rendered` when the document contains text. Limits: 1 MiB UTF-8
+input, 4,096 elements, depth 128, 8,192 pixels per side and 8,388,608 output
+pixels. DTDs, external href/URLs, CSS escapes/imports, use/filter/marker,
+script and foreignObject are refused. Only embedded raster data images and
+local fragment references are allowed; nested SVG data images are omitted.
+The same bounded renderer supplies Dopus previews.
 
 Opening a supported image from a lister or its preview button calls this
 provider. `mix apps/viewer/viewer.mix [--fullscreen] FILE|FOLDER` is a thin
-Bus client; `mixviu.viewer.desktop` keeps the PNG/JPEG/WebP/GIF open-with
+Bus client; `mixviu.viewer.desktop` keeps the PNG/JPEG/WebP/GIF/SVG open-with
 registration. If the provider is absent, the launcher reports an error.
 It does not start another image implementation.
 
