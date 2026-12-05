@@ -843,7 +843,7 @@ fn conflict_choices_reinsert_retained_text_or_dismiss_without_changing_it() {
 }
 
 #[test]
-fn bus_mail_header_edits_arm_session_persistence_and_keep_header_undo() {
+fn bus_mail_header_edits_save_session_and_keep_header_undo() {
     let mut app = App::new();
     let headers = json!({"from":"","to":"recipient@example.org","cc":"","bcc":"","reply_to":"","subject":"Before","in_reply_to":null,"references":[],"attachments":[]});
     app.runtime.event("test.mail".into(),json!({"path":"/tmp/message.md","disk":"---\nmail-subject: Before\n---\nBody","headers":headers,"saved_headers":headers,"body_hash":"same","saved_body_hash":"same","hash_gen":1,"saving":false,"sending":false,"parked":false,"notice":null,"undo":[],"redo":[]})).unwrap();
@@ -861,7 +861,7 @@ fn bus_mail_header_edits_arm_session_persistence_and_keep_header_undo() {
         0
     );
     let (_, state) = app.answered("ced.specimen", json!({}));
-    assert_eq!(state["session_dirty"], true);
+    assert_eq!(state["session_dirty"], false);
     assert_eq!(
         state["session_seen"]["tabs"][0]["mail"]["headers"]["subject"],
         "After"

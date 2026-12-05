@@ -130,7 +130,6 @@ on viu.job.completed
         end
       end
       if $job.kind=="reattach" then $state.reattach_wait[$job.payload.document]=true;viu_timer($job.payload.document..":reattach",30000,{kind:"reattach",document:$job.payload.document}) end
-      if $job.kind=="session-save" then $state.session_dirty=true;$state.exit_after_save=false end
     end
     $state=$ced_core.pump($state);$ced_core.publish_ced($state)
     if $state.exit_after_save and not any(concat($state.queue,values($state.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then $state.window_close=true;$ced_core.publish_ced($state) end
@@ -181,7 +180,6 @@ on viu.timer
       end
     end
   elif $t.kind=="lex" then $state=$ced_core.queue_job($state,"lex",{document:$t.document})
-  elif $t.kind=="session-save" then $state=$ced_session.save_session($state)
   elif $t.kind=="reattach" then
     $state.reattach_wait=delete($state.reattach_wait,$t.document)
     for $tab in $state.tabs if $tab.document==$t.document then $state=$ced_session.request_reattach($state,$tab) end end

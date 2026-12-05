@@ -108,7 +108,9 @@ fn mail_completed($s,$job,$reply)
       else
         $m.saving=false;$m.sending=false;$m.parked=false
         $m.notice=if $reply.rc==0 then $body.message ?? "Saved" else $body.message end
-        if $job.payload.call!=nil then
+        if $job.payload.call!=nil and $reply.rc==0 and $job.payload.close_after then
+          $s.waits[$job.payload.call]=merge($s.waits[$job.payload.call],{kind:"close",tab:to_number($key)})
+        elif $job.payload.call!=nil then
           $s=$ced_bus.finish_call($s,$job.payload.call,$reply.rc,if $reply.rc==0 then {id:$job.payload.action,ok:true,result:{message:$m.notice}} else $body end)
         end
         if $reply.rc==0 and $job.payload.close_after then $s=$ced_core.queue_job($s,"close",{document:$key,buffer:viu_document("state",$key,{}).buffer,force:true}) end
