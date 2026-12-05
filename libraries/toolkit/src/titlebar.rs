@@ -956,7 +956,10 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
     }
     let size = chrome.metrics.caption_glyph;
     let b = Rect::from_center_size(rect.center(), vec2(size, size));
-    let line = Stroke::new(Chrome::of(ui.ctx()).style.hairline_width as f32, glyph);
+    let line = Stroke::new(
+        icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32),
+        glyph,
+    );
     match caption {
         Caption::Minimize => {
             painter.line_segment([b.left_center(), b.right_center()], line);
@@ -1004,6 +1007,51 @@ fn caption_button(ui: &mut Ui, rect: Rect, caption: Caption, chrome: &Chrome) {
             Caption::Close => ViewportCommand::Close,
         };
         ui.ctx().send_viewport_cmd(command);
+    }
+}
+
+#[cfg(test)]
+mod caption_stroke_tests {
+    #[test]
+    fn settings_repaint_caption_pixels_in_every_style() {
+        use egui_kittest::Harness;
+        for style in std::iter::once(None).chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned()))) {
+            for maximized in [false, true] {
+                let mut appearance = settings::model::Appearance::default();
+                appearance.style = style.clone();
+                let mut h = Harness::builder()
+                    .with_size(egui::vec2(180.0, 40.0))
+                    .with_pixels_per_point(2.5)
+                    .wgpu()
+                    .build_ui_state(move |ui, appearance| {
+                        let theme = crate::session_look::theme(appearance).unwrap();
+                        crate::install(ui.ctx(), &theme);
+                        let chrome = crate::chrome::Chrome::of(ui.ctx());
+                        if appearance.icon_stroke.is_none() {
+                            assert_eq!(crate::icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32), chrome.style.hairline_width as f32);
+                        }
+                        let captions = [super::Caption::Minimize, super::Caption::Maximize, super::Caption::Close];
+                        for (i, caption) in captions.into_iter().enumerate() {
+                            super::caption_button(ui, egui::Rect::from_min_size(egui::pos2(i as f32 * 60.0, 0.0), egui::vec2(60.0, 40.0)), caption, &chrome);
+                        }
+                    }, appearance);
+                h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap().maximized = Some(maximized);
+                h.run();
+                let baseline = h.render().unwrap();
+                h.state_mut().icon_stroke = Some(1.5);
+                h.run();
+                assert_eq!(baseline, h.render().unwrap(), "{style:?}");
+                h.state_mut().icon_stroke = Some(2.5);
+                h.run();
+                let heavy = h.render().unwrap();
+                for i in 0..3 {
+                    assert_ne!(image::imageops::crop_imm(&baseline, i * 150, 0, 150, 100).to_image(), image::imageops::crop_imm(&heavy, i * 150, 0, 150, 100).to_image(), "{style:?} caption {i}");
+                }
+                h.state_mut().icon_stroke = None;
+                h.run();
+                assert_eq!(baseline, h.render().unwrap());
+            }
+        }
     }
 }
 

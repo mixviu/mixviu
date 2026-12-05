@@ -681,7 +681,10 @@ pub fn caption_controls(
             rect.center(),
             vec2(metrics.caption_glyph, metrics.caption_glyph),
         );
-        let line = egui::Stroke::new(chrome.style.hairline_width as f32, glyph);
+        let line = egui::Stroke::new(
+            toolkit::icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32),
+            glyph,
+        );
         match name {
             "minimize" => {
                 painter.line_segment([b.left_center(), b.right_center()], line);

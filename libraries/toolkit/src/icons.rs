@@ -67,6 +67,12 @@ pub fn stroke_of(ctx: &egui::Context) -> f32 {
         .unwrap_or(DEFAULT_STROKE)
 }
 
+/// Procedural captions retain their authored baseline width, and follow the
+/// same session stroke as SVG icons. They paint each frame without a cache.
+pub fn caption_stroke(ctx: &egui::Context, baseline: f32) -> f32 {
+    baseline * (stroke_of(ctx) / DEFAULT_STROKE)
+}
+
 /// `icon`'s SVG source with its stroke at `stroke` and coloured `style.icon_mask`.
 pub fn source(icon: Icon, stroke: f32) -> String {
     icons::render(icon, stroke, icons::Paint::Mask)
