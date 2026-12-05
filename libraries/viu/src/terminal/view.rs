@@ -25,11 +25,26 @@ struct Surface {
     search: Option<super::view_search::Search>,
 }
 
-fn paint_launch_notice(ui: &Ui, terminal: &super::Terminal, now: Instant, inner: Rect, size: f32, ink: Color32, background: Color32) {
+fn paint_launch_notice(
+    ui: &Ui,
+    terminal: &super::Terminal,
+    now: Instant,
+    inner: Rect,
+    size: f32,
+    ink: Color32,
+    background: Color32,
+) {
     if let Some(label) = terminal.launch_label(now) {
         let painter = ui.painter().with_clip_rect(inner);
         let galley = painter.layout_no_wrap(label.into(), egui::FontId::monospace(size), ink);
-        let origin = if terminal.launching() { inner.left_top() } else { egui::pos2((inner.right() - galley.size().x).max(inner.left()), inner.top()) };
+        let origin = if terminal.launching() {
+            inner.left_top()
+        } else {
+            egui::pos2(
+                (inner.right() - galley.size().x).max(inner.left()),
+                inner.top(),
+            )
+        };
         let notice = Rect::from_min_size(origin, galley.size());
         painter.rect_filled(notice, 0.0, background);
         painter.galley(notice.min, galley, ink);
@@ -115,10 +130,34 @@ mod tests {
         terminal.launch_created = Some(start);
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx, 400, 600);
-        for (elapsed, fallback, expected) in [(299, false, None), (300, false, Some("Attaching Bus session…")), (60000, true, Some("no Bus session"))] {
-            if fallback { terminal.failed_launch(); terminal.launch_notice = Some("mint floor".into()); }
-            let output = ctx.run_ui(Default::default(), |ui| paint_launch_notice(ui, &terminal, start + std::time::Duration::from_millis(elapsed), ui.max_rect(), 14.0, Color32::WHITE, Color32::BLACK));
-            let text: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape { egui::Shape::Text(text) => Some(text.galley.job.text.as_str()), _ => None }).collect();
+        for (elapsed, fallback, expected) in [
+            (299, false, None),
+            (300, false, Some("Attaching Bus session…")),
+            (60000, true, Some("no Bus session")),
+        ] {
+            if fallback {
+                terminal.failed_launch();
+                terminal.launch_notice = Some("mint floor".into());
+            }
+            let output = ctx.run_ui(Default::default(), |ui| {
+                paint_launch_notice(
+                    ui,
+                    &terminal,
+                    start + std::time::Duration::from_millis(elapsed),
+                    ui.max_rect(),
+                    14.0,
+                    Color32::WHITE,
+                    Color32::BLACK,
+                )
+            });
+            let text: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+                    _ => None,
+                })
+                .collect();
             assert_eq!(text, expected.into_iter().collect::<Vec<_>>());
             output.drop_without_applying_deltas();
         }
@@ -1553,7 +1592,15 @@ impl Views {
         ui.painter()
             .with_clip_rect(inner)
             .add(surface.pane.callback(grid, surface.raster.clone()));
-        paint_launch_notice(ui, &terminal, Instant::now(), inner, size, body.text, body.background);
+        paint_launch_notice(
+            ui,
+            &terminal,
+            Instant::now(),
+            inner,
+            size,
+            body.text,
+            body.background,
+        );
         if terminal.input_bell(Instant::now()) {
             ui.painter().rect_stroke(
                 inner,

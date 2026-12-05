@@ -902,7 +902,11 @@ impl Actor {
         if self.pool_key.is_none() {
             if self.children.len() >= 128 {
                 self.provisioned = None;
-                self.shared.lock().unwrap().unavailable.insert(id, "revocation backlog full".into());
+                self.shared
+                    .lock()
+                    .unwrap()
+                    .unavailable
+                    .insert(id, "revocation backlog full".into());
                 self.diagnostic(None, "revocation backlog full; opening panes unbound");
                 return;
             }
@@ -912,7 +916,11 @@ impl Actor {
                 Ok(key) => key,
                 Err(error) => {
                     self.provisioned = None;
-                    self.shared.lock().unwrap().unavailable.insert(id, format!("launch key unavailable: {error}"));
+                    self.shared
+                        .lock()
+                        .unwrap()
+                        .unavailable
+                        .insert(id, format!("launch key unavailable: {error}"));
                     self.diagnostic(None, format!("launch key unavailable: {error}"));
                     return;
                 }

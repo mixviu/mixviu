@@ -52,15 +52,29 @@ fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_
     let home = tempfile::tempdir().unwrap();
     let mut terminal = Terminal::empty(80, 24, 100);
     terminal.hold_launch();
-    terminal.listener.key(Key::Char('a'), Instant::now()).unwrap();
+    terminal
+        .listener
+        .key(Key::Char('a'), Instant::now())
+        .unwrap();
     terminal.paste("bc\n").unwrap();
     terminal.resize(90, 30, 0, 0);
     terminal.resize(100, 40, 0, 0);
-    terminal.launch_with(
-        crate::terminal::config::Settings { config: Default::default(), term: "xterm-256color".into() },
-        None, 1,
-        LaunchSettings { program: "/usr/bin/cat", home: None, cwd: Some(home.path().to_string_lossy().into_owned()), environment: Vec::new() },
-    ).unwrap();
+    terminal
+        .launch_with(
+            crate::terminal::config::Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+            LaunchSettings {
+                program: "/usr/bin/cat",
+                home: None,
+                cwd: Some(home.path().to_string_lossy().into_owned()),
+                environment: Vec::new(),
+            },
+        )
+        .unwrap();
     terminal.paste("later\n").unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -75,7 +89,16 @@ fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_
     assert_eq!(terminal.stats.lock().unwrap().input_written, 10);
     let writes = terminal.listener.writes.lock().unwrap();
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
-    assert_eq!(unsafe { libc::ioctl(writes.pty.as_ref().unwrap().as_raw_fd(), libc::TIOCGWINSZ, &mut size) }, 0);
+    assert_eq!(
+        unsafe {
+            libc::ioctl(
+                writes.pty.as_ref().unwrap().as_raw_fd(),
+                libc::TIOCGWINSZ,
+                &mut size,
+            )
+        },
+        0
+    );
     assert_eq!((size.ws_col, size.ws_row), (100, 40));
     drop(writes);
     terminal.shutdown();

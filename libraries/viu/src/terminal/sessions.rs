@@ -1046,9 +1046,17 @@ mod tests {
         let three = std::env::var(CHILD).unwrap() == "three";
         if three {
             for id in 2..=3 {
-                let created = sessions.call("create", "", json!({"pane_id":id,"cwd":home.path()})).unwrap();
+                let created = sessions
+                    .call("create", "", json!({"pane_id":id,"cwd":home.path()}))
+                    .unwrap();
                 assert_eq!(created["binding"], "pending");
-                sessions.call("paste", created["handle"].as_str().unwrap(), json!({"text":"print(\"QUEUED_\" .. \"INPUT\")\n"})).unwrap();
+                sessions
+                    .call(
+                        "paste",
+                        created["handle"].as_str().unwrap(),
+                        json!({"text":"print(\"QUEUED_\" .. \"INPUT\")\n"}),
+                    )
+                    .unwrap();
             }
         }
         let native = sessions.native_handle().unwrap();
@@ -1075,13 +1083,23 @@ mod tests {
             let start = std::time::Instant::now();
             for id in 1..=3 {
                 loop {
-                    let attached = native.pane_generation(id).and_then(|generation| native.child_binding(id, generation));
-                    let screen = sessions.call("snapshot", &format!("vt-{id}"), json!({})).unwrap();
-                    if attached.is_some() && (id == 1 || screen.as_str().unwrap().contains("QUEUED_INPUT")) {
+                    let attached = native
+                        .pane_generation(id)
+                        .and_then(|generation| native.child_binding(id, generation));
+                    let screen = sessions
+                        .call("snapshot", &format!("vt-{id}"), json!({}))
+                        .unwrap();
+                    if attached.is_some()
+                        && (id == 1 || screen.as_str().unwrap().contains("QUEUED_INPUT"))
+                    {
                         eprintln!("pane {id} Attached in {:?}", start.elapsed());
                         break;
                     }
-                    assert!(start.elapsed() < std::time::Duration::from_secs(5), "three-pane enrolment: {}", native.status());
+                    assert!(
+                        start.elapsed() < std::time::Duration::from_secs(5),
+                        "three-pane enrolment: {}",
+                        native.status()
+                    );
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             }
