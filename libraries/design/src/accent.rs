@@ -45,7 +45,7 @@ impl<'de> serde::Deserialize<'de> for SrgbColour {
 }
 
 impl SrgbColour {
-    pub(crate) fn from_linear(colour: LinearRgba) -> Self {
+    pub fn from_linear(colour: LinearRgba) -> Self {
         let [red, green, blue, alpha] = colour.to_srgba8().map(|c| f64::from(c) / 255.0);
         Self {
             red,
@@ -56,7 +56,7 @@ impl SrgbColour {
     }
 
     /// This colour in linear light, alpha unchanged.
-    pub(crate) fn to_linear(self) -> LinearRgba {
+    pub fn to_linear(self) -> LinearRgba {
         let decode = |c: f64| crate::colour_model::srgb_to_linear(c.clamp(0.0, 1.0));
         LinearRgba {
             red: decode(self.red),
