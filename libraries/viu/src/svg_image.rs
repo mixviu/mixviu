@@ -96,6 +96,7 @@ impl Svg {
 }
 fn check(size: [u32; 2]) -> Result<(), String> {
     crate::raster_decode::check_dimensions(size[0], size[1])?;
+    if size[0]>8192 || size[1]>8192 {return Err("SVG output side limit exceeded".into());}
     if u64::from(size[0])*u64::from(size[1]) > MAX_PIXELS { return Err("SVG output pixel limit exceeded".into()); }
     Ok(())
 }
