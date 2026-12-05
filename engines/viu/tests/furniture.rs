@@ -42,7 +42,8 @@ async fn furniture_theme_captures() {
         let mut requests = settings.incoming().unwrap();
         let mut desktop = settings::Desktop::default();
         desktop.appearance.mode = mode.into();
-        let values = settings::migrate::migrate(&desktop).unwrap().values;
+        let mut values = settings::migrate::migrate(&desktop).unwrap().values;
+        values.insert("shell.panels.right.enabled".into(), json!(false));
         let effective =
             settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
         let snapshot = settings::Snapshot {
@@ -141,7 +142,7 @@ async fn furniture_theme_captures() {
                 )
                 .await
                 .unwrap();
-            client
+            if name != "panel" { client
                 .call(
                     "shell",
                     "shell.panel.pin",
@@ -149,6 +150,7 @@ async fn furniture_theme_captures() {
                 )
                 .await
                 .unwrap();
+            }
             tokio::time::sleep(Duration::from_secs(2)).await;
             let path = format!("/tmp/furniture-theme-{mode}-{name}.png");
             let reply = client.call("comp-headless", "comp.capture.frame", json!({"output":"headless-0","path":path,"format":"png","cursor":false,"region":{"x":0,"y":0,"width":1280,"height":720}})).await.unwrap();
