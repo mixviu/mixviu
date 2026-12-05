@@ -1090,8 +1090,17 @@ mod panel_mode_tests {
                 mode,
                 ..Default::default()
             });
-            for role in ["panel.background", "panel.selected", "panel.selected-hover", "panel.hover", "panel.selected-foreground"] {
-                println!("ADWAITA {mode:?} {role} {:?}", scene_colour(&adwaita, role).unwrap());
+            for role in [
+                "panel.background",
+                "panel.selected",
+                "panel.selected-hover",
+                "panel.hover",
+                "panel.selected-foreground",
+            ] {
+                println!(
+                    "ADWAITA {mode:?} {role} {:?}",
+                    scene_colour(&adwaita, role).unwrap()
+                );
             }
             for role in [
                 "panel.selected",
@@ -1151,7 +1160,8 @@ mod panel_mode_tests {
                 assert!(
                     contrast(bg, selected) >= 1.2,
                     "selected stands out {scheme:?} {mode:?}: {} bg={bg:?} selected={selected:?} accent={:?}",
-                    contrast(bg, selected), theme.accent()
+                    contrast(bg, selected),
+                    theme.accent()
                 );
                 let selected_hover = scene_colour(&theme, "panel.selected-hover").unwrap();
                 assert!(

@@ -14,7 +14,9 @@ print("PANEL_FMT_DIFF_BEGIN")
 print(run_argv_must(["git", "diff"]))
 print("PANEL_FMT_DIFF_END")
 print(run_argv_must(["git", "checkout", "-q", "--", "."]))
-check_command(["cargo", "build", "-p", "mix", "-p", "mixd", "-p", "viu"], {timeout:1800})
+-- The shell and service engines deliberately prohibit feature unification.
+check_command(["cargo", "build", "-p", "mix"], {timeout:1800})
+check_command(["cargo", "build", "-p", "mixd", "-p", "viu"], {timeout:1800})
 -- Dispatch the broker personality through its argv[0] name.
 check_command(["ln", "-sf", "mixd", "target/debug/noded"])
 $mix = realpath("target/debug/mix")
