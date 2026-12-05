@@ -1107,11 +1107,10 @@ impl Terminal {
             validate_cwd(cwd)?;
         }
         let explicit_cwd = cwd.is_some();
+        #[cfg(not(test))]
         let program = ::paths::bin("mix");
         #[cfg(test)]
-        let program = std::env::var_os("MIX_TEST_MIX_EXE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or(program);
+        let program = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
         self.launch_with(
             settings,
             native,

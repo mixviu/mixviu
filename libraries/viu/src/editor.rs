@@ -24,6 +24,16 @@ pub struct Editors {
 
 struct Theme<'a>(&'a Ui);
 impl editor::palette::Theme for Theme<'_> {
+    fn surface_pair(&self) -> (Color32, Color32) {
+        if let (Some(bg), Some(fg)) = (
+            crate::appearance::colour(self.0.ctx(), "surface.background"),
+            crate::appearance::colour(self.0.ctx(), "surface.foreground"),
+        ) {
+            return (bg, fg);
+        }
+        let theme = crate::appearance::session_theme(self.0.ctx());
+        editor::palette::Theme::surface_pair(&theme)
+    }
     fn editor_colour(&self, role: &str) -> Color32 {
         crate::appearance::colour(self.0.ctx(), role).unwrap_or_else(|| {
             let v = self.0.visuals();

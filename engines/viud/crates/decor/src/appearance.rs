@@ -98,6 +98,8 @@ fn theme_of(snapshot: &Snapshot, profile: &Profile) -> Result<Theme, Diagnostic>
         style,
         ..DesignContext::default()
     };
+    let context = theme::session_context::colours(context, &profile.appearance)
+        .ok_or_else(|| unsupported("appearance", "Invalid session colours"))?;
     let theme = match &profile.appearance.source {
         Some(source) => {
             Theme::from_source_in("settings:desktop", source, context).map_err(|error| {
@@ -187,12 +189,7 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             chrome.deco.metrics.corner_radius =
                 design::geometry::round(theme.style(), roundness).radius_lg as f32;
             chrome.clip_floating = profile.window.clip_floating;
-            chrome.action_stroke = snapshot
-                .effective
-                .get(CONTEXT)
-                .and_then(|e| e.icon_stroke)
-                .map(|stroke| stroke as f32)
-                .unwrap_or_else(|| stroke_width(&theme));
+            chrome.action_stroke = theme::icons::stroke_width(&theme);
             chrome
         })
         .collect();
@@ -214,8 +211,7 @@ impl Look {
             .clone()
     }
 
-    /// The scene palette: the theme's, with an edge page on the secondary
-    /// pair (Quoin's PANEL token); a dialog keeps the base pair.
+    /// The scene palette with the shared scheme surface for pages and dialogs.
     pub fn palette(&self, dialog: bool) -> Palette {
         page(&self.theme, dialog)
     }
@@ -227,18 +223,11 @@ pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
     if !dialog {
         palette.base = palette.secondary;
     }
+    let (_, background, foreground) =
+        design::surface::shared(&theme.dictionary().colours, theme.mode());
+    palette.base.surface = crate::theme::srgba(background);
+    palette.base.foreground = crate::theme::srgba(foreground);
     palette
-}
-
-fn stroke_width(theme: &Theme) -> f32 {
-    theme.overlay().stroke.unwrap_or_else(|| {
-        theme
-            .dictionary()
-            .metrics
-            .get("icon.stroke_width")
-            .filter(|metric| metric.kind == design::ResolvedMetricKind::Px && metric.value > 0.0)
-            .map_or(theme::icons::DEFAULT_STROKE, |metric| metric.value as f32)
-    })
 }
 
 #[cfg(test)]
@@ -272,6 +261,32 @@ mod tests {
         let look = build(&snapshot).unwrap();
         assert_eq!(look.theme.mode(), Mode::Light);
         assert_eq!(look.text_scale, 1.5);
+        assert_eq!(
+            look.theme.accent(),
+            Theme::for_context(look.theme.context().clone()).accent()
+        );
+        let design_accent = look.theme.accent().map(|a| a.to_hex());
+        for accent in ["#e04080", "#40b080", "auto"] {
+            if accent == "auto" {
+                snapshot.values.remove("appearance.accent");
+            } else {
+                snapshot
+                    .values
+                    .insert("appearance.accent".into(), accent.into());
+            }
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let updated = build(&snapshot).unwrap();
+            let expected = if accent == "auto" {
+                design_accent.clone()
+            } else {
+                Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
+            };
+            assert_eq!(updated.theme.accent().map(|a| a.to_hex()), expected);
+        }
         for style in ChromeStyle::ALL {
             let chrome = look.chrome(style);
             assert_eq!(chrome.deco.style, style);
