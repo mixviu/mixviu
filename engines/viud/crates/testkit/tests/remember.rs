@@ -54,6 +54,17 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
     // Normal session activity never invokes persistence or publishes a snapshot.
     surfaces[0].1.set_title("final title".into());
     h.roundtrip();
+    let handle = h.handle_of(&surfaces[0].0);
+    let id = h.record(&handle).unwrap().id();
+    let window = world::comp::window_for_handle(&h.wire.inner.comp,
+        [&h.wire.inner.space, &h.wire.inner.other_space], &handle).unwrap();
+    h.wire.inner.comp.registry.set_workspace(id, 3).unwrap();
+    h.wire.inner.comp.set_placement(id, &window, world::comp::Placement::Maximized { output: "headless-0".into() });
+    let final_state = policy_host::remember::capture_windows(&h.wire.inner.comp,
+        vec![&h.wire.inner.space, &h.wire.inner.other_space], &[], |_| false);
+    assert_eq!(final_state["multi"][0]["title"], "final title");
+    assert_eq!(final_state["multi"][0]["workspace"], 3);
+    assert_eq!(final_state["multi"][0]["placement"], "maximized");
     assert_eq!(std::fs::read(&path).unwrap(), before);
     drop(h); // A lost/killed host cannot overwrite the prior snapshot.
     let _next = Harness::new();

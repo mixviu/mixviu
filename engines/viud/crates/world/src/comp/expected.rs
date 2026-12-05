@@ -31,14 +31,14 @@ impl Pending {
         let exact = self
             .0
             .iter()
-            .position(|(_, s)| pid.is_some() && s.pid == pid);
+            .position(|(_, s)| pid.is_some() && s.pid == pid && s.ordinal.unwrap_or(1) == 1);
         let index = exact.or_else(|| {
             self.0.iter().position(|(_, s)| {
                 app_id.is_some() && s.app_id.as_deref() == app_id && s.ordinal.unwrap_or(1) == 1
             })
         });
         for (_, s) in &mut self.0 {
-            if app_id.is_some() && s.app_id.as_deref() == app_id {
+            if (app_id.is_some() && s.app_id.as_deref() == app_id) || (pid.is_some() && s.pid == pid) {
                 s.ordinal = s.ordinal.map(|n| n.saturating_sub(1));
             }
         }
