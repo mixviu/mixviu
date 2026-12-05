@@ -4,7 +4,7 @@
 //!
 //! Surfaces and text come from the toolkit's chrome roles, the same ones
 //! every chrome component draws with, so the editor sits in any scheme the
-//! way a text field does: the `field` surface, `text`, `text_dim` and
+//! way a text pane does: the shared surface and ink, `text_dim` and
 //! `text_faint`, the `hover` row and the scheme's selection.
 //!
 //! Syntax aliases design::roles text hues, shared with ANSI defaults.
@@ -130,7 +130,7 @@ impl Palette {
             gutter_text: legible(get("text_faint"), text, background),
             current_line: background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
             selection: selection(get("selection"), get("accent")),
-            caret: get("text"),
+            caret: text,
             separator: get("separator"),
             human_other: get("accent"),
             agent: get("warning"),
@@ -278,7 +278,7 @@ mod tests {
                     }
                 }
                 let p = Palette::from_theme(&TestTheme(theme));
-                println!("TEXT_HUES {}", serde_json::json!({"scheme": scheme.name(), "mode":mode.name(), "ansi":p.ansi, "surface":[p.background.r(),p.background.g(),p.background.b()], "ink":[p.text.r(),p.text.g(),p.text.b()]}));
+                println!("TEXT_HUES {}", serde_json::json!({"scheme": scheme.name(), "mode":mode.name(), "ansi":p.ansi, "keyword":[p.hl(HlClass::Keyword).r(),p.hl(HlClass::Keyword).g(),p.hl(HlClass::Keyword).b()], "surface":[p.background.r(),p.background.g(),p.background.b()], "ink":[p.text.r(),p.text.g(),p.text.b()]}));
                 for (class, slot) in [(HlClass::Deleted,1), (HlClass::String,2), (HlClass::Number,3), (HlClass::Function,4), (HlClass::Constant,5), (HlClass::Type,6)] {
                     let c = p.hl(class);
                     assert_eq!([c.r(),c.g(),c.b()], p.ansi[slot]);

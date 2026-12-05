@@ -1162,6 +1162,7 @@ impl Terminal {
         self.damage.lock().unwrap().try_recv().is_ok()
     }
     /// Render defaults follow the embedding widget; SGR/OSC colours retain precedence.
+    #[cfg(test)]
     pub(crate) fn set_default_colours(&self, foreground: [u8; 3], background: [u8; 3]) {
         *self.default_colours.lock().unwrap() = Some((foreground, background, None));
     }
@@ -2130,6 +2131,7 @@ mod tests {
                 let baseline = terminal.screen(false);
                 *terminal.default_colours.lock().unwrap() = Some((rgb("palette.foreground.default"), rgb("palette.background.1"), Some(slots)));
                 let themed = terminal.screen(false);
+                assert_eq!(themed.cursor_colour, rgb("palette.foreground.default"));
                 assert_eq!(themed.cells[0].fg, [18,52,86]);
                 assert_eq!(themed.cells[1].fg, [18,52,86]);
                 assert_eq!(themed.cells[2].fg, [18,52,86]);
