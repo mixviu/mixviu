@@ -66,7 +66,7 @@ on viu.frame.close
   $state=$ced_core.refresh_tabs($state)
   if any($state.tabs,fn($t)=$state.mail[$t.document]!=nil and ($t.dirty or $state.mail[$t.document].saving or $state.mail[$t.document].sending)) then raise("DRAFT","Save or confirm discard of mail changes before quitting") end
   $state.exit_after_save=true;$state=$ced_core.pump($ced_session.save_session($ced_session.session_changed($state)))
-  if not any(concat($state.queue,values($state.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then $state.window_close=true end
+  if $state.exit_after_save and not $state.session_dirty and not any(concat($state.queue,values($state.running)),fn($j)=contains(["session-save","action-publish"],$j.kind)) then $state.window_close=true end
   $ced_core.publish_ced($state);reply(0,"{}")
 end
 on viu.job.completed
