@@ -4,6 +4,35 @@ Run the Mix file manager with `viu run apps/dopus [LEFT [RIGHT]]`. It uses the n
 
 The generic executable also hosts the reusable file chooser: `viu run apps/dopus --choose-service PROFILE_DIR --service files`. Application behaviour and composition remain in `chooser.mix`, `chooser-engine.mix` and `chooser.scene.mix`; Viu owns native viewports, bounded runtime delivery, captures and reply fences.
 
+That same running `files` provider opens image windows on demand. Send
+`files.view {path:"/absolute/image.png", fullscreen:false}` or
+`files.view {paths:["/absolute/a.png","/absolute/b.gif"], index:1}`;
+the reply contains a `viewport` to address subsequent calls. A single path
+discovers adjacent images in its folder; a supplied list keeps its order.
+There are at most eight viewer windows, each composed and controlled by the
+Mix bundle in `viewer/` using Viu's shared retained raster/image primitive.
+
+Use `files.view.actions {viewport}` and
+`files.view.execute {viewport, id:"fit", params:{}}` for `open`, `next`,
+`prev`, `first`, `last`, `fit`, `actual`, `zoom` (`params.factor`),
+`fullscreen` and `state`. `files.view.state {viewport}` reports readiness,
+image metadata, navigation and errors; `files.view.close {viewport}` closes
+only that window. `files.view.capture {viewport, name:"image.png"}` uses the
+native GPU readback. The viewport may be omitted when exactly one is open.
+
+Fit is the default; double-click toggles 1:1, Ctrl+wheel or +/- zooms, and
+dragging pans. Left/Right and Home/End navigate; Enter or the toolbar button
+toggles fullscreen and Escape leaves it. No function key is bound.
+PNG, JPEG, WebP and GIF use the existing decoders. GIF playback follows file
+delays (zero delay uses 100 ms), pauses when unfocused or minimised, and
+refuses more than 256 frames or 64 MiB of decoded pixels. SVG is excluded.
+
+Opening a supported image from a lister or its preview button calls this
+provider. `mix apps/viewer/viewer.mix [--fullscreen] FILE|FOLDER` is a thin
+Bus client; `mixviu.viewer.desktop` keeps the PNG/JPEG/WebP/GIF open-with
+registration. If the provider is absent, the launcher reports an error.
+It does not start another image implementation.
+
 `core.mix`, `operations.mix`, `reducer.mix`, `presentation.mix` and `app.mix` own file-manager policy. The app uses the shared gold frame, navigation rail, virtual tree tables, dialogs, metadata and preview facilities. Intra-app traffic stays in process; live settings use the native authority.
 
 The former `viu-dopus` executable and Rust comparator are retired. Their source remains in git history; clean pinned MixOS gold is the oracle. Mix chooser and raw-name contract tests now live with Viu.
