@@ -5,10 +5,22 @@ if not $build.ok then exit($build.exit_code) end
 $meta = json_parse(run_argv_must(["cargo", "metadata", "--no-deps", "--format-version", "1"]))
 $release = $meta.target_directory .. "/release/"
 for each $probe in ["atlas", "memory"]
+ for each $trial in [1, 2, 3, 4, 5]
+  print("trial=" .. to_string($trial) .. " probe=" .. $probe)
   $r = run_argv(["env", "XDG_DATA_HOME=/var/tmp/font-lab-route-a", $release .. $probe], {timeout: 600})
   print($r.stdout)
   print($r.stderr)
   if not $r.ok then exit($r.exit_code) end
+ end
+end
+for each $variant in ["eager", "lazy"]
+ for each $trial in [1, 2, 3, 4, 5]
+  print("trial=" .. to_string($trial) .. " probe=font-discovery-lab variant=" .. $variant)
+  $r = run_argv(["env", "XDG_DATA_HOME=/var/tmp/font-lab-route-a", $release .. "font-discovery-lab", "ja", "Noto Sans", $variant], {timeout: 600})
+  print($r.stdout)
+  print($r.stderr)
+  if not $r.ok then exit($r.exit_code) end
+ end
 end
 $bin = $meta.target_directory .. "/release/matrix"
 for each $variant in ["eager", "lazy"]
