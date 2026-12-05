@@ -18,8 +18,8 @@ pub struct Pending(Vec<(Instant, ExpectPlacement)>);
 impl Pending {
     pub fn admit(&mut self, spec: ExpectPlacement) -> ControlReply {
         self.0.retain(|(until, _)| *until > Instant::now());
-        if self.0.len() >= 32 {
-            return ControlReply::refused("resource_limit", serde_json::json!({"limit":32}));
+        if self.0.len() >= 512 {
+            return ControlReply::refused("resource_limit", serde_json::json!({"limit":512}));
         }
         self.0
             .push((Instant::now() + Duration::from_millis(spec.ttl_ms), spec));
@@ -155,11 +155,11 @@ mod tests {
             .0
             .push((Instant::now() - Duration::from_secs(1), spec()));
         assert!(pending.take(Some(1), Some("app")).is_none());
-        for _ in 0..32 {
+        for _ in 0..512 {
             pending.admit(spec());
         }
-        assert_eq!(pending.0.len(), 32);
+        assert_eq!(pending.0.len(), 512);
         pending.admit(spec());
-        assert_eq!(pending.0.len(), 32);
+        assert_eq!(pending.0.len(), 512);
     }
 }

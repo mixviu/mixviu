@@ -14,7 +14,7 @@ pub fn capture(lp: &Loop) -> Value {
     capture_windows(
         &lp.inner.comp,
         lp.inner.all_world_spaces(),
-        &lp.inner.drawable_order(),
+        &lp.inner.drawable_order().into_iter().filter_map(|u| lp.inner.comp.registry.id_for_uuid(u)).collect::<Vec<_>>(),
         |w| {
             w.wl_surface()
                 .is_some_and(|s| crate::input::agent_seat_offered(lp, &s))
@@ -25,7 +25,7 @@ pub fn capture(lp: &Loop) -> Value {
 pub fn capture_windows(
     comp: &world::comp::CompState,
     spaces: Vec<&protocols::space::state::SpaceState>,
-    order: &[uuid::Uuid],
+    order: &[surfaces::SurfaceId],
     is_agent: impl Fn(&smithay::desktop::Window) -> bool,
 ) -> Value {
     let registry = &comp.registry;
@@ -33,7 +33,7 @@ pub fn capture_windows(
     records.sort_by_key(|r| {
         order
             .iter()
-            .position(|u| Some(*u) == r.uuid())
+            .position(|id| *id == r.id())
             .unwrap_or(usize::MAX)
     });
     let mut apps = serde_json::Map::new();
