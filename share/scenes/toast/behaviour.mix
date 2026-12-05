@@ -134,10 +134,12 @@ end
 
 -- The seat height: each body line and the button row add to the bare toast.
 fn height_of($m)
-  -- Padding and header, then only the title lines actually shown.
-  $h = 60 + 20 * $m.summary_count
-  if $m.has_body then $h = $h + 6 + 18 * $m.line_count end
-  if $m.shown[0] then $h = $h + 34 end
+  -- Two 14px insets and the 24px header. Each visible section adds one
+  -- 6px card gap; wrapped lines have their own 2px gap (scene.mix).
+  $h = 28 + 24
+  if $m.summary_count > 0 then $h = $h + 6 + 20 * $m.summary_count + 2 * ($m.summary_count - 1) end
+  if $m.has_body then $h = $h + 6 + 18 * $m.line_count + 2 * ($m.line_count - 1) end
+  if $m.shown[0] then $h = $h + 6 + 24 end
   return $h
 end
 

@@ -300,7 +300,7 @@ fn long_toast() -> String {
     include_str!("../../../../share/scenes/toast/scene.mix")
         // Exercise the original single title too: the behaviour guard must
         // not mask the renderer regression.
-        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
+        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"hidden\":\"= not $model.summary_shown[0]\",\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
         .replace("\"summary\":\"\"", &format!("\"summary\":\"{}\"", "W".repeat(120)))
         .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
         .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]")
@@ -344,6 +344,79 @@ fn guarded_toast_fits_the_behaviour_seat_height() {
             placed.id,
             placed.rect
         );
+    }
+}
+
+#[test]
+fn toast_content_has_exact_bottom_padding_and_square_close() {
+    let svg = crate::images::Svg {
+        id: 0,
+        bytes: toolkit::icons::source(toolkit::Icon::X, 1.5)
+            .into_bytes()
+            .into(),
+        symbolic: true,
+    };
+    let glyph = crate::images::rasterise(&svg, 16, 16).unwrap();
+    let mut min = egui::pos2(16.0, 16.0);
+    let mut max = egui::Pos2::ZERO;
+    for (i, pixel) in glyph.pixels.iter().enumerate() {
+        if pixel.a() > 0 {
+            min.x = min.x.min((i % 16) as f32);
+            min.y = min.y.min((i / 16) as f32);
+            max.x = max.x.max((i % 16 + 1) as f32);
+            max.y = max.y.max((i / 16 + 1) as f32);
+        }
+    }
+    assert!((egui::Rect::from_min_max(min, max).center() - egui::pos2(8.0, 8.0)).length() <= 1.0);
+    for mode in ["light", "dark"] {
+        let look = crate::appearance::fixture(mode, 1.0);
+        let tree = scene::resolve(
+            &scene::parse(include_str!("../../../../share/scenes/toast/scene.mix")).unwrap(),
+        )
+        .unwrap();
+        for state in [
+            InteractionState::Resting,
+            InteractionState::Hovered,
+            InteractionState::Pressed,
+        ] {
+            let pair = &look
+                .theme
+                .design()
+                .tables()
+                .button
+                .cell(button_key(&tree.nodes["t_close"], state))
+                .pair;
+            assert!(
+                design::contrast_ratio(pair.surface, pair.foreground) >= 3.0,
+                "{mode} {state:?}"
+            );
+        }
+    }
+    for lines in [1, 3, 6] {
+        let mut model = json!({
+            "app":"Example", "summary_lines":["Notice","",""],
+            "summary_shown":[true,false,false], "has_body":true,
+            "lines":["one","two","three","four","five","six"],
+            "line_shown":[false,false,false,false,false,false],
+            "labels":["OK","","",""], "shown":[true,false,false,false]
+        });
+        for i in 0..lines {
+            model["line_shown"][i] = json!(true);
+        }
+        let original = include_str!("../../../../share/scenes/toast/scene.mix");
+        let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
+        let source = original.replace(old_model, &format!("model: {model}"));
+        // The behaviour's exact line boxes, gaps and two 14px insets.
+        let height = 28 + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
+        let rt = runtime(&source, (360, height as u32));
+        let action = rect_of(&rt, "t_actions");
+        assert!(
+            (height as f32 - action.bottom() - 14.0).abs() <= 1.0,
+            "lines={lines} height={height} action={action:?}"
+        );
+        let close = rect_of(&rt, "t_close");
+        assert_eq!(close.size(), egui::vec2(24.0, 24.0));
+        assert_eq!(rect_of(&rt, "head").center().y, close.center().y);
     }
 }
 
