@@ -180,7 +180,8 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
     ];
-    static TEXT: [Port; 12] = [
+    static TEXT: [Port; 13] = [
+        pn("height", false, Some(0.0)),
         p("text", "string", true, None),
         pnd("size", "13", Some(0.0)),
         p("bold", "bool", false, Some("false")),
@@ -202,7 +203,8 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 7] = [
+    static BUTTON: [Port; 8] = [
+        pn("height", false, Some(0.0)),
         p("label", "string", true, None),
         p("icon", "string", false, None),
         pn("icon_size", false, Some(0.0)),
