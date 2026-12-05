@@ -1299,7 +1299,12 @@ impl Raster {
                         }
                         crate::terminal::config::Cursor::Underline
                         | crate::terminal::config::Cursor::Bar => {
-                            rgba[offset..offset + 4].copy_from_slice(&[screen.cursor_colour[0], screen.cursor_colour[1], screen.cursor_colour[2], 255]);
+                            rgba[offset..offset + 4].copy_from_slice(&[
+                                screen.cursor_colour[0],
+                                screen.cursor_colour[1],
+                                screen.cursor_colour[2],
+                                255,
+                            ]);
                         }
                     }
                 }

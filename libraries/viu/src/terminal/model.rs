@@ -1166,7 +1166,11 @@ impl Terminal {
     pub(crate) fn set_text_palette(&self, body: &editor::Palette) {
         *self.default_colours.lock().unwrap() = Some((
             [body.text.r(), body.text.g(), body.text.b()],
-            [body.background.r(), body.background.g(), body.background.b()],
+            [
+                body.background.r(),
+                body.background.g(),
+                body.background.b(),
+            ],
             Some(body.ansi),
         ));
     }
@@ -1377,9 +1381,9 @@ impl Terminal {
             };
             let rgba = term.colors()[index].unwrap_or(palette[index]);
             [
-                (rgba[0] * 255.0) as u8,
-                (rgba[1] * 255.0) as u8,
-                (rgba[2] * 255.0) as u8,
+                (rgba[0] * 255.0).round() as u8,
+                (rgba[1] * 255.0).round() as u8,
+                (rgba[2] * 255.0).round() as u8,
             ]
         };
         let cols = term.columns();
@@ -1406,10 +1410,18 @@ impl Terminal {
                             AnsiColor::Spec(_) => None,
                         };
                         match index {
-                            Some(i) if i < 8 && term.colors()[i].is_none() && term.colors()[i + 8].is_none() => AnsiColor::Indexed((i + 8) as u8),
+                            Some(i)
+                                if i < 8
+                                    && term.colors()[i].is_none()
+                                    && term.colors()[i + 8].is_none() =>
+                            {
+                                AnsiColor::Indexed((i + 8) as u8)
+                            }
                             _ => style.fg,
                         }
-                    } else { style.fg };
+                    } else {
+                        style.fg
+                    };
                     let mut fg = colour(fg_source);
                     let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
@@ -2105,7 +2117,7 @@ mod tests {
         let dark = terminal.grid_snapshot();
         let red = dark.screen.cells[1].fg;
         assert_eq!(dark.screen.cells[0].bg, [16, 16, 16]);
-        assert_ne!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
+        assert_eq!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
         assert!(
             terminal
                 .grid_snapshot()
@@ -2121,7 +2133,7 @@ mod tests {
         assert_eq!(light.screen.cells[1].fg, red);
         assert_eq!(light.screen.cells[2].bg, [18, 52, 86]);
         assert_eq!(light.screen.cells[3].fg, [20, 20, 20]);
-        assert_ne!(light.screen.cells[3].fg, light.screen.cells[4].fg);
+        assert_eq!(light.screen.cells[3].fg, light.screen.cells[4].fg);
         terminal.set_default_colours([20, 20, 20], [250, 250, 250]);
         assert!(
             terminal

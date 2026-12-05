@@ -88,11 +88,17 @@ impl Palette {
     /// The editor colours of `theme`.
     pub fn from_theme(theme: &(impl Theme + ?Sized)) -> Self {
         let get = |role| theme.editor_colour(role);
-        let srgb = |c: Color32| design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())).unwrap();
+        let srgb = |c: Color32| {
+            design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()))
+                .unwrap()
+        };
         let background = get("palette.background.1");
         let text = get("palette.foreground.default");
         let hues = design::roles::text_hues(srgb(background));
-        let colour = |i: usize| { let [r,g,b,_] = hues.normal[i].to_srgba8(); Color32::from_rgb(r,g,b) };
+        let colour = |i: usize| {
+            let [r, g, b, _] = hues.normal[i].to_srgba8();
+            Color32::from_rgb(r, g, b)
+        };
         // The hue schemes read their roles back from egui's visuals, where
         // dim text can equal text; the design's muted foreground then serves.
         let dim = if get("text_dim") == get("text") {
@@ -117,7 +123,12 @@ impl Palette {
             *slot = legible(class_role(&roles, class), get("text"), background);
         }
         Self {
-            ansi: hues.ansi(srgb(get("hover")), srgb(dim), srgb(get("text_faint")), srgb(get("text"))),
+            ansi: hues.ansi(
+                srgb(get("hover")),
+                srgb(dim),
+                srgb(get("text_faint")),
+                srgb(get("text")),
+            ),
             background,
             text,
             gutter_text: legible(get("text_faint"), get("text"), background),

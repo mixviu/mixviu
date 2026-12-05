@@ -632,7 +632,12 @@ impl PaneState {
             };
             let colour = match shape {
                 Cursor::Block => [255; 4],
-                Cursor::Underline | Cursor::Bar => [screen.cursor_colour[0], screen.cursor_colour[1], screen.cursor_colour[2], 255],
+                Cursor::Underline | Cursor::Bar => [
+                    screen.cursor_colour[0],
+                    screen.cursor_colour[1],
+                    screen.cursor_colour[2],
+                    255,
+                ],
             };
             queue.write_buffer(
                 &gpu.cursor,
