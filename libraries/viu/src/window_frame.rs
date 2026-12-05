@@ -758,7 +758,9 @@ mod caption_stroke_tests {
     #[test]
     fn settings_repaint_caption_pixels_in_every_style() {
         use egui_kittest::Harness;
-        for style in std::iter::once(None).chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned()))) {
+        for style in std::iter::once(None)
+            .chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned())))
+        {
             for maximized in [false, true] {
                 let mut appearance = settings::model::Appearance::default();
                 appearance.style = style.clone();
@@ -766,16 +768,37 @@ mod caption_stroke_tests {
                     .with_size(egui::vec2(180.0, 40.0))
                     .with_pixels_per_point(2.5)
                     .wgpu()
-                    .build_ui_state(move |ui, appearance| {
-                        let theme = toolkit::session_look::theme(appearance).unwrap();
-                        toolkit::install(ui.ctx(), &theme);
-                        let chrome = toolkit::chrome::Chrome::of(ui.ctx());
-                        if appearance.icon_stroke.is_none() {
-                            assert_eq!(toolkit::icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32), chrome.style.hairline_width as f32);
-                        }
-                        super::caption_controls(ui, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(180.0, 40.0)), false, "test");
-                    }, appearance);
-                h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap().maximized = Some(maximized);
+                    .build_ui_state(
+                        move |ui, appearance| {
+                            let theme = toolkit::session_look::theme(appearance).unwrap();
+                            toolkit::install(ui.ctx(), &theme);
+                            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                            if appearance.icon_stroke.is_none() {
+                                assert_eq!(
+                                    toolkit::icons::caption_stroke(
+                                        ui.ctx(),
+                                        chrome.style.hairline_width as f32
+                                    ),
+                                    chrome.style.hairline_width as f32
+                                );
+                            }
+                            super::caption_controls(
+                                ui,
+                                egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(180.0, 40.0),
+                                ),
+                                false,
+                                "test",
+                            );
+                        },
+                        appearance,
+                    );
+                h.input_mut()
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .maximized = Some(maximized);
                 h.run();
                 let baseline = h.render().unwrap();
                 h.state_mut().icon_stroke = Some(1.5);
@@ -785,7 +808,11 @@ mod caption_stroke_tests {
                 h.run();
                 let heavy = h.render().unwrap();
                 for i in 0..3 {
-                    assert_ne!(image::imageops::crop_imm(&baseline, i * 150, 0, 150, 100).to_image(), image::imageops::crop_imm(&heavy, i * 150, 0, 150, 100).to_image(), "{style:?} caption {i}");
+                    assert_ne!(
+                        image::imageops::crop_imm(&baseline, i * 150, 0, 150, 100).to_image(),
+                        image::imageops::crop_imm(&heavy, i * 150, 0, 150, 100).to_image(),
+                        "{style:?} caption {i}"
+                    );
                 }
                 h.state_mut().icon_stroke = None;
                 h.run();
@@ -794,4 +821,3 @@ mod caption_stroke_tests {
         }
     }
 }
-
