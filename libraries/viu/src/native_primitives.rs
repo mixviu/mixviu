@@ -188,7 +188,11 @@ pub(crate) fn markdown_html() -> mix::evaluator::ExtFn {
 }
 pub(crate) fn palette() -> mix::evaluator::ExtFn {
     mix::sync_ext(|args| {
-        if let [Value::String(scheme), Value::String(mode), Value::String(scope)] = args.as_slice()
+        if let [
+            Value::String(scheme),
+            Value::String(mode),
+            Value::String(scope),
+        ] = args.as_slice()
             && scope == "panel"
         {
             let value = crate::furniture_palette::resolve(scheme, mode)
@@ -347,9 +351,12 @@ pub(crate) fn image_file() -> mix::evaluator::ExtFn {
         };
         if op == "contact_sheet" {
             let [Value::String(destination)] = rest else {
-                return Err(fail("contact_sheet expects JSON paths and destination".into()));
+                return Err(fail(
+                    "contact_sheet expects JSON paths and destination".into(),
+                ));
             };
-            let paths: Vec<String> = serde_json::from_str(source).map_err(|e| fail(e.to_string()))?;
+            let paths: Vec<String> =
+                serde_json::from_str(source).map_err(|e| fail(e.to_string()))?;
             let result = crate::capture::contact_sheet(&paths, std::path::Path::new(destination))
                 .map_err(fail)?;
             return crate::runtime::from_json(result);

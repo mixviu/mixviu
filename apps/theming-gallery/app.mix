@@ -43,7 +43,7 @@ on viu.job.completed
   $state.receipt=$event.args
   $body=$event.args.body
   if $event.args.rc==0 and $body.path!=nil then
-    $state.sheet_height=532*$body.height/$body.width;$state.sheet=$body.path;$state.sheet_handle=viu_raster("load",$body.path).handle;$state.status="Contact sheet: "..$body.path
+    $state.sheet_height=496*$body.height/$body.width;$state.sheet=$body.path;$state.sheet_handle=viu_raster("load",$body.path).handle;$state.status="Contact sheet: "..$body.path
   else
     $state.status="Capture failed: "..json_encode($event.args)
   end
@@ -57,4 +57,7 @@ on theming-gallery.actions
 end
 on app.describe
   reply(0,json_encode({app:"theming-gallery",commands:["theming-gallery.select","theming-gallery.contact_sheet","theming-gallery.state"],tiles:$core.tiles()}))
+end
+on viu.frame.close
+  $state.window_close=true;publish_model()
 end

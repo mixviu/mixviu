@@ -145,15 +145,17 @@ pub(crate) fn contact_sheet(paths: &[String], destination: &Path) -> Result<Valu
             if width.checked_mul(height).is_none_or(|n| n > 16_777_216) {
                 return Err("contact sheet exceeds sixteen megapixels".into());
             }
-            sheet = Some(ColorImage::filled([width, height], egui::Color32::TRANSPARENT));
+            sheet = Some(ColorImage::filled(
+                [width, height],
+                egui::Color32::TRANSPARENT,
+            ));
         }
         if image.size != tile_size {
             return Err("capture size changed during contact sheet".into());
         }
         let sheet = sheet.as_mut().ok_or("missing contact sheet")?;
         for y in 0..tile_size[1] {
-            let start = (index / 4 * tile_size[1] + y) * sheet.size[0]
-                + index % 4 * tile_size[0];
+            let start = (index / 4 * tile_size[1] + y) * sheet.size[0] + index % 4 * tile_size[0];
             sheet.pixels[start..start + tile_size[0]]
                 .copy_from_slice(&image.pixels[y * tile_size[0]..(y + 1) * tile_size[0]]);
         }
@@ -212,7 +214,11 @@ mod tests {
         let mut paths = Vec::new();
         for i in 0..12 {
             let path = dir.path().join(format!("{i}.png"));
-            write_png(&path, &ColorImage::filled([2, 3], Color32::from_rgb(i, 50, 100))).unwrap();
+            write_png(
+                &path,
+                &ColorImage::filled([2, 3], Color32::from_rgb(i, 50, 100)),
+            )
+            .unwrap();
             paths.push(path.to_str().unwrap().to_owned());
         }
         let out = dir.path().join("sheet.png");

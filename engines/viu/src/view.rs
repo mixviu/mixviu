@@ -51,10 +51,20 @@ pub fn panel_palette(scheme: &str, mode: &str) -> Result<Value, String> {
         ..Default::default()
     });
     let mut colours = serde_json::Map::new();
-    for role in ["background", "hover", "foreground", "muted", "selected", "selected-foreground"] {
-        let c = paint::scene_colour(&theme, &format!("panel.{role}"))
-            .ok_or("missing panel colour")?;
-        colours.insert(role.into(), json!(format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())));
+    for role in [
+        "background",
+        "hover",
+        "foreground",
+        "muted",
+        "selected",
+        "selected-foreground",
+    ] {
+        let c =
+            paint::scene_colour(&theme, &format!("panel.{role}")).ok_or("missing panel colour")?;
+        colours.insert(
+            role.into(),
+            json!(format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())),
+        );
     }
     Ok(Value::Object(colours))
 }

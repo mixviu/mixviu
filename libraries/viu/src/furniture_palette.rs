@@ -7,5 +7,7 @@ pub fn register(resolver: Resolver) {
     let _ = RESOLVER.set(resolver);
 }
 pub(crate) fn resolve(scheme: &str, mode: &str) -> Result<serde_json::Value, String> {
-    RESOLVER.get().ok_or("furniture resolver unavailable in this host")?(scheme, mode)
+    RESOLVER
+        .get()
+        .ok_or("furniture resolver unavailable in this host")?(scheme, mode)
 }
