@@ -22,6 +22,11 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     let mut first = Pattern::named(connect(&mut process), "flags-first", false);
     first.wait_callback(0);
     bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
     let first_row = bus.window_for("flags-first", &mut [&mut first]);
     bus.call("comp.window.focus", target(&first_row));
     bus.call("comp.window.expect", json!({"app_id":"flags-above", "band":"above", "all_workspaces":true, "skip_tasks":true, "restore":false, "no_focus_on_map":true, "placement":"maximized"}));
