@@ -605,7 +605,9 @@ fn the_rich_record_maps_every_row_exactly() {
     .collect();
     assert_eq!(m.values, expected);
     assert!(m.report.dropped.is_empty());
-    assert!(m.report.changed.is_empty());
+    assert_eq!(m.report.changed.len(), 1);
+    assert_eq!(m.report.changed[0].from, "terminal.font.size");
+    assert_eq!(m.report.changed[0].to.as_deref(), Some("appearance.mono_size"));
 }
 
 #[test]

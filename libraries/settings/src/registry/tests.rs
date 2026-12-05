@@ -305,7 +305,7 @@ fn the_counts_match_the_design() {
     }
     let expected = BTreeMap::from([
         ("wallpaper", (13, 0)),
-        ("appearance", (27, 0)),
+        ("appearance", (28, 0)),
         ("window", (22, 0)),
         ("menu", (1, 0)),
         ("shell", (16, 0)),
@@ -337,10 +337,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 176);
+    assert_eq!(desktop.len(), 177);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 161);
-    assert_eq!(keys().len(), 215);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 162);
+    assert_eq!(keys().len(), 216);
 }
 
 #[test]
@@ -868,7 +868,7 @@ fn describe_lists_every_key_and_filters_by_prefix() {
         .iter()
         .map(|k| k["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths.len(), 27);
+    assert_eq!(paths.len(), 28);
     assert!(paths.iter().all(|p| p.starts_with("appearance.")));
     assert!(page.get("tunables").is_none());
     let hostname = describe_key(lookup("system.hostname").unwrap().def);

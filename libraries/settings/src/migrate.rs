@@ -45,12 +45,14 @@ pub const CLEARED: &str = "cleared";
 pub fn shared_mono_size(values: &mut Values) -> Option<(Value, Value)> {
     let old = values.remove("terminal.font.size")?;
     let key = "appearance.mono_size";
-    if !values.contains_key(key)
-        && registry::effective(&Values::new(), key).as_ref() != Some(&old)
+    if !values.contains_key(key) && registry::effective(&Values::new(), key).as_ref() != Some(&old)
     {
         values.insert(key.into(), old.clone());
     }
-    Some((old, registry::effective(values, key).expect("mono size default")))
+    Some((
+        old,
+        registry::effective(values, key).expect("mono size default"),
+    ))
 }
 
 /// A value the migration did not carry over as it was, or at all.
@@ -200,8 +202,13 @@ pub fn migrate(desktop: &Desktop) -> Result<Migrated, Failed> {
     domain(&mut b, "email", &desktop.email);
     domain(&mut b, "ced", &desktop.ced);
     if let Some((old, _)) = shared_mono_size(&mut b.values) {
-        b.changed("terminal.font.size", old, Some("appearance.mono_size"), REPLACED,
-            "Term and Ced now share the monospace text size");
+        b.changed(
+            "terminal.font.size",
+            old,
+            Some("appearance.mono_size"),
+            REPLACED,
+            "Term and Ced now share the monospace text size",
+        );
     }
     b.finish()
 }

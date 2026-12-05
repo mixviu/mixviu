@@ -156,10 +156,15 @@ pub(super) const KEYS: &[K] = &[
     ),
     k(
         "appearance.mono_size",
-        Number { min: 6.0, max: 48.0, step: 0.0 },
+        Number {
+            min: 6.0,
+            max: 48.0,
+            step: 0.0,
+        },
         D::TextPaneSize,
         &[Text, Layout, Resources],
-    ).used_when("Drawing Term and Ced text; per-window zoom is added afterwards"),
+    )
+    .used_when("Drawing Term and Ced text; per-window zoom is added afterwards"),
     k(
         "appearance.icon_stroke",
         Number {

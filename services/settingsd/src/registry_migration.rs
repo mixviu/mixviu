@@ -282,7 +282,8 @@ mod tests {
         let mut record = Accepted::initial(
             old(registry::Values::new()).binding,
             registry::Values::from([("terminal.font.size".into(), json!(16.67))]),
-        ).unwrap();
+        )
+        .unwrap();
         record.registry_version = 5;
         record.effective_map = record.resolve().unwrap().0;
         record.effective_digest = settings::digest(&record.effective_map).unwrap();

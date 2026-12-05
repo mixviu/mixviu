@@ -104,6 +104,7 @@ try
   $module='$font=require('..json_encode($root.."/font-persistence.mix")..")\n"
   $module=$module..'$core=require('..json_encode($root.."/core.mix")..")\n"
   $module=$module..'$settings=require('..json_encode($root.."/../../libraries/viu/mix/session.mix")..")\n"
+  $module=$module..'$text_pane=require('..json_encode($root.."/../../libraries/viu/mix/text-pane.mix")..")\n"
   $module=$module..'$native=fn($op,$handle,$args)={}'.."\nfn publish_term($s) return $s end\n"
   write_file($tmp.."/adapters.mix",$module..$adapters.."\nfn session_received($state,$event)\n"..$handler.."\nreturn $state\nend\n")
   $app=require($tmp.."/adapters.mix")
