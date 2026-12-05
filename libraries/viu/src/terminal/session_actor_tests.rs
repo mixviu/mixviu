@@ -87,7 +87,9 @@
         assert_eq!(handle.2.load(Ordering::Acquire), 0);
         let now = Instant::now();
         handle.reserve(1, now);
-        assert!(handle.poll_launch(1, now).unwrap().unwrap_err().contains("presence"));
+        assert!(handle.poll_launch(1, now).is_none());
+        assert!(handle.poll_launch(1, now + Duration::from_millis(2999)).is_none());
+        assert!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err().contains("deadline"));
         assert_eq!(handle.2.load(Ordering::Acquire), 0);
         assert!(!handle.launched(1));
         drop(paused);
@@ -187,8 +189,31 @@
             let now = Instant::now();
             handle.reserve(41, now);
             assert_eq!(handle.2.load(Ordering::Acquire), 0);
-            assert!(handle.poll_launch(41, now).unwrap().unwrap_err().contains("presence"));
+            assert!(handle.poll_launch(41, now).is_none());
             assert_eq!(actor.grant_creates, 0);
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn startup_reservation_binds_after_input_inside_the_launch_window() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            handle.reserve(1, now);
+            assert!(handle.poll_launch(1, now).is_none());
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            assert_eq!(actor.grant_creates, 0);
+            handle.activity();
+            let input = now + Duration::from_millis(100);
+            actor.provision_at(input, clock_ms().unwrap()).await;
+            assert!(handle.poll_launch(1, input).unwrap().is_ok());
+            let (_pane, _fd) = handle.prepare(1).unwrap();
+            assert!(handle.launched(1));
             actor.shutdown().await;
         });
     }
