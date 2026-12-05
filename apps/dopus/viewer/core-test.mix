@@ -11,7 +11,7 @@ check($core.destination($s,"next")=="/b.JPG","next")
 $s.index=1
 check($core.destination($s,"next")=="/b.JPG","last boundary")
 check($core.destination($s,"first")=="/a.png","home")
-check($core.supported("photo.JPEG") and not $core.supported("photo.svg"),"format filter")
+check($core.supported("photo.JPEG") and $core.supported("photo.svg"),"format filter")
 $s=$core.view($s,"actual",{});$s=$core.view($s,"zoom",{factor:2})
 check($s.actual and $s.zoom==2,"actual zoom")
 $s=$core.view($s,"fit",{})

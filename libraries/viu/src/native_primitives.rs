@@ -697,6 +697,13 @@ pub(crate) fn thumbnail(stop: Arc<AtomicBool>) -> mix::evaluator::ExtFn {
             Some(Value::Bool(true)) => true,
             _ => return Err(fail()),
         };
+        if !remote && path.extension().is_some_and(|e|e.eq_ignore_ascii_case("svg")) {
+            let value=match crate::raster_decode::read_bounded(&path).and_then(|bytes|crate::svg_image::Svg::parse(&bytes)) {
+                Ok(_)=>serde_json::json!({"phase":"ready","path":path}),
+                Err(error)=>serde_json::json!({"phase":"failed","message":error}),
+            };
+            return crate::runtime::from_json(value);
+        }
         static GENERATOR: OnceLock<Option<thumbs::generate::Generator>> = OnceLock::new();
         let result = GENERATOR.get_or_init(|| thumbs::generate::Generator::from_env("viu"));
         let value = match result {

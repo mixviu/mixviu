@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Bounded, self-contained SVGs. No filesystem resolver or text/font feature.
+use resvg::usvg;
+pub const MAX_BYTES: usize = 1024 * 1024;
+pub const MAX_NODES: usize = 4096;
+pub const MAX_PIXELS: u64 = 8 * 1024 * 1024;
+pub struct Svg {
+    tree: usvg::Tree,
+    pub text: bool,
+    pub size: [u32; 2],
+}
+pub fn looks_like(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|s| s.trim_start_matches('\u{feff}').trim_start().starts_with('<'))
+}
+fn references(s: &str) -> Result<(), String> {
+    // CSS escapes/imports are deliberately outside this bounded SVG profile.
+    if s.contains('\\') || s.to_ascii_lowercase().contains("@import") { return Err("SVG external/CSS references are refused".into()); }
+    let mut rest = s;
+    while let Some(i) = rest.to_ascii_lowercase().find("url(") {
+        rest = &rest[i+4..];
+        let end = rest.find(')').ok_or("SVG invalid URL")?;
+        if !rest[..end].trim().trim_matches(['\'', '"']).starts_with('#') { return Err("SVG external URL is refused".into()); }
+        rest = &rest[end+1..];
+    }
+    Ok(())
+}
+impl Svg {
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > MAX_BYTES { return Err("SVG input exceeds 1 MiB limit".into()); }
+        let source = std::str::from_utf8(bytes).map_err(|_| "SVG must be UTF-8")?;
+        let mut reader = quick_xml::Reader::from_str(source);
+        let mut count = 0;
+        let mut depth = 0usize;
+        let mut text = false;
+        loop {
+            use quick_xml::events::Event;
+            let event = reader.read_event().map_err(|e| format!("SVG XML: {e}"))?;
+            let empty = matches!(&event, Event::Empty(_));
+            match event {
+                Event::Start(e) | Event::Empty(e) => {
+                    count += 1;
+                    if count > MAX_NODES { return Err("SVG node limit exceeded".into()); }
+                    let name = e.local_name();
+                    let name = name.as_ref();
+                    text |= name == b"text";
+                    // Avoid recursive use/marker expansion and expensive filter graphs.
+                    if matches!(name, b"use" | b"filter" | b"marker" | b"script" | b"foreignObject") { return Err("SVG use/filter/marker/script/foreignObject is outside the bounded profile".into()); }
+                    for a in e.attributes() {
+                        let a = a.map_err(|e| e.to_string())?;
+                        let v = a.decode_and_unescape_value(reader.decoder()).map_err(|e| e.to_string())?;
+                        references(&v)?;
+                        if a.key.local_name().as_ref() == b"href" && !v.starts_with('#') && !v.starts_with("data:") { return Err("SVG external href is refused".into()); }
+                    }
+                    if !empty { depth += 1; }
+                    if depth > 128 { return Err("SVG depth limit exceeded".into()); }
+                    // Empty tags do not contribute to nesting (computed below from source events).
+                }
+                Event::End(_) => { depth = depth.saturating_sub(1); }
+                Event::DocType(_) => return Err("SVG DTD/entities are refused".into()),
+                Event::Text(e) => references(&quick_xml::escape::unescape(&e.decode().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?)?,
+                Event::CData(e) => references(&e.decode().map_err(|e|e.to_string())?)?,
+                Event::Eof => break,
+                _ => {}
+            }
+        }
+        let mut options = usvg::Options::default();
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        // Embedded raster images use our existing dimension/decoder limits;
+        // nested SVG documents are refused rather than escaping this parser budget.
+        options.image_href_resolver.resolve_data = Box::new(|_, bytes, _| {
+            if looks_like(&bytes) || crate::raster_decode::decode_original(&bytes, "embedded SVG image").is_err() { return None; }
+            match image::guess_format(&bytes).ok()? {
+                image::ImageFormat::Png => Some(usvg::ImageKind::PNG(bytes)),
+                image::ImageFormat::Jpeg => Some(usvg::ImageKind::JPEG(bytes)),
+                image::ImageFormat::Gif => Some(usvg::ImageKind::GIF(bytes)),
+                image::ImageFormat::WebP => Some(usvg::ImageKind::WEBP(bytes)),
+                _ => None,
+            }
+        });
+        let tree = usvg::Tree::from_str(source, &options).map_err(|e| format!("SVG: {e}"))?;
+        let size = tree.size().to_int_size();
+        let size = [size.width(), size.height()];
+        check(size)?;
+        Ok(Self { tree, text, size })
+    }
+    pub fn render(&self, size: [u32; 2]) -> Result<image::RgbaImage, String> {
+        check(size)?;
+        let mut pixmap = tiny_skia::Pixmap::new(size[0], size[1]).ok_or("SVG allocation refused")?;
+        let scale = tiny_skia::Transform::from_scale(size[0] as f32 / self.tree.size().width(), size[1] as f32 / self.tree.size().height());
+        resvg::render(&self.tree, scale, &mut pixmap.as_mut());
+        // tiny-skia is premultiplied; image/raster textures use straight RGBA.
+        let mut data = pixmap.take();
+        for p in data.chunks_exact_mut(4) { if p[3] > 0 { for i in 0..3 { p[i] = ((u32::from(p[i])*255 + u32::from(p[3])/2)/u32::from(p[3])).min(255) as u8; } } }
+        image::RgbaImage::from_raw(size[0], size[1], data).ok_or("SVG pixel shape".into())
+    }
+}
+fn check(size: [u32; 2]) -> Result<(), String> {
+    crate::raster_decode::check_dimensions(size[0], size[1])?;
+    if u64::from(size[0])*u64::from(size[1]) > MAX_PIXELS { return Err("SVG output pixel limit exceeded".into()); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn svg_limits_references_and_alpha() {
+        let doc = |body:&str|format!("<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>{body}</svg>");
+        let svg=Svg::parse(doc("<rect width='16' height='16' fill='red' opacity='.5'/><text>x</text>").as_bytes()).unwrap();
+        assert!(svg.text);
+        let rgba=svg.render([128,128]).unwrap();
+        assert_eq!(rgba.get_pixel(64,64).0,[255,0,0,128]);
+        assert!(svg.render([16000,16000]).is_err());
+        for href in ["https://example.com/a.png","/tmp/a.png","file:///tmp/a.png","&#102;ile:///tmp/a.png"] {
+            assert!(Svg::parse(doc(&format!("<image href='{href}'/>")).as_bytes()).is_err());
+        }
+        assert!(Svg::parse(doc(&"<rect/>".repeat(MAX_NODES)).as_bytes()).is_err());
+        assert!(Svg::parse(&vec![b' ';MAX_BYTES+1]).is_err());
+        assert!(Svg::parse(b"<svg>").is_err());
+        assert!(Svg::parse(doc("<style><![CDATA[rect{fill:url(file:///tmp/a)}]]></style>").as_bytes()).is_err());
+    }
+}

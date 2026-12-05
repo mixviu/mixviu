@@ -6,5 +6,5 @@ Exec=/opt/mix/bin/viewer %f
 Icon=camera
 Terminal=false
 Categories=Graphics;Viewer;
-MimeType=image/png;image/jpeg;image/webp;image/gif;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/svg+xml;
 StartupWMClass=dev.mixos.dopus.viewer

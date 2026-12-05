@@ -524,6 +524,30 @@ impl Images {
             slot.last = now;
             slot.active = active;
         }
+        if let Some(slot) = self.slots.get_mut(id)
+            && let Some(svg) = slot.pixels.as_ref().and_then(|p|p.svg.as_ref())
+            && let Some(texture) = slot.texture.as_mut()
+        {
+            let ppp=ui.ctx().pixels_per_point();
+            let zoom=value["zoom"].as_f64().unwrap_or(1.0) as f32;
+            let scale=if value["actual"]==true {zoom} else {(rect.width()*ppp/svg.size[0] as f32).min(rect.height()*ppp/svg.size[1] as f32)*zoom};
+            let target=[(svg.size[0] as f32*scale).ceil().max(1.0) as u32,(svg.size[1] as f32*scale).ceil().max(1.0) as u32];
+            let old=texture.size();
+            if target[0] as f32 > old[0] as f32*1.25 || target[1] as f32 > old[1] as f32*1.25 || (target[0] as f32)<old[0] as f32*0.5 {
+                match svg.render(target) {
+                    Ok(rgba)=>{
+                        if let Some(rasters)=&self.rasters {
+                            match rasters.texture(u64::from(target[0])*u64::from(target[1])*4) {
+                                Ok(lease)=>slot._lease=Some(lease),
+                                Err(error)=>{ui.label(error);return ui.allocate_rect(rect,egui::Sense::hover());}
+                            }
+                        }
+                        texture.set(egui::ColorImage::from_rgba_unmultiplied([target[0] as usize,target[1] as usize],rgba.as_raw()),egui::TextureOptions::LINEAR);
+                    }
+                    Err(error)=>{ui.label(error);return ui.allocate_rect(rect,egui::Sense::hover());}
+                }
+            }
+        }
         if let Some(texture) = self.slots.get(id).and_then(|s| s.texture.as_ref()) {
             if let Some(size) = value["scene_size"].as_array() {
                 return ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(
@@ -819,6 +843,11 @@ pub fn validate_fill(value: &Value) -> Result<(), String> {
 }
 pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage> {
     let bytes = thumbs::cache::read_regular(path, 32 * 1024 * 1024).ok()?;
+    if crate::svg_image::looks_like(&bytes) {
+        let svg=crate::svg_image::Svg::parse(&bytes).ok()?;
+        let rgba=svg.render(svg.size).ok()?;
+        return Some(egui::ColorImage::from_rgba_unmultiplied([svg.size[0] as usize,svg.size[1] as usize],rgba.as_raw()));
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

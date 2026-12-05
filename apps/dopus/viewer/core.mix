@@ -5,7 +5,7 @@ fn initial()
   return {path:nil,files:[],index:0,image:nil,busy:false,serial:0,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or drop a file or folder here."}
 end
 fn supported($path)
-  return contains(["png","jpg","jpeg","webp","gif"],lower(split($path,".")[-1]))
+  return contains(["png","jpg","jpeg","webp","gif","svg"],lower(split($path,".")[-1]))
 end
 fn view($s,$id,$p)
   if $id=="fit" or $id=="actual" then
