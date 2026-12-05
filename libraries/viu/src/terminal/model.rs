@@ -47,6 +47,39 @@ mod conformance;
 fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
     Terminal::assert_pending_input_and_notice();
 }
+#[test]
+fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_wins() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::empty(80, 24, 100);
+    terminal.hold_launch();
+    terminal.listener.key(Key::Char('a'), Instant::now()).unwrap();
+    terminal.paste("bc\n").unwrap();
+    terminal.resize(90, 30, 0, 0);
+    terminal.resize(100, 40, 0, 0);
+    terminal.launch_with(
+        crate::terminal::config::Settings { config: Default::default(), term: "xterm-256color".into() },
+        None, 1,
+        LaunchSettings { program: "/usr/bin/cat", home: None, cwd: Some(home.path().to_string_lossy().into_owned()), environment: Vec::new() },
+    ).unwrap();
+    terminal.paste("later\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snapshot = terminal.snapshot();
+        if snapshot.contains("abc") && snapshot.contains("later") {
+            assert!(snapshot.find("abc") < snapshot.find("later"));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{snapshot}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(terminal.stats.lock().unwrap().input_written, 10);
+    let writes = terminal.listener.writes.lock().unwrap();
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::ioctl(writes.pty.as_ref().unwrap().as_raw_fd(), libc::TIOCGWINSZ, &mut size) }, 0);
+    assert_eq!((size.ws_col, size.ws_row), (100, 40));
+    drop(writes);
+    terminal.shutdown();
+}
 pub type Stats = Arc<Mutex<Metrics>>;
 type Grid = Arc<FairMutex<Crosswords<Listener>>>;
 type WeakGrid = std::sync::Weak<FairMutex<Crosswords<Listener>>>;
@@ -1108,6 +1141,7 @@ impl Terminal {
         )
     }
 
+    #[cfg(test)]
     fn start_session_with_launch(
         settings: crate::terminal::config::Settings,
         native: Option<&dyn crate::terminal::native_session::SessionIssuer>,

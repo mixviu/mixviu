@@ -89,3 +89,14 @@ $profile.startup=$seeded.startup
 $out=$b.dispatch($profile,"term.tab.new",{},$profile_native)
 check($out.rc==0,"live profile takes precedence over startup defaults")
 print("term dispatch: live targets, replay, native metadata and validation checks passed")
+
+fn pending_native($op,$handle,$a)
+  if $op=="create" then return {handle:"vt-pending",native_id:2,binding:"pending"} end
+  if $op=="state" then return {pid:nil,binding:"pending",title:"",cols:80,rows:24,exited:false,geometry:{x:0,y:0,w:100,h:80}} end
+  return {}
+end
+$pending_call=fn($op,$handle,$a)=pending_native($op,$handle,$a)
+$pending=$b.dispatch($s,"term.tab.new",{},$pending_call)
+check($pending.rc==0 and contains($pending.body,"binding=pending"),"create accepts pending without a pid")
+$listed=$b.dispatch($pending.state,"term.panes",{},$pending_call)
+check($listed.rc==0 and contains($listed.body,"child_pid=pending") and contains($listed.body,"binding=pending"),"Bus lists pending panes without inventing a pid")
