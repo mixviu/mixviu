@@ -351,7 +351,9 @@ fn guarded_toast_fits_the_behaviour_seat_height() {
 fn toast_content_has_exact_bottom_padding_and_square_close() {
     let svg = crate::images::Svg {
         id: 0,
-        bytes: toolkit::icons::source(toolkit::Icon::X, 1.5).into_bytes().into(),
+        bytes: toolkit::icons::source(toolkit::Icon::X, 1.5)
+            .into_bytes()
+            .into(),
         symbolic: true,
     };
     let glyph = crate::images::rasterise(&svg, 16, 16).unwrap();
@@ -365,13 +367,29 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
             max.y = max.y.max((i / 16 + 1) as f32);
         }
     }
-    assert!((egui::Rect::from_min_max(min,max).center() - egui::pos2(8.0,8.0)).length() <= 1.0);
+    assert!((egui::Rect::from_min_max(min, max).center() - egui::pos2(8.0, 8.0)).length() <= 1.0);
     for mode in ["light", "dark"] {
         let look = crate::appearance::fixture(mode, 1.0);
-        let tree = scene::resolve(&scene::parse(include_str!("../../../../share/scenes/toast/scene.mix")).unwrap()).unwrap();
-        for state in [InteractionState::Resting, InteractionState::Hovered, InteractionState::Pressed] {
-            let pair = look.theme.design().tables().button.cell(button_key(&tree.nodes["t_close"],state)).pair;
-            assert!(design::colour_model::contrast_ratio(pair.surface,pair.foreground) >= 3.0, "{mode} {state:?}");
+        let tree = scene::resolve(
+            &scene::parse(include_str!("../../../../share/scenes/toast/scene.mix")).unwrap(),
+        )
+        .unwrap();
+        for state in [
+            InteractionState::Resting,
+            InteractionState::Hovered,
+            InteractionState::Pressed,
+        ] {
+            let pair = look
+                .theme
+                .design()
+                .tables()
+                .button
+                .cell(button_key(&tree.nodes["t_close"], state))
+                .pair;
+            assert!(
+                design::contrast_ratio(pair.surface, pair.foreground) >= 3.0,
+                "{mode} {state:?}"
+            );
         }
     }
     for lines in [1, 3, 6] {
@@ -382,7 +400,9 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
             "line_shown":[false,false,false,false,false,false],
             "labels":["OK","","",""], "shown":[true,false,false,false]
         });
-        for i in 0..lines { model["line_shown"][i] = json!(true); }
+        for i in 0..lines {
+            model["line_shown"][i] = json!(true);
+        }
         let original = include_str!("../../../../share/scenes/toast/scene.mix");
         let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
         let source = original.replace(old_model, &format!("model: {model}"));
@@ -390,10 +410,12 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         let height = 28 + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
         let rt = runtime(&source, (360, height as u32));
         let action = rect_of(&rt, "t_actions");
-        assert!((height as f32 - action.bottom() - 14.0).abs() <= 1.0,
-            "lines={lines} height={height} action={action:?}");
+        assert!(
+            (height as f32 - action.bottom() - 14.0).abs() <= 1.0,
+            "lines={lines} height={height} action={action:?}"
+        );
         let close = rect_of(&rt, "t_close");
-        assert_eq!(close.size(), egui::vec2(24.0,24.0));
+        assert_eq!(close.size(), egui::vec2(24.0, 24.0));
         assert_eq!(rect_of(&rt, "head").center().y, close.center().y);
     }
 }
