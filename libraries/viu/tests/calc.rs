@@ -970,7 +970,7 @@ fn footer_margin_matches_keypad_sides_after_resize() {
 }
 
 #[test]
-fn operator_background_contrasts_with_canvas_in_both_modes() {
+fn operator_background_shares_canvas_in_both_modes() {
     let view = layout_view();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
@@ -984,10 +984,7 @@ fn operator_background_contrasts_with_canvas_in_both_modes() {
                 .strip_prefix("design.")
                 .unwrap();
             let key = viu::appearance::colour(&ctx, role).unwrap();
-            assert!(
-                (0..3).any(|channel| key[channel].abs_diff(canvas[channel]) >= 12),
-                "{mode} {id}: {key:?} vs {canvas:?}"
-            );
+            assert_eq!(key, canvas, "{mode} {id}: shared surface");
         }
         assert_eq!(
             view.model()["keys"]["equals"]["background"],
