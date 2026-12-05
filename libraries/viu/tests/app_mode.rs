@@ -11,22 +11,29 @@ fn policy(app: &str, file: &std::path::Path, action: Option<&str>) -> Value {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let module = root.join("mix/app-mode.mix");
     let change = action
-        .map(|id| format!("$mode.write_mode($file,$mode.choose({}))\n", json!(id)))
+        .map(|id| format!("$choice.mode=$mode.choose({})\n$mode.save({},$choice.mode,true)\n$mode.write_mode($file,$choice.mode,true)\n", json!(id), json!(app)))
         .unwrap_or_default();
     let source = format!(
-        "$mode=require({})\n$file={}\n{}$choice={{mode:$mode.read_mode($file)}}\n$model=$mode.project({{}},{},$choice,true)\n$model.actions=$mode.actions($choice.mode)\nsend \"viu-local\" \"scenes.model\" body={{generation:viu_context().generation,value:$model}}",
+        "$mode=require({})\n$file={}\n$choice={{mode:$mode.restore({},\"dark\")}}\n{}$model=$mode.project({{}},{},$choice,true)\n$model.actions=$mode.actions($choice.mode)\nsend \"viu-local\" \"scenes.model\" body={{generation:viu_context().generation,value:$model}}",
         json!(module),
         json!(file),
+        json!(app),
         change,
         json!(app)
     );
     let (tx, rx) = mpsc::channel();
-    let mut runtime = Runtime::new(
+    let mut runtime = Runtime::with_services(
         8,
         Arc::new(move || {
             let _ = tx.send(());
         }),
         None,
+        viu::runtime::Services {
+            application_roots: file.parent().and_then(|p| p.parent()).map(Into::into),
+            calls: Some(Default::default()),
+            options: json!({"headless":true}),
+            ..Default::default()
+        },
     );
     runtime
         .load(Program {
@@ -82,10 +89,10 @@ fn app_modes_follow_live_session_override_restart_and_return_to_session() {
             Some("view.mode.session"),
         ] {
             let model = policy(app, &file, action);
-            // A fresh evaluator is a restart: mode remains an explicit choice
-            // or null, never the mode that happened to be resolved last time.
+            // A fresh evaluator always starts by following the session.
             let restarted = policy(app, &file, None);
-            assert_eq!(restarted["theme_choice"], model["theme_choice"]);
+            assert!(restarted["theme_choice"]["mode"].is_null());
+            assert!(!file.exists(), "{app} must not save a choice");
             for session in ["light", "dark", "light"] {
                 let snapshot = json!({"state":{"lost":false,"values":{"appearance.mode":session,"appearance.scheme":"mixos"}}});
                 viu::appearance::install_session_choice(
@@ -111,10 +118,12 @@ fn app_modes_follow_live_session_override_restart_and_return_to_session() {
 }
 
 #[test]
-fn malformed_mode_files_fall_back_to_session_without_destroying_evidence() {
+fn headless_ignores_legacy_modes_and_never_touches_files() {
     let temporary = tempfile::tempdir().unwrap();
-    let file = temporary.path().join("mode.json");
+    let file = temporary.path().join("ced/mode.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     for text in [
+        "{\"mode\":\"dark\"}",
         "garbage",
         "{\"mode\":",
         "{\"mode\":\"session\"}",
@@ -125,6 +134,7 @@ fn malformed_mode_files_fall_back_to_session_without_destroying_evidence() {
     ] {
         std::fs::write(&file, text).unwrap();
         assert!(policy("ced", &file, None)["theme_choice"]["mode"].is_null());
+        policy("ced", &file, Some("view.mode.light"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     }
     std::fs::remove_file(&file).unwrap();
@@ -201,7 +211,7 @@ fn next(runtime: &Runtime, wakes: &mpsc::Receiver<()>, app: &str) -> viu::runtim
 }
 
 #[test]
-fn every_app_executes_the_mode_contract_and_restores_its_choice() {
+fn every_app_executes_the_mode_contract_and_restarts_following_session() {
     let home = tempfile::tempdir().unwrap();
     let prefix = home.path().join("prefix");
     std::fs::create_dir_all(prefix.join("bin")).unwrap();
@@ -253,10 +263,17 @@ fn app_mode_child() {
     ] {
         let app_home = temporary.path().join(app);
         std::fs::create_dir_all(&app_home).unwrap();
-        if app != "workshop" {
-            std::fs::write(app_home.join("mode.json"), "{\"mode\":").unwrap();
-        }
-        for (restart, expected) in [(false, None), (true, Some("light"))] {
+        for restart in [false, true] {
+            // Both valid and malformed old pins are discarded on launch.
+            std::fs::write(
+                app_home.join("mode.json"),
+                if restart {
+                    "{\"mode\":"
+                } else {
+                    "{\"mode\":\"dark\"}"
+                },
+            )
+            .unwrap();
             let arguments = if app == "email" {
                 vec!["--fixture".into()]
             } else if app == "screenshot" {
@@ -299,12 +316,10 @@ fn app_mode_child() {
             );
             runtime.load(bundle.program).unwrap();
             let initial = next(&runtime, &wakes, app).model.unwrap();
-            if !restart && app != "workshop" {
-                assert_eq!(
-                    std::fs::read_to_string(app_home.join("mode.json")).unwrap(),
-                    "{\"mode\":"
-                );
-            }
+            assert!(
+                !app_home.join("mode.json").exists(),
+                "{app} removes legacy pin"
+            );
             if !restart && app == "ced" {
                 let menus = initial["frame"]["menu"].to_string();
                 for mode in ["light", "dark", "session"] {
@@ -316,7 +331,7 @@ fn app_mode_child() {
             }
             assert_eq!(
                 initial["theme_choice"]["mode"].as_str(),
-                expected,
+                None,
                 "{app} restart={restart}"
             );
             if app == "workshop" {
@@ -325,10 +340,7 @@ fn app_mode_child() {
                     .notify("viu.saved.loaded".into(), legacy.clone())
                     .unwrap();
                 let restored = next(&runtime, &wakes, app).model.unwrap();
-                assert_eq!(
-                    restored["theme_choice"]["mode"],
-                    if restart { "light" } else { "dark" }
-                );
+                assert!(restored["theme_choice"]["mode"].is_null());
                 if !restart {
                     runtime
                         .event("workshop.execute".into(), json!({"id":"view.mode.session"}))
@@ -358,10 +370,7 @@ fn app_mode_child() {
                         .unwrap();
                     let toggled = next(&runtime, &wakes, app).model.unwrap();
                     assert!(toggled["theme_choice"]["mode"].is_string());
-                    let saved: Value =
-                        serde_json::from_slice(&std::fs::read(app_home.join("mode.json")).unwrap())
-                            .unwrap();
-                    assert_eq!(saved["mode"], toggled["theme_choice"]["mode"]);
+                    assert!(!app_home.join("mode.json").exists());
                 }
             }
             for mode in ["light", "dark", "session"] {
@@ -389,13 +398,9 @@ fn app_mode_child() {
                     assert_eq!(reply.rc, 0, "{app}: {}", reply.body);
                 }
                 let model = done.model.unwrap();
-                let saved: Value = serde_json::from_slice(
-                    &std::fs::read(temporary.path().join(app).join("mode.json")).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(
-                    saved["mode"], model["theme_choice"]["mode"],
-                    "{app} owns its mode file"
+                assert!(
+                    !app_home.join("mode.json").exists(),
+                    "{app} never saves mode"
                 );
                 assert_eq!(
                     model["theme_choice"]["mode"].as_str(),
@@ -403,9 +408,7 @@ fn app_mode_child() {
                     "{app}"
                 );
                 let ctx = egui::Context::default();
-                // An unchanged publish must not even inspect/rewrite the file.
-                // External edits become authoritative on the next launch.
-                std::fs::write(app_home.join("mode.json"), "diagnostic sentinel").unwrap();
+                // Session notices preserve only the running app's choice.
                 for session in ["light", "dark"] {
                     let snapshot = json!({"appearance":{"scheme":"mixos","mode":session,"style":"own"},"keymap":{},"state":{"lost":false,"error":null,"binding":{"instance":"example","profile":"default"},"incarnation":"mode-fixture","revision":"1","values":{"appearance.mode":session}}});
                     viu::appearance::install_session_choice(
@@ -458,16 +461,7 @@ fn app_mode_child() {
                         "{app} effective state readback"
                     );
                 }
-                assert_eq!(
-                    std::fs::read_to_string(app_home.join("mode.json")).unwrap(),
-                    "diagnostic sentinel",
-                    "{app} saves only on change"
-                );
-                std::fs::write(
-                    app_home.join("mode.json"),
-                    serde_json::to_vec(&saved).unwrap(),
-                )
-                .unwrap();
+                assert!(!app_home.join("mode.json").exists());
             }
             if app == "gallery" {
                 runtime.event("viu.frame.close".into(), json!({})).unwrap();
