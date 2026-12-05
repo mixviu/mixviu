@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 -- Run from checkout root: mix services/exportd/tests/kde_test.mix
@@ -13,7 +14,7 @@ $kc = require("../scripts/lib/kconfig.mix")
 $map = require("../scripts/lib/kde_map.mix")
 $app = require("../scripts/lib/kde_apply.mix")
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $tmp = "/var/tmp/kde-export-test-" .. uuid()
 $KWRITE = [$mix, $here .. "/fixtures/kwriteconfig6.mix"]
 $BUSCTL = [$mix, $here .. "/fixtures/busctl.mix"]

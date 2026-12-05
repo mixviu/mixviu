@@ -1,8 +1,9 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- Deterministic extraction gate. --record refreshes the public captures.
 -- Date checks run in this process. Re-enter natively with UTC before loading
 -- modules; embedded app_mix workers refuse export and do not provide $0.
 if $0 == nil or env("TZ") != "UTC" then
-  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $native = $test_bins.binary("mix")
   $check = run_argv(concat([$native, script_path()], args()), {env:{TZ:"UTC"}, timeout:5})
   print($check.stdout)
   if not $check.ok then raise("SCENE_TEMPLATE_TEST", $check.stderr) end
@@ -60,7 +61,7 @@ print("PASS topbar identity and power: "..env("POWER_CASE"))
   for $case in ["configured", "missing", "negative"]
     $body = $case == "negative" ? replace($handler, $guard, "") : $handler
     write_file($tmp_power .. "/probe.mix", $prefix .. $identity .. $body .. $cases)
-    $out = run_argv([env("MIX_TEST_MIX_EXE", "mix"), $tmp_power .. "/probe.mix"], {timeout:4,
+    $out = run_argv([$test_bins.binary("mix"), $tmp_power .. "/probe.mix"], {timeout:4,
       env:{DESK_IDENTITY:$tmp_power .. ($case == "configured" ? "/desk.env" : "/absent"), POWER_CASE:$case == "configured" ? "configured" : "missing"}})
     print($out.stdout .. $out.stderr)
     if $case == "negative" then

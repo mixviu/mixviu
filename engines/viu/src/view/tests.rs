@@ -1363,9 +1363,10 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../share/scenes/lib/popup-menu-test.mix");
-    let out = std::process::Command::new(
-        std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "mix".into()),
-    )
+    let out = std::process::Command::new(crate::test_binaries::binary(
+        "mix",
+        env!("CARGO_MANIFEST_DIR"),
+    ))
     .arg(path)
     .output()
     .unwrap();
