@@ -42,8 +42,7 @@ async fn furniture_theme_captures() {
         let mut requests = settings.incoming().unwrap();
         let mut desktop = settings::Desktop::default();
         desktop.appearance.mode = mode.into();
-        let mut values = settings::migrate::migrate(&desktop).unwrap().values;
-        values.insert("shell.panels.right.enabled".into(), json!(false));
+        let values = settings::migrate::migrate(&desktop).unwrap().values;
         let effective =
             settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
         let snapshot = settings::Snapshot {
