@@ -242,8 +242,11 @@ fn files(root: &Path, result: &mut Vec<PathBuf>) {
 fn scan(roots: &[PathBuf]) -> fontdb::Database {
     #[cfg(test)]
     if roots == directories() {
-        assert_eq!(std::thread::current().name(), Some("font-catalogue"),
-            "system discovery must never run on the calling thread");
+        assert_eq!(
+            std::thread::current().name(),
+            Some("font-catalogue"),
+            "system discovery must never run on the calling thread"
+        );
     }
     let mut db = fontdb::Database::new();
     let mut seen = BTreeSet::new();
@@ -277,6 +280,69 @@ fn scan(roots: &[PathBuf]) -> fontdb::Database {
     db
 }
 
+fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)) -> Snapshot {
+    let families = db
+        .faces()
+        .flat_map(|f| f.families.iter().map(|(n, _)| n.clone()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut bytes = BTreeMap::<PathBuf, Arc<Vec<u8>>>::new();
+    let mut missing = false;
+    let primaries = request
+        .roles
+        .iter()
+        .map(|role| {
+            let Some(family) = role.family.as_deref().filter(|f| !is_embedded(f)) else {
+                return embedded(role);
+            };
+            let query = fontdb::Query {
+                families: &[fontdb::Family::Name(family)],
+                weight: role.weight,
+                style: role.style,
+                stretch: role.stretch,
+            };
+            if let Some(face) = db.query(&query).and_then(|id| db.face(id)) {
+                if let fontdb::Source::File(path) = &face.source {
+                    let data = bytes.get(path).cloned().or_else(|| {
+                        let data = Arc::new(std::fs::read(path).ok()?);
+                        bytes.insert(path.clone(), data.clone());
+                        Some(data)
+                    });
+                    if let Some(data) = data {
+                        // Reparse admission: a package may have replaced the file
+                        // since discovery. Never return an index into different bytes.
+                        let mut current = fontdb::Database::new();
+                        current.load_font_source(fontdb::Source::Binary(data.clone()));
+                        if let Some(admitted) =
+                            current.query(&query).and_then(|id| current.face(id))
+                        {
+                            return Primary::Installed(InstalledFace {
+                                path: path.clone(),
+                                collection_index: admitted.index,
+                                bytes: data,
+                            });
+                        }
+                    }
+                }
+            }
+            missing = true;
+            embedded(role)
+        })
+        .collect();
+    if missing {
+        log(format!(
+            "font generation {}: installed family unavailable; using embedded design face",
+            request.generation
+        ));
+    }
+    Snapshot {
+        generation: request.generation,
+        families,
+        primaries,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,11 +360,14 @@ mod tests {
     #[test]
     fn picker_scans_on_worker_and_publishes_a_new_generation() {
         let mut discovery = Discovery::new();
+        let pending = discovery.poll().generation + 1;
         discovery.request_families();
-        let pending = discovery.poll().generation;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while discovery.poll().generation == pending {
-            assert!(std::time::Instant::now() < deadline, "worker did not publish");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not publish"
+            );
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let ready = discovery.poll().generation;
@@ -463,65 +532,3 @@ mod tests {
     }
 }
 
-fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)) -> Snapshot {
-    let families = db
-        .faces()
-        .flat_map(|f| f.families.iter().map(|(n, _)| n.clone()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut bytes = BTreeMap::<PathBuf, Arc<Vec<u8>>>::new();
-    let mut missing = false;
-    let primaries = request
-        .roles
-        .iter()
-        .map(|role| {
-            let Some(family) = role.family.as_deref().filter(|f| !is_embedded(f)) else {
-                return embedded(role);
-            };
-            let query = fontdb::Query {
-                families: &[fontdb::Family::Name(family)],
-                weight: role.weight,
-                style: role.style,
-                stretch: role.stretch,
-            };
-            if let Some(face) = db.query(&query).and_then(|id| db.face(id)) {
-                if let fontdb::Source::File(path) = &face.source {
-                    let data = bytes.get(path).cloned().or_else(|| {
-                        let data = Arc::new(std::fs::read(path).ok()?);
-                        bytes.insert(path.clone(), data.clone());
-                        Some(data)
-                    });
-                    if let Some(data) = data {
-                        // Reparse admission: a package may have replaced the file
-                        // since discovery. Never return an index into different bytes.
-                        let mut current = fontdb::Database::new();
-                        current.load_font_source(fontdb::Source::Binary(data.clone()));
-                        if let Some(admitted) =
-                            current.query(&query).and_then(|id| current.face(id))
-                        {
-                            return Primary::Installed(InstalledFace {
-                                path: path.clone(),
-                                collection_index: admitted.index,
-                                bytes: data,
-                            });
-                        }
-                    }
-                }
-            }
-            missing = true;
-            embedded(role)
-        })
-        .collect();
-    if missing {
-        log(format!(
-            "font generation {}: installed family unavailable; using embedded design face",
-            request.generation
-        ));
-    }
-    Snapshot {
-        generation: request.generation,
-        families,
-        primaries,
-    }
-}
