@@ -1,7 +1,8 @@
 #!/usr/local/bin/mix
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
-$lib=require("../../share/lib/dialog.mix")
+$base=dirname(script_path())
+$lib=require(if basename($base)=="bin" then path_join($base,"../share/mixviu/share/lib/dialog.mix") else path_join($base,"../../share/lib/dialog.mix") end)
 $argv=args();$kind=$argv[0];$opts={text:$argv[1] ?? ""};$i=2
 if not contains(["message","question"],$kind) then eprint("dialog message|question TEXT [--yes LABEL --no LABEL --cancel LABEL --timeout SECONDS]");exit(2) end
 while $i<len($argv)

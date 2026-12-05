@@ -48,4 +48,4 @@ on dialog.key
   settle($key,if $event.args.id=="cancel" then "cancel" else $open[$key].default end)
 end
 on viu.window.close settle($event.args.window,"cancel") end
-on viu.timer settle($event.args.window,nil,"timeout") end
+on viu.timer settle($event.args.value.window,nil,"timeout") end
