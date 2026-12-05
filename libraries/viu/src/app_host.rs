@@ -2840,7 +2840,11 @@ impl ProviderWindow {
         }
         if self.closed
             || self.host.model_close_ready()
-            || self.host.bus.close_requested.load(std::sync::atomic::Ordering::Acquire)
+            || self
+                .host
+                .bus
+                .close_requested
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             self.closed = true;
             ctx.request_repaint_of(egui::ViewportId::ROOT);
