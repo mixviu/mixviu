@@ -366,6 +366,14 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
         }
     }
     assert!((egui::Rect::from_min_max(min,max).center() - egui::pos2(8.0,8.0)).length() <= 1.0);
+    for mode in ["light", "dark"] {
+        let look = crate::appearance::fixture(mode, 1.0);
+        let tree = scene::resolve(&scene::parse(include_str!("../../../../share/scenes/toast/scene.mix")).unwrap()).unwrap();
+        for state in [InteractionState::Resting, InteractionState::Hovered, InteractionState::Pressed] {
+            let pair = look.theme.design().tables().button.cell(button_key(&tree.nodes["t_close"],state)).pair;
+            assert!(design::colour_model::contrast_ratio(pair.surface,pair.foreground) >= 3.0, "{mode} {state:?}");
+        }
+    }
     for lines in [1, 3, 6] {
         let mut model = json!({
             "app":"Example", "summary_lines":["Notice","",""],
