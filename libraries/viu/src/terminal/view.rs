@@ -45,7 +45,10 @@ fn grid_geometry(
         fit(area.height(), cell.1, 1, 100),
     );
     let grid = Rect::from_min_size(
-        area.min + egui::vec2(inset, inset),
+        egui::pos2(
+            design::text_pane::snap(area.min.x + inset, scale),
+            design::text_pane::snap(area.min.y + inset, scale),
+        ),
         egui::vec2(
             size.0 as f32 * cell.0 as f32 / scale,
             size.1 as f32 * cell.1 as f32 / scale,
