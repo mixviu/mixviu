@@ -703,3 +703,15 @@ Reset defaults and the upgrade policy for edited settings. Competing-writer
 tests prove refusal under contention, exclusion during swap, preservation of
 completed saves and release on success and error. Edge
 enum equality is checked across Preferences, the loader and the registry.
+## Shared monospace text size
+
+`appearance.mono_size` controls the base text size in Term and Ced, in logical
+pixels (6–48, default 14.667). Both apps read it through the text-pane profile;
+Ced retains its per-window zoom. Prefs labels the control as applying to both
+apps, including the control on the Terminal page.
+
+Registry 6 migrates an authored `terminal.font.size` into the shared key when
+that key is absent, then clears the old override. An existing shared value wins.
+The legacy key remains readable for compatibility; current apps no longer size
+their text from it. The migration runs on settingsd profile load, not from an app.
+

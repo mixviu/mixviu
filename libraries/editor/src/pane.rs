@@ -268,7 +268,7 @@ impl Pane<'_, '_> {
                 .style()
                 .text_styles
                 .get(&TextStyle::Monospace)
-                .map_or(design::text_pane::profile().size, |f| f.size)
+                .map_or(design::text_pane::profile().size as f32, |f| f.size)
         });
         FontId::monospace(size)
     }

@@ -1,4 +1,5 @@
-$pane=require("../../libraries/viu/mix/text-pane.mix").profile()
+$text_pane=require("../../libraries/viu/mix/text-pane.mix")
+$pane=$text_pane.profile()
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.2.0
 -- lint: globals app_args app_launch app_startup viu_context viu_terminal viu_timer viu_json_numbers viu_platform viu_action_event viu_reply
@@ -11,7 +12,7 @@ $context_options=$ctx.options ?? {}
 $state.window_title=$context_options.title ?? "Term"
 $state.headless=$app_startup.headless ?? false
 $state.startup=$app_startup.settings ?? {font_px:$pane.size,scrollback:1000,cursor:"underline",TERM:"xterm-256color"}
-$state.font_current=$state.startup.font_px;$state.font_profile=$state.startup.font_px;$state.font_base=$state.startup.font_px
+$state.font_profile=$text_pane.size($state.look.values);$state.font_current=$state.font_profile;$state.font_base=$state.font_profile
 $state.layout=$model.open_tab($model.initial(),$native("create","",{pane_id:1,term:$state.startup.TERM,scrollback:$state.startup.scrollback}),nil)
 $state.identity=$native("identity","",{})
 $actions=require("actions.mix");$controls=require("controls.mix")
@@ -72,7 +73,7 @@ fn font_event($s,$event)
     else
       $s.font_job=$s.font_job+1;$path=path_join(dirname(script_path()),"font-job.mix")
       $args={kind:$a.kind,binding:$s.font_binding}
-      if $a.kind=="write" then $args.body={binding:$s.font_fence.binding,expected_incarnation:$s.font_fence.incarnation,expected_revision:$s.font_fence.revision,operation_id:"term-font-"..to_string($s.identity.instance).."-"..to_string($s.identity.pid).."-"..to_string($s.font_job),changes:{"terminal.font.size":$a.size}} end
+      if $a.kind=="write" then $args.body={binding:$s.font_fence.binding,expected_incarnation:$s.font_fence.incarnation,expected_revision:$s.font_fence.revision,operation_id:"term-font-"..to_string($s.identity.instance).."-"..to_string($s.identity.pid).."-"..to_string($s.font_job),changes:{"appearance.mono_size":$a.size}} end
       send "viu-local" "jobs.start" id="terminal-font-"..to_string($s.font_job) owner={kind:"terminal-font",operation:$a.kind} path=$path source=read_file($path) command="font.request" args=$args
       if $rc!=0 then
         $s=font_event($s,if $a.kind=="read" then {kind:"read-answered",usable:false,following:false,continued:false} else {kind:"write-settled",reply:"failed"} end)
@@ -94,7 +95,7 @@ fn font_received($s,$done)
       $older=$s.font_fence.incarnation==$body.incarnation and $s.font_fence.revision!=nil and $settings.session_older($body.revision,$s.font_fence.revision)
       if not $older then
         $s.font_fence={binding:$body.binding,incarnation:$body.incarnation,revision:$body.revision}
-        $s.font_binding=$body.binding;$s.font_profile=$body.values["terminal.font.size"] ?? $s.startup.font_px
+        $s.font_binding=$body.binding;$s.font_profile=$text_pane.size($body.values)
       end
     end
     return font_event($s,{kind:"read-answered",usable:$usable,following:$usable,continued:false})
@@ -166,7 +167,7 @@ on viu.session
   $state.font_binding=$event.args.state.binding
   $usable=$state.settings_connected and type($event.args.state.incarnation)=="string" and type($event.args.state.revision)=="string"
   if $usable then $state.font_fence={binding:$state.font_binding,incarnation:$event.args.state.incarnation,revision:$event.args.state.revision} end
-  $state.font_profile=$state.look.values["terminal.font.size"] ?? $state.startup.font_px
+  $state.font_profile=$text_pane.size($state.look.values)
   $state=font_event($state,{kind:"profile-read",usable:$usable})
   $state=font_event($state,{kind:"read-requested"})
   $state=publish_term($state)
