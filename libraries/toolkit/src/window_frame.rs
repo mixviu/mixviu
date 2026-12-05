@@ -8,7 +8,10 @@ mod owner;
 fn compositor_owns(ctx: &Context) -> bool {
     #[cfg(target_os = "linux")]
     {
-        ctx.data(|d| d.get_temp::<bool>(owner::key(ctx)))
+        // Resolve the viewport before holding Context's data read lock. A
+        // pending Bus repaint writer makes a nested Context read deadlock.
+        let key = owner::key(ctx);
+        ctx.data(|d| d.get_temp::<bool>(key))
             .unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
