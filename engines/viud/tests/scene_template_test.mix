@@ -459,7 +459,7 @@ $rest = $models.topbar_power($pw)
 check($rest.has_icon and not $rest.show_label and $rest.background == nil and $rest.tip.title == "Restart desk32 (VT3)", "power button at rest is its icon")
 $pw.left = 4
 $armed = $models.topbar_power($pw)
-check($armed.show_label and $armed.label == "Click again to restart (4)" and $armed.background == "#c0392b", "armed power button counts down on the bar")
+check($armed.show_label and $armed.label == "Click again to restart (4)" and $armed.background == "panel.accent-soft", "armed power button counts down on the bar")
 $pw.left = 0
 $pw.notice = "unavailable"
 $failed = $models.topbar_power($pw)
@@ -754,9 +754,9 @@ $net = $models.network($net_snap)
 check($net.summary == "Connected via wlan0 (Wireless)" and $net.count == "3 interfaces", "summary: the default-route link and the non-loopback count")
 check(deep_eq(map($net.rows, function ($row) = $row.name), ["wlan0", "eth0", "wg0"]), "default route first, then up, then down; loopback left out")
 check(deep_eq($net.rows[0], {id: "if_wlan0", cells: [], name: "wlan0", sub: "Wireless · up · Example Net",
-  addresses: "192.0.2.10/24\n2001:db8::10/64", address_height: 32, detail: "default route · networkd: configured · DNS 192.0.2.1", has_detail: true, dot: "#27ae60",
-  action: "", editable: false, cta: "", background: "#2a2e32"}), "a full row: kind, SSID, link-local dropped, networkd and DNS, one line per address")
-check($net.rows[2].sub == "WireGuard · down" and $net.rows[2].addresses == "No addresses" and $net.rows[2].dot == "#6e7680", "a down link")
+  addresses: "192.0.2.10/24\n2001:db8::10/64", address_height: 32, detail: "default route · networkd: configured · DNS 192.0.2.1", has_detail: true, dot: "panel.success",
+  action: "", editable: false, cta: "", background: "panel.raised"}), "a full row: kind, SSID, link-local dropped, networkd and DNS, one line per address")
+check($net.rows[2].sub == "WireGuard · down" and $net.rows[2].addresses == "No addresses" and $net.rows[2].dot == "panel.muted", "a down link")
 check($net.gateway == "192.0.2.254 on wlan0" and $net.dns == "192.0.2.1" and not $net.has_note, "route and the default link's DNS")
 check($net.rows[2].addresses == "No addresses" and $net.rows[2].address_height == 16, "a link with no address: one line of text")
 check($net.row_height == 100, "shared card height: wlan0 has two address lines, so 84 plus 16")
@@ -996,16 +996,16 @@ check($audio.percent(104, 100) == "100%" and $audio.percent(-5, 100) == "0%" and
 $vm = $models.volume($vs)
 check($vm.status == "Example Interface Pro" and $vm.has_out and $vm.has_in and $vm.has_streams and not $vm.has_note, "a full snapshot: the default sink names the popup")
 check($vm.out.name == "Example Interface Pro" and $vm.out.level_text == "70%" and $vm.out.mute_label == "Mute", "the output card is the default sink")
-check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "#3daee9" and $vm.out.bar[14].background == "#ffffff0f" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
+check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "panel.selected" and $vm.out.bar[14].background == "panel.raised" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
 check(deep_eq(map($vm.outputs, function ($r) = [$r.id, $r.mark, $r.sub]), [["sink_56", "●", "Default"], ["sink_58", "○", ""]]) and $vm.has_outputs, "the output list marks the default device")
 check($vm.inp.name == "Example Interface Pro" and $vm.inp.level_text == "100%" and $vm.inputs[0].id == "source_59" and $vm.has_inputs, "the input card is the default source")
-check($vm.stream.name == "Example Browser" and $vm.streams[0].background == "#3daee940" and $vm.streams[1].background == "#2a2e32", "with no stream chosen, the first gets the controls")
+check($vm.stream.name == "Example Browser" and $vm.streams[0].background == "panel.accent-soft" and $vm.streams[1].background == "panel.raised", "with no stream chosen, the first gets the controls")
 $vm2 = $models.volume($vs, {selected: 4600, note: "Change failed: example"})
-check($vm2.stream.name == "example-player" and $vm2.stream.level_text == "Muted" and $vm2.stream.mute_label == "Unmute" and $vm2.stream.bar[9].background == "#6e7680", "the chosen stream: muted, a dimmed bar")
+check($vm2.stream.name == "example-player" and $vm2.stream.level_text == "Muted" and $vm2.stream.mute_label == "Unmute" and $vm2.stream.bar[9].background == "panel.muted", "the chosen stream: muted, a dimmed bar")
 check($vm2.has_note and $vm2.note == "Change failed: example", "a failed write shows one plain line")
 check($models.volume($vs, {selected: 999}).stream.name == "Example Browser", "a chosen stream that stopped falls back to the first")
 $loud = $models.vol_control($vs.sinks[1], "x")
-check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "#6e7680" and $loud.bar[25].background == "#ffffff0f", "above 100 %: the bar runs to 150 %")
+check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "panel.muted" and $loud.bar[25].background == "panel.raised", "above 100 %: the bar runs to 150 %")
 -- No default in the read: no device stands in. The cards are hidden and
 -- the status says so.
 $vs_nodef = $audio.from_pactl({}, $pj.sinks, $pj.sources, [])
