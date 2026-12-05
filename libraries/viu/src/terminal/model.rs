@@ -1392,11 +1392,19 @@ impl Terminal {
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
                     }
-                    // Block art encodes pixels with intentionally close colours;
+                    // Block art and private-use prompt glyphs encode pixels or
+                    // join neighbouring backgrounds with intentionally close colours;
                     // equal colours can also conceal ordinary text without SGR 8.
                     if !style.flags.contains(StyleFlags::HIDDEN)
                         && fg != bg
-                        && !matches!(square.c(), '\u{2580}'..='\u{259f}' | '\u{1fb00}'..='\u{1fbff}')
+                        && !matches!(
+                            square.c(),
+                            '\u{2580}'..='\u{259f}'
+                                | '\u{1fb00}'..='\u{1fbff}'
+                                | '\u{e000}'..='\u{f8ff}'
+                                | '\u{f0000}'..='\u{ffffd}'
+                                | '\u{100000}'..='\u{10fffd}'
+                        )
                     {
                         fg = ensure_contrast(fg, bg, MIN_TEXT_CONTRAST);
                     }
