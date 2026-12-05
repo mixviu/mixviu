@@ -1,10 +1,11 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Shipped panel on the existing private-Bus behaviour harness. Instrument the
 -- runtime adapter so even rejected calls to an absent tray are counted.
 $root = realpath(dirname(realpath($0)) .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", "/opt/mix/bin/mix")
-$noded = env("MIX_TEST_NODED_EXE", "/opt/mix/bin/noded")
+$mix = $test_bins.binary("mix")
+$noded = $test_bins.binary("noded")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-idle.XXXXXXXX"]))
 $bus = nil
 $pids = []

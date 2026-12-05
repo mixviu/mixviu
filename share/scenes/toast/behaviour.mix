@@ -14,7 +14,7 @@ $NOTIFY = env("NOTIFY_SERVICE", "notify")
 $FLASH_S = 6
 -- flash: the passive notification on show and when it hides (time()).
 $state = {ready: false, queued: false, sequence: 0, shown_id: 0, actions: [], visible: false,
-  flash: nil}
+  flash: nil, snapshot: "", rendered: "", settle_until: 0, armed: nil, arm_token: 0}
 
 fn schedule()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
@@ -134,10 +134,12 @@ end
 
 -- The seat height: each body line and the button row add to the bare toast.
 fn height_of($m)
-  -- Padding and header, then only the title lines actually shown.
-  $h = 60 + 20 * $m.summary_count
-  if $m.has_body then $h = $h + 6 + 18 * $m.line_count end
-  if $m.shown[0] then $h = $h + 34 end
+  -- Two 14px insets and the 24px header. Each visible section adds one
+  -- 6px card gap; wrapped lines have their own 2px gap (scene.mix).
+  $h = 28 + 24
+  if $m.summary_count > 0 then $h = $h + 6 + 20 * $m.summary_count + 2 * ($m.summary_count - 1) end
+  if $m.has_body then $h = $h + 6 + 18 * $m.line_count + 2 * ($m.line_count - 1) end
+  if $m.shown[0] then $h = $h + 6 + 24 end
   return $h
 end
 
@@ -151,6 +153,9 @@ fn refresh()
   if $sequence != $state.sequence then return $r.failure("superseded", "A newer notification event replaced this snapshot") end
   $choice = pick($out.value, $state.flash, time())
   if $choice == nil then
+    disarm()
+    $state.snapshot = ""
+    $state.rendered = ""
     $state.shown_id = 0
     $state.actions = []
     if $state.visible then
@@ -160,14 +165,34 @@ fn refresh()
     return {ok: true, rc: 0, value: {}}
   end
   $model = model_of($choice.note, $choice.more)
+  $snapshot = json_encode({model: $model, actions: $choice.note.actions ?? []})
+  if $snapshot != $state.snapshot then disarm() end
+  if $state.armed != nil then
+    $i = $state.armed.index
+    $model.labels[$i] = "Confirm: " .. $model.labels[$i]
+  end
+  $rendered = json_encode($model)
+  $changed = $snapshot != $state.snapshot or $rendered != $state.rendered or not $state.visible
+  -- Block presses across the yielding model/show RPCs as well.
+  if $changed then $state.shown_id = 0 end
   $published = $r.publish_model($ctx, $model)
   if not $published.ok then return $published end
   $shown = $r.call($ctx.host, "shell.toast.show", {scene: $ctx.name, h: height_of($model)})
+  if $sequence != $state.sequence then
+    disarm()
+    $state.shown_id = 0
+    $state.snapshot = ""
+    return $r.failure("superseded", "Toast changed while being presented")
+  end
   if $shown.ok then
+    if $changed then $state.settle_until = time() + 1 end
+    $state.snapshot = $snapshot
+    $state.rendered = $rendered
     $state.shown_id = $model.id
     $state.actions = $choice.note.actions ?? []
     $state.visible = true
   else
+    disarm()
     -- Not on screen: no button may answer it. The next event retries.
     $state.shown_id = 0
     $state.actions = []
@@ -211,9 +236,11 @@ on notification.created
   schedule()
 end
 on notification.answered
+  forget_shown($r.event_args($event).id)
   schedule()
 end
 on notification.closed
+  forget_shown($r.event_args($event).id)
   schedule()
 end
 
@@ -228,10 +255,57 @@ on toast.flash_end
   schedule()
 end
 
-fn press($index)
+fn disarm()
+  $state.armed = nil
+  $state.arm_token = $state.arm_token + 1
+end
+
+fn forget_shown($id)
+  if $id == $state.shown_id then
+    disarm()
+    $state.shown_id = 0
+    $state.snapshot = ""
+  end
+end
+
+fn expire_arm($token, $now)
+  if $state.armed != nil and $state.arm_token == $token and $now >= $state.armed.until then
+    disarm()
+    schedule()
+  end
+end
+
+on toast.arm_end async
+  sleep(5)
+end
+on toast.arm_end
+  expire_arm($r.event_args($event).token, time())
+end
+
+-- Pointer and keyboard button activation share these handlers; no default key.
+fn press($index, $now = time())
   if $state.shown_id < 1 or $index >= len($state.actions) then
     return $r.failure("not_shown", "no button " .. to_string($index) .. " is showing")
   end
+  if $state.armed != nil and $state.armed.index != $index then
+    disarm()
+    schedule()
+  end
+  if $now < $state.settle_until then
+    eprint("toast: ignored action during settle window")
+    return {ok: true, rc: 0, value: {ignored: "settling"}}
+  end
+  $action = $state.actions[$index]
+  if $action.confirm == true then
+    if $state.armed == nil or $now >= $state.armed.until then
+      disarm()
+      $state.armed = {index: $index, until: $now + 5}
+      task_start("toast.arm_end", json_encode({token: $state.arm_token}))
+      schedule()
+      return {ok: true, rc: 0, value: {armed: $action.id}}
+    end
+  end
+  disarm()
   $out = $r.call($NOTIFY, "notify.action", {id: $state.shown_id, action: $state.actions[$index].id})
   schedule()
   return $out
@@ -251,6 +325,7 @@ on toast.press3 async
 end
 
 on toast.dismiss async
+  disarm()
   if $state.shown_id < 1 then $r.respond($r.failure("not_shown", "no notification is showing")); return end
   if len($state.actions) > 0 then
     $out = $r.call($NOTIFY, "notify.dismiss", {id: $state.shown_id})
@@ -270,6 +345,9 @@ on props.changed
 end
 
 on bus.connected
+  disarm()
+  $state.shown_id = 0
+  $state.visible = false
   $state.ready = false
   $ready = $r.ready($ctx)
   $state.ready = $ready.ok

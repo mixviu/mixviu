@@ -40,6 +40,13 @@ refuses("fractional timeout", "USAGE", fn() = $n.add($s, {summary: "a", timeout_
 refuses("body that is not a map", "USAGE", fn() = $n.add($s, "text", 100, $T))
 
 -- Add and defaults.
+$confirmed = $n.add($s, {summary: "Restart?", actions: [{id: "ok", label: "Restart", confirm: true}, {id: "cancel", label: "Cancel", confirm: false}]}, 100, $T)
+check("confirm booleans stored and published", deep_eq($n.view($confirmed.record).actions, [{id: "ok", label: "Restart", confirm: true}, {id: "cancel", label: "Cancel", confirm: false}]))
+check("confirm survives restore", deep_eq($n.restore(json_encode($confirmed.state)), $confirmed.state))
+for $bad in [nil, 1, "true", [], {}]
+  refuses("non-bool confirm " .. json_encode($bad), "USAGE", fn() = $n.add($s, {summary: "x", actions: [{id: "ok", label: "OK", confirm: $bad}]}, 100, $T))
+end
+refuses("restore refuses non-bool confirm", "STATE_INVALID", fn() = $n.restore(json_encode({schema: 1, seq: 1, records: [{id: 1, summary: "x", actions: [{id: "ok", label: "OK", confirm: "true"}]}]})))
 $a = $n.add($s, {summary: "Job done", source: "claude@vt4"}, 100, $T)
 $s = $a.state
 check("first id is 1", $a.record.id == 1)

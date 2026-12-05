@@ -252,6 +252,9 @@ fn premap_fullscreen_order(name: &str, requests: &[bool], fullscreen: bool) {
 }
 
 fn binary(name: &str) -> PathBuf {
+    if name == "noded" {
+        return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
+    }
     std::env::current_exe()
         .unwrap()
         .parent()
@@ -3310,20 +3313,20 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
         comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
     ));
     bus.call("comp.window.minimize", window.clone());
-    let hidden = bus.call_rc("comp.capture.frame", refused.clone(), 10);
-    assert_eq!(
-        hidden["error"], "not_visible",
-        "minimised window must be refused"
-    );
-    assert!(!process.root.join("busy.ppm").exists());
+    let hidden = bus.call("comp.capture.frame", refused.clone());
+    assert_eq!(hidden["window"], window);
+    assert!(process.root.join("busy.ppm").exists());
     bus.call("comp.window.restore", window.clone());
     bus.call("comp.workspaces.set_count", json!({"count":2}));
     let mut move_args = window.clone();
     move_args["index"] = json!(2);
     bus.call("comp.window.send_to_workspace", move_args);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
     assert_eq!(
-        bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"],
-        "not_visible"
+        bus.call("comp.capture.frame", refused.clone())["window"],
+        window
     );
     let mut shown = window.clone();
     shown["index"] = json!(1);
@@ -3349,6 +3352,83 @@ fn window_thumbnail_bounds_visibility_rate_and_generation() {
         ),
         "{error}"
     );
+}
+
+#[test]
+fn window_thumbnail_on_another_workspace() {
+    hidden_window_thumbnail(false);
+}
+
+#[test]
+fn window_thumbnail_when_minimised() {
+    hidden_window_thumbnail(true);
+}
+
+fn hidden_window_thumbnail(minimised: bool) {
+    if !process::record_available() {
+        return;
+    }
+    let label = if minimised {
+        "minimised-thumbnail"
+    } else {
+        "workspace-thumbnail"
+    };
+    let bus = Bus::start(label);
+    let mut process = process::spawn_size(label, &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "hidden-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("hidden-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let path = process.root.join("hidden.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false});
+    bus.call("comp.capture.frame", args.clone());
+    let expected = fs::read(&path).unwrap();
+    let pixels = expected.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    for colour in COLOURS {
+        let rgb = [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8];
+        assert!(pixels.chunks_exact(3).any(|p| p == rgb));
+    }
+    if minimised {
+        bus.call("comp.window.minimize", window);
+    } else {
+        bus.call("comp.workspaces.set_count", json!({"count":2}));
+        let mut moved = window;
+        moved["index"] = json!(2);
+        bus.call("comp.window.send_to_workspace", moved);
+    }
+    fs::remove_file(&path).unwrap();
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let reply = bus.call("comp.capture.frame", args);
+    assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
+    assert_eq!(
+        fs::read(path).unwrap(),
+        expected,
+        "must preserve the last client frame"
+    );
+    pump_patterns(&mut [&mut pattern]);
+    let callbacks = pattern.state.callbacks;
+    pattern.commit(false);
+    pattern.wait_callback(callbacks);
+    // Explicit visual hiding still forbids previews, in either hidden state.
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"visible":false})),
+    );
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let refused = bus.call_rc(
+        "comp.capture.frame",
+        json!({"window":target(&row),
+        "path":process.root.join("private.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}),
+        10,
+    );
+    assert_eq!(refused["error"], "not_visible");
+    assert!(!process.root.join("private.ppm").exists());
 }
 
 fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {
@@ -3429,19 +3509,18 @@ struct BlankObserver(std::process::Child);
 
 impl BlankObserver {
     fn start(bus: &Bus) -> Self {
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
-        .args(["--name", "blank-observer"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .spawn()
-        .expect("start blank observer on private broker");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
+                .args(["--name", "blank-observer"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .spawn()
+                .expect("start blank observer on private broker");
         let observer = Self(child);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3505,20 +3584,22 @@ struct SettingsFixture {
 impl SettingsFixture {
     fn start(bus: &Bus) -> Self {
         let state = bus.root.join("settings-fixture.json");
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/settings-fixture.mix"))
-        .args(["--name", "settingsd"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .env("MIX_TEST_SETTINGS_STATE", &state)
-        .spawn()
-        .expect("start isolated settings fixture");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/support/settings-fixture.mix"),
+                )
+                .args(["--name", "settingsd"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .env("MIX_TEST_SETTINGS_STATE", &state)
+                .spawn()
+                .expect("start isolated settings fixture");
         let fixture = Self { child, state };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -4183,9 +4264,8 @@ fn moved_window_clip_is_local_to_surface_origin() {
     assert_eq!(at(left + 70, top + 30), [18, 20, 25]);
 }
 fn helper(action: &str, root: &Path, rest: &[&str], url: Option<&str>) -> Output {
-    let mut command = Command::new(
-        std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-    );
+    let mut command =
+        Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bus.mix"))
         .arg(action)
@@ -4674,3 +4754,5 @@ fn role_retake_without_capture_control() {
     assert_eq!(successor["id"], row["id"]);
     assert_ne!(successor["generation"], row["generation"]);
 }
+
+use owned_bus::test_binaries;

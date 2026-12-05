@@ -308,7 +308,18 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let page = colour(palette.base.surface);
     let ink = colour(palette.base.foreground);
     let framed = scene.content.frame.is_some();
-    ui.painter().rect_filled(full, 0.0, page);
+    // Chrome-less scenes own their background, including its alpha/radius.
+    if scene
+        .content
+        .tree
+        .window
+        .as_ref()
+        .and_then(|w| w.get("chrome"))
+        .and_then(Value::as_bool)
+        != Some(false)
+    {
+        ui.painter().rect_filled(full, 0.0, page);
+    }
     if let Some(frame) = scene.content.frame.clone() {
         paint_frame(scene, ui, full, &frame.title, emit);
     }
@@ -473,8 +484,8 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
                     // surface must not replace that ink's contrasting fill.
-                    let hover = if port_text(&node, "background") == "panel.selected"
-                        && port_text(&node, "hover") == "panel.hover"
+                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected")
+                        && hover == scene_colour(&scene.theme(), "panel.hover")
                     {
                         scene_colour(&scene.theme(), "panel.selected-hover")
                     } else {
@@ -666,13 +677,24 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             StrokeKind::Inside,
                         );
                     }
-                    painter.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        port_text(&node, "label"),
-                        font(styles.ui.size, false, false),
-                        linear(cell.pair.foreground),
-                    );
+                    if let Some(icon) = toolkit::Icon::from_name(port_text(&node, "icon")) {
+                        let size = number(&node, "icon_size").unwrap_or(16.0);
+                        toolkit::icons::image_of(
+                            ui.ctx(),
+                            icon,
+                            size,
+                            linear(cell.pair.foreground),
+                        )
+                        .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
+                    } else {
+                        painter.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            port_text(&node, "label"),
+                            font(styles.ui.size, false, false),
+                            linear(cell.pair.foreground),
+                        );
+                    }
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
@@ -1001,6 +1023,27 @@ mod panel_mode_tests {
     ];
 
     #[test]
+    fn scheme_preview_matches_live_accent() {
+        for mode in [design::Mode::Light, design::Mode::Dark] {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Ocean,
+                mode,
+                ..Default::default()
+            });
+            let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
+            assert_eq!(scene_colour(&theme, "panel.accent.ocean"), Some(Color32::from_rgb(r, g, b)));
+            assert_eq!(scene_colour(&theme, "panel.accent.ocean.#123456"), scene_colour(&theme, "panel.accent.ocean"));
+        }
+    }
+
+    #[test]
+    fn unknown_scheme_preview_uses_snapshot_accent() {
+        let theme = toolkit::Theme::default();
+        assert_eq!(scene_colour(&theme, "panel.accent.future-scheme.#123456"), Some(Color32::from_rgb(0x12, 0x34, 0x56)));
+        assert_eq!(scene_colour(&theme, "panel.accent.future-scheme"), None);
+    }
+
+    #[test]
     fn furniture_accent_text_uses_readable_ink() {
         for (source, ids) in [
             (FURNITURE[5], &["n_newwg_t", "n_cta"][..]),
@@ -1157,6 +1200,42 @@ mod panel_mode_tests {
         }
     }
 
+    #[test]
+    fn panel_and_editor_share_the_extreme_scheme_surface() {
+        for scheme in design::Scheme::ALL {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let palette = editor::Palette::from_theme(&theme);
+                let (role, bg, _) = design::surface::shared(&theme.dictionary().colours, mode);
+                assert_eq!(
+                    scene_colour(&theme, "panel.background"),
+                    Some(palette.background)
+                );
+                assert_eq!(scene_colour(&theme, "panel.foreground"), Some(palette.text));
+                assert_eq!(palette.background.to_array(), bg.to_srgba8());
+                assert!(contrast(palette.background, palette.text) >= 4.5);
+                assert!(contrast(palette.background, palette.current_line) >= 1.1);
+                let luminance =
+                    |c: design::LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
+                for pair in theme.dictionary().colours.pairs.values() {
+                    let other = pair.rendered_surface.rendered();
+                    if mode == design::Mode::Dark {
+                        assert!(luminance(bg) <= luminance(other) + 1e-6);
+                    } else if other.to_srgba8() != [255; 4] {
+                        assert!(luminance(bg) + 1e-6 >= luminance(other));
+                    }
+                }
+                println!(
+                    "SHARED_SURFACE {scheme:?} {mode:?}: {role} {:?}",
+                    bg.to_srgba8()
+                );
+            }
+        }
+    }
     #[test]
     fn panel_selection_follows_user_accent() {
         for mode in [design::Mode::Light, design::Mode::Dark] {
