@@ -186,7 +186,10 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let page = colour(palette.base.surface);
     let ink = colour(palette.base.foreground);
     let framed = scene.content.frame.is_some();
-    ui.painter().rect_filled(full, 0.0, page);
+    // Chrome-less scenes own their background, including its alpha/radius.
+    if scene.content.tree.window.as_ref().and_then(|w| w.get("chrome")).and_then(Value::as_bool) != Some(false) {
+        ui.painter().rect_filled(full, 0.0, page);
+    }
     if let Some(frame) = scene.content.frame.clone() {
         paint_frame(scene, ui, full, &frame.title, emit);
     }
@@ -535,6 +538,11 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             StrokeKind::Inside,
                         );
                     }
+                    if let Some(icon) = toolkit::Icon::from_name(port_text(&node, "icon")) {
+                        let size = number(&node, "icon_size").unwrap_or(16.0);
+                        toolkit::icons::image_of(ui.ctx(), icon, size, linear(cell.pair.foreground))
+                            .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
+                    } else {
                     painter.text(
                         rect.center(),
                         Align2::CENTER_CENTER,
@@ -542,6 +550,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         font(styles.ui.size, false, false),
                         linear(cell.pair.foreground),
                     );
+                    }
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }

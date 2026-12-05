@@ -348,6 +348,32 @@ fn guarded_toast_fits_the_behaviour_seat_height() {
 }
 
 #[test]
+fn toast_content_has_exact_bottom_padding_and_square_close() {
+    for lines in [1, 3, 6] {
+        let mut model = json!({
+            "app":"Example", "summary_lines":["Notice","",""],
+            "summary_shown":[true,false,false], "has_body":true,
+            "lines":["one","two","three","four","five","six"],
+            "line_shown":[false,false,false,false,false,false],
+            "labels":["OK","","",""], "shown":[true,false,false,false]
+        });
+        for i in 0..lines { model["line_shown"][i] = json!(true); }
+        let original = include_str!("../../../../share/scenes/toast/scene.mix");
+        let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
+        let source = original.replace(old_model, &format!("model: {model}"));
+        // The behaviour's exact line boxes, gaps and two 14px insets.
+        let height = 28 + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
+        let rt = runtime(&source, (360, height as u32));
+        let action = rect_of(&rt, "t_actions");
+        assert!((height as f32 - action.bottom() - 14.0).abs() <= 1.0,
+            "lines={lines} height={height} action={action:?}");
+        let close = rect_of(&rt, "t_close");
+        assert_eq!(close.size(), egui::vec2(24.0,24.0));
+        assert_eq!(rect_of(&rt, "head").center().y, close.center().y);
+    }
+}
+
+#[test]
 fn wrapped_text_bounds_lines_and_grows_nested_parents() {
     for axis in ["row", "column"] {
         for fill in [false, true] {
