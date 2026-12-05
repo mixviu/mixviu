@@ -7,7 +7,7 @@ use super::*;
 fn colours(chrome: &Chrome) -> Chrome {
     let mut chrome = *chrome;
     chrome.palette.menu_highlight = chrome.palette.hover;
-    chrome.palette.menu_highlight_text = chrome.palette.text;
+    chrome.palette.menu_highlight_text = crate::style::readable_on(chrome.palette.hover, chrome.palette.text);
     chrome
 }
 
@@ -177,7 +177,7 @@ pub(super) fn show(
         .fade_in(false)
         .default_size(vec2(width + margin.x, bounds.height()))
         .show(ctx, |ui| {
-            Frame::menu(ui.style()).show(ui, |ui| {
+            Frame::menu(ui.style()).fill(chrome.palette.card).show(ui, |ui| {
                 ui.set_min_width(width);
                 if let Some((search, query)) = header {
                     search_header(ui, chrome, search, query, width, entries.is_empty());

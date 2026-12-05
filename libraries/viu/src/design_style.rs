@@ -183,7 +183,10 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     colours.insert("text".into(), colour(foreground));
     for role in ["text_dim", "text_faint", "icon"] {
         if let Some(ink) = colours.get(role).copied() {
-            colours.insert(role.into(), toolkit::style::legible_on(colour(background), colour(foreground), ink));
+            colours.insert(
+                role.into(),
+                toolkit::style::legible_on(colour(background), colour(foreground), ink),
+            );
         }
     }
     let (mut body_weight, mut heading_weight) = if tokens.faces
@@ -590,18 +593,18 @@ mod tests {
             panic!("default design");
         };
         let style = resolve(&json!({})).unwrap().style;
-        let roles = compiled.candidate.dictionary().chrome.as_ref().unwrap();
+        let (_, bg, fg) = design::surface::shared(&compiled.candidate.dictionary().colours, DesignContext::default().mode);
         assert_eq!(
             style.visuals.panel_fill,
-            colour(roles.get("chrome").unwrap())
+            colour(bg)
         );
         assert_eq!(
             style.visuals.text_edit_bg_color,
-            Some(colour(roles.get("field").unwrap()))
+            Some(colour(bg))
         );
         assert_eq!(
             style.visuals.override_text_color,
-            Some(colour(roles.get("text").unwrap()))
+            Some(colour(fg))
         );
     }
 

@@ -1122,8 +1122,8 @@ fn edges_draw_on_the_dark_panel_pair_and_dialogs_on_the_base_pair() {
     let dark = crate::appearance::page(&embedded(false), true);
     assert_eq!(
         edge.page(),
-        colour(dark.secondary.surface),
-        "edge: the secondary pair, dark"
+        colour(dark.base.surface),
+        "edge: the shared scheme surface"
     );
     assert_eq!(
         dialog.page(),

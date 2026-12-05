@@ -1814,7 +1814,7 @@ fn render_picked(
         }
     }
     if let Some(open) = st.nav.open.filter(|_| !narrow) {
-        let frame = Frame::menu(ui.style());
+        let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
         let margin = frame.total_margin();
         let anchor = titles[open].0;
         let bar_bottom = anchor.bottom();
@@ -2201,7 +2201,7 @@ fn show_level(
             nav.just_opened[level] = false;
         }
         crate::scene_motion::menu_surface(ui);
-        Frame::menu(ui.style())
+        Frame::menu(ui.style()).fill(chrome.palette.card)
             .show(ui, |ui| {
                 if let Some(width) = max_width {
                     // Area size is cached between openings. Grow to this

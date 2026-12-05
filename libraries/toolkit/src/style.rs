@@ -132,6 +132,14 @@ pub fn legible_on(background: Color32, foreground: Color32, candidate: Color32) 
     foreground
 }
 
+pub fn readable_on(background: Color32, foreground: Color32) -> Color32 {
+    let linear = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        design::LinearRgba { red: c.r().into(), green: c.g().into(), blue: c.b().into(), alpha: 1.0 }
+    };
+    colour(design::surface::readable(linear(background), linear(foreground)))
+}
+
 /// Scale the interface's text to the session's font size, when it names one.
 /// Every style but the monospace one moves by the same ratio, so the headings
 /// keep their place above the body. The design's own size changes nothing.

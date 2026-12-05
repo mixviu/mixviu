@@ -465,9 +465,12 @@ impl Chrome {
         chrome.palette.tab_strip = bg;
         chrome.palette.field = bg;
         chrome.palette.text = crate::style::colour(fg);
-        chrome.palette.text_dim = crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_dim);
-        chrome.palette.text_faint = crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_faint);
-        chrome.palette.icon = crate::style::legible_on(bg, chrome.palette.text, chrome.palette.icon);
+        chrome.palette.text_dim =
+            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_dim);
+        chrome.palette.text_faint =
+            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_faint);
+        chrome.palette.icon =
+            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.icon);
         chrome
     }
 
@@ -751,7 +754,11 @@ mod tests {
                         crate::style::colour(bg)
                     }
                     "text" => crate::style::colour(fg),
-                    "text_dim" | "text_faint" | "icon" => crate::style::legible_on(crate::style::colour(bg), crate::style::colour(fg), colour(value)),
+                    "text_dim" | "text_faint" | "icon" => crate::style::legible_on(
+                        crate::style::colour(bg),
+                        crate::style::colour(fg),
+                        colour(value),
+                    ),
                     _ => colour(value),
                 };
                 assert_eq!(
@@ -855,10 +862,10 @@ mod tests {
             let rgb = |c: Color32| hex(c)[..7].to_owned();
             let at = format!("{scheme:?}/{mode:?}");
             let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
-            let panel = hex(crate::style::colour(bg));
+            let panel = hex(crate::style::colour(bg))[..7].to_owned();
             let window = panel.clone();
             let field = panel.clone();
-            let text = hex(crate::style::colour(fg));
+            let text = hex(crate::style::colour(fg))[..7].to_owned();
             assert_eq!(v.dark_mode, dark, "{at}");
             assert_eq!(rgb(v.panel_fill), panel, "{at}");
             assert_eq!(rgb(v.window_fill), window, "{at}");
