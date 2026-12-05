@@ -35,9 +35,14 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
-    let palette = crate::appearance::page(theme, true);
+    // The same surface app pages use (`page(theme, false)`: base is the
+    // secondary pair), so every piece of furniture and every app agree:
+    // dark grey in dark mode, light grey (never white) in light mode.
+    let palette = crate::appearance::page(theme, false);
     let background = colour(palette.base.surface);
-    let selected = colour(palette.secondary.surface);
+    // The accent, not the secondary surface: on a dark scheme secondary is a
+    // near-black grey that hides the current workspace and active task.
+    let selected = colour(palette.primary.surface);
     let readable = |surface, foreground| {
         if contrast(surface, foreground) >= 4.5 {
             foreground
@@ -47,16 +52,20 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
             Color32::WHITE
         }
     };
+    let foreground = readable(background, colour(palette.base.foreground));
+    let hover = background.lerp_to_gamma(foreground, 0.16);
     match role {
         "panel.background" => Some(background),
-        "panel.hover" => Some(
-            background.lerp_to_gamma(readable(background, colour(palette.base.foreground)), 0.08),
+        "panel.hover" => Some(hover),
+        "panel.foreground" => Some(foreground),
+        // As faint as stays readable on both the panel and its hover.
+        "panel.muted" => Some(
+            [0.25, 0.2, 0.15, 0.1, 0.05]
+                .into_iter()
+                .map(|t| foreground.lerp_to_gamma(background, t))
+                .find(|m| contrast(background, *m) >= 4.5 && contrast(hover, *m) >= 4.5)
+                .unwrap_or(foreground),
         ),
-        "panel.foreground" => Some(readable(background, colour(palette.base.foreground))),
-        "panel.muted" => Some(readable(
-            background,
-            colour(palette.base.foreground).lerp_to_gamma(background, 0.25),
-        )),
         "panel.selected" => Some(selected),
         "panel.selected-foreground" => {
             Some(readable(selected, colour(palette.secondary.foreground)))
@@ -871,6 +880,19 @@ mod panel_mode_tests {
                 let bg = scene_colour(&theme, "panel.background").unwrap();
                 let hover = scene_colour(&theme, "panel.hover").unwrap();
                 assert_ne!(bg, hover, "hover feedback {scheme:?} {mode:?}");
+                // The current workspace and active task must stand out from
+                // the panel, not only by a bolder label.
+                let selected = scene_colour(&theme, "panel.selected").unwrap();
+                assert!(
+                    contrast(bg, selected) >= 1.5,
+                    "selected stands out {scheme:?} {mode:?}: {}",
+                    contrast(bg, selected)
+                );
+                assert!(
+                    contrast(bg, hover) >= 1.1,
+                    "hover is visible {scheme:?} {mode:?}: {}",
+                    contrast(bg, hover)
+                );
                 for role in ["panel.foreground", "panel.muted"] {
                     assert!(
                         contrast(hover, scene_colour(&theme, role).unwrap()) >= 4.5,
@@ -882,7 +904,15 @@ mod panel_mode_tests {
                         contrast(bg, Color32::BLACK) > contrast(bg, Color32::WHITE),
                         "light panel {scheme:?}"
                     );
+                    assert_ne!(bg, Color32::WHITE, "light panel is not white {scheme:?}");
                 }
+                // One surface for furniture and app pages.
+                let page = crate::appearance::page(&theme, false);
+                assert_eq!(
+                    bg,
+                    colour(page.base.surface),
+                    "panel = page {scheme:?} {mode:?}"
+                );
                 for node in doc.nodes.values() {
                     if let Some(role) = node.ports.get("color").and_then(|v| v.as_str()) {
                         assert!(
