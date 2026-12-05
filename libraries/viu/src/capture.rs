@@ -205,6 +205,7 @@ pub(crate) fn write_png(path: &Path, image: &ColorImage) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Color32;
     #[test]
     fn sheet_keeps_tile_order_and_pixels_and_refuses_resize_or_overwrite() {
         let dir = tempfile::tempdir().unwrap();
