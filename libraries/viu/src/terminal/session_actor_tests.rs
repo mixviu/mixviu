@@ -79,6 +79,35 @@
     }
 
     #[test]
+    fn stalled_mint_ack_after_deadline_is_closed_not_delivered() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            handle.reserve(1, now);
+            let paused = broker.pause();
+            {
+                let provisioning = actor.provision_at(now, clock_ms().unwrap());
+                tokio::pin!(provisioning);
+                tokio::select! {
+                    _ = &mut provisioning => panic!("broker must be stalled"),
+                    _ = tokio::time::sleep(Duration::from_millis(10)) => {},
+                }
+                assert!(handle.poll_launch(1, now + Duration::from_millis(2999)).is_none());
+                assert!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().is_err());
+                drop(paused);
+                provisioning.await;
+            }
+            assert!(handle.1.lock().unwrap().ready.is_none());
+            assert!(!handle.launched(1));
+            assert!(!actor.children.contains_key(&1));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn pending_floor_falls_back_without_minting() {
         let broker = Broker::start();
         runtime().block_on(async {

@@ -527,6 +527,9 @@ impl Sessions {
             } else {
                 Some(a["cwd"].as_str().ok_or("cwd must be text")?.to_owned())
             };
+            if let Some(cwd) = &cwd {
+                super::model::validate_cwd(cwd)?;
+            }
             let (id, pane_id) = {
                 let mut state = self.state.lock().map_err(|_| "terminal owner poisoned")?;
                 if state.closing {
@@ -561,9 +564,6 @@ impl Sessions {
             if let Some(native) = native {
                 // Reserve before returning. The actor's single look-ahead
                 // slot stays on the oldest live reservation until resolved.
-                if let Some(cwd) = &cwd {
-                    super::model::validate_cwd(cwd)?;
-                }
                 native.reserve(pane_id, created);
                 let mut terminal = Terminal::empty(80, 24, scrollback);
                 terminal.hold_launch();
