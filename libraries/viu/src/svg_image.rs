@@ -113,6 +113,7 @@ mod tests {
         let rgba=svg.render([128,128]).unwrap();
         assert_eq!(rgba.get_pixel(64,64).0,[255,0,0,128]);
         assert!(svg.render([16000,16000]).is_err());
+        assert!(svg.render([16000,1]).is_err());
         for href in ["https://example.com/a.png","/tmp/a.png","file:///tmp/a.png","&#102;ile:///tmp/a.png"] {
             assert!(Svg::parse(doc(&format!("<image href='{href}'/>")).as_bytes()).is_err());
         }
