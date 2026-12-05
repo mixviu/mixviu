@@ -298,12 +298,25 @@ a precheck must never pass `--help`,
 A missing primary stays missing even with a valid backup. Each record's
 `can_open` describes its contents independently, without writer availability or
 recovery; an invalid primary is fenced rather than promising backup recovery.
-For parsable supported formats, status checks content before revision/bridge
-fences to report content integrity. If both fail, its error may name content
-first; open gives header fences priority. Both verdicts remain `fenced`.
+Status's parse_record checks the supported interpretation revision before the
+content check. For a supported interpretation it checks content before the
+legacy bridge fence, so a content error can precede that fence. Stored::parse
+parses the body before its legacy fence: a body parse error wins there. Open
+gives header fences priority. These refusals remain `fenced` in status.
 Status takes no lock and writes no files, evidence, receipts or migrations.
 These are sequential observations, so stop writers for a stable bridge precheck.
 Do not ship revision 2 until the separate client equality gates have landed.
+
+Bridge release note: an explicit `window.decorations: "auto"` keeps its stored
+value but now frames as CSD, following #361's default change. The registry
+migration report cannot express this rendering change for an unchanged value.
+
+When a verified primary has an older backup whose interpretation cannot be
+migrated, open keeps the backup in place and copies its bytes and a refused
+report into `desktop.previous.refused-<source-digest>.{conf.mix,migration.mx}`.
+The report names the backup and the planning error; the verified primary serves.
+Future-format backups remain in place silently. Evidence write failures still
+refuse open, so an unsuccessful preservation is never reported as success.
 
 The bridge gold must contain an authority binary which recognises revision-2
 headers and refuses them before lock creation or backup recovery, while still
