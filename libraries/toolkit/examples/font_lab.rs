@@ -10,6 +10,7 @@ impl eframe::App for Lab {
             }
             ui.label(egui::RichText::new("한국어 한글 / 繁體中文 骨直令 / ©︎ ©️").size(14.667));
             ui.label(egui::RichText::new("Mono Latin 骨 한").monospace().size(14.667));
+            eprintln!("FONT_LAB_ATLAS size={:?}", ui.fonts(|f| f.font_image_size()));
         });
     }
 }
