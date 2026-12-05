@@ -123,6 +123,7 @@ fn main() {
         ("mono", "Mono 骨 한"),
         ("text", "©\u{fe0e}"),
         ("presentation", "©\u{fe0f}"),
+        ("other-policy", "।"),
     ]);
     let mut orders = Vec::new();
     let mut failures = 0;

@@ -392,12 +392,22 @@ impl FontProvider for Provider {
         ) {
             script = Script::Han;
         }
-        for family in self.0.policy.families(script) {
+        let mut families = if *request.family == FontFamily::Monospace
+            && !matches!(script, Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo | Script::Devanagari | Script::Thai | Script::Arabic)
+        { vec!["Noto Sans Mono"] } else { self.0.policy.families(script).to_vec() };
+        // P1 step 3 is fixed even before those faces have been discovered.
+        // The colour face must stay after every text candidate.
+        families.push("Noto Sans Mono");
+        families.extend(self.0.policy.families(Script::Han));
+        families.extend(["Noto Sans Devanagari", "Noto Sans Thai", "Noto Sans Arabic", "Noto Sans"]);
+        families.retain(|family| *family != "Noto Color Emoji");
+        families.push("Noto Color Emoji");
+        for family in families {
             if let Some(face) = self
                 .0
                 .faces
                 .iter()
-                .find(|f| f.family == *family && covers(&f.data, request.cluster))
+                .find(|f| f.family == family && covers(&f.data, request.cluster))
             {
                 // A single locale Han face per generation: HK may fall back to TC,
                 // but never admit both, even if a later request misses HK.
