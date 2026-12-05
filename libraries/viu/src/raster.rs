@@ -57,6 +57,7 @@ impl Drop for RepaintLease {
 pub struct Pixels {
     pub decoded: Decoded,
     pub animation: Option<Animation>,
+    pub svg: Option<Arc<crate::svg_image::Svg>>,
     bytes: u64,
     used: Arc<AtomicU64>,
 }
@@ -191,6 +192,15 @@ impl Rasters {
         scope: Option<&str>,
         animation: Option<Animation>,
     ) -> Result<Value, String> {
+        self.insert_svg(decoded, scope, animation, None)
+    }
+    fn insert_svg(
+        &self,
+        decoded: Decoded,
+        scope: Option<&str>,
+        animation: Option<Animation>,
+        svg: Option<Arc<crate::svg_image::Svg>>,
+    ) -> Result<Value, String> {
         let mut state = self.state.lock().map_err(|_| "raster owner poisoned")?;
         if scope.is_some_and(|scope| !state.scopes.contains(scope)) {
             return Err("raster scope closed".into());
@@ -222,6 +232,7 @@ impl Rasters {
             Arc::new(Pixels {
                 decoded,
                 animation,
+                svg,
                 bytes,
                 used: self.used.clone(),
             }),
@@ -249,7 +260,21 @@ impl Rasters {
         }) {
             return Err("raster scope closed".into());
         }
-        self.insert(raster_decode::load(path)?, scope)
+        let bytes = raster_decode::read_bounded(path)?;
+        if crate::svg_image::looks_like(&bytes) {
+            let svg = Arc::new(crate::svg_image::Svg::parse(&bytes)?);
+            let decoded = Decoded {
+                size: svg.size,
+                original_size: svg.size,
+                rgba: svg.render(svg.size)?,
+            };
+            self.insert_svg(decoded, scope, None, Some(svg))
+        } else {
+            self.insert(
+                raster_decode::decode_bytes(&bytes, &path.display().to_string())?,
+                scope,
+            )
+        }
     }
     pub fn binding(&self) -> mix::evaluator::ExtFn {
         let rasters = self.clone();
@@ -276,13 +301,29 @@ impl Rasters {
                         .map_err(|_| fail("decode lane poisoned".into()))?;
                     let bytes = raster_decode::read_bounded(Path::new(value)).map_err(fail)?;
                     let decoded = raster_decode::decode_original(&bytes, value).map_err(fail)?;
-                    let format = image::guess_format(&bytes).map_err(|e| fail(e.to_string()))?;
+                    let svg = if crate::svg_image::looks_like(&bytes) {
+                        Some(Arc::new(
+                            crate::svg_image::Svg::parse(&bytes).map_err(fail)?,
+                        ))
+                    } else {
+                        None
+                    };
+                    let text = svg.as_ref().is_some_and(|s| s.text);
+                    let format = if svg.is_some() {
+                        "SVG".to_owned()
+                    } else {
+                        format!(
+                            "{:?}",
+                            image::guess_format(&bytes).map_err(|e| fail(e.to_string()))?
+                        )
+                    };
                     let animation = animation(&bytes, decoded.original_size).map_err(fail)?;
                     let mut result = rasters
-                        .insert_animated(decoded, None, animation)
+                        .insert_svg(decoded, None, animation, svg)
                         .map_err(fail)?;
+                    result["text_not_rendered"] = json!(text);
                     result["file_bytes"] = json!(bytes.len());
-                    result["format"] = json!(format!("{format:?}"));
+                    result["format"] = json!(format);
                     result
                 }
                 "deck" => {

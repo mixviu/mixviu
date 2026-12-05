@@ -12,6 +12,7 @@ fn publish_viewer()
   if $im!=nil then $picture.handle=$im.handle;$picture.width=$im.original_size[0];$picture.height=$im.original_size[1] end
   $title=if $s.path==nil then "Viewer" else basename($s.path).." — Viewer" end
   $details=if $im==nil then "" else to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..to_string($im.file_bytes).." bytes · "..$im.format end
+  if $im!=nil and ($im.text_not_rendered ?? false) then $details=$details.." · text not rendered" end
   if len($s.files)>0 then $details=$details.." · "..to_string($s.index+1).." / "..to_string(len($s.files)) end
   $toolbar=filter($core.actions(),fn($a)=contains(["prev","next","fit","actual","fullscreen"],$a.id))
   $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,message:$s.message,viewer_state:$s,fullscreen:$s.fullscreen ?? false,values:{picture:$picture,"gold-actions":$core.actions()}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
