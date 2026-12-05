@@ -580,6 +580,7 @@ impl Sessions {
                 }));
                 let terminal = Arc::new(Mutex::new(terminal));
                 let pending = terminal.clone();
+                let err_native = native.clone();
                 let term = term.to_owned();
                 let worker = std::thread::Builder::new()
                     .name("term-pending-launch".into())
@@ -636,6 +637,7 @@ impl Sessions {
                         }
                     })
                     .map_err(|e| {
+                        err_native.revoke_pane(pane_id);
                         self.state.lock().unwrap().pane_ids.remove(&handle);
                         format!("pending launch worker: {e}")
                     })?;
@@ -727,6 +729,8 @@ impl Sessions {
                 };
                 let binding = if t.launching() {
                     "pending"
+                } else if t.pid == 0 && t.listener.quit.load(Ordering::Acquire) {
+                    "failed"
                 } else {
                     self.native
                         .lock()
@@ -838,6 +842,43 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn removed_cwd_reports_failed_launch_without_a_pending_pid() {
+        let broker = test_broker::Broker::start();
+        let paused = broker.pause();
+        let supervisor = super::super::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
+        let sessions = Sessions::with_native(Arc::new(|| {}));
+        {
+            let mut owner = sessions.native.lock().unwrap();
+            owner.supervisor = Some(supervisor);
+            owner.attempted = true;
+        }
+        let cwd = tempfile::tempdir().unwrap();
+        let created = sessions.call("create", "", json!({"pane_id":1,"cwd":cwd.path()})).unwrap();
+        let handle = created["handle"].as_str().unwrap();
+        assert_eq!(sessions.call("state", handle, json!({})).unwrap()["binding"], "pending");
+        cwd.close().unwrap();
+        sessions.activity();
+        drop(paused);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+        loop {
+            let state = sessions.call("state", handle, json!({})).unwrap();
+            if state["binding"] != "pending" {
+                assert_eq!(state["binding"], "failed");
+                assert!(state["pid"].is_null());
+                assert!(state["binding_reason"].as_str().unwrap().starts_with("launch failed:"));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        sessions.shutdown();
+    }
+
     #[test]
     fn pending_create_never_waits_and_close_or_shutdown_spawns_nothing() {
         let broker = test_broker::Broker::start();
@@ -1042,7 +1083,6 @@ mod tests {
         }
         let sessions = Sessions::with_native(Arc::new(|| {}));
         assert!(!sessions.native.lock().unwrap().attempted);
-        sessions.activity(); // This fixture represents a physical launch.
         let home = tempfile::tempdir().unwrap();
         let created = sessions
             .call("create", "", json!({"pane_id":1,"cwd":home.path()}))
@@ -1050,6 +1090,8 @@ mod tests {
         assert_eq!(created["binding"], "pending");
         assert!(created.get("pid").is_none());
         let three = std::env::var(CHILD).unwrap() == "three";
+        // Startup create must survive until the first physical input arrives.
+        sessions.activity();
         if three {
             for id in 2..=3 {
                 let created = sessions

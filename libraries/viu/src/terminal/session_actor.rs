@@ -270,7 +270,9 @@ impl NativeSession {
             let last = self.2.load(Ordering::Acquire);
             last == 0 || clock < last || clock - last >= PRESENCE_MS
         }) {
-            Some("no user presence".to_owned())
+            // Create is not presence. Leave the reservation live so physical
+            // input during startup can still authorise its own launch.
+            return None;
         } else {
             shared.unavailable.get(&id).cloned()
         };

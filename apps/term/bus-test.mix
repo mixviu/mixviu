@@ -100,3 +100,11 @@ $pending=$b.dispatch($s,"term.tab.new",{},$pending_call)
 check($pending.rc==0 and contains($pending.body,"binding=pending"),"create accepts pending without a pid")
 $listed=$b.dispatch($pending.state,"term.panes",{},$pending_call)
 check($listed.rc==0 and contains($listed.body,"child_pid=pending") and contains($listed.body,"binding=pending"),"Bus lists pending panes without inventing a pid")
+fn failed_native($op,$handle,$a)
+  if $op=="state" then return {pid:nil,binding:"failed",title:"",cols:80,rows:24,exited:true,geometry:{x:0,y:0,w:100,h:80}} end
+  return {}
+end
+for $command in ["term.tabs","term.panes"]
+  $listed=$b.dispatch($pending.state,$command,{},fn($op,$handle,$a)=failed_native($op,$handle,$a))
+  check($listed.rc==0 and contains($listed.body,"child_pid=none") and contains($listed.body,"binding=failed") and not contains($listed.body,"child_pid=pending"),"failed launch is final in both lists")
+end
