@@ -283,7 +283,7 @@ fn workspace_tip($names, $index, $current, $windows)
     -- The taskbar's rule: a window with no workspace (or comp's 0 before
     -- its first map) is on the current one.
     $ws = $w.workspace ?? 0
-    if $ws == $index or ($ws == 0 and $current) then push($on, $w) end
+    if ($w.all_workspaces ?? false) or $ws == $index or ($ws == 0 and $current) then push($on, $w) end
   end
   $where = text("workspace", {n: $index})
   $count = counted(length($on), "windows_none", "windows_one", "windows_many")
@@ -303,6 +303,7 @@ fn task_tip($w, $name, $ws_current)
   $app = ($name != nil and $name != "") ? $name : to_string($w.app_id ?? text("window"))
   $title = $p.short_title($w.title ?? "", 80)
   $lines = []
+  if $w.attention ?? false then push($lines, "Wants attention") end
   if $w.minimized then push($lines, text("minimised")) end
   if $t.elsewhere($w, $ws_current) then push($lines, text("on_workspace", {n: $w.workspace})) end
   $out = tip($app, $title != $app ? $title : "", $lines)
@@ -365,7 +366,9 @@ fn panel($snap, $icons, $now)
   for each $w in $t.panel_tasks($snap.windows ?? [], $ws_current, $snap.tasks_scope ?? "current", $MAX_TASKS)
     $away = $t.elsewhere($w, $ws_current)
     $background = nil
-    if $w.focused and not $w.minimized and not $away then
+    if $w.attention ?? false then
+      $background = "panel.selected"
+    elif $w.focused and not $w.minimized and not $away then
       $background = "panel.selected"
     elif not $w.minimized and not $away then
       $background = "panel.background"

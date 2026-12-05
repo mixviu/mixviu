@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! §2.11 `apps_default.*`, `apps_startup.*` (applied by xdg-export, which
-//! owns `mimeapps.list` and the autostart directory) and `xwayland.*`.
+//! Application defaults, one-shot startup placement and X11 settings.
 use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
 const DESKTOP_ID: Kind = Str(Grammar::DesktopId, 255);
@@ -37,7 +36,13 @@ pub(super) const KEYS: &[K] = &[
         D::Json("[]"),
     )
     .on("applications/startup", &[System])
-    .applied("xdg-export"),
+    .applied("apps-startup"),
+    K::new("apps_startup.restore", Bool, D::Bool(true))
+        .on("applications/startup", &[System])
+        .applied("apps-startup"),
+    K::new("apps_startup.place.<desktop_id>", StartupPlacement, D::Null)
+        .on("applications/startup", &[System])
+        .applied("apps-startup"),
     xwayland(
         "xwayland.global_shortcuts",
         Enum(&["none", "modifiers", "combinations", "all"]),

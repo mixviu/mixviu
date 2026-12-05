@@ -49,7 +49,8 @@ fn token_valid($token)
 end
 
 fn start_valid($r)
-  $allowed = has_key($r, "id") ? ["id", "uris"] : ["argv", "name", "cwd"]
+  if has_key($r, "place") and not place_valid($r.place) then return false end
+  $allowed = has_key($r, "id") ? ["id", "uris", "place"] : ["argv", "name", "cwd"]
   if len(filter(keys($r), fn($k) = not contains($allowed, $k))) > 0 then return false end
   if has_key($r, "id") == has_key($r, "argv") or has_key($r, "env") then return false end
   if has_key($r, "id") then
@@ -78,6 +79,29 @@ fn start_valid($r)
     end
   end
   return true
+end
+
+fn place_valid($p)
+  if type($p) != "map" then return false end
+  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal", "band", "all_workspaces", "restore", "skip_tasks", "no_focus_on_map"], $k))) > 0 then return false end
+  if has_key($p, "band") and not contains(["bottom", "normal", "above"], $p.band) then return false end
+  for $flag in ["all_workspaces", "restore", "skip_tasks", "no_focus_on_map"]
+    if has_key($p, $flag) and type($p[$flag]) != "bool" then return false end
+  end
+  if has_key($p, "ordinal") and (not is_int($p.ordinal) or $p.ordinal < 1 or $p.ordinal > 8) then return false end
+  if has_key($p, "geometry") then
+    $g = $p.geometry
+    if type($g) != "map" or len(keys($g)) != 4 then return false end
+    for $k in ["x", "y", "w", "h"]
+      if not is_int($g[$k]) or $g[$k] < -2147483648 or $g[$k] > 2147483647 then return false end
+    end
+    if $g.w < 1 or $g.h < 1 then return false end
+  end
+  if has_key($p, "workspace") and (not is_int($p.workspace) or $p.workspace < 1 or $p.workspace > 16) then return false end
+  if has_key($p, "output") and (type($p.output) != "string" or $p.output == "") then return false end
+  if has_key($p, "placement") and not contains(["floating", "maximized", "tiled"], $p.placement) then return false end
+  if $p.placement == "tiled" then return contains(["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"], $p.slot) end
+  return not has_key($p, "slot")
 end
 
 fn stop_valid($r)
@@ -400,6 +424,7 @@ fn parse_entry($path, $id, $locale, $desktop_name)
     categories: split_semis(get_or($g, "Categories", "")),
     mime_types: split_semis(get_or($g, "MimeType", "")),
     exec: $exec,
+    startup_wm_class: get_or($g, "StartupWMClass", ""),
     try_exec: $try_exec,
     terminal: to_bool(get_or($g, "Terminal", "false")),
     no_display: to_bool(get_or($g, "NoDisplay", "false")),

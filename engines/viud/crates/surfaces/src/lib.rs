@@ -26,6 +26,13 @@
 
 mod registry;
 
+/// Workspace membership shared by visibility, input, focus and pager counts.
+pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
+    !record.role().carries_workspace()
+        || record.all_workspaces()
+        || record.workspace() == Some(current)
+}
+
 pub use registry::{BindOutcome, Registry, RegistryError, SurfaceRecord, WindowTargetError};
 
 /// A surface's numeric id. Assigned when the `wl_surface` first takes a
@@ -72,6 +79,7 @@ pub enum StackBand {
     Bottom,
     #[default]
     Normal,
+    Above,
     Top,
     Overlay,
     /// Pointer-following client artwork, above desktop layers, never an
@@ -81,17 +89,18 @@ pub enum StackBand {
 }
 
 impl StackBand {
-    pub const COUNT: usize = 7;
+    pub const COUNT: usize = 8;
 
     pub const fn index(self) -> usize {
         match self {
             Self::Background => 0,
             Self::Bottom => 1,
             Self::Normal => 2,
-            Self::Top => 3,
-            Self::Overlay => 4,
-            Self::DragIcon => 5,
-            Self::Lock => 6,
+            Self::Above => 3,
+            Self::Top => 4,
+            Self::Overlay => 5,
+            Self::DragIcon => 6,
+            Self::Lock => 7,
         }
     }
 
@@ -101,6 +110,7 @@ impl StackBand {
             Self::Background => "background",
             Self::Bottom => "bottom",
             Self::Normal => "normal",
+            Self::Above => "above",
             Self::Top => "top",
             Self::Overlay => "overlay",
             Self::DragIcon => "drag-icon",

@@ -396,7 +396,16 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     } else {
         (x, y)
     };
-    let at = Point::<f64, Logical>::from((x, y)).to_i32_round();
+    let at = if let Some(area) = window
+        .user_data()
+        .get::<world::comp::expected::InitialArea>()
+        .and_then(|m| m.0.lock().unwrap().take())
+    {
+        geometry.size = area.size;
+        area.loc
+    } else {
+        Point::<f64, Logical>::from((x, y)).to_i32_round()
+    };
 
     state
         .inner
@@ -427,9 +436,17 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     // Register the window in the spatial world's draw-order authority
     // (non-destructive; spawn = top of stack).
     if let Some(uuid) = window.uuid() {
+        let band = state
+            .inner
+            .comp
+            .registry
+            .id_for_uuid(uuid)
+            .and_then(|id| state.inner.comp.registry.get(id))
+            .map(|r| r.band())
+            .unwrap_or_default();
         state
             .inner
-            .register_drawable(uuid, world::order::track::base::DrawLayer::CONTENT);
+            .register_drawable(uuid, world::comp::band::tier(band));
         let target = state.inner.worlds.spawn_target();
         let z = state
             .inner
@@ -459,7 +476,27 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             // previous foreign activation may have denied cover authority.
             ident::allow_fullscreen_cover(&surface, true);
         }
-        activate_window(state, window.clone());
+        let current = state.inner.comp.current_workspace();
+        let visible = window
+            .uuid()
+            .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+            .and_then(|id| state.inner.comp.registry.get(id))
+            .is_none_or(|r| world::comp::on_workspace(r, current) && !r.no_focus_on_map());
+        if let Some(id) = window
+            .uuid()
+            .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+            && state
+                .inner
+                .comp
+                .registry
+                .get(id)
+                .is_some_and(|r| r.no_focus_on_map())
+        {
+            let _ = state.inner.comp.registry.set_attention(id, true);
+        }
+        if visible {
+            activate_window(state, window.clone());
+        }
     }
 
     // A window may map ALREADY fullscreen, and nothing else notices.
