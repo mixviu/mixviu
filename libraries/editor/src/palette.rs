@@ -4,16 +4,12 @@
 //!
 //! Surfaces and text come from the toolkit's chrome roles, the same ones
 //! every chrome component draws with, so the editor sits in any scheme the
-//! way a text field does: the `field` surface, `text`, `text_dim` and
+//! way a text pane does: the shared surface and ink, `text_dim` and
 //! `text_faint`, the `hover` row and the scheme's selection.
 //!
-//! The design has no `syntax.*` tokens yet, so highlight classes map onto
-//! roles it has: keywords and headings take the accent, types, functions and
-//! links its hover shade, strings and insertions the success status, numbers
-//! and constants the warning role, deletions and invalid text the danger
-//! role, comments and punctuation the dim text. Every class keeps at least
-//! [`MIN_HL_CONTRAST`] against the background, pulled toward the text colour
-//! where it would not.
+//! Syntax aliases design::roles text hues, shared with ANSI defaults.
+//! Keywords retain the accent; comments use muted ink. The local 3:1 repair
+//! remains for those roles, while the six solved hues already reach 5.5:1.
 
 use design::{LinearRgba, contrast_ratio};
 use editor_model::highlight::HlClass;
@@ -47,6 +43,7 @@ const CURRENT_LINE_MIX: f32 = 0.35;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
+    pub ansi: [[u8; 3]; 16],
     pub background: Color32,
     pub text: Color32,
     pub gutter_text: Color32,
@@ -71,6 +68,9 @@ struct Roles {
     dim: Color32,
     accent: Color32,
     accent_hover: Color32,
+    blue: Color32,
+    cyan: Color32,
+    magenta: Color32,
     success: Color32,
     warning: Color32,
     danger: Color32,
@@ -84,6 +84,17 @@ impl Palette {
     /// The editor colours of `theme`.
     pub fn from_theme(theme: &(impl Theme + ?Sized)) -> Self {
         let get = |role| theme.editor_colour(role);
+        let srgb = |c: Color32| {
+            design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()))
+                .unwrap()
+        };
+        let background = get("palette.background.1");
+        let text = get("palette.foreground.default");
+        let hues = design::roles::text_hues(srgb(background));
+        let colour = |i: usize| {
+            let [r, g, b, _] = hues.normal[i].to_srgba8();
+            Color32::from_rgb(r, g, b)
+        };
         // The hue schemes read their roles back from egui's visuals, where
         // dim text can equal text; the design's muted foreground then serves.
         let dim = if get("text_dim") == get("text") {
@@ -92,31 +103,34 @@ impl Palette {
             get("text_dim")
         };
         let roles = Roles {
-            text: get("text"),
+            text,
             dim,
             accent: get("accent"),
             accent_hover: get("palette.accent.hover"),
-            success: get("status.success"),
-            warning: get("warning"),
-            danger: get("danger"),
+            success: colour(1),
+            warning: colour(2),
+            danger: colour(0),
+            blue: colour(3),
+            magenta: colour(4),
+            cyan: colour(5),
         };
-        let background = get("field");
         let mut highlight = [get("text"); HL_CLASSES];
         for (slot, class) in highlight.iter_mut().zip(ALL_CLASSES) {
-            *slot = legible(class_role(&roles, class), get("text"), background);
+            *slot = legible(class_role(&roles, class), text, background);
         }
         Self {
+            ansi: hues.ansi(srgb(background)),
             background,
-            text: get("text"),
-            gutter_text: legible(get("text_faint"), get("text"), background),
+            text,
+            gutter_text: legible(get("text_faint"), text, background),
             current_line: background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
             selection: selection(get("selection"), get("accent")),
-            caret: get("text"),
+            caret: text,
             separator: get("separator"),
             human_other: get("accent"),
             agent: get("warning"),
-            error: get("danger"),
-            warning: get("warning"),
+            error: colour(0),
+            warning: colour(2),
             note: get("text_dim"),
             highlight,
         }
@@ -138,9 +152,12 @@ fn class_role(r: &Roles, class: HlClass) -> Color32 {
         HlClass::Plain | HlClass::Variable | HlClass::Operator => r.text,
         HlClass::Comment | HlClass::Punctuation | HlClass::Meta => r.dim,
         HlClass::Keyword | HlClass::Heading => r.accent,
-        HlClass::Type | HlClass::Function | HlClass::Link => r.accent_hover,
+        HlClass::Type => r.cyan,
+        HlClass::Function => r.blue,
+        HlClass::Link => r.accent_hover,
         HlClass::String | HlClass::Inserted => r.success,
-        HlClass::Number | HlClass::Constant => r.warning,
+        HlClass::Number => r.warning,
+        HlClass::Constant => r.magenta,
         HlClass::Deleted | HlClass::Invalid => r.danger,
     }
 }
@@ -216,6 +233,10 @@ mod tests {
             Scheme::Studio,
             Scheme::Classic,
             Scheme::Ocean,
+            Scheme::Crimson,
+            Scheme::Stone,
+            Scheme::Forest,
+            Scheme::Sunset,
             Scheme::Mono,
         ];
         for scheme in schemes {
@@ -252,6 +273,21 @@ mod tests {
                     }
                 }
                 let p = Palette::from_theme(&TestTheme(theme));
+                println!(
+                    "TEXT_HUES {}",
+                    serde_json::json!({"scheme": scheme.name(), "mode":mode.name(), "ansi":p.ansi, "keyword":[p.hl(HlClass::Keyword).r(),p.hl(HlClass::Keyword).g(),p.hl(HlClass::Keyword).b()], "surface":[p.background.r(),p.background.g(),p.background.b()], "ink":[p.text.r(),p.text.g(),p.text.b()]})
+                );
+                for (class, slot) in [
+                    (HlClass::Deleted, 1),
+                    (HlClass::String, 2),
+                    (HlClass::Number, 3),
+                    (HlClass::Function, 4),
+                    (HlClass::Constant, 5),
+                    (HlClass::Type, 6),
+                ] {
+                    let c = p.hl(class);
+                    assert_eq!([c.r(), c.g(), c.b()], p.ansi[slot]);
+                }
                 for class in ALL_CLASSES {
                     let c = p.hl(class);
                     assert!(
