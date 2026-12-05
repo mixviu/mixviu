@@ -7,13 +7,9 @@
 //! way a text field does: the `field` surface, `text`, `text_dim` and
 //! `text_faint`, the `hover` row and the scheme's selection.
 //!
-//! The design has no `syntax.*` tokens yet, so highlight classes map onto
-//! roles it has: keywords and headings take the accent, types, functions and
-//! links its hover shade, strings and insertions the success status, numbers
-//! and constants the warning role, deletions and invalid text the danger
-//! role, comments and punctuation the dim text. Every class keeps at least
-//! [`MIN_HL_CONTRAST`] against the background, pulled toward the text colour
-//! where it would not.
+//! Syntax aliases design::roles text hues, shared with ANSI defaults.
+//! Keywords retain the accent; comments use muted ink. The local 3:1 repair
+//! remains for those roles, while the six solved hues already reach 5.5:1.
 
 use design::{LinearRgba, contrast_ratio};
 use editor_model::highlight::HlClass;
@@ -124,7 +120,7 @@ impl Palette {
         }
         Self {
             ansi: hues.ansi(
-                srgb(get("hover")),
+                srgb(get("palette.background.muted")),
                 srgb(dim),
                 srgb(get("text_faint")),
                 srgb(get("text")),
@@ -138,8 +134,8 @@ impl Palette {
             separator: get("separator"),
             human_other: get("accent"),
             agent: get("warning"),
-            error: get("danger"),
-            warning: get("warning"),
+            error: colour(0),
+            warning: colour(2),
             note: get("text_dim"),
             highlight,
         }

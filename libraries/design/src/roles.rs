@@ -26,7 +26,7 @@ pub fn text_hues(surface: SrgbColour) -> TextHues {
             surface.to_linear(),
             SrgbColour::from_hex("#000000").unwrap().to_linear(),
         );
-        for step in 0..=1000 {
+        let at = |step: usize| {
             let l = if dark {
                 step as f64 / 1000.0
             } else {
@@ -40,12 +40,21 @@ pub fn text_hues(surface: SrgbColour) -> TextHues {
                 alpha: 1.0,
             });
             let [r, g, b, _] = c.to_srgba8();
-            let q = SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap();
-            if contrast_ratio(q.to_linear(), surface.to_linear()) >= floor {
-                return q;
+            SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap()
+        };
+        // Search integer lightness steps, testing the actual sRGB8 value.
+        let (mut lo, mut hi) = (0, 1000);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if contrast_ratio(at(mid).to_linear(), surface.to_linear()) >= floor {
+                hi = mid;
+            } else {
+                lo = mid + 1;
             }
         }
-        panic!("surface cannot support text contrast")
+        // Custom mid-grey surfaces may not support 7:1; keep the strongest
+        // available colour. The twelve supported surfaces pass both floors.
+        at(hi)
     };
     TextHues {
         normal: ANGLES.map(|h| solve(h, 5.5)),
@@ -63,7 +72,7 @@ impl TextHues {
     pub fn warning(&self) -> SrgbColour {
         self.normal[2]
     }
-    /// ANSI 0/8/7/15 are surface-step/muted/faint/ink, not literal black/white.
+    /// ANSI 0/7/8/15 are surface-step/muted/faint/ink, not literal black/white.
     pub fn ansi(
         &self,
         surface_step: SrgbColour,

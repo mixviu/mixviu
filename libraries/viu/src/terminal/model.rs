@@ -1388,6 +1388,7 @@ impl Terminal {
                 (rgba[2] * 255.0).round() as u8,
             ]
         };
+        let cursor_colour = colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor));
         let cols = term.columns();
         let rows = term.screen_lines();
         let mut cells = Vec::with_capacity(cols * rows);
@@ -1585,7 +1586,7 @@ impl Terminal {
             .unwrap_or_else(Instant::now);
         Ok((
             Screen {
-                cursor_colour: colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor)),
+                cursor_colour,
                 clusters: clusters.snapshot.clone(),
                 cols,
                 rows,
