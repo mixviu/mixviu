@@ -46,6 +46,37 @@
         }
     }
 
+    // F2 diagnostic: keep opt-in until the launch/delivery design is settled.
+    #[test]
+    #[ignore = "F2: later pane launches have no deferred descriptor delivery"]
+    fn three_pane_launches_receive_bundles_within_one_mint_cycle() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let start = Instant::now();
+            let base = clock_ms().unwrap();
+            actor.provision_at(start, base).await;
+            let handle = test_handle(&actor);
+            // Same one-shot prepare calls as Terminal::start_session_with_launch.
+            // Open panes 2 and 3 before the actor gets its next turn.
+            let launches: Vec<_> = (1..=3).map(|id| handle.prepare(id)).collect();
+            assert!(launches[0].is_some(), "startup's ready bundle is consumed");
+            actor.provision_at(start, base).await;
+            actor
+                .provision_at(start + MINT_FLOOR, base + 60_000)
+                .await;
+            let delivered: Vec<_> = (1..=3).map(|id| handle.launched(id)).collect();
+            let next = actor.shared.lock().unwrap().ready.as_ref().map(|r| r.pane.id);
+            actor.shutdown().await;
+            assert_eq!(
+                delivered,
+                vec![true, true, true],
+                "each opened shell needs its sealed launch descriptor before it can attach; pool now targets {next:?}"
+            );
+        });
+    }
+
     #[test]
     fn pool_failure_latches_distinguish_free_retry_from_uncertain_mint() {
         let broker = Broker::start();
