@@ -2793,7 +2793,9 @@ impl ProviderWindow {
     }
     pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
         let ctx = ui.ctx().clone();
+        eprintln!("provider: pump start ready={} error={}", self.host.ready, self.host.error);
         self.host.pump(&ctx);
+        eprintln!("provider: pump end ready={} error={}", self.host.ready, self.host.error);
         if snapshot["state"]["values"].is_object()
             && self.session != *snapshot
             && let Ok(common) = crate::appearance::install_session(
@@ -2826,7 +2828,9 @@ impl ProviderWindow {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
             self.fullscreen = Some(fullscreen);
         }
+        eprintln!("provider: frame start");
         self.host.frame(ui);
+        eprintln!("provider: frame end");
         if self.host.owner_close_pending {
             self.host.owner_close_pending = false;
             if self.host.ready {
