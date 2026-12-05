@@ -829,6 +829,9 @@ impl<A: WireTrait + 'static> Wire<A> {
             use crate::wayland::compositor::dispatch::wire as commit;
             let committed = find::in_space(&self.inner.owning_space(surface).state, surface);
             let initial = committed.is_some() && commit::awaits_initial_configure(surface);
+            if initial && let Some(window) = committed.as_ref() {
+                self.inner.prepare_initial_placement(window);
+            }
             let restore_size = initial
                 .then(|| self.inner.session_restore_size(surface))
                 .flatten();

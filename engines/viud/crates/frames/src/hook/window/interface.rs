@@ -396,7 +396,16 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     } else {
         (x, y)
     };
-    let at = Point::<f64, Logical>::from((x, y)).to_i32_round();
+    let at = if let Some(area) = window
+        .user_data()
+        .get::<world::comp::expected::InitialArea>()
+        .and_then(|m| m.0.lock().unwrap().take())
+    {
+        geometry.size = area.size;
+        area.loc
+    } else {
+        Point::<f64, Logical>::from((x, y)).to_i32_round()
+    };
 
     state
         .inner
@@ -459,7 +468,15 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             // previous foreign activation may have denied cover authority.
             ident::allow_fullscreen_cover(&surface, true);
         }
-        activate_window(state, window.clone());
+        let current = state.inner.comp.current_workspace();
+        let visible = window
+            .uuid()
+            .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+            .and_then(|id| state.inner.comp.registry.get(id))
+            .is_none_or(|r| r.workspace() == Some(current));
+        if visible {
+            activate_window(state, window.clone());
+        }
     }
 
     // A window may map ALREADY fullscreen, and nothing else notices.

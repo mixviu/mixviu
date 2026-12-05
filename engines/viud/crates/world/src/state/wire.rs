@@ -121,6 +121,14 @@ impl WireTrait for Orchestrator {
             .cloned()
     }
 
+    fn prepare_initial_placement(&mut self, window: &Window) {
+        let pid = ident::pid(window, &self.loader.display_handle);
+        // Temporarily split compositor state from the world storage borrow.
+        let mut comp = std::mem::take(&mut self.comp);
+        crate::comp::expected::prepare(&mut comp, &self.space_state().state, window, pid);
+        self.comp = comp;
+    }
+
     fn session_restore_size(
         &self,
         surface: &WlSurface,

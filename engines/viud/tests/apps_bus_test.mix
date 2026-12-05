@@ -535,6 +535,14 @@ try
     sleep(0.005)
   end
   -- A reachable comp with no owned window must neither duplicate nor stop
+  $before = len(call("comp", "fake.expected", "{}").result)
+  $r = call("apps", "apps.launch", json_encode({id: "plain", place: {workspace: 4, placement: "maximized"}}))
+  check($r.rc == 0 and $r.result.place.status == "pending", "launch placement status")
+  $expected = call("comp", "fake.expected", "{}").result
+  check(len($expected) == $before + 1 and $expected[$before].workspace == 4 and $expected[$before].placement == "maximized" and $expected[$before].app_id == "plain", "placement passed before spawn")
+  check(call("apps", "apps.launch", json_encode({id: "plain", place: {workspace: 0}})).rc == 10, "invalid place refused")
+  check(call("apps", "apps.launch", json_encode({id: "plain"})).rc == 0, "plain launch unchanged")
+  check(len(call("comp", "fake.expected", "{}").result) == $before + 1, "invalid and plain launch do not register hints")
   -- the handle on toggle. Explicit stop must TERM immediately, not at 40%.
   $r = call("apps", "apps.start", json_encode({id: "hold"}))
   check($r.rc == 0, "start windowless fixture")
