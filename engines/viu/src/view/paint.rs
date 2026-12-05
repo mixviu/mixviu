@@ -1047,7 +1047,7 @@ mod panel_mode_tests {
 
     #[test]
     fn unknown_scheme_preview_uses_snapshot_accent() {
-        let theme = toolkit::Theme::default();
+        let theme = toolkit::Theme::embedded();
         assert_eq!(scene_colour(&theme, "panel.accent.future-scheme.#123456"), Some(Color32::from_rgb(0x12, 0x34, 0x56)));
         assert_eq!(scene_colour(&theme, "panel.accent.future-scheme"), None);
     }
