@@ -97,15 +97,15 @@ mkdir($stage .. "/bin", {parents: true})
 for $f in tracked("apps")
   if not ends_with($f, ".desktop") then continue end
   $app = split($f, "/")[1]
-  if not contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app) then
+  if not any(["", " %f"], fn($suffix) = contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app .. $suffix)) then
     raise("LAUNCHER", $f .. " must say Exec=/opt/mix/bin/" .. $app)
   end
   if contains($engines, $app) then raise("LAUNCHER", "bin/" .. $app .. " would shadow the " .. $app .. " engine binary") end
   if contains($launchers, $app) then raise("LAUNCHER", $app .. " carries more than one desktop entry") end
   push($launchers, $app)
   place($stage, $f, "share/applications/" .. basename($f))
-  if $app == "term" then
-    place($stage, "apps/term/term.mix", "bin/term")
+  if $app == "term" or $app == "viewer" then
+    place($stage, "apps/" .. $app .. "/" .. $app .. ".mix", "bin/" .. $app)
   else
     write_file($stage .. "/bin/" .. $app, replace($template, "__APP__", $app))
   end

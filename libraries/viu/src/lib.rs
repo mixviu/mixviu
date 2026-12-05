@@ -56,6 +56,7 @@ pub mod raster_fill;
 pub mod raster_fit;
 #[cfg(test)]
 mod registry_tests;
+pub mod svg_image;
 
 pub(crate) mod model_patch;
 pub mod rich;
