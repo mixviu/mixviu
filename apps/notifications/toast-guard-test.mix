@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run shipped behaviour functions with a controlled clock and RPC/task spies.
+-- No sleeps: this also runs within the app-test five-second budget.
+$root = realpath(dirname(script_path()) .. "/../..")
+$src = read_file($root .. "/share/scenes/toast/behaviour.mix")
+$code = "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
+$code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
+$code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.press0 async")
+$code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
+$setup = '
+$now = 100
+$calls = []
+$timers = []
+$models = []
+$note = {id: 1, summary: "Restart?", actions: [{id: "ok", label: "Restart now", confirm: true}, {id: "cancel", label: "Cancel"}]}
+$ctx = {host: "shell", name: "toast", citizen: "scene-toast"}
+$NOTIFY = "notify"
+fn clock() = $now
+fn check($ok, $why)
+  if not $ok then raise("TOAST_GUARD", $why) end
+end
+fn start_timer($name, $body)
+  push($timers, json_parse($body))
+end
+fn rpc($to, $cmd, $body)
+  push($calls, {command: $cmd, body: $body})
+  return {ok: true, rc: 0, value: if $cmd == "notify.list" then [$note] else {} end}
+end
+fn publish_model($ctx, $m)
+  push($models, $m)
+  return {ok: true}
+end
+$r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
+  failure: fn($code, $msg) = {ok: false, code: $code}}
+fn answers() = filter($calls, fn($c) = $c.command == "notify.action")
+'
+$checks = '
+$state.ready = true
+$state.queued = true
+refresh()
+press(0, 100.999)
+check(len(answers()) == 0 and $state.armed == nil, "settle ignores press")
+$now = 101
+press(0)
+check(len(answers()) == 0 and $state.armed.index == 0, "first press arms only")
+refresh()
+check($models[len($models)-1].labels[0] == "Confirm: Restart now", "own label displayed")
+press(0, 101.5)
+check(len(answers()) == 0, "label layout settles too")
+press(0, 102)
+check(len(answers()) == 1 and answers()[0].body.action == "ok", "second press sends ok")
+press(0, 103)
+$token = $state.arm_token
+expire_arm($token, 107.999)
+check($state.armed != nil, "not expired early")
+expire_arm($token, 108)
+check($state.armed == nil, "arming expires")
+press(0, 109)
+expire_arm($token, 115)
+check($state.armed != nil, "stale expiry cannot disarm a new arm")
+press(1, 110)
+check($state.armed == nil and len(answers()) == 2 and answers()[1].body.action == "cancel", "ordinary action answers once and disarms")
+press(0, 111)
+$note.summary = "Changed content"
+$now = 112
+refresh()
+check($state.armed == nil, "content change disarms")
+press(1, 112.999)
+check(len(answers()) == 2, "content change settles")
+press(1, 113)
+check(len(answers()) == 3, "ordinary action after settling")
+check(len($timers) == 4, "one task per arm; no polling")
+$now = 114
+refresh()
+check($state.settle_until == 113, "unchanged refresh does not extend settle")
+press(0, 114)
+forget_shown(1)
+check($state.armed == nil and $state.shown_id == 0, "closing disarms before next refresh")
+press(0, 115)
+check(len(answers()) == 3, "closed toast cannot answer")
+print("toast guard: OK")
+'
+-- source() runs in this test host, so the app pool needs no child process.
+$tmp = env("TMPDIR", "/tmp") .. "/toast-guard-" .. uuid() .. ".mix"
+try
+  write_file($tmp, $setup .. $code .. $checks)
+  source($tmp)
+finally
+  remove($tmp)
+end
