@@ -3429,7 +3429,6 @@ mod search_input_tests {
         }
     }
 
-
     #[test]
     fn mode_ring_follows_palette_with_stale_settings() {
         light_frames(|look, _| {
@@ -3437,19 +3436,44 @@ mod search_input_tests {
             let row = json!({"id":"mode","kind":"previews","value":"dark","resolved_dark":true,
                 "choices":[{"value":"dark","label":"Dark"},{"value":"light","label":"Light"}]});
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                draw_control(ui, "browser", &row, look, &mut BTreeMap::new(), &mut Vec::new());
+                draw_control(
+                    ui,
+                    "browser",
+                    &row,
+                    look,
+                    &mut BTreeMap::new(),
+                    &mut Vec::new(),
+                );
             });
-            let rings: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.stroke.width == 2.0 && r.stroke.color == look.accent => Some(r.rect),
-                _ => None,
-            }).collect();
+            output.textures_delta.clear();
+            let rings: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.stroke.width == 2.0 && r.stroke.color == look.accent =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
             assert_eq!(rings.len(), 1);
-            let tiles: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.rect.height() == 100.0 && r.stroke.width == 0.0 => Some(r.rect),
-                _ => None,
-            }).collect();
+            let tiles: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.rect.height() == 100.0 && r.stroke.width == 0.0 => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
             assert_eq!(tiles.len(), 2);
-            assert_eq!(rings[0], tiles[1], "ring must be on Light despite stale Dark model");
+            assert_eq!(
+                rings[0], tiles[1],
+                "ring must be on Light despite stale Dark model"
+            );
             output.textures_delta.clear();
             output.drop_without_applying_deltas();
         });
