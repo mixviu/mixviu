@@ -246,13 +246,7 @@ mod tests {
 
     #[test]
     fn every_class_is_legible_and_keywords_stand_out_in_every_scheme() {
-        let schemes = [
-            Scheme::Pro,
-            Scheme::Studio,
-            Scheme::Classic,
-            Scheme::Ocean,
-            Scheme::Mono,
-        ];
+        let schemes = Scheme::ALL;
         for scheme in schemes {
             for mode in [Mode::Light, Mode::Dark] {
                 let theme = Theme::for_context(DesignContext {
@@ -264,6 +258,10 @@ mod tests {
                 // normal dependency. Adapt its normal-build palette here.
                 struct TestTheme(toolkit::Theme);
                 impl super::Theme for TestTheme {
+                    fn surface_pair(&self) -> (Color32, Color32) {
+                        let (_, bg, fg) = design::surface::shared(&self.0.dictionary().colours, self.0.mode());
+                        (toolkit::style::colour(bg), toolkit::style::colour(fg))
+                    }
                     fn editor_colour(&self, role: &str) -> Color32 {
                         let c = toolkit::chrome::Chrome::for_theme(&self.0);
                         if role == "selection" {

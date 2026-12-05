@@ -126,6 +126,12 @@ mod tests {
                         assert_ne!(body.background, Color32::WHITE);
                         assert_ne!(body.selection, body.background);
                         assert_ne!(body.current_line, body.background);
+                        // Selection swaps the AA default pair. Search supplies
+                        // its own foreground/background instead of inheriting ink.
+                        let search = super::super::view_search::colors(ui.ctx());
+                        let colour = |rgb: [u8; 3]| Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                        assert!(editor::palette::contrast(colour(search.foreground), colour(search.background)) >= 4.5);
+                        assert_ne!(colour(search.background), body.background);
                     })
                     .drop_without_applying_deltas();
                 }

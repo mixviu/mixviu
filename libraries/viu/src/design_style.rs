@@ -177,7 +177,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
                 .map(|(name, value)| (name.to_owned(), colour(value))),
         );
     }
-    for role in ["chrome", "canvas", "canvas_dot", "card", "field"] {
+    for role in ["chrome", "canvas", "canvas_dot", "card", "field", "dock", "tab_strip"] {
         colours.insert(role.into(), colour(background));
     }
     colours.insert("text".into(), colour(foreground));
