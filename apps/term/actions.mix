@@ -1,3 +1,4 @@
+$pane=require("../../libraries/viu/mix/text-pane.mix").profile()
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Gold registry/menu data; Mix owns availability, targets and effects.
 $base=json_parse(read_file(path_join(dirname(script_path()),"actions.json")))
@@ -105,7 +106,7 @@ fn invoke($s,$id,$args,$native)
     $command="term.scroll"
     if $id=="scroll.page_up" then $params.page=1 elif $id=="scroll.page_down" then $params.page=-1 else $params.to=strip_prefix($id,"scroll.") end
   elif starts_with($id,"view.zoom_") then
-    $profile=$s.font_profile ?? $s.look.values["terminal.font.size"] ?? 14.667
+    $profile=$s.font_profile ?? $s.look.values["terminal.font.size"] ?? $pane.size
     $base=$s.font_base ?? $profile
     if $id=="view.zoom_reset" then
       $s.font_base=$profile;$s.zoom_steps=0;$s.zoom=0;$s.font_current=$native("font-size","",{base:$profile,steps:0})

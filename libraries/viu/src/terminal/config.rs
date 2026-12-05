@@ -32,7 +32,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             // The size every toolkit app uses (the Ui role), not the Terminal role.
-            font_px: design::default_typography(design::TypographyRole::Ui).font_size as f32,
+            font_px: design::text_pane::profile().size,
             // Preserve the history limit previously passed to Crosswords::new.
             scrollback: 1000,
             cursor: Cursor::Underline,
@@ -109,10 +109,7 @@ mod tests {
 
     #[test]
     fn default_font_size_is_the_ui_design_role() {
-        assert_eq!(
-            Config::default().font_px,
-            design::default_typography(design::TypographyRole::Ui).font_size as f32
-        );
+        assert_eq!(Config::default().font_px, design::text_pane::profile().size);
         assert!(valid_font(Config::default().font_px));
         assert!(valid_font(6.0) && valid_font(48.0));
         assert!(!valid_font(5.9) && !valid_font(48.1));

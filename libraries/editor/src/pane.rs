@@ -155,6 +155,24 @@ struct Row {
     text: Option<String>,
 }
 
+/// Resolve the selected primary face through egui's installed family stack.
+pub fn text_grid(ctx: &egui::Context, font: &FontId) -> design::text_pane::Grid {
+    let scale = ctx.pixels_per_point();
+    ctx.fonts(|fonts| {
+        let definitions = fonts.definitions();
+        definitions
+            .families
+            .get(&font.family)
+            .and_then(|names| {
+                names.iter().find_map(|name| {
+                    let data = definitions.font_data.get(name)?;
+                    design::text_pane::font_grid(data.bytes(), data.index, font.size, scale)
+                })
+            })
+            .expect("text pane requires a readable primary font")
+    })
+}
+
 /// Show `doc` filling the space left in `ui`. `id_salt` keeps the view state
 /// (scroll, drag, composition) apart from other editors in the same `ui`.
 pub fn show(
@@ -250,7 +268,7 @@ impl Pane<'_, '_> {
                 .style()
                 .text_styles
                 .get(&TextStyle::Monospace)
-                .map_or(13.0, |f| f.size)
+                .map_or(design::text_pane::profile().size, |f| f.size)
         });
         FontId::monospace(size)
     }
@@ -265,8 +283,17 @@ impl Pane<'_, '_> {
             .max(1.0);
         let metrics = Metrics {
             cell_w,
-            row_h: (font.size * self.view.line_height).round().max(1.0),
+            row_h: text_grid(self.ui.ctx(), &font).pitch_px as f32
+                / self.ui.ctx().pixels_per_point(),
         };
+        let scale = self.ui.ctx().pixels_per_point();
+        let rect = Rect::from_min_max(
+            pos2(
+                design::text_pane::snap(rect.min.x, scale),
+                design::text_pane::snap(rect.min.y, scale),
+            ),
+            rect.max,
+        );
         let g = Geometry::new(rect, metrics, self.line_count(), self.view.line_numbers);
         let version = (self.doc.identity, self.doc.revision, self.doc.text.len());
         let cfg = self.view.measure();
@@ -1214,7 +1241,14 @@ impl Pane<'_, '_> {
         let caret = self.caret_rect(g);
         let tints = self.tints();
         let vbar = self.vbar(g);
-        let row_font_h = self.ui.ctx().fonts_mut(|f| f.row_height(font));
+        let sample = self
+            .ui
+            .painter()
+            .layout_no_wrap("M".into(), font.clone(), Color32::WHITE);
+        let baseline = sample.rows[0].pos.y + sample.rows[0].glyphs[0].pos.y;
+        let text_dy = text_grid(self.ui.ctx(), font).baseline_px as f32
+            / self.ui.ctx().pixels_per_point()
+            - baseline;
         let painter = self.ui.painter_at(g.bounds);
         painter.rect_filled(g.bounds, 0.0, self.palette.background);
         let text_painter = painter.with_clip_rect(g.text_rect().intersect(g.bounds));
@@ -1223,7 +1257,7 @@ impl Pane<'_, '_> {
             g,
             rows: &rows,
             font,
-            row_font_h,
+            text_dy,
             tints,
             vbar,
         };
@@ -1337,7 +1371,7 @@ struct Draw<'d, 'u, 'a> {
     rows: &'d [Row],
     font: &'d FontId,
     /// The font's own row height, centred in the editor row.
-    row_font_h: f32,
+    text_dy: f32,
     /// Live change tints.
     tints: Vec<(Range<usize>, OriginKind)>,
     /// The vertical scrollbar's total and top index ([`Pane::vbar`]).
@@ -1462,7 +1496,7 @@ impl Draw<'_, '_, '_> {
         let doc = self.p.doc;
         let mut budget = SliceBudget::default();
         let mut buf = String::new();
-        let dy = ((self.g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         if doc.text.is_empty()
             && let Some(placeholder) = &self.p.view.placeholder
             && let Some(row) = self.rows.first()
@@ -1658,7 +1692,7 @@ impl Draw<'_, '_, '_> {
         let gr = g.gutter_rect();
         let cw = g.metrics.cell_w;
         let caret_line = line_of(doc.text, doc.model.sel.head);
-        let dy = ((g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         let gp = painter.with_clip_rect(gr);
         if g.digits > 0 {
             for row in self.rows.iter().filter(|r| r.pos.row == 0) {
@@ -1747,7 +1781,7 @@ impl Draw<'_, '_, '_> {
         let pal = self.p.palette;
         let galley = painter.layout_no_wrap(st.ime.preedit.clone(), self.font.clone(), pal.text);
         let w = galley.size().x;
-        let dy = ((self.g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         painter.rect_filled(
             Rect::from_min_size(caret.min, vec2(w, caret.height())),
             0.0,
@@ -1913,7 +1947,7 @@ impl Draw<'_, '_, '_> {
             Stroke::new(1.0, accent),
             egui::StrokeKind::Inside,
         );
-        let dy = ((self.g.metrics.row_h - self.row_font_h) / 2.0).round();
+        let dy = self.text_dy;
         painter.galley(pos2(x + pad, at.y + dy), galley, pal.text);
     }
 }
