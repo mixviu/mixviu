@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use inputd_schema::{
     KeyAction, PointerButton, PointerButtonAction, PointerButtonName, PointerMove, PointerScroll,
-    codes,
 };
 
 use crate::devices::{EV_REL, EVENT_SIZE, KEY_MAX, UinputDevice, encode};
@@ -40,101 +39,7 @@ pub fn key_code(key: &str) -> Result<u16, String> {
         .ok_or_else(|| format!("unknown key: {key:?}"))
 }
 
-// input-event-codes.h; letter codes follow the physical rows.
-const KEY_NAMES: &[(&str, u16)] = &[
-    ("minus", 12),
-    ("equal", 13),
-    ("leftbrace", 26),
-    ("rightbrace", 27),
-    ("semicolon", 39),
-    ("apostrophe", 40),
-    ("grave", 41),
-    ("backslash", 43),
-    ("comma", 51),
-    ("dot", 52),
-    ("slash", 53),
-    ("capslock", 58),
-    ("insert", 110),
-    ("102nd", 86),
-    ("kpasterisk", 55),
-    ("kpminus", 74),
-    ("kpplus", 78),
-    ("kpdot", 83),
-    ("kpslash", 98),
-    ("kpequal", 117),
-    ("kpplusminus", 118),
-    ("kpcomma", 121),
-    ("f1", 59),
-    ("f2", 60),
-    ("f3", 61),
-    ("f4", 62),
-    ("f5", 63),
-    ("f6", 64),
-    ("f7", 65),
-    ("f8", 66),
-    ("f9", 67),
-    ("f10", 68),
-    ("f11", 87),
-    ("f12", 88),
-    ("a", 30),
-    ("b", 48),
-    ("c", 46),
-    ("d", 32),
-    ("e", 18),
-    ("f", 33),
-    ("g", 34),
-    ("h", 35),
-    ("i", 23),
-    ("j", 36),
-    ("k", 37),
-    ("l", 38),
-    ("m", 50),
-    ("n", 49),
-    ("o", 24),
-    ("p", 25),
-    ("q", 16),
-    ("r", 19),
-    ("s", 31),
-    ("t", 20),
-    ("u", 22),
-    ("v", 47),
-    ("w", 17),
-    ("x", 45),
-    ("y", 21),
-    ("z", 44),
-    ("0", 11),
-    ("1", 2),
-    ("2", 3),
-    ("3", 4),
-    ("4", 5),
-    ("5", 6),
-    ("6", 7),
-    ("7", 8),
-    ("8", 9),
-    ("9", 10),
-    ("enter", 28),
-    ("escape", 1),
-    ("space", 57),
-    ("tab", 15),
-    ("backspace", 14),
-    ("delete", 111),
-    ("left", codes::KEY_LEFT),
-    ("right", codes::KEY_RIGHT),
-    ("up", codes::KEY_UP),
-    ("down", codes::KEY_DOWN),
-    ("home", 102),
-    ("end", 107),
-    ("pageup", 104),
-    ("pagedown", 109),
-    ("leftctrl", codes::KEY_LEFTCTRL),
-    ("rightctrl", codes::KEY_RIGHTCTRL),
-    ("leftshift", codes::KEY_LEFTSHIFT),
-    ("rightshift", codes::KEY_RIGHTSHIFT),
-    ("leftalt", codes::KEY_LEFTALT),
-    ("rightalt", codes::KEY_RIGHTALT),
-    ("leftmeta", codes::KEY_LEFTMETA),
-    ("rightmeta", codes::KEY_RIGHTMETA),
-];
+const KEY_NAMES: &[(&str, u16)] = include!("key_names.rs");
 
 /// The service's injector. Its device is made on the first valid request
 /// and kept for the process; an invalid request never creates it.
@@ -228,6 +133,22 @@ mod tests {
 
     #[test]
     fn linux_key_names_and_raw_codes() {
+        for &(name, code) in KEY_NAMES {
+            assert!(code <= KEY_MAX);
+            assert_eq!(
+                key_code(&format!("KEY_{}", name.to_ascii_uppercase())),
+                Ok(code)
+            );
+        }
+        for (name, code) in [
+            ("f24", 194),
+            ("volumeup", 115),
+            ("playpause", 164),
+            ("yen", 124),
+            ("brightnessup", 225),
+        ] {
+            assert_eq!(key_code(name), Ok(code));
+        }
         for (name, code) in [
             ("Minus", 12),
             ("Equal", 13),
