@@ -81,6 +81,19 @@ fn dopus_provider_png_gif_and_thin_launcher() {
     let broker = test_broker::Broker::start();
     let root = tempfile::tempdir().unwrap();
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // A private copy permits the previous real-launch failure to be injected
+    // after the normal provider windows pass, without changing the checkout.
+    let bundle = root.path().join("apps/dopus");
+    std::fs::create_dir_all(bundle.join("viewer")).unwrap();
+    for relative in ["", "viewer"] {
+        for entry in std::fs::read_dir(workspace.join("apps/dopus").join(relative)).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                std::fs::copy(entry.path(), bundle.join(relative).join(entry.file_name())).unwrap();
+            }
+        }
+    }
+    std::os::unix::fs::symlink(workspace.join("libraries"), root.path().join("libraries")).unwrap();
     let user = unsafe { std::ffi::CStr::from_ptr((*libc::getpwuid(libc::geteuid())).pw_name) }
         .to_str()
         .unwrap();
@@ -186,7 +199,7 @@ fn dopus_provider_png_gif_and_thin_launcher() {
     let mut provider = command("viu");
     provider
         .arg("run")
-        .arg(workspace.join("apps/dopus"))
+        .arg(&bundle)
         .arg("--choose-service")
         .arg("--noded-url")
         .arg(&broker.url);
@@ -229,7 +242,14 @@ fn dopus_provider_png_gif_and_thin_launcher() {
             ("png", png.clone()),
             ("gif", gif.clone()),
             ("missing", root.path().join("absent.png")),
+            ("design", png.clone()),
         ] {
+            if scenario == "design" {
+                let app = bundle.join("viewer/app.mix");
+                let source = std::fs::read_to_string(&app).unwrap();
+                assert!(source.contains("$m.appearance={}"));
+                std::fs::write(app, source.replace("$m.appearance={}", "$m.appearance=[]")).unwrap();
+            }
             let mut launch = command("mix");
             launch
                 .arg(workspace.join("apps/viewer/viewer.mix"))
@@ -248,7 +268,10 @@ fn dopus_provider_png_gif_and_thin_launcher() {
             let state = loop {
                 let (rc, state) = call(c, "files.view.state", json!({"viewport":viewport})).await;
                 assert_eq!(rc, 0, "{state}");
-                if state["ready"] == true && state["busy"] == false {
+                if (scenario == "design"
+                    && state["error"].as_str().unwrap_or("").contains("design context must be an object"))
+                    || (scenario != "design" && state["ready"] == true && state["busy"] == false)
+                {
                     break state;
                 }
                 assert!(
@@ -258,7 +281,10 @@ fn dopus_provider_png_gif_and_thin_launcher() {
                 );
                 tokio::time::sleep(Duration::from_millis(30)).await;
             };
-            if scenario == "missing" {
+            if scenario == "design" {
+                assert_eq!(state["ready"], false, "invalid design model remains refused");
+                themed(&capture(c, viewport, "bad-design.png").await);
+            } else if scenario == "missing" {
                 assert!(state["image"].is_null());
                 assert!(!state["message"].as_str().unwrap().is_empty());
                 themed(&capture(c, viewport, "missing.png").await);

@@ -531,6 +531,10 @@ impl Shell {
                         let mut state = window.state();
                         state["viewport"] = json!(id);
                         let _ = request.reply.send((0, state));
+                    } else if command == "files.view.close" && window.state()["ready"] != true {
+                        window.closed = true;
+                        let _ = request.reply.send((0, json!({"ok":true})));
+                        ctx.request_repaint();
                     } else {
                         let mut request = request;
                         request.command = match command.strip_prefix("files.view.").unwrap() {

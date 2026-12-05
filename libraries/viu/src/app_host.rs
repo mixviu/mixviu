@@ -2794,7 +2794,8 @@ impl ProviderWindow {
     pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
         let ctx = ui.ctx().clone();
         self.host.pump(&ctx);
-        if snapshot["state"]["values"].is_object() && self.session != *snapshot
+        if snapshot["state"]["values"].is_object()
+            && self.session != *snapshot
             && let Ok(common) = crate::appearance::install_session(
                 &ctx,
                 snapshot,
@@ -2803,18 +2804,22 @@ impl ProviderWindow {
                 &self.host.last_ui,
             )
         {
-                self.host.last_ui = common;
-                self.host.session_window = Some(snapshot["state"]["values"].clone());
-                self.host.session_appearance = Some(snapshot["appearance"].clone());
-                self.session = snapshot.clone();
+            self.host.last_ui = common;
+            self.host.session_window = Some(snapshot["state"]["values"].clone());
+            self.host.session_appearance = Some(snapshot["appearance"].clone());
+            self.session = snapshot.clone();
         }
         while let Some(request) = self.requests.pop_front() {
             self.host.request(request, &ctx);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.host
-                .dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+            if self.host.ready {
+                self.host
+                    .dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+            } else {
+                self.closed = true;
+            }
         }
         let fullscreen = self.host.model["fullscreen"].as_bool().unwrap_or(false);
         if self.fullscreen != Some(fullscreen) {
@@ -2824,10 +2829,14 @@ impl ProviderWindow {
         self.host.frame(ui);
         if self.host.owner_close_pending {
             self.host.owner_close_pending = false;
-            self.host
-                .dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+            if self.host.ready {
+                self.host
+                    .dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+            } else {
+                self.closed = true;
+            }
         }
-        if self.host.model_close_ready() {
+        if self.closed || self.host.model_close_ready() {
             self.closed = true;
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
