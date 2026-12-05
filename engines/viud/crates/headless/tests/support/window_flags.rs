@@ -42,6 +42,28 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     pump_patterns(&mut [&mut first, &mut above]);
     assert!(first.state.key_codes.len() > before);
     assert_eq!(above.state.key_codes.len(), other);
+    // Props can arm an existing toplevel before its first buffer too.
+    let mut pending = TestClient::new(connect(&mut process));
+    roundtrip(&mut pending);
+    pending.bind_globals();
+    roundtrip(&mut pending);
+    let surface = pending.create_surface();
+    let (_, top) = pending.toplevel(&surface);
+    top.set_app_id("flags-props".into());
+    pending.commit(&surface);
+    roundtrip(&mut pending);
+    let records = bus.call("comp.props.get", json!({"path":"surfaces"}));
+    let pending_row = records.as_object().unwrap().values().find(|r| r["app_id"] == "flags-props").unwrap();
+    for (flag, value) in [("band", json!("above")), ("all_workspaces", json!(true)), ("skip_tasks", json!(true)), ("restore", json!(false)), ("no_focus_on_map", json!(true))] {
+        set(&bus, pending_row, flag, value);
+    }
+    pending.attach(&surface, 200, 100);
+    roundtrip(&mut pending);
+    let prop_row = bus.window_for("flags-props", &mut [&mut first]);
+    assert_eq!(prop_row["no_focus_on_map"], true);
+    assert_eq!(prop_row["focused"], false);
+    let refusal = bus.call_rc("comp.props.set", json!({"path":format!("windows.s{}.no_focus_on_map", prop_row["id"]), "value":false}), 10);
+    assert_eq!(refusal["error"], "already_mapped");
     // Every writable post-map flag is reported by the same list path.
     for (flag, value) in [
         ("band", json!("above")),
