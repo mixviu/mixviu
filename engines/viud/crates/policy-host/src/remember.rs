@@ -14,7 +14,11 @@ pub fn capture(lp: &Loop) -> Value {
     capture_windows(
         &lp.inner.comp,
         lp.inner.all_world_spaces(),
-        &lp.inner.drawable_order().into_iter().filter_map(|u| lp.inner.comp.registry.id_for_uuid(u)).collect::<Vec<_>>(),
+        &lp.inner
+            .drawable_order()
+            .into_iter()
+            .filter_map(|u| lp.inner.comp.registry.id_for_uuid(u))
+            .collect::<Vec<_>>(),
         |w| {
             w.wl_surface()
                 .is_some_and(|s| crate::input::agent_seat_offered(lp, &s))
