@@ -34,6 +34,10 @@ struct Slot {
     answered: bool,
     pixels: Option<std::sync::Arc<crate::raster::Pixels>>,
     _lease: Option<crate::raster::TextureLease>,
+    frame: usize,
+    elapsed: std::time::Duration,
+    last: std::time::Instant,
+    active: bool,
 }
 pub(crate) struct Images {
     fills: BTreeMap<String, crate::raster_fill::Fill>,
@@ -425,6 +429,10 @@ impl Images {
                                 answered: true,
                                 pixels: Some(pixels),
                                 _lease: Some(lease),
+                                frame: 0,
+                                elapsed: std::time::Duration::ZERO,
+                                last: std::time::Instant::now(),
+                                active: false,
                             },
                         );
                     }
@@ -444,6 +452,10 @@ impl Images {
                         answered: !accepted && value["natural"] != true,
                         pixels: None,
                         _lease: None,
+                        frame: 0,
+                        elapsed: std::time::Duration::ZERO,
+                        last: std::time::Instant::now(),
+                        active: false,
                     },
                 );
             }
@@ -466,6 +478,51 @@ impl Images {
                     )
                 });
             }
+        }
+        if let Some(slot) = self.slots.get_mut(id)
+            && let Some(pixels) = &slot.pixels
+            && let Some(animation) = &pixels.animation
+            && animation.delays.len() > 1
+        {
+            let now = std::time::Instant::now();
+            let active = ui.input(|i| {
+                i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
+            });
+            if active {
+                if slot.active {
+                    slot.elapsed += now.saturating_duration_since(slot.last);
+                }
+                let total: std::time::Duration = animation.delays.iter().sum();
+                let mut time = std::time::Duration::from_secs_f64(
+                    slot.elapsed.as_secs_f64() % total.as_secs_f64(),
+                );
+                let mut frame = 0;
+                while frame + 1 < animation.delays.len() && time >= animation.delays[frame] {
+                    time -= animation.delays[frame];
+                    frame += 1;
+                }
+                if frame != slot.frame {
+                    let rgba = if frame == 0 {
+                        &pixels.decoded.rgba
+                    } else {
+                        &animation.frames[frame - 1]
+                    };
+                    if let Some(texture) = &mut slot.texture {
+                        texture.set(
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        );
+                    }
+                    slot.frame = frame;
+                }
+                ui.ctx()
+                    .request_repaint_after(animation.delays[frame].saturating_sub(time));
+            }
+            slot.last = now;
+            slot.active = active;
         }
         if let Some(texture) = self.slots.get(id).and_then(|s| s.texture.as_ref()) {
             if let Some(size) = value["scene_size"].as_array() {
@@ -767,7 +824,12 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
         .ok()?;
     if !matches!(
         reader.format(),
-        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP)
+        Some(
+            image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Gif
+        )
     ) {
         return None;
     }

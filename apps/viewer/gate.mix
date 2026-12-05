@@ -1,10 +1,13 @@
 -- host: viu
--- version: 0.1.0
+-- version: 0.2.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $mix=args()[0] ?? "/opt/mix/bin/mix"
-for $path in ["apps/viewer/app.mix","apps/viewer/core.mix","apps/viewer/job.mix","apps/viewer/core-test.mix","apps/viewer/gate.mix","apps/viewer/viewer.mix"]
-  $r=run_argv([$mix,"lint",$path],{stdout:"inherit",stderr:"inherit"})
+for $p in ["apps/viewer/viewer.mix","apps/viewer/client.mix","apps/viewer/client-test.mix","apps/viewer/gate.mix","apps/dopus/viewer/app.mix","apps/dopus/viewer/core.mix","apps/dopus/viewer/job.mix","apps/dopus/viewer/core-test.mix","apps/dopus/viewer/scene.mix","apps/dopus/scene.mix","apps/dopus/effect-test.mix","tools/apps_bundle.mix","apps/dopus/app.mix","apps/dopus/reducer.mix","apps/dopus/effects.mix","apps/dopus/effect-job.mix"]
+  $r=run_argv([$mix,"lint",$p],{stdout:"inherit",stderr:"inherit"})
   if not $r.ok then exit($r.exit_code ?? 1) end
 end
-$r=run_argv([$mix,"apps/viewer/core-test.mix"],{timeout:5,stdout:"inherit",stderr:"inherit"})
-exit($r.exit_code ?? 1)
+-- Filesystem/effect Dopus scripts need the real host; dopus_contract runs them.
+for $p in ["apps/viewer/client-test.mix","apps/dopus/viewer/core-test.mix","apps/dopus/config-test.mix"]
+  $r=run_argv([$mix,$p],{timeout:5,stdout:"inherit",stderr:"inherit"})
+  if not $r.ok then exit($r.exit_code ?? 1) end
+end

@@ -7,4 +7,4 @@ Icon=camera
 Terminal=false
 Categories=Graphics;Viewer;
 MimeType=image/png;image/jpeg;image/webp;image/gif;
-StartupWMClass=mixviu.viewer
+StartupWMClass=dev.mixos.dopus.viewer

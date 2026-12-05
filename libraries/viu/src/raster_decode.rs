@@ -110,7 +110,7 @@ pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// Decode PNG, JPEG or WebP `bytes` under the limits, downscaled to the texture
+/// Decode PNG, JPEG, WebP or GIF `bytes` under the limits, downscaled to the texture
 /// target. `shown` names the source in errors.
 pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     decode_original(bytes, shown).map(|mut decoded| {
@@ -123,9 +123,11 @@ pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 /// Bounded full-resolution decode for inspecting original pixels.
 pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     let format = match image::guess_format(bytes) {
-        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => format,
-        Ok(other) => return Err(format!("{shown} is {other:?}, not PNG, JPEG or WebP")),
-        Err(_) => return Err(format!("{shown} is not a PNG, JPEG or WebP image")),
+        Ok(
+            format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif),
+        ) => format,
+        Ok(other) => return Err(format!("{shown} is {other:?}, not PNG, JPEG, WebP or GIF")),
+        Err(_) => return Err(format!("{shown} is not a PNG, JPEG, WebP or GIF image")),
     };
     // The header first: the dimensions are checked before any pixel buffer.
     let mut header = ImageReader::with_format(Cursor::new(bytes), format);
@@ -222,7 +224,7 @@ pub fn list_folder(path: &Path) -> Result<Vec<PathBuf>, String> {
             .is_some_and(|ext| {
                 matches!(
                     ext.to_ascii_lowercase().as_str(),
-                    "png" | "jpg" | "jpeg" | "webp"
+                    "png" | "jpg" | "jpeg" | "webp" | "gif"
                 )
             });
         if supported {
@@ -231,7 +233,10 @@ pub fn list_folder(path: &Path) -> Result<Vec<PathBuf>, String> {
     }
     paths.sort();
     if paths.is_empty() {
-        return Err(format!("{}: no PNG, JPEG or WebP images", path.display()));
+        return Err(format!(
+            "{}: no PNG, JPEG, WebP or GIF images",
+            path.display()
+        ));
     }
     Ok(paths)
 }
@@ -368,7 +373,11 @@ mod tests {
         let dir = dir();
         let corrupt = dir.path().join("corrupt.png");
         std::fs::write(&corrupt, b"not an image at all").unwrap();
-        assert!(load(&corrupt).unwrap_err().contains("PNG, JPEG or WebP"));
+        assert!(
+            load(&corrupt)
+                .unwrap_err()
+                .contains("PNG, JPEG, WebP or GIF")
+        );
         assert!(load(&dir.path().join("missing.png")).is_err());
         let big = dir.path().join("big.png");
         std::fs::File::create(&big)

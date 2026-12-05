@@ -2,18 +2,9 @@
 -- host: viu
 -- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$argv=args()
-if contains($argv,"--help") then print("viewer [FILE|FOLDER] — PNG, JPEG, WebP; arrows step, +/- zoom, double-click fit/1:1");exit(0) end
-$path=if $argv[0]==nil then nil else realpath($argv[0]) ?? raise("PATH","File or folder does not exist") end
-if port_exists("viewer") then
-  if $path!=nil then
-    send "viewer" "viewer.open" body={path:$path}
-    if $rc!=0 then raise("OPEN",to_string($result)) end
-  end
-  exit(0)
-end
-$prefix=env("MIX_PREFIX","/opt/mix")
-$root=path_join($prefix,"share/mixviu/apps/viewer")
-if is_file(path_join(dirname(script_path()),"app.mix")) then $root=dirname(script_path()) end
-$result=run_argv(concat([env("MIX_VIU_EXE",path_join($prefix,"bin/viu")),"run",$root],if $path==nil then [] else [$path] end),{timeout:0,stdout:"inherit",stderr:"inherit"})
-exit($result.exit_code ?? 1)
+$client=require("client.mix")
+if contains(args(),"--help") then print("viewer [--fullscreen] FILE|FOLDER — uses the running Dopus files provider");exit(0) end
+$request=$client.request(args(),cwd())
+send "files" "files.view" body=$request timeout=10
+if $rc!=0 then raise("VIEW_UNAVAILABLE","Dopus image provider is unavailable: "..to_string($result)) end
+print(json_encode($reply))
