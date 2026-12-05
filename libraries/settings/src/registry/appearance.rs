@@ -132,7 +132,7 @@ pub(super) const KEYS: &[K] = &[
             step: 100,
         },
         D::Null,
-        &[Text, Resources],
+        &[Text, Layout, Resources],
     )
     .page(EXPERIMENTAL)
     .mixos(),
@@ -152,7 +152,7 @@ pub(super) const KEYS: &[K] = &[
         "appearance.mono_family",
         Str(Grammar::Plain, 128),
         D::Null,
-        &[Text, Resources],
+        &[Text, Layout, Resources],
     ),
     k(
         "appearance.icon_stroke",

@@ -103,8 +103,7 @@ impl Documents {
                 } else {
                     vec![args["path"].as_str().ok_or("expected path")?]
                 };
-                let face =
-                    paint::Face::new(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))?;
+                let face = paint::Face::new(::fonts::inter_face(400).1)?;
                 for path in paths {
                     // The document publishes with no-replace semantics. A raced
                     // candidate may be retried; every other error is final.
