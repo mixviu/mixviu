@@ -15,6 +15,14 @@ fn main() {
             let mut clears = 0;
             let mut worst = 0;
             let mut first = 0;
+            let _initial = ctx.run_ui(egui::RawInput {max_texture_side: Some(side), ..Default::default()}, |ui| {
+                ui.fonts_mut(|f| {
+                    let start = Instant::now();
+                    f.layout_no_wrap("骨".into(), egui::FontId::proportional(14.667), egui::Color32::WHITE);
+                    first = start.elapsed().as_micros();
+                });
+            });
+            let mut previous = ctx.fonts(|f| f.font_image_size());
             for frame in 0..200 {
                 let start = Instant::now();
                 let output = ctx.run_ui(egui::RawInput {max_texture_side: Some(side), ..Default::default()}, |ui| {
@@ -23,9 +31,7 @@ fn main() {
                             // 30 characters/row. 200 sequential rows cover all
                             // 6,000 distinct Han; the viewport advances 40 rows.
                             let text: String = (0..30).map(|col| char::from_u32(0x4e00 + (((frame*40+row)*30+col)%6000) as u32).unwrap()).collect();
-                            let glyph_start = Instant::now();
                             f.layout_no_wrap(text, egui::FontId::proportional(14.667), egui::Color32::WHITE);
-                            if frame == 0 && row == 0 {first = glyph_start.elapsed().as_micros();}
                         }
                     });
                 });
@@ -34,9 +40,10 @@ fn main() {
                 peak = peak.max(size[0]*size[1]*4);
                 // A full replacement of the atlas after the initial frame is
                 // the observable whole-atlas clear (partial patches have pos).
-                if frame > 0 && output.textures_delta.set.values().flatten().any(|d| d.pos.is_none()) {clears += 1;}
+                if size[1] <= previous[1] && output.textures_delta.set.values().flatten().any(|d| d.pos.is_none()) {clears += 1;}
+                previous = size;
             }
-            println!("atlas side={side} scale={scale} peak_bytes={peak} clears={clears} worst_frame_us={worst} first_30_cjk_us={first}");
+            println!("atlas side={side} scale={scale} peak_bytes={peak} clears={clears} worst_frame_us={worst} first_cjk_glyph_us={first}");
         }
     }
 }

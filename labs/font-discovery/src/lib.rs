@@ -148,9 +148,15 @@ fn files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 pub fn discover(
     generation: u64,
     dirs: Vec<PathBuf>,
-    policy: Policy,
+    mut policy: Policy,
     caps: Caps,
 ) -> mpsc::Receiver<Catalogue> {
+    policy.language = policy.language.replace('_', "-").to_ascii_lowercase();
+    let parts: Vec<_> = policy.language.split('-').collect();
+    if !policy.language.is_empty() && !(parts[0].len() >= 2 && parts[0].len() <= 8 && parts[0].bytes().all(|c| c.is_ascii_alphabetic()) && parts.iter().skip(1).all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|c| c.is_ascii_alphanumeric()))) {
+        eprintln!("font lab: invalid text language {:?}; using SC fallback", policy.language);
+        policy.language.clear();
+    }
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("font-catalogue".into())
