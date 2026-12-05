@@ -62,7 +62,7 @@ fn themed(image: &image::RgbaImage) {
 }
 #[test]
 #[ignore = "explicit CBC native acceptance: build mix, mixd, viu and viud backend-headless first"]
-fn launcher_png_and_error_pages_reach_the_real_window_host() {
+fn dopus_provider_png_gif_and_thin_launcher() {
     let bin = std::env::current_exe()
         .unwrap()
         .parent()
@@ -239,4 +239,8 @@ fn launcher_png_and_error_pages_reach_the_real_window_host() {
         }
         caller.client().close().await;
     });
+    let mut unavailable = command("mix");
+    let output = unavailable.arg(workspace.join("apps/viewer/viewer.mix")).arg(&png).stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Dopus image provider is unavailable"));
 }

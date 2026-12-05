@@ -20,3 +20,7 @@ $caught=false
 try $s=$core.view($s,"zoom",{factor:0}) catch $ignored $caught=true end
 check($caught,"reject zero zoom")
 print("viewer core: pass")
+check(deep_eq($core.paths({paths:["/b.gif","/a.png"],index:1}),["/b.gif","/a.png"]),"explicit order")
+$caught=false
+try $r=$core.paths({paths:["/a.png"],index:2}) catch $ignored $caught=true end
+check($caught,"reject out of range index")

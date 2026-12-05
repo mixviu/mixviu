@@ -8,6 +8,7 @@ for $path in ["/tmp/a b.txt","file:///tmp/raw%FF.txt"]
   effect_test_check(deep_eq($edge.dopus_open_argv($path),["xdg-open",$path]),"opener argv preserves the local path token")
 end
 $refusals=0
+effect_test_check($edge.dopus_image("/tmp/photo.GIF") and not $edge.dopus_image("/tmp/photo.svg"),"supported images go to Dopus, SVG remains outside the provider")
 for $bad in [nil,[],"relative","file://remote.example/path","file:///tmp/bad%00name"]
   $refused=false
   try $edge.dopus_open_argv($bad) catch $message $refused=true end
