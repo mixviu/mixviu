@@ -2110,17 +2110,53 @@ fn expected_placement_bounds() {
 #[test]
 fn remember_and_restore_arguments_are_closed_and_bounded() {
     use super::*;
-    for command in ["comp.windows.snapshot", "comp.windows.remembered", "comp.windows.forget"] {
+    for command in [
+        "comp.windows.snapshot",
+        "comp.windows.remembered",
+        "comp.windows.forget",
+    ] {
         assert!(classify(command, &serde_json::json!({}), false).is_ok());
         assert!(classify(command, &serde_json::json!({"typo":true}), false).is_err());
         assert!(classify(command, &serde_json::json!({}), true).is_err());
     }
-    assert!(classify("comp.windows.snapshot", &serde_json::json!({"app_id":"app"}), false).is_err());
-    for ordinal in [0,9] {
-        assert!(classify("comp.window.expect", &serde_json::json!({"app_id":"app","ordinal":ordinal}), false).is_err());
+    assert!(
+        classify(
+            "comp.windows.snapshot",
+            &serde_json::json!({"app_id":"app"}),
+            false
+        )
+        .is_err()
+    );
+    for ordinal in [0, 9] {
+        assert!(
+            classify(
+                "comp.window.expect",
+                &serde_json::json!({"app_id":"app","ordinal":ordinal}),
+                false
+            )
+            .is_err()
+        );
     }
-    for geometry in [serde_json::json!({"x":0,"y":0,"w":0,"h":1}), serde_json::json!({"x":0,"y":0,"w":1,"h":1,"extra":0}), serde_json::json!({"x":1.5,"y":0,"w":1,"h":1})] {
-        assert!(classify("comp.window.expect", &serde_json::json!({"app_id":"app","geometry":geometry}), false).is_err());
+    for geometry in [
+        serde_json::json!({"x":0,"y":0,"w":0,"h":1}),
+        serde_json::json!({"x":0,"y":0,"w":1,"h":1,"extra":0}),
+        serde_json::json!({"x":1.5,"y":0,"w":1,"h":1}),
+    ] {
+        assert!(
+            classify(
+                "comp.window.expect",
+                &serde_json::json!({"app_id":"app","geometry":geometry}),
+                false
+            )
+            .is_err()
+        );
     }
-    assert!(classify("comp.window.expect", &serde_json::json!({"app_id":"app","ordinal":8,"geometry":{"x":-10,"y":0,"w":1,"h":1}}), false).is_ok());
+    assert!(
+        classify(
+            "comp.window.expect",
+            &serde_json::json!({"app_id":"app","ordinal":8,"geometry":{"x":-10,"y":0,"w":1,"h":1}}),
+            false
+        )
+        .is_ok()
+    );
 }

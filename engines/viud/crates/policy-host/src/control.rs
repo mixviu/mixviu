@@ -222,19 +222,31 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
     match op {
         WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
             Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
-            Err(error) => ControlReply::refused("persist_failed", serde_json::json!({"reason":error})),
+            Err(error) => {
+                ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+            }
         }),
         WindowOp::RememberedWindows { app_id } => {
             let mut saved = crate::remember::read();
-            if let Some(id) = app_id { saved = serde_json::json!({id: saved.get(id).cloned().unwrap_or(serde_json::json!([]))}); }
+            if let Some(id) = app_id {
+                saved = serde_json::json!({(id): saved.get(id).cloned().unwrap_or(serde_json::json!([]))});
+            }
             Some(ControlReply::Body(serde_json::json!({"apps":saved})))
         }
         WindowOp::ForgetWindows { app_id } => {
             let mut saved = crate::remember::read();
-            if let Some(id) = app_id { if let Some(apps) = saved.as_object_mut() { apps.remove(id); } } else { saved = serde_json::json!({}); }
+            if let Some(id) = app_id {
+                if let Some(apps) = saved.as_object_mut() {
+                    apps.remove(id);
+                }
+            } else {
+                saved = serde_json::json!({});
+            }
             Some(match crate::remember::store(saved) {
                 Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
-                Err(error) => ControlReply::refused("persist_failed", serde_json::json!({"reason":error})),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+                }
             })
         }
         WindowOp::Expect(spec) => {

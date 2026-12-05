@@ -61,8 +61,12 @@ pub enum StatsTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
     SnapshotWindows,
-    RememberedWindows { app_id: Option<String> },
-    ForgetWindows { app_id: Option<String> },
+    RememberedWindows {
+        app_id: Option<String>,
+    },
+    ForgetWindows {
+        app_id: Option<String>,
+    },
     Expect(ExpectPlacement),
     /// Exit fullscreen on the primary keyboard focus (inputd recovery action).
     ExitFullscreen,
@@ -942,9 +946,21 @@ pub fn parse_window_command(
             Ok(WindowCommand::Op(WindowOp::DisplayBlank { on }))
         }
         "comp.windows.snapshot" | "comp.windows.remembered" | "comp.windows.forget" => {
-            let allowed: &[&str] = if command_name == "comp.windows.snapshot" { &[] } else { &["app_id"] };
+            let allowed: &[&str] = if command_name == "comp.windows.snapshot" {
+                &[]
+            } else {
+                &["app_id"]
+            };
             let o = args_object(args, &empty, allowed)?;
-            let app_id = o.get("app_id").map(|v| v.as_str().filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_owned).ok_or_else(|| invalid_argument("app_id", "string", "1..256 bytes"))).transpose()?;
+            let app_id = o
+                .get("app_id")
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 256)
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid_argument("app_id", "string", "1..256 bytes"))
+                })
+                .transpose()?;
             Ok(WindowCommand::Op(match command_name {
                 "comp.windows.snapshot" => WindowOp::SnapshotWindows,
                 "comp.windows.remembered" => WindowOp::RememberedWindows { app_id },
@@ -1029,8 +1045,24 @@ pub fn parse_window_command(
                 placement,
                 output: output_arg(o)?,
                 ttl_ms,
-                geometry: o.get("geometry").map(|v| serde_json::from_value::<RestoreGeometry>(v.clone()).ok().filter(|g| g.w > 0 && g.h > 0).ok_or_else(|| bad("geometry"))).transpose()?,
-                ordinal: o.get("ordinal").map(|v| v.as_u64().filter(|n| (1..=8).contains(n)).map(|n| n as u8).ok_or_else(|| bad("ordinal"))).transpose()?,
+                geometry: o
+                    .get("geometry")
+                    .map(|v| {
+                        serde_json::from_value::<RestoreGeometry>(v.clone())
+                            .ok()
+                            .filter(|g| g.w > 0 && g.h > 0)
+                            .ok_or_else(|| bad("geometry"))
+                    })
+                    .transpose()?,
+                ordinal: o
+                    .get("ordinal")
+                    .map(|v| {
+                        v.as_u64()
+                            .filter(|n| (1..=8).contains(n))
+                            .map(|n| n as u8)
+                            .ok_or_else(|| bad("ordinal"))
+                    })
+                    .transpose()?,
             })))
         }
         "comp.window.place_as" => {

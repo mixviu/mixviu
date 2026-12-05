@@ -1184,6 +1184,7 @@ pub fn resolve_touch_claim(
 
 /// Read an extension field without applying preferences or mutating live state.
 pub fn read_field(name: &str) -> Option<serde_json::Value> {
-    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()?;
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path()).ok()?).ok()?;
     value.get(name).cloned()
 }

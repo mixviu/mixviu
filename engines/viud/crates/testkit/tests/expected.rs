@@ -6,10 +6,19 @@ use testkit::Harness;
 fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
-        pid: None, app_id: Some("restore".into()), workspace: Some(2),
-        placement: Some(PlacementKind::Floating), output: Some("gone".into()),
-        ttl_ms: 15000, ordinal: Some(2),
-        geometry: Some(comp_model::request::RestoreGeometry { x: i32::MAX, y: i32::MIN, w: 10000, h: 10000 }),
+        pid: None,
+        app_id: Some("restore".into()),
+        workspace: Some(2),
+        placement: Some(PlacementKind::Floating),
+        output: Some("gone".into()),
+        ttl_ms: 15000,
+        ordinal: Some(2),
+        geometry: Some(comp_model::request::RestoreGeometry {
+            x: i32::MAX,
+            y: i32::MIN,
+            w: 10000,
+            h: 10000,
+        }),
     });
     for index in 1..=2 {
         let surface = h.client.create_surface();
@@ -17,7 +26,10 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
         top.set_app_id("restore".into());
         h.client.commit(&surface);
         h.roundtrip();
-        assert_eq!(h.record(&h.handle_of(&surface)).unwrap().workspace(), Some(if index == 2 { 2 } else { 1 }));
+        assert_eq!(
+            h.record(&h.handle_of(&surface)).unwrap().workspace(),
+            Some(if index == 2 { 2 } else { 1 })
+        );
         if index == 2 {
             let config = h.client.state.toplevel_configures.last().unwrap();
             assert!(config.size.0 > 0 && config.size.0 < 10000);
