@@ -2,8 +2,8 @@
 //! Disposable native toolkit specimen, staging desk only.
 struct Lab;
 impl eframe::App for Lab {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ctx, |ui| {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
             for line in include_str!("../../../labs/font-discovery/samples.tsv").lines().filter(|l| !l.starts_with('#')) {
                 let (name, text) = line.split_once('\t').unwrap();
                 ui.label(egui::RichText::new(format!("{name}: {text}")).size(14.667));
