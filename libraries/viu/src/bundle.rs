@@ -424,6 +424,8 @@ mod tests {
             serde_json::json!({"size":[0,100]}),
             serde_json::json!({"reply_timeout_secs":0}),
             serde_json::json!({"reply_timeout_secs":181}),
+            serde_json::json!({"deferred_timeout_secs":3606}),
+            serde_json::json!({"deferred_timeout_secs":0}),
         ] {
             std::fs::write(
                 dir.path().join("contract.json"),
@@ -432,5 +434,14 @@ mod tests {
             .unwrap();
             assert!(Bundle::load(dir.path(), &[]).is_err());
         }
+        std::fs::write(
+            dir.path().join("contract.json"),
+            serde_json::json!({"host":{"deferred_timeout_secs":3605,"reply_timeout_secs":3605,"root_visible":false}}).to_string(),
+        )
+        .unwrap();
+        let dialog = Bundle::load(dir.path(), &[]).unwrap();
+        assert_eq!(dialog.manifest.deferred_timeout_secs, 3605);
+        assert!(!dialog.manifest.root_visible);
+        assert_eq!(Manifest::default().deferred_timeout_secs, 90);
     }
 }
