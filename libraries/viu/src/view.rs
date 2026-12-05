@@ -81,6 +81,8 @@ pub struct SceneView {
     overlays: BTreeSet<String>,
     #[cfg(test)]
     evaluated_last_apply: usize,
+    #[cfg(test)]
+    scroll_layouts: Vec<(String, egui::Rect, egui::Vec2)>,
 }
 
 impl SceneView {
@@ -190,6 +192,8 @@ impl SceneView {
             overlays: BTreeSet::new(),
             #[cfg(test)]
             evaluated_last_apply: 0,
+            #[cfg(test)]
+            scroll_layouts: Vec::new(),
         })
     }
 
@@ -549,7 +553,12 @@ impl SceneView {
         Ok(())
     }
 
+    pub(crate) fn app_key_focus(&self) -> bool {
+        self.tree.key_focus == scene::KeyFocus::App
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
+        crate::input::key_focus(ui.ctx(), self.app_key_focus());
         if let Err(error) = self.bind_fonts(ui.ctx()) {
             ui.colored_label(Color32::RED, error);
             return Vec::new();
@@ -588,11 +597,18 @@ impl SceneView {
                     .map(|(id, rect)| (id.clone(), *rect)),
             );
             self.frame = Some(frame);
+            crate::input::key_focus(ui.ctx(), self.app_key_focus());
             return events;
         }
         self.show_content(ui)
     }
     fn show_content(&mut self, ui: &mut egui::Ui) -> Vec<Event> {
+        if self.app_key_focus()
+            && !toolkit::titlebar::window_menu_open(ui.ctx(), ui.ctx().viewport_id())
+            && !toolkit::menu::is_open(ui.ctx())
+        {
+            ui.memory_mut(|m| m.stop_text_input());
+        }
         let font_state = ui.fonts(|f| {
             use std::hash::{Hash, Hasher};
             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -1402,11 +1418,16 @@ impl SceneView {
                         };
                         if horizontal {
                             ui.horizontal(|ui| draw(ui));
+                        } else if node.ports.get("scroll")==Some(&Value::Bool(false)) {
+                            draw(ui);
                         } else {
-                            egui::ScrollArea::vertical()
+                            let shown=egui::ScrollArea::vertical()
                                 .max_height(280.0)
                                 .id_salt(id)
                                 .show(ui, |ui| draw(ui));
+                            #[cfg(test)]
+                            self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
+                            let _=shown;
                         }
                     }
                     "row" | "column" => {
@@ -1705,7 +1726,10 @@ impl SceneView {
  ui.allocate_ui_with_layout(Vec2::new(ui.available_width(),height),egui::Layout::left_to_right(egui::Align::Center),|ui|draw(ui));
  } else { ui.horizontal(|ui| draw(ui)); }
                                 } else if node.ports.get("scroll")==Some(&Value::Bool(true)) {
-                                    egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(ui.available_height()).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    let shown=egui::ScrollArea::vertical().id_salt(&key).min_scrolled_height(0.0).max_height(ui.available_height()).show(ui,|ui| { ui.vertical(|ui| draw(ui)); });
+                                    #[cfg(test)]
+                                    self.scroll_layouts.push((key.clone(),shown.inner_rect,shown.content_size));
+                                    let _=shown;
 
 
                                 } else {
@@ -3764,6 +3788,9 @@ mod motion_identity_tests;
 #[cfg(test)]
 #[path = "view_binding_tests.rs"]
 mod binding_tests;
+#[cfg(test)]
+#[path = "view_list_scroll_tests.rs"]
+mod list_scroll_tests;
 fn image_extent(node: &Node) -> egui::Vec2 {
     // Share the image painter's sizing contract with intrinsic layout.
     let default = if text(node, "src").starts_with("raster:") {

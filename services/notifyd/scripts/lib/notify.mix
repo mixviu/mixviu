@@ -204,10 +204,59 @@ fn present($state, $args)
   return {state: $state, record: $found}
 end
 
+-- notify.forget {ids?}: drop settled records only; unknown/open ids are skipped.
+-- Returns {state, forgotten}; omitted ids means all settled records.
+fn forget($state, $args)
+  $ids = $args.ids
+  if $ids != nil then
+    if type($ids) != "list" then _usage("ids must be a list of whole numbers") end
+    for $id in $ids
+      if type($id) != "number" or floor($id) != $id then _usage("ids must be a list of whole numbers") end
+    end
+  end
+  $kept = []
+  $forgotten = []
+  for $r in $state.records
+    if not is_open($r) and ($ids == nil or contains($ids, $r.id)) then
+      push($forgotten, $r.id)
+    else
+      push($kept, $r)
+    end
+  end
+  $state.records = $kept
+  return {state: $state, forgotten: $forgotten}
+end
+
 -- notify.list: open records (or every record with all: true), oldest first.
+-- settled_limit?: 0..200; with all:true, keep only the newest N settled
+-- records, while returning every open record. Default is all retained history.
 fn list($state, $args)
   $all = type($args) == "map" and $args.all == true
   $rows = if $all then $state.records else filter($state.records, fn($r) = is_open($r)) end
+  $limit = $args.settled_limit
+  if $limit != nil then
+    if type($limit) != "number" or floor($limit) != $limit or $limit < 0 or $limit > $RECORDS_MAX then
+      _usage("settled_limit must be a whole number from 0 to 200")
+    end
+    -- Group by settlement time, preserving creation order for timestamp ties.
+    $times = {}
+    $open = []
+    for $r in $rows
+      if is_open($r) then
+        push($open, $r)
+      else
+        $at = $r.outcome.at ?? $r.created_at ?? ""
+        $bucket = $times[$at] ?? []
+        push($bucket, $r)
+        $times[$at] = $bucket
+      end
+    end
+    $history = []
+    for $at in sort(keys($times))
+      $history = concat($history, $times[$at])
+    end
+    $rows = concat($open, slice($history, max(0, len($history) - $limit)))
+  end
   return map($rows, fn($r) = view($r))
 end
 

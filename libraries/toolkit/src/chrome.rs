@@ -435,6 +435,7 @@ pub struct Chrome {
     pub decorations: Decorations,
     pub captions: CaptionSide,
     pub menu_style: design::MenuStyle,
+    pub(crate) narrow_form: crate::menu::NarrowForm,
     pub menu_side: design::MenuSide,
     pub band: design::title_band::Settings,
     /// The same top-level frame geometry and shadow as viud.
@@ -485,6 +486,7 @@ impl Chrome {
             decorations: theme.decorations(),
             captions: theme.captions(),
             menu_style: theme.menu_style(),
+            narrow_form: theme.1,
             menu_side: theme.menu_side(),
             band: theme.band(),
             frame: design::frame::Frame {
@@ -526,6 +528,7 @@ impl Chrome {
                 decorations: Decorations::default(),
                 captions: CaptionSide::default(),
                 menu_style: design::MenuStyle::default(),
+                narrow_form: Default::default(),
                 menu_side: design::MenuSide::default(),
                 band: Default::default(),
                 frame: Default::default(),

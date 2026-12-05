@@ -125,11 +125,21 @@ try
 
   -- close_all closes passive notes, leaves questions open.
   $open_q = call("notify.send", {summary: "Still asking", urgency: "low", actions: [{id: "ok", label: "OK"}]})
+  $settled_before_clear = filter(call("notify.list", {all: true}).v, fn($r) = $r.status == "done")
   $ca = call("notify.close_all", {})
   check("close_all closed the passive note only", $ca.rc == 0 and deep_eq($ca.v.closed, [1]))
   check("the question is still open", call("notify.get", {id: $open_q.v.id}).v.status == "open")
+  $after_clear = call("notify.list", {all: true}).v
+  check("Clear all preserves every settled history record unchanged", deep_eq(filter($after_clear, fn($r) = contains([2, 3, 4], $r.id)), $settled_before_clear))
+  check("Clear all adds the newly closed record to history", $after_clear[0].id == 1 and $after_clear[0].outcome.kind == "closed" and len($after_clear) == 5)
 
   -- Restart: open records survive and their timeouts are re-armed.
+  $forget = call("notify.forget", {ids: [1, $open_q.v.id, 999]})
+  check("forget skips open and unknown records", $forget.rc == 0 and deep_eq($forget.v.forgotten, [1]))
+  check("forget event published", saw("notification.forgotten [1]"))
+  check("forgotten record is gone", call("notify.get", {id: 1}).rc == 14)
+  $clear = call("notify.forget", {})
+  check("forget all clears only settled history", $clear.rc == 0 and len(call("notify.list", {all: true}).v) == 1 and call("notify.get", {id: $open_q.v.id}).v.status == "open")
   $t = call("notify.send", {summary: "Across a restart", actions: [{id: "ok", label: "OK"}], timeout_ms: 4000})
   call("notify.present", {id: $open_q.v.id, surface: "plasma", ref: "50"})
   send notify QUIT timeout=5
@@ -138,6 +148,7 @@ try
   push($pids, start_notifyd($env))
   check("notifyd answers after restart", wait_for("notify.list", {}))
   check("the open question survived", call("notify.get", {id: $open_q.v.id}).v.status == "open")
+  check("forgotten history stays gone after restart", call("notify.get", {id: 1}).rc == 14 and call("notify.get", {id: 2}).rc == 14)
   check("presentation survived service restart", call("notify.get", {id: $open_q.v.id}).v.presented.plasma == "50")
   check("urgency survived service restart", call("notify.get", {id: $open_q.v.id}).v.urgency == "low")
   check("ids continue after restart", call("notify.send", {summary: "next"}).v.id == $t.v.id + 1)

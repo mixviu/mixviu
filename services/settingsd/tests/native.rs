@@ -325,7 +325,8 @@ fn real_abp_publication_open_operator_receipts_and_authority_restart() {
             }
         }).await.unwrap();
         assert_eq!(operator.call("settingsd","settings.apply",request).await.unwrap()["replayed"],true);
-        assert_eq!(operator.call("settingsd","settings.apply",noop).await.unwrap()["replayed"],true);
+        // A no-op receipt is only in memory until the next changed commit.
+        assert_eq!(operator.call("settingsd","settings.apply",noop).await.unwrap()["replayed"],false);
         // Startup publishes without a semantic edit to wake already-connected
         // consumers. Clear old buffered events before observing a fresh subscriber.
         let fresh = NodedClient::connect("late-observer",&url).await.unwrap();

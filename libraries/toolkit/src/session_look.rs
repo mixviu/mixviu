@@ -230,11 +230,13 @@ pub fn framed_session(look: &Look, session: &Theme) -> Theme {
 /// source of its own (`custom_source`), the session design with the look's
 /// framing and font choices. Either way with the look's ui ([`ui`]).
 pub fn follow_look(look: &Look, app: Option<&str>, custom_source: bool, session: &Theme) -> Theme {
-    if custom_source {
+    let mut theme = if custom_source {
         framed_session(look, session).with_ui(ui(look, app))
     } else {
         look_or(look, app, session)
-    }
+    };
+    theme.1 = crate::menu::NarrowForm::from_name(&look.narrow_form);
+    theme
 }
 
 /// The one call a shell makes for its session theme: [`follow_look`] while

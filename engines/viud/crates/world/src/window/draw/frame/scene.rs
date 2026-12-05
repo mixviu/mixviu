@@ -905,6 +905,59 @@ pub fn capture_window(
     .ok_or(surfaces::WindowTargetError::NotMapped)
 }
 
+/// Require a current, non-empty window visible under policy and in the shown space.
+pub fn thumbnail_window(
+    state: &Loop,
+    target: comp_model::capture::CaptureWindow,
+) -> Result<Window, comp_model::reply::ControlReply> {
+    let window = capture_window(state, target.id, target.generation).map_err(|error| {
+        comp_model::reply::ControlReply::WindowTarget {
+            id: target.id,
+            error,
+        }
+    })?;
+    thumbnail_size(window.geometry().size)?;
+    if let Some(size) = slot_size_of(&window) {
+        thumbnail_size(size)?;
+    }
+    // Current policy, never the last rendered texture or exit animation.
+    if !window.visible(state)
+        || !state
+            .inner
+            .space_state()
+            .state
+            .elements()
+            .any(|w| w == &window)
+    {
+        return Err(comp_model::reply::ControlReply::refused(
+            "not_visible",
+            serde_json::json!({"window":{"id":target.id,"generation":target.generation}}),
+        ));
+    }
+    Ok(window)
+}
+
+fn thumbnail_size(size: Size<i32, Logical>) -> Result<(), comp_model::reply::ControlReply> {
+    if size.w <= 0 || size.h <= 0 {
+        return Err(comp_model::reply::ControlReply::refused(
+            "capture_failed",
+            serde_json::json!({"message":"zero-sized thumbnail source"}),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn thumbnail_admission_refuses_empty_dimensions() {
+    // wl_shm rejects zero-sized buffers, so test the admission guard directly.
+    for size in [(0, 0), (0, 5), (5, 0)] {
+        let reply = thumbnail_size(size.into()).unwrap_err().wire_json();
+        assert_eq!(reply["error"], "capture_failed");
+        assert_eq!(reply["message"], "zero-sized thumbnail source");
+    }
+    assert!(thumbnail_size((1, 1).into()).is_ok());
+}
+
 /// A single window at output scale, independent of its viewport and occlusion.
 /// The content slot, server-side frame and owned popup trees define its physical
 /// extent; an outlying popup is included without fitting the window to a monitor.
