@@ -31,6 +31,7 @@ pub fn icon_image(
     let rgba = [q(colour.r), q(colour.g), q(colour.b), q(colour.a)];
     let key = (icon, size, rgba, stroke.to_bits());
     ICONS.with_borrow_mut(|cache| {
+        cache.retain(|key, _| key.3 == stroke.to_bits());
         if let Some(image) = cache.get(&key) {
             return Some(image.clone());
         }

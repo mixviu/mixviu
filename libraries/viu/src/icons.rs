@@ -30,6 +30,10 @@ pub fn image(icon: Icon, size: f32, colour: Color32) -> Image<'static> {
 }
 
 pub fn install_style(ctx: &egui::Context, stroke: f32, mask: [u8; 4]) {
+    let old = ctx.data(|d| d.get_temp::<(f32, [u8; 4])>(egui::Id::unique("viu-icon-style")));
+    if old != Some((stroke, mask)) {
+        toolkit::icons::forget_uris(ctx, "viu.icon-uris");
+    }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-icon-style"), (stroke, mask)));
 }
 /// Theme-aware native icon adapter. Contexts without an installed design keep
@@ -46,11 +50,10 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
     );
     let bytes = icons::render(icon, stroke, icons::Paint::Mask);
     let [r, g, b, a] = icons::tint(colour.to_array(), mask);
+    let uri = format!("bytes://viu-lucide/{}@{stroke}@{mask_key}.svg", icon.name());
+    toolkit::icons::track_uri(ctx, "viu.icon-uris", &uri);
     Image::new(ImageSource::Bytes {
-        uri: Cow::Owned(format!(
-            "bytes://viu-lucide/{}@{stroke}@{mask_key}.svg",
-            icon.name()
-        )),
+        uri: Cow::Owned(uri),
         bytes: bytes.into_bytes().into(),
     })
     .fit_to_exact_size(Vec2::splat(size.clamp(8.0, 64.0)))
@@ -99,6 +102,23 @@ mod tests {
             assert_eq!(source_at(icon, 1.5), old);
         }
     }
+    #[test]
+    fn ten_stroke_changes_release_loader_textures() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut counts = Vec::new();
+        for step in 0..10 {
+            install_style(&ctx, 1.0 + step as f32 * 0.2, [255; 4]);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let image = image_of(ui.ctx(), Icon::Bell, 20.0, Color32::WHITE);
+                assert!(image.load_for_size(ui.ctx(), Vec2::splat(20.0)).is_ok());
+            });
+            output.textures_delta.clear();
+            counts.push(ctx.tex_manager().read().num_allocated());
+        }
+        assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+    }
+
     #[test]
     fn themed_icon_uri_is_accepted_by_the_real_image_loader() {
         let ctx = egui::Context::default();
