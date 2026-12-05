@@ -12,6 +12,9 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     }
     let bus = Bus::start("window-flags");
     let mut process = process::spawn(1, None, "window-flags", Some(&bus.url));
+    let mut panel = Pattern::named(connect(&mut process), "flags-panel", false);
+    panel.wait_callback(0);
+    let _layer = panel.layer("viu-panel-bottom", wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer::Top, 0xff213243);
     let mut first = Pattern::named(connect(&mut process), "flags-first", false);
     first.wait_callback(0);
     bus.ready();
@@ -53,8 +56,19 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     pending.commit(&surface);
     roundtrip(&mut pending);
     let records = bus.call("comp.props.get", json!({"path":"surfaces"}));
-    let pending_row = records.as_object().unwrap().values().find(|r| r["app_id"] == "flags-props").unwrap();
-    for (flag, value) in [("band", json!("above")), ("all_workspaces", json!(true)), ("skip_tasks", json!(true)), ("restore", json!(false)), ("no_focus_on_map", json!(true))] {
+    let pending_row = records
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|r| r["app_id"] == "flags-props")
+        .unwrap();
+    for (flag, value) in [
+        ("band", json!("above")),
+        ("all_workspaces", json!(true)),
+        ("skip_tasks", json!(true)),
+        ("restore", json!(false)),
+        ("no_focus_on_map", json!(true)),
+    ] {
         set(&bus, pending_row, flag, value);
     }
     pending.attach(&surface, 200, 100);
@@ -62,7 +76,11 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     let prop_row = bus.window_for("flags-props", &mut [&mut first]);
     assert_eq!(prop_row["no_focus_on_map"], true);
     assert_eq!(prop_row["focused"], false);
-    let refusal = bus.call_rc("comp.props.set", json!({"path":format!("windows.s{}.no_focus_on_map", prop_row["id"]), "value":false}), 10);
+    let refusal = bus.call_rc(
+        "comp.props.set",
+        json!({"path":format!("windows.s{}.no_focus_on_map", prop_row["id"]), "value":false}),
+        10,
+    );
     assert_eq!(refusal["error"], "already_mapped");
     // Every writable post-map flag is reported by the same list path.
     for (flag, value) in [
@@ -79,6 +97,13 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     }
     set(&bus, &first_row, "band", json!("normal"));
     bus.call("comp.window.focus", target(&first_row));
+    above.solid_buffer(COLOURS[2]);
+    let before = above.state.callbacks;
+    above.commit(true);
+    above.wait_callback(before);
+    let (width, _, pixels) = ppm(&bus, &process, "above-focused-normal", None);
+    assert_eq!(&pixels[(width * 200 + 300) * 3..][..3], &rgb(COLOURS[2]));
+    assert_eq!(&pixels[(width * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
     assert_eq!(
         bus.window_for("flags-above", &mut [&mut above])["band"],
         "above"
