@@ -13,6 +13,7 @@ fn check_command($argv, $options = {})
   print("PANEL_CHECK_RC=" .. to_string($r.exit_code) .. " " .. join($argv, " "))
   if not $r.ok then $failed = $r.exit_code ?? 1 end
 end
+check_command(["cargo", "fmt", "--check"])
 check_command(["cargo", "fmt"])
 print("PANEL_FMT_DIFF_BEGIN")
 print(run_argv_must(["git", "diff"]))

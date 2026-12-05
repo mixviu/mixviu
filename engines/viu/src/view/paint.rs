@@ -54,18 +54,30 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     })
 }
 
+fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
+    theme.accent().map_or_else(
+        || colour(crate::appearance::page(theme, false).primary.surface),
+        |c| {
+            let [r, g, b, _] = c.to_srgba8();
+            Color32::from_rgb(r, g, b)
+        },
+    )
+}
+
 fn resolve_scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     // Settings scheme previews resolve the named scheme in the current mode.
     if let Some(name) = role.strip_prefix("panel.accent.") {
-        let scheme = design::Scheme::ALL.into_iter().find(|s| s.name() == name)?;
+        // The snapshot carries a fallback for schemes newer than this binary.
+        let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
+        let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
+            return hex(fallback);
+        };
         let preview = toolkit::Theme::for_context(design::DesignContext {
             scheme,
             mode: theme.mode(),
             ..Default::default()
         });
-        return Some(colour(
-            crate::appearance::page(&preview, false).primary.surface,
-        ));
+        return Some(scheme_accent(&preview));
     }
     // The same surface app pages use (`page(theme, false)`: base is the
     // secondary pair), so every piece of furniture and every app agree:
@@ -73,10 +85,7 @@ fn resolve_scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     let palette = crate::appearance::page(theme, false);
     let background = colour(palette.base.surface);
     // Use the resolved scheme/user accent; the primary pair can be neutral.
-    let accent = theme.accent().map_or(colour(palette.primary.surface), |c| {
-        let [r, g, b, _] = c.to_srgba8();
-        Color32::from_rgb(r, g, b)
-    });
+    let accent = scheme_accent(theme);
     let readable = |surface, foreground| {
         if contrast(surface, foreground) >= 4.5 {
             foreground
