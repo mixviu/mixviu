@@ -106,6 +106,7 @@ pub fn style(theme: &Theme) -> Style {
 /// Page, popup and prose backgrounds share the scheme surface. Interactive
 /// controls retain their own hover/selection/accent fills.
 pub fn shared_surface(v: &mut Visuals, background: Color32, foreground: Color32) {
+    v.weak_text_color = Some(legible_on(background, foreground, v.weak_text_color()));
     v.panel_fill = background;
     v.window_fill = background;
     v.extreme_bg_color = background;
@@ -116,6 +117,19 @@ pub fn shared_surface(v: &mut Visuals, background: Color32, foreground: Color32)
     v.widgets.noninteractive.bg_fill = background;
     v.widgets.noninteractive.weak_bg_fill = background;
     v.widgets.noninteractive.fg_stroke.color = foreground;
+}
+
+/// Preserve secondary ink where readable, otherwise pull it towards the
+/// shared foreground. This also covers chrome families that stay dark in
+/// light mode: their old pale labels cannot be used on a light page.
+pub fn legible_on(background: Color32, foreground: Color32, candidate: Color32) -> Color32 {
+    for step in 0..=10 {
+        let ink = candidate.lerp_to_gamma(foreground, step as f32 / 10.0);
+        if editor::palette::contrast(background, ink) >= 4.5 {
+            return ink;
+        }
+    }
+    foreground
 }
 
 /// Scale the interface's text to the session's font size, when it names one.

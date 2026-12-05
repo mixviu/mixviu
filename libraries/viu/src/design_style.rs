@@ -181,6 +181,11 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         colours.insert(role.into(), colour(background));
     }
     colours.insert("text".into(), colour(foreground));
+    for role in ["text_dim", "text_faint", "icon"] {
+        if let Some(ink) = colours.get(role).copied() {
+            colours.insert(role.into(), toolkit::style::legible_on(colour(background), colour(foreground), ink));
+        }
+    }
     let (mut body_weight, mut heading_weight) = if tokens.faces
         == design::family::style::Faces::Fixed
     {

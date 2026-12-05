@@ -465,6 +465,9 @@ impl Chrome {
         chrome.palette.tab_strip = bg;
         chrome.palette.field = bg;
         chrome.palette.text = crate::style::colour(fg);
+        chrome.palette.text_dim = crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_dim);
+        chrome.palette.text_faint = crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_faint);
+        chrome.palette.icon = crate::style::legible_on(bg, chrome.palette.text, chrome.palette.icon);
         chrome
     }
 
@@ -748,6 +751,7 @@ mod tests {
                         crate::style::colour(bg)
                     }
                     "text" => crate::style::colour(fg),
+                    "text_dim" | "text_faint" | "icon" => crate::style::legible_on(crate::style::colour(bg), crate::style::colour(fg), colour(value)),
                     _ => colour(value),
                 };
                 assert_eq!(
