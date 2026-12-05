@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 fn dialog($kind,$opts={})
-  send "dialog" "dialog.execute" body={id:$kind,params:$opts} timeout=(($opts.timeout ?? 120)+5)*1000
+  send "dialog" "dialog.execute" body={id:$kind,params:$opts} timeout=($opts.timeout ?? 120)+5
   if $rc!=0 then return {status:"closed",button:nil,value:nil} end
   return $reply
 end

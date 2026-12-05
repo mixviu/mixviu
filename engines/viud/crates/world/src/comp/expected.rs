@@ -169,6 +169,21 @@ mod tests {
         }
     }
     #[test]
+    fn window_token_beats_shared_pid_and_cannot_match_another_window() {
+        let mut pending = Pending::default();
+        pending.admit(spec());
+        let mut second = spec();
+        second.token = Some("dialog.second".into());
+        pending.admit(second);
+        assert_eq!(pending.take(Some(1), Some("dialog.second")).unwrap().token.as_deref(), Some("dialog.second"));
+        assert!(pending.take(Some(1), Some("dialog.first")).unwrap().token.is_none());
+        let mut only = spec();
+        only.token = Some("dialog.only".into());
+        pending.admit(only);
+        assert!(pending.take(Some(1), Some("app")).is_none());
+        assert!(pending.take(Some(2), Some("dialog.only")).is_some());
+    }
+    #[test]
     fn expires_and_consumes_once() {
         let mut pending = Pending::default();
         pending.admit(spec());

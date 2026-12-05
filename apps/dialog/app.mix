@@ -30,7 +30,7 @@ on dialog.execute
     if len(keys($open))>=4 or any(values($open),fn($v)=$v.caller==$who.caller) then reply(0,json_encode($core.result(nil,"refused")));return end
     $serial=$serial+1;$key="request-"..to_string($serial)
     -- A unique app_id is the per-window token carried by the pre-map hint.
-    send "comp" "comp.window.expect" body={token:"dialog."..$key,app_id:"dialog."..$key,band:"above",skip_tasks:false,restore:false,no_focus_on_map:$who.agent}
+    send env("MIX_COMP_SERVICE","comp") "comp.window.expect" body={token:"dialog."..$key,app_id:"dialog."..$key,band:"above",skip_tasks:false,restore:false,no_focus_on_map:$who.agent}
     if $rc!=0 then reply(0,json_encode($core.result(nil,"refused")));return end
     send "viu-local" "requests.defer" token=$key
     if $rc!=0 then raise("DEFER","Could not hold dialog reply") end
