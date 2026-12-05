@@ -284,21 +284,6 @@ fn prepare_with(
                 .unwrap_or(16.0)
         });
         let size = size[0].max(size[1]).ceil() as u32;
-        if !Path::new(source).is_absolute()
-            && !source.starts_with("icon:")
-            && let Some(asset) = cache
-                .lock()
-                .unwrap()
-                .get(&(source.to_owned(), size, app.map(str::to_owned), None))
-                .filter(|(_, file)| {
-                    file.as_ref()
-                        .is_none_or(|(path, stamp)| file_stamp(path) == Some(*stamp))
-                })
-                .map(|(asset, _)| asset.clone())
-        {
-            prepared.insert(key, asset);
-            return;
-        }
         // Resolve theme precedence before recognising one of our installed aliases.
         let path = (!source.starts_with("icon:") && source != "brand:cyclops")
             .then(|| resolve(source, size, app))
@@ -310,7 +295,7 @@ fn prepare_with(
             app.map(str::to_owned),
             (source.starts_with("icon:") || owned.is_some()).then(|| stroke.to_bits()),
         );
-        if !Path::new(source).is_absolute()
+        if (source.starts_with("icon:") || source == "brand:cyclops" || owned.is_some())
             && let Some(asset) = cache.lock().ok().and_then(|mut cache| {
                 cache
                     .get(&cache_key)
@@ -350,8 +335,8 @@ fn prepare_with(
             cache.insert(cache_key, (asset.clone(), None));
             prepared.insert(key, asset);
         } else if let Some(path) = path {
-            // Explicit sources must be resolved each preparation: a new file
-            // must replace a cached fallback. Still reuse unchanged decoded
+            // File sources, including names, resolve each preparation: a new
+            // theme's file must replace a cached fallback. Reuse unchanged decoded
             // bytes once the resolver has confirmed which path now wins.
             if let Some(asset) = cache.lock().ok().and_then(|mut cache| {
                 cache
@@ -746,7 +731,7 @@ shown: {widget: "image", src: "visible", w: 20, h: 20}
         });
         assert_eq!(first.len(), 1);
         let second = prepare_with(&tree, &lists, &cache, 1.5, |_, _, _| {
-            panic!("unchanged inputs must reuse the asset")
+            Some(path.clone())
         });
         let Some(Asset::Svg(a)) = first.get(&key("shown", None)) else {
             panic!("SVG");
@@ -862,9 +847,9 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         });
         assert!(matches!(rasters.get(&root), Some(Asset::Raster(_))));
         assert!(matches!(svgs.get(&root), Some(Asset::Svg(_))));
-        // Reusing a cache bypasses resolution and keeps the same decoded handle.
+        // Re-resolve precedence while reusing the unchanged decoded handle.
         let cached = prepare_with(&tree, &lists, &raster_cache, 1.5, |_, _, _| {
-            panic!("cached asset must bypass lookup")
+            Some(fixtures.join("icon.png"))
         });
         let (Some(Asset::Raster(first)), Some(Asset::Raster(second))) =
             (rasters.get(&root), cached.get(&root))

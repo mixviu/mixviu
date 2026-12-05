@@ -32,9 +32,13 @@ fn stroke_key() -> egui::Id {
 /// Make `stroke` the width [`stroke_of`] returns on `ctx` (done by
 /// [`crate::install`] from the theme).
 pub fn install(ctx: &egui::Context, stroke: f32) {
-    if stroke_of(ctx).to_bits() != stroke.to_bits() {
+    let style_key = egui::Id::unique("toolkit.icon-style");
+    let style = (stroke.to_bits(), crate::chrome::Chrome::of(ctx).style.icon_mask.0);
+    let old = ctx.data(|d| d.get_temp::<(u32, [u8; 4])>(style_key));
+    if old != Some(style) {
         forget_uris(ctx, "toolkit.icon-uris");
     }
+    ctx.data_mut(|d| d.insert_temp(style_key, style));
     ctx.data_mut(|d| d.insert_temp(stroke_key(), stroke));
 }
 
