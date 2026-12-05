@@ -159,12 +159,13 @@ struct Row {
 /// (scroll, drag, composition) apart from other editors in the same `ui`.
 /// Resolve the selected primary face through egui's installed family stack.
 pub fn text_grid(ctx: &egui::Context, font: &FontId) -> design::text_pane::Grid {
+    let scale = ctx.pixels_per_point();
     ctx.fonts(|fonts| {
         let definitions = fonts.definitions();
         definitions.families.get(&font.family).and_then(|names| {
             names.iter().find_map(|name| {
                 let data = definitions.font_data.get(name)?;
-                design::text_pane::font_grid(data.bytes(), data.index, font.size, ctx.pixels_per_point())
+                design::text_pane::font_grid(data.bytes(), data.index, font.size, scale)
             })
         }).expect("text pane requires a readable primary font")
     })

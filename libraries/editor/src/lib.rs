@@ -46,7 +46,7 @@ pub use edit::anchor::Selection;
 pub use editor_model::highlight::HlClass;
 pub use editor_model::model::{EditCommand, Motion, Scroll};
 pub use palette::Palette;
-pub use pane::show;
+pub use pane::{show, text_grid};
 
 /// One document as the widget sees it for one frame: borrowed, never owned.
 #[derive(Clone, Copy)]
