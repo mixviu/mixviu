@@ -43,8 +43,25 @@ refused(fn()=$c.check_deck($bad),"DECK_DUPLICATE","slides[1](one).id")
 refused(fn()=$c.play($s,{beats:[[0,2,1,6],[0,1]]}),"DECK_BEATS","play.beats[0](one)")
 refused(fn()=$c.seek($s,"absent"),"DECK_SLIDE","slide")
 refused(fn()=$c.seek($s,"one",3),"DECK_RANGE","slides(one).step")
-$bad=$deck;$bad.slides[0].scene.b.spans=[{text:"= $model.secret"}]
-refused(fn()=$c.check_deck($bad),"DECK_SCENE","slides[0](one).scene.b.spans[0].text")
+-- Content audit: code and inline-code are literal, even if they resemble Mix.
+for $literal in ["=/opt/example/bin/mixd", "= $model.secret", "=", '= ${model.secret}', "= 'quoted' \\ path\nnext"]
+  $content=$deck
+  $content.slides[0].scene.b={widget:"text",mono:true,text:$literal,spans:[{text:"ExecStart",bold:true},{text:$literal,mono:true}]}
+  $checked=$c.check_deck($content)
+  assert_eq($checked.slides[0].scene.b.text,$literal)
+  assert_eq($checked.slides[0].scene.b.spans[1].text,$literal)
+  $generated=$c.scene_source($checked.slides[0])
+  $nodes=json_parse(before(after($generated,"```mix\n"),"\n```"))
+  assert_eq($nodes.b.text,"= '"..replace(replace($literal,"\\","\\\\"),"'","\\'").."'")
+  assert_eq($nodes.b.spans[1].text,$literal)
+end
+-- Bindable styling and actions still cannot enter through nested span data.
+$bad=$deck;$bad.slides[0].scene.b.spans=[{text:"literal",color:"= $model.secret"}]
+refused(fn()=$c.check_deck($bad),"DECK_SCENE","spans[0].color")
+$bad=$deck;$bad.slides[0].scene.b.spans=[{text:"literal",on_click:"surprise"}]
+refused(fn()=$c.check_deck($bad),"DECK_SCENE","spans[0].on_click")
+$bad=$deck;$bad.slides[0].scene.b.color="= $model.secret"
+refused(fn()=$c.check_deck($bad),"DECK_SCENE","scene.b.color")
 $bad=$deck;$bad.slides[0].build.root=nil
 refused(fn()=$c.check_deck($bad),"DECK_TYPE","slides[0](one).build.root")
 $bad=$deck;$bad.slides[0].build.root={stagger:1};$bad.slides[0].scene.root.children=42
