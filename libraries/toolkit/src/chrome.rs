@@ -456,6 +456,14 @@ impl Chrome {
     pub fn for_theme(theme: &Theme) -> Self {
         let mut chrome = Self::base_for_theme(theme);
         chrome.palette = chrome.palette.with_roles(&theme.overlay().chrome);
+        let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, theme.mode());
+        let bg = crate::style::colour(bg);
+        chrome.palette.chrome = bg;
+        chrome.palette.canvas = bg;
+        chrome.palette.canvas_dot = bg;
+        chrome.palette.card = bg;
+        chrome.palette.field = bg;
+        chrome.palette.text = crate::style::colour(fg);
         chrome
     }
 

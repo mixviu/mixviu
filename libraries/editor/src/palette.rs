@@ -22,9 +22,15 @@ use egui::{Color32, Rgba};
 /// of the shell which embeds it.
 pub trait Theme {
     fn editor_colour(&self, role: &str) -> Color32;
+    fn surface_pair(&self) -> (Color32, Color32) {
+        (self.editor_colour("field"), self.editor_colour("text"))
+    }
 }
 
 impl<T: Theme + ?Sized> Theme for std::sync::Arc<T> {
+    fn surface_pair(&self) -> (Color32, Color32) {
+        self.as_ref().surface_pair()
+    }
     fn editor_colour(&self, role: &str) -> Color32 {
         self.as_ref().editor_colour(role)
     }
@@ -100,27 +106,46 @@ impl Palette {
             warning: get("warning"),
             danger: get("danger"),
         };
-        let background = get("field");
-        let mut highlight = [get("text"); HL_CLASSES];
+        let (background, text) = theme.surface_pair();
+        let mut highlight = [text; HL_CLASSES];
         for (slot, class) in highlight.iter_mut().zip(ALL_CLASSES) {
-            *slot = legible(class_role(&roles, class), get("text"), background);
+            *slot = legible(class_role(&roles, class), text, background);
         }
         Self {
             background,
-            text: get("text"),
-            gutter_text: legible(get("text_faint"), get("text"), background),
-            current_line: background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
-            selection: selection(get("selection"), get("accent")),
-            caret: get("text"),
-            separator: get("separator"),
+            text,
+            gutter_text: legible(get("text_faint"), text, background),
+            current_line: visible(background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX), text, background),
+            selection: visible(selection(get("selection"), get("accent")), text, background),
+            caret: text,
+            separator: visible(get("separator"), text, background),
             human_other: get("accent"),
             agent: get("warning"),
             error: get("danger"),
             warning: get("warning"),
-            note: get("text_dim"),
+            note: legible(get("text_dim"), text, background),
             highlight,
         }
     }
+}
+
+// Measure the actual composited band, including translucent selections.
+fn visible(candidate: Color32, text: Color32, background: Color32) -> Color32 {
+    let drawn = Color32::from_rgb(
+        candidate.r().saturating_add((background.r() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8),
+        candidate.g().saturating_add((background.g() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8),
+        candidate.b().saturating_add((background.b() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8),
+    );
+    if contrast(drawn, background) >= 1.1 && contrast(text, drawn) >= MIN_HL_CONTRAST {
+        return candidate;
+    }
+    for step in 1..=20 {
+        let band = background.lerp_to_gamma(text, step as f32 / 100.0);
+        if contrast(band, background) >= 1.1 {
+            return band;
+        }
+    }
+    background.lerp_to_gamma(text, 0.2)
 }
 
 /// The selection under coloured text: a scheme that selects with its soft

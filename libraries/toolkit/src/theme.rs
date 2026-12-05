@@ -67,6 +67,10 @@ impl Theme {
     }
 }
 impl editor::palette::Theme for Theme {
+    fn surface_pair(&self) -> (egui::Color32, egui::Color32) {
+        let (_, background, foreground) = design::surface::shared(&self.dictionary().colours, self.mode());
+        (crate::style::colour(background), crate::style::colour(foreground))
+    }
     fn editor_colour(&self, role: &str) -> egui::Color32 {
         let chrome = crate::chrome::Chrome::for_theme(self);
         if role == "selection" {

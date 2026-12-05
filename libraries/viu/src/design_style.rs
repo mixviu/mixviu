@@ -155,7 +155,12 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
     }
+    let (_, background, foreground) = design::surface::shared(&dictionary.colours, context.mode);
+    toolkit::style::shared_surface(&mut style.visuals, colour(background), colour(foreground));
     let mut colours = palette_from_visuals(&style.visuals);
+    colours.insert("surface.background".into(), colour(background));
+    colours.insert("surface.foreground".into(), colour(foreground));
+    colours.insert("editor.background".into(), colour(background));
     // Editor highlighting resolves semantic primitives (success, warning,
     // accent hover) as well as chrome roles, just like the gold toolkit.
     for (name, value) in &dictionary.colours.primitives {
