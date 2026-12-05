@@ -6,9 +6,10 @@ on job.run
   try
     $path=$event.args.path
     if type($path)!="string" or not starts_with($path,"/") then raise("PATH","Open requires an absolute local path") end
+    $explicit=$event.args.paths
     $meta=viu_files("stat",{path:$path})
     $folder=if $meta.is_dir then $path else dirname($path) end
-    $listing=viu_files("entries",{path:$folder,limit:4096})
+    $listing=if $explicit!=nil then {entries:[],truncated:false} else viu_files("entries",{path:$folder,limit:4096}) end
     $files=[]
     for $e in $listing.entries
       if $core.supported($e.name) then
@@ -19,7 +20,7 @@ on job.run
         end
       end
     end
-    $files=sort($files)
+    $files=if $explicit!=nil then $explicit else sort($files) end
     if $meta.is_dir then $path=$files[0] end
     if $path==nil then raise("EMPTY","No image files in this folder") end
     if not contains($files,$path) then $files=concat([$path],$files) end

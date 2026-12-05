@@ -1,6 +1,6 @@
 ---
 scene: 1
-name: viewer
+name: dopus-viewer
 citizen: viewer
 ---
 ```mix

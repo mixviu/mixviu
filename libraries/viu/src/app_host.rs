@@ -2726,6 +2726,75 @@ fn create_with_theme(
     }
 }
 
+/// One ordinary Mix bundle embedded in an on-demand provider viewport. Uses
+/// the same admission, jobs, raster, input and capture path as a standalone app;
+/// the provider owns transport and window lifetime, with no second Bus citizen.
+pub(crate) struct ProviderWindow {
+    host: Host,
+    requests: VecDeque<Request>,
+    pub closed: bool,
+    fullscreen: Option<bool>,
+    session: Value,
+}
+impl ProviderWindow {
+    pub fn new(mut bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+        bundle.manifest.bus = false;
+        bundle.manifest.follow_settings = false;
+        let context = ctx.clone();
+        let mut host = create(bundle, Arc::new(move || {
+            context.request_repaint_of(id);
+            context.request_repaint_of(egui::ViewportId::ROOT);
+        }));
+        host.session = None;
+        Self { host, requests: VecDeque::new(), closed: false, fullscreen: None, session: Value::Null }
+    }
+    pub fn state(&self) -> Value {
+        let mut state = self.host.state();
+        if let Some(fields) = self.host.model["viewer_state"].as_object() {
+            for (key, value) in fields { state[key] = value.clone(); }
+        }
+        state
+    }
+    pub fn request(&mut self, request: Request) {
+        if self.requests.len() >= 32 {
+            let _ = request.reply.send((10, json!({"error_code":"BUSY"})));
+        } else { self.requests.push_back(request); }
+    }
+    pub fn raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.host.view.app_key_focus());
+        raw.events.append(&mut self.host.input.now);
+        raw.dropped_files.append(&mut self.host.input.dropped);
+    }
+    pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        let ctx = ui.ctx();
+        self.host.pump(ctx);
+        if snapshot["state"]["values"].is_object() && self.session != *snapshot {
+            if let Ok(common) = crate::appearance::install_session(ctx, snapshot, &self.host.app, &self.host.file_theme, &self.host.last_ui) {
+                self.host.last_ui = common;
+                self.host.session_window = Some(snapshot["state"]["values"].clone());
+                self.host.session_appearance = Some(snapshot["appearance"].clone());
+                self.session = snapshot.clone();
+            }
+        }
+        while let Some(request) = self.requests.pop_front() { self.host.request(request, ctx); }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.host.dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+        }
+        let fullscreen = self.host.model["fullscreen"].as_bool().unwrap_or(false);
+        if self.fullscreen != Some(fullscreen) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            self.fullscreen = Some(fullscreen);
+        }
+        self.host.frame(ui);
+        if self.host.owner_close_pending {
+            self.host.owner_close_pending = false;
+            self.host.dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+        }
+        if self.host.model_close_ready() { self.closed = true; ctx.request_repaint_of(egui::ViewportId::ROOT); }
+    }
+}
+
 pub fn run(mut args: Vec<String>) -> eframe::Result {
     if args.first().is_some_and(|arg| arg == "--validate-design") {
         let source = match args.get(1).map(String::as_str) {

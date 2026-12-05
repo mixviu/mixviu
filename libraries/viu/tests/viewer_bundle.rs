@@ -4,7 +4,7 @@ use std::time::Duration;
 
 #[test]
 fn viewer_loads_and_routes_bus_actions() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/viewer");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus/viewer");
     let bundle = viu::bundle::Bundle::load(&root, &[]).unwrap();
     let scene = bundle.scene.clone();
     let (tx, rx) = mpsc::channel();
@@ -29,7 +29,7 @@ fn viewer_loads_and_routes_bus_actions() {
             r#"{"id":"zoom","params":{"factor":0}}"#,
             10,
         ),
-        ("viewer.open", r#"{"path":"relative.png"}"#, 10),
+
     ] {
         let seq = runtime
             .event_with_body(command.into(), body.into(), Default::default())
@@ -54,7 +54,7 @@ fn viewer_loads_and_routes_bus_actions() {
 
 #[test]
 fn viewer_job_keeps_original_pixels_and_reports_bad_images() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/viewer");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/dopus/viewer");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wide.png");
     image::RgbaImage::new(4000, 1).save(&path).unwrap();

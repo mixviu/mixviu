@@ -123,7 +123,7 @@ pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 /// Bounded full-resolution decode for inspecting original pixels.
 pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     let format = match image::guess_format(bytes) {
-        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => format,
+        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif)) => format,
         Ok(other) => return Err(format!("{shown} is {other:?}, not PNG, JPEG or WebP")),
         Err(_) => return Err(format!("{shown} is not a PNG, JPEG or WebP image")),
     };
@@ -222,7 +222,7 @@ pub fn list_folder(path: &Path) -> Result<Vec<PathBuf>, String> {
             .is_some_and(|ext| {
                 matches!(
                     ext.to_ascii_lowercase().as_str(),
-                    "png" | "jpg" | "jpeg" | "webp"
+                    "png" | "jpg" | "jpeg" | "webp" | "gif"
                 )
             });
         if supported {
