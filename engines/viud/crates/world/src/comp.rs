@@ -572,6 +572,7 @@ impl CompState {
     }
 
     fn forget(&mut self, id: SurfaceId) {
+        self.expected_workspaces.remove(&id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
         self.fullscreen.forget(id);
@@ -618,7 +619,9 @@ impl CompState {
         let current = self.current_workspace();
         let current = if mapped && !was_mapped {
             self.expected_workspaces.remove(&id).unwrap_or(current)
-        } else { current };
+        } else {
+            current
+        };
         policy::workspaces::stamp_workspace_at_map(&mut self.registry, id, was_mapped, current);
         changed
     }
