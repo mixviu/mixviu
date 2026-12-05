@@ -1532,6 +1532,10 @@ impl Views {
             painter.rect_filled(notice, 0.0, body.background);
             painter.galley(notice.min, galley, body.text);
         }
+        if terminal.input_bell(Instant::now()) {
+            ui.painter().rect_stroke(inner, 0.0, egui::Stroke::new(3.0, body.text), egui::StrokeKind::Inside);
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if !surface.preedit.is_empty() && response.has_focus() {
             let painter = ui.painter();
             let galley = painter.layout_no_wrap(

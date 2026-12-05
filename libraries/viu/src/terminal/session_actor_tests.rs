@@ -79,6 +79,77 @@
     }
 
     #[test]
+    fn pending_floor_falls_back_without_minting() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let handle = test_handle(&actor);
+            // Age just the look-ahead window; the key remains under its floor.
+            expire(&mut actor, 1, now + GRANT_LIFETIME).await;
+            handle.reserve(1, now);
+            let count = actor.grant_creates;
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let reason = handle.poll_launch(1, now).unwrap().unwrap_err();
+            assert!(reason.contains("floor"), "{reason}");
+            assert_eq!(actor.grant_creates, count);
+            assert!(!handle.launched(1));
+            assert!(handle.status()["panes"]["1"].as_str().unwrap().contains("floor"));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn pending_deadline_and_cancel_withdraw_before_late_delivery() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            handle.reserve(1, now);
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let old = actor.children[&1].pane.clone();
+            assert!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err().contains("deadline"));
+            assert!(!old.live.load(Ordering::Acquire));
+            assert!(!old.launched.load(Ordering::Acquire));
+            assert!(handle.1.lock().unwrap().ready.is_none());
+            actor.close_child(1).await;
+            assert!(!actor.children.contains_key(&1));
+
+            handle.reserve(42, now);
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let old = actor.children[&42].pane.clone();
+            handle.revoke_pane(42);
+            assert!(!old.live.load(Ordering::Acquire));
+            assert!(handle.poll_launch(42, now).is_none());
+            assert!(handle.1.lock().unwrap().ready.is_none());
+            actor.close_child(42).await;
+            assert!(!actor.children.contains_key(&42));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn bus_reservation_does_not_refresh_presence() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            handle.reserve(41, now);
+            assert_eq!(handle.2.load(Ordering::Acquire), 0);
+            assert!(handle.poll_launch(41, now).unwrap().unwrap_err().contains("presence"));
+            assert_eq!(actor.grant_creates, 0);
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn pool_failure_latches_distinguish_free_retry_from_uncertain_mint() {
         let broker = Broker::start();
         runtime().block_on(async {

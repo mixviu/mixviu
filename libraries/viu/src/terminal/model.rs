@@ -43,6 +43,10 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 #[path = "conformance.rs"]
 mod conformance;
+#[test]
+fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
+    Terminal::assert_pending_input_and_notice();
+}
 pub type Stats = Arc<Mutex<Metrics>>;
 type Grid = Arc<FairMutex<Crosswords<Listener>>>;
 type WeakGrid = std::sync::Weak<FairMutex<Crosswords<Listener>>>;
@@ -90,6 +94,7 @@ struct Pending {
 }
 #[derive(Default)]
 struct Writes {
+    bell_until: Option<Instant>,
     launching: bool,
     launch_bytes: VecDeque<(Vec<u8>, Option<Instant>)>,
     launch_size: usize,
@@ -260,6 +265,7 @@ impl Listener {
                 return Err("pending: Bus session launch unresolved".into());
             }
             if bytes.len() > 65536_usize.saturating_sub(writes.launch_size) {
+                writes.bell_until = Some(Instant::now() + Duration::from_millis(200));
                 // Visible bell, with an error for paste callers. Refuse the
                 // whole event; never admit a prefix of a key/paste sequence.
                 self.dirty();
@@ -861,6 +867,33 @@ impl TextSnapshot {
 }
 
 impl Terminal {
+    #[cfg(test)]
+    fn assert_pending_input_and_notice() {
+        let mut terminal = Self::empty(80, 24, 100);
+        let now = Instant::now();
+        terminal.launch_created = Some(now);
+        terminal.hold_launch();
+        terminal.listener.key(Key::Char('a'), now).unwrap();
+        terminal.paste("bc").unwrap();
+        assert!(terminal.listener.bus_text("agent").unwrap_err().contains("pending"));
+        assert_eq!(terminal.launch_label(now + Duration::from_millis(299)), None);
+        assert_eq!(terminal.launch_label(now + Duration::from_millis(300)), Some("Attaching Bus session…"));
+        {
+            let writes = terminal.listener.writes.lock().unwrap();
+            let bytes: Vec<_> = writes.launch_bytes.iter().flat_map(|(bytes, _)| bytes.clone()).collect();
+            assert_eq!(bytes, b"abc");
+        }
+        terminal.paste(&"x".repeat(65533)).unwrap();
+        assert!(terminal.paste("z").unwrap_err().contains("64 KiB"));
+        assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 65536);
+        assert!(terminal.input_bell(Instant::now()));
+        terminal.failed_launch();
+        terminal.launch_notice = Some("mint floor".into());
+        assert_eq!(terminal.launch_label(now + Duration::from_secs(60)), Some("no Bus session"));
+        terminal.retire();
+        assert!(terminal.listener.writes.lock().unwrap().launch_bytes.is_empty());
+    }
+
     /// A synchronous VT fixture with no PTY, child process or reader thread.
     /// Frontend tests opt in through their dev-dependency's `test-support` feature.
     pub(crate) fn empty(cols: usize, rows: usize, scrollback: usize) -> Self {
@@ -877,7 +910,7 @@ impl Terminal {
             title_changed: Arc::new(OnceLock::new()),
             clipboard: Arc::default(),
         };
-        let mut grid = Crosswords::new(
+        let grid = Crosswords::new(
             CrosswordsSize::new(cols, rows),
             CursorShape::Block,
             listener.clone(),
@@ -923,6 +956,17 @@ impl Terminal {
 
     pub(crate) fn launching(&self) -> bool {
         self.listener.writes.lock().unwrap().launching
+    }
+
+    pub(crate) fn input_bell(&self, now: Instant) -> bool {
+        self.listener.writes.lock().unwrap().bell_until.is_some_and(|until| now < until)
+    }
+
+    pub(crate) fn failed_launch(&self) {
+        let mut writes = self.listener.writes.lock().unwrap();
+        writes.launching = false;
+        writes.launch_bytes.clear();
+        writes.launch_size = 0;
     }
 
     pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
@@ -1116,8 +1160,8 @@ impl Terminal {
                 args,
                 &Some(dir),
                 Some(env),
-                cols,
-                rows,
+                cols as u16,
+                rows as u16,
                 800,
                 480,
                 fd.as_ref()
@@ -2040,6 +2084,9 @@ mod tests {
             listener.writes.lock().unwrap().sender = Some(channel.clone());
             let thread = machine.spawn();
             let terminal = Terminal {
+                launch_created: None,
+                launch_notice: None,
+                pending_owner: None,
                 before_pty_cleanup: None,
                 session: None,
                 listener,

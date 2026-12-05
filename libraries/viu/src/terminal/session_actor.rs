@@ -98,6 +98,7 @@ struct Shared {
     waiting: std::collections::VecDeque<(u64, Instant)>,
     unavailable: HashMap<u64, String>,
     connected: bool,
+    connecting: bool,
     child_capabilities: Vec<Capability>,
     control: Option<std::sync::Weak<dyn ControlLane>>,
     next_id: u64,
@@ -114,6 +115,7 @@ impl Default for Shared {
             waiting: Default::default(),
             unavailable: Default::default(),
             connected: false,
+            connecting: true,
             child_capabilities: capabilities(),
             control: None,
             next_id: 1,
@@ -262,7 +264,7 @@ impl NativeSession {
         let deadline = shared.waiting.iter().find(|(pane, _)| *pane == id)?.1;
         let reason = if now >= deadline {
             Some("3 s launch deadline elapsed".to_owned())
-        } else if !shared.connected {
+        } else if !shared.connected && !shared.connecting {
             Some("no connection".to_owned())
         } else if clock_ms().is_none_or(|clock| {
             let last = self.2.load(Ordering::Acquire);
@@ -383,6 +385,7 @@ impl NativeSession {
         shared.last_diagnostic.remove(&Some(id));
         drop(shared);
         let _ = self.0.send(Request::Close(id, None));
+        let _ = self.0.send(Request::Provision);
     }
 
     /// Consume a pre-provisioned bundle. No random generation, memfd I/O, RPC
@@ -796,6 +799,9 @@ impl Actor {
         let message = message.into();
         let mut shared = self.shared.lock().unwrap();
         // Reconnect retries must not flood stderr on a graphics-only desktop.
+        if self.connection.is_none() {
+            shared.connecting = false;
+        }
         shared.log_diagnostic(id, &message);
         if let Some(id) = id {
             if let Some(status) = shared.status.get_mut(&id) {
@@ -1034,6 +1040,7 @@ impl Actor {
 
     async fn connect(&mut self) {
         self.shared.lock().unwrap().connected = false;
+        self.shared.lock().unwrap().connecting = true;
         // No deadline survives a reconnect: it is bound to the old connection.
         self.own_lease = None;
         for child in self.children.values() {
@@ -1116,6 +1123,7 @@ impl Actor {
                 self.parent = Some(result.record);
                 self.connection = Some(Arc::new(connection));
                 self.shared.lock().unwrap().connected = true;
+                self.shared.lock().unwrap().connecting = false;
                 if replacement {
                     if self.pool_key.as_ref().is_some_and(|(id, _)| {
                         self.children

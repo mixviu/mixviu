@@ -597,6 +597,7 @@ impl Sessions {
                             if let Err(error) = terminal.launch_in(settings, issuer, pane_id, cwd) {
                                 native.revoke_pane(pane_id);
                                 terminal.launch_notice = Some(format!("launch failed: {error}"));
+                                terminal.failed_launch();
                                 terminal.listener.quit.store(true, Ordering::Release);
                             } else if !native.launched(pane_id) && terminal.launch_notice.is_none() {
                                 terminal.launch_notice = Some("grant withdrawn before spawn".into());
@@ -809,6 +810,35 @@ impl Sessions {
 mod tests {
     use super::*;
     #[test]
+    fn pending_create_never_waits_and_close_or_shutdown_spawns_nothing() {
+        let broker = test_broker::Broker::start();
+        let paused = broker.pause();
+        let supervisor = super::super::session_actor::Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+        let native = supervisor.handle.clone();
+        let sessions = Sessions::with_native(Arc::new(|| {}));
+        {
+            let mut owner = sessions.native.lock().unwrap();
+            owner.supervisor = Some(supervisor);
+            owner.attempted = true;
+        }
+        let start = std::time::Instant::now();
+        let created = sessions.call("create", "", json!({"pane_id":41})).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_millis(50));
+        assert_eq!(created["binding"], "pending");
+        assert!(created.get("pid").is_none());
+        let pane = sessions.get("vt-1").unwrap();
+        sessions.call("paste", "vt-1", json!({"text":"queued"})).unwrap();
+        assert!(sessions.call("type", "vt-1", json!({"text":"agent"})).unwrap_err().contains("pending"));
+        sessions.call("close", "vt-1", json!({})).unwrap();
+        assert_eq!(pane.lock().unwrap().pid, 0);
+        assert!(!native.launched(41));
+        let created = sessions.call("create", "", json!({"pane_id":42})).unwrap();
+        let pane = sessions.get(created["handle"].as_str().unwrap()).unwrap();
+        sessions.shutdown();
+        assert_eq!(pane.lock().unwrap().pid, 0);
+        drop(paused);
+    }
+    #[test]
     fn startup_config_and_font_parse_never_open_a_session_or_start_the_native_owner() {
         let sessions = Sessions::with_native(Arc::new(|| {}));
         let config = sessions.call("config", "", json!({})).unwrap();
@@ -974,7 +1004,8 @@ mod tests {
         let created = sessions
             .call("create", "", json!({"pane_id":1,"cwd":home.path()}))
             .unwrap();
-        assert_eq!(created["binding"], "granted");
+        assert_eq!(created["binding"], "pending");
+        assert!(created.get("pid").is_none());
         let native = sessions.native_handle().unwrap();
         let handle = created["handle"].as_str().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -1001,6 +1032,7 @@ mod tests {
             assert_native_read_burst(&sessions, &bound);
         }
         assert!(sessions.native.lock().unwrap().attempted);
+        let pid = sessions.get(handle).unwrap().lock().unwrap().pid;
         let natural_exit = std::env::var(CHILD).unwrap() == "exit";
         if natural_exit {
             sessions
@@ -1056,7 +1088,6 @@ mod tests {
         if natural_exit {
             sessions.call("close", handle, json!({})).unwrap();
         }
-        let pid = created["pid"].as_i64().unwrap() as libc::pid_t;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while unsafe { libc::kill(pid, 0) } == 0 {
             assert!(
