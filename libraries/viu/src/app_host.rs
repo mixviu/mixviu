@@ -775,8 +775,13 @@ impl Host {
 }
 impl eframe::App for Host {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        let surface = self.clear_context.as_ref().filter(|_| self.framed)
-            .map_or(visuals.panel_fill, |ctx| crate::appearance::root_surface(ctx, visuals));
+        let surface = self
+            .clear_context
+            .as_ref()
+            .filter(|_| self.framed)
+            .map_or(visuals.panel_fill, |ctx| {
+                crate::appearance::root_surface(ctx, visuals)
+            });
         crate::appearance::clear_color(surface, self.framed)
     }
 

@@ -572,7 +572,10 @@ fn caller_key(request: &Request) -> String {
 }
 impl eframe::App for Shell {
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        crate::appearance::clear_color(crate::appearance::root_surface(&self.clear_context, visuals), true)
+        crate::appearance::clear_color(
+            crate::appearance::root_surface(&self.clear_context, visuals),
+            true,
+        )
     }
 
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {

@@ -44,7 +44,10 @@ mod clear_tests {
             let expected = page.to_normalized_gamma_f32();
             assert_eq!(clear_color(page, false), expected);
             assert_eq!(clear_color(page, true), expected);
-            assert_eq!(clear_color(visuals.panel_fill, false), visuals.panel_fill.to_normalized_gamma_f32());
+            assert_eq!(
+                clear_color(visuals.panel_fill, false),
+                visuals.panel_fill.to_normalized_gamma_f32()
+            );
             assert_eq!(expected[3], 1.0);
             assert_ne!(
                 expected,
