@@ -114,9 +114,13 @@ for $f in tracked("apps")
 end
 if not contains($launchers, "term") then raise("LAUNCHER", "apps/term lost its desktop entry") end
 for $f in ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"] place($stage, $f, "share/mixviu/" .. $f) end
-for $f in tracked("share/scenes") place($stage, $f, $f) end
+for $f in tracked("share/scenes")
+  if runtime_file($f) then place($stage, $f, $f) end
+end
 -- Prefs and the panel import the same canonical scene/model source closure.
-for $f in tracked("share/scenes/lib") place($stage, $f, "share/mixviu/" .. $f) end
+for $f in tracked("share/scenes/lib")
+  if runtime_file($f) then place($stage, $f, "share/mixviu/" .. $f) end
+end
 for $f in tracked("share/fonts") place($stage, $f, $f) end
 for $f in tracked("engines/viud/scripts") place($stage, $f, "share/viud/scripts/" .. substr($f, len("engines/viud/scripts/"))) end
 -- Mix services: their scripts install at <prefix>/lib/<service>/.
@@ -271,6 +275,7 @@ end
 write_file($stage .. "/share/mixviu/BUNDLE.conf.mix", data_encode({schema: 1, source: $sha, prefix: "/opt/mix", apps: $apps, files: $rows}, true) .. "\n")
 mkdir(dirname($out), {parents: true})
 run_argv_must(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@" .. $when, "-C", $stage, "-cf", $out, "bin", "share", "lib", "env.mx"], {timeout: 600})
+run_argv_must([$mix, "tools/scene_bundle_check.mix", $out])
 $tops = {}
 for $r in $rows
   $parts = split($r.path, "/")
