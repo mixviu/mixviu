@@ -62,7 +62,7 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
             o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
         })
     });
-    let output = output.or_else(|| space.outputs().find(|o| comp.default_output.as_deref().is_some_and(|n| o.name() == n || comp_model::snapshot::output_key(&o.name()) == n))).or_else(|| space.outputs().next());
+    let output = output.or_else(|| space.outputs().find(|o| comp.default_output.as_ref().is_some_and(|n| o.name() == n.name || comp_model::snapshot::output_key(&o.name()) == n.key))).or_else(|| space.outputs().next());
     let Some(output) = output else {
         return;
     };

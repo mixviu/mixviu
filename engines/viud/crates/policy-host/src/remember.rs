@@ -24,7 +24,7 @@ pub fn snapshot(lp: &Loop) -> Result<(), String> {
         let location = space.state.element_location(&window).unwrap_or_default();
         let size = window.geometry().size;
         let placement = lp.inner.comp.placement(record.id());
-        let saved = lp.inner.comp.float_snapshot(record.id());
+        let saved = placement.constrained().then(|| lp.inner.comp.float_snapshot(record.id())).flatten();
         let output = saved.as_ref().map(|g| g.output.clone()).or_else(|| placement.output().map(str::to_owned))
             .or_else(|| space.state.outputs_for_element(&window).first().map(|o| o.name()));
         let geometry = saved.map_or_else(|| json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}), |g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}));
