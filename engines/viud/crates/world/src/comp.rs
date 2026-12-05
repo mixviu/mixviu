@@ -616,7 +616,9 @@ impl CompState {
             self.presentation.mapped(id);
         }
         let current = self.current_workspace();
-        let current = self.expected_workspaces.remove(&id).unwrap_or(current);
+        let current = if mapped && !was_mapped {
+            self.expected_workspaces.remove(&id).unwrap_or(current)
+        } else { current };
         policy::workspaces::stamp_workspace_at_map(&mut self.registry, id, was_mapped, current);
         changed
     }
