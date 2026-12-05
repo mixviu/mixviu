@@ -1448,6 +1448,7 @@ fn set_window_flag(
         "skip_tasks" => registry.set_skip_tasks(id, wanted),
         _ => registry.set_no_focus_on_map(id, wanted),
     };
+    if leaf == "all_workspaces" { settle(lp, None); }
     lp.inner.comp.settings_changed("windows", "props.set");
     lp.inner.comp.causes.note_window(window, "props.set");
     lp.state.schedule_redraw(RedrawReason::WindowState);

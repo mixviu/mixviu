@@ -6,6 +6,8 @@
 mod csd_corners;
 #[path = "support/fullscreen_security.rs"]
 mod fullscreen_security;
+#[path = "support/window_flags.rs"]
+mod window_flags;
 #[path = "support/osd.rs"]
 mod osd;
 #[path = "support/owned_bus.rs"]

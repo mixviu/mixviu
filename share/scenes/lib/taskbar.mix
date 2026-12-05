@@ -6,7 +6,7 @@
 fn normal_windows($windows)
   $out = []
   for each $w in $windows ?? []
-    if type($w) == "map" and contains(["normal", "above"], $w.band) and not ($w.skip_tasks ?? false) then push($out, $w) end
+    if type($w) == "map" and contains(["normal", "above"], $w.band) then push($out, $w) end
   end
   return sort_by($out, function ($w) = $w.id)
 end
@@ -17,7 +17,7 @@ fn current_tasks($windows, $ws_current, $limit)
   $tasks = []
   for each $w in $windows
     if length($tasks) >= $limit then break end
-    if not elsewhere($w, $ws_current) then push($tasks, $w) end
+    if not ($w.skip_tasks ?? false) and not elsewhere($w, $ws_current) then push($tasks, $w) end
   end
   return $tasks
 end
@@ -40,7 +40,7 @@ fn panel_tasks($windows, $ws_current, $scope, $limit)
   $tasks = $here
   for each $w in $windows
     if length($tasks) >= $limit then break end
-    if elsewhere($w, $ws_current) then push($tasks, $w) end
+    if not ($w.skip_tasks ?? false) and elsewhere($w, $ws_current) then push($tasks, $w) end
   end
   return sort_by($tasks, function ($w) = $w.id)
 end

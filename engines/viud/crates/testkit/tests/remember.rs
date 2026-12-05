@@ -29,7 +29,7 @@ fn capture_is_bounded_filtered_and_survives_a_host_restart() {
         .inner
         .comp
         .registry
-        .set_band(excluded, surfaces::StackBand::Overlay)
+        .set_restore(excluded, false)
         .unwrap();
     let agent = h.handle_of(&surfaces[11].0);
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;

@@ -533,9 +533,9 @@ fn mutable_descriptors_match_the_writable_leaves() {
     // and `input.corners.discovery`.
     // Tiling adds eight live, file-persisted leaves.
     #[cfg(feature = "xwayland")]
-    assert_eq!(mutable.len(), 25);
+    assert_eq!(mutable.len(), 29);
     #[cfg(not(feature = "xwayland"))]
-    assert_eq!(mutable.len(), 24);
+    assert_eq!(mutable.len(), 28);
     for path in [
         "input.corners.enabled",
         "input.corners.deadzone_px",
@@ -545,6 +545,10 @@ fn mutable_descriptors_match_the_writable_leaves() {
         "input.corners.discovery",
         "input.host.passthrough",
         "windows.s2.band",
+        "windows.s2.all_workspaces",
+        "windows.s2.restore",
+        "windows.s2.skip_tasks",
+        "windows.s2.no_focus_on_map",
         "windows.s2.minimized",
         "windows.s2.maximized",
         "windows.s2.fullscreen",

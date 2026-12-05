@@ -37,7 +37,7 @@ pub fn tier(band: StackBand) -> DrawLayer {
 /// band it gets back when it leaves fullscreen.
 pub fn set(lp: &mut Loop, id: SurfaceId, band: StackBand) -> Option<(&'static str, &'static str)> {
     let record = lp.inner.comp.registry.get(id)?;
-    if !record.role().managed_toplevel() || !record.mapped() {
+    if !record.role().managed_toplevel() {
         return None;
     }
     if lp.inner.comp.fullscreen.lifted(id).is_some() {

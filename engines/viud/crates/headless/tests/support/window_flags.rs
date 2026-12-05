@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use super::*;
+
+fn set(bus: &Bus, row: &Value, flag: &str, value: Value) {
+    bus.call("comp.props.set", json!({"path":format!("windows.s{}.{}", row["id"], flag), "generation":row["generation"], "value":value}));
+}
+
+#[test]
+fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
+    if !process::record_available() { return; }
+    let bus = Bus::start("window-flags");
+    let mut process = process::spawn(1, None, "window-flags", Some(&bus.url));
+    let mut first = Pattern::named(connect(&mut process), "flags-first", false);
+    first.wait_callback(0);
+    bus.ready();
+    let first_row = bus.window_for("flags-first", &mut [&mut first]);
+    bus.call("comp.window.focus", target(&first_row));
+    bus.call("comp.window.expect", json!({"app_id":"flags-above", "band":"above", "all_workspaces":true, "skip_tasks":true, "restore":false, "no_focus_on_map":true, "placement":"maximized"}));
+    let mut above = Pattern::named(connect(&mut process), "flags-above", false);
+    above.wait_callback(0);
+    let row = bus.window_for("flags-above", &mut [&mut first, &mut above]);
+    for (flag, expected) in [("band", json!("above")), ("all_workspaces", json!(true)), ("skip_tasks", json!(true)), ("restore", json!(false)), ("no_focus_on_map", json!(true)), ("attention", json!(true)), ("maximized", json!(true))] {
+        assert_eq!(row[flag], expected, "{flag}");
+    }
+    assert_eq!(bus.window_for("flags-first", &mut [&mut first])["focused"], true);
+    let before = first.state.key_codes.len();
+    let other = above.state.key_codes.len();
+    bus.call("comp.input.key", json!({"seat":"human", "key":"a"}));
+    pump_patterns(&mut [&mut first, &mut above]);
+    assert!(first.state.key_codes.len() > before);
+    assert_eq!(above.state.key_codes.len(), other);
+    // Every writable post-map flag is reported by the same list path.
+    for (flag, value) in [("band", json!("above")), ("all_workspaces", json!(true)), ("skip_tasks", json!(false)), ("restore", json!(true))] {
+        set(&bus, &first_row, flag, value.clone());
+        assert_eq!(bus.window_for("flags-first", &mut [&mut first])[flag], value);
+    }
+    set(&bus, &first_row, "band", json!("normal"));
+    bus.call("comp.window.focus", target(&first_row));
+    assert_eq!(bus.window_for("flags-above", &mut [&mut above])["band"], "above");
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    let row = bus.window_for("flags-above", &mut [&mut above]);
+    assert_eq!(row["visible"], true);
+    assert_eq!(row["maximized"], true);
+    bus.call("comp.window.focus", target(&row));
+    assert_eq!(bus.window_for("flags-above", &mut [&mut above])["focused"], true);
+    bus.call("comp.window.send_to_workspace", place_args(&row, json!({"index":2})));
+    assert_eq!(bus.window_for("flags-above", &mut [&mut above])["all_workspaces"], false);
+}

@@ -1091,3 +1091,10 @@ for each $id, $node in $vol_nodes
   end
 end
 print("scene-template-test: exact captures, models, caps, payloads and capabilities OK")
+
+-- W1 flags: one sticky task per workspace, skip tasks independent of pager.
+$flag_windows = [{id:901, generation:1, band:"above", workspace:1, all_workspaces:true}, {id:902, generation:1, band:"normal", workspace:2, skip_tasks:true}]
+check(len($taskbar.normal_windows($flag_windows)) == 2, "above windows reach the panel model")
+for $ws in [1,2,3,4]
+  check(len($taskbar.panel_tasks($flag_windows, $ws, "current", 24)) == 1, "one sticky task and no skipped task")
+end

@@ -1900,6 +1900,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
             "Window no_focus_on_map flag"
         )
     },
+    descriptor!(&[L("windows"), S, L("attention")], Bool, "Waiting for operator attention"),
     // Writable (bottom|normal|above) and process-lifetime; the enum still lists
     // every band a read can report.
     DescribeEntry {
