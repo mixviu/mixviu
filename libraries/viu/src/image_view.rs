@@ -890,6 +890,22 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 mod retained_tests {
     use super::*;
     #[test]
+    fn svg_texture_tracks_zoom_and_preview_uses_the_same_decoder() {
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("a.svg");
+        std::fs::write(&path,"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>").unwrap();
+        assert_eq!(crate::thumbnail::decode(&path).unwrap().size,[16,16]);
+        let store=crate::raster::Rasters::default();
+        let loaded=store.load(&path).unwrap();
+        let mut images=Images::surface();images.set_rasters(Some(store));
+        let ctx=egui::Context::default();
+        for zoom in [1,8] {
+            let value=serde_json::json!({"phase":"ready","handle":loaded["handle"],"canvas":true,"navigation":true,"actual":true,"width":16,"height":16,"pan":{"x":0,"y":0},"zoom":zoom,"colour":"design.base","fit":"fit"});
+            ctx.run_ui(Default::default(),|ui|{images.begin();images.draw_fill(ui,"svg",&value);images.finish();}).drop_without_applying_deltas();
+            assert_eq!(images.slots["svg"].texture.as_ref().unwrap().size(),[16*zoom,16*zoom]);
+        }
+    }
+    #[test]
     fn retained_raster_draws_after_source_removal_and_releases_on_surface_removal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source.png");
