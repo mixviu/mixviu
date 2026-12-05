@@ -221,13 +221,24 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
     }
     match op {
         WindowOp::Expect(spec) => {
-            if spec.workspace.is_some_and(|ws| ws > lp.inner.comp.workspaces.count) {
-                return Some(ControlReply::refused("invalid_argument", serde_json::json!({"argument":"workspace"})));
+            if spec
+                .workspace
+                .is_some_and(|ws| ws > lp.inner.comp.workspaces.count)
+            {
+                return Some(ControlReply::refused(
+                    "invalid_argument",
+                    serde_json::json!({"argument":"workspace"}),
+                ));
             }
             if let Some(name) = &spec.output
-                && !lp.inner.space_state().state.outputs().any(|o| o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name)
+                && !lp.inner.space_state().state.outputs().any(|o| {
+                    o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
+                })
             {
-                return Some(ControlReply::refused("unknown_output", serde_json::json!({"output":name})));
+                return Some(ControlReply::refused(
+                    "unknown_output",
+                    serde_json::json!({"output":name}),
+                ));
             }
             Some(lp.inner.comp.expected.admit(spec.clone()))
         }
