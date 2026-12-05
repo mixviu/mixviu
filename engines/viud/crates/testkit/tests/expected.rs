@@ -3,6 +3,30 @@ use comp_model::request::{ExpectPlacement, PlacementKind};
 use testkit::Harness;
 
 #[test]
+fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
+    let mut h = Harness::new();
+    h.wire.inner.comp.expected.admit(ExpectPlacement {
+        pid: None, app_id: Some("restore".into()), workspace: Some(2),
+        placement: Some(PlacementKind::Floating), output: Some("gone".into()),
+        ttl_ms: 15000, ordinal: Some(2),
+        geometry: Some(comp_model::request::RestoreGeometry { x: i32::MAX, y: i32::MIN, w: 10000, h: 10000 }),
+    });
+    for index in 1..=2 {
+        let surface = h.client.create_surface();
+        let (_, top) = h.client.toplevel(&surface);
+        top.set_app_id("restore".into());
+        h.client.commit(&surface);
+        h.roundtrip();
+        assert_eq!(h.record(&h.handle_of(&surface)).unwrap().workspace(), Some(if index == 2 { 2 } else { 1 }));
+        if index == 2 {
+            let config = h.client.state.toplevel_configures.last().unwrap();
+            assert!(config.width > 0 && config.width < 10000);
+            assert!(config.height > 0 && config.height < 10000);
+        }
+    }
+}
+
+#[test]
 fn expired_hint_does_not_change_first_configure() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
