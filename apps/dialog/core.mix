@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 fn identity($h)
-  if $h.broker_origin!="local" or type($h.from)!="string" or $h.from=="" then raise("LOCAL_ONLY","Local attested callers required") end
-  $name=$h.from
+  $name=$h.from ?? $h["viu-request-caller"]
+  if $h.broker_origin!="local" or type($name)!="string" or $name=="" then raise("LOCAL_ONLY","Local attested callers required: "..json_encode({origin:$h.broker_origin,from:$name})) end
   -- Only explicit interactive applications are human. Unknown scripts are
   -- conservatively agents; callers cannot opt into stealing keyboard focus.
   return {caller:$name,agent:not contains(["term","launcher","panel"],$name)}
