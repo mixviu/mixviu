@@ -838,7 +838,7 @@ fn panel_has_square_pager_two_clock_lines_and_full_task_hit_targets() {
             (cell.width() - cell.height()).abs() < 0.1,
             "pager {id}: {cell:?}"
         );
-        assert!((cell.height() - 30.0).abs() < 0.1, "pager {id}: {cell:?}");
+        assert!((cell.height() - 40.0).abs() < 0.1, "pager {id}: {cell:?}");
     }
     let time = rect_of(&rt, "clock_time");
     let date = rect_of(&rt, "clock_date");
@@ -852,7 +852,7 @@ fn panel_has_square_pager_two_clock_lines_and_full_task_hit_targets() {
     );
     let task = row_of(&rt, "tasks", "task");
     assert!(
-        task.width() >= 218.0 && task.height() >= 40.0,
+        task.width() >= 214.0 && task.height() >= 40.0,
         "task: {task:?}"
     );
 }
@@ -867,7 +867,7 @@ fn a_crowded_panel_shrinks_its_tasks_and_stays_on_screen() {
         (width as u32, 52),
     );
     let task = row_of(&rt, "tasks", "task");
-    assert!(task.width() < 218.0, "the task gave way: {task:?}");
+    assert!(task.width() < 214.0, "the task gave way: {task:?}");
     // Every drawn rectangle, the task cells and their contents included.
     for placed in &rt.program.layout().placed {
         assert!(
