@@ -15,8 +15,9 @@ pub fn looks_like(bytes: &[u8]) -> bool {
 fn references(s: &str) -> Result<(), String> {
     // CSS escapes/imports are deliberately outside this bounded SVG profile.
     if s.contains('\\') || s.to_ascii_lowercase().contains("@import") { return Err("SVG external/CSS references are refused".into()); }
-    let mut rest = s;
-    while let Some(i) = rest.to_ascii_lowercase().find("url(") {
+    let lower = s.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    while let Some(i) = rest.find("url(") {
         rest = &rest[i+4..];
         let end = rest.find(')').ok_or("SVG invalid URL")?;
         if !rest[..end].trim().trim_matches(['\'', '"']).starts_with('#') { return Err("SVG external URL is refused".into()); }
