@@ -1822,10 +1822,10 @@ mod contrast_tests {
     }
 
     #[test]
-    fn mid_grey_background_falls_back_to_the_extreme() {
+    fn mid_grey_background_still_reaches_the_floor() {
         let bg = [119, 119, 119];
         let fixed = ensure_contrast([119, 119, 119], bg, MIN_TEXT_CONTRAST);
-        assert!(fixed == [0, 0, 0] || fixed == [255, 255, 255]);
+        assert!(contrast(fixed, bg) >= MIN_TEXT_CONTRAST);
     }
 }
 
@@ -2213,7 +2213,11 @@ mod tests {
         assert!(light.dirty_rows.iter().all(|dirty| *dirty));
         assert_eq!(light.screen.cells[0].fg, [20, 20, 20]);
         assert_eq!(light.screen.cells[0].bg, [250, 250, 250]);
-        assert_eq!(light.screen.cells[1].fg, red);
+        // Same ANSI red; only the contrast floor adjusts it on the light surface.
+        assert_eq!(
+            light.screen.cells[1].fg,
+            ensure_contrast(red, [250, 250, 250], MIN_TEXT_CONTRAST)
+        );
         assert_eq!(light.screen.cells[2].bg, [18, 52, 86]);
         assert_eq!(light.screen.cells[3].fg, [20, 20, 20]);
         assert_ne!(light.screen.cells[3].fg, light.screen.cells[4].fg);
