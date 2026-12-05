@@ -157,7 +157,15 @@ async fn toast_rounded_corners_over_light_background() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     let capture = |name: &str| json!({"output":"headless-0","region":{"x":904,"y":16,"width":360,"height":132},"cursor":false,"format":"png","path":dir.join(name)});
     client.call("comp-headless", "comp.capture.frame", capture("toast-light-before.png")).await.unwrap();
-    client.call("shell", "shell.scene.load", json!({"source":include_str!("../../../share/scenes/toast/scene.mix"),"output":"headless-0"})).await.unwrap();
+    let toast = include_str!("../../../share/scenes/toast/scene.mix")
+        .replace("\"summary_lines\":[\"\",\"\",\"\"]", "\"summary_lines\":[\"Notification\",\"\",\"\"]")
+        .replace("\"summary_shown\":[false,false,false]", "\"summary_shown\":[true,false,false]")
+        .replace("\"has_body\":false", "\"has_body\":true")
+        .replace("\"lines\":[\"\",\"\",\"\",\"\",\"\",\"\"]", "\"lines\":[\"One body line\",\"\",\"\",\"\",\"\",\"\"]")
+        .replace("\"line_shown\":[false,false,false,false,false,false]", "\"line_shown\":[true,false,false,false,false,false]")
+        .replace("\"labels\":[\"\",\"\",\"\",\"\"]", "\"labels\":[\"OK\",\"\",\"\",\"\"]")
+        .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]");
+    client.call("shell", "shell.scene.load", json!({"source":toast,"output":"headless-0"})).await.unwrap();
     client.call("shell", "shell.toast.show", json!({"scene":"toast","output":"headless-0","h":132})).await.unwrap();
     tokio::time::sleep(Duration::from_millis(500)).await;
     client.call("comp-headless", "comp.capture.frame", capture("toast-light-after.png")).await.unwrap();
