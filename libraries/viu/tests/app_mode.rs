@@ -22,12 +22,18 @@ fn policy(app: &str, file: &std::path::Path, action: Option<&str>) -> Value {
         json!(app)
     );
     let (tx, rx) = mpsc::channel();
-    let mut runtime = Runtime::new(
+    let mut runtime = Runtime::with_services(
         8,
         Arc::new(move || {
             let _ = tx.send(());
         }),
         None,
+        viu::runtime::Services {
+            application_roots: file.parent().and_then(|p| p.parent()).map(Into::into),
+            calls: Some(Default::default()),
+            options: json!({"headless":true}),
+            ..Default::default()
+        },
     );
     runtime
         .load(Program {
@@ -114,7 +120,8 @@ fn app_modes_follow_live_session_override_restart_and_return_to_session() {
 #[test]
 fn headless_ignores_legacy_modes_and_never_touches_files() {
     let temporary = tempfile::tempdir().unwrap();
-    let file = temporary.path().join("mode.json");
+    let file = temporary.path().join("ced/mode.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     for text in [
         "{\"mode\":\"dark\"}",
         "garbage",
@@ -256,7 +263,15 @@ fn app_mode_child() {
         std::fs::create_dir_all(&app_home).unwrap();
         for restart in [false, true] {
             // Both valid and malformed old pins are discarded on launch.
-            std::fs::write(app_home.join("mode.json"), if restart { "{\"mode\":" } else { "{\"mode\":\"dark\"}" }).unwrap();
+            std::fs::write(
+                app_home.join("mode.json"),
+                if restart {
+                    "{\"mode\":"
+                } else {
+                    "{\"mode\":\"dark\"}"
+                },
+            )
+            .unwrap();
             let arguments = if app == "email" {
                 vec!["--fixture".into()]
             } else if app == "screenshot" {
@@ -299,7 +314,10 @@ fn app_mode_child() {
             );
             runtime.load(bundle.program).unwrap();
             let initial = next(&runtime, &wakes, app).model.unwrap();
-            assert!(!app_home.join("mode.json").exists(), "{app} removes legacy pin");
+            assert!(
+                !app_home.join("mode.json").exists(),
+                "{app} removes legacy pin"
+            );
             if !restart && app == "ced" {
                 let menus = initial["frame"]["menu"].to_string();
                 for mode in ["light", "dark", "session"] {
@@ -378,7 +396,10 @@ fn app_mode_child() {
                     assert_eq!(reply.rc, 0, "{app}: {}", reply.body);
                 }
                 let model = done.model.unwrap();
-                assert!(!app_home.join("mode.json").exists(), "{app} never saves mode");
+                assert!(
+                    !app_home.join("mode.json").exists(),
+                    "{app} never saves mode"
+                );
                 assert_eq!(
                     model["theme_choice"]["mode"].as_str(),
                     if mode == "session" { None } else { Some(mode) },

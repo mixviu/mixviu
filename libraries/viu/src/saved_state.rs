@@ -17,13 +17,13 @@ pub struct Saved {
 impl Saved {
     pub fn load(app: &str, version: u32, headless: bool) -> Self {
         let mut store = toolkit::saved::Store::load(
-                if headless {
-                    None
-                } else {
-                    config::AppDirs::resolve(app).map(|d| d.state())
-                },
-                version,
-            );
+            if headless {
+                None
+            } else {
+                config::AppDirs::resolve(app).map(|d| d.state())
+            },
+            version,
+        );
         store.window.theme.mode = None;
         Self {
             store,
