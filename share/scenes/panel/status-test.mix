@@ -2,6 +2,16 @@
 -- The real initial state and refresh functions, with deterministic source reads.
 $dir = dirname(realpath(script_path()))
 $source = read_file($dir .. "/behaviour.mix")
+-- Pin the loader's pre-behaviour model as well as the first behaviour model.
+$scene = read_file($dir .. "/scene.mix")
+$header = json_parse(trim(before(after($scene, "model: "), "\n")))
+if $header.network.icon != "icon:ellipsis" or $header.volume.icon != "icon:ellipsis" or not $header.volume.shown then
+  raise("TEST", "panel header must show both loading chips")
+end
+$nodes = require($dir .. "/../lib/volume-nodes.mix")
+for $id in ["vo_mark", "vi_mark"]
+  if $nodes[$id].color != "panel.accent" then raise("TEST", $id .. " must use readable accent ink") end
+end
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-status.XXXXXXXX"]))
 try
   $probe = '$m = require(' .. json_encode($dir .. "/../lib/models.mix") .. ')

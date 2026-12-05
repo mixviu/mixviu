@@ -177,10 +177,12 @@ end
 -- an audio event runs no netlink dump.
 fn apply_net()
   $state.net = has_builtin("net_state") ? $r.status_net() : {up: false, wireless: false}
+  $state.net.loading = false
 end
 
 fn apply_volume()
   $state.vol = $state.audio_watch != nil ? $r.status_volume($PW_RUNTIME) : {ok: false, level: 0, muted: false}
+  $state.vol.loading = false
 end
 
 fn apply_status()

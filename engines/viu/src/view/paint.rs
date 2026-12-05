@@ -35,6 +35,26 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
+    // Keep only the current theme; theme equality includes custom sources and
+    // overlays, so changing either invalidates every cached semantic colour.
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(toolkit::Theme, std::collections::HashMap<String, Color32>)>> = const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with_borrow_mut(|cache| {
+        if cache.as_ref().is_none_or(|(saved, _)| saved != theme) {
+            *cache = Some((theme.clone(), Default::default()));
+        }
+        let (_, colours) = cache.as_mut().unwrap();
+        if let Some(colour) = colours.get(role) {
+            return Some(*colour);
+        }
+        let colour = resolve_scene_colour(theme, role)?;
+        colours.insert(role.to_owned(), colour);
+        Some(colour)
+    })
+}
+
+fn resolve_scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     // Settings scheme previews resolve the named scheme in the current mode.
     if let Some(name) = role.strip_prefix("panel.accent.") {
         let scheme = design::Scheme::ALL.into_iter().find(|s| s.name() == name)?;
@@ -453,7 +473,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
                     // surface must not replace that ink's contrasting fill.
-                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected") {
+                    let hover = if port_text(&node, "background") == "panel.selected"
+                        && port_text(&node, "hover") == "panel.hover"
+                    {
                         scene_colour(&scene.theme(), "panel.selected-hover")
                     } else {
                         hover
@@ -977,6 +999,38 @@ mod panel_mode_tests {
         include_str!("../../../../share/scenes/settings/scene.mix"),
         include_str!("../../../../share/scenes/workspace-rename/scene.mix"),
     ];
+
+    #[test]
+    fn furniture_accent_text_uses_readable_ink() {
+        for (source, ids) in [
+            (FURNITURE[5], &["n_newwg_t", "n_cta"][..]),
+            (FURNITURE[6], &["vo_mark", "vi_mark"][..]),
+        ] {
+            let doc = scene::parse(source).unwrap();
+            for id in ids {
+                assert_eq!(doc.nodes[*id].ports["color"], "panel.accent", "{id}");
+            }
+        }
+        for scheme in design::Scheme::ALL {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let ink = scene_colour(&theme, "panel.accent").unwrap();
+                for surface in ["panel.background", "panel.raised", "panel.hover"] {
+                    assert!(contrast(ink, scene_colour(&theme, surface).unwrap()) >= 4.5,
+                        "{scheme:?} {mode:?} {surface}");
+                }
+                // Cached colours must agree with a fresh resolution after
+                // every theme transition, including named scheme previews.
+                for role in ["panel.accent", "panel.selected", "panel.accent.ocean"] {
+                    assert_eq!(scene_colour(&theme, role), resolve_scene_colour(&theme, role));
+                }
+            }
+        }
+    }
 
     #[test]
     fn furniture_colour_ports_and_expression_literals_are_semantic() {

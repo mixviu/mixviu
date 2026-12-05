@@ -1,4 +1,8 @@
 -- Focused panel validation, run inside a CBC checkout (never on a desktop).
+-- Formatting/fixture cleanup below is safe only in an initially clean tree.
+if trim(run_argv_must(["git", "status", "--porcelain"])) != "" then
+  raise("PANEL_CHECK", "requires a clean CBC checkout")
+end
 $failed = 0
 fn check_command($argv, $options = {})
   global $failed
@@ -28,8 +32,10 @@ if contains(args(), "--record-fixtures") then
   print("PANEL_FIXTURE_DIFF_END")
 end
 check_command(["cargo", "test", "-p", "viu", "--all-targets", "--", "--nocapture"], {env:$vars,timeout:1800,max_output:8000000})
-check_command(["cargo", "clippy", "-p", "viu", "--all-targets"], {timeout:1800})
+check_command(["cargo", "clippy", "--locked", "-p", "viu", "--all-targets"], {timeout:1800})
 check_command([$mix, "lint", "share/scenes/panel/scene.mix"])
+check_command([$mix, "lint", "share/scenes/panel/status-test.mix"])
+check_command([$mix, "share/scenes/panel/status-test.mix"], {env:$vars,timeout:5})
 for $file in glob("engines/viud/tests/panel_*.mix")
   check_command([$mix, "lint", $file])
 end
