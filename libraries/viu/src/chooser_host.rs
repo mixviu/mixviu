@@ -570,6 +570,10 @@ fn caller_key(request: &Request) -> String {
     }
 }
 impl eframe::App for Shell {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        crate::appearance::clear_color(visuals, true)
+    }
+
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
         for (id, window) in self.windows.lock().unwrap().iter() {
             // The Context still names the preceding pass here. RawInput is

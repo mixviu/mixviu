@@ -107,6 +107,10 @@ impl Preview {
     }
 }
 impl eframe::App for Preview {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        viu::appearance::clear_color(visuals, false)
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if Instant::now() >= self.next {
@@ -140,7 +144,9 @@ pub fn run(args: &[String]) -> eframe::Result {
     eframe::run_native(
         "Scene Preview",
         eframe::NativeOptions::default(),
-        Box::new(move |_| {
+        Box::new(move |cc| {
+            viu::appearance::install_theme(&cc.egui_ctx, &toolkit::Theme::load())
+                .map_err(std::io::Error::other)?;
             Ok(Box::new(Preview {
                 tools,
                 dir,

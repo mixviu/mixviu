@@ -773,6 +773,10 @@ impl Host {
     }
 }
 impl eframe::App for Host {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        crate::appearance::clear_color(visuals, self.framed)
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         // Request after the surface exists: restored geometry can override the
         // initial viewport builder on Wayland.
@@ -3034,6 +3038,8 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             }
             let wake = owner_wake(cc.egui_ctx.clone());
             let mut host = create(bundle, wake.clone());
+            crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
+                .map_err(std::io::Error::other)?;
             host.bus.stats_surface(String::new(), cc.egui_ctx.clone());
             use raw_window_handle::HasDisplayHandle;
             // SAFETY: eframe keeps its display alive until after Host drops,
