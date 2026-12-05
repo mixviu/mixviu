@@ -130,6 +130,7 @@ impl Drop for Cleanup {
 }
 
 struct State {
+    launches: Vec<std::thread::JoinHandle<()>>,
     next: u64,
     sessions: BTreeMap<String, Arc<Mutex<Terminal>>>,
     placements: BTreeMap<String, Placement>,
@@ -141,6 +142,12 @@ struct State {
 }
 impl Drop for State {
     fn drop(&mut self) {
+        for terminal in self.sessions.values() {
+            terminal.lock().unwrap_or_else(|e| e.into_inner()).retire();
+        }
+        for worker in self.launches.drain(..) {
+            let _ = worker.join();
+        }
         if self.sessions.is_empty() {
             return;
         }
@@ -204,6 +211,7 @@ impl Sessions {
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
+                launches: Vec::new(),
                 next: 0,
                 sessions: BTreeMap::new(),
                 placements: BTreeMap::new(),
@@ -257,6 +265,10 @@ impl Sessions {
                 .cleanup
                 .submit(terminal);
         }
+        let launches = std::mem::take(&mut self.state.lock().unwrap().launches);
+        for worker in launches {
+            let _ = worker.join();
+        }
         let worker = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.cleanup.sender.take();
@@ -282,9 +294,6 @@ impl Sessions {
                         native.error = Some(error);
                     }
                 }
-            }
-            if let Some(supervisor) = native.supervisor.as_mut() {
-                supervisor.wait_startup();
             }
         }
         let handle = native.supervisor.as_ref().map(|s| s.handle.clone());
@@ -317,8 +326,8 @@ impl Sessions {
     }
 
     pub(crate) fn activity(&self) {
-        if let Some(supervisor) = &self.native.lock().unwrap().supervisor {
-            supervisor.handle.activity();
+        if let Some(native) = self.native_handle() {
+            native.activity();
         }
     }
 
@@ -501,6 +510,7 @@ impl Sessions {
             return Ok(json!({"instance":instance,"pid":std::process::id()}));
         }
         if op == "create" {
+            let created = std::time::Instant::now();
             let term = a["term"].as_str().unwrap_or("xterm-256color");
             if term.is_empty() || term.len() > 128 || term.chars().any(char::is_control) {
                 return Err("invalid TERM".into());
@@ -548,11 +558,67 @@ impl Sessions {
                 (id, pane_id)
             };
             let native = self.native_handle();
-            let issuer = self.issuer.as_deref().or_else(|| {
-                native
-                    .as_ref()
-                    .map(|h| h as &dyn super::native_session::SessionIssuer)
-            });
+            if let Some(native) = native {
+                // Reserve before returning. The actor's single look-ahead
+                // slot stays on the oldest live reservation until resolved.
+                if let Some(cwd) = &cwd {
+                    super::model::validate_cwd(cwd)?;
+                }
+                native.reserve(pane_id, created);
+                let mut terminal = Terminal::empty(80, 24, scrollback);
+                terminal.hold_launch();
+                terminal.launch_created = Some(created);
+                terminal.pending_owner = Some((native.clone(), pane_id));
+                terminal.set_osc52_read(self.osc52_read.load(Ordering::Acquire));
+                let handle = format!("vt-{id}");
+                let changed = self.changed.clone();
+                let wake = self.wake.clone();
+                let owner = handle.clone();
+                terminal.set_wake(Arc::new(move || {
+                    changed.lock().unwrap().insert(owner.clone());
+                    wake();
+                }));
+                let terminal = Arc::new(Mutex::new(terminal));
+                let pending = terminal.clone();
+                let term = term.to_owned();
+                let worker = std::thread::Builder::new().name("term-pending-launch".into()).spawn(move || {
+                    let mut notified = false;
+                    loop {
+                        let mut terminal = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        if terminal.listener.quit.load(Ordering::Acquire) {
+                            native.revoke_pane(pane_id);
+                            return;
+                        }
+                        let now = std::time::Instant::now();
+                        if let Some(result) = native.poll_launch(pane_id, now) {
+                            let issuer = if result.is_ok() { Some(&native as &dyn super::native_session::SessionIssuer) } else { None };
+                            terminal.launch_notice = result.err();
+                            let settings = Settings { config: Config { scrollback, ..Default::default() }, term };
+                            if let Err(error) = terminal.launch_in(settings, issuer, pane_id, cwd) {
+                                native.revoke_pane(pane_id);
+                                terminal.launch_notice = Some(format!("launch failed: {error}"));
+                                terminal.listener.quit.store(true, Ordering::Release);
+                            } else if !native.launched(pane_id) && terminal.launch_notice.is_none() {
+                                terminal.launch_notice = Some("grant withdrawn before spawn".into());
+                            }
+                            terminal.pending_owner = None;
+                            terminal.listener.wake();
+                            return;
+                        }
+                        if !notified && now.saturating_duration_since(created) >= std::time::Duration::from_millis(300) {
+                            terminal.listener.wake();
+                            notified = true;
+                        }
+                        drop(terminal);
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }).map_err(|e| format!("pending launch worker: {e}"))?;
+                let mut state = self.state.lock().unwrap();
+                state.sessions.insert(handle.clone(), terminal);
+                state.launches.push(worker);
+                return Ok(json!({"handle":handle,"binding":"pending","native_id":pane_id}));
+            }
+            let issuer = self.issuer.as_deref();
             let started = Terminal::start_session_in(
                 Settings {
                     config: Config {
@@ -584,13 +650,7 @@ impl Sessions {
                 changed.lock().unwrap().insert(owner.clone());
                 wake();
             }));
-            let binding = native.as_ref().map_or("unavailable", |n| {
-                if n.launched(pane_id) {
-                    "granted"
-                } else {
-                    "graphics-only"
-                }
-            });
+            let binding = "unavailable";
             let answer = json!({"handle":handle,"pid":t.pid,"binding":binding,"native_id":pane_id});
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             t.set_osc52_read(self.osc52_read.load(Ordering::Acquire));
@@ -638,7 +698,7 @@ impl Sessions {
                         state.pane_ids.get(handle).copied(),
                     )
                 };
-                let binding =
+                let binding = if t.launching() { "pending" } else {
                     self.native
                         .lock()
                         .unwrap()
@@ -650,11 +710,11 @@ impl Sessions {
                             } else {
                                 "graphics-only"
                             }
-                        });
+                        }) };
                 let g = placement.map_or([0.0; 4], |p| p.rect);
                 let w = placement.map_or([0.0; 4], |p| p.window_rect);
                 Ok(
-                    json!({"pid":t.pid,"title":t.listener.title(),"cols":cols,"rows":rows,
+                    json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"title":t.listener.title(),"cols":cols,"rows":rows,
                     "geometry":{"x":g[0],"y":g[1],"w":g[2],"h":g[3]},
                     "window_geometry":{"x":w[0],"y":w[1],"w":w[2],"h":w[3]},
                     "cell":placement.map(|p|p.cell),"scale":placement.map(|p|p.scale),"font_px":placement.map(|p|p.font_px),

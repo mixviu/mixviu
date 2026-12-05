@@ -1525,6 +1525,13 @@ impl Views {
         ui.painter()
             .with_clip_rect(inner)
             .add(surface.pane.callback(grid, surface.raster.clone()));
+        if let Some(label) = terminal.launch_label(Instant::now()) {
+            let painter = ui.painter().with_clip_rect(inner);
+            let galley = painter.layout_no_wrap(label.into(), egui::FontId::monospace(size), body.text);
+            let notice = Rect::from_min_size(inner.left_top(), galley.size());
+            painter.rect_filled(notice, 0.0, body.background);
+            painter.galley(notice.min, galley, body.text);
+        }
         if !surface.preedit.is_empty() && response.has_focus() {
             let painter = ui.painter();
             let galley = painter.layout_no_wrap(

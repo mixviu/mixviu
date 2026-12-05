@@ -46,9 +46,7 @@
         }
     }
 
-    // F2 diagnostic: keep opt-in until the launch/delivery design is settled.
     #[test]
-    #[ignore = "F2: later pane launches have no deferred descriptor delivery"]
     fn three_pane_launches_receive_bundles_within_one_mint_cycle() {
         let broker = Broker::start();
         runtime().block_on(async {
@@ -58,14 +56,17 @@
             let base = clock_ms().unwrap();
             actor.provision_at(start, base).await;
             let handle = test_handle(&actor);
-            // Same one-shot prepare calls as Terminal::start_session_with_launch.
-            // Open panes 2 and 3 before the actor gets its next turn.
-            let launches: Vec<_> = (1..=3).map(|id| handle.prepare(id)).collect();
-            assert!(launches[0].is_some(), "startup's ready bundle is consumed");
-            actor.provision_at(start, base).await;
-            actor
-                .provision_at(start + MINT_FLOOR, base + 60_000)
-                .await;
+            for id in 1..=3 { handle.reserve(id, start); }
+            let mut launches = Vec::new();
+            let mut keys = std::collections::HashSet::new();
+            for id in 1..=3 {
+                assert!(handle.poll_launch(id, start).unwrap().is_ok());
+                let launch = handle.prepare(id).unwrap();
+                assert!(keys.insert(descriptor(&launch.1).grant.public_key));
+                launches.push(launch);
+                actor.provision_at(start, base).await;
+            }
+            assert_eq!(actor.grant_creates, 4, "three panes and one look-ahead, once per key");
             let delivered: Vec<_> = (1..=3).map(|id| handle.launched(id)).collect();
             let next = actor.shared.lock().unwrap().ready.as_ref().map(|r| r.pane.id);
             actor.shutdown().await;

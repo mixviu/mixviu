@@ -95,6 +95,9 @@ pub struct NativeSession(
 );
 
 struct Shared {
+    waiting: std::collections::VecDeque<(u64, Instant)>,
+    unavailable: HashMap<u64, String>,
+    connected: bool,
     child_capabilities: Vec<Capability>,
     control: Option<std::sync::Weak<dyn ControlLane>>,
     next_id: u64,
@@ -108,6 +111,9 @@ struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         Self {
+            waiting: Default::default(),
+            unavailable: Default::default(),
+            connected: false,
             child_capabilities: capabilities(),
             control: None,
             next_id: 1,
@@ -238,6 +244,55 @@ enum Request {
 }
 
 impl NativeSession {
+    pub(crate) fn reserve(&self, id: u64, now: Instant) {
+        let mut shared = self.1.lock().unwrap();
+        if shared.waiting.is_empty() {
+            shared.next_id = id;
+        }
+        shared.waiting.push_back((id, now + Duration::from_secs(3)));
+        shared.status.insert(id, "pending".into());
+        drop(shared);
+        let _ = self.0.send(Request::Provision);
+    }
+
+    /// None means still pending. An error is a final unbound decision, made
+    /// before spawn; no descriptor may be delivered to the running shell.
+    pub(crate) fn poll_launch(&self, id: u64, now: Instant) -> Option<Result<(), String>> {
+        let shared = self.1.lock().unwrap();
+        let deadline = shared.waiting.iter().find(|(pane, _)| *pane == id)?.1;
+        let reason = if now >= deadline {
+            Some("3 s launch deadline elapsed".to_owned())
+        } else if !shared.connected {
+            Some("no connection".to_owned())
+        } else if clock_ms().is_none_or(|clock| {
+            let last = self.2.load(Ordering::Acquire);
+            last == 0 || clock < last || clock - last >= PRESENCE_MS
+        }) {
+            Some("no user presence".to_owned())
+        } else {
+            shared.unavailable.get(&id).cloned()
+        };
+        if let Some(reason) = reason {
+            drop(shared);
+            // Local withdrawal precedes the queued close and any late RPC ACK.
+            self.revoke_pane(id);
+            self.1.lock().unwrap().status.insert(id, format!("no Bus session: {reason}"));
+            return Some(Err(reason));
+        }
+        if shared.waiting.front().is_some_and(|(pane, _)| *pane == id)
+            && shared.ready.as_ref().is_some_and(|ready| clock_ms().is_some_and(|clock| ready.usable(id, clock)))
+        {
+            Some(Ok(()))
+        } else {
+            None
+        }
+    }
+
+    fn advance(shared: &mut Shared, id: u64) {
+        shared.waiting.retain(|(pane, _)| *pane != id);
+        shared.unavailable.remove(&id);
+        shared.next_id = shared.waiting.front().map_or(id.saturating_add(1), |(pane, _)| *pane);
+    }
     pub fn pane_generation(&self, id: u64) -> Option<u64> {
         self.1
             .lock()
@@ -312,6 +367,14 @@ impl NativeSession {
     /// Remote completion is asynchronous; this does not acquire the PTY mutex.
     pub fn revoke_pane(&self, id: u64) {
         let mut shared = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        if shared.ready.as_ref().is_some_and(|ready| ready.pane.id == id) {
+            if let Some(ready) = shared.ready.take() {
+                ready.pane.live.store(false, Ordering::Release);
+            }
+        }
+        if shared.waiting.iter().any(|(pane, _)| *pane == id) {
+            Self::advance(&mut shared, id);
+        }
         if let Some(state) = shared.panes.remove(&id).and_then(|p| p.upgrade()) {
             state.live.store(false, Ordering::Release);
             *state.binding.lock().unwrap() = None;
@@ -326,7 +389,7 @@ impl NativeSession {
     /// or channel wait runs on the GUI / synchronous diagnostic Bus thread.
     pub fn prepare(&self, id: u64) -> Option<(PaneSession, LaunchFd)> {
         let mut shared = self.1.lock().unwrap();
-        shared.next_id = id.saturating_add(1);
+        Self::advance(&mut shared, id);
         let ready = shared.ready.take();
         let ready = ready.filter(|ready| {
             let usable = clock_ms().is_some_and(|now| ready.usable(id, now));
@@ -872,6 +935,11 @@ impl Actor {
             && !cached_window
             && child.retry.mint_after.is_some_and(|after| now < after)
         {
+            let mut shared = self.shared.lock().unwrap();
+            if shared.waiting.iter().any(|(pane, deadline)| *pane == id && child.retry.mint_after.is_some_and(|after| after > *deadline)) {
+                shared.unavailable.insert(id, "60 s mint floor".into());
+            }
+            drop(shared);
             self.diagnostic(
                 None,
                 "launch pool deliberately waiting for the 60s mint floor",
@@ -954,6 +1022,7 @@ impl Actor {
                     }
                     error => format!("launch grant unavailable: {error}"),
                 };
+                self.shared.lock().unwrap().unavailable.insert(id, message.clone());
                 self.diagnostic(None, message);
                 return;
             }
@@ -964,6 +1033,7 @@ impl Actor {
     }
 
     async fn connect(&mut self) {
+        self.shared.lock().unwrap().connected = false;
         // No deadline survives a reconnect: it is bound to the old connection.
         self.own_lease = None;
         for child in self.children.values() {
@@ -1045,6 +1115,7 @@ impl Actor {
                 });
                 self.parent = Some(result.record);
                 self.connection = Some(Arc::new(connection));
+                self.shared.lock().unwrap().connected = true;
                 if replacement {
                     if self.pool_key.as_ref().is_some_and(|(id, _)| {
                         self.children

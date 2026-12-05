@@ -90,6 +90,9 @@ struct Pending {
 }
 #[derive(Default)]
 struct Writes {
+    launching: bool,
+    launch_bytes: VecDeque<(Vec<u8>, Option<Instant>)>,
+    launch_size: usize,
     #[cfg(test)]
     block_control: bool,
     pty: Option<OwnedFd>,
@@ -252,6 +255,20 @@ impl Listener {
             return Err("terminal closing".into());
         }
         let control = control || permit.is_some();
+        if writes.launching {
+            if control {
+                return Err("pending: Bus session launch unresolved".into());
+            }
+            if bytes.len() > 65536_usize.saturating_sub(writes.launch_size) {
+                // Visible bell, with an error for paste callers. Refuse the
+                // whole event; never admit a prefix of a key/paste sequence.
+                self.dirty();
+                return Err("pending input queue full (64 KiB)".into());
+            }
+            writes.launch_size += bytes.len();
+            writes.launch_bytes.push_back((bytes, key));
+            return Ok(());
+        }
         if control && bytes.len() > 65536_usize.saturating_sub(writes.control_bytes) {
             return Err("PTY input queue full".into());
         }
@@ -352,6 +369,9 @@ impl Listener {
         let bytes = encode_text(text).map_err(|_| "INVALID_ARGUMENT")?;
         let sends_bytes = !bytes.is_empty();
         let mut writes = self.writes.lock().unwrap();
+        if writes.launching {
+            return Err("pending");
+        }
         if !Self::check_foreground(&mut writes) {
             return Err("FORBIDDEN");
         }
@@ -695,6 +715,9 @@ pub enum ScrollRequest {
 }
 
 pub struct Terminal {
+    pub(crate) pending_owner: Option<(crate::terminal::session_actor::NativeSession, u64)>,
+    pub(crate) launch_notice: Option<String>,
+    pub(crate) launch_created: Option<Instant>,
     #[cfg(test)]
     pub before_pty_cleanup: Option<Box<dyn FnMut() + Send>>,
     session: Option<crate::terminal::native_session::PaneSession>,
@@ -840,8 +863,7 @@ impl TextSnapshot {
 impl Terminal {
     /// A synchronous VT fixture with no PTY, child process or reader thread.
     /// Frontend tests opt in through their dev-dependency's `test-support` feature.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_test_vt(cols: usize, rows: usize, bytes: &[u8]) -> Self {
+    pub(crate) fn empty(cols: usize, rows: usize, scrollback: usize) -> Self {
         let stats = Arc::new(Mutex::new(Metrics::default()));
         let (damage, rx) = mpsc::sync_channel(1);
         let listener = Listener {
@@ -861,12 +883,14 @@ impl Terminal {
             listener.clone(),
             WindowId::from(0),
             0,
-            1000,
+            scrollback,
         );
-        rio_vt::performer::handler::Processor::default().advance(&mut grid, bytes);
         let grid = Arc::new(FairMutex::new(grid));
         let _ = listener.grid.set(Arc::downgrade(&grid));
         Self {
+            launch_notice: None,
+            launch_created: None,
+            pending_owner: None,
             #[cfg(test)]
             before_pty_cleanup: None,
             session: None,
@@ -883,6 +907,29 @@ impl Terminal {
             clusters: Mutex::new(ClusterInterner::default()),
             pid: 0,
             thread: None,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_test_vt(cols: usize, rows: usize, bytes: &[u8]) -> Self {
+        let terminal = Self::empty(cols, rows, 1000);
+        rio_vt::performer::handler::Processor::default().advance(&mut *terminal.grid.lock(), bytes);
+        terminal
+    }
+
+    pub(crate) fn hold_launch(&self) {
+        self.listener.writes.lock().unwrap().launching = true;
+    }
+
+    pub(crate) fn launching(&self) -> bool {
+        self.listener.writes.lock().unwrap().launching
+    }
+
+    pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
+        if self.launching() {
+            self.launch_created.filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300)).map(|_| "Attaching Bus session…")
+        } else {
+            self.launch_notice.as_deref().map(|_| "no Bus session")
         }
     }
 
@@ -905,6 +952,18 @@ impl Terminal {
         pane_id: u64,
         cwd: Option<String>,
     ) -> Result<Self, String> {
+        let mut terminal = Self::empty(80, 24, settings.config.scrollback);
+        terminal.launch_in(settings, native, pane_id, cwd)?;
+        Ok(terminal)
+    }
+
+    pub(crate) fn launch_in(
+        &mut self,
+        settings: crate::terminal::config::Settings,
+        native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
+        pane_id: u64,
+        cwd: Option<String>,
+    ) -> Result<(), String> {
         if let Some(cwd) = &cwd {
             validate_cwd(cwd)?;
         }
@@ -914,7 +973,7 @@ impl Terminal {
         let program = std::env::var_os("MIX_TEST_MIX_EXE")
             .map(std::path::PathBuf::from)
             .unwrap_or(program);
-        Self::start_session_with_launch(
+        self.launch_with(
             settings,
             native,
             pane_id,
@@ -974,30 +1033,24 @@ impl Terminal {
         pane_id: u64,
         launch_settings: LaunchSettings<'_>,
     ) -> Result<Self, String> {
+        let mut terminal = Self::empty(80, 24, settings.config.scrollback);
+        terminal.launch_with(settings, native, pane_id, launch_settings)?;
+        Ok(terminal)
+    }
+
+    fn launch_with(
+        &mut self,
+        settings: crate::terminal::config::Settings,
+        native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
+        pane_id: u64,
+        launch_settings: LaunchSettings<'_>,
+    ) -> Result<(), String> {
         if std::path::Path::new("/.flatpak-info").exists() {
             return Err("spike requires native session (controlling PTY)".into());
         }
-        let stats = Arc::new(Mutex::new(Metrics::default()));
-        let (tx, rx) = mpsc::sync_channel(1);
-        let listener = Listener {
-            grid: Arc::new(OnceLock::new()),
-            damage: tx,
-            wake: Arc::new(OnceLock::new()),
-            writes: Arc::new(Mutex::new(Writes::default())),
-            stats: stats.clone(),
-            quit: Arc::new(AtomicBool::new(false)),
-            title: Arc::new(Mutex::new(String::new())),
-            title_changed: Arc::new(OnceLock::new()),
-            clipboard: Arc::default(),
-        };
-        let grid = Arc::new(FairMutex::new(Crosswords::new(
-            CrosswordsSize::new(80, 24),
-            CursorShape::Block,
-            listener.clone(),
-            WindowId::from(0),
-            0,
-            settings.config.scrollback,
-        )));
+        let listener = self.listener.clone();
+        let grid = self.grid.clone();
+        let (cols, rows) = self.dimensions();
         // "Open here": a valid TERM_CWD directory is the child shell's working
         // directory (the desktop launcher / `mix --gui` stamps it from the
         // invoking cwd). Absent or invalid, fall back to HOME so a bare
@@ -1063,8 +1116,8 @@ impl Terminal {
                 args,
                 &Some(dir),
                 Some(env),
-                80,
-                24,
+                cols,
+                rows,
                 800,
                 480,
                 fd.as_ref()
@@ -1096,7 +1149,6 @@ impl Terminal {
             writes.pty = Some(unsafe { OwnedFd::from_raw_fd(fd) });
             Listener::check_foreground(&mut writes);
         }
-        let _ = listener.grid.set(Arc::downgrade(&grid));
         let machine = Machine::new(
             grid.clone(),
             MeteredPty {
@@ -1111,7 +1163,16 @@ impl Terminal {
             0,
         )
         .map_err(|e| e.to_string())?;
-        listener.writes.lock().unwrap().sender = Some(machine.channel());
+        {
+            let mut writes = listener.writes.lock().unwrap();
+            writes.sender = Some(machine.channel());
+            writes.launching = false;
+            // Under the writer lock, before any later input can be admitted.
+            while let Some((bytes, key)) = writes.launch_bytes.pop_front() {
+                listener.enqueue(&mut writes, bytes, key, None, false)?;
+            }
+            writes.launch_size = 0;
+        }
         // machine.spawn() delegates to std::thread::Builder::spawn().expect(),
         // which panics under thread exhaustion. If it does, the child we just
         // created is dropped together with the Machine — Child::drop sends
@@ -1126,24 +1187,10 @@ impl Terminal {
                 }
             };
         listener.dirty();
-        Ok(Self {
-            #[cfg(test)]
-            before_pty_cleanup: None,
-            session,
-            listener,
-            stats,
-            grid,
-            captured_offset: Mutex::new(0),
-            default_colours: Mutex::new(None),
-            captured_colours: Mutex::new(None),
-            damage: Mutex::new(rx),
-            captured_cursor: Mutex::new(None),
-            captured_selection: Mutex::new(None),
-            captured_search: Mutex::new(None),
-            clusters: Mutex::new(ClusterInterner::default()),
-            pid,
-            thread: Some(thread),
-        })
+        self.session = session;
+        self.pid = pid;
+        self.thread = Some(thread);
+        Ok(())
     }
     /// Install the change callback. Once only: a second call is ignored
     /// (debug builds assert), so wrap a changing target inside one callback.
@@ -1641,6 +1688,14 @@ impl Terminal {
     /// Invalidate borrowed input owners before a removed pane leaves the
     /// behaviour lane. Remote acknowledgement and PTY reaping happen later.
     pub(crate) fn retire(&self) {
+        if let Some((native, id)) = &self.pending_owner {
+            native.revoke_pane(*id);
+        }
+        {
+            let mut writes = self.listener.writes.lock().unwrap_or_else(|e| e.into_inner());
+            writes.launch_bytes.clear();
+            writes.launch_size = 0;
+        }
         self.listener.revoke_control();
         self.listener.quit.store(true, Ordering::Release);
         if let Some(session) = &self.session {
