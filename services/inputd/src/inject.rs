@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use inputd_schema::{
     KeyAction, PointerButton, PointerButtonAction, PointerButtonName, PointerMove, PointerScroll,
-    codes,
 };
 
 use crate::devices::{EV_REL, EVENT_SIZE, KEY_MAX, UinputDevice, encode};
