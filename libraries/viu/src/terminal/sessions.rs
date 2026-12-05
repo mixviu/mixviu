@@ -580,7 +580,6 @@ impl Sessions {
                 }));
                 let terminal = Arc::new(Mutex::new(terminal));
                 let pending = terminal.clone();
-                let err_native = native.clone();
                 let term = term.to_owned();
                 let worker = std::thread::Builder::new()
                     .name("term-pending-launch".into())
@@ -637,7 +636,6 @@ impl Sessions {
                         }
                     })
                     .map_err(|e| {
-                        err_native.revoke_pane(pane_id);
                         self.state.lock().unwrap().pane_ids.remove(&handle);
                         format!("pending launch worker: {e}")
                     })?;
