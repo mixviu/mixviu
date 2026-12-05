@@ -83,7 +83,7 @@ async fn furniture_theme_captures() {
             println!("CAPTURE_LOAD {mode} {name} {loaded}");
             tokio::time::sleep(Duration::from_secs(2)).await;
             let path = format!("/tmp/furniture-theme-{mode}-{name}.png");
-            let reply = client.call("comp-headless", "comp.capture.frame", json!({"output":"headless-0","path":path,"format":"png","cursor":false,"region":{"x":0,"y":0,"w":1280,"h":720}})).await.unwrap();
+            let reply = client.call("comp-headless", "comp.capture.frame", json!({"output":"headless-0","path":path,"format":"png","cursor":false,"region":{"x":0,"y":0,"width":1280,"height":720}})).await.unwrap();
             println!("FURNITURE_CAPTURE {path} {reply}");
             assert!(Path::new(&path).exists(), "{reply}");
         }

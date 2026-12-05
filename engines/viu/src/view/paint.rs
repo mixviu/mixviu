@@ -60,14 +60,23 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     // as far as needed to remain readable on every furniture surface.
     let status = |name: &str, fallback: Color32| {
         let source = if name == "success" {
-            theme.dictionary().colours.primitives.get("status.success").copied()
+            theme
+                .dictionary()
+                .colours
+                .primitives
+                .get("status.success")
+                .copied()
         } else {
             theme.dictionary().chrome.as_ref().and_then(|c| c.get(name))
         };
         let source = source.map_or(fallback, linear);
-        (0..=100).map(|i| source.lerp_to_gamma(foreground, i as f32 / 100.0))
-            .find(|ink| [background, raised, hover, accent_soft].into_iter()
-                .all(|surface| contrast(surface, *ink) >= 4.5))
+        (0..=100)
+            .map(|i| source.lerp_to_gamma(foreground, i as f32 / 100.0))
+            .find(|ink| {
+                [background, raised, hover, accent_soft]
+                    .into_iter()
+                    .all(|surface| contrast(surface, *ink) >= 4.5)
+            })
             .unwrap_or(foreground)
     };
     match role {
@@ -86,8 +95,11 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
             [0.25, 0.2, 0.15, 0.1, 0.05]
                 .into_iter()
                 .map(|t| foreground.lerp_to_gamma(background, t))
-                .find(|m| [background, raised, hover, accent_soft].into_iter()
-                    .all(|surface| contrast(surface, *m) >= 4.5))
+                .find(|m| {
+                    [background, raised, hover, accent_soft]
+                        .into_iter()
+                        .all(|surface| contrast(surface, *m) >= 4.5)
+                })
                 .unwrap_or(foreground),
         ),
         "panel.selected" => Some(selected),
@@ -907,11 +919,17 @@ mod panel_mode_tests {
             if value.starts_with("= ") {
                 for quote in ['\'', '"'] {
                     for literal in value.split(quote).skip(1).step_by(2) {
-                        assert!(literal.starts_with("panel.") || literal == "#00000000", "{value}");
+                        assert!(
+                            literal.starts_with("panel.") || literal == "#00000000",
+                            "{value}"
+                        );
                     }
                 }
             } else {
-                assert!(value.starts_with("panel.") || value == "#00000000", "{value}");
+                assert!(
+                    value.starts_with("panel.") || value == "#00000000",
+                    "{value}"
+                );
             }
         }
         for source in FURNITURE {
@@ -919,7 +937,16 @@ mod panel_mode_tests {
             assert_eq!(doc.nodes["root"].ports["background"], "panel.background");
             for node in doc.nodes.values() {
                 for (port, value) in &node.ports {
-                    if ["background", "hover", "color", "border", "fill_color", "stroke"].contains(&port.as_str()) {
+                    if [
+                        "background",
+                        "hover",
+                        "color",
+                        "border",
+                        "fill_color",
+                        "stroke",
+                    ]
+                    .contains(&port.as_str())
+                    {
                         role(value);
                     }
                 }
@@ -933,7 +960,9 @@ mod panel_mode_tests {
         }
         let models = include_str!("../../../../share/scenes/lib/models.mix");
         for word in models.split('"') {
-            if word.starts_with('#') { assert_eq!(word, "#00000000"); }
+            if word.starts_with('#') {
+                assert_eq!(word, "#00000000");
+            }
         }
     }
 
@@ -941,17 +970,51 @@ mod panel_mode_tests {
     fn furniture_ink_is_readable_on_every_shared_surface() {
         for scheme in design::Scheme::ALL {
             for mode in [design::Mode::Light, design::Mode::Dark] {
-                let theme = toolkit::Theme::for_context(design::DesignContext { scheme, mode, ..Default::default() });
-                for surface in ["panel.background", "panel.raised", "panel.hover", "panel.accent-soft"] {
-                    let bg = scene_colour(&theme, surface).unwrap();
-                    assert_eq!(bg.a(), 255);
-                    if mode == design::Mode::Light { assert_ne!(bg, Color32::WHITE); }
-                    for ink in ["panel.foreground", "panel.muted", "panel.accent", "panel.warning", "panel.danger", "panel.success"] {
-                        assert!(contrast(bg, scene_colour(&theme, ink).unwrap()) >= 4.5, "{scheme:?} {mode:?} {surface} {ink}");
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                for source in FURNITURE.iter().copied().chain([include_str!(
+                    "../../../../share/scenes/lib/models.mix"
+                )]) {
+                    for role in source.split(['"', '\'']).filter(|s| s.starts_with("panel.")) {
+                        assert!(scene_colour(&theme, role).is_some(), "{scheme:?} {mode:?} {role}");
                     }
                 }
-                assert_ne!(scene_colour(&theme, "panel.raised"), scene_colour(&theme, "panel.hover"));
-                assert_eq!(scene_colour(&theme, "panel.border"), Some(colour(crate::appearance::page(&theme, false).border)));
+                for surface in [
+                    "panel.background",
+                    "panel.raised",
+                    "panel.hover",
+                    "panel.accent-soft",
+                ] {
+                    let bg = scene_colour(&theme, surface).unwrap();
+                    assert_eq!(bg.a(), 255);
+                    if mode == design::Mode::Light {
+                        assert_ne!(bg, Color32::WHITE);
+                    }
+                    for ink in [
+                        "panel.foreground",
+                        "panel.muted",
+                        "panel.accent",
+                        "panel.warning",
+                        "panel.danger",
+                        "panel.success",
+                    ] {
+                        assert!(
+                            contrast(bg, scene_colour(&theme, ink).unwrap()) >= 4.5,
+                            "{scheme:?} {mode:?} {surface} {ink}"
+                        );
+                    }
+                }
+                assert_ne!(
+                    scene_colour(&theme, "panel.raised"),
+                    scene_colour(&theme, "panel.hover")
+                );
+                assert_eq!(
+                    scene_colour(&theme, "panel.border"),
+                    Some(colour(crate::appearance::page(&theme, false).border))
+                );
             }
         }
     }
