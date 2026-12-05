@@ -104,6 +104,8 @@ if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why 
 fn start_status()
   if not has_builtin("net_watch") then
     eprint("panel: status events unavailable: this mix has no net_watch/audio_watch")
+    -- resync still queues the initial read through status.refresh; this
+    -- guard disables subscriptions, not the existing status fallbacks.
     return
   end
   start_net()

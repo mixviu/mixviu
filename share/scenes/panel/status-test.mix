@@ -27,14 +27,22 @@ check($initial.network.icon == "icon:ellipsis")
 check($initial.volume.icon == "icon:ellipsis" and $initial.volume.shown)
 check($initial.network.tip.subtitle == "Loading…" and $initial.volume.tip.subtitle == "Loading…")
 apply_net()
+check($state.net.loading == false)
 check(model().network.icon != "icon:ellipsis" and model().volume.icon == "icon:ellipsis")
 $state.audio_watch = 1
 apply_volume()
+check($state.vol.loading == false)
 check(model().volume.icon != "icon:ellipsis" and model().volume.shown)
 check(model().volume.tip.subtitle == "52%")
 $r.status_net = fn()={up:false,wireless:false}
 $r.status_volume = fn($dir)={ok:false,level:0,muted:false}
 apply_status()
+check(model().network.tip.subtitle == "Offline" and not model().volume.shown)
+$state.net.loading = true
+$state.vol.loading = true
+$state.audio_watch = nil
+apply_status()
+check($state.net.loading == false and $state.vol.loading == false)
 check(model().network.tip.subtitle == "Offline" and not model().volume.shown)
 print("PASS panel initial loading, independent first state, offline and no device")
 '
