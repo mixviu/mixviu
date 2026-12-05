@@ -911,8 +911,6 @@ fn reusable_header_form_keeps_all_rows_in_its_allocated_height() {
     );
 }
 
-// SPDX-License-Identifier: MIT OR Apache-2.0
-
 #[test]
 fn close_session_child() {
     let Ok(root) = std::env::var("CED_CLOSE_TEST_ROOT") else {
@@ -954,6 +952,12 @@ end
         return;
     }
     app.answered("test.session", json!({}));
+    let refuse = std::env::var("CED_CLOSE_REFUSE").is_ok();
+    if refuse {
+        let saved = PathBuf::from(&root).join("saved.json");
+        std::fs::rename(&path, &saved).unwrap();
+        std::os::unix::fs::symlink(saved, &path).unwrap();
+    }
     let mut close = app.command(
         "ced.execute",
         json!({"id":"file.close","params":{"args":{"force":true}}}),
@@ -969,15 +973,36 @@ end
         "viu.job.completed",
         json!({"tag":{"owner":job},"rc":0,"body":{}}),
     );
-    assert_eq!(
-        close.try_recv().expect("close answers after completion").0,
-        0
-    );
+    let (rc, body) = close.try_recv().expect("close answers after completion");
+    if refuse {
+        assert_eq!(rc, 10);
+        assert_eq!(body["reason"], "session_save");
+        app.answered("viu.frame.close", json!({}));
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["session_dirty"], true);
+        assert_eq!(state["window_close"], false);
+        return;
+    }
+    assert_eq!(rc, 0);
     std::fs::write(PathBuf::from(root).join("answered"), "ready").unwrap();
     // No timer dispatch or orderly runtime teardown before the parent kills us.
     loop {
         std::thread::park();
     }
+}
+
+#[test]
+fn failed_session_write_refuses_close_success_and_window_exit() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "close_session_child", "--nocapture"])
+            .env("CED_CLOSE_TEST_ROOT", root.path())
+            .env("CED_CLOSE_REFUSE", "1")
+            .status()
+            .unwrap()
+            .success()
+    );
 }
 
 #[test]
