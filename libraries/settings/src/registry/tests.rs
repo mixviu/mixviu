@@ -317,7 +317,7 @@ fn the_counts_match_the_design() {
         ("power", (6, 2)),
         ("input", (23, 0)),
         ("keymaps", (2, 0)),
-        ("apps_default+", (6, 0)),
+        ("apps_default+", (7, 0)),
         ("agent_seat", (3, 0)),
         ("time+", (9, 0)),
         ("system", (4, 4)),
@@ -339,10 +339,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 176);
+    assert_eq!(desktop.len(), 177);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 161);
-    assert_eq!(keys().len(), 215);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 162);
+    assert_eq!(keys().len(), 216);
 }
 
 #[test]
@@ -953,9 +953,25 @@ fn app_domains_report_every_error() {
 fn startup_records_preserve_legacy_entries_and_validate_placement() {
     let path = "apps_startup.place.org.example.Clock.desktop";
     assert_eq!(lookup(path).unwrap().def.owner, Some("apps-startup"));
-    assert!(set(&[("apps_startup.entries", json!(["org.example.Clock.desktop"])), (path, json!({"workspace":4,"placement":"maximized"}))]).is_ok());
-    for bad in [json!({"workspace":0}),json!({"workspace":17}),json!({"workspace":1.5}),json!({"placement":"full"}),json!({"placement":"tiled"}),json!({"slot":"left"}),json!({"output":""}),json!({"typo":true}),json!("maximized")] {
-        assert!(set(&[(path,bad)]).is_err());
+    assert!(
+        set(&[
+            ("apps_startup.entries", json!(["org.example.Clock.desktop"])),
+            (path, json!({"workspace":4,"placement":"maximized"}))
+        ])
+        .is_ok()
+    );
+    for bad in [
+        json!({"workspace":0}),
+        json!({"workspace":17}),
+        json!({"workspace":1.5}),
+        json!({"placement":"full"}),
+        json!({"placement":"tiled"}),
+        json!({"slot":"left"}),
+        json!({"output":""}),
+        json!({"typo":true}),
+        json!("maximized"),
+    ] {
+        assert!(set(&[(path, bad)]).is_err());
     }
     assert!(lookup("apps_startup.place.invalid").is_err());
 }

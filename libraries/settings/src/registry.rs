@@ -527,7 +527,15 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
         "<tablet>" | "<app>" | "<name>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
-        "<desktop_id>" => value.len() <= 255 && kind::check(&Kind::Str(Grammar::DesktopId, 255), "desktop_id", &Value::String(value.into())).is_ok(),
+        "<desktop_id>" => {
+            value.len() <= 255
+                && kind::check(
+                    &Kind::Str(Grammar::DesktopId, 255),
+                    "desktop_id",
+                    &Value::String(value.into()),
+                )
+                .is_ok()
+        }
         "<token>" => tunable(&format!("style.{value}")).is_some(),
         "<role>" => tunable(&format!("chrome.{value}")).is_some(),
         _ => false,
