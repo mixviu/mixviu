@@ -301,10 +301,12 @@ pub fn fit_text(mut shape: Shape, face: &Face) -> Result<Shape, String> {
         b.shape_until_scroll(false);
     }
     let mut height = bottom - top;
-    let mut width = right - left;
+    let width = right - left;
     for run in buffer.layout_runs() {
         height = height.max(run.line_top + run.line_height);
-        width = width.max(run.line_w);
+        if run.line_w > width + 0.01 {
+            return Err("text box is too narrow for a glyph; widen it".into());
+        }
     }
     shape.points = vec![super::document::Point { x: left, y: top }, super::document::Point { x: left + width.ceil(), y: top + height.ceil() }];
     shape.validate()?;
