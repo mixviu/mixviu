@@ -44,6 +44,7 @@ pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
 #[path = "app_host_publication_audit.rs"]
 mod publication_audit;
 struct Host {
+    clear_context: Option<egui::Context>,
     #[cfg(feature = "test-support")]
     publication_audit: Option<publication_audit::Audit>,
     initial_fullscreen: bool,
@@ -773,6 +774,17 @@ impl Host {
     }
 }
 impl eframe::App for Host {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let surface = self
+            .clear_context
+            .as_ref()
+            .filter(|_| self.framed)
+            .map_or(visuals.panel_fill, |ctx| {
+                crate::appearance::root_surface(ctx, visuals)
+            });
+        crate::appearance::clear_color(surface, self.framed)
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         // Request after the surface exists: restored geometry can override the
         // initial viewport builder on Wayland.
@@ -1991,7 +2003,7 @@ impl Host {
                 ui.painter().rect_filled(
                     ui.max_rect(),
                     0.0,
-                    crate::appearance::colour(ui.ctx(), "dock").unwrap_or(ui.visuals().panel_fill),
+                    crate::appearance::root_surface(ui.ctx(), ui.visuals()),
                 );
                 let settings = self.window_settings(&self.model);
                 if let Some(title) = self.model["window_title"].as_str() {
@@ -2562,6 +2574,7 @@ fn create_with_theme(
     let mut design_validation = crate::design_validation::Validation::default();
     design_validation.observe(&file_theme);
     Host {
+        clear_context: None,
         initial_fullscreen: bundle.manifest.fullscreen,
         widget_command: format!("{}.widgets", bundle.manifest.app()),
         widget_requests: Vec::new(),
@@ -3035,6 +3048,9 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             }
             let wake = owner_wake(cc.egui_ctx.clone());
             let mut host = create(bundle, wake.clone());
+            host.clear_context = Some(cc.egui_ctx.clone());
+            crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
+                .map_err(std::io::Error::other)?;
             host.bus.stats_surface(String::new(), cc.egui_ctx.clone());
             use raw_window_handle::HasDisplayHandle;
             // SAFETY: eframe keeps its display alive until after Host drops,
