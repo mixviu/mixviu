@@ -894,7 +894,7 @@ mod retained_tests {
         let dir=tempfile::tempdir().unwrap();
         let path=dir.path().join("a.svg");
         std::fs::write(&path,"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>").unwrap();
-        assert_eq!(crate::thumbnail::decode(&path).unwrap().size,[16,16]);
+        assert_eq!(crate::thumbnail::decode(&path).unwrap().size,[512,512]);
         let store=crate::raster::Rasters::default();
         let loaded=store.load(&path).unwrap();
         let mut images=Images::surface();images.set_rasters(Some(store));

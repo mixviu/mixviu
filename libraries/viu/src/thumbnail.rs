@@ -22,7 +22,7 @@ pub fn decode(path: &Path) -> Option<egui::ColorImage> {
     if path.extension().is_some_and(|e|e.eq_ignore_ascii_case("svg")) {
         let bytes=crate::raster_decode::read_bounded(path).ok()?;
         let svg=crate::svg_image::Svg::parse(&bytes).ok()?;
-        let scale=(512.0/svg.size[0] as f32).min(512.0/svg.size[1] as f32).min(1.0);
+        let scale=(512.0/svg.size[0] as f32).min(512.0/svg.size[1] as f32);
         let size=[(svg.size[0] as f32*scale).ceil() as u32,(svg.size[1] as f32*scale).ceil() as u32];
         let rgba=svg.render(size).ok()?;
         return Some(egui::ColorImage::from_rgba_unmultiplied([size[0] as usize,size[1] as usize],rgba.as_raw()));
