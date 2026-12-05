@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Run shipped behaviour functions with a controlled clock and RPC/task spies.
 -- No sleeps: this also runs within the app-test five-second budget.
-$root = realpath(dirname(realpath($0)) .. "/../..")
+$root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/toast/behaviour.mix")
 $code = "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
 $code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
