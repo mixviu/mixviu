@@ -19,7 +19,7 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
         wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer::Top,
         0xff213243,
     );
-    let mut first = Pattern::named(connect(&mut process), "flags-first", false);
+    let mut first = Pattern::sized(connect(&mut process), "flags-first", (1000, 600), false);
     first.wait_callback(0);
     bus.ready();
     let control = process.control.as_ref().unwrap();
@@ -30,7 +30,7 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     let first_row = bus.window_for("flags-first", &mut [&mut first]);
     bus.call("comp.window.focus", target(&first_row));
     bus.call("comp.window.expect", json!({"app_id":"flags-above", "band":"above", "all_workspaces":true, "skip_tasks":true, "restore":false, "no_focus_on_map":true, "placement":"maximized"}));
-    let mut above = Pattern::named(connect(&mut process), "flags-above", false);
+    let mut above = Pattern::sized(connect(&mut process), "flags-above", (1000, 600), false);
     above.wait_callback(0);
     let row = bus.window_for("flags-above", &mut [&mut first, &mut above]);
     for (flag, expected) in [
