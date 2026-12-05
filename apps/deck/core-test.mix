@@ -51,11 +51,16 @@ for $literal in ["=/opt/example/bin/mixd", "= $model.secret", "=", '= ${model.se
   assert_eq($checked.slides[0].scene.b.text,$literal)
   assert_eq($checked.slides[0].scene.b.spans[1].text,$literal)
   $generated=$c.scene_source($checked.slides[0])
+  assert_eq($c.scene_source($checked.slides[0]),$generated)
+  assert_eq($checked.slides[0].scene.b.text,$literal)
   $nodes=json_parse(before(after($generated,"```mix\n"),"\n```"))
-  assert_eq($nodes.b.text,"= '"..replace(replace($literal,"\\","\\\\"),"'","\\'").."'")
+  -- Evaluation and paint round-trip: spans::tests::deck_generated_constants_and_spans_preserve_literal_text.
+  assert(starts_with($nodes.b.text,"= '"))
   assert_eq($nodes.b.spans[1].text,$literal)
 end
 -- Bindable styling and actions still cannot enter through nested span data.
+$bad=$deck;$bad.slides[0].scene.b={widget:"image",text:"= $model.secret"}
+refused(fn()=$c.check_deck($bad),"DECK_SCENE","scene.b.text")
 $bad=$deck;$bad.slides[0].scene.b.spans=[{text:"literal",color:"= $model.secret"}]
 refused(fn()=$c.check_deck($bad),"DECK_SCENE","spans[0].color")
 $bad=$deck;$bad.slides[0].scene.b.spans=[{text:"literal",on_click:"surprise"}]
