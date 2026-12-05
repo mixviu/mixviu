@@ -13,11 +13,16 @@ fn capture_immediately_after_theme_change_uses_the_next_painted_revision() {
         "---\nscene: 1\nname: capture\ncitizen: test\n---\n```mix\n{root:{widget:\"text\",text:\"= $model.label\"}}\n```\n",
         host.model.clone(),
     ).unwrap();
-    let theme = |scheme| toolkit::Theme::for_context(design::DesignContext {
-        scheme, mode:design::Mode::Light, ..Default::default()
-    });
+    let theme = |scheme| {
+        toolkit::Theme::for_context(design::DesignContext {
+            scheme,
+            mode: design::Mode::Light,
+            ..Default::default()
+        })
+    };
     crate::appearance::install_theme(&ctx, &theme(design::Scheme::Ocean)).unwrap();
-    ctx.run_ui(Default::default(), |ui| host.frame(ui)).drop_without_applying_deltas();
+    ctx.run_ui(Default::default(), |ui| host.frame(ui))
+        .drop_without_applying_deltas();
     let previous_revision = host.view.revision;
 
     host.model["label"] = "Crimson".into();
@@ -27,23 +32,43 @@ fn capture_immediately_after_theme_change_uses_the_next_painted_revision() {
     // No draw or elapsed-time wait between selection and capture admission.
     host.capture.request(&ctx, Some("crimson.png")).unwrap();
     let before_paint = ctx.run_ui(Default::default(), |_| {});
-    assert!(before_paint.viewport_output.values().all(|v| v.commands.iter().all(|c| !matches!(c, egui::ViewportCommand::Screenshot(_)))));
+    assert!(before_paint.viewport_output.values().all(|v| {
+        v.commands
+            .iter()
+            .all(|c| !matches!(c, egui::ViewportCommand::Screenshot(_)))
+    }));
     before_paint.drop_without_applying_deltas();
     assert!(host.capture.poll(&ctx).is_none());
     let painted = ctx.run_ui(Default::default(), |ui| host.frame(ui));
-    let callbacks = painted.viewport_output.values().flat_map(|v| &v.commands).filter_map(|c| {
-        if let egui::ViewportCommand::Screenshot(callback) = c { Some(callback.clone()) } else { None }
-    }).collect::<Vec<_>>();
+    let callbacks = painted
+        .viewport_output
+        .values()
+        .flat_map(|v| &v.commands)
+        .filter_map(|c| {
+            if let egui::ViewportCommand::Screenshot(callback) = c {
+                Some(callback.clone())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
     assert_eq!(callbacks.len(), 1);
     // Model the renderer callback with the colour role from this painted pass.
     // The test above fails if readback is issued against the old surface.
     let colour = ctx.global_style().visuals.panel_fill;
     assert_eq!(colour, toolkit::style::visuals(&crimson).panel_fill);
-    callbacks[0].clone().complete(Arc::new(egui::ColorImage::filled([1, 1], colour)));
+    callbacks[0]
+        .clone()
+        .complete(Arc::new(egui::ColorImage::filled([1, 1], colour)));
     let receipt = host.capture.poll(&ctx).unwrap().1.unwrap();
     assert_eq!(receipt["painted"]["theme"]["scheme"], "crimson");
     assert!(receipt["painted"]["scene_revision"].as_u64().unwrap() > previous_revision);
-    assert_eq!(crate::image_view::decode_surface(&dir.path().join("crimson.png")).unwrap().pixels[0], colour);
+    assert_eq!(
+        crate::image_view::decode_surface(&dir.path().join("crimson.png"))
+            .unwrap()
+            .pixels[0],
+        colour
+    );
     painted.drop_without_applying_deltas();
 }
 
