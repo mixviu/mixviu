@@ -136,6 +136,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mask_change_same_stroke_releases_old_uris_and_textures() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut chrome = crate::chrome::Chrome::for_theme(&Theme::embedded());
+        let mut counts = Vec::new();
+        for step in 0..4 {
+            chrome.style.icon_mask.0 = [255, 255, 255, 255 - step];
+            crate::chrome::install(&ctx, &chrome);
+            install(&ctx, DEFAULT_STROKE);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let image = image_of(ui.ctx(), Icon::Bell, 20.0, Color32::WHITE);
+                assert!(image.load_for_size(ui.ctx(), Vec2::splat(20.0)).is_ok());
+            });
+            output.textures_delta.clear();
+            counts.push(ctx.tex_manager().read().num_allocated());
+            assert_eq!(ctx.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(egui::Id::unique("toolkit.icon-uris"))).unwrap().len(), 1);
+        }
+        assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+    }
+
+    #[test]
     fn every_icon_is_an_unmodified_lucide_stroke_svg() {
         for icon in Icon::ALL {
             let svg = icon.svg();

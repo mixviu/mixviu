@@ -503,6 +503,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn theme_switch_same_stroke_resolves_new_file_in_shared_cache() {
+        let root = tempfile::tempdir().unwrap();
+        for (theme, colour) in [("First", "red"), ("Second", "blue")] {
+            let path = root.path().join(format!("icons/{theme}/scalable/apps/example.svg"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="{colour}"/></svg>"#)).unwrap();
+        }
+        let tree = scene::resolve(&scene::parse("---\nscene: 1\nname: theme\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"example\", w: 20, h: 20}\n```\n").unwrap()).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let cache = Mutex::new(AssetCache::default());
+        let mut ids = Vec::new();
+        for theme in ["First", "Second", "Second"] {
+            let resolver = crate::freedesktop::Resolver::new(crate::freedesktop::Lookup::in_data_dirs(theme, [root.path().into()]));
+            let images = prepare_with(&tree, &lists, &cache, 1.5, |source, size, app| resolver.resolve(source, size, app));
+            let Asset::Svg(svg) = &images[&key("root", None)] else { panic!("SVG") };
+            assert!(String::from_utf8_lossy(&svg.bytes).contains(if theme == "First" { "red" } else { "blue" }));
+            ids.push(svg.id);
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[1], ids[2]);
+    }
+
+    #[test]
     fn golden_embedded_sources_match_other_consumers() {
         for name in ["bell", "volume-2", "globe", "x"] {
             let icon = viu::icons::Icon::from_name(name).unwrap();

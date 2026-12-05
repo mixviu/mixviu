@@ -750,6 +750,31 @@ fn text_in_row(rt: &UiRuntime<SceneUi>, list: &str, item: &str, id: &str) -> egu
 }
 
 #[test]
+fn theme_switch_same_stroke_refreshes_all_open_scenes() {
+    // A theme selection changes the winning file without changing scene content.
+    // Use a local link instead of mutating process-wide XDG settings in tests.
+    let root = tempfile::tempdir().unwrap();
+    let selected = root.path().join("selected.svg");
+    let first = root.path().join("first.svg");
+    let second = root.path().join("second.svg");
+    for (path, colour) in [(&first, "red"), (&second, "blue")] {
+        std::fs::write(path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="{colour}"/></svg>"#)).unwrap();
+    }
+    std::os::unix::fs::symlink(&first, &selected).unwrap();
+    let source = format!("---\nscene: 1\nname: theme\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: {}, w: 20, h: 20}}\n```\n", serde_json::to_string(&selected).unwrap());
+    let mut scenes: Vec<_> = (0..2).map(|_| SceneUi::new(content(&source, None, true))).collect();
+    let look = crate::appearance::fixture("light", 1.0);
+    for scene in &mut scenes { scene.apply_appearance(look.clone()); }
+    std::fs::remove_file(&selected).unwrap();
+    std::os::unix::fs::symlink(&second, &selected).unwrap();
+    for scene in &mut scenes {
+        scene.apply_appearance(look.clone());
+        let crate::images::Asset::Svg(svg) = &scene.images[&crate::images::key("root", None)] else { panic!("SVG") };
+        assert!(String::from_utf8_lossy(&svg.bytes).contains("blue"));
+    }
+}
+
+#[test]
 fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
     let mut ui = SceneUi::new(content(
         "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
