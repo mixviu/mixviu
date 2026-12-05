@@ -472,8 +472,11 @@ impl WireTrait for TestHost {
         Point::from((0.0, 0.0))
     }
     fn place_window(&mut self, window: Window, geometry: Rectangle<i32, Logical>) {
-        let geometry = window.user_data().get::<world::comp::expected::InitialArea>()
-            .and_then(|m| m.0.lock().unwrap().take()).unwrap_or(geometry);
+        let geometry = window
+            .user_data()
+            .get::<world::comp::expected::InitialArea>()
+            .and_then(|m| m.0.lock().unwrap().take())
+            .unwrap_or(geometry);
         self.enqueue_lifecycle(WindowLifecycleEvent::InitialMap(window.clone()));
         self.to_place.push((window, geometry));
     }

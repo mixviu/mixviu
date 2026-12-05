@@ -928,23 +928,82 @@ pub fn parse_window_command(
             Ok(WindowCommand::Op(WindowOp::DisplayBlank { on }))
         }
         "comp.window.expect" => {
-            let o = args_object(args, &empty, &["pid", "app_id", "workspace", "placement", "slot", "output", "ttl_ms"])?;
+            let o = args_object(
+                args,
+                &empty,
+                &[
+                    "pid",
+                    "app_id",
+                    "workspace",
+                    "placement",
+                    "slot",
+                    "output",
+                    "ttl_ms",
+                ],
+            )?;
             let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
-            let pid = o.get("pid").map(|v| v.as_u64().filter(|n| (1..=u32::MAX as u64).contains(n)).map(|n| n as u32).ok_or_else(|| bad("pid"))).transpose()?;
-            let app_id = o.get("app_id").map(|v| v.as_str().filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_owned).ok_or_else(|| bad("app_id"))).transpose()?;
-            if pid.is_none() && app_id.is_none() { return Err(bad("app_id")); }
-            let workspace = o.get("workspace").map(|v| v.as_u64().filter(|n| (1..=WORKSPACE_COUNT_MAX as u64).contains(n)).map(|n| n as u32).ok_or_else(|| bad("workspace"))).transpose()?;
-            let ttl_ms = o.get("ttl_ms").map_or(Some(15000), Value::as_u64).filter(|n| (1000..=60000).contains(n)).ok_or_else(|| bad("ttl_ms"))?;
+            let pid = o
+                .get("pid")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| (1..=u32::MAX as u64).contains(n))
+                        .map(|n| n as u32)
+                        .ok_or_else(|| bad("pid"))
+                })
+                .transpose()?;
+            let app_id = o
+                .get("app_id")
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 256)
+                        .map(str::to_owned)
+                        .ok_or_else(|| bad("app_id"))
+                })
+                .transpose()?;
+            if pid.is_none() && app_id.is_none() {
+                return Err(bad("app_id"));
+            }
+            let workspace = o
+                .get("workspace")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| (1..=WORKSPACE_COUNT_MAX as u64).contains(n))
+                        .map(|n| n as u32)
+                        .ok_or_else(|| bad("workspace"))
+                })
+                .transpose()?;
+            let ttl_ms = o
+                .get("ttl_ms")
+                .map_or(Some(15000), Value::as_u64)
+                .filter(|n| (1000..=60000).contains(n))
+                .ok_or_else(|| bad("ttl_ms"))?;
             let placement = if o.contains_key("placement") {
                 let mut p = json!({"id": 1, "generation": 1});
-                for key in ["placement", "slot", "output"] { if let Some(v) = o.get(key) { p[key] = v.clone(); } }
-                let WindowOp::PlaceAs { placement, .. } = parse_window_op("comp.window.place_as", &p)? else { unreachable!() };
+                for key in ["placement", "slot", "output"] {
+                    if let Some(v) = o.get(key) {
+                        p[key] = v.clone();
+                    }
+                }
+                let WindowCommand::Op(WindowOp::PlaceAs { placement, .. }) =
+                    parse_window_command("comp.window.place_as", &p)?
+                else {
+                    unreachable!()
+                };
                 Some(placement)
             } else {
-                if o.contains_key("slot") { return Err(bad("slot")); }
+                if o.contains_key("slot") {
+                    return Err(bad("slot"));
+                }
                 None
             };
-            Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement { pid, app_id, workspace, placement, output: output_arg(o)?, ttl_ms })))
+            Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
+                pid,
+                app_id,
+                workspace,
+                placement,
+                output: output_arg(o)?,
+                ttl_ms,
+            })))
         }
         "comp.window.place_as" => {
             let object = args_object(
