@@ -1082,3 +1082,5 @@ settings-appearance-accent-yellow = Yellow
 settings-appearance-accent-green = Green
 settings-appearance-accent-warm-grey = Warm grey
 settings-appearance-accent-auto = Automatic
+
+startup-restore = Restore saved window positions
