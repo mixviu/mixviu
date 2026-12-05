@@ -106,11 +106,12 @@ notification_created()
 check($state.flash.id == 3 and len($timers) == $timer_count + 1, "ordinary notice still flashes")
 print("toast guard: OK")
 '
--- source() runs in this test host, so the app pool needs no child process.
+-- require() runs in this test host, so the app pool needs no child process
+-- (and, unlike source(), keeps the lint undefined-name analysis on).
 $tmp = env("TMPDIR", "/tmp") .. "/toast-guard-" .. uuid() .. ".mix"
 try
   write_file($tmp, $setup .. $code .. $checks)
-  source($tmp)
+  require($tmp)
 finally
   remove($tmp)
 end

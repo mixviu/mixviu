@@ -18,16 +18,19 @@ fn text($value,$where)
   if type($value)!="string" or len($value)==0 or len($value)>128 then fault("DECK_TYPE",$where,"expected 1..128 characters") end
   return $value
 end
-fn scene_data($value,$where)
-  if type($value)=="string" and starts_with($value,"=") then fault("DECK_SCENE",$where,"bindings are not deck data") end
+fn scene_data($value,$where,$context="")
+  if type($value)=="string" and starts_with($value,"=") and $context!="literal" then fault("DECK_SCENE",$where,"bindings are not deck data") end
   if type($value)=="map" then
     for $key in keys($value)
       if starts_with($key,"on_") then fault("DECK_SCENE",$where.."."..$key,"actions are not deck data") end
-      scene_data($value[$key],$where.."."..$key)
+      $next=""
+      if $key=="text" and ($value.widget=="text" or $context=="span") then $next="literal" end
+      if $key=="spans" and $value.widget=="text" then $next="spans" end
+      scene_data($value[$key],$where.."."..$key,$next)
     end
   elif type($value)=="list" then
     $i=0
-    for $item in $value scene_data($item,$where.."["..to_string($i).."]");$i=$i+1 end
+    for $item in $value scene_data($item,$where.."["..to_string($i).."]",$context=="spans" ? "span" : "");$i=$i+1 end
   end
 end
 fn timing($raw,$where,$steps)
@@ -74,7 +77,7 @@ fn check_deck($deck)
       -- Data cannot smuggle executable bindings or input into a presentation.
       for $key in keys($s.scene[$node])
         $v=$s.scene[$node][$key]
-        if starts_with($key,"on_") or (type($v)=="string" and starts_with($v,"=")) then fault("DECK_SCENE",$w..".scene."..$node.."."..$key,"bindings and actions are not deck data") end
+        if starts_with($key,"on_") or ($key!="text" and type($v)=="string" and starts_with($v,"=")) then fault("DECK_SCENE",$w..".scene."..$node.."."..$key,"bindings and actions are not deck data") end
       end
       if contains(keys($build),$node) then $build[$node]=timing($build[$node],$w..".build."..$node,$steps) end
     end
@@ -104,6 +107,12 @@ fn scene_source($slide)
       $nodes[$key].motion_profile=if $slide.kind=="sting" then "legacy-sting" else "current" end
     end
     if $nodes[$key].widget=="text" then
+      -- Top-level text is a bindable scene port; quote literal leading '='
+      -- as a constant expression. Nested span text is already literal data.
+      if type($nodes[$key].text)=="string" and starts_with($nodes[$key].text,"=") then
+        $literal=replace(replace($nodes[$key].text,"\\","\\\\"),"'","\\'")
+        $nodes[$key].text="= '"..$literal.."'"
+      end
       $nodes[$key].font=if $nodes[$key].mono==true then "Noto Sans Mono" else "Liberation Sans" end
       $nodes[$key].mono_font="Noto Sans Mono"
     end
