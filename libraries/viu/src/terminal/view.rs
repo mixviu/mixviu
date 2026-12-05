@@ -1450,7 +1450,15 @@ impl Views {
                 },
             )
         });
-        let body = crate::editor::native_palette(ui, widget);
+        let mut body = crate::editor::native_palette(ui, widget);
+        // A terminal is a page, not an input field: it sits on the canvas
+        // role, as each scheme's own terminal palette does (Adwaita dark
+        // field is a raised mid grey; canvas matches its #1d1d20).
+        if widget.properties["light"] != true
+            && let Some(canvas) = crate::appearance::colour(ui.ctx(), "canvas")
+        {
+            body.background = canvas;
+        }
         terminal.set_default_colours(
             [body.text.r(), body.text.g(), body.text.b()],
             [
