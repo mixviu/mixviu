@@ -994,7 +994,7 @@
       "output_generation?": "u64; requires named output"
     },
     "reply": "{path,width,height,scale,output,source,window?:{id,generation}}; max bounds are logical; image dimensions are physical with the real output scale",
-    "refusals": "existing target errors; max adds not_visible for minimised/hidden windows and busy with retry_after_ms; no file or queued capture on refusal",
+    "refusals": "existing target errors; max adds not_visible for minimised/hidden windows and busy with retry_after_ms; identity and visibility are checked again when the frame is rendered, after admission; no file or queued capture on refusal",
     "limits": "max only: one capture in flight globally, minimum 250 ms per (id,generation); admission unchanged",
     "source": "engines/viud/crates/comp-model/src/capture.rs"
   },
