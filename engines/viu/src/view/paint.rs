@@ -71,7 +71,9 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     // Status ink keeps the dictionary hue, moving towards panel ink only
     // as far as needed to remain readable on every furniture surface.
     let status = |name: &str, fallback: Color32| {
-        let source = if name == "success" {
+        let source = if name == "accent" {
+            None // The primary pair supplies accent ink, as well as selection.
+        } else if name == "success" {
             theme
                 .dictionary()
                 .colours
