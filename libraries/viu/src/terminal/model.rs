@@ -2222,6 +2222,28 @@ mod tests {
     }
 
     #[test]
+    fn contrast_floor_preserves_private_use_colours() {
+        // Powerline joins use the neighbouring segment's background as ink.
+        // Include both ends of every PUA range, including supplementary chars.
+        for glyph in [
+            '\u{e000}', '\u{e0b0}', '\u{f8ff}', '\u{f0000}', '\u{ffffd}', '\u{100000}',
+            '\u{10fffd}',
+        ] {
+            let input = format!("\x1b[48;2;40;40;40m \x1b[38;2;40;40;40;48;2;60;56;54m{glyph}A");
+            let terminal = Terminal::from_test_vt(8, 2, input.as_bytes());
+            let snapshot = terminal.grid_snapshot();
+            let separator = &snapshot.screen.cells[1];
+            assert_eq!(separator.c, glyph);
+            assert_eq!(separator.bg, [60, 56, 54]);
+            assert_eq!(separator.fg, snapshot.screen.cells[0].bg, "PUA {glyph:?}");
+            let text = &snapshot.screen.cells[2];
+            assert_eq!(text.c, 'A');
+            assert_ne!(text.fg, [40, 40, 40]);
+            assert!(contrast(text.fg, text.bg) >= MIN_TEXT_CONTRAST);
+        }
+    }
+
+    #[test]
     fn contrast_floor_preserves_equal_foreground_and_background() {
         let terminal = Terminal::from_test_vt(8, 2, b"\x1b[38;2;51;51;51;48;2;51;51;51mA");
         let snapshot = terminal.grid_snapshot();
