@@ -780,7 +780,10 @@ impl eframe::App for Host {
         request_initial_fullscreen(ctx, &mut self.initial_fullscreen);
         if self.framed
             && self.ready
-            && !self.bus.close_requested.load(std::sync::atomic::Ordering::Acquire)
+            && !self
+                .bus
+                .close_requested
+                .load(std::sync::atomic::Ordering::Acquire)
             && self.model["window_close"] != true
             && ctx.input(|i| i.viewport().close_requested())
         {
