@@ -65,7 +65,7 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
                     time: Some(t),
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(560., 500.),
+                        egui::vec2(520., 420.),
                     )),
                     ..Default::default()
                 },
@@ -83,5 +83,9 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
                 "missing {id} in tile {index}"
             );
         }
+        assert!(view.geometry["list.1"].top() >= view.geometry["list.0"].bottom());
+        let error = view.geometry["error"];
+        assert!(error.is_positive() && error.right() <= 520. && error.bottom() <= 420.);
+        assert!(error.left() >= view.geometry["list.0"].right());
     }
 }
