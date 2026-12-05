@@ -908,7 +908,11 @@ mod panel_mode_tests {
                 }
                 // One surface for furniture and app pages.
                 let page = crate::appearance::page(&theme, false);
-                assert_eq!(bg, colour(page.base.surface), "panel = page {scheme:?} {mode:?}");
+                assert_eq!(
+                    bg,
+                    colour(page.base.surface),
+                    "panel = page {scheme:?} {mode:?}"
+                );
                 for node in doc.nodes.values() {
                     if let Some(role) = node.ports.get("color").and_then(|v| v.as_str()) {
                         assert!(
