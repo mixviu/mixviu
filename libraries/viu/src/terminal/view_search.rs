@@ -16,7 +16,10 @@ pub(super) fn colors(ctx: &egui::Context) -> SearchColors {
     let opaque = |c: egui::Color32| egui::Color32::from_rgb(c.r(), c.g(), c.b());
     let background = opaque(palette.menu_highlight);
     SearchColors {
-        foreground: rgb(toolkit::style::readable_on(background, opaque(palette.menu_highlight_text))),
+        foreground: rgb(toolkit::style::readable_on(
+            background,
+            opaque(palette.menu_highlight_text),
+        )),
         background: rgb(background),
     }
 }
