@@ -135,9 +135,18 @@ mod tests {
     fn linux_key_names_and_raw_codes() {
         for &(name, code) in KEY_NAMES {
             assert!(code <= KEY_MAX);
-            assert_eq!(key_code(&format!("KEY_{}", name.to_ascii_uppercase())), Ok(code));
+            assert_eq!(
+                key_code(&format!("KEY_{}", name.to_ascii_uppercase())),
+                Ok(code)
+            );
         }
-        for (name, code) in [("f24", 194), ("volumeup", 115), ("playpause", 164), ("yen", 124), ("brightnessup", 225)] {
+        for (name, code) in [
+            ("f24", 194),
+            ("volumeup", 115),
+            ("playpause", 164),
+            ("yen", 124),
+            ("brightnessup", 225),
+        ] {
             assert_eq!(key_code(name), Ok(code));
         }
         for (name, code) in [
