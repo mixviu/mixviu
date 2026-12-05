@@ -1149,7 +1149,7 @@ impl Raster {
                         crate::terminal::config::Cursor::Underline
                         | crate::terminal::config::Cursor::Bar => {
                             rgba[offset..offset + 4]
-                                .copy_from_slice(&destination_pixel([220, 220, 220]));
+                                .copy_from_slice(&destination_pixel(screen.cursor_colour));
                         }
                     }
                 }
@@ -1299,7 +1299,7 @@ impl Raster {
                         }
                         crate::terminal::config::Cursor::Underline
                         | crate::terminal::config::Cursor::Bar => {
-                            rgba[offset..offset + 4].copy_from_slice(&[220, 220, 220, 255]);
+                            rgba[offset..offset + 4].copy_from_slice(&[screen.cursor_colour[0], screen.cursor_colour[1], screen.cursor_colour[2], 255]);
                         }
                     }
                 }
@@ -2169,6 +2169,7 @@ mod tests {
 
     pub(super) fn screen(cols: usize, rows: usize, fill: char) -> Screen {
         Screen {
+            cursor_colour: [220; 3],
             clusters: Default::default(),
             cols,
             rows,

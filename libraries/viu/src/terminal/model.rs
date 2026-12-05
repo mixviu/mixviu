@@ -665,6 +665,7 @@ pub struct Cell {
     pub bold: bool,
 }
 pub struct Screen {
+    pub cursor_colour: [u8; 3],
     pub clusters: Clusters,
     pub cols: usize,
     pub rows: usize,
@@ -703,7 +704,7 @@ pub struct Terminal {
     grid: Grid,
     /// Updated only by consuming captures, under the grid lock.
     captured_offset: Mutex<usize>,
-    default_colours: Mutex<Option<([u8; 3], [u8; 3])>>,
+    default_colours: Mutex<Option<([u8; 3], [u8; 3], Option<[[u8; 3]; 16]>)>>,
     captured_colours: Mutex<Option<([u8; 3], [u8; 3])>>,
     damage: Mutex<Receiver<()>>,
     captured_cursor: Mutex<Option<((usize, usize), bool)>>,
@@ -1160,7 +1161,14 @@ impl Terminal {
     }
     /// Render defaults follow the embedding widget; SGR/OSC colours retain precedence.
     pub(crate) fn set_default_colours(&self, foreground: [u8; 3], background: [u8; 3]) {
-        *self.default_colours.lock().unwrap() = Some((foreground, background));
+        *self.default_colours.lock().unwrap() = Some((foreground, background, None));
+    }
+    pub(crate) fn set_text_palette(&self, body: &editor::Palette) {
+        *self.default_colours.lock().unwrap() = Some((
+            [body.text.r(), body.text.g(), body.text.b()],
+            [body.background.r(), body.background.g(), body.background.b()],
+            Some(body.ansi),
+        ));
     }
     pub fn screen(&self, consume: bool) -> Screen {
         self.capture(consume, None)
@@ -1327,7 +1335,7 @@ impl Terminal {
             .zip(search_colors);
         let defaults = *self.default_colours.lock().unwrap();
         let mut palette = List::from(&Colors::default());
-        if let Some((foreground, background)) = defaults {
+        if let Some((foreground, background, ansi)) = defaults {
             use rio_vt::config::colors::NamedColor;
             let rgba = |rgb: [u8; 3]| {
                 [
@@ -1355,6 +1363,11 @@ impl Terminal {
                 1.0,
             ];
             palette[NamedColor::Background] = rgba(background);
+            if let Some(ansi) = ansi {
+                for (index, rgb) in ansi.into_iter().enumerate() {
+                    palette[index] = rgba(rgb);
+                }
+            }
         }
         let colour = |c: AnsiColor| -> [u8; 3] {
             let index = match c {
@@ -1383,12 +1396,22 @@ impl Terminal {
                 for x in 0..cols {
                     let square = &row[Column(x)];
                     let style = term.grid.style_of(square);
-                    let mut fg = colour(style.fg);
-                    let mut bg = colour(style.bg);
+                    // Bold maps only unset default ANSI slots to their bright
+                    // partners. RGB, cube/ramp and OSC overrides are exact.
                     let bold = style.flags.contains(StyleFlags::BOLD);
-                    if bold {
-                        fg = fg.map(|v| v.saturating_add(40));
-                    }
+                    let fg_source = if bold {
+                        let index = match style.fg {
+                            AnsiColor::Named(n) => Some(n as usize),
+                            AnsiColor::Indexed(n) => Some(n as usize),
+                            AnsiColor::Spec(_) => None,
+                        };
+                        match index {
+                            Some(i) if i < 8 && term.colors()[i].is_none() && term.colors()[i + 8].is_none() => AnsiColor::Indexed((i + 8) as u8),
+                            _ => style.fg,
+                        }
+                    } else { style.fg };
+                    let mut fg = colour(fg_source);
+                    let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
                     }
@@ -1548,6 +1571,7 @@ impl Terminal {
             .unwrap_or_else(Instant::now);
         Ok((
             Screen {
+                cursor_colour: colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor)),
                 clusters: clusters.snapshot.clone(),
                 cols,
                 rows,

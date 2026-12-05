@@ -47,6 +47,7 @@ const CURRENT_LINE_MIX: f32 = 0.35;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
+    pub ansi: [[u8; 3]; 16],
     pub background: Color32,
     pub text: Color32,
     pub gutter_text: Color32,
@@ -71,6 +72,9 @@ struct Roles {
     dim: Color32,
     accent: Color32,
     accent_hover: Color32,
+    blue: Color32,
+    cyan: Color32,
+    magenta: Color32,
     success: Color32,
     warning: Color32,
     danger: Color32,
@@ -84,6 +88,11 @@ impl Palette {
     /// The editor colours of `theme`.
     pub fn from_theme(theme: &(impl Theme + ?Sized)) -> Self {
         let get = |role| theme.editor_colour(role);
+        let srgb = |c: Color32| design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())).unwrap();
+        let background = get("palette.background.1");
+        let text = get("palette.foreground.default");
+        let hues = design::roles::text_hues(srgb(background));
+        let colour = |i: usize| { let [r,g,b,_] = hues.normal[i].to_srgba8(); Color32::from_rgb(r,g,b) };
         // The hue schemes read their roles back from egui's visuals, where
         // dim text can equal text; the design's muted foreground then serves.
         let dim = if get("text_dim") == get("text") {
@@ -92,22 +101,25 @@ impl Palette {
             get("text_dim")
         };
         let roles = Roles {
-            text: get("text"),
+            text,
             dim,
             accent: get("accent"),
             accent_hover: get("palette.accent.hover"),
-            success: get("status.success"),
-            warning: get("warning"),
-            danger: get("danger"),
+            success: colour(1),
+            warning: colour(2),
+            danger: colour(0),
+            blue: colour(3),
+            magenta: colour(4),
+            cyan: colour(5),
         };
-        let background = get("field");
         let mut highlight = [get("text"); HL_CLASSES];
         for (slot, class) in highlight.iter_mut().zip(ALL_CLASSES) {
             *slot = legible(class_role(&roles, class), get("text"), background);
         }
         Self {
+            ansi: hues.ansi(srgb(get("hover")), srgb(dim), srgb(get("text_faint")), srgb(get("text"))),
             background,
-            text: get("text"),
+            text,
             gutter_text: legible(get("text_faint"), get("text"), background),
             current_line: background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
             selection: selection(get("selection"), get("accent")),
@@ -138,9 +150,12 @@ fn class_role(r: &Roles, class: HlClass) -> Color32 {
         HlClass::Plain | HlClass::Variable | HlClass::Operator => r.text,
         HlClass::Comment | HlClass::Punctuation | HlClass::Meta => r.dim,
         HlClass::Keyword | HlClass::Heading => r.accent,
-        HlClass::Type | HlClass::Function | HlClass::Link => r.accent_hover,
+        HlClass::Type => r.cyan,
+        HlClass::Function => r.blue,
+        HlClass::Link => r.accent_hover,
         HlClass::String | HlClass::Inserted => r.success,
-        HlClass::Number | HlClass::Constant => r.warning,
+        HlClass::Number => r.warning,
+        HlClass::Constant => r.magenta,
         HlClass::Deleted | HlClass::Invalid => r.danger,
     }
 }
