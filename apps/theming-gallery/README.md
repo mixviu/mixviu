@@ -1,6 +1,6 @@
 # Colour comparison gallery
 
-Open with `viu /path/to/mixviu/apps/theming-gallery`. This is a read-only
+Open with `viu run /path/to/mixviu/apps/theming-gallery`. This is a read-only
 appearance specimen: it writes no settings and changes no defaults.
 
 The scene host has one theme per application, without subtree theme scopes.
