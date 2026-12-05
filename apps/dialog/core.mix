@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn identity($h)
+  $name=$h.from
+  if $name==nil or $name=="" then
+    $name=if type($h.broker_connection)=="string" and $h.broker_connection!="" then "connection:"..$h.broker_connection else $h["viu-request-caller"] end
+  end
+  if $h.broker_origin!="local" or type($name)!="string" or $name=="" then raise("LOCAL_ONLY","Local attested callers required: "..json_encode({origin:$h.broker_origin,from:$name})) end
+  -- Only explicit interactive applications are human. Unknown scripts are
+  -- conservatively agents; callers cannot opt into stealing keyboard focus.
+  return {caller:$name,agent:not contains(["term","launcher","panel"],$name)}
+end
+fn request($kind,$a)
+  if not contains(["message","question"],$kind) then raise("KIND","Expected message or question") end
+  for $k in keys($a)
+    if not contains(["level","title","text","ok","yes","no","cancel","default","timeout"],$k) then raise("ARGUMENT","Unknown dialog argument: "..$k) end
+  end
+  for $k in ["title","text","ok","yes","no","cancel"]
+    $bound=if $k=="text" then 8192 elif $k=="title" then 4096 else 256 end
+    if $a[$k]!=nil and (type($a[$k])!="string" or byte_length($a[$k])>$bound) then raise("ARGUMENT","Invalid "..$k) end
+  end
+  $timeout=$a.timeout ?? 120
+  if type($timeout)!="number" or $timeout<0.01 or $timeout>3600 then raise("TIMEOUT","timeout must be 0.01..3600 seconds") end
+  if not contains(["info","warning","error"],$a.level ?? "info") then raise("LEVEL","Invalid message level") end
+  $default=$a.default ?? if $kind=="message" then "ok" else "yes" end
+  if not contains(if $kind=="message" then ["ok"] else ["yes","no","cancel"] end,$default) then raise("DEFAULT","Invalid default button") end
+  return {kind:$kind,level:$a.level ?? "info",title:$a.title ?? if $kind=="message" then $a.level ?? "info" else "Question" end,text:$a.text ?? "",yes:if $kind=="message" then $a.ok ?? "OK" else $a.yes ?? "Yes" end,no:$a.no ?? "No",cancel:$a.cancel ?? "Cancel",default:$default,timeout:$timeout}
+end
+fn result($button,$status=nil)
+  return {status:$status ?? if $button=="cancel" then "cancel" else "ok" end,button:$button,value:if $button=="yes" or $button=="ok" then true elif $button=="no" then false else nil end}
+end

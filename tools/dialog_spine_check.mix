@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Isolated native discovery probe; run on CBC after building the four engines.
+$n=require("../tests/desktop/nested_host_lib.mix")
+$pb=require("../tests/lib/private_bus.mix")
+$root=dirname(dirname(realpath($0)));$bin=$root.."/target/debug"
+$run=$n.new_run("/tmp/dialog-spine");$bus=nil;$session=nil;$app=nil;$children=[];$ok=false
+fn check($value,$message)
+  if not $value then raise("DIALOG_TEST",$message) end
+end
+fn windows()
+  $r=$n.call("dialog","viu.state",{})
+  if $r.rc!=0 then return [] end
+  return $r.result.model.native_windows ?? []
+end
+fn wait_windows($number)
+  for $i=1 to 100
+    $w=windows()
+    if len($w)==$number then return $w end
+    sleep(0.05)
+  end
+  raise("WINDOWS","Expected "..to_string($number).." windows; evidence "..$run.path)
+end
+fn caller($name,$kind,$opts)
+  $path=$run.path.."/"..$name..".mix";$out=$run.path.."/"..$name..".json"
+  write_file($path,"$d=require("..json_encode($root.."/share/lib/dialog.mix")..")\nprint(json_encode($d.dialog("..json_encode($kind)..",json_parse("..json_encode(json_encode($opts)).."))))\n")
+  $p=spawn([$bin.."/mix",$path],{env:$client,stdout:{file:$out},stderr:{file:$out..".err"},detach:true})
+  push($children,$p)
+  return {pid:$p,out:$out}
+end
+fn answer($c)
+  for $i=1 to 100
+    if is_file($c.out) and trim(read_file($c.out))!="" then return json_parse(trim(read_file($c.out))) end
+    sleep(0.05)
+  end
+  raise("ANSWER","Caller did not return: "..$c.out)
+end
+try
+  run_argv_must(["ln","-s",$bin.."/mixd",$run.path.."/noded"])
+  $bus=$n.private_bus({dir:$run.path.."/broker",name:"dialog-test",noded:$run.path.."/noded"})
+  $session=$n.start({bin:$bin.."/viud",run:$run,config:$root.."/tests/desktop/smoke-settings.json"})
+  check($n.wait_ready($session,40),"compositor ready")
+  $client=$n.client_env($session,merge($pb.client_env($bus),{MIX_COMP_SERVICE:$session.service,HOME:$run.path.."/home",XDG_CONFIG_HOME:$run.path.."/config",XDG_STATE_HOME:$run.path.."/state"}))
+  $app=spawn([$bin.."/viu","run",$root.."/apps/dialog"],{env:$client,stdout:{file:$run.path.."/dialog.log"},stderr:"stdout",detach:true})
+  for $i=1 to 100
+    $r=$n.call("dialog","dialog.actions",{})
+    if $r.rc==0 then break end
+    sleep(0.05)
+  end
+  check($r.rc==0,"dialog citizen ready")
+  for $button in ["yes","no","cancel","escape"]
+    $c=caller($button,"question",{text:"Restart now?",timeout:10})
+    $w=wait_windows(1)[0]
+    $r=$n.call("dialog",if $button=="escape" then "viu.ui.key" else "viu.ui.click" end,if $button=="escape" then {window:$w.key,key:"Escape"} else {window:$w.key,id:$button} end)
+    check($r.rc==0,"native input "..$button)
+    $a=answer($c)
+    check($a.status==if contains(["escape","cancel"],$button) then "cancel" else "ok" end,"status "..$button)
+    check($a.button==if $button=="escape" then "cancel" else $button end,"button correlation")
+    check($a.value==if $button=="yes" then true elif $button=="no" then false else nil end,"value "..$button)
+    wait_windows(0)
+  end
+  $c=caller("timeout","message",{text:"Expires",timeout:0.2})
+  check(answer($c).status=="timeout","requested timeout")
+  wait_windows(0)
+  $one=caller("first","question",{text:"First",timeout:10});$two=caller("second","question",{text:"Second",timeout:10})
+  $w=wait_windows(2)
+  for $d in $w
+    $r=$n.call("dialog","viu.ui.click",{window:$d.key,id:if $d.model.text=="First" then "yes" else "no" end})
+    check($r.rc==0,"concurrent input")
+  end
+  check(answer($one).value==true and answer($two).value==false,"concurrent correlation")
+  wait_windows(0)
+  $ok=true
+finally
+  for $p in $children if process_alive($p) then kill($p,15) end end
+  if $app!=nil and process_alive($app) then kill($app,15) end
+  if $session!=nil then $n.stop($session) end
+  if $bus!=nil then $pb.stop($bus) end
+  $n.finish_run($run,$ok)
+end

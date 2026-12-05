@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! `apps_default.*`, `apps_startup.*` (xdg-export) and `xwayland.*` (viud).
+//! `apps_default.*` (xdg-export), `apps_startup.*` (apps-startup), and X11.
 use super::{Reader, View};
 use crate::registry::CATEGORIES;
 use std::collections::BTreeMap;
@@ -29,6 +29,9 @@ pub struct Applications {
     pub defaults: BTreeMap<String, String>,
     /// Desktop-entry ids started with the session.
     pub startup: Vec<String>,
+    pub restore: bool,
+    /// Per desktop-id launch hints; absent means the normal launch policy.
+    pub startup_place: BTreeMap<String, serde_json::Value>,
 }
 
 impl View for Applications {
@@ -39,6 +42,17 @@ impl View for Applications {
                 .filter_map(|c| Some((c.to_string(), r.opt_text(&format!("apps_default.{c}"))?)))
                 .collect(),
             startup: r.texts("apps_startup.entries"),
+            restore: r.bool("apps_startup.restore"),
+            startup_place: r
+                .values()
+                .keys()
+                .filter_map(|path| {
+                    Some((
+                        path.strip_prefix("apps_startup.place.")?.to_owned(),
+                        r.value(path),
+                    ))
+                })
+                .collect(),
         }
     }
 }

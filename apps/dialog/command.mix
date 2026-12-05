@@ -1,0 +1,17 @@
+#!/usr/local/bin/mix
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$base=dirname(script_path())
+$lib=require(if basename($base)=="bin" then path_join($base,"../share/mixviu/share/lib/dialog.mix") else path_join($base,"../../share/lib/dialog.mix") end)
+$argv=args();$kind=$argv[0];$opts={text:$argv[1] ?? ""};$i=2
+if not contains(["message","question"],$kind) then eprint("dialog message|question TEXT [--yes LABEL --no LABEL --cancel LABEL --timeout SECONDS]");exit(2) end
+while $i<len($argv)
+  $flag=$argv[$i];$value=$argv[$i+1]
+  if not contains(["--yes","--no","--cancel","--ok","--title","--level","--default","--timeout"],$flag) or $value==nil then eprint("Invalid dialog option: "..$flag);exit(2) end
+  $key=substr($flag,2);$opts[$key]=if $key=="timeout" then to_number($value) else $value end
+  $i=$i+2
+end
+$answer=$lib.dialog($kind,$opts)
+print(json_encode($answer))
+if $answer.status=="ok" then exit(if $answer.value==false then 1 else 0 end) end
+exit(if contains(["cancel","closed"],$answer.status) then 1 else 2 end)

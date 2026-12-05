@@ -60,6 +60,14 @@ pub enum StatsTarget {
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
+    SnapshotWindows,
+    RememberedWindows {
+        app_id: Option<String>,
+    },
+    ForgetWindows {
+        app_id: Option<String>,
+    },
+    Expect(ExpectPlacement),
     /// Exit fullscreen on the primary keyboard focus (inputd recovery action).
     ExitFullscreen,
     /// Panel colour-pipeline state; never changes the desktop scene.
@@ -163,6 +171,35 @@ pub enum WindowOp {
         name: String,
         persist: bool,
     },
+}
+
+/// One-shot launch hint, consumed by a new toplevel before its first configure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpectPlacement {
+    /// Unique native app_id for one window; takes precedence over process hints.
+    pub token: Option<String>,
+    pub pid: Option<u32>,
+    pub app_id: Option<String>,
+    pub workspace: Option<u32>,
+    pub placement: Option<PlacementKind>,
+    pub output: Option<String>,
+    pub ttl_ms: u64,
+    pub geometry: Option<RestoreGeometry>,
+    pub skip_tasks: Option<bool>,
+    pub no_focus_on_map: Option<bool>,
+    pub ordinal: Option<u8>,
+    pub band: Option<surfaces::StackBand>,
+    pub all_workspaces: Option<bool>,
+    pub restore: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
 }
 
 /// Where `comp.workspace.switch` / `send_to_workspace` aim: a 1-based
@@ -914,6 +951,164 @@ pub fn parse_window_command(
                 .and_then(Value::as_bool)
                 .ok_or_else(|| invalid_argument("on", "bool", "required: true|false"))?;
             Ok(WindowCommand::Op(WindowOp::DisplayBlank { on }))
+        }
+        "comp.windows.snapshot" | "comp.windows.remembered" | "comp.windows.forget" => {
+            let allowed: &[&str] = if command_name == "comp.windows.snapshot" {
+                &[]
+            } else {
+                &["app_id"]
+            };
+            let o = args_object(args, &empty, allowed)?;
+            let app_id = o
+                .get("app_id")
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 256)
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid_argument("app_id", "string", "1..256 bytes"))
+                })
+                .transpose()?;
+            Ok(WindowCommand::Op(match command_name {
+                "comp.windows.snapshot" => WindowOp::SnapshotWindows,
+                "comp.windows.remembered" => WindowOp::RememberedWindows { app_id },
+                _ => WindowOp::ForgetWindows { app_id },
+            }))
+        }
+        "comp.window.expect" => {
+            let o = args_object(
+                args,
+                &empty,
+                &[
+                    "pid",
+                    "app_id",
+                    "workspace",
+                    "placement",
+                    "slot",
+                    "output",
+                    "ttl_ms",
+                    "geometry",
+                    "skip_tasks",
+                    "no_focus_on_map",
+                    "ordinal",
+                    "band",
+                    "all_workspaces",
+                    "restore",
+                    "token",
+                ],
+            )?;
+            let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
+            let pid = o
+                .get("pid")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| (1..=u32::MAX as u64).contains(n))
+                        .map(|n| n as u32)
+                        .ok_or_else(|| bad("pid"))
+                })
+                .transpose()?;
+            let app_id = o
+                .get("app_id")
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= 256)
+                        .map(str::to_owned)
+                        .ok_or_else(|| bad("app_id"))
+                })
+                .transpose()?;
+            if pid.is_none() && app_id.is_none() {
+                return Err(bad("app_id"));
+            }
+            let workspace = o
+                .get("workspace")
+                .map(|v| {
+                    v.as_u64()
+                        .filter(|n| (1..=WORKSPACE_COUNT_MAX as u64).contains(n))
+                        .map(|n| n as u32)
+                        .ok_or_else(|| bad("workspace"))
+                })
+                .transpose()?;
+            let ttl_ms = o
+                .get("ttl_ms")
+                .map_or(Some(15000), Value::as_u64)
+                .filter(|n| (1000..=60000).contains(n))
+                .ok_or_else(|| bad("ttl_ms"))?;
+            let placement = if o.contains_key("placement") {
+                let mut p = json!({"id": 1, "generation": 1});
+                for key in ["placement", "slot", "output"] {
+                    if let Some(v) = o.get(key) {
+                        p[key] = v.clone();
+                    }
+                }
+                let WindowCommand::Op(WindowOp::PlaceAs { placement, .. }) =
+                    parse_window_command("comp.window.place_as", &p)?
+                else {
+                    unreachable!()
+                };
+                Some(placement)
+            } else {
+                if o.contains_key("slot") {
+                    return Err(bad("slot"));
+                }
+                None
+            };
+            Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
+                token: o
+                    .get("token")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 128)
+                            .map(str::to_owned)
+                            .ok_or_else(|| bad("token"))
+                    })
+                    .transpose()?,
+                pid,
+                app_id,
+                workspace,
+                placement,
+                output: output_arg(o)?,
+                ttl_ms,
+                no_focus_on_map: o
+                    .get("no_focus_on_map")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("no_focus_on_map")))
+                    .transpose()?,
+                skip_tasks: o
+                    .get("skip_tasks")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("skip_tasks")))
+                    .transpose()?,
+                band: o
+                    .get("band")
+                    .map(|v| {
+                        crate::observation::validate_window_band_value("band", v)
+                            .map_err(|_| bad("band"))
+                    })
+                    .transpose()?,
+                all_workspaces: o
+                    .get("all_workspaces")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("all_workspaces")))
+                    .transpose()?,
+                restore: o
+                    .get("restore")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("restore")))
+                    .transpose()?,
+                geometry: o
+                    .get("geometry")
+                    .map(|v| {
+                        serde_json::from_value::<RestoreGeometry>(v.clone())
+                            .ok()
+                            .filter(|g| g.w > 0 && g.h > 0)
+                            .ok_or_else(|| bad("geometry"))
+                    })
+                    .transpose()?,
+                ordinal: o
+                    .get("ordinal")
+                    .map(|v| {
+                        v.as_u64()
+                            .filter(|n| (1..=8).contains(n))
+                            .map(|n| n as u8)
+                            .ok_or_else(|| bad("ordinal"))
+                    })
+                    .transpose()?,
+            })))
         }
         "comp.window.place_as" => {
             let object = args_object(

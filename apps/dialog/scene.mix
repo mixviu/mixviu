@@ -1,0 +1,16 @@
+---
+scene: 1
+name: dialog
+citizen: dialog
+---
+```mix
+{root:{widget:"column",background:"panel.background",padding:16,gap:12,children:["caller","level","title","text","buttons"]},
+ caller:{widget:"text",text:"= $model.caller",color:"panel.foreground"},
+ level:{widget:"text",text:"= $model.level",hidden:"= not $model.message",bold:true,color:"panel.foreground"},
+ title:{widget:"text",text:"= $model.title",bold:true,color:"panel.foreground"},
+ text:{widget:"text",text:"= $model.text",color:"panel.foreground"},
+ buttons:{widget:"row",gap:12,children:["yes","no","cancel"]},
+ yes:{widget:"button",label:"= $model.yes",on_click:"dialog.yes"},
+ no:{widget:"button",label:"= $model.no",hidden:"= $model.message",on_click:"dialog.no"},
+ cancel:{widget:"button",label:"= $model.cancel",hidden:"= $model.message",on_click:"dialog.cancel"}}
+```

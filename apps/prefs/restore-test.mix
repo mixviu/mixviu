@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$runner=require("../../engines/viud/scripts/lib/startup.mix")
+$calls=[]
+$saved={app:[{workspace:3,placement:"floating",float_geometry:{x:10,y:20,w:400,h:300},output:"gone"},{workspace:2,placement:"maximized",float_geometry:{x:0,y:0,w:500,h:400}}]}
+fn rpc($target,$command,$body)
+  global $calls,$saved
+  push($calls,{command:$command,body:$body})
+  if $command=="comp.windows.list" then return {rc:0,body:{windows:[]}} end
+  if $command=="comp.windows.remembered" then return {rc:0,body:{apps:$saved}} end
+  if $command=="apps.get" then return {rc:0,body:{startup_wm_class:"app"}} end
+  return {rc:0,body:{}}
+end
+$values={"apps_startup.entries":["app.desktop"],"apps_startup.place.app.desktop":{workspace:1,placement:"tiled",slot:"left"}}
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+$launch=filter($calls,fn($c)=$c.command=="apps.launch")[0].body.place
+$extra=filter($calls,fn($c)=$c.command=="comp.window.expect")[0].body
+if $launch.workspace!=3 or $launch.geometry.w!=400 or $launch.ordinal!=1 or $extra.ordinal!=2 or $extra.workspace!=2 then raise("RESTORE","saved placement and extra window ordinal") end
+$calls=[];$saved={}
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if not deep_eq(filter($calls,fn($c)=$c.command=="apps.launch")[0].body.place,$values["apps_startup.place.app.desktop"]) then raise("RESTORE","no state uses configured placement") end
+$calls=[];$values["apps_startup.restore"]=false
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if any($calls,fn($c)=$c.command=="comp.windows.remembered") or not deep_eq(filter($calls,fn($c)=$c.command=="apps.launch")[0].body.place,$values["apps_startup.place.app.desktop"]) then raise("RESTORE","disabled restore uses configured placement") end
+print("PASS restore precedence, configured fallback, disabled restore and ordinal 2")

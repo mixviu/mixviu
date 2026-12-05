@@ -34,6 +34,10 @@ pub struct Manifest {
     pub owner_help: bool,
     /// Ordinary Bus reply deadline; retained replies keep their own lifetime.
     pub reply_timeout_secs: u64,
+    /// App-specific retained request budget; ordinary apps keep the 90s bound.
+    pub deferred_timeout_secs: u64,
+    /// Long-lived citizens may own only secondary windows.
+    pub root_visible: bool,
     /// Keep the last authority-owned window choices while settingsd is absent.
     pub retain_window_on_loss: bool,
     /// Background surfaces can keep accepted appearance on authority loss;
@@ -110,6 +114,8 @@ impl Default for Manifest {
             command_metadata: vec![],
             owner_help: false,
             reply_timeout_secs: 180,
+            deferred_timeout_secs: 90,
+            root_visible: true,
             retain_window_on_loss: true,
             retain_appearance_on_loss: false,
             bus_surface: None,
@@ -272,7 +278,8 @@ impl Bundle {
                         .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
             })
             || manifest.command_metadata.len() > 256
-            || !(1..=180).contains(&manifest.reply_timeout_secs)
+            || !(1..=3605).contains(&manifest.deferred_timeout_secs)
+            || !(1..=180.max(manifest.deferred_timeout_secs)).contains(&manifest.reply_timeout_secs)
             || manifest.command_metadata.iter().any(|entry| {
                 entry["name"]
                     .as_str()
@@ -417,6 +424,8 @@ mod tests {
             serde_json::json!({"size":[0,100]}),
             serde_json::json!({"reply_timeout_secs":0}),
             serde_json::json!({"reply_timeout_secs":181}),
+            serde_json::json!({"deferred_timeout_secs":3606}),
+            serde_json::json!({"deferred_timeout_secs":0}),
         ] {
             std::fs::write(
                 dir.path().join("contract.json"),
@@ -425,5 +434,14 @@ mod tests {
             .unwrap();
             assert!(Bundle::load(dir.path(), &[]).is_err());
         }
+        std::fs::write(
+            dir.path().join("contract.json"),
+            serde_json::json!({"host":{"deferred_timeout_secs":3605,"reply_timeout_secs":3605,"root_visible":false}}).to_string(),
+        )
+        .unwrap();
+        let dialog = Bundle::load(dir.path(), &[]).unwrap();
+        assert_eq!(dialog.manifest.deferred_timeout_secs, 3605);
+        assert!(!dialog.manifest.root_visible);
+        assert_eq!(Manifest::default().deferred_timeout_secs, 90);
     }
 }

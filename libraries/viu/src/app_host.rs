@@ -82,6 +82,7 @@ struct Host {
     settings_reload: u64,
     session_update: Option<Value>,
     deferred_replies: BTreeMap<String, (u64, Instant, String)>,
+    deferred_timeout_secs: u64,
     drive_replies: BTreeMap<u64, Reply>,
     drive_answers: std::collections::VecDeque<toolkit::drive::Answer>,
     drive_serial: u64,
@@ -1580,7 +1581,7 @@ impl Host {
                             token,
                             (
                                 done.generation,
-                                Instant::now() + Duration::from_secs(90),
+                                Instant::now() + Duration::from_secs(self.deferred_timeout_secs),
                                 reply,
                             ),
                         );
@@ -2598,6 +2599,7 @@ fn create_with_theme(
         settings_reload: 0,
         session_update: None,
         deferred_replies: BTreeMap::new(),
+        deferred_timeout_secs: bundle.manifest.deferred_timeout_secs,
         drive_replies: BTreeMap::new(),
         drive_answers: Default::default(),
         drive_serial: 0,
@@ -3002,6 +3004,7 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
         std::env::var("MIX_VIU_SERVICE").unwrap_or_else(|_| bundle.manifest.service.clone());
     let app_id = crate::launch::app_id(&bundle);
     let mut viewport = egui::ViewportBuilder::default()
+        .with_visible(bundle.manifest.root_visible)
         .with_fullscreen(bundle.manifest.fullscreen)
         .with_transparent(bundle.manifest.frame.is_some())
         .with_decorations(bundle.manifest.frame.is_none())

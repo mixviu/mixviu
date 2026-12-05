@@ -17,6 +17,8 @@ mod panel_snapshot;
 mod pattern;
 #[path = "support/process.rs"]
 mod process;
+#[path = "support/window_flags.rs"]
+mod window_flags;
 #[path = "support/window_motion.rs"]
 mod window_motion;
 #[path = "support/window_motion_retention.rs"]

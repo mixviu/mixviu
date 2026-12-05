@@ -1050,7 +1050,8 @@ pub fn validate_window_band_value(
     match value.as_str() {
         Some("bottom") => Ok(StackBand::Bottom),
         Some("normal") => Ok(StackBand::Normal),
-        _ => Err(invalid_value(path, "string", "bottom|normal")),
+        Some("above") => Ok(StackBand::Above),
+        _ => Err(invalid_value(path, "string", "bottom|normal|above")),
     }
 }
 
@@ -1081,9 +1082,18 @@ pub fn validate_set_request(path: &str, value: &Value) -> Result<(), SetValidati
             Err(invalid_value(path, "bool", "true|false"))
         };
     }
-    if parse_window_leaf_path(path)
-        .is_some_and(|(_, leaf)| matches!(leaf, "minimized" | "maximized" | "fullscreen"))
-    {
+    if parse_window_leaf_path(path).is_some_and(|(_, leaf)| {
+        matches!(
+            leaf,
+            "minimized"
+                | "maximized"
+                | "fullscreen"
+                | "all_workspaces"
+                | "restore"
+                | "skip_tasks"
+                | "no_focus_on_map"
+        )
+    }) {
         return if value.is_boolean() {
             Ok(())
         } else {

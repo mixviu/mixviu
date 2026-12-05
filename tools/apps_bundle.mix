@@ -86,6 +86,9 @@ for $f in tracked("apps")
   end
 end
 for $f in tracked("libraries/viu/mix") place($stage, $f, "share/mixviu/" .. $f) end
+for $f in tracked("share/lib") place($stage, $f, "share/mixviu/" .. $f) end
+place($stage, "apps/dialog/command.mix", "bin/dialog")
+chmod($stage .. "/bin/dialog", 0o755)
 -- Launchers: every app that carries a desktop entry (apps/<app>/<id>.desktop,
 -- Exec=/opt/mix/bin/<app>) gets bin/<app> and share/applications/<id>.desktop.
 -- Term brings its own launcher (term.mix); the others are copies of

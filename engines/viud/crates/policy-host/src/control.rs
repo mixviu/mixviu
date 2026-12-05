@@ -220,6 +220,47 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
+            Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+            Err(error) => {
+                ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+            }
+        }),
+        WindowOp::RememberedWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                saved = serde_json::json!({(id): saved.get(id).cloned().unwrap_or(serde_json::json!([]))});
+            }
+            Some(ControlReply::Body(serde_json::json!({"apps":saved})))
+        }
+        WindowOp::ForgetWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                if let Some(apps) = saved.as_object_mut() {
+                    apps.remove(id);
+                }
+            } else {
+                saved = serde_json::json!({});
+            }
+            Some(match crate::remember::store(saved) {
+                Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+                }
+            })
+        }
+        WindowOp::Expect(spec) => {
+            if spec
+                .workspace
+                .is_some_and(|ws| ws > lp.inner.comp.workspaces.count)
+            {
+                return Some(ControlReply::refused(
+                    "invalid_argument",
+                    serde_json::json!({"argument":"workspace"}),
+                ));
+            }
+            Some(lp.inner.comp.expected.admit(spec.clone()))
+        }
         WindowOp::ExitFullscreen => Some(ControlReply::Body(serde_json::json!({
             "changed": world::window::interface::draw::fullscreen::fullscreen_unset_focused(lp)
         }))),
@@ -1213,6 +1254,9 @@ fn set_leaf(
             "maximized" | "fullscreen" => {
                 Some(set_window_state(lp, path, value, window, generation, leaf))
             }
+            "all_workspaces" | "restore" | "skip_tasks" | "no_focus_on_map" => {
+                Some(set_window_flag(lp, path, value, window, generation, leaf))
+            }
             "band" => Some(set_window_band(lp, path, value, window)),
             _ => Some(ControlReply::Validation(read_only_or_unknown(path))),
         };
@@ -1350,6 +1394,72 @@ fn set_window_band(lp: &mut Loop, path: &str, value: &Value, window: u64) -> Con
             }
         }
         None => missing_window(path),
+    }
+}
+
+fn set_window_flag(
+    lp: &mut Loop,
+    path: &str,
+    value: &Value,
+    window: u64,
+    generation: Option<u64>,
+    leaf: &str,
+) -> ControlReply {
+    if world::comp::session_lock::active(lp) {
+        return ControlReply::Locked;
+    }
+    let Some(wanted) = value.as_bool() else {
+        return ControlReply::Validation(invalid_value(path, "bool", "true|false"));
+    };
+    let id = SurfaceId(window);
+    let Some(record) = lp
+        .inner
+        .comp
+        .registry
+        .get(id)
+        .filter(|r| r.role().managed_toplevel())
+    else {
+        return missing_window(path);
+    };
+    if let Some(requested) = generation
+        && requested != record.generation()
+    {
+        return ControlReply::WindowTarget {
+            id: window,
+            error: WindowTargetError::StaleTarget {
+                requested,
+                current: record.generation(),
+            },
+        };
+    }
+    if leaf == "no_focus_on_map" && record.ever_mapped() {
+        return ControlReply::refused("already_mapped", serde_json::json!({"id":window}));
+    }
+    let old = match leaf {
+        "all_workspaces" => record.all_workspaces(),
+        "restore" => record.restore(),
+        "skip_tasks" => record.skip_tasks(),
+        _ => record.no_focus_on_map(),
+    };
+    let registry = &mut lp.inner.comp.registry;
+    let _ = match leaf {
+        "all_workspaces" => registry.set_all_workspaces(id, wanted),
+        "restore" => registry.set_restore(id, wanted),
+        "skip_tasks" => registry.set_skip_tasks(id, wanted),
+        _ => registry.set_no_focus_on_map(id, wanted),
+    };
+    if leaf == "all_workspaces" {
+        settle(lp, None);
+    }
+    lp.inner.comp.settings_changed("windows", "props.set");
+    lp.inner.comp.causes.note_window(window, "props.set");
+    lp.state.schedule_redraw(RedrawReason::WindowState);
+    crate::input::retarget_pointer(lp);
+    ControlReply::Set {
+        path: path.into(),
+        old: PropValue::Bool(old),
+        new: PropValue::Bool(wanted),
+        persisted: None,
     }
 }
 
@@ -2172,7 +2282,8 @@ fn cycle_window(lp: &mut Loop, reverse: bool) {
             record.mapped()
                 && !record.minimized()
                 && record.role().managed_toplevel()
-                && record.workspace() == Some(current)
+                && !record.skip_tasks()
+                && policy::workspaces::on_workspace(record, current)
         })
         .map(|record| (record.id().0, record.generation()))
         .collect();

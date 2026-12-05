@@ -137,9 +137,7 @@ pub fn stamp_workspace_at_map<H: Clone + Eq + Hash>(
 /// Only a record that carries a workspace (a managed toplevel, an
 /// override-redirect X11 window) has one; everything else is on every
 /// workspace. An unstamped carrier is on none.
-pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    !record.role().carries_workspace() || record.workspace() == Some(current)
-}
+pub use surfaces::on_workspace;
 
 /// The suppression decision: a surface off the current workspace gets no
 /// visibility, no frame callbacks and no presentation. Popups and
@@ -256,7 +254,7 @@ impl WorkspaceState {
         default_output: Option<&DefaultOutput>,
         record: &SurfaceRecord<H>,
     ) -> bool {
-        workspace_movable(record) && record.workspace() != Some(self.current(default_output))
+        workspace_movable(record) && !on_workspace(record, self.current(default_output))
     }
 
     /// Switch the output `key` (`None` = default) to `target`. A switch to
@@ -286,7 +284,7 @@ impl WorkspaceState {
         let mut leaving = Vec::new();
         let mut arriving = Vec::new();
         for record in registry.surface_rows() {
-            if !record.mapped() || !record.role().managed_toplevel() {
+            if !record.mapped() || !record.role().managed_toplevel() || record.all_workspaces() {
                 continue;
             }
             if record.workspace() == Some(from) {
@@ -330,12 +328,14 @@ impl WorkspaceState {
             .and_then(SurfaceRecord::workspace)
             .ok_or(WorkspaceRefusal::NotAWindow)?;
         let to = resolve_workspace_target(from, self.count, target, true)?;
-        if to == from {
+        let sticky = registry.get(id).is_some_and(|r| r.all_workspaces());
+        let _ = registry.set_all_workspaces(id, false);
+        if to == from && !sticky {
             return Ok(((from, to), Vec::new()));
         }
         let current = self.current(default_output);
         let mut effects = relabel(registry, id, to);
-        if from == current {
+        if (from == current || sticky) && to != current {
             effects.push(Effect::Withdraw {
                 id,
                 cause: "workspace.move",
@@ -347,7 +347,7 @@ impl WorkspaceState {
             });
         }
         effects.push(Effect::WorkspacesDirty("workspace.move"));
-        if from == current || to == current {
+        if sticky || from == current || to == current {
             effects.push(Effect::Settle { prefer });
         }
         Ok(((from, to), effects))
@@ -538,7 +538,10 @@ impl WorkspaceState {
         allowed: Option<u32>,
     ) -> Option<Vec<Effect>> {
         let workspace = allowed?;
-        if workspace == self.current(default_output) {
+        if registry
+            .get(id)
+            .is_some_and(|r| on_workspace(r, self.current(default_output)))
+        {
             return None;
         }
         self.switch(

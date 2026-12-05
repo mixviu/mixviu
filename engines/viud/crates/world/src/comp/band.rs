@@ -20,6 +20,15 @@ use crate::state::Loop;
 /// The draw tier of a `bottom`-band window: behind the content tier, above
 /// group frames.
 pub const BOTTOM: DrawLayer = DrawLayer(-50);
+pub const ABOVE: DrawLayer = DrawLayer(50);
+
+pub fn tier(band: StackBand) -> DrawLayer {
+    match band {
+        StackBand::Bottom => BOTTOM,
+        StackBand::Above => ABOVE,
+        _ => DrawLayer::CONTENT,
+    }
+}
 
 /// Move window `id` into `band` (`bottom` or `normal`): the registry's band
 /// and its drawable's tier, on top of that tier. Returns the old and new
@@ -28,7 +37,7 @@ pub const BOTTOM: DrawLayer = DrawLayer(-50);
 /// band it gets back when it leaves fullscreen.
 pub fn set(lp: &mut Loop, id: SurfaceId, band: StackBand) -> Option<(&'static str, &'static str)> {
     let record = lp.inner.comp.registry.get(id)?;
-    if !record.role().managed_toplevel() || !record.mapped() {
+    if !record.role().managed_toplevel() {
         return None;
     }
     if lp.inner.comp.fullscreen.lifted(id).is_some() {
@@ -50,11 +59,7 @@ pub fn apply(lp: &mut Loop, id: SurfaceId, band: StackBand, cause: &'static str)
         return;
     }
     if let Some(uuid) = comp.registry.uuid_for(id) {
-        let tier = if band == StackBand::Bottom {
-            BOTTOM
-        } else {
-            DrawLayer::CONTENT
-        };
+        let tier = tier(band);
         let handle = lp
             .inner
             .comp
