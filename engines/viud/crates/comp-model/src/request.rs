@@ -185,8 +185,6 @@ pub struct ExpectPlacement {
     pub geometry: Option<RestoreGeometry>,
     pub skip_tasks: Option<bool>,
     pub no_focus_on_map: Option<bool>,
-    pub skip_tasks: Option<bool>,
-    pub no_focus_on_map: Option<bool>,
     pub ordinal: Option<u8>,
     pub band: Option<surfaces::StackBand>,
     pub all_workspaces: Option<bool>,
