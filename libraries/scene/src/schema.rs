@@ -818,6 +818,41 @@ fn type_matches(v: &JsonValue, t: &str) -> bool {
     }
 }
 
+fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
+    if let Some(rs) = value.as_array() {
+        if rs.len() > MAX_ROWS {
+            o.push(Diagnostic::error(
+                "row-limit",
+                line,
+                "list has more than 500 rows",
+            ));
+        }
+        let mut ids = HashSet::new();
+        for r in rs {
+            if let Some(id) = r.get("id").and_then(JsonValue::as_str)
+                && (id.is_empty() || !ids.insert(id))
+            {
+                o.push(Diagnostic::error(
+                    "row-type",
+                    line,
+                    "row ids must be non-empty and unique within a list",
+                ));
+            }
+            if r.get("id").and_then(JsonValue::as_str).is_none()
+                || r.get("cells")
+                    .and_then(JsonValue::as_array)
+                    .is_none_or(|cs| cs.iter().any(|c| !c.is_string()))
+            {
+                o.push(Diagnostic::error(
+                    "row-type",
+                    line,
+                    "each row must contain string id and string cells",
+                ));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod padding_tests {
     use super::*;
@@ -859,41 +894,6 @@ mod padding_tests {
                     &mut diagnostics,
                 );
                 assert!(diagnostics.is_empty(), "{diagnostics:?}");
-            }
-        }
-    }
-}
-
-fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
-    if let Some(rs) = value.as_array() {
-        if rs.len() > MAX_ROWS {
-            o.push(Diagnostic::error(
-                "row-limit",
-                line,
-                "list has more than 500 rows",
-            ));
-        }
-        let mut ids = HashSet::new();
-        for r in rs {
-            if let Some(id) = r.get("id").and_then(JsonValue::as_str)
-                && (id.is_empty() || !ids.insert(id))
-            {
-                o.push(Diagnostic::error(
-                    "row-type",
-                    line,
-                    "row ids must be non-empty and unique within a list",
-                ));
-            }
-            if r.get("id").and_then(JsonValue::as_str).is_none()
-                || r.get("cells")
-                    .and_then(JsonValue::as_array)
-                    .is_none_or(|cs| cs.iter().any(|c| !c.is_string()))
-            {
-                o.push(Diagnostic::error(
-                    "row-type",
-                    line,
-                    "each row must contain string id and string cells",
-                ));
             }
         }
     }
