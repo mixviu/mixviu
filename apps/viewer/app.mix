@@ -15,8 +15,10 @@ fn publish_viewer()
   if len($s.files)>0 then $details=$details.." · "..to_string($s.index+1).." / "..to_string(len($s.files)) end
   $toolbar=filter($core.actions(),fn($a)=contains(["prev","next","fit","actual"],$a.id))
   $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,message:$s.message,values:{picture:$picture,"gold-actions":$core.actions()}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
-  -- Empty overrides inherit the current session surface and appearance.
-  $m=delete($m,"appearance");$m=delete($m,"window_settings")
+  -- The native host validates the initial context before any session delivery.
+  -- An empty object selects defaults; an absent field is not a context.
+  $m.appearance={};$m.theme_choice={}
+  $m=delete($m,"window_settings")
   $m.window_close=$s.quitting ?? false
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$m}
   if $rc!=0 then raise("MODEL",to_string($result)) end

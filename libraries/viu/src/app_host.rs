@@ -93,6 +93,7 @@ struct Host {
     macro_pending: Vec<(std::sync::mpsc::Receiver<macros::commands::Answer>, Reply)>,
     macro_finished: std::sync::mpsc::Receiver<Value>,
     headless: bool,
+    startup_theme_installed: bool,
     drive: Option<String>,
     wire_deliveries: Vec<Arc<std::sync::atomic::AtomicU8>>,
     retained: BTreeMap<u64, Arc<std::sync::atomic::AtomicBool>>,
@@ -716,9 +717,6 @@ impl Host {
                     self.clipboard_reply = Some(r.reply);
                 }
             }
-            _ if !self.ready => {
-                let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
-            }
             "viu.capture" if self.output.is_some() => {
                 let _=r.reply.send((10,json!({"error_code":"LAYER_CAPTURE_UNAVAILABLE","message":"Use the compositor capture endpoint for layer surfaces"})));
             }
@@ -728,6 +726,9 @@ impl Host {
                     let _ = r.reply.send((10, json!({"error":e})));
                 }
             },
+            _ if !self.ready => {
+                let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
+            }
             command if command.starts_with("viu.ui.") => {
                 let result = if self.input_reply.is_some() {
                     Err("BUSY".into())
@@ -854,6 +855,12 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        // A refused first model must still have the accepted file/session
+        // surface, fonts and captions, including transparent native windows.
+        if self.framed && !self.startup_theme_installed {
+            let _ = crate::appearance::install_theme(ctx, &self.file_theme);
+            self.startup_theme_installed = true;
+        }
         self.design_validation.poll();
         // Acceptance is protocol state, not a lossy UI notification. Admit
         // retained receipts before job/event producers refill the mailbox.
@@ -2258,8 +2265,20 @@ impl Host {
             ui.ctx().request_repaint();
         }
         self.settle(ui.ctx());
-        if !self.error.is_empty() {
-            ui.colored_label(egui::Color32::RED, &self.error);
+        if !self.ready && self.framed && !self.error.is_empty() {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+            let settings = self.window_settings(&self.model);
+            self.window_frame.show(ui, &self.title, &settings);
+            ui.add_space(24.0);
+            ui.heading("Could not open application");
+            ui.label(&self.error);
+            self.window_frame.edges(ui);
+            if self.window_frame.close_requested {
+                self.bus.close_requested.store(true, std::sync::atomic::Ordering::Release);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         if !self.design_validation.notice.is_empty() {
             egui::Area::new(egui::Id::unique("viu-design-notice"))
@@ -2609,6 +2628,7 @@ fn create_with_theme(
         macro_pending: Vec::new(),
         macro_finished,
         headless: bundle.manifest.surface == "headless" || bundle.launch["headless"] == true,
+        startup_theme_installed: false,
         drive: bundle.manifest.drive.clone(),
 
         wire_deliveries: Vec::new(),
