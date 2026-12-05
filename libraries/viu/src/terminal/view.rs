@@ -97,6 +97,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_colours_follow_editor_surface_and_light_override() {
+        for scheme in design::Scheme::ALL {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let ctx = egui::Context::default();
+                crate::appearance::install_theme(&ctx, &theme).unwrap();
+                let terminal = super::super::model::Terminal::from_test_vt(12, 3, b"text");
+                let mut widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
+                for light in [false, true] {
+                    widget.properties = json!({"light":light});
+                    ctx.run_ui(Default::default(), |ui| {
+                        let body = crate::editor::native_palette(ui, &widget);
+                        let rgb = |c: Color32| [c.r(), c.g(), c.b()];
+                        terminal.set_default_colours(rgb(body.text), rgb(body.background));
+                        let grid = terminal.grid_snapshot();
+                        let expected = editor::Palette::from_theme(if light {
+                            toolkit::content::light_theme()
+                        } else {
+                            &theme
+                        });
+                        assert_eq!(grid.screen.cells[0].bg, rgb(expected.background));
+                        assert!(editor::palette::contrast(body.text, body.background) >= 4.5);
+                        assert_ne!(body.background, Color32::WHITE);
+                        assert_ne!(body.selection, body.background);
+                        assert_ne!(body.current_line, body.background);
+                        // Selection swaps the AA default pair. Search supplies
+                        // its own foreground/background instead of inheriting ink.
+                        let search = super::super::view_search::colors(ui.ctx());
+                        let colour = |rgb: [u8; 3]| Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                        assert!(
+                            editor::palette::contrast(
+                                colour(search.foreground),
+                                colour(search.background)
+                            ) >= 4.5
+                        );
+                        assert_ne!(colour(search.background), body.background);
+                    })
+                    .drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
     fn find_bar_submit_keeps_focus_and_never_reaches_pty() {
         for opt_in in [false, true] {
             for (shift, released, first_frame) in [
@@ -1450,25 +1498,14 @@ impl Views {
                 },
             )
         });
-        let mut body = crate::editor::native_palette(ui, widget);
-        // A terminal is a page, not an input field. The scheme's own terminal
-        // palette (families.terminal) decides its colours; without one it
-        // sits on the canvas role, never the raised field grey.
-        let scheme = (widget.properties["light"] != true)
+        // One surface everywhere (Mark, 2026-12-05): background and text come
+        // from the shared surface through the editor palette; the scheme's
+        // own terminal palette (families.terminal) supplies only the ANSI colours.
+        let body = crate::editor::native_palette(ui, widget);
+        let ansi = (widget.properties["light"] != true)
             .then(|| crate::appearance::terminal_palette(ui.ctx()))
-            .flatten();
-        let ansi = if let Some((foreground, background, ansi)) = scheme {
-            body.text = Color32::from_rgb(foreground[0], foreground[1], foreground[2]);
-            body.background = Color32::from_rgb(background[0], background[1], background[2]);
-            Some(ansi)
-        } else {
-            if widget.properties["light"] != true
-                && let Some(canvas) = crate::appearance::colour(ui.ctx(), "canvas")
-            {
-                body.background = canvas;
-            }
-            None
-        };
+            .flatten()
+            .map(|(_, _, ansi)| ansi);
         terminal.set_theme_colours(
             [body.text.r(), body.text.g(), body.text.b()],
             [
