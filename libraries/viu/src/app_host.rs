@@ -2266,7 +2266,8 @@ impl Host {
         }
         self.settle(ui.ctx());
         if !self.ready && self.framed && !self.error.is_empty() {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
             let settings = self.window_settings(&self.model);
             self.window_frame.show(ui, &self.title, &settings);
             ui.add_space(24.0);
@@ -2274,7 +2275,9 @@ impl Host {
             ui.label(&self.error);
             self.window_frame.edges(ui);
             if self.window_frame.close_requested {
-                self.bus.close_requested.store(true, std::sync::atomic::Ordering::Release);
+                self.bus
+                    .close_requested
+                    .store(true, std::sync::atomic::Ordering::Release);
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         } else if !self.error.is_empty() {
