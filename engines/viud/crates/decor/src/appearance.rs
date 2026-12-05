@@ -98,6 +98,8 @@ fn theme_of(snapshot: &Snapshot, profile: &Profile) -> Result<Theme, Diagnostic>
         style,
         ..DesignContext::default()
     };
+    let context = theme::session_context::colours(context, &profile.appearance)
+        .ok_or_else(|| unsupported("appearance", "Invalid session colours"))?;
     let theme = match &profile.appearance.source {
         Some(source) => {
             Theme::from_source_in("settings:desktop", source, context).map_err(|error| {
@@ -256,6 +258,32 @@ mod tests {
         let look = build(&snapshot).unwrap();
         assert_eq!(look.theme.mode(), Mode::Light);
         assert_eq!(look.text_scale, 1.5);
+        assert_eq!(
+            look.theme.accent(),
+            Theme::for_context(look.theme.context().clone()).accent()
+        );
+        let design_accent = look.theme.accent().map(|a| a.to_hex());
+        for accent in ["#e04080", "#40b080", "auto"] {
+            if accent == "auto" {
+                snapshot.values.remove("appearance.accent");
+            } else {
+                snapshot
+                    .values
+                    .insert("appearance.accent".into(), accent.into());
+            }
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let updated = build(&snapshot).unwrap();
+            let expected = if accent == "auto" {
+                design_accent.clone()
+            } else {
+                Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
+            };
+            assert_eq!(updated.theme.accent().map(|a| a.to_hex()), expected);
+        }
         for style in ChromeStyle::ALL {
             let chrome = look.chrome(style);
             assert_eq!(chrome.deco.style, style);
