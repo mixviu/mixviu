@@ -115,7 +115,11 @@ impl Palette {
             background,
             text,
             gutter_text: legible(get("text_faint"), text, background),
-            current_line: visible(background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX), text, background),
+            current_line: visible(
+                background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
+                text,
+                background,
+            ),
             selection: visible(selection(get("selection"), get("accent")), text, background),
             caret: text,
             separator: visible(get("separator"), text, background),
@@ -132,9 +136,15 @@ impl Palette {
 // Measure the actual composited band, including translucent selections.
 fn visible(candidate: Color32, text: Color32, background: Color32) -> Color32 {
     let drawn = Color32::from_rgb(
-        candidate.r().saturating_add((background.r() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8),
-        candidate.g().saturating_add((background.g() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8),
-        candidate.b().saturating_add((background.b() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8),
+        candidate.r().saturating_add(
+            (background.r() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8,
+        ),
+        candidate.g().saturating_add(
+            (background.g() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8,
+        ),
+        candidate.b().saturating_add(
+            (background.b() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8,
+        ),
     );
     if contrast(drawn, background) >= 1.1 && contrast(text, drawn) >= MIN_HL_CONTRAST {
         return candidate;

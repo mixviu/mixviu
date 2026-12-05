@@ -100,7 +100,11 @@ mod tests {
     fn default_colours_follow_editor_surface_and_light_override() {
         for scheme in design::Scheme::ALL {
             for mode in [design::Mode::Light, design::Mode::Dark] {
-                let theme = toolkit::Theme::for_context(design::DesignContext { scheme, mode, ..Default::default() });
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
                 let ctx = egui::Context::default();
                 crate::appearance::install_theme(&ctx, &theme).unwrap();
                 let terminal = super::super::model::Terminal::from_test_vt(12, 3, b"text");
@@ -112,13 +116,18 @@ mod tests {
                         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
                         terminal.set_default_colours(rgb(body.text), rgb(body.background));
                         let grid = terminal.grid_snapshot();
-                        let expected = editor::Palette::from_theme(if light { toolkit::content::light_theme() } else { &theme });
+                        let expected = editor::Palette::from_theme(if light {
+                            toolkit::content::light_theme()
+                        } else {
+                            &theme
+                        });
                         assert_eq!(grid.screen.cells[0].bg, rgb(expected.background));
                         assert!(editor::palette::contrast(body.text, body.background) >= 4.5);
                         assert_ne!(body.background, Color32::WHITE);
                         assert_ne!(body.selection, body.background);
                         assert_ne!(body.current_line, body.background);
-                    }).drop_without_applying_deltas();
+                    })
+                    .drop_without_applying_deltas();
                 }
             }
         }

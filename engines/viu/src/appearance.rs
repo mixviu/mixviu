@@ -43,10 +43,16 @@ pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
     if !dialog {
         palette.base = palette.secondary;
     }
-    let (_, background, foreground) = design::surface::shared(&theme.dictionary().colours, theme.mode());
+    let (_, background, foreground) =
+        design::surface::shared(&theme.dictionary().colours, theme.mode());
     let srgba = |c: design::LinearRgba| {
         let [r, g, b, a] = c.to_srgba8();
-        decor::Srgba::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0)
+        decor::Srgba::new(
+            r as f32 / 255.0,
+            g as f32 / 255.0,
+            b as f32 / 255.0,
+            a as f32 / 255.0,
+        )
     };
     palette.base.surface = srgba(background);
     palette.base.foreground = srgba(foreground);

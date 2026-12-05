@@ -489,7 +489,8 @@ mod tests {
                 });
                 let colours = &theme.dictionary().colours;
                 let v = visuals(&theme);
-                let (base, text) = pair(colours, "base").expect("base pair");
+                let (_, base, text) = design::surface::shared(colours, mode);
+                let (base, text) = (colour(base), colour(text));
                 assert_eq!(v.panel_fill, base, "{scheme:?}/{mode:?}");
                 assert_eq!(v.override_text_color, Some(text));
                 assert_eq!(v.dark_mode, mode == Mode::Dark);

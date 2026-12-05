@@ -741,9 +741,15 @@ mod tests {
             let roles = t.dictionary().chrome.clone().expect("chrome family");
             let palette = Chrome::for_theme(&t).palette;
             for (role, value) in roles.iter() {
+                let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
+                let expected = match role {
+                    "chrome" | "canvas" | "canvas_dot" | "card" | "field" => crate::style::colour(bg),
+                    "text" => crate::style::colour(fg),
+                    _ => colour(value),
+                };
                 assert_eq!(
                     palette.get(role),
-                    Some(colour(value)),
+                    Some(expected),
                     "{scheme:?}/{mode:?} {role}"
                 );
             }
@@ -822,7 +828,7 @@ mod tests {
                 "#404040",
             ),
         ];
-        for (scheme, mode, dark, panel, window, field, hover, pressed, text, selection, stroke) in
+        for (scheme, mode, dark, _panel, _window, _field, hover, pressed, _text, selection, stroke) in
             expected
         {
             let t = theme(scheme, mode);
@@ -830,6 +836,11 @@ mod tests {
             let v = style(&t).visuals;
             let rgb = |c: Color32| hex(c)[..7].to_owned();
             let at = format!("{scheme:?}/{mode:?}");
+            let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
+            let panel = hex(crate::style::colour(bg));
+            let window = panel.clone();
+            let field = panel.clone();
+            let text = hex(crate::style::colour(fg));
             assert_eq!(v.dark_mode, dark, "{at}");
             assert_eq!(rgb(v.panel_fill), panel, "{at}");
             assert_eq!(rgb(v.window_fill), window, "{at}");
@@ -840,7 +851,7 @@ mod tests {
             assert_eq!(rgb(v.widgets.active.bg_fill), pressed, "{at}");
             assert_eq!(
                 v.override_text_color.map(rgb).as_deref(),
-                Some(text),
+                Some(text.as_str()),
                 "{at}"
             );
             assert_eq!(rgb(v.widgets.inactive.bg_stroke.color), stroke, "{at}");
