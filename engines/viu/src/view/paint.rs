@@ -1159,7 +1159,8 @@ mod panel_mode_tests {
         let step = (1..=100)
             .find(|i| {
                 let fill = bg.lerp_to_gamma(accent.lerp_to_gamma(fg, *i as f32 / 100.0), 0.20);
-                contrast(bg, fill) >= 1.2 && contrast(bg, fill) > contrast(bg, hover)
+                contrast(bg, fill) >= 1.2
+                    && contrast(bg, fill) > contrast(bg, hover)
                     && contrast(hover, fill) >= 1.1
             })
             .unwrap();
@@ -1261,7 +1262,10 @@ mod panel_mode_tests {
                     contrast(bg, hover) < contrast(bg, selected),
                     "hover is quieter {scheme:?} {mode:?}"
                 );
-                assert!(contrast(hover, selected) >= 1.1, "hover differs from selection {scheme:?} {mode:?}");
+                assert!(
+                    contrast(hover, selected) >= 1.1,
+                    "hover differs from selection {scheme:?} {mode:?}"
+                );
                 assert!(
                     contrast(bg, selected_hover) > contrast(bg, selected),
                     "selected hover deepens tint {scheme:?} {mode:?}"

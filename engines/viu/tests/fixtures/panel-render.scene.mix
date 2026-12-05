@@ -5,7 +5,7 @@ citizen: test
 window: {"kind":"edge","edge":"bottom","h":52}
 ---
 ```mix
-root: {widget: "row", fill: true, align: "center", padding: 4, gap: 4, children: ["pager", "tasks", "fill", "clock"]}
+root: {widget: "row", fill: true, align: "center", padding: 4, gap: 4, children: ["pager", "tasks", "fill", "clock_slot"]}
 pager: {widget: "list", flow: "horizontal", align: "center", gap: 4, row: "ws_btn", row_height: 40, rows: [{id: "1", cells: ["1"]}, {id: "2", cells: ["2"]}, {id: "3", cells: ["3"]}, {id: "4", cells: ["4"]}]}
 ws_btn: {widget: "row", height: 40, min_width: 40, radius: 6, padding: 8, align: "center", justify: "center", children: ["ws_label"]}
 ws_label: {widget: "text", text: "{cells[0]}", size: 12}
@@ -14,7 +14,8 @@ task_btn: {widget: "row", height: 40, min_width: 40, radius: 6, padding: 8, gap:
 task_icon: {widget: "image", w: 24, h: 24, src: ""}
 task_label: {widget: "text", size: 13, width: 170, text: "{cells[0]}", elide: true}
 fill: {widget: "spacer"}
-clock: {widget: "row", shrink: 0, height: 40, min_width: 40, radius: 6, padding: 8, align: "center", children: ["clock_col"]}
+clock_slot: {widget: "column", align: "center", shrink: 0, children: ["clock"]}
+clock: {widget: "row", height: 40, min_width: 40, radius: 6, padding: 8, align: "center", children: ["clock_col"]}
 clock_col: {widget: "column", align: "center", children: ["clock_time", "clock_date"]}
 clock_time: {widget: "text", size: 19, bold: true, text: "11:54 am"}
 clock_date: {widget: "text", size: 11, text: "Sun 4 Oct"}
