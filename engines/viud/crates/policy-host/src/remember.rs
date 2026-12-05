@@ -32,7 +32,7 @@ pub fn capture_windows(comp: &world::comp::CompState, spaces: Vec<&protocols::sp
         let size = window.geometry().size;
         let placement = comp.placement(record.id());
         let saved = placement.constrained().then(|| comp.float_snapshot(record.id())).flatten();
-        let output = saved.as_ref().map(|g| g.output.clone()).or_else(|| placement.output().map(str::to_owned))
+        let output = placement.output().map(str::to_owned).or_else(|| saved.as_ref().map(|g| g.output.clone()))
             .or_else(|| space.state.outputs_for_element(&window).first().map(|o| o.name()));
         let geometry = saved.map_or_else(|| json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}), |g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}));
         let (kind, slot) = if window.is_fullscreen() { ("maximized", None) } else {
@@ -44,7 +44,7 @@ pub fn capture_windows(comp: &world::comp::CompState, spaces: Vec<&protocols::sp
 }
 
 pub fn read() -> Value {
-    model::environment::preference::base::load().remembered_windows
+    model::environment::preference::base::read_field("remembered_windows").filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 pub fn store(value: Value) -> Result<(), String> {

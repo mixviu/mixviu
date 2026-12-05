@@ -20,8 +20,8 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
         assert_eq!(h.record(&h.handle_of(&surface)).unwrap().workspace(), Some(if index == 2 { 2 } else { 1 }));
         if index == 2 {
             let config = h.client.state.toplevel_configures.last().unwrap();
-            assert!(config.width > 0 && config.width < 10000);
-            assert!(config.height > 0 && config.height < 10000);
+            assert!(config.size.0 > 0 && config.size.0 < 10000);
+            assert!(config.size.1 > 0 && config.size.1 < 10000);
         }
     }
 }
