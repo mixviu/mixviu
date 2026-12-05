@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn trace($command, $body)
+  append_file(env("STARTUP_TEST_LOG"), json_encode({command:$command,body:$body}).."\n")
+end
+on settings.get
+  reply(0,json_encode({values:json_parse(env("STARTUP_TEST_VALUES"))}))
+end
+on comp.windows.list
+  trace("windows",{})
+  reply(0,json_encode({windows:[{app_id:"thunderbird"}]}))
+end
+on apps.get
+  $id=$event.args.id
+  reply(0,json_encode({startup_wm_class:if $id=="org.example.Term.desktop" then "mixviu.term" elif $id=="mail.desktop" then "thunderbird" else "" end}))
+end
+on apps.launch
+  trace("launch",$event.args)
+  reply(0,"{}")
+end
+
+on comp.windows.remembered
+  reply(0,json_encode({apps:{}}))
+end

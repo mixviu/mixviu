@@ -220,6 +220,47 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
+            Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+            Err(error) => {
+                ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+            }
+        }),
+        WindowOp::RememberedWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                saved = serde_json::json!({(id): saved.get(id).cloned().unwrap_or(serde_json::json!([]))});
+            }
+            Some(ControlReply::Body(serde_json::json!({"apps":saved})))
+        }
+        WindowOp::ForgetWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                if let Some(apps) = saved.as_object_mut() {
+                    apps.remove(id);
+                }
+            } else {
+                saved = serde_json::json!({});
+            }
+            Some(match crate::remember::store(saved) {
+                Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+                }
+            })
+        }
+        WindowOp::Expect(spec) => {
+            if spec
+                .workspace
+                .is_some_and(|ws| ws > lp.inner.comp.workspaces.count)
+            {
+                return Some(ControlReply::refused(
+                    "invalid_argument",
+                    serde_json::json!({"argument":"workspace"}),
+                ));
+            }
+            Some(lp.inner.comp.expected.admit(spec.clone()))
+        }
         WindowOp::ExitFullscreen => Some(ControlReply::Body(serde_json::json!({
             "changed": world::window::interface::draw::fullscreen::fullscreen_unset_focused(lp)
         }))),

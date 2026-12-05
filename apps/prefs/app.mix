@@ -132,6 +132,9 @@ fn execute_origin($s,$id,$params,$origin)
       $s=hint_prefs($s)
     end
   elif starts_with($id,"appearance.") then $s.look=$look.decide($s.look,split($id,".")[1]);$s=pump_look($s)
+  elif $id=="windows.forget" then
+    send comp comp.windows.forget timeout=2 body="{}"
+    $s.failed=$rc!=0;$s.status=if $rc==0 then "Saved window positions forgotten" else "Could not forget window positions" end
   elif $id=="terminal.reset" then
     for $k in $s.catalog if starts_with($k.path,"terminal.") then $s.queue_changes[$k.path]=nil end end
     $s=queued_prefs($s)
