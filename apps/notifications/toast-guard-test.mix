@@ -6,6 +6,8 @@ $src = read_file($root .. "/share/scenes/toast/behaviour.mix")
 $code = "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
 $code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
 $code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.press0 async")
+$code = $code .. "\nfn notification_created()\n" .. before(after($src, "on notification.created\n"), "\non notification.answered")
+$code = $code .. "\nfn dismiss_toast()\n" .. before(after($src, "on toast.dismiss async\n"), "\non props.changed")
 $code = replace(replace($code, "time()", "clock()"), "task_start(", "start_timer(")
 $setup = '
 $now = 100
@@ -31,7 +33,7 @@ fn publish_model($ctx, $m)
   return {ok: true}
 end
 $r = {ensure_ready: fn($ctx, $ready) = true, call: fn($to, $cmd, $body) = rpc($to, $cmd, $body), publish_model: fn($ctx, $m) = publish_model($ctx, $m),
-  failure: fn($code, $msg) = {ok: false, code: $code}}
+  event_args: fn($e) = $e, respond: fn($out) = $out, failure: fn($code, $msg) = {ok: false, code: $code}}
 fn answers() = filter($calls, fn($c) = $c.command == "notify.action")
 '
 $checks = '
@@ -43,6 +45,11 @@ check(len(answers()) == 0 and $state.armed == nil, "settle ignores press")
 $now = 101
 press(0)
 check(len(answers()) == 0 and $state.armed.index == 0, "first press arms only")
+check($state.shown_id == 0 and $state.settle_until == 102, "arm invalidates before async refresh")
+press(0, 101.01)
+check(len(answers()) == 0, "fast double click before refresh cannot answer")
+press(0, 103)
+check(len(answers()) == 0, "even delayed press cannot answer before Confirm is published")
 refresh()
 check($models[len($models)-1].labels[0] == "Confirm: Restart now", "own label displayed")
 press(0, 101.5)
@@ -50,12 +57,16 @@ check(len(answers()) == 0, "label layout settles too")
 press(0, 102)
 check(len(answers()) == 1 and answers()[0].body.action == "ok", "second press sends ok")
 press(0, 103)
+$now = 103
+refresh()
 $token = $state.arm_token
 expire_arm($token, 107.999)
 check($state.armed != nil, "not expired early")
 expire_arm($token, 108)
 check($state.armed == nil, "arming expires")
 press(0, 109)
+$now = 109
+refresh()
 expire_arm($token, 115)
 check($state.armed != nil, "stale expiry cannot disarm a new arm")
 press(1, 110)
@@ -78,6 +89,21 @@ forget_shown(1)
 check($state.armed == nil and $state.shown_id == 0, "closing disarms before next refresh")
 press(0, 115)
 check(len(answers()) == 3, "closed toast cannot answer")
+$event = {id: 2, urgency: "critical", actions: []}
+$timer_count = len($timers)
+notification_created()
+check($state.flash == nil and len($timers) == $timer_count, "critical does not start flash timer")
+$critical = {id: 2, urgency: "critical", actions: [], summary: "Critical"}
+check(pick([$critical], nil, $now + $FLASH_S + 100).note.id == 2, "critical outlives flash duration")
+$note = $critical
+$now = $now + $FLASH_S + 100
+refresh()
+dismiss_toast()
+check($calls[len($calls)-1].command == "notify.dismiss" and $calls[len($calls)-1].body.id == 2, "critical dismissal settles notifyd record")
+check(pick([], nil, $now) == nil, "closed critical leaves toast")
+$event = {id: 3, urgency: "normal", actions: []}
+notification_created()
+check($state.flash.id == 3 and len($timers) == $timer_count + 1, "ordinary notice still flashes")
 print("toast guard: OK")
 '
 -- source() runs in this test host, so the app pool needs no child process.
