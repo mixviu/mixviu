@@ -1,0 +1,13 @@
+-- CBC-only formatting receipt and strict dependency-closure audit.
+$fmt=run_argv(["cargo","fmt","-p","font-discovery-lab","-p","toolkit","-p","lib-viu","-p","decor"])
+print($fmt)
+$patch=run_argv_must(["git","diff","--","labs/font-discovery","libraries/toolkit","libraries/viu","engines/viud/crates/decor","Cargo.lock"])
+write_file("/var/tmp/font-lab-route-a-final.patch",$patch)
+print($patch)
+run_argv_must(["git","checkout","-q","--","labs/font-discovery","libraries/toolkit","libraries/viu","engines/viud/crates/decor","Cargo.lock"])
+if not $fmt.ok then exit($fmt.exit_code) end
+$closure=run_argv_must(["cargo","tree","--locked","-p","mix","-p","mix-shell","--all-features","--edges","normal,build","--prefix","none"])
+for each $name in ["font-discovery-lab","fontdb","cosmic-text","egui","epaint"]
+  if contains($closure,$name) then raise("FONT_AUDIT","strict member reaches "..$name) end
+end
+print("PASS strict mix/mix-shell closure excludes lab and font engines")
