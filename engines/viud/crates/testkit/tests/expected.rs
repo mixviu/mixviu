@@ -6,6 +6,8 @@ use testkit::Harness;
 fn expired_hint_does_not_change_first_configure() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        geometry: None,
+        ordinal: None,
         pid: None,
         app_id: Some("expired".into()),
         workspace: Some(4),
@@ -31,6 +33,8 @@ fn expired_hint_does_not_change_first_configure() {
 fn forked_app_matches_app_id_before_first_configure() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        geometry: None,
+        ordinal: None,
         pid: Some(u32::MAX), // Firefox and Thunderbird fork: pid alone cannot match.
         app_id: Some("firefox".into()),
         workspace: Some(4),

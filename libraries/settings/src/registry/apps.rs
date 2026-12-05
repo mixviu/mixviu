@@ -37,6 +37,9 @@ pub(super) const KEYS: &[K] = &[
     )
     .on("applications/startup", &[System])
     .applied("apps-startup"),
+    K::new("apps_startup.restore", Bool, D::Bool(true))
+        .on("applications/startup", &[System])
+        .applied("apps-startup"),
     K::new("apps_startup.place.<desktop_id>", StartupPlacement, D::Null)
         .on("applications/startup", &[System])
         .applied("apps-startup"),

@@ -378,6 +378,8 @@ pub struct Preference {
     /// (`comp.workspace.rename` with `persist` writes it). Read at startup.
     #[serde(default)]
     pub workspace_names: Vec<String>,
+    #[serde(default = "empty_remembered")]
+    pub remembered_windows: serde_json::Value,
 }
 
 /// Default for `workspaces_count`. viud starts with this when the file has
@@ -716,6 +718,7 @@ impl Default for Preference {
             session_capture: default_session_capture(),
             workspaces_count: default_workspaces_count(),
             workspace_names: Vec::new(),
+            remembered_windows: empty_remembered(),
         }
     }
 }
@@ -1181,3 +1184,5 @@ pub fn resolve_touch_claim(
         TouchClaim::Auto
     }
 }
+
+fn empty_remembered() -> serde_json::Value { serde_json::json!({}) }

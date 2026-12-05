@@ -28,15 +28,12 @@ impl Pending {
 
     pub fn take(&mut self, pid: Option<u32>, app_id: Option<&str>) -> Option<ExpectPlacement> {
         self.0.retain(|(until, _)| *until > Instant::now());
-        let index = self
-            .0
-            .iter()
-            .position(|(_, s)| pid.is_some() && s.pid == pid)
-            .or_else(|| {
-                self.0
-                    .iter()
-                    .position(|(_, s)| app_id.is_some() && s.app_id.as_deref() == app_id)
-            })?;
+        let exact = self.0.iter().position(|(_, s)| pid.is_some() && s.pid == pid);
+        let index = exact.or_else(|| self.0.iter().position(|(_, s)| app_id.is_some() && s.app_id.as_deref() == app_id && s.ordinal.unwrap_or(1) == 1));
+        for (_, s) in &mut self.0 {
+            if app_id.is_some() && s.app_id.as_deref() == app_id { s.ordinal = s.ordinal.map(|n| n.saturating_sub(1)); }
+        }
+        let index = index?;
         Some(self.0.remove(index).1)
     }
 }
@@ -65,6 +62,7 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
             o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
         })
     });
+    let output = output.or_else(|| space.outputs().find(|o| comp.default_output.as_deref().is_some_and(|n| o.name() == n || comp_model::snapshot::output_key(&o.name()) == n))).or_else(|| space.outputs().next());
     let Some(output) = output else {
         return;
     };
@@ -79,7 +77,14 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
         _ => Placement::Floating,
     };
     comp.set_placement(id, window, placement.clone());
-    if let Some(area) = super::geometry::placement_area(comp, space, id, window) {
+    let floating = spec.geometry.and_then(|g| {
+        let bounds = super::geometry::usable_area(output, space.output_geometry(output)?, comp.reserved.get(&output.name()).copied().unwrap_or_default());
+        let w = g.w.min(bounds.size.w).max(1);
+        let h = g.h.min(bounds.size.h).max(1);
+        Some(Rectangle::new((g.x.clamp(bounds.loc.x, bounds.loc.x + (bounds.size.w-w).max(0)), g.y.clamp(bounds.loc.y, bounds.loc.y + (bounds.size.h-h).max(0))).into(), (w,h).into()))
+    });
+    let area = if placement == Placement::Floating { floating } else { super::geometry::placement_area(comp, space, id, window) };
+    if let Some(area) = area {
         shell::stage(window, area.size, false);
         shell::set_maximized(window, placement.maximized());
         let marker = window
@@ -100,6 +105,8 @@ mod tests {
             placement: None,
             output: None,
             ttl_ms: 15000,
+            geometry: None,
+            ordinal: None,
         }
     }
     #[test]

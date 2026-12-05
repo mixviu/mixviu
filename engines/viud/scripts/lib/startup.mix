@@ -4,6 +4,11 @@ fn launch_entries($values, $rpc)
   $snapshot = $rpc("comp", "comp.windows.list", {})
   if $snapshot.rc != 0 then raise("STARTUP", "Cannot read windows") end
   $seen = map($snapshot.body.windows, fn($w) = $w.app_id)
+  $remembered = {}
+  if $values["apps_startup.restore"] ?? true then
+    $saved = $rpc("comp", "comp.windows.remembered", {})
+    if $saved.rc == 0 then $remembered = $saved.body.apps ?? {} end
+  end
   $results = []
   for $id in $values["apps_startup.entries"] ?? []
     $entry = $rpc("apps", "apps.get", {id: $id})
@@ -13,10 +18,25 @@ fn launch_entries($values, $rpc)
     if contains($seen, $app_id) then push($results, {id: $id, status: "running"});continue end
     $request = {id: $id}
     $place = $values["apps_startup.place." .. $id]
+    $records = $remembered[$app_id] ?? []
+    if len($records) > 0 then
+      $place = restore_place($records[0], 1)
+      -- Arm extra windows before spawn: they may map before apps.launch replies.
+      for $i in range(1, len($records))
+        $rpc("comp", "comp.window.expect", merge(restore_place($records[$i], $i + 1), {app_id: $app_id}))
+      end
+    end
     if $place != nil then $request.place = $place end
     $launch = $rpc("apps", "apps.launch", $request)
     push($results, {id: $id, status: $launch.rc == 0 ? "launched" : "failed", rc: $launch.rc})
     if $launch.rc == 0 then push($seen, $app_id) end
   end
   return $results
+end
+
+fn restore_place($r, $ordinal)
+  $p = {workspace: $r.workspace, placement: $r.placement, geometry: $r.float_geometry, ordinal: $ordinal}
+  if $r.output != nil then $p.output = $r.output end
+  if $r.slot != nil then $p.slot = $r.slot end
+  return $p
 end

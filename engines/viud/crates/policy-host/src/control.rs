@@ -220,6 +220,23 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
+            Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+            Err(error) => ControlReply::refused("persist_failed", serde_json::json!({"reason":error})),
+        }),
+        WindowOp::RememberedWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id { saved = serde_json::json!({id: saved.get(id).cloned().unwrap_or(serde_json::json!([]))}); }
+            Some(ControlReply::Body(serde_json::json!({"apps":saved})))
+        }
+        WindowOp::ForgetWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id { if let Some(apps) = saved.as_object_mut() { apps.remove(id); } } else { saved = serde_json::json!({}); }
+            Some(match crate::remember::store(saved) {
+                Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+                Err(error) => ControlReply::refused("persist_failed", serde_json::json!({"reason":error})),
+            })
+        }
         WindowOp::Expect(spec) => {
             if spec
                 .workspace
@@ -228,16 +245,6 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                 return Some(ControlReply::refused(
                     "invalid_argument",
                     serde_json::json!({"argument":"workspace"}),
-                ));
-            }
-            if let Some(name) = &spec.output
-                && !lp.inner.space_state().state.outputs().any(|o| {
-                    o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
-                })
-            {
-                return Some(ControlReply::refused(
-                    "unknown_output",
-                    serde_json::json!({"output":name}),
                 ));
             }
             Some(lp.inner.comp.expected.admit(spec.clone()))

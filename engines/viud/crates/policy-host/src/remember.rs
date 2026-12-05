@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! End-of-session capture only. No hooks, timers or topic publication.
+use world::state::Loop;
+use world::window::interface::record::window::LoopWindow;
+use smithay::wayland::seat::WaylandFocus;
+use serde_json::{Value, json};
+
+pub fn snapshot(lp: &Loop) -> Result<(), String> {
+    let registry = &lp.inner.comp.registry;
+    let order = lp.inner.drawable_order();
+    let mut records: Vec<_> = registry.windows().collect();
+    records.sort_by_key(|r| order.iter().position(|u| Some(*u) == r.uuid()).unwrap_or(usize::MAX));
+    let mut apps = serde_json::Map::new();
+    for record in records {
+        if record.band().name() != "normal" { continue; }
+        let Some(app_id) = record.app_id().filter(|s| !s.is_empty()) else { continue; };
+        let Some(window) = crate::control::window_of(lp, record.id()) else { continue; };
+        if window.wl_surface()
+            .is_some_and(|s| crate::input::agent_seat_offered(lp, &s)) { continue; }
+        if !apps.contains_key(app_id.as_ref()) && apps.len() >= 64 { continue; }
+        let rows = apps.entry(app_id.to_string()).or_insert_with(|| json!([])).as_array_mut().unwrap();
+        if rows.len() >= 8 { continue; }
+        let Some(space) = world::comp::live_window_space(&lp.inner.comp, lp.inner.all_world_spaces(), &window) else { continue; };
+        let location = space.state.element_location(&window).unwrap_or_default();
+        let size = window.geometry().size;
+        let placement = lp.inner.comp.placement(record.id());
+        let saved = lp.inner.comp.float_snapshot(record.id());
+        let output = saved.as_ref().map(|g| g.output.clone()).or_else(|| placement.output().map(str::to_owned))
+            .or_else(|| space.state.outputs_for_element(&window).first().map(|o| o.name()));
+        let geometry = saved.map_or_else(|| json!({"x":location.x,"y":location.y,"w":size.w,"h":size.h}), |g| json!({"x":g.x,"y":g.y,"w":g.w,"h":g.h}));
+        let (kind, slot) = if window.is_fullscreen() { ("maximized", None) } else {
+            match placement { world::comp::Placement::Floating => ("floating", None), world::comp::Placement::Maximized { .. } => ("maximized", None), world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())) }
+        };
+        rows.push(json!({"app_id":app_id,"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
+    }
+    store(Value::Object(apps))
+}
+
+pub fn read() -> Value {
+    model::environment::preference::base::load().remembered_windows
+}
+
+pub fn store(value: Value) -> Result<(), String> {
+    model::environment::preference::base::save_fields(serde_json::Map::from_iter([("remembered_windows".into(), value)]))
+}
