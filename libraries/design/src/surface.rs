@@ -12,7 +12,8 @@ pub fn shared(colours: &ResolvedColours, mode: Mode) -> (&str, LinearRgba, Linea
         .iter()
         .filter(|(_, p)| mode == Mode::Dark || p.rendered_surface.to_srgba8() != [255; 4])
         .min_by(|(_, a), (_, b)| {
-            let order = luminance(a.rendered_surface).total_cmp(&luminance(b.rendered_surface));
+            let order = luminance(a.rendered_surface.rendered())
+                .total_cmp(&luminance(b.rendered_surface.rendered()));
             if mode == Mode::Dark {
                 order
             } else {

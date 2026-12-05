@@ -460,7 +460,6 @@ impl Chrome {
         let bg = crate::style::colour(bg);
         chrome.palette.chrome = bg;
         chrome.palette.canvas = bg;
-        chrome.palette.canvas_dot = bg;
         chrome.palette.card = bg;
         chrome.palette.dock = bg;
         chrome.palette.tab_strip = bg;
@@ -745,7 +744,7 @@ mod tests {
             for (role, value) in roles.iter() {
                 let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
                 let expected = match role {
-                    "chrome" | "canvas" | "canvas_dot" | "card" | "field" | "dock" | "tab_strip" => {
+                    "chrome" | "canvas" | "card" | "field" | "dock" | "tab_strip" => {
                         crate::style::colour(bg)
                     }
                     "text" => crate::style::colour(fg),

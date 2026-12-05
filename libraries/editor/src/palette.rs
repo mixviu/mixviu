@@ -259,7 +259,8 @@ mod tests {
                 struct TestTheme(toolkit::Theme);
                 impl super::Theme for TestTheme {
                     fn surface_pair(&self) -> (Color32, Color32) {
-                        let (_, bg, fg) = design::surface::shared(&self.0.dictionary().colours, self.0.mode());
+                        let (_, bg, fg) =
+                            design::surface::shared(&self.0.dictionary().colours, self.0.mode());
                         (toolkit::style::colour(bg), toolkit::style::colour(fg))
                     }
                     fn editor_colour(&self, role: &str) -> Color32 {
