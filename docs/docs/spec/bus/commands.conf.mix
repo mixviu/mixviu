@@ -994,7 +994,7 @@
       "output_generation?": "u64; requires named output"
     },
     "reply": "{path,width,height,scale,output,source,window?:{id,generation}}; max bounds are logical; image dimensions are physical with the real output scale",
-    "refusals": "existing target errors; max adds not_visible for minimised/hidden windows and busy with retry_after_ms; identity and visibility are checked again when the frame is rendered, after admission; no file or queued capture on refusal",
+    "refusals": "existing target errors; max adds not_visible when visual policy hides the window (minimised and other-workspace windows are captured from their last frame, for task previews) and busy with retry_after_ms; identity and visibility are checked again when the frame is rendered, after admission; no file or queued capture on refusal",
     "limits": "max only: one capture in flight globally, minimum 250 ms per (id,generation); admission unchanged",
     "source": "engines/viud/crates/comp-model/src/capture.rs"
   },
@@ -1481,7 +1481,8 @@
 -- nearest-neighbour pixel centres, logical max converted to physical bounds; replies retain the output scale.
 -- Reply includes window:{id,generation}, width and height. No max retains
 -- existing capture/encoding semantics. Admission and window ownership unchanged.
--- max refuses current minimised/hidden-workspace targets with not_visible;
+-- max captures minimised and other-workspace targets from their last frame
+-- (task previews); it refuses with not_visible only when visual policy hides the window;
 -- closed/reused targets retain unknown_window/not_mapped/stale_target errors.
 -- Global limit: one max capture in flight across all callers, 250 ms minimum
 -- between admissions for each (id,generation). Extra requests: busy with
