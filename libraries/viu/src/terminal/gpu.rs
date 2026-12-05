@@ -39,7 +39,6 @@ use std::sync::{Arc, Mutex};
 const UNIFORM_SIZE: u64 = 32;
 const GLYPH_STRIDE: u64 = 20;
 const RECT_STRIDE: u64 = 20;
-const UNDERLINE: [u8; 4] = [220, 220, 220, 255];
 
 /// Shared GPU objects, kept in egui-wgpu's callback resources.
 pub struct GridRenderer {
@@ -633,7 +632,12 @@ impl PaneState {
             };
             let colour = match shape {
                 Cursor::Block => [255; 4],
-                Cursor::Underline | Cursor::Bar => UNDERLINE,
+                Cursor::Underline | Cursor::Bar => [
+                    screen.cursor_colour[0],
+                    screen.cursor_colour[1],
+                    screen.cursor_colour[2],
+                    255,
+                ],
             };
             queue.write_buffer(
                 &gpu.cursor,

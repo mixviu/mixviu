@@ -665,6 +665,7 @@ pub struct Cell {
     pub bold: bool,
 }
 pub struct Screen {
+    pub cursor_colour: [u8; 3],
     pub clusters: Clusters,
     pub cols: usize,
     pub rows: usize,
@@ -1177,6 +1178,17 @@ impl Terminal {
     ) {
         *self.default_colours.lock().unwrap() = Some((foreground, background, ansi));
     }
+    pub(crate) fn set_text_palette(&self, body: &editor::Palette) {
+        self.set_theme_colours(
+            [body.text.r(), body.text.g(), body.text.b()],
+            [
+                body.background.r(),
+                body.background.g(),
+                body.background.b(),
+            ],
+            Some(body.ansi),
+        );
+    }
     pub fn screen(&self, consume: bool) -> Screen {
         self.capture(consume, None)
     }
@@ -1370,9 +1382,10 @@ impl Terminal {
                 1.0,
             ];
             palette[NamedColor::Background] = rgba(background);
-            // Indices 0..16 are the ANSI colours (Named Black..BrightWhite).
-            for (index, rgb) in ansi.iter().flatten().enumerate() {
-                palette[index] = rgba(*rgb);
+            if let Some(ansi) = ansi {
+                for (index, rgb) in ansi.into_iter().enumerate() {
+                    palette[index] = rgba(rgb);
+                }
             }
         }
         let colour = |c: AnsiColor| -> [u8; 3] {
@@ -1383,11 +1396,12 @@ impl Terminal {
             };
             let rgba = term.colors()[index].unwrap_or(palette[index]);
             [
-                (rgba[0] * 255.0) as u8,
-                (rgba[1] * 255.0) as u8,
-                (rgba[2] * 255.0) as u8,
+                (rgba[0] * 255.0).round() as u8,
+                (rgba[1] * 255.0).round() as u8,
+                (rgba[2] * 255.0).round() as u8,
             ]
         };
+        let cursor_colour = colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor));
         let cols = term.columns();
         let rows = term.screen_lines();
         let mut cells = Vec::with_capacity(cols * rows);
@@ -1402,16 +1416,47 @@ impl Terminal {
                 for x in 0..cols {
                     let square = &row[Column(x)];
                     let style = term.grid.style_of(square);
-                    let mut fg = colour(style.fg);
-                    let mut bg = colour(style.bg);
+                    // Bold maps only unset default ANSI slots to their bright
+                    // partners. RGB, cube/ramp and OSC overrides are exact.
                     let bold = style.flags.contains(StyleFlags::BOLD);
-                    if bold {
-                        fg = embolden(fg, bg);
-                    }
+                    let fg_source = if bold {
+                        let index = match style.fg {
+                            AnsiColor::Named(n) => Some(n as usize),
+                            AnsiColor::Indexed(n) => Some(n as usize),
+                            AnsiColor::Spec(_) => None,
+                        };
+                        match index {
+                            Some(i)
+                                if i < 8
+                                    && term.colors()[i].is_none()
+                                    && term.colors()[i + 8].is_none() =>
+                            {
+                                AnsiColor::Indexed((i + 8) as u8)
+                            }
+                            _ => style.fg,
+                        }
+                    } else {
+                        style.fg
+                    };
+                    let mut fg = colour(fg_source);
+                    let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
                     }
-                    if !style.flags.contains(StyleFlags::HIDDEN) {
+                    // Retain the legacy light-contrast repair only for unset
+                    // ANSI defaults without a solved text palette. Application
+                    // colours and conventional themed neutrals remain exact.
+                    let legacy_ansi = match fg_source {
+                        AnsiColor::Named(n) => Some(n as usize),
+                        AnsiColor::Indexed(n) => Some(n as usize),
+                        AnsiColor::Spec(_) => None,
+                    };
+                    if defaults.is_none_or(|(_, _, ansi)| ansi.is_none())
+                        && legacy_ansi.is_some_and(|i| i < 16 && term.colors()[i].is_none())
+                        && !style
+                            .flags
+                            .intersects(StyleFlags::HIDDEN | StyleFlags::INVERSE)
+                    {
                         fg = ensure_contrast(fg, bg, MIN_TEXT_CONTRAST);
                     }
                     if selection.is_some_and(|range| {
@@ -1570,6 +1615,7 @@ impl Terminal {
             .unwrap_or_else(Instant::now);
         Ok((
             Screen {
+                cursor_colour,
                 clusters: clusters.snapshot.clone(),
                 cols,
                 rows,
@@ -1733,9 +1779,8 @@ impl Drop for Terminal {
 }
 
 /// Floor on the WCAG contrast ratio between a cell's text and its background
-/// (4.5:1 is the WCAG AA level for body text). Programs written for a dark
-/// terminal emit fixed light colours (xterm-256 153, light greys) that vanish
-/// on a light scheme; the floor keeps them readable in both modes.
+/// (4.5:1 is the WCAG AA level for body text). Used only for unset legacy
+/// ANSI defaults; solved theme slots and application colours bypass repair.
 const MIN_TEXT_CONTRAST: f32 = 4.5;
 
 /// WCAG relative luminance of an sRGB colour.
@@ -1762,17 +1807,6 @@ fn away_target(bg: [u8; 3]) -> [u8; 3] {
         [0, 0, 0]
     } else {
         [255, 255, 255]
-    }
-}
-
-/// Bold is drawn as stronger colour: move the text 40 levels away from the
-/// background (brighter on dark, darker on light). Always brightening made
-/// bold text fainter than plain text on a light scheme.
-fn embolden(fg: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
-    if away_target(bg) == [0, 0, 0] {
-        fg.map(|v| v.saturating_sub(40))
-    } else {
-        fg.map(|v| v.saturating_add(40))
     }
 }
 
@@ -1813,12 +1847,6 @@ mod contrast_tests {
 
     const LIGHT_BG: [u8; 3] = [222, 222, 224];
     const DARK_BG: [u8; 3] = [24, 24, 28];
-
-    #[test]
-    fn bold_darkens_on_light_and_brightens_on_dark() {
-        assert_eq!(embolden([48, 48, 54], LIGHT_BG), [8, 8, 14]);
-        assert_eq!(embolden([200, 200, 200], DARK_BG), [240, 240, 240]);
-    }
 
     #[test]
     fn readable_colours_are_untouched() {
@@ -2241,6 +2269,88 @@ mod tests {
     }
 
     #[test]
+    fn explicit_colours_survive_every_text_theme_and_bold() {
+        let document = design::parse_design_source(
+            design::SourceIdentity::new("text-test"),
+            design::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let design::DesignCompileResult::Success(result) = design::compile_design_context(
+                    &document,
+                    design::DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("design")
+                };
+                let rgb = |c: design::SrgbColour| {
+                    let [r, g, b, _] = c.to_srgba8();
+                    [r, g, b]
+                };
+                let (_, surface, ink) =
+                    design::surface::shared(&result.candidate.dictionary().colours, mode);
+                let surface = design::SrgbColour::from_linear(surface);
+                let hues = design::roles::text_hues(surface);
+                let ink = design::SrgbColour::from_linear(ink);
+                let slots = hues.ansi(surface);
+                let mut defaults = String::new();
+                for i in 0..16 {
+                    defaults.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
+                let unset = Terminal::from_test_vt(40, 2, defaults.as_bytes());
+                *unset.default_colours.lock().unwrap() =
+                    Some((rgb(ink), rgb(surface), Some(slots)));
+                let resolved = unset.screen(false);
+                for i in 0..16 {
+                    assert_eq!(resolved.cells[i * 2].fg, slots[i]);
+                    assert_eq!(
+                        resolved.cells[i * 2 + 1].fg,
+                        slots[if i < 8 { i + 8 } else { i }]
+                    );
+                }
+                let mut bytes = String::from(
+                    "\x1b]4;1;rgb:12/34/56\x07\x1b]10;rgb:23/45/67\x07\x1b]11;rgb:34/56/78\x07\x1b[31mA\x1b[1mB\x1b[0;38;2;18;52;86mC\x1b[1mD\x1b[0mE\x1b[1mF",
+                );
+                for i in 16..=255 {
+                    bytes.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
+                let terminal = Terminal::from_test_vt(512, 2, bytes.as_bytes());
+                let baseline = terminal.screen(false);
+                *terminal.default_colours.lock().unwrap() =
+                    Some((rgb(ink), rgb(surface), Some(slots)));
+                let themed = terminal.screen(false);
+                assert_eq!(themed.cursor_colour, rgb(ink));
+                assert_eq!(themed.cells[0].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[1].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[2].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[3].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[4].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[5].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[4].bg, [52, 86, 120]);
+                for (before, after) in baseline.cells.iter().zip(&themed.cells).take(486) {
+                    assert_eq!(before.fg, after.fg);
+                    assert_eq!(before.bg, after.bg);
+                }
+                for pair in themed.cells[6..486].chunks_exact(2) {
+                    assert_eq!(pair[0].fg, pair[1].fg);
+                }
+                assert!(design::contrast_ratio(ink.to_linear(), surface.to_linear()) >= 3.0);
+            }
+        }
+    }
+
+    #[test]
     fn theme_defaults_recolour_idle_cells_without_replacing_ansi_colours() {
         let terminal =
             Terminal::from_test_vt(8, 2, b"A\x1b[31mB\x1b[48;2;18;52;86mC\x1b[0mD\x1b[1mE");
@@ -2248,7 +2358,7 @@ mod tests {
         let dark = terminal.grid_snapshot();
         let red = dark.screen.cells[1].fg;
         assert_eq!(dark.screen.cells[0].bg, [16, 16, 16]);
-        assert_ne!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
+        assert_eq!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
         assert!(
             terminal
                 .grid_snapshot()
@@ -2268,7 +2378,7 @@ mod tests {
         );
         assert_eq!(light.screen.cells[2].bg, [18, 52, 86]);
         assert_eq!(light.screen.cells[3].fg, [20, 20, 20]);
-        assert_ne!(light.screen.cells[3].fg, light.screen.cells[4].fg);
+        assert_eq!(light.screen.cells[3].fg, light.screen.cells[4].fg);
         terminal.set_default_colours([20, 20, 20], [250, 250, 250]);
         assert!(
             terminal
