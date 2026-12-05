@@ -72,7 +72,11 @@ fn font_system() -> &'static Mutex<FontSystem> {
     static FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
     FONTS.get_or_init(|| {
         if let Some(cat) = font_discovery_lab::native_catalogue(None, None) {
-            return Mutex::new(std::thread::spawn(move || cat.cosmic()).join().expect("lab cosmic worker"));
+            return Mutex::new(
+                std::thread::spawn(move || cat.cosmic())
+                    .join()
+                    .expect("lab cosmic worker"),
+            );
         }
         let mut db = fontdb::Database::new();
         for &weight in theme::fonts::INTER_WEIGHTS {
