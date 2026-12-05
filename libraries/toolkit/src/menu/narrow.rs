@@ -7,7 +7,8 @@ use super::*;
 fn colours(chrome: &Chrome) -> Chrome {
     let mut chrome = *chrome;
     chrome.palette.menu_highlight = chrome.palette.hover;
-    chrome.palette.menu_highlight_text = crate::style::readable_on(chrome.palette.hover, chrome.palette.text);
+    chrome.palette.menu_highlight_text =
+        crate::style::readable_on(chrome.palette.hover, chrome.palette.text);
     chrome
 }
 
