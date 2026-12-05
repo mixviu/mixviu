@@ -9,5 +9,7 @@ license.workspace = true
 cosmic-text = ["dep:cosmic-text"]
 
 [dependencies]
+fontdb = { version = "=0.23.0", default-features = false, features = ["std", "fs"] }
+log.workspace = true
 cosmic-text = { workspace = true, optional = true }
 epaint_default_fonts = { version = "=0.37.0", features = ["monochrome_emoji_fonts"] }
