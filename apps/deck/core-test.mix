@@ -44,7 +44,7 @@ refused(fn()=$c.play($s,{beats:[[0,2,1,6],[0,1]]}),"DECK_BEATS","play.beats[0](o
 refused(fn()=$c.seek($s,"absent"),"DECK_SLIDE","slide")
 refused(fn()=$c.seek($s,"one",3),"DECK_RANGE","slides(one).step")
 -- Content audit: code and inline-code are literal, even if they resemble Mix.
-for $literal in ["=/opt/example/bin/mixd", "= $model.secret", "=", '= ${model.secret}', "= 'quoted' \\ path\nnext"]
+for $literal in ["=/opt/example/bin/mixd", '= $model.secret', "=", '= ${model.secret}', "= 'quoted' \\ path\nnext"]
   $content=$deck
   $content.slides[0].scene.b={widget:"text",mono:true,text:$literal,spans:[{text:"ExecStart",bold:true},{text:$literal,mono:true}]}
   $checked=$c.check_deck($content)
