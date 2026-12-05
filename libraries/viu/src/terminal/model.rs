@@ -2203,6 +2203,43 @@ mod tests {
     }
 
     #[test]
+    fn contrast_floor_preserves_block_art_colours() {
+        for codepoint in (0x2580..=0x259f).chain(0x1fb00..=0x1fbff) {
+            let glyph = char::from_u32(codepoint).unwrap();
+            let input = format!("\x1b[38;2;60;64;68;48;2;51;52;53m{glyph}");
+            let terminal = Terminal::from_test_vt(8, 2, input.as_bytes());
+            let snapshot = terminal.grid_snapshot();
+            let cell = &snapshot.screen.cells[0];
+            assert_eq!(cell.c, glyph);
+            assert_eq!(cell.bg, [51, 52, 53]);
+            assert_eq!(cell.fg, [60, 64, 68], "block U+{codepoint:04X}");
+        }
+    }
+
+    #[test]
+    fn contrast_floor_preserves_equal_foreground_and_background() {
+        let terminal =
+            Terminal::from_test_vt(8, 2, b"\x1b[38;2;51;51;51;48;2;51;51;51mA");
+        let snapshot = terminal.grid_snapshot();
+        let cell = &snapshot.screen.cells[0];
+        assert_eq!(cell.c, 'A');
+        assert_eq!(cell.bg, [51, 51, 51]);
+        assert_eq!(cell.fg, [51, 51, 51]);
+    }
+
+    #[test]
+    fn contrast_floor_still_lifts_ordinary_text() {
+        let terminal =
+            Terminal::from_test_vt(8, 2, b"\x1b[38;2;60;64;68;48;2;51;52;53mA");
+        let snapshot = terminal.grid_snapshot();
+        let cell = &snapshot.screen.cells[0];
+        assert_eq!(cell.c, 'A');
+        assert_eq!(cell.bg, [51, 52, 53]);
+        assert_ne!(cell.fg, [60, 64, 68]);
+        assert!(contrast(cell.fg, cell.bg) >= MIN_TEXT_CONTRAST);
+    }
+
+    #[test]
     fn theme_defaults_recolour_idle_cells_without_replacing_ansi_colours() {
         let terminal =
             Terminal::from_test_vt(8, 2, b"A\x1b[31mB\x1b[48;2;18;52;86mC\x1b[0mD\x1b[1mE");
