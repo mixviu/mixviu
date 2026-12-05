@@ -119,12 +119,7 @@ impl Palette {
             *slot = legible(class_role(&roles, class), text, background);
         }
         Self {
-            ansi: hues.ansi(
-                srgb(get("palette.background.muted")),
-                srgb(dim),
-                srgb(get("text_faint")),
-                srgb(get("text")),
-            ),
+            ansi: hues.ansi(srgb(background)),
             background,
             text,
             gutter_text: legible(get("text_faint"), text, background),

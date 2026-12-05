@@ -2147,7 +2147,7 @@ mod tests {
                 let surface = design::SrgbColour::from_linear(p["palette.background.1"]);
                 let hues = design::roles::text_hues(surface);
                 let ink = design::SrgbColour::from_linear(p["palette.foreground.default"]);
-                let slots = hues.ansi(surface, ink, ink, ink);
+                let slots = hues.ansi(surface);
                 let mut defaults = String::new();
                 for i in 0..16 {
                     defaults.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));

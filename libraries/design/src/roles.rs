@@ -72,19 +72,33 @@ impl TextHues {
     pub fn warning(&self) -> SrgbColour {
         self.normal[2]
     }
-    /// ANSI 0/7/8/15 are surface-step/muted/faint/ink, not literal black/white.
-    pub fn ansi(
-        &self,
-        surface_step: SrgbColour,
-        muted: SrgbColour,
-        faint: SrgbColour,
-        ink: SrgbColour,
-    ) -> [[u8; 3]; 16] {
-        let mut slots = [ink; 16];
-        slots[0] = surface_step;
-        slots[7] = muted;
-        slots[8] = faint;
-        slots[15] = ink;
+    /// Conventional ANSI neutrals, independent of default ink/surface:
+    /// 0 black, 8 mid-grey, 7 white, 15 bright white, in both modes.
+    /// Floors (light/dark): 0 = 4.5/1.6, 8 = 3/3, 7 = 1.6/4.5,
+    /// 15 = 1.3/7. Dark bright white is full white, the brightest text.
+    pub fn ansi(&self, surface: SrgbColour) -> [[u8; 3]; 16] {
+        let grey = |byte: u8| SrgbColour {
+            red: f64::from(byte) / 255.0,
+            green: f64::from(byte) / 255.0,
+            blue: f64::from(byte) / 255.0,
+            alpha: 1.0,
+        };
+        let contrast = |c: SrgbColour| contrast_ratio(c.to_linear(), surface.to_linear());
+        let dark = contrast(grey(255)) > contrast(grey(0));
+        // Walk quantised neutral steps only within each conventional range.
+        // Supported scheme surfaces satisfy the floors before the endpoint.
+        let solve = |start: u8, end: u8, floor| {
+            let mut byte = start;
+            while contrast(grey(byte)) < floor && byte != end {
+                byte = if end > byte { byte + 1 } else { byte - 1 };
+            }
+            grey(byte)
+        };
+        let mut slots = [grey(255); 16];
+        slots[0] = solve(32, if dark { 127 } else { 0 }, if dark { 1.6 } else { 4.5 });
+        slots[8] = solve(128, if dark { 190 } else { 64 }, 3.0);
+        slots[7] = solve(190, if dark { 255 } else { 128 }, if dark { 4.5 } else { 1.6 });
+        slots[15] = solve(255, 190, if dark { 7.0 } else { 1.3 });
         slots[1..7].copy_from_slice(&self.normal);
         slots[9..15].copy_from_slice(&self.bright);
         slots.map(|c| {
@@ -130,6 +144,32 @@ mod tests {
                     result.candidate.dictionary().colours.primitives["palette.background.1"],
                 );
                 let hues = text_hues(bg);
+                let ansi = hues.ansi(bg);
+                let grey = |slot: usize| {
+                    let [r, g, b] = ansi[slot];
+                    assert_eq!(r, g);
+                    assert_eq!(g, b);
+                    SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap()
+                };
+                for (slot, floor) in if mode == Mode::Light {
+                    [(0, 4.5), (8, 3.0), (7, 1.6), (15, 1.3)]
+                } else {
+                    [(0, 1.6), (8, 3.0), (7, 4.5), (15, 7.0)]
+                } {
+                    let colour = grey(slot);
+                    let ratio = contrast_ratio(colour.to_linear(), bg.to_linear());
+                    println!("ANSI_NEUTRAL {} {} {slot} {} {ratio:.3}", scheme.name(), mode.name(), colour.to_hex());
+                    assert!(ratio >= floor, "{scheme:?} {mode:?} ANSI {slot}: {ratio}");
+                }
+                // Conventional meanings must not flip with mode. Floors alone
+                // could pass with an inverted black/white palette.
+                assert!(ansi[0][0] < ansi[8][0]);
+                assert!(ansi[8][0] < ansi[7][0]);
+                assert!(ansi[7][0] < ansi[15][0]);
+                assert!(ansi[0][0] < 128 && ansi[7][0] >= 190 && ansi[15][0] >= 190);
+                if mode == Mode::Dark {
+                    assert_eq!(ansi[15], [255; 3]);
+                }
                 for (colours, floor) in [(&hues.normal, 5.5), (&hues.bright, 7.0)] {
                     for (i, c) in colours.iter().enumerate() {
                         let ratio = contrast_ratio(c.to_linear(), bg.to_linear());
