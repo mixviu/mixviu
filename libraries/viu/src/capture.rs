@@ -123,6 +123,45 @@ impl Drop for Capture {
         state.image = None;
     }
 }
+
+/// Assemble twelve equal native readbacks without rescaling their pixels.
+/// Mix owns ordering (scheme, then mode), capture and destination policy.
+pub(crate) fn contact_sheet(paths: &[String], destination: &Path) -> Result<Value, String> {
+    if paths.len() != 12 || !destination.is_absolute() {
+        return Err("contact sheet requires twelve paths and an absolute destination".into());
+    }
+    let mut sheet: Option<ColorImage> = None;
+    let mut tile_size = [0, 0];
+    for (index, path) in paths.iter().enumerate() {
+        if !Path::new(path).is_absolute() {
+            return Err("capture paths must be absolute".into());
+        }
+        let image = crate::image_view::decode_surface(Path::new(path))
+            .ok_or("contact sheet source refused by image budgets")?;
+        if index == 0 {
+            tile_size = image.size;
+            let width = tile_size[0].checked_mul(4).ok_or("sheet width overflow")?;
+            let height = tile_size[1].checked_mul(3).ok_or("sheet height overflow")?;
+            if width.checked_mul(height).is_none_or(|n| n > 16_777_216) {
+                return Err("contact sheet exceeds sixteen megapixels".into());
+            }
+            sheet = Some(ColorImage::filled([width, height], egui::Color32::TRANSPARENT));
+        }
+        if image.size != tile_size {
+            return Err("capture size changed during contact sheet".into());
+        }
+        let sheet = sheet.as_mut().ok_or("missing contact sheet")?;
+        for y in 0..tile_size[1] {
+            let start = (index / 4 * tile_size[1] + y) * sheet.size[0]
+                + index % 4 * tile_size[0];
+            sheet.pixels[start..start + tile_size[0]]
+                .copy_from_slice(&image.pixels[y * tile_size[0]..(y + 1) * tile_size[0]]);
+        }
+    }
+    let sheet = sheet.ok_or("missing contact sheet")?;
+    write_png(destination, &sheet)?;
+    Ok(json!({"path":destination,"width":sheet.size[0],"height":sheet.size[1],"tiles":12}))
+}
 // The encoder and exclusive-file contract follow the retained toolkit drive
 // primitive; its origin and the bounded adaptation are in provenance.
 pub(crate) fn write_png(path: &Path, image: &ColorImage) -> Result<(), String> {
@@ -166,6 +205,31 @@ pub(crate) fn write_png(path: &Path, image: &ColorImage) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sheet_keeps_tile_order_and_pixels_and_refuses_resize_or_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for i in 0..12 {
+            let path = dir.path().join(format!("{i}.png"));
+            write_png(&path, &ColorImage::filled([2, 3], Color32::from_rgb(i, 50, 100))).unwrap();
+            paths.push(path.to_str().unwrap().to_owned());
+        }
+        let out = dir.path().join("sheet.png");
+        let receipt = contact_sheet(&paths, &out).unwrap();
+        assert_eq!(receipt["width"], 8);
+        assert_eq!(receipt["height"], 9);
+        let image = crate::image_view::decode_surface(&out).unwrap();
+        for i in 0..12 {
+            assert_eq!(image.pixels[(i / 4 * 3) * 8 + i % 4 * 2].r(), i as u8);
+        }
+        assert!(contact_sheet(&paths, &out).is_err());
+        assert!(contact_sheet(&paths[..11], &dir.path().join("short.png")).is_err());
+        let changed = dir.path().join("changed.png");
+        write_png(&changed, &ColorImage::filled([3, 3], Color32::RED)).unwrap();
+        paths[11] = changed.to_str().unwrap().to_owned();
+        assert!(contact_sheet(&paths, &dir.path().join("resize.png")).is_err());
+        assert!(!dir.path().join("resize.png").exists());
+    }
     #[test]
     fn capture_owns_one_readback_refuses_overwrite_and_writes_a_complete_png() {
         let dir = tempfile::tempdir().unwrap();

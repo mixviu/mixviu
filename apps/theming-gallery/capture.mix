@@ -1,0 +1,31 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+fn request($service,$command,$body)
+  send $service $command body=$body timeout=8
+  if $rc!=0 then raise("CAPTURE",$command..": "..json_encode($reply)) end
+  return $reply
+end
+on job.run
+  $a=$event.args;$paths=[];$receipt=nil
+  try
+    for $index=0 to 11
+      if viu_cancelled() then raise("CANCELLED","capture cancelled") end
+      request($a.service,"theming-gallery.select",{index:$index})
+      -- Let native focus and the newly installed app theme paint before readback.
+      sleep(0.15)
+      $shot=request($a.service,"viu.capture",{})
+      push($paths,$shot.path)
+    end
+    $receipt=viu_image("contact_sheet",json_encode($paths),$a.path)
+  catch $message
+    $receipt={error:$message}
+  finally
+    request($a.service,"theming-gallery.select",{index:$a.restore})
+    -- Only files created by this job are removed, after assembly or failure.
+    for $path in $paths
+      if is_file($path) then remove($path) end
+    end
+  end
+  reply(if $receipt.error==nil then 0 else 10 end,json_encode($receipt))
+end
