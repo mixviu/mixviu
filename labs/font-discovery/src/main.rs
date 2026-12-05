@@ -51,6 +51,11 @@ fn main() {
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::empty());
         ctx.add_font_provider(Arc::new(Provider(catalogue.clone())));
+        let start = Instant::now();
+        let _first = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.fonts_mut(|fonts| { fonts.layout_no_wrap("骨".into(), egui::FontId::proportional(14.667), egui::Color32::WHITE); });
+        });
+        println!("first_cjk_glyph_frame_us={}", start.elapsed().as_micros());
         let worker = catalogue.clone();
         let (mut cosmic, cosmic_us) = std::thread::spawn(move || {
             let start = Instant::now();
