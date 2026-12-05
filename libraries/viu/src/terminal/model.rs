@@ -1163,6 +1163,7 @@ impl Terminal {
         self.damage.lock().unwrap().try_recv().is_ok()
     }
     /// Render defaults follow the embedding widget; SGR/OSC colours retain precedence.
+    #[cfg(test)]
     pub(crate) fn set_default_colours(&self, foreground: [u8; 3], background: [u8; 3]) {
         self.set_theme_colours(foreground, background, None);
     }

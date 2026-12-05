@@ -173,9 +173,12 @@ pub(crate) fn terminal_colours(
     }
 }
 
-/// The terminal palette from the installed design: foreground, background
-/// and all sixteen ANSI colours, or `None` when the scheme has none.
-pub(crate) fn terminal_palette(ctx: &egui::Context) -> Option<([u8; 3], [u8; 3], [[u8; 3]; 16])> {
+/// Foreground, background and the sixteen ANSI colours, as RGB.
+pub(crate) type TerminalPalette = ([u8; 3], [u8; 3], [[u8; 3]; 16]);
+
+/// The terminal palette from the installed design, or `None` when the
+/// scheme has none.
+pub(crate) fn terminal_palette(ctx: &egui::Context) -> Option<TerminalPalette> {
     let rgb = |name: &str| colour(ctx, name).map(|c| [c.r(), c.g(), c.b()]);
     let mut ansi = [[0; 3]; 16];
     for (index, slot) in ansi.iter_mut().enumerate() {
