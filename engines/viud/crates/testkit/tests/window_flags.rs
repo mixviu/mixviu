@@ -12,6 +12,7 @@ fn hints_keep_placement_and_snapshot_above_while_restore_is_independent() {
         name: "test".into(),
     });
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        token: None,
         pid: None,
         app_id: Some("flags".into()),
         workspace: Some(1),
