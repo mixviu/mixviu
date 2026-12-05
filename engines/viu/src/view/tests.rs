@@ -750,6 +750,42 @@ fn text_in_row(rt: &UiRuntime<SceneUi>, list: &str, item: &str, id: &str) -> egu
 }
 
 #[test]
+fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
+    let mut ui = SceneUi::new(content(
+        "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+        None,
+        true,
+    ));
+    let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
+        crate::images::Asset::Svg(svg) => svg.id,
+        _ => panic!("SVG"),
+    };
+    let before = id(&ui);
+    let ctx = egui::Context::default();
+    ui.textures.insert(
+        (before, 20, 20),
+        ctx.load_texture(
+            "old",
+            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+            Default::default(),
+        ),
+    );
+    ui.apply_appearance(crate::appearance::fixture("light", 1.0));
+    assert_eq!(before, id(&ui));
+    assert_eq!(ui.textures.len(), 1);
+    let mut desktop = settings::Desktop::default();
+    desktop.appearance.icon_stroke = Some(2.5);
+    let look =
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+    ui.apply_appearance(look.clone());
+    assert_ne!(before, id(&ui));
+    assert!(ui.textures.is_empty());
+    let after = id(&ui);
+    ui.apply_appearance(look);
+    assert_eq!(after, id(&ui));
+}
+
+#[test]
 fn appearance_keeps_content_local_edits_and_toggles_and_updates_the_page() {
     let mut ui = SceneUi::new(content(
         "---\nscene: 1\nname: settings\ncitizen: test\n---\n```mix\nroot: {widget: \"column\", children: [\"entry\", \"enabled\", \"save\"]}\nentry: {widget: \"field\", value: \"authored\"}\nenabled: {widget: \"toggle\", label: \"Enabled\", value: false}\nsave: {widget: \"button\", label: \"Save\", tone: \"primary\"}\n```\n",
@@ -1195,8 +1231,8 @@ fn edges_draw_on_the_dark_panel_pair_and_dialogs_on_the_base_pair() {
     let dark = crate::appearance::page(&embedded(false), true);
     assert_eq!(
         edge.page(),
-        colour(dark.secondary.surface),
-        "edge: the secondary pair, dark"
+        colour(dark.base.surface),
+        "edge: the shared scheme surface"
     );
     assert_eq!(
         dialog.page(),
@@ -1400,9 +1436,10 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../share/scenes/lib/popup-menu-test.mix");
-    let out = std::process::Command::new(
-        std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "mix".into()),
-    )
+    let out = std::process::Command::new(crate::test_binaries::binary(
+        "mix",
+        env!("CARGO_MANIFEST_DIR"),
+    ))
     .arg(path)
     .output()
     .unwrap();

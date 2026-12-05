@@ -1,9 +1,10 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Real Bus, shipped child and loader; no desktop, retry timers or supervisor.
 $repo = realpath(dirname(script_path()) .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
-$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$mix = $test_bins.binary("mix")
+$noded = $test_bins.binary("noded")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scenes-ready.XXXXXXXX"]))
 $bus = nil
 $pids = {host:nil, loader:nil, child:nil, notice:nil}

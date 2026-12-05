@@ -1,7 +1,8 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Intentionally fails: the CI service runner checks the registration deadline.
 -- Enter the native interpreter explicitly, including from app_mix.
-$native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$native = $test_bins.binary("mix")
 $entry = dirname(script_path()) .. "/scenes_boot_upgrade_test.mix"
 $r = run_argv([$native, $entry, "--negative-no-rearm"], {timeout:20})
 print($r.stdout)

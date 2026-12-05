@@ -106,6 +106,9 @@ fn session_notice_reports_mode_axis_instead_of_chrome_luminance() {
         viu::appearance::session_theme(&ctx).mode(),
         design::Mode::Light
     );
+    // Keep this test's deliberately divergent luminance/mode axes: Pro's
+    // shared light surface no longer supplies dark chrome automatically.
+    ctx.global_style_mut(|style| style.visuals.dark_mode = true);
     assert!(
         ctx.global_style().visuals.dark_mode,
         "Pro uses dark chrome in light mode"
