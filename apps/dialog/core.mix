@@ -15,7 +15,8 @@ fn request($kind,$a)
     if not contains(["level","title","text","ok","yes","no","cancel","default","timeout"],$k) then raise("ARGUMENT","Unknown dialog argument: "..$k) end
   end
   for $k in ["title","text","ok","yes","no","cancel"]
-    if $a[$k]!=nil and (type($a[$k])!="string" or byte_length($a[$k])>8192) then raise("ARGUMENT","Invalid "..$k) end
+    $bound=if $k=="text" then 8192 elif $k=="title" then 4096 else 256 end
+    if $a[$k]!=nil and (type($a[$k])!="string" or byte_length($a[$k])>$bound) then raise("ARGUMENT","Invalid "..$k) end
   end
   $timeout=$a.timeout ?? 120
   if type($timeout)!="number" or $timeout<0.01 or $timeout>3600 then raise("TIMEOUT","timeout must be 0.01..3600 seconds") end
