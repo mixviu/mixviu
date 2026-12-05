@@ -52,16 +52,20 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
             Color32::WHITE
         }
     };
+    let foreground = readable(background, colour(palette.base.foreground));
+    let hover = background.lerp_to_gamma(foreground, 0.16);
     match role {
         "panel.background" => Some(background),
-        "panel.hover" => Some(
-            background.lerp_to_gamma(readable(background, colour(palette.base.foreground)), 0.16),
+        "panel.hover" => Some(hover),
+        "panel.foreground" => Some(foreground),
+        // As faint as stays readable on both the panel and its hover.
+        "panel.muted" => Some(
+            [0.25, 0.2, 0.15, 0.1, 0.05]
+                .into_iter()
+                .map(|t| foreground.lerp_to_gamma(background, t))
+                .find(|m| contrast(background, *m) >= 4.5 && contrast(hover, *m) >= 4.5)
+                .unwrap_or(foreground),
         ),
-        "panel.foreground" => Some(readable(background, colour(palette.base.foreground))),
-        "panel.muted" => Some(readable(
-            background,
-            colour(palette.base.foreground).lerp_to_gamma(background, 0.25),
-        )),
         "panel.selected" => Some(selected),
         "panel.selected-foreground" => {
             Some(readable(selected, colour(palette.secondary.foreground)))
