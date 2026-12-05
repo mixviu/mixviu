@@ -1407,7 +1407,9 @@ impl Widgets {
             }
             "image-view" => self.images.draw(ui, id, value),
             "image-canvas" => {
-                let images = self.canvases.get_or_insert_with(crate::image_view::Images::document);
+                let images = self
+                    .canvases
+                    .get_or_insert_with(crate::image_view::Images::document);
                 images.set_rasters(self.rasters.clone());
                 images.draw_canvas(ui, id, value, events)
             }

@@ -1,5 +1,7 @@
 #!/opt/mix/bin/mix
 -- host: viu
+-- version: 0.1.0
+-- lint: allow-function exec_argv
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $argv=args()
 if contains($argv,"--help") then print("viewer [FILE|FOLDER] — PNG, JPEG, WebP; arrows step, +/- zoom, double-click fit/1:1");exit(0) end

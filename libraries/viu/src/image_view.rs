@@ -148,9 +148,13 @@ impl Images {
             return response;
         }
         if value["navigation"] == true {
-            let mut emit = |action: &str, value: Value| events.push(crate::widgets::Intent {
-                id: id.into(), action: action.into(), value,
-            });
+            let mut emit = |action: &str, value: Value| {
+                events.push(crate::widgets::Intent {
+                    id: id.into(),
+                    action: action.into(),
+                    value,
+                })
+            };
             if value["enabled"] == true {
                 if response.double_clicked() {
                     emit("toggle", Value::Null);
@@ -511,7 +515,8 @@ impl Images {
                     );
                     if value["navigation"] == true {
                         if value["actual"] == true {
-                            vp.scale = value["zoom"].as_f64().unwrap() as f32 / ui.ctx().pixels_per_point();
+                            vp.scale = value["zoom"].as_f64().unwrap() as f32
+                                / ui.ctx().pixels_per_point();
                             vp.width = value["width"].as_u64().unwrap() as f32 * vp.scale;
                             vp.height = value["height"].as_u64().unwrap() as f32 * vp.scale;
                         }
@@ -519,8 +524,10 @@ impl Images {
                             let limit = ((image - view) / 2.0).max(0.0);
                             (value["pan"][key].as_f64().unwrap() as f32).clamp(-limit, limit)
                         };
-                        vp.origin.x = (rect.width() - vp.width) / 2.0 + pan("x", vp.width, rect.width());
-                        vp.origin.y = (rect.height() - vp.height) / 2.0 + pan("y", vp.height, rect.height());
+                        vp.origin.x =
+                            (rect.width() - vp.width) / 2.0 + pan("x", vp.width, rect.width());
+                        vp.origin.y =
+                            (rect.height() - vp.height) / 2.0 + pan("y", vp.height, rect.height());
                     }
                     let image = egui::Rect::from_min_size(
                         rect.min + egui::vec2(vp.origin.x, vp.origin.y),

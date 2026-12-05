@@ -1,4 +1,5 @@
 -- host: viu
+-- version: 0.1.0
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $mix=args()[0] ?? "/opt/mix/bin/mix"
 for $path in ["apps/viewer/app.mix","apps/viewer/core.mix","apps/viewer/job.mix","apps/viewer/core-test.mix","apps/viewer/gate.mix","apps/viewer/viewer.mix"]
