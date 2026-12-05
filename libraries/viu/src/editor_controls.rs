@@ -578,6 +578,9 @@ pub fn draw(
                 }
                 ui.checkbox(&mut regex, "Regex");
                 ui.checkbox(&mut case, "Match case");
+                if let Some(status) = value["status"].as_str() {
+                    ui.weak(status);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("Close").clicked()
                         || ui.input(|i| i.key_pressed(egui::Key::Escape))

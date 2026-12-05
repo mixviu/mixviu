@@ -504,10 +504,9 @@ impl Raster {
             .scale(px)
             .advance_width(font.charmap().map('M'));
         let width = advance.ceil().max(1.0) as u32;
-        let height = (metrics.ascent + metrics.descent.abs() + metrics.leading)
-            .ceil()
-            .max(1.0) as u32;
-        let baseline = metrics.ascent.ceil() as i32;
+        let grid = design::text_pane::grid(metrics.ascent, metrics.descent, metrics.leading);
+        let height = grid.pitch_px;
+        let baseline = grid.baseline_px;
         // Physical-pixel cells scale with the display; allow generous HiDPI room.
         if width > 512 || height > 1024 {
             return Err("font metrics exceed cell limits".into());

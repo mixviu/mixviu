@@ -35,7 +35,7 @@ fn grid_geometry(
     padding: f32,
 ) -> ((u16, u16), Rect, f32) {
     let border = (border * scale).round().max(1.0) / scale;
-    let inset = ((padding * scale).round() / scale).max(border);
+    let inset = design::text_pane::snap(padding, scale);
     let fit = |logical: f32, cell: u32, minimum: u32, maximum: u32| {
         ((((logical - 2.0 * inset).max(0.0) * scale + 0.01) / cell.max(1) as f32) as u32)
             .clamp(minimum, maximum.min(4096 / cell.max(1)).max(minimum)) as u16
@@ -1315,7 +1315,7 @@ impl Views {
         let terminal = owner.lock().unwrap();
         let p = &widget.properties;
         let scale = ui.ctx().pixels_per_point();
-        let font_px = p["font_size"].as_f64().unwrap_or(14.667) as f32;
+        let font_px = p["font_size"].as_f64().unwrap_or(f64::from(design::text_pane::profile().size)) as f32;
         let text_scale = p["text_scale"]
             .as_f64()
             .filter(|n| n.is_finite())
