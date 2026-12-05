@@ -31,7 +31,7 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 
 // Semantic scene colours resolve at paint time, so a session update also
 // recolours cached task/tray rows without a behaviour restart or model rebuild.
-fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
