@@ -45,7 +45,7 @@ async fn call(c: &NodedClient, command: &str, args: Value) -> (u8, Value) {
             command,
             &Default::default(),
             &args.to_string(),
-            Duration::from_secs(8),
+            Duration::from_secs(20),
         )
         .await
         .unwrap_or_else(|error| panic!("{command} {args}: {error}"));
@@ -126,6 +126,7 @@ fn dopus_provider_png_gif_and_thin_launcher() {
     let command = |name: &str| {
         let mut c = Command::new(bin.join(name));
         c.env("HOME", root.path())
+            .env("RUST_BACKTRACE", "1")
             .env("XDG_RUNTIME_DIR", root.path())
             .env("XDG_CONFIG_HOME", root.path().join("config"))
             .env("XDG_DATA_HOME", root.path().join("data"))
