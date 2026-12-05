@@ -1525,9 +1525,8 @@ fn draw_control(
                     Look::radius(look.r_xs),
                     look.accent,
                 );
-                let selected = row["resolved_dark"]
-                    .as_bool()
-                    .map_or(choice["value"] == row["value"], |resolved| dark == resolved);
+                // The palette can advance before the settings model refresh.
+                let selected = dark == look.dark;
                 if selected {
                     ui.painter().rect_stroke(
                         rect,
@@ -3430,6 +3429,26 @@ mod search_input_tests {
         }
     }
 
+
+    #[test]
+    fn mode_ring_follows_palette_with_stale_settings() {
+        light_frames(|look, _| {
+            let ctx = egui::Context::default();
+            let row = json!({"id":"mode","kind":"previews","value":"dark","resolved_dark":true,
+                "choices":[{"value":"dark","label":"Dark"},{"value":"light","label":"Light"}]});
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw_control(ui, "browser", &row, look, &mut BTreeMap::new(), &mut Vec::new());
+            });
+            let rings: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.stroke.width == 2.0 && r.stroke.color == look.accent => Some(r.rect),
+                _ => None,
+            }).collect();
+            assert_eq!(rings.len(), 1);
+            assert!(rings[0].center().x > 150.0, "ring must be on Light despite stale Dark model");
+            output.textures_delta.clear();
+            output.drop_without_applying_deltas();
+        });
+    }
     fn contrast(a: Color32, b: Color32) -> f32 {
         let luminance = |c: Color32| {
             let c = egui::Rgba::from(c);
