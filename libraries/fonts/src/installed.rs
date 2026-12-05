@@ -472,12 +472,13 @@ mod tests {
             (300, Style::Normal, Stretch::Normal, 0),
         ] {
             assert_eq!(
-                db.query(&fontdb::Query {
-                    families: &[fontdb::Family::Name("Inter")],
+                matching_face(&db, &Role {
+                    family: Some("inter".into()),
                     weight: Weight(weight),
                     style,
-                    stretch
-                }),
+                    stretch,
+                    monospace: false,
+                }).map(|f| f.id),
                 Some(ids[expected])
             );
         }
