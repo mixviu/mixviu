@@ -581,41 +581,64 @@ impl Sessions {
                 let terminal = Arc::new(Mutex::new(terminal));
                 let pending = terminal.clone();
                 let term = term.to_owned();
-                let worker = std::thread::Builder::new().name("term-pending-launch".into()).spawn(move || {
-                    let mut notified = false;
-                    loop {
-                        let mut terminal = pending.lock().unwrap_or_else(|e| e.into_inner());
-                        if terminal.listener.quit.load(Ordering::Acquire) {
-                            native.revoke_pane(pane_id);
-                            return;
-                        }
-                        let now = std::time::Instant::now();
-                        if let Some(result) = native.poll_launch(pane_id, now) {
-                            let issuer = if result.is_ok() { Some(&native as &dyn super::native_session::SessionIssuer) } else { None };
-                            terminal.launch_notice = result.err();
-                            let settings = Settings { config: Config { scrollback, ..Default::default() }, term };
-                            if let Err(error) = terminal.launch_in(settings, issuer, pane_id, cwd) {
+                let worker = std::thread::Builder::new()
+                    .name("term-pending-launch".into())
+                    .spawn(move || {
+                        let mut notified = false;
+                        loop {
+                            let mut terminal = pending.lock().unwrap_or_else(|e| e.into_inner());
+                            if terminal.listener.quit.load(Ordering::Acquire) {
                                 native.revoke_pane(pane_id);
-                                terminal.launch_notice = Some(format!("launch failed: {error}"));
-                                terminal.failed_launch();
-                                terminal.listener.quit.store(true, Ordering::Release);
-                            } else if !native.launched(pane_id) && terminal.launch_notice.is_none() {
-                                terminal.launch_notice = Some("grant withdrawn before spawn".into());
+                                return;
                             }
-                            terminal.pending_owner = None;
-                            terminal.listener.wake();
-                            return;
+                            let now = std::time::Instant::now();
+                            if let Some(result) = native.poll_launch(pane_id, now) {
+                                let issuer = if result.is_ok() {
+                                    Some(&native as &dyn super::native_session::SessionIssuer)
+                                } else {
+                                    None
+                                };
+                                terminal.launch_notice = result.err();
+                                let settings = Settings {
+                                    config: Config {
+                                        scrollback,
+                                        ..Default::default()
+                                    },
+                                    term,
+                                };
+                                if let Err(error) =
+                                    terminal.launch_in(settings, issuer, pane_id, cwd)
+                                {
+                                    native.revoke_pane(pane_id);
+                                    terminal.launch_notice =
+                                        Some(format!("launch failed: {error}"));
+                                    terminal.failed_launch();
+                                    terminal.listener.quit.store(true, Ordering::Release);
+                                } else if !native.launched(pane_id)
+                                    && terminal.launch_notice.is_none()
+                                {
+                                    terminal.launch_notice =
+                                        Some("grant withdrawn before spawn".into());
+                                }
+                                terminal.pending_owner = None;
+                                terminal.listener.wake();
+                                return;
+                            }
+                            if !notified
+                                && now.saturating_duration_since(created)
+                                    >= std::time::Duration::from_millis(300)
+                            {
+                                terminal.listener.wake();
+                                notified = true;
+                            }
+                            drop(terminal);
+                            std::thread::sleep(std::time::Duration::from_millis(10));
                         }
-                        if !notified && now.saturating_duration_since(created) >= std::time::Duration::from_millis(300) {
-                            terminal.listener.wake();
-                            notified = true;
-                        }
-                        drop(terminal);
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                }).map_err(|e| format!("pending launch worker: {e}"))?;
+                    })
+                    .map_err(|e| format!("pending launch worker: {e}"))?;
                 let mut state = self.state.lock().unwrap();
                 state.sessions.insert(handle.clone(), terminal);
+                state.launches.retain(|worker| !worker.is_finished());
                 state.launches.push(worker);
                 return Ok(json!({"handle":handle,"binding":"pending","native_id":pane_id}));
             }
@@ -699,7 +722,9 @@ impl Sessions {
                         state.pane_ids.get(handle).copied(),
                     )
                 };
-                let binding = if t.launching() { "pending" } else {
+                let binding = if t.launching() {
+                    "pending"
+                } else {
                     self.native
                         .lock()
                         .unwrap()
@@ -711,7 +736,8 @@ impl Sessions {
                             } else {
                                 "graphics-only"
                             }
-                        }) };
+                        })
+                };
                 let g = placement.map_or([0.0; 4], |p| p.rect);
                 let w = placement.map_or([0.0; 4], |p| p.window_rect);
                 Ok(
@@ -813,7 +839,11 @@ mod tests {
     fn pending_create_never_waits_and_close_or_shutdown_spawns_nothing() {
         let broker = test_broker::Broker::start();
         let paused = broker.pause();
-        let supervisor = super::super::session_actor::Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+        let supervisor = super::super::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
         let native = supervisor.handle.clone();
         let sessions = Sessions::with_native(Arc::new(|| {}));
         {
@@ -827,8 +857,15 @@ mod tests {
         assert_eq!(created["binding"], "pending");
         assert!(created.get("pid").is_none());
         let pane = sessions.get("vt-1").unwrap();
-        sessions.call("paste", "vt-1", json!({"text":"queued"})).unwrap();
-        assert!(sessions.call("type", "vt-1", json!({"text":"agent"})).unwrap_err().contains("pending"));
+        sessions
+            .call("paste", "vt-1", json!({"text":"queued"}))
+            .unwrap();
+        assert!(
+            sessions
+                .call("type", "vt-1", json!({"text":"agent"}))
+                .unwrap_err()
+                .contains("pending")
+        );
         sessions.call("close", "vt-1", json!({})).unwrap();
         assert_eq!(pane.lock().unwrap().pid, 0);
         assert!(!native.launched(41));
@@ -961,7 +998,7 @@ mod tests {
             // The embedded broker runs as this test's user, unlike the installed
             // noded account. Isolate its configuration in a subprocess; neither
             // the test runner nor the real PTY launcher changes global env.
-            for mode in ["close", "exit", "burst", "delay"] {
+            for mode in ["close", "exit", "burst", "delay", "three"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -1006,6 +1043,14 @@ mod tests {
             .unwrap();
         assert_eq!(created["binding"], "pending");
         assert!(created.get("pid").is_none());
+        let three = std::env::var(CHILD).unwrap() == "three";
+        if three {
+            for id in 2..=3 {
+                let created = sessions.call("create", "", json!({"pane_id":id,"cwd":home.path()})).unwrap();
+                assert_eq!(created["binding"], "pending");
+                sessions.call("paste", created["handle"].as_str().unwrap(), json!({"text":"print(\"QUEUED_\" .. \"INPUT\")\n"})).unwrap();
+            }
+        }
         let native = sessions.native_handle().unwrap();
         let handle = created["handle"].as_str().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -1026,6 +1071,23 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
+        if three {
+            let start = std::time::Instant::now();
+            for id in 1..=3 {
+                loop {
+                    let attached = native.pane_generation(id).and_then(|generation| native.child_binding(id, generation));
+                    let screen = sessions.call("snapshot", &format!("vt-{id}"), json!({})).unwrap();
+                    if attached.is_some() && (id == 1 || screen.as_str().unwrap().contains("QUEUED_INPUT")) {
+                        eprintln!("pane {id} Attached in {:?}", start.elapsed());
+                        break;
+                    }
+                    assert!(start.elapsed() < std::time::Duration::from_secs(5), "three-pane enrolment: {}", native.status());
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            sessions.shutdown();
+            return;
+        }
         sessions.call("metadata","",json!({"tabs":[{"id":17,"title":"Mix metadata","active":true,"selected":1,"panes":[1]}]})).unwrap();
         assert_native_controls(&sessions, &bound);
         if std::env::var(CHILD).unwrap() == "burst" {

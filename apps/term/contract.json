@@ -113,7 +113,7 @@
       },
       {
         "args": [],
-        "description": "term.tab.new {cwd?:<absolute existing directory>, title?:<string>}: open and activate a tab; the reply adds binding=granted (native launch grant delivered, enrolment async), graphics-only (no usable grant) or unavailable (no native session)",
+        "description": "term.tab.new {cwd?:<absolute existing directory>, title?:<string>}: open and activate a tab; the reply adds binding=pending (no pid yet; at most 3 s), granted (native launch grant delivered, enrolment async), graphics-only (no usable grant) or unavailable (no native session); read term.panes for resolution and term.session for the fallback reason",
         "name": "term.tab.new",
         "read_only": false
       },

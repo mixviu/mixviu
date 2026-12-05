@@ -308,6 +308,9 @@ impl Listener {
         self.type_text_in_lane(text, true)
     }
     fn type_text_in_lane(&self, text: &str, control: bool) -> Result<(), String> {
+        if control && self.writes.lock().unwrap().launching {
+            return Err("pending: Bus session launch unresolved".into());
+        }
         let bytes = encode_text(text)?;
         if bytes.is_empty() {
             return Ok(());
@@ -875,12 +878,28 @@ impl Terminal {
         terminal.hold_launch();
         terminal.listener.key(Key::Char('a'), now).unwrap();
         terminal.paste("bc").unwrap();
-        assert!(terminal.listener.bus_text("agent").unwrap_err().contains("pending"));
-        assert_eq!(terminal.launch_label(now + Duration::from_millis(299)), None);
-        assert_eq!(terminal.launch_label(now + Duration::from_millis(300)), Some("Attaching Bus session…"));
+        assert!(
+            terminal
+                .listener
+                .bus_text("agent")
+                .unwrap_err()
+                .contains("pending")
+        );
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_millis(299)),
+            None
+        );
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_millis(300)),
+            Some("Attaching Bus session…")
+        );
         {
             let writes = terminal.listener.writes.lock().unwrap();
-            let bytes: Vec<_> = writes.launch_bytes.iter().flat_map(|(bytes, _)| bytes.clone()).collect();
+            let bytes: Vec<_> = writes
+                .launch_bytes
+                .iter()
+                .flat_map(|(bytes, _)| bytes.clone())
+                .collect();
             assert_eq!(bytes, b"abc");
         }
         terminal.paste(&"x".repeat(65533)).unwrap();
@@ -889,9 +908,20 @@ impl Terminal {
         assert!(terminal.input_bell(Instant::now()));
         terminal.failed_launch();
         terminal.launch_notice = Some("mint floor".into());
-        assert_eq!(terminal.launch_label(now + Duration::from_secs(60)), Some("no Bus session"));
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_secs(60)),
+            Some("no Bus session")
+        );
         terminal.retire();
-        assert!(terminal.listener.writes.lock().unwrap().launch_bytes.is_empty());
+        assert!(
+            terminal
+                .listener
+                .writes
+                .lock()
+                .unwrap()
+                .launch_bytes
+                .is_empty()
+        );
     }
 
     /// A synchronous VT fixture with no PTY, child process or reader thread.
@@ -959,7 +989,12 @@ impl Terminal {
     }
 
     pub(crate) fn input_bell(&self, now: Instant) -> bool {
-        self.listener.writes.lock().unwrap().bell_until.is_some_and(|until| now < until)
+        self.listener
+            .writes
+            .lock()
+            .unwrap()
+            .bell_until
+            .is_some_and(|until| now < until)
     }
 
     pub(crate) fn failed_launch(&self) {
@@ -971,7 +1006,9 @@ impl Terminal {
 
     pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
         if self.launching() {
-            self.launch_created.filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300)).map(|_| "Attaching Bus session…")
+            self.launch_created
+                .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
+                .map(|_| "Attaching Bus session…")
         } else {
             self.launch_notice.as_deref().map(|_| "no Bus session")
         }
@@ -1736,7 +1773,11 @@ impl Terminal {
             native.revoke_pane(*id);
         }
         {
-            let mut writes = self.listener.writes.lock().unwrap_or_else(|e| e.into_inner());
+            let mut writes = self
+                .listener
+                .writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             writes.launch_bytes.clear();
             writes.launch_size = 0;
         }
@@ -1747,6 +1788,7 @@ impl Terminal {
         }
     }
     pub fn shutdown(&mut self) {
+        self.retire();
         if let Some(session) = self.session.take() {
             session.revoke_before_cleanup();
         }

@@ -278,11 +278,18 @@ impl NativeSession {
             drop(shared);
             // Local withdrawal precedes the queued close and any late RPC ACK.
             self.revoke_pane(id);
-            self.1.lock().unwrap().status.insert(id, format!("no Bus session: {reason}"));
+            self.1
+                .lock()
+                .unwrap()
+                .status
+                .insert(id, format!("no Bus session: {reason}"));
             return Some(Err(reason));
         }
         if shared.waiting.front().is_some_and(|(pane, _)| *pane == id)
-            && shared.ready.as_ref().is_some_and(|ready| clock_ms().is_some_and(|clock| ready.usable(id, clock)))
+            && shared
+                .ready
+                .as_ref()
+                .is_some_and(|ready| clock_ms().is_some_and(|clock| ready.usable(id, clock)))
         {
             Some(Ok(()))
         } else {
@@ -293,7 +300,10 @@ impl NativeSession {
     fn advance(shared: &mut Shared, id: u64) {
         shared.waiting.retain(|(pane, _)| *pane != id);
         shared.unavailable.remove(&id);
-        shared.next_id = shared.waiting.front().map_or(id.saturating_add(1), |(pane, _)| *pane);
+        shared.next_id = shared
+            .waiting
+            .front()
+            .map_or(id.saturating_add(1), |(pane, _)| *pane);
     }
     pub fn pane_generation(&self, id: u64) -> Option<u64> {
         self.1
@@ -369,7 +379,11 @@ impl NativeSession {
     /// Remote completion is asynchronous; this does not acquire the PTY mutex.
     pub fn revoke_pane(&self, id: u64) {
         let mut shared = self.1.lock().unwrap_or_else(|e| e.into_inner());
-        if shared.ready.as_ref().is_some_and(|ready| ready.pane.id == id) {
+        if shared
+            .ready
+            .as_ref()
+            .is_some_and(|ready| ready.pane.id == id)
+        {
             if let Some(ready) = shared.ready.take() {
                 ready.pane.live.store(false, Ordering::Release);
             }
@@ -942,7 +956,13 @@ impl Actor {
             && child.retry.mint_after.is_some_and(|after| now < after)
         {
             let mut shared = self.shared.lock().unwrap();
-            if shared.waiting.iter().any(|(pane, deadline)| *pane == id && child.retry.mint_after.is_some_and(|after| after > *deadline)) {
+            if shared.waiting.iter().any(|(pane, deadline)| {
+                *pane == id
+                    && child
+                        .retry
+                        .mint_after
+                        .is_some_and(|after| after > *deadline)
+            }) {
                 shared.unavailable.insert(id, "60 s mint floor".into());
             }
             drop(shared);
@@ -1028,7 +1048,11 @@ impl Actor {
                     }
                     error => format!("launch grant unavailable: {error}"),
                 };
-                self.shared.lock().unwrap().unavailable.insert(id, message.clone());
+                self.shared
+                    .lock()
+                    .unwrap()
+                    .unavailable
+                    .insert(id, message.clone());
                 self.diagnostic(None, message);
                 return;
             }
