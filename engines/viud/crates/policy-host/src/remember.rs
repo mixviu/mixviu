@@ -4,8 +4,13 @@ use world::state::Loop;
 use world::window::interface::record::window::LoopWindow;
 use smithay::wayland::seat::WaylandFocus;
 use serde_json::{Value, json};
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 
 pub fn snapshot(lp: &Loop) -> Result<(), String> {
+    store(capture(lp))
+}
+
+pub fn capture(lp: &Loop) -> Value {
     let registry = &lp.inner.comp.registry;
     let order = lp.inner.drawable_order();
     let mut records: Vec<_> = registry.windows().collect();
@@ -33,7 +38,7 @@ pub fn snapshot(lp: &Loop) -> Result<(), String> {
         };
         rows.push(json!({"app_id":app_id,"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
     }
-    store(Value::Object(apps))
+    Value::Object(apps)
 }
 
 pub fn read() -> Value {
