@@ -11,6 +11,16 @@
 --         shell is every server's login shell).
 foreign: {
   allow: {
+    "curve25519-dalek": {reason: "5.1.0 BSD-3-Clause; Ed25519 and X25519 arithmetic; pure Rust and Rust intrinsics, build.rs selects cfgs using rustc_version only, no C build; default backends", exit: "none needed: pure Rust"},
+    "ed25519-dalek": {reason: "3.0.0 BSD-3-Clause; Bus identity signing and strict verification, zeroize enabled; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "ed25519": {reason: "3.0.0 MIT OR Apache-2.0; dalek signature byte representation; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "signature": {reason: "3.0.0 MIT OR Apache-2.0; dalek signing traits (2.2.0 retained by RSA); pure Rust, no build script", exit: "none needed: pure Rust"},
+    "fiat-crypto": {reason: "0.3.0 MIT OR Apache-2.0 OR BSD-1-Clause; dalek portable field arithmetic, generated Rust; no build script or C build", exit: "none needed: pure Rust"},
+    "sha2": {reason: "0.11.0 MIT OR Apache-2.0; dalek SHA-512 (0.10.9 retained for HMAC 0.12); pure Rust and Rust intrinsics, no build script", exit: "none needed: pure Rust"},
+    "digest": {reason: "0.11.3 MIT OR Apache-2.0; dalek/SHA-2 digest traits; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "crypto-common": {reason: "0.2.2 MIT OR Apache-2.0; digest 0.11 shared traits; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "block-buffer": {reason: "0.12.1 MIT OR Apache-2.0; SHA-2 block buffering; pure Rust, no build script", exit: "none needed: pure Rust"},
+    "hybrid-array": {reason: "0.4.15 MIT OR Apache-2.0; digest 0.11 fixed-size arrays; pure Rust, no build script", exit: "none needed: pure Rust"},
     "png": {reason: "0.18.1 MIT OR Apache-2.0; existing locked pure-Rust PNG decoder, fdeflate/flate2 Rust backend, no C build", exit: "none needed: pure Rust"},
     "opus-pure": {reason: "0.2.3, BSD-3-Clause; pure-Rust Opus encoder/decoder, RFC 8251 conformance and bidirectional libopus spike passed; no build dependencies", exit: "none needed: pure Rust"},
     "audio-codec-algorithms": {reason: "0.8.1 0BSD OR Apache-2.0; pure-Rust sample conversion via rubato", exit: "none needed: pure Rust"},
@@ -24,7 +34,7 @@ foreign: {
     "ebur128": {reason: "0.1.11 MIT; pure-Rust BS.1770 loudness and FIR true peak, no c-tests feature", exit: "none needed: pure Rust"},
     "rubato": {reason: "5.1.0 MIT OR Apache-2.0; pure-Rust sinc resampling, FFT disabled", exit: "none needed: pure Rust"},
     "hound": {reason: "3.5.1 Apache-2.0; pure-Rust WAV I/O", exit: "none needed: pure Rust"},
-    "const-oid": {reason: "RustCrypto OID constants; pure Rust, no C, no build script or dependencies; MIT/Apache-2.0; mix reaches it only through digest oid under workspace feature unification (Mark, 2026-11-14)",
+    "const-oid": {reason: "0.9.6 and 0.10.3 RustCrypto OID constants; pure Rust, no C, no build script or dependencies; MIT/Apache-2.0; mix reaches it through digest oid under workspace feature unification (Mark, 2026-11-14); 0.10.3 also via dalek digest 0.11",
       exit: "none needed: pure-Rust constants"},
     "libsqlite3-sys": {reason: "SQLite; no pure-Rust equivalent yet",
       exit: "the planned Rust SQLite rewrite"},

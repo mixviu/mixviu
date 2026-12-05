@@ -107,9 +107,9 @@ constant_time_eq = "0.4.2"
 datetime = { path = "libraries/datetime" }
 time = { version = "0.3", features = ["formatting", "parsing", "large-dates", "local-offset", "macros"] }
 clap = { version = "4", features = ["derive"] }
-ed25519-dalek = { version = "2", features = ["std", "rand_core", "zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 # hostd: WireGuard public keys (X25519); already in the lock through ed25519-dalek.
-curve25519-dalek = "4.1"
+curve25519-dalek = "5.1"
 futures-util = "=0.3.34"
 hex = "0.4"
 hmac = "0.12"
