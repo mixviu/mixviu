@@ -54,3 +54,45 @@ scheme on every proxied JMAP route. maild uses only `X-Forwarded-Host`, and only
 when its HTTPS origin matches this list, for all four session URLs. Other
 headers never select the origin. A missing or unapproved host falls back to
 `base_url`; an empty list (the default) preserves existing session behaviour.
+
+## Ingress authentication
+
+SMTP AUTH local delivery records `auth=pass smtp.auth=<account>` under the
+configured hostname. MX delivery records the verifier's SPF, DKIM, DMARC, ARC
+and iprev results. Both remove sender-supplied Authentication-Results claiming
+that hostname before adding the trusted result; other authserv-ids are kept.
+The account pvalue is quoted and escaped unless it is a plain dot-atom address.
+Non-ASCII account values are quoted strings containing raw UTF-8, not RFC 2047
+encoded words. Only top-level Authentication-Results headers are stripped:
+a nested message/rfc822 part is message content and must never supply trusted
+authentication results. If a recipient script removes the current SMTP A-R,
+the scoped store restores that delivery's canonical result before storage.
+The same provenance boundary runs on every new visible MailStore message
+(APPEND, JMAP create/import, local queue delivery and admin submission). Only
+a scoped store for the current verified SMTP delivery may retain its freshly
+written result. Opaque uploads are not delivered messages; filing them applies
+this boundary. Copy/move only changes memberships of already stored items.
+ARC-Authentication-Results remain part of the independently verified ARC chain.
+Local submission retains the internal DNS verification results for filtering,
+verdict diagnostics and automatic reply checks; it does not authenticate a
+From mailbox merely because the submission account authenticated.
+
+Authoritative sender domains can set `dmarc_policy: enforce` to refuse external
+mail without a published DMARC record and a DMARC aligned pass covering each
+enforcing header-From domain. A domain publishing no record is refused under
+enforce, even if SPF or DKIM passes.
+This gate covers header-From only, not Sender or Resent-From. After enabling
+enforce, watch `ownDomainDmarcFail` 550 rates: the local hard-Fail+TempError
+precedence can permanently refuse mail during a transient mechanism failure.
+When the wire DMARC token is corrected, mail-auth's parenthetical commentary
+and `policy.dmarc=` text still describe its own view, not the mapped outcome.
+Multi-From claims conservatively require the exact evaluated domain. Temporary
+DMARC errors defer with 451; permanent evaluation errors count as no aligned
+pass. This gate does not honour ARC overrides, even a validated ARC chain. `monitor` (default) and
+`off` do not refuse mail at this sender-policy gate. `policy_subdomains: true`
+explicitly extends both SPF and DMARC sender policy to otherwise unconfigured
+subdomains; an exact domain row takes precedence. Existing rows default to
+exact matching. Token ingress applies opted-in sender checks before 250 and
+emits the structured `maild.token_pre250_auth` timing measurement (microseconds,
+message bytes and verifier_call_succeeded), including failed verifier calls. It never keys
+this work or the measurement on token validity.

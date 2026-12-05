@@ -766,7 +766,7 @@ async fn enqueue(
     bytes: &[u8],
 ) -> Result<()> {
     let ms = ms.clone();
-    let bytes = bytes.to_vec();
+    let bytes = crate::smtp::headers::strip_own_results(bytes, ms.authserv_id()).0;
     let hash = tokio::task::spawn_blocking(move || ms.mds().put_blob(&bytes)).await??;
     // The existing queue worker performs normal per-domain DKIM signing.
     crate::smtp::queue::enqueue(&db.conn, from, &[to.to_string()], hash).await?;
@@ -951,7 +951,10 @@ mod tests {
     #[test]
     fn destination_metadata_limits_precede_index_allocation() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        let ms = SqliteMailStore::new(Arc::new(mds::SqliteCasMds::open(tmp.path())?));
+        let ms = SqliteMailStore::new(
+            Arc::new(mds::SqliteCasMds::open(tmp.path())?),
+            "mail.example.org",
+        );
         ms.create_mailbox(
             1,
             "Inbox",
