@@ -20,6 +20,7 @@ name = "av"
 path = "src/main.rs"
 
 [dependencies]
+media-av = { path = "../../libraries/media/av" }
 media-audio = { path = "../../libraries/media/audio" }
 media-av1 = { path = "../../libraries/media/av1", features = ["asm"] }
 media-webm = { path = "../../libraries/media/webm" }

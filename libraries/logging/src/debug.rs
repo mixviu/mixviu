@@ -33,6 +33,7 @@ pub(crate) const FAILURE_TARGET: &str = "logging::failure";
 const WORKSPACE_TARGETS: &[&str] = &[
     "av",
     "media_audio",
+    "media_av",
     "media_av1",
     "media_frame",
     "media_opus",

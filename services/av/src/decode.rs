@@ -1,6 +1,7 @@
 use md5::{Digest, Md5};
 use media_audio::pending::Pending;
-use media_opus::{Channels, Decoder as _, OpusDecoder};
+#[cfg(test)]
+use media_opus::Channels;
 use media_webm::Demuxer;
 use serde_json::json;
 use std::{
@@ -11,9 +12,10 @@ use std::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const DEFAULT_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-const FRAME_MARGIN: u64 = 2;
-const MAX_PROBE_RATE: i128 = 1000;
-const MAX_PROBE_CANDIDATES: i128 = 64;
+use media_av::timing::{
+    MAX_PROBE_CANDIDATES, duration_frame_limit, probe_video_rate, probe_video_rate_with_work,
+    video_duration,
+};
 
 struct OutputBudget {
     limit: u64,
@@ -76,47 +78,46 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
             }
         }
     }
-    let mut bytes = Vec::new();
-    File::open(&input)?
-        .take(256 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    let d = Demuxer::new(&bytes)?;
+    let mut session = media_av::Session::open(&input)?;
+    let scan = session.scan_timing()?;
+    let d = session.metadata()?;
     if probe {
         let mut tracks = Vec::new();
         for t in &d.tracks {
             tracks.push(json!({
                 "number": t.number, "codec":t.codec, "width":t.width, "height":t.height,
                 "fps": if t.kind == 1 { probe_video_rate(t.default_duration_ns, d.scale_ns,
-                    d.packets().iter().filter(|p| p.track == t.number)) } else { None },
+                    scan.packets().iter().filter(|p| p.track == t.number)) } else { None },
                 "sample_rate": t.sample_rate, "channels":t.channels,
-                "packets": d.packets().iter().filter(|p| p.track == t.number).count()
+                "packets": scan.packets().iter().filter(|p| p.track == t.number).count()
             }));
         }
+        let duration = scan
+            .duration
+            .map(|v| v * d.scale_ns as f64 / 1e9)
+            .or_else(|| {
+                scan.packets()
+                    .iter()
+                    .map(|p| {
+                        (p.timestamp as f64 + p.duration.unwrap_or(0) as f64) * d.scale_ns as f64
+                            / 1e9
+                    })
+                    .reduce(f64::max)
+            });
+        let cues = scan.cues;
+        let keyframes = scan
+            .packets()
+            .iter()
+            .filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1))
+            .count();
+        drop(d);
         let mut frames = 0;
-        if let Some(t) = d.tracks.iter().find(|t| t.codec == "V_AV1") {
-            let mut decoder = media_av1::Decoder::new(1, 500_000)?;
-            for p in d.packets().iter().filter(|p| p.track == t.number) {
-                decoder.submit(p.data, 0, |_| {
-                    frames += 1;
-                    Ok(())
-                })?;
-            }
-            decoder.finish(|_| {
-                frames += 1;
-                Ok(())
-            })?;
+        while session.next_video()?.is_some() {
+            frames += 1;
         }
-        let duration = d.duration.map(|v| v * d.scale_ns as f64 / 1e9).or_else(|| {
-            d.packets()
-                .iter()
-                .map(|p| {
-                    (p.timestamp as f64 + p.duration.unwrap_or(0) as f64) * d.scale_ns as f64 / 1e9
-                })
-                .reduce(f64::max)
-        });
         let receipt = json!({"duration":duration, "tracks":tracks,
-            "frames":frames, "packets":d.packets().len(),
-            "keyframes":d.packets().iter().filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1)).count(), "cues":d.cues.len()});
+            "frames":frames, "packets":scan.packets().len(),
+            "keyframes":keyframes, "cues":cues});
         match receipt_line(&serde_json::to_string(&receipt)?) {
             Err(e) if e.kind() != io::ErrorKind::BrokenPipe => return Err(e.into()),
             _ => return Ok(0),
@@ -141,12 +142,12 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         .iter()
         .find(|t| t.codec == "V_AV1")
         .ok_or("no AV1 track")?;
-    let frame_duration = video_duration(&d, t)?;
-    let max_frames = duration_frame_limit(&d, t, frame_duration)?;
+    let frame_duration = video_duration(&scan, t)?;
+    let max_frames = duration_frame_limit(&scan, t, frame_duration)?;
     let inferred_rate = probe_video_rate(
         t.default_duration_ns,
         d.scale_ns,
-        d.packets().iter().filter(|p| p.track == t.number),
+        scan.packets().iter().filter(|p| p.track == t.number),
     );
     let mut budget = OutputBudget {
         limit: max_output_bytes.unwrap_or(DEFAULT_MAX_OUTPUT_BYTES),
@@ -166,7 +167,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         .transpose()?;
     let mut video = output.as_mut().map(|p| BufWriter::new(&mut p.file));
     let mut hashes = md5_output.as_mut().map(|p| BufWriter::new(&mut p.file));
-    let mut decoder = media_av1::Decoder::new(4, 500_000)?;
+    drop(d);
     let mut size = None;
     let mut frames = 0u64;
     let mut emit = |f: media_av1::DecodedFrame| {
@@ -237,13 +238,9 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
         })();
         write.map_err(|e| media_av1::Error(e.to_string()))
     };
-    for p in d.packets().iter().filter(|p| p.track == t.number) {
-        let ns = (p.timestamp as i128 * d.scale_ns as i128)
-            .try_into()
-            .map_err(|_| "TIMESTAMP_OVERFLOW")?;
-        decoder.submit(p.data, ns, &mut emit)?;
+    while let Some(frame) = session.next_video()? {
+        emit(frame)?;
     }
-    decoder.finish(&mut emit)?;
     if frames == 0 {
         return Err("NO_VIDEO_FRAMES: AV1 stream emitted no video frames".into());
     }
@@ -256,7 +253,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
     drop(video);
     drop(hashes);
     if let Some(wav) = &mut wav_output {
-        audio(&d, &mut wav.file, &mut budget)?;
+        audio_stream(&mut session, &mut wav.file, &mut budget)?;
     }
     let receipt = serde_json::to_string(
         &json!({"published":true,"frames":frames,"output_bytes":budget.used,
@@ -356,232 +353,12 @@ fn receipt_line(receipt: &str) -> io::Result<()> {
     writeln!(out, "{receipt}").and_then(|()| out.flush())
 }
 
-fn duration_frame_limit(
-    d: &Demuxer<'_>,
-    track: &media_webm::Track<'_>,
-    interval: Option<u64>,
-) -> Result<u64> {
-    if let (Some(duration), Some(interval)) = (d.duration, interval) {
-        if track.default_duration_ns == 0 {
-            // A single packet delta does not establish the frame rate of VFR.
-            // Only infer a count ceiling when every declared duration/delta agrees.
-            let mut previous = None;
-            for packet in d.packets().iter().filter(|p| p.track == track.number) {
-                if let Some(ticks) = packet.duration {
-                    let ns = ticks.checked_mul(d.scale_ns).ok_or("TIMESTAMP_OVERFLOW")?;
-                    if ns != interval {
-                        return Ok(500_000);
-                    }
-                }
-                if let Some(last) = previous {
-                    let ticks = packet
-                        .timestamp
-                        .checked_sub(last)
-                        .ok_or("TIMESTAMP_OVERFLOW")?;
-                    let Ok(ticks) = u64::try_from(ticks) else {
-                        return Ok(500_000);
-                    };
-                    let ns = ticks.checked_mul(d.scale_ns).ok_or("TIMESTAMP_OVERFLOW")?;
-                    if ns != interval {
-                        return Ok(500_000);
-                    }
-                }
-                previous = Some(packet.timestamp);
-            }
-        }
-        let frames = (duration * d.scale_ns as f64 / interval as f64).ceil();
-        if !frames.is_finite() {
-            return Err("TIMESTAMP_OVERFLOW: container duration".into());
-        }
-        return Ok((frames as u64).saturating_add(FRAME_MARGIN).min(500_000));
-    }
-    // Without Segment Duration or a nominal frame interval there is no
-    // independent duration/rate bound. The byte budget and 500k ceiling remain.
-    Ok(500_000)
-}
-
-/// Probe timing only; Segment Duration and decoded frame count are independent.
-/// DefaultDuration wins, then an exact uniform tick interval (>= 3 packets).
-/// Otherwise test endpoint-plausible N Hz and N*1000/1001 Hz grids in the
-/// inclusive 1..=1000 fps range. Preflight both windows before scanning any
-/// grid: more than 64 candidate slots in total (before deduplication) gives
-/// unknown. DefaultDuration and exact uniform timing need no candidate search
-/// and retain their full range. With P container packets, work is O(C*P), C <= 64,
-/// plus O(P) preflight passes, and O(1) extra space. P is already bounded by
-/// Demuxer's 256 MiB input / 128 MiB index limits.
-/// Test every remaining grid,
-/// returning a rate only for one match. Fractional fps is returned as f64
-/// (e.g. 30000/1001), not rounded to 29.97 or a neighbouring integer.
-/// A grid needs residual spread strictly below one TimestampScale tick and
-/// consistent block durations. Symmetric +/- half-tick rounding is deliberately
-/// rejected at equality: conservative unknown, never a relaxed extra match.
-///
-/// Horizon: periods P and Q accumulate one tick T of relative drift after
-/// ceil(T/abs(P-Q)) intervals. With unknown quantisation phase, a sufficient
-/// phase-independent distinguishing horizon is ceil(2*T/abs(P-Q)) + 1 frames;
-/// before that, enumerate both hypotheses rather than trusting the average.
-/// For N vs N*1000/1001, abs(P-Q)=1e9/(1000*N) ns: at T=1 ms, 30 vs
-/// 30000/1001 needs 61 frames for this bound. Actual grids can separate sooner.
-fn probe_video_rate<'a>(
-    default_ns: u64,
-    scale_ns: u64,
-    packets: impl Iterator<Item = &'a media_webm::Packet<'a>> + Clone,
-) -> Option<f64> {
-    probe_video_rate_with_work(default_ns, scale_ns, packets, || {})
-}
-
-// The observer lets tests assert the actual number of grid scans, independent
-// of machine speed. The no-op production observer is optimised away.
-fn probe_video_rate_with_work<'a>(
-    default_ns: u64,
-    scale_ns: u64,
-    packets: impl Iterator<Item = &'a media_webm::Packet<'a>> + Clone,
-    mut tested_candidate: impl FnMut(),
-) -> Option<f64> {
-    if default_ns > 0 {
-        return Some(1e9 / default_ns as f64);
-    }
-    let count = packets.clone().count();
-    if count < 3 || scale_ns == 0 {
-        return None;
-    }
-    let first = packets.clone().next()?.timestamp;
-    let delta = i128::from(packets.clone().nth(1)?.timestamp) - i128::from(first);
-    if delta <= 0 {
-        return None;
-    }
-    let mut uniform = true;
-    let mut previous = first;
-    for (i, packet) in packets.clone().enumerate() {
-        if i > 0 && packet.timestamp <= previous {
-            return None;
-        }
-        previous = packet.timestamp;
-        uniform &= i128::from(packet.timestamp) - i128::from(first) == i as i128 * delta;
-    }
-    if uniform {
-        if packets
-            .clone()
-            .any(|p| p.duration.is_some_and(|d| i128::from(d) != delta))
-        {
-            return None;
-        }
-        return Some(1e9 / delta.checked_mul(i128::from(scale_ns))? as f64);
-    }
-
-    let tick = i128::from(scale_ns);
-    let span = (i128::from(previous) - i128::from(first)).checked_mul(tick)?;
-    let mut windows = [(1, 1, 0, -1), (1000, 1001, 0, -1)];
-    let mut candidates = 0;
-    for (multiplier, denominator, lower, upper) in &mut windows {
-        let period_numerator = 1_000_000_000 * *denominator;
-        let elapsed = (count - 1) as i128 * period_numerator;
-        // Endpoint residual must be strictly within one tick. These open
-        // bounds enumerate every plausible N, not just the rounded mean.
-        let lower_divisor = span.checked_add(tick)?.checked_mul(*multiplier)?;
-        let upper_divisor = span.checked_sub(tick)?.checked_mul(*multiplier)?;
-        // 1 <= N*multiplier/denominator <= MAX_PROBE_RATE, exactly.
-        *lower = (elapsed / lower_divisor + 1).max((*denominator + *multiplier - 1) / *multiplier);
-        *upper = ((elapsed - 1) / upper_divisor).min(MAX_PROBE_RATE * *denominator / *multiplier);
-        candidates += (*upper - *lower + 1).max(0);
-        if candidates > MAX_PROBE_CANDIDATES {
-            return None;
-        }
-    }
-    let mut matched = None;
-    for (multiplier, denominator, lower, upper) in windows {
-        let period_numerator = 1_000_000_000 * denominator;
-        for n in lower..=upper {
-            // 1001*k * 1000/1001 duplicates integer 1000*k, already tested.
-            if denominator == 1001 && n % 1001 == 0 {
-                continue;
-            }
-            tested_candidate();
-            let numerator = n * multiplier;
-            let quantum = tick.checked_mul(numerator)?;
-            let (mut low, mut high) = (0, 0);
-            let mut fits = true;
-            for (i, packet) in packets.clone().enumerate() {
-                let elapsed =
-                    (i128::from(packet.timestamp) - i128::from(first)).checked_mul(quantum)?;
-                let residual = elapsed.checked_sub(i as i128 * period_numerator)?;
-                low = low.min(residual);
-                high = high.max(residual);
-                if high.checked_sub(low)? >= quantum {
-                    fits = false;
-                    break;
-                }
-                if let Some(duration) = packet.duration {
-                    let residual = i128::from(duration).checked_mul(quantum)? - period_numerator;
-                    if residual.checked_abs()? >= quantum {
-                        fits = false;
-                        break;
-                    }
-                }
-            }
-            if fits {
-                if matched.is_some() {
-                    return None;
-                }
-                matched = Some(numerator as f64 / denominator as f64);
-            }
-        }
-    }
-    matched
-}
-
-// Decode keeps its independent interval and duration/count ceiling.
-fn video_duration(d: &Demuxer<'_>, t: &media_webm::Track<'_>) -> Result<Option<u64>> {
-    if t.default_duration_ns > 0 {
-        return Ok(Some(t.default_duration_ns));
-    }
-    let mut previous = None;
-    for p in d.packets().iter().filter(|p| p.track == t.number) {
-        if let Some(duration) = p.duration.filter(|n| *n > 0) {
-            return Ok(Some(
-                duration
-                    .checked_mul(d.scale_ns)
-                    .ok_or("TIMESTAMP_OVERFLOW")?,
-            ));
-        }
-        if let Some(last) = previous
-            && p.timestamp > last
-        {
-            let delta = p
-                .timestamp
-                .checked_sub(last)
-                .ok_or("TIMESTAMP_OVERFLOW: packet delta")?;
-            let delta = delta
-                .checked_abs()
-                .ok_or("TIMESTAMP_OVERFLOW: packet delta")? as u64;
-            return Ok(Some(
-                delta.checked_mul(d.scale_ns).ok_or("TIMESTAMP_OVERFLOW")?,
-            ));
-        }
-        previous = Some(p.timestamp);
-    }
-    Ok(None)
-}
-
-fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
-    let t = d
-        .tracks
-        .iter()
-        .find(|t| t.codec == "A_OPUS")
-        .ok_or("no Opus track")?;
-    let h = t.codec_private;
-    if h.len() != 19 || &h[..8] != b"OpusHead" || h[8] > 15 || h[18] != 0 {
-        return Err("unsupported OpusHead".into());
-    }
-    let channels = match h[9] {
-        1 => Channels::Mono,
-        2 => Channels::Stereo,
-        _ => return Err("unsupported Opus channels".into()),
-    };
-    let n = channels.count();
-    let mut skip = usize::from(u16::from_le_bytes([h[10], h[11]]));
-    let gain = 10f32.powf(i16::from_le_bytes([h[16], h[17]]) as f32 / (256.0 * 20.0));
-    let mut decoder = OpusDecoder::new(channels)?;
+fn write_audio(
+    n: usize,
+    mut next: impl FnMut() -> Result<Option<media_av::AudioBlock>>,
+    output: &mut File,
+    budget: &mut OutputBudget,
+) -> Result<()> {
     let spec = hound::WavSpec {
         channels: n as u16,
         sample_rate: 48_000,
@@ -594,35 +371,61 @@ fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Resul
     budget.charge(header.get_ref().len() as u64)?;
     let mut buffered = BufWriter::new(output);
     let mut writer = hound::WavWriter::new(&mut buffered, spec)?;
-    for p in d.packets().iter().filter(|p| p.track == t.number) {
-        let pcm = decoder.decode(Some(p.data))?.pcm;
-        let absolute_padding = p
-            .discard_padding_ns
-            .checked_abs()
-            .ok_or("TIMESTAMP_OVERFLOW: discard padding")?;
-        let padding = ((absolute_padding as u128 * 48_000 + 500_000_000) / 1_000_000_000) as usize;
-        let len = pcm.len() / n;
-        if padding > len {
-            return Err("Opus discard padding exceeds packet".into());
-        }
-        let start_pad = if p.discard_padding_ns < 0 { padding } else { 0 };
-        let end_pad = if p.discard_padding_ns > 0 { padding } else { 0 };
-        let available = len - start_pad - end_pad;
-        let skipped = skip.min(available);
-        skip -= skipped;
-        let samples = &pcm[(start_pad + skipped) * n..(len - end_pad) * n];
+    while let Some(block) = next()? {
         budget.charge(
-            (samples.len() as u64)
+            (block.pcm.len() as u64)
                 .checked_mul(4)
                 .ok_or("OUTPUT_LIMIT_EXCEEDED")?,
         )?;
-        for sample in samples {
-            writer.write_sample(*sample * gain)?;
+        for sample in block.pcm {
+            writer.write_sample(sample)?;
         }
     }
     writer.finalize()?;
     buffered.flush()?;
     Ok(())
+}
+
+fn audio_stream(
+    session: &mut media_av::Session,
+    output: &mut File,
+    budget: &mut OutputBudget,
+) -> Result<()> {
+    let m = session.metadata()?;
+    let t = m
+        .tracks
+        .iter()
+        .find(|t| t.codec == "A_OPUS")
+        .ok_or("no Opus track")?;
+    let n = media_av::AudioDecoder::new(t, m.scale_ns, 0, true)?.channels;
+    drop(m);
+    write_audio(n, || session.next_audio(), output, budget)
+}
+#[cfg(test)]
+fn audio(d: &Demuxer<'_>, output: &mut File, budget: &mut OutputBudget) -> Result<()> {
+    let t = d
+        .tracks
+        .iter()
+        .find(|t| t.codec == "A_OPUS")
+        .ok_or("no Opus track")?;
+    let mut packets = d
+        .packets()
+        .iter()
+        .filter(|p| p.track == t.number)
+        .peekable();
+    let origin = packets.peek().map_or(0, |p| p.timestamp);
+    let mut decoder = media_av::AudioDecoder::new(t, d.scale_ns, origin, true)?;
+    write_audio(
+        decoder.channels,
+        || {
+            packets
+                .next()
+                .map(|p| decoder.decode(p, d.scale_ns))
+                .transpose()
+        },
+        output,
+        budget,
+    )
 }
 
 #[cfg(test)]
