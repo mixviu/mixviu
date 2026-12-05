@@ -767,14 +767,18 @@ mod caption_stroke_tests {
                     style: style.clone(),
                     ..Default::default()
                 };
+                let initial = toolkit::session_look::theme(&appearance).unwrap();
                 let mut h = Harness::builder()
+                    .with_context_setup(move |ctx| toolkit::install(ctx, &initial))
                     .with_size(egui::vec2(180.0, 40.0))
                     .with_pixels_per_point(2.5)
                     .wgpu()
                     .build_ui_state(
                         move |ui, appearance| {
                             let theme = toolkit::session_look::theme(appearance).unwrap();
-                            toolkit::install(ui.ctx(), &theme);
+                            if toolkit::icons::stroke_of(ui.ctx()) != toolkit::icons::stroke_width(&theme) {
+                                toolkit::install(ui.ctx(), &theme);
+                            }
                             let chrome = toolkit::chrome::Chrome::of(ui.ctx());
                             if appearance.icon_stroke.is_none() {
                                 assert_eq!(

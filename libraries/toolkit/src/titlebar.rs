@@ -1024,14 +1024,18 @@ mod caption_stroke_tests {
                     style: style.clone(),
                     ..Default::default()
                 };
+                let initial = crate::session_look::theme(&appearance).unwrap();
                 let mut h = Harness::builder()
+                    .with_context_setup(move |ctx| crate::install(ctx, &initial))
                     .with_size(egui::vec2(180.0, 40.0))
                     .with_pixels_per_point(2.5)
                     .wgpu()
                     .build_ui_state(
                         move |ui, appearance| {
                             let theme = crate::session_look::theme(appearance).unwrap();
-                            crate::install(ui.ctx(), &theme);
+                            if crate::icons::stroke_of(ui.ctx()) != crate::icons::stroke_width(&theme) {
+                                crate::install(ui.ctx(), &theme);
+                            }
                             let chrome = crate::chrome::Chrome::of(ui.ctx());
                             if appearance.icon_stroke.is_none() {
                                 assert_eq!(
