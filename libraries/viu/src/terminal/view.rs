@@ -1504,22 +1504,10 @@ impl Views {
             )
         });
         // One surface everywhere (Mark, 2026-12-05): background and text come
-        // from the shared surface through the editor palette; the scheme's
-        // own terminal palette (families.terminal) supplies only the ANSI colours.
+        // from the shared surface through the editor palette, whose solved
+        // text hues also supply the default ANSI slots.
         let body = crate::editor::native_palette(ui, widget);
-        let ansi = (widget.properties["light"] != true)
-            .then(|| crate::appearance::terminal_palette(ui.ctx()))
-            .flatten()
-            .map(|(_, _, ansi)| ansi);
-        terminal.set_theme_colours(
-            [body.text.r(), body.text.g(), body.text.b()],
-            [
-                body.background.r(),
-                body.background.g(),
-                body.background.b(),
-            ],
-            ansi,
-        );
+        terminal.set_text_palette(&body);
         let mut snapshot = super::view_search::snapshot(
             &mut surface.search,
             widget,

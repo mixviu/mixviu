@@ -142,13 +142,12 @@ fn sgr_truecolour_inverse_bold_and_reset_reach_captured_cells() {
         (s.cells[2].fg, s.cells[2].bg),
         ([10, 20, 40], [150, 170, 190])
     );
-    // Bold moves the foreground 40 away from its background (brighter on a
-    // dark one), even for truecolour, rather than synthesising a heavier
-    // face. The pair is readable, so the contrast floor leaves it alone.
+    // Bold retains application truecolour exactly. Only unset ANSI defaults
+    // use the documented bright-slot mapping.
     assert!(s.cells[3].bold);
     assert_eq!(
         (s.cells[3].fg, s.cells[3].bg),
-        ([190, 210, 230], [10, 20, 40])
+        ([150, 170, 190], [10, 20, 40])
     );
     assert!(!s.cells[4].bold);
     assert_eq!(
@@ -159,9 +158,9 @@ fn sgr_truecolour_inverse_bold_and_reset_reach_captured_cells() {
 }
 
 #[test]
-fn light_background_bold_darkens_and_faint_colours_reach_the_floor() {
-    // Bold dark text on a light surface gets darker, not fainter; a
-    // dark-terminal light blue (xterm-256 153) is pulled to 4.5:1.
+fn light_background_explicit_colours_and_bold_remain_exact() {
+    // Application RGB and xterm-256 colours retain their bytes, including
+    // bold. Legibility repairs apply only to unset legacy ANSI defaults.
     let t = Terminal::from_test_vt(
         12,
         2,
@@ -171,24 +170,11 @@ fn light_background_bold_darkens_and_faint_colours_reach_the_floor() {
     assert!(s.cells[0].bold);
     assert_eq!(
         (s.cells[0].fg, s.cells[0].bg),
-        ([8, 8, 14], [222, 222, 224])
+        ([48, 48, 54], [222, 222, 224])
     );
-    let lum = |c: [u8; 3]| {
-        let lin = |v: u8| {
-            let c = f32::from(v) / 255.0;
-            if c <= 0.040_45 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
-    };
-    let (f, b) = (lum(s.cells[1].fg), lum(s.cells[1].bg));
-    assert!(
-        (b + 0.05) / (f + 0.05) >= 4.5,
-        "153 on light: {:?}",
-        s.cells[1].fg
+    assert_eq!(
+        (s.cells[1].fg, s.cells[1].bg),
+        ([175, 215, 255], [222, 222, 224])
     );
 }
 
