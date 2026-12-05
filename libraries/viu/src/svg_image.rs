@@ -103,12 +103,23 @@ impl Svg {
         }
         let mut options = usvg::Options::default();
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};
+        let rejected = Arc::new(AtomicBool::new(false));
+        let failed = rejected.clone();
+        let embedded_pixels = AtomicU64::new(0);
         // Embedded raster images use our existing dimension/decoder limits;
         // nested SVG documents are refused rather than escaping this parser budget.
-        options.image_href_resolver.resolve_data = Box::new(|_, bytes, _| {
-            if looks_like(&bytes)
-                || crate::raster_decode::decode_original(&bytes, "embedded SVG image").is_err()
-            {
+        options.image_href_resolver.resolve_data = Box::new(move |_, bytes, _| {
+            if failed.load(Ordering::Acquire) || looks_like(&bytes) {
+                return None;
+            }
+            let decoded = match crate::raster_decode::decode_original(&bytes, "embedded SVG image") {
+                Ok(decoded) => decoded,
+                Err(_) => {failed.store(true, Ordering::Release); return None;}
+            };
+            let pixels = u64::from(decoded.size[0]) * u64::from(decoded.size[1]);
+            if embedded_pixels.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n|n.checked_add(pixels).filter(|n|*n<=MAX_PIXELS)).is_err() {
+                failed.store(true, Ordering::Release);
                 return None;
             }
             match image::guess_format(&bytes).ok()? {
@@ -120,6 +131,7 @@ impl Svg {
             }
         });
         let tree = usvg::Tree::from_str(source, &options).map_err(|e| format!("SVG: {e}"))?;
+        if rejected.load(Ordering::Acquire) {return Err("SVG embedded image invalid or over pixel budget".into());}
         let size = tree.size().to_int_size();
         let size = [size.width(), size.height()];
         check(size)?;
