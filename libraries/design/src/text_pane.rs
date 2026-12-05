@@ -14,7 +14,9 @@ pub struct Profile {
 
 pub fn profile() -> &'static Profile {
     static PROFILE: OnceLock<Profile> = OnceLock::new();
-    PROFILE.get_or_init(|| strict::from_str(include_str!("text-pane.json")).expect("text-pane profile"))
+    PROFILE.get_or_init(|| {
+        strict::from_str(include_str!("text-pane.json")).expect("text-pane profile")
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,18 +48,28 @@ pub fn font_grid(data: &[u8], index: u32, size: f32, scale: f32) -> Option<Grid>
         Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
     }
     let offset = if data.get(..4)? == b"ttcf" {
-        if index >= u32_at(data, 8)? { return None; }
+        if index >= u32_at(data, 8)? {
+            return None;
+        }
         u32_at(data, 12 + index as usize * 4)? as usize
-    } else if index == 0 { 0 } else { return None; };
+    } else if index == 0 {
+        0
+    } else {
+        return None;
+    };
     let table = |tag: &[u8]| -> Option<usize> {
         for i in 0..usize::from(u16_at(data, offset + 4)?) {
             let at = offset + 12 + i * 16;
-            if data.get(at..at + 4)? == tag { return Some(u32_at(data, at + 8)? as usize); }
+            if data.get(at..at + 4)? == tag {
+                return Some(u32_at(data, at + 8)? as usize);
+            }
         }
         None
     };
     let em = f32::from(u16_at(data, table(b"head")? + 18)?);
-    if em == 0.0 { return None; }
+    if em == 0.0 {
+        return None;
+    }
     let hhea = table(b"hhea")?;
     let metric = |at| Some(f32::from(u16_at(data, hhea + at)? as i16) * size * scale / em);
     Some(grid(metric(4)?, metric(6)?, metric(8)?))

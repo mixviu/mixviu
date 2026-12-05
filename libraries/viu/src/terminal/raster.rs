@@ -2127,13 +2127,16 @@ mod tests {
         let profile = design::text_pane::profile();
         let (_, bytes) = assets::mix::mono_face(profile.weight);
         for scale in [1.0, 1.25, 2.0, 2.5] {
-            let term = Raster::from_font(Arc::from(bytes), 0, scale, profile.size, Cursor::Block).unwrap();
+            let term =
+                Raster::from_font(Arc::from(bytes), 0, scale, profile.size, Cursor::Block).unwrap();
             let ctx = egui::Context::default();
             toolkit::fonts::install(&ctx, &toolkit::Theme::embedded());
             ctx.set_pixels_per_point(scale);
             let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let font = egui::FontId::monospace(profile.size);
-                let _ = ui.painter().layout_no_wrap("M".into(), font.clone(), egui::Color32::WHITE);
+                let _ = ui
+                    .painter()
+                    .layout_no_wrap("M".into(), font.clone(), egui::Color32::WHITE);
                 let ced = editor::text_grid(&ctx, &font);
                 assert_eq!(term.height, ced.pitch_px);
                 assert_eq!(term.baseline, ced.baseline_px);
@@ -2142,7 +2145,11 @@ mod tests {
                     let y = inset + row as f32 * ced.pitch_px as f32;
                     assert_eq!(y, y.round());
                 }
-                eprintln!("TEXT_PANE scale={scale} pitch_px={} first_baseline_px={}", term.height, inset + term.baseline as f32);
+                eprintln!(
+                    "TEXT_PANE scale={scale} pitch_px={} first_baseline_px={}",
+                    term.height,
+                    inset + term.baseline as f32
+                );
             });
         }
     }

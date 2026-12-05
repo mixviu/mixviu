@@ -162,12 +162,16 @@ pub fn text_grid(ctx: &egui::Context, font: &FontId) -> design::text_pane::Grid 
     let scale = ctx.pixels_per_point();
     ctx.fonts(|fonts| {
         let definitions = fonts.definitions();
-        definitions.families.get(&font.family).and_then(|names| {
-            names.iter().find_map(|name| {
-                let data = definitions.font_data.get(name)?;
-                design::text_pane::font_grid(data.bytes(), data.index, font.size, scale)
+        definitions
+            .families
+            .get(&font.family)
+            .and_then(|names| {
+                names.iter().find_map(|name| {
+                    let data = definitions.font_data.get(name)?;
+                    design::text_pane::font_grid(data.bytes(), data.index, font.size, scale)
+                })
             })
-        }).expect("text pane requires a readable primary font")
+            .expect("text pane requires a readable primary font")
     })
 }
 
@@ -279,11 +283,15 @@ impl Pane<'_, '_> {
             .max(1.0);
         let metrics = Metrics {
             cell_w,
-            row_h: text_grid(self.ui.ctx(), &font).pitch_px as f32 / self.ui.ctx().pixels_per_point(),
+            row_h: text_grid(self.ui.ctx(), &font).pitch_px as f32
+                / self.ui.ctx().pixels_per_point(),
         };
         let scale = self.ui.ctx().pixels_per_point();
         let rect = Rect::from_min_max(
-            pos2(design::text_pane::snap(rect.min.x, scale), design::text_pane::snap(rect.min.y, scale)),
+            pos2(
+                design::text_pane::snap(rect.min.x, scale),
+                design::text_pane::snap(rect.min.y, scale),
+            ),
             rect.max,
         );
         let g = Geometry::new(rect, metrics, self.line_count(), self.view.line_numbers);
@@ -1233,9 +1241,14 @@ impl Pane<'_, '_> {
         let caret = self.caret_rect(g);
         let tints = self.tints();
         let vbar = self.vbar(g);
-        let sample = self.ui.painter().layout_no_wrap("M".into(), font.clone(), Color32::WHITE);
+        let sample = self
+            .ui
+            .painter()
+            .layout_no_wrap("M".into(), font.clone(), Color32::WHITE);
         let baseline = sample.rows[0].pos.y + sample.rows[0].glyphs[0].pos.y;
-        let text_dy = text_grid(self.ui.ctx(), font).baseline_px as f32 / self.ui.ctx().pixels_per_point() - baseline;
+        let text_dy = text_grid(self.ui.ctx(), font).baseline_px as f32
+            / self.ui.ctx().pixels_per_point()
+            - baseline;
         let painter = self.ui.painter_at(g.bounds);
         painter.rect_filled(g.bounds, 0.0, self.palette.background);
         let text_painter = painter.with_clip_rect(g.text_rect().intersect(g.bounds));

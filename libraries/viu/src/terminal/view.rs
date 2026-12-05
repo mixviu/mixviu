@@ -1315,7 +1315,9 @@ impl Views {
         let terminal = owner.lock().unwrap();
         let p = &widget.properties;
         let scale = ui.ctx().pixels_per_point();
-        let font_px = p["font_size"].as_f64().unwrap_or(f64::from(design::text_pane::profile().size)) as f32;
+        let font_px = p["font_size"]
+            .as_f64()
+            .unwrap_or(f64::from(design::text_pane::profile().size)) as f32;
         let text_scale = p["text_scale"]
             .as_f64()
             .filter(|n| n.is_finite())
