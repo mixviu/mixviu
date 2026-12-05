@@ -858,9 +858,14 @@ mod tests {
             owner.attempted = true;
         }
         let cwd = tempfile::tempdir().unwrap();
-        let created = sessions.call("create", "", json!({"pane_id":1,"cwd":cwd.path()})).unwrap();
+        let created = sessions
+            .call("create", "", json!({"pane_id":1,"cwd":cwd.path()}))
+            .unwrap();
         let handle = created["handle"].as_str().unwrap();
-        assert_eq!(sessions.call("state", handle, json!({})).unwrap()["binding"], "pending");
+        assert_eq!(
+            sessions.call("state", handle, json!({})).unwrap()["binding"],
+            "pending"
+        );
         cwd.close().unwrap();
         sessions.activity();
         drop(paused);
@@ -870,7 +875,12 @@ mod tests {
             if state["binding"] != "pending" {
                 assert_eq!(state["binding"], "failed");
                 assert!(state["pid"].is_null());
-                assert!(state["binding_reason"].as_str().unwrap().starts_with("launch failed:"));
+                assert!(
+                    state["binding_reason"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("launch failed:")
+                );
                 break;
             }
             assert!(std::time::Instant::now() < deadline);
