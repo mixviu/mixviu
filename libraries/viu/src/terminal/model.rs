@@ -2216,6 +2216,52 @@ mod tests {
     }
 
     #[test]
+    fn review_r3_bold_collision_still_reaches_contrast_floor() {
+        for flags in ["1", "1;7"] {
+            let input = format!("\x1b[{flags};38;2;20;20;20;48;2;60;60;60mX");
+            let terminal = Terminal::from_test_vt(8, 2, input.as_bytes());
+            let snapshot = terminal.grid_snapshot();
+            let cell = &snapshot.screen.cells[0];
+            assert_eq!(cell.c, 'X');
+            assert!(contrast(cell.fg, cell.bg) >= MIN_TEXT_CONTRAST, "SGR {flags}");
+        }
+    }
+
+    #[test]
+    fn review_r3_braille_preserves_colours() {
+        for codepoint in 0x2800..=0x28ff {
+            let glyph = char::from_u32(codepoint).unwrap();
+            let input = format!("\x1b[38;2;60;64;68;48;2;51;52;53m{glyph}");
+            let terminal = Terminal::from_test_vt(8, 2, input.as_bytes());
+            let snapshot = terminal.grid_snapshot();
+            let cell = &snapshot.screen.cells[0];
+            assert_eq!(cell.c, glyph);
+            assert_eq!(cell.fg, [60, 64, 68], "Braille U+{codepoint:04X}");
+            assert_eq!(cell.bg, [51, 52, 53]);
+        }
+    }
+
+    #[test]
+    fn review_r3_bold_art_preserves_colours() {
+        for glyph in ['\u{2580}', '\u{259f}', '\u{2800}', '\u{28ff}', '\u{1fb00}', '\u{1fbff}', '\u{e000}', '\u{e0b0}', '\u{f8ff}', '\u{f0000}', '\u{ffffd}', '\u{100000}', '\u{10fffd}'] {
+            for flags in ["1", "1;7"] {
+                let input = format!("\x1b[48;2;40;40;40m \x1b[{flags};38;2;40;40;40;48;2;60;56;54m{glyph}");
+                let terminal = Terminal::from_test_vt(8, 2, input.as_bytes());
+                let snapshot = terminal.grid_snapshot();
+                let cell = &snapshot.screen.cells[1];
+                assert_eq!(cell.c, glyph);
+                let (fg, bg) = if flags == "1" {
+                    (snapshot.screen.cells[0].bg, [60, 56, 54])
+                } else {
+                    ([60, 56, 54], snapshot.screen.cells[0].bg)
+                };
+                assert_eq!(cell.fg, fg, "art {glyph:?}, SGR {flags}");
+                assert_eq!(cell.bg, bg, "art {glyph:?}, SGR {flags}");
+            }
+        }
+    }
+
+    #[test]
     fn contrast_floor_preserves_block_art_colours() {
         for codepoint in (0x2580..=0x259f).chain(0x1fb00..=0x1fbff) {
             let glyph = char::from_u32(codepoint).unwrap();
