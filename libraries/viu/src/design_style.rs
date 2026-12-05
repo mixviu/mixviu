@@ -172,6 +172,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
                 .map(|(name, value)| (name.to_owned(), colour(value))),
         );
     }
+    crate::appearance::terminal_colours(&mut colours, dictionary.terminal.as_ref());
     let (mut body_weight, mut heading_weight) = if tokens.faces
         == design::family::style::Faces::Fixed
     {
