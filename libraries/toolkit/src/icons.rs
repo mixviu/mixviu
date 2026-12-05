@@ -15,31 +15,15 @@
 //! The mask is a rendering device, not a UI colour: every visible colour is
 //! the tint.
 
+#[cfg(test)]
 use crate::theme::Theme;
-use design::ResolvedMetricKind;
 use egui::{Color32, Image, ImageSource, Vec2};
 use std::borrow::Cow;
 
+pub use icons::Icon;
 /// The stroke used when the design authors none: the shipped baseline, which
 /// matches the `icon.stroke_width` token (1.5 on the 24-unit grid).
-pub const DEFAULT_STROKE: f32 = 1.5;
-
-pub use icons::Icon;
-
-/// The icon stroke width for `theme`: the session's choice when one is set
-/// (see [`crate::theme::Overlay`]), else metric `icon.stroke_width` in px on
-/// Lucide's 24 px grid, else [`DEFAULT_STROKE`].
-pub fn stroke_width(theme: &Theme) -> f32 {
-    if let Some(stroke) = theme.overlay().stroke {
-        return stroke;
-    }
-    theme
-        .dictionary()
-        .metrics
-        .get("icon.stroke_width")
-        .filter(|metric| metric.kind == ResolvedMetricKind::Px && metric.value > 0.0)
-        .map_or(DEFAULT_STROKE, |metric| metric.value as f32)
-}
+pub use theme::icons::{DEFAULT_STROKE, stroke_width};
 
 fn stroke_key() -> egui::Id {
     egui::Id::unique("toolkit.icon-stroke")
@@ -60,10 +44,7 @@ pub fn stroke_of(ctx: &egui::Context) -> f32 {
 
 /// `icon`'s SVG source with its stroke at `stroke` and coloured `style.icon_mask`.
 pub fn source(icon: Icon, stroke: f32) -> String {
-    let mask = mask_string(crate::style::default_tokens().icon_mask);
-    icon.svg()
-        .replace("stroke=\"currentColor\"", &format!("stroke=\"{mask}\""))
-        .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""))
+    icons::render(icon, stroke, icons::Paint::Mask)
 }
 
 /// `icon` as an egui image `size` points square, stroked at `stroke` and
@@ -81,7 +62,10 @@ pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'stat
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(colour)
+    .tint(mask_tint(
+        colour,
+        crate::style::default_tokens().icon_mask.0,
+    ))
 }
 
 /// The installed stroke and mask, resolved for the context being drawn.
@@ -93,17 +77,21 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         icon.name(),
         mask.trim_start_matches('#')
     );
-    let bytes = icon
-        .svg()
-        .replace("stroke=\"currentColor\"", &format!("stroke=\"{mask}\""))
-        .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""))
-        .into_bytes();
+    let bytes = icons::render(icon, stroke, icons::Paint::Mask).into_bytes();
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(uri),
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(colour)
+    .tint(mask_tint(
+        colour,
+        crate::chrome::Chrome::of(ctx).style.icon_mask.0,
+    ))
+}
+
+fn mask_tint(colour: Color32, mask: [u8; 4]) -> Color32 {
+    let [r, g, b, a] = icons::tint(colour.to_array(), mask);
+    Color32::from_rgba_premultiplied(r, g, b, a)
 }
 
 fn mask_string(mask: design::family::style::StyleColour) -> String {
