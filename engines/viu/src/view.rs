@@ -288,6 +288,7 @@ pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
     look: Option<Arc<Look>>,
+    fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
     /// scene's own `value` port changes.
     edits: BTreeMap<String, String>,
@@ -320,6 +321,7 @@ impl SceneUi {
             ),
             content,
             look: None,
+            fallback_theme: None,
             edits: BTreeMap::new(),
             toggles: BTreeMap::new(),
             textures: BTreeMap::new(),
@@ -337,10 +339,19 @@ impl SceneUi {
         ui
     }
 
+    pub(crate) fn with_theme(content: Arc<Content>, theme: Arc<Theme>) -> SceneUi {
+        let mut ui = Self::new(content);
+        ui.fallback_theme = Some(theme);
+        ui
+    }
+
     fn theme(&self) -> Arc<Theme> {
         match &self.look {
             Some(look) => look.theme.clone(),
-            None => embedded(self.content.dialog),
+            None => self
+                .fallback_theme
+                .clone()
+                .unwrap_or_else(|| embedded(self.content.dialog)),
         }
     }
 
