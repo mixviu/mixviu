@@ -344,7 +344,10 @@ impl SceneUi {
     fn theme(&self) -> Arc<Theme> {
         match &self.look {
             Some(look) => look.theme.clone(),
-            None => self.fallback_theme.clone().unwrap_or_else(|| embedded(self.content.dialog)),
+            None => self
+                .fallback_theme
+                .clone()
+                .unwrap_or_else(|| embedded(self.content.dialog)),
         }
     }
 

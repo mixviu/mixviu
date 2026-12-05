@@ -41,7 +41,10 @@ mod clear_tests {
             assert_eq!(clear_color(visuals, false), expected);
             assert_eq!(clear_color(visuals, true), expected);
             assert_eq!(expected[3], 1.0);
-            assert_ne!(expected, Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32());
+            assert_ne!(
+                expected,
+                Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+            );
             surfaces.push(expected);
         }
         assert_ne!(surfaces[0], surfaces[1]);
@@ -53,7 +56,10 @@ mod clear_tests {
             panel_fill: Color32::from_rgba_unmultiplied(120, 160, 200, 180),
             ..egui::Visuals::light()
         };
-        assert_eq!(clear_color(&visuals, true), visuals.panel_fill.to_normalized_gamma_f32());
+        assert_eq!(
+            clear_color(&visuals, true),
+            visuals.panel_fill.to_normalized_gamma_f32()
+        );
         assert_eq!(clear_color(&visuals, false)[3], 1.0);
     }
 }
