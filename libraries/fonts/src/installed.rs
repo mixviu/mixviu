@@ -296,8 +296,9 @@ fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)
             let Some(_) = role.family.as_deref().filter(|f| !is_embedded(f)) else {
                 return embedded(role);
             };
-            if let Some(face) = matching_face(db, role) {
-                if let fontdb::Source::File(path) = &face.source {
+            if let Some(face) = matching_face(db, role)
+                && let fontdb::Source::File(path) = &face.source
+            {
                     let data = bytes.get(path).cloned().or_else(|| {
                         let data = Arc::new(std::fs::read(path).ok()?);
                         bytes.insert(path.clone(), data.clone());
@@ -316,7 +317,6 @@ fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)
                             });
                         }
                     }
-                }
             }
             missing = true;
             embedded(role)
