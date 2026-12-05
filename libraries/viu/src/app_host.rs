@@ -2777,13 +2777,17 @@ impl ProviderWindow {
         crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.host.view.app_key_focus());
         raw.events.append(&mut self.host.input.now);
         raw.dropped_files.append(&mut self.host.input.dropped);
+        if !raw.dropped_files.is_empty() {
+            let paths: Vec<_> = raw.dropped_files.iter().map(|f| f.path().to_string_lossy().into_owned()).collect();
+            self.host.dispatch("viu.files.dropped".into(),json!({"paths":paths}),BTreeMap::new(),None);
+        }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
-        let ctx = ui.ctx();
-        self.host.pump(ctx);
+        let ctx = ui.ctx().clone();
+        self.host.pump(&ctx);
         if snapshot["state"]["values"].is_object() && self.session != *snapshot {
             if let Ok(common) = crate::appearance::install_session(
-                ctx,
+                &ctx,
                 snapshot,
                 &self.host.app,
                 &self.host.file_theme,
@@ -2796,7 +2800,7 @@ impl ProviderWindow {
             }
         }
         while let Some(request) = self.requests.pop_front() {
-            self.host.request(request, ctx);
+            self.host.request(request, &ctx);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
