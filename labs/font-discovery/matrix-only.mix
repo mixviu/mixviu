@@ -1,0 +1,16 @@
+-- CBC-only independent precedence oracle and language-table edge cases.
+run_argv_must(["cargo","build","--release","--locked","-p","font-discovery-lab","--bin","matrix"],{timeout:1200,stdout:"inherit",stderr:"inherit"})
+$meta=json_parse(run_argv_must(["cargo","metadata","--no-deps","--format-version","1"]))
+$binary=$meta.target_directory.."/release/matrix"
+fn probe($argv)
+  $r=run_argv(concat(["env","XDG_DATA_HOME=/var/tmp/font-lab-route-a",$binary],$argv),{timeout:120,max_output:64000000})
+  print($r.stdout);print($r.stderr)
+  if not $r.ok then exit($r.exit_code) end
+end
+for each $chain in ["eager","lazy"]
+ for each $language in ["en","ja","ko","zh-Hans","zh-Hant","zh-HK"]
+  for each $primary in ["Noto Sans","Noto Sans CJK JP"] probe([$language,$primary,$chain]) end
+ end
+ probe(["zh-HK","Noto Sans",$chain,"without-hk"])
+end
+for each $language in ["ja_JP","zh-MO","zh-Hant-CN","zh-Hans-TW","ja-!!"] probe([$language,"Noto Sans","eager"]) end

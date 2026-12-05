@@ -29,8 +29,25 @@ fn oracle(cat: &Catalogue, mono: bool, cluster: &str) -> String {
     } else {
         c.script()
     };
-    chain.extend(cat.policy.families(script));
-    chain.extend(cat.faces.iter().map(|f| f.family.as_str()));
+    // Independent expected table from the ruling, not Policy::families:
+    // otherwise a wrong language table would validate itself.
+    let han = match cat.policy.language.as_str() {
+        "ja" | "ja-jp" => "Noto Sans CJK JP",
+        "ko" | "ko-kr" => "Noto Sans CJK KR",
+        "zh-hant" | "zh-hant-cn" | "zh-tw" => "Noto Sans CJK TC",
+        "zh-hk" | "zh-mo" if cat.faces.iter().any(|f| f.family == "Noto Sans CJK HK") => "Noto Sans CJK HK",
+        "zh-hk" | "zh-mo" => "Noto Sans CJK TC",
+        _ => "Noto Sans CJK SC",
+    };
+    chain.push(match script {
+        Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo => han,
+        Script::Devanagari => "Noto Sans Devanagari",
+        Script::Thai => "Noto Sans Thai",
+        Script::Arabic => "Noto Sans Arabic",
+        _ if mono => "Noto Sans Mono",
+        _ => "Noto Sans",
+    });
+    chain.extend(["Noto Sans Mono", han, "Noto Sans Devanagari", "Noto Sans Thai", "Noto Sans Arabic", "Noto Sans", "Noto Color Emoji"]);
     chain
         .into_iter()
         .find(|n| cat.faces.iter().any(|f| f.family == *n && supports(f, c)))
@@ -46,7 +63,7 @@ fn main() {
     let language = std::env::args().nth(1).unwrap_or("ja".into());
     let primary = std::env::args().nth(2).unwrap_or("Noto Sans".into());
     let eager = std::env::args().nth(3).as_deref() == Some("eager");
-    let cat = Arc::new(
+    let mut cat = Arc::new(
         discover(
             1,
             directories(None),
@@ -62,6 +79,10 @@ fn main() {
         .recv()
         .unwrap(),
     );
+    if std::env::args().nth(4).as_deref() == Some("without-hk") {
+        Arc::get_mut(&mut cat).unwrap().faces.retain(|f| f.family != "Noto Sans CJK HK");
+        println!("fixture_without_hk=true");
+    }
     assert!(
         cat.faces.iter().any(|f| f.family == primary),
         "missing primary"
