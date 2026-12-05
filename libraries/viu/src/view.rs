@@ -4206,7 +4206,7 @@ mod round7_tests {
     fn scene_frame_padding_keeps_large_and_fractional_lengths() {
         for family in ["row", "column"] {
             for padding in [138.0, 138.5, 1024.0] {
-                let source = format!("---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{{root:{{widget:\"{family}\",padding_top:{padding},padding_left:{padding},children:[\"child\"]}},child:{{widget:\"spacer\",width:10,height:10}}}}\n```\n");
+                let source = format!("---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{{root:{{widget:\"{family}\",padding_top:{padding},padding_left:{padding},children:[\"child\"]}},child:{{widget:\"spacer\",size:10}}}}\n```\n");
                 let mut view = SceneView::new(&source).unwrap();
                 let ctx = egui::Context::default();
                 for _ in 0..3 {
