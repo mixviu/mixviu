@@ -978,6 +978,13 @@ impl Actor {
         self.children.get_mut(&id).unwrap().retry.rearm();
         self.provisioned = Some(id);
         let result = self.grant_at(id, now, false).await;
+        if !self.children[&id].pane.live.load(Ordering::Acquire) {
+            // Cancellation/timeout may win while the RPC is in flight. This
+            // includes a reply rejected by the scope checker after withdrawal.
+            self.pool_key = None;
+            self.close_child(id).await;
+            return;
+        }
         match result {
             Ok(grant) => {
                 let deadline = self.children[&id]
