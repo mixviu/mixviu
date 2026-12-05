@@ -106,7 +106,9 @@ mod tests {
              $deck=check_deck({{schema:\"deck.v1\",slides:[{{id:\"one\",steps:1,scene:{{root:{{widget:\"text\",text:$literal,spans:[{{text:$literal}}]}}}}}}]}})\n\
              push($out,scene_source($deck.slides[0]))\nend\nprint(json_encode($out))",
             include_str!("../../../apps/deck/core.mix"),
-            serde_json::to_string(&literals).unwrap().replace('$', "\\$"),
+            serde_json::to_string(&literals)
+                .unwrap()
+                .replace('$', "\\$"),
         );
         let (_, output, _) = mix::run_capturing(&source).await.unwrap();
         let scenes: Vec<String> = serde_json::from_str(output.trim()).unwrap();
@@ -123,8 +125,13 @@ mod tests {
             assert_eq!(ports["spans"][0]["text"], literal);
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let job = job(
-                    ui, &ports["spans"], 13., false, false,
-                    Color32::WHITE, (None, 400., None),
+                    ui,
+                    &ports["spans"],
+                    13.,
+                    false,
+                    false,
+                    Color32::WHITE,
+                    (None, 400., None),
                 );
                 assert_eq!(job.text, literal);
                 ui.label(job);
