@@ -779,6 +779,8 @@ impl eframe::App for Host {
         // initial viewport builder on Wayland.
         request_initial_fullscreen(ctx, &mut self.initial_fullscreen);
         if self.framed
+            && self.ready
+            && !self.bus.close_requested.load(std::sync::atomic::Ordering::Acquire)
             && self.model["window_close"] != true
             && ctx.input(|i| i.viewport().close_requested())
         {
