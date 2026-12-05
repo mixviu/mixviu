@@ -97,7 +97,11 @@ impl TextHues {
         let mut slots = [grey(255); 16];
         slots[0] = solve(32, if dark { 127 } else { 0 }, if dark { 1.6 } else { 4.5 });
         slots[8] = solve(128, if dark { 190 } else { 64 }, 3.0);
-        slots[7] = solve(190, if dark { 255 } else { 128 }, if dark { 4.5 } else { 1.6 });
+        slots[7] = solve(
+            190,
+            if dark { 255 } else { 128 },
+            if dark { 4.5 } else { 1.6 },
+        );
         slots[15] = solve(255, 190, if dark { 7.0 } else { 1.3 });
         slots[1..7].copy_from_slice(&self.normal);
         slots[9..15].copy_from_slice(&self.bright);
@@ -158,7 +162,12 @@ mod tests {
                 } {
                     let colour = grey(slot);
                     let ratio = contrast_ratio(colour.to_linear(), bg.to_linear());
-                    println!("ANSI_NEUTRAL {} {} {slot} {} {ratio:.3}", scheme.name(), mode.name(), colour.to_hex());
+                    println!(
+                        "ANSI_NEUTRAL {} {} {slot} {} {ratio:.3}",
+                        scheme.name(),
+                        mode.name(),
+                        colour.to_hex()
+                    );
                     assert!(ratio >= floor, "{scheme:?} {mode:?} ANSI {slot}: {ratio}");
                 }
                 // Conventional meanings must not flip with mode. Floors alone
