@@ -1,0 +1,41 @@
+# Colour comparison gallery
+
+Open with `viu /path/to/mixviu/apps/theming-gallery`. This is a read-only
+appearance specimen: it writes no settings and changes no defaults.
+
+The scene host has one theme per application, without subtree theme scopes.
+The fallback steps an ephemeral `theme_choice` on this app only. An empty
+`theme_values` snapshot excludes session accent, source and style overrides;
+each scheme uses its current own form. S4 has not changed those forms yet.
+
+Capture over the Bus (allow up to two minutes, then inspect state):
+
+```mix
+send "theming-gallery" "theming-gallery.contact_sheet" body={path:"/tmp/colours.png"}
+send "theming-gallery" "theming-gallery.state" body={}
+```
+
+The action returns `started`, and state reports `busy`, `status` and the
+completion receipt. The app displays the finished sheet. The PNG is four
+columns by three rows, ordered Ocean light/dark, Crimson light/dark, Stone
+light/dark, Forest light/dark, Sunset light/dark, Mono light/dark. Every tile
+has its own label and native title bar with caption controls. Resizing during
+capture refuses the sheet rather than silently resampling tiles. Existing
+destinations are refused. The previous tile is restored on completion or
+failure; temporary readbacks owned by the job are removed.
+
+Panel chips compose the real `panel.*` paint resolver's returned colours;
+selected and hover states are held as labelled specimens. Native button,
+primary button, text field, list and link render through the app host. Bus
+hover targets `list.1`; focus targets `field` before each GPU readback. Error
+text sits beside the selected row, including Crimson's competing red hues.
+
+`viu_palette(scheme, mode, "panel")` delegates to the shell engine's existing
+resolver without copying its colour maths. `viu_image("contact_sheet",
+json_encode(paths), destination)` assembles exactly twelve equal readbacks
+without scaling and with the existing exclusive PNG writer and pixel budget.
+Neither extension changes existing renderer output.
+
+Checks run on CBC: `mix apps/theming-gallery/gallery-test.mix` (under five
+seconds), Mix lint, `cargo test -p viu --all-targets`, the `lib-viu` capture
+unit tests, and clippy on the two touched crates.
