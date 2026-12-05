@@ -14,7 +14,7 @@ task_btn: {widget: "row", height: 40, min_width: 40, radius: 6, padding: 8, gap:
 task_icon: {widget: "image", w: 24, h: 24, src: ""}
 task_label: {widget: "text", size: 13, width: 170, text: "{cells[0]}", elide: true}
 fill: {widget: "spacer"}
-clock: {widget: "row", height: 40, min_width: 40, radius: 6, padding: 8, align: "center", children: ["clock_col"]}
+clock: {widget: "row", shrink: 0, height: 40, min_width: 40, radius: 6, padding: 8, align: "center", children: ["clock_col"]}
 clock_col: {widget: "column", align: "center", children: ["clock_time", "clock_date"]}
 clock_time: {widget: "text", size: 19, bold: true, text: "11:54 am"}
 clock_date: {widget: "text", size: 11, text: "Sun 4 Oct"}

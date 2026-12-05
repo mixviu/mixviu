@@ -86,6 +86,7 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
         let fill = background.lerp_to_gamma(accent, tint);
         contrast(background, fill) >= 1.2
             && contrast(background, fill) > contrast(background, hover)
+            && contrast(hover, fill) >= 1.1
     };
     let resolved_tint = (0..=100)
         .map(|i| tint + (1.0 - tint) * i as f32 / 100.0)
@@ -1159,6 +1160,7 @@ mod panel_mode_tests {
             .find(|i| {
                 let fill = bg.lerp_to_gamma(accent.lerp_to_gamma(fg, *i as f32 / 100.0), 0.20);
                 contrast(bg, fill) >= 1.2 && contrast(bg, fill) > contrast(bg, hover)
+                    && contrast(hover, fill) >= 1.1
             })
             .unwrap();
         assert_eq!(
@@ -1178,19 +1180,51 @@ mod panel_mode_tests {
     fn every_scheme_and_mode_has_readable_panel_surfaces() {
         let doc = scene::parse(include_str!("../../../../share/scenes/panel/scene.mix")).unwrap();
         assert_eq!(doc.nodes["root"].ports["background"], "panel.background");
-        for chip in ["launcher_btn", "task_btn", "tray_btn", "st_notes", "st_vol", "st_net", "st_settings", "clock"] {
-            for port in ["height", "min_width", "radius", "padding", "align", "justify"] {
-                assert_eq!(doc.nodes[chip].ports[port], doc.nodes["ws_btn"].ports[port], "{chip} {port}");
+        for chip in [
+            "launcher_btn",
+            "task_btn",
+            "tray_btn",
+            "st_notes",
+            "st_vol",
+            "st_net",
+            "st_settings",
+            "clock",
+        ] {
+            for port in [
+                "height",
+                "min_width",
+                "radius",
+                "padding",
+                "align",
+                "justify",
+            ] {
+                assert_eq!(
+                    doc.nodes[chip].ports[port], doc.nodes["ws_btn"].ports[port],
+                    "{chip} {port}"
+                );
             }
-            assert!(doc.nodes[chip].ports["hover"].as_str().unwrap().contains("panel.selected-hover"));
+            assert!(
+                doc.nodes[chip].ports["hover"]
+                    .as_str()
+                    .unwrap()
+                    .contains("panel.selected-hover")
+            );
             assert!(doc.nodes[chip].ports.contains_key("background"));
         }
         for id in ["root", "pager", "tasks", "tray", "status"] {
-            assert_eq!(doc.nodes[id].ports["gap"], 4, "{id}");
+            assert_eq!(doc.nodes[id].ports["gap"].as_f64(), Some(4.0), "{id}");
         }
-        for id in ["launcher_icon", "task_icon", "tray_icon", "st_notes_i", "st_vol_i", "st_net_i", "st_settings_i"] {
-            assert_eq!(doc.nodes[id].ports["w"], 24, "{id}");
-            assert_eq!(doc.nodes[id].ports["h"], 24, "{id}");
+        for id in [
+            "launcher_icon",
+            "task_icon",
+            "tray_icon",
+            "st_notes_i",
+            "st_vol_i",
+            "st_net_i",
+            "st_settings_i",
+        ] {
+            assert_eq!(doc.nodes[id].ports["w"].as_f64(), Some(24.0), "{id}");
+            assert_eq!(doc.nodes[id].ports["h"].as_f64(), Some(24.0), "{id}");
         }
         for scheme in design::Scheme::ALL {
             for mode in [design::Mode::Light, design::Mode::Dark] {
@@ -1227,6 +1261,7 @@ mod panel_mode_tests {
                     contrast(bg, hover) < contrast(bg, selected),
                     "hover is quieter {scheme:?} {mode:?}"
                 );
+                assert!(contrast(hover, selected) >= 1.1, "hover differs from selection {scheme:?} {mode:?}");
                 assert!(
                     contrast(bg, selected_hover) > contrast(bg, selected),
                     "selected hover deepens tint {scheme:?} {mode:?}"
@@ -1256,7 +1291,10 @@ mod panel_mode_tests {
                         scene_colour(&theme, "panel.selected-foreground").unwrap()
                     );
                 }
-                assert_ne!(selected_hover, hover, "distinct hover states {scheme:?} {mode:?}");
+                assert_ne!(
+                    selected_hover, hover,
+                    "distinct hover states {scheme:?} {mode:?}"
+                );
                 if matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mono) {
                     println!("PANEL_HOVER {scheme:?} {mode:?} bg={bg:?} hover={hover:?}");
                 }
