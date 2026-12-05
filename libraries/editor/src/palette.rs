@@ -278,10 +278,20 @@ mod tests {
                     }
                 }
                 let p = Palette::from_theme(&TestTheme(theme));
-                println!("TEXT_HUES {}", serde_json::json!({"scheme": scheme.name(), "mode":mode.name(), "ansi":p.ansi, "keyword":[p.hl(HlClass::Keyword).r(),p.hl(HlClass::Keyword).g(),p.hl(HlClass::Keyword).b()], "surface":[p.background.r(),p.background.g(),p.background.b()], "ink":[p.text.r(),p.text.g(),p.text.b()]}));
-                for (class, slot) in [(HlClass::Deleted,1), (HlClass::String,2), (HlClass::Number,3), (HlClass::Function,4), (HlClass::Constant,5), (HlClass::Type,6)] {
+                println!(
+                    "TEXT_HUES {}",
+                    serde_json::json!({"scheme": scheme.name(), "mode":mode.name(), "ansi":p.ansi, "keyword":[p.hl(HlClass::Keyword).r(),p.hl(HlClass::Keyword).g(),p.hl(HlClass::Keyword).b()], "surface":[p.background.r(),p.background.g(),p.background.b()], "ink":[p.text.r(),p.text.g(),p.text.b()]})
+                );
+                for (class, slot) in [
+                    (HlClass::Deleted, 1),
+                    (HlClass::String, 2),
+                    (HlClass::Number, 3),
+                    (HlClass::Function, 4),
+                    (HlClass::Constant, 5),
+                    (HlClass::Type, 6),
+                ] {
                     let c = p.hl(class);
-                    assert_eq!([c.r(),c.g(),c.b()], p.ansi[slot]);
+                    assert_eq!([c.r(), c.g(), c.b()], p.ansi[slot]);
                 }
                 for class in ALL_CLASSES {
                     let c = p.hl(class);

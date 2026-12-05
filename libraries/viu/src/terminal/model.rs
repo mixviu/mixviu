@@ -2115,35 +2115,86 @@ mod tests {
 
     #[test]
     fn explicit_colours_survive_every_text_theme_and_bold() {
-        let document = design::parse_design_source(design::SourceIdentity::new("text-test"), design::EMBEDDED_DEFAULT_SOURCE).unwrap();
-        for scheme in [design::Scheme::Ocean, design::Scheme::Crimson, design::Scheme::Stone, design::Scheme::Forest, design::Scheme::Sunset, design::Scheme::Mono] {
+        let document = design::parse_design_source(
+            design::SourceIdentity::new("text-test"),
+            design::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
             for mode in [design::Mode::Light, design::Mode::Dark] {
-                let design::DesignCompileResult::Success(result) = design::compile_design_context(&document, design::DesignContext { scheme, mode, ..Default::default() }) else { panic!("design") };
+                let design::DesignCompileResult::Success(result) = design::compile_design_context(
+                    &document,
+                    design::DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("design")
+                };
                 let p = &result.candidate.dictionary().colours.primitives;
-                let rgb = |name| { let [r,g,b,_] = design::SrgbColour::from_linear(p[name]).to_srgba8(); [r,g,b] };
+                let rgb = |name| {
+                    let [r, g, b, _] = design::SrgbColour::from_linear(p[name]).to_srgba8();
+                    [r, g, b]
+                };
                 let surface = design::SrgbColour::from_linear(p["palette.background.1"]);
                 let hues = design::roles::text_hues(surface);
                 let ink = design::SrgbColour::from_linear(p["palette.foreground.default"]);
                 let slots = hues.ansi(surface, ink, ink, ink);
-                let mut bytes = String::from("\x1b]4;1;rgb:12/34/56\x07\x1b]10;rgb:23/45/67\x07\x1b]11;rgb:34/56/78\x07\x1b[31mA\x1b[1mB\x1b[0;38;2;18;52;86mC\x1b[1mD\x1b[0mE\x1b[1mF");
-                for i in 16..=255 { bytes.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX")); }
+                let mut defaults = String::new();
+                for i in 0..16 {
+                    defaults.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
+                let unset = Terminal::from_test_vt(40, 2, defaults.as_bytes());
+                *unset.default_colours.lock().unwrap() = Some((
+                    rgb("palette.foreground.default"),
+                    rgb("palette.background.1"),
+                    Some(slots),
+                ));
+                let resolved = unset.screen(false);
+                for i in 0..16 {
+                    assert_eq!(resolved.cells[i * 2].fg, slots[i]);
+                    assert_eq!(
+                        resolved.cells[i * 2 + 1].fg,
+                        slots[if i < 8 { i + 8 } else { i }]
+                    );
+                }
+                let mut bytes = String::from(
+                    "\x1b]4;1;rgb:12/34/56\x07\x1b]10;rgb:23/45/67\x07\x1b]11;rgb:34/56/78\x07\x1b[31mA\x1b[1mB\x1b[0;38;2;18;52;86mC\x1b[1mD\x1b[0mE\x1b[1mF",
+                );
+                for i in 16..=255 {
+                    bytes.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
                 let terminal = Terminal::from_test_vt(512, 2, bytes.as_bytes());
                 let baseline = terminal.screen(false);
-                *terminal.default_colours.lock().unwrap() = Some((rgb("palette.foreground.default"), rgb("palette.background.1"), Some(slots)));
+                *terminal.default_colours.lock().unwrap() = Some((
+                    rgb("palette.foreground.default"),
+                    rgb("palette.background.1"),
+                    Some(slots),
+                ));
                 let themed = terminal.screen(false);
                 assert_eq!(themed.cursor_colour, rgb("palette.foreground.default"));
-                assert_eq!(themed.cells[0].fg, [18,52,86]);
-                assert_eq!(themed.cells[1].fg, [18,52,86]);
-                assert_eq!(themed.cells[2].fg, [18,52,86]);
-                assert_eq!(themed.cells[3].fg, [18,52,86]);
-                assert_eq!(themed.cells[4].fg, [35,69,103]);
-                assert_eq!(themed.cells[5].fg, [35,69,103]);
-                assert_eq!(themed.cells[4].bg, [52,86,120]);
+                assert_eq!(themed.cells[0].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[1].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[2].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[3].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[4].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[5].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[4].bg, [52, 86, 120]);
                 for (before, after) in baseline.cells.iter().zip(&themed.cells).take(486) {
                     assert_eq!(before.fg, after.fg);
                     assert_eq!(before.bg, after.bg);
                 }
-                for pair in themed.cells[6..486].chunks_exact(2) { assert_eq!(pair[0].fg, pair[1].fg); }
+                for pair in themed.cells[6..486].chunks_exact(2) {
+                    assert_eq!(pair[0].fg, pair[1].fg);
+                }
                 assert!(design::contrast_ratio(ink.to_linear(), surface.to_linear()) >= 3.0);
             }
         }
