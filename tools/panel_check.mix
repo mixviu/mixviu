@@ -1,0 +1,34 @@
+-- Focused panel validation, run inside a CBC checkout (never on a desktop).
+$failed = 0
+fn check_command($argv, $options = {})
+  global $failed
+  print($argv)
+  $r = run_argv($argv, $options)
+  print($r.stdout)
+  print($r.stderr)
+  print("PANEL_CHECK_RC=" .. to_string($r.exit_code) .. " " .. join($argv, " "))
+  if not $r.ok then $failed = $r.exit_code ?? 1 end
+end
+check_command(["cargo", "fmt"])
+print("PANEL_FMT_DIFF_BEGIN")
+print(run_argv_must(["git", "diff"]))
+print("PANEL_FMT_DIFF_END")
+print(run_argv_must(["git", "checkout", "-q", "--", "."]))
+-- The shell and service engines deliberately prohibit feature unification.
+check_command(["cargo", "build", "-p", "mix"], {timeout:1800})
+check_command(["cargo", "build", "-p", "mixd", "-p", "viu"], {timeout:1800})
+-- Dispatch the broker personality through its argv[0] name.
+check_command(["ln", "-sf", "mixd", "target/debug/noded"])
+$mix = realpath("target/debug/mix")
+$vars = {MIX_TEST_MIX_EXE:$mix,MIX_TEST_NODED_EXE:realpath("target/debug") .. "/noded",MIX_TEST_VIU_EXE:realpath("target/debug/viu")}
+check_command(["cargo", "test", "-p", "viu", "--all-targets", "--", "--nocapture"], {env:$vars,timeout:1800,max_output:8000000})
+check_command(["cargo", "clippy", "-p", "viu", "--all-targets"], {timeout:1800})
+check_command([$mix, "lint", "share/scenes/panel/scene.mix"])
+for $file in glob("engines/viud/tests/panel_*.mix")
+  check_command([$mix, "lint", $file])
+end
+for $name in ["scene_template_test", "scenes_test", "panel_snapshot_test", "panel_idle_test", "panel_retry_reload_test"]
+  check_command([$mix, "lint", "engines/viud/tests/" .. $name .. ".mix"])
+  check_command([$mix, "engines/viud/tests/" .. $name .. ".mix"], {env:$vars,timeout:300,max_output:2000000})
+end
+exit($failed)
