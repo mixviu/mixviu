@@ -79,6 +79,21 @@
     }
 
     #[test]
+    fn constructing_the_owner_and_reserving_a_pane_is_not_presence() {
+        let broker = Broker::start();
+        let paused = broker.pause();
+        let supervisor = Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+        let handle = &supervisor.handle;
+        assert_eq!(handle.2.load(Ordering::Acquire), 0);
+        let now = Instant::now();
+        handle.reserve(1, now);
+        assert!(handle.poll_launch(1, now).unwrap().unwrap_err().contains("presence"));
+        assert_eq!(handle.2.load(Ordering::Acquire), 0);
+        assert!(!handle.launched(1));
+        drop(paused);
+    }
+
+    #[test]
     fn stalled_mint_ack_after_deadline_is_closed_not_delivered() {
         let broker = Broker::start();
         runtime().block_on(async {

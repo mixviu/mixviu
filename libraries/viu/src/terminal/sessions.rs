@@ -635,7 +635,10 @@ impl Sessions {
                             std::thread::sleep(std::time::Duration::from_millis(10));
                         }
                     })
-                    .map_err(|e| format!("pending launch worker: {e}"))?;
+                    .map_err(|e| {
+                        self.state.lock().unwrap().pane_ids.remove(&handle);
+                        format!("pending launch worker: {e}")
+                    })?;
                 let mut state = self.state.lock().unwrap();
                 state.sessions.insert(handle.clone(), terminal);
                 state.launches.retain(|worker| !worker.is_finished());
@@ -845,6 +848,7 @@ mod tests {
         )
         .unwrap();
         let native = supervisor.handle.clone();
+        native.activity(); // Physical input fixture before stalled create.
         let sessions = Sessions::with_native(Arc::new(|| {}));
         {
             let mut owner = sessions.native.lock().unwrap();
@@ -1037,6 +1041,7 @@ mod tests {
         }
         let sessions = Sessions::with_native(Arc::new(|| {}));
         assert!(!sessions.native.lock().unwrap().attempted);
+        sessions.activity(); // This fixture represents a physical launch.
         let home = tempfile::tempdir().unwrap();
         let created = sessions
             .call("create", "", json!({"pane_id":1,"cwd":home.path()}))

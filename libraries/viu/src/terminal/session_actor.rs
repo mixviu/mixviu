@@ -508,7 +508,9 @@ impl Supervisor {
         let shared = Arc::new(std::sync::Mutex::new(Shared::default()));
         shared.lock().unwrap().child_capabilities = child_capabilities;
         let actor_shared = shared.clone();
-        let activity = Arc::new(AtomicU64::new(clock_ms().unwrap_or(0)));
+        // Constructing this owner (including from Bus create) is not physical
+        // activity. Only the existing keyboard/pointer paths call activity().
+        let activity = Arc::new(AtomicU64::new(0));
         let actor_activity = activity.clone();
         let (startup_tx, startup) = mpsc::sync_channel(1);
         let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -1808,6 +1810,7 @@ pub(crate) mod tests {
 
     // Tests may await arbitrary slots; production waits only once at startup.
     pub(crate) fn wait_ready(handle: &NativeSession, id: u64) {
+        handle.activity(); // Explicit physical-presence fixture, not create.
         handle.1.lock().unwrap().next_id = id;
         let _ = handle.0.send(Request::Provision);
         let deadline = Instant::now() + Duration::from_secs(10);
