@@ -142,14 +142,15 @@ async fn furniture_theme_captures() {
                 )
                 .await
                 .unwrap();
-            if name != "panel" { client
-                .call(
-                    "shell",
-                    "shell.panel.pin",
-                    json!({"output":"headless-0","edge":edge}),
-                )
-                .await
-                .unwrap();
+            if name != "panel" {
+                client
+                    .call(
+                        "shell",
+                        "shell.panel.pin",
+                        json!({"output":"headless-0","edge":edge}),
+                    )
+                    .await
+                    .unwrap();
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
             let path = format!("/tmp/furniture-theme-{mode}-{name}.png");
