@@ -86,7 +86,9 @@ fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_
         assert!(Instant::now() < deadline, "{snapshot}");
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(terminal.stats.lock().unwrap().input_written, 10);
+    // input_written counts timestamped keys; paste has no key timestamp.
+    // bytes_written is the actual MeteredPty write count for both lanes.
+    assert_eq!(terminal.stats.lock().unwrap().bytes_written, 10);
     let writes = terminal.listener.writes.lock().unwrap();
     let mut size: libc::winsize = unsafe { std::mem::zeroed() };
     assert_eq!(
