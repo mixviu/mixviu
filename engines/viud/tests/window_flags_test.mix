@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$apps = require("../scripts/lib/apps.mix")
+$startup = require("../scripts/lib/startup.mix")
+$tasks = require("../../../share/scenes/lib/taskbar.mix")
+$models = require("../../../share/scenes/lib/models.mix")
+fn check($ok, $why)
+  if not $ok then raise("WINDOW_FLAGS_TEST", $why) end
+end
+for $flag in ["all_workspaces", "skip_tasks", "restore", "no_focus_on_map"]
+  $hint = {}; $hint[$flag] = true
+  check($apps.place_valid($hint), $flag .. " true hint")
+  $hint[$flag] = false
+  check($apps.place_valid($hint), $flag .. " false hint")
+  $hint[$flag] = 1
+  check(not $apps.place_valid($hint), $flag .. " rejects integer")
+end
+check($apps.place_valid({band:"above"}), "above hint")
+check(not $apps.place_valid({band:"top"}), "panels are not a window band")
+$restored = $startup.restore_place({workspace:2, placement:"maximized", band:"above", all_workspaces:true}, 1)
+check($restored.band == "above" and $restored.all_workspaces and $restored.placement == "maximized", "restore carries band and sticky without changing placement")
+$windows = [{id:1, generation:1, band:"above", workspace:1, all_workspaces:true, title:"Sticky", app_id:"sticky", focused:false, minimized:false, attention:true}, {id:2, generation:1, band:"normal", workspace:2, skip_tasks:true, title:"Skipped", app_id:"skipped", focused:false, minimized:false}]
+for $ws in [1,2,3,4]
+  $rows = $tasks.panel_tasks($windows, $ws, "current", 24)
+  check(len($rows) == 1 and $rows[0].id == 1, "one sticky task on workspace " .. to_string($ws))
+end
+check(contains(json_encode($models.workspace_tip([], 4, false, $windows)), "Sticky"), "pager includes sticky title on another workspace")
+check(contains(json_encode($models.task_tip($windows[0], "Sticky", 1)), "Wants attention"), "attention is shown by panel")
+print("PASS window flags: hint validation, restore, tasks, pager, attention")

@@ -82,6 +82,12 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
         10,
     );
     assert_eq!(refusal["error"], "already_mapped");
+    let rows = bus.call("comp.windows.list", json!({}));
+    for candidate in rows["windows"].as_array().unwrap() {
+        if candidate["id"] != first_row["id"] { set(&bus, candidate, "skip_tasks", json!(true)); }
+    }
+    bus.call("comp.input.key", json!({"seat":"human", "key":"Tab", "modifiers":["alt"]}));
+    assert_eq!(bus.window_for("flags-first", &mut [&mut first])["focused"], true);
     // Every writable post-map flag is reported by the same list path.
     for (flag, value) in [
         ("band", json!("above")),
@@ -112,6 +118,11 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     let row = bus.window_for("flags-above", &mut [&mut above]);
     assert_eq!(row["visible"], true);
     assert_eq!(row["maximized"], true);
+    let before = above.state.pointer_buttons;
+    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":300,"y":200}));
+    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
+    pump_patterns(&mut [&mut first, &mut above]);
+    assert_eq!(above.state.pointer_buttons, before + 2);
     bus.call("comp.window.focus", target(&row));
     assert_eq!(
         bus.window_for("flags-above", &mut [&mut above])["focused"],

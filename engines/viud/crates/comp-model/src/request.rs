@@ -987,8 +987,6 @@ pub fn parse_window_command(
                     "geometry",
                     "skip_tasks",
                     "no_focus_on_map",
-                    "skip_tasks",
-                    "no_focus_on_map",
                     "ordinal",
                     "band",
                     "all_workspaces",
