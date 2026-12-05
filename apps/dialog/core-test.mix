@@ -10,6 +10,7 @@ check($c.result("cancel").status=="cancel","Cancel is distinct")
 check($c.result(nil,"timeout").value==nil,"timeout is not an answer")
 check($c.identity({broker_origin:"local",from:"mcp-s-test"}).agent,"agents do not focus")
 check(not $c.identity({broker_origin:"local",from:"term"}).agent,"interactive app")
+check($c.identity({broker_origin:"local",broker_connection:"a"}).caller=="connection:a","anonymous connection attestation")
 for $a in [{timeout:3601},{timeout:0},{default:"invalid"},{text:42},{level:"bogus"},{extra:true}]
   $failed=false
   try $c.request("question",$a) catch $message $failed=true end

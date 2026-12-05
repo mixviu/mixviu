@@ -22,7 +22,8 @@ The bundled `dialog` command prints one JSON line. Exit codes: 0 for Yes/OK,
 1 for No/Cancel/closed, 2 for timeout/refusal.
 
 Only broker-attested local callers are accepted. The displayed identity is
-`headers.from` under `broker_origin: local`, never a request parameter.
+`headers.from` under `broker_origin: local`, or the attested `broker_connection`
+for anonymous scripts, never a request parameter.
 Only the exact interactive service identities `term`, `launcher` and `panel`
 are classified human. Everything else, including scripts and unknown service
 names, is classified agent. Classification affects initial focus only.
