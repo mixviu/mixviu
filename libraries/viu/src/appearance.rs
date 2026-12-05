@@ -3,7 +3,6 @@
 //! supplies its chosen mode, accent and metrics; this module owns egui wiring.
 use egui::{Color32, FontFamily, FontId, TextStyle};
 use serde_json::Value;
-
 // Keep the choice latch keyed identically across install and overlay calls.
 #[allow(deprecated)]
 fn local_choice_key() -> egui::Id {

@@ -569,7 +569,7 @@ pub fn install(ctx: &Context, chrome: &Chrome) {
 
 /// The complete egui style of chrome widgets (§1.5, §2).
 pub fn style(theme: &Theme) -> Style {
-    let chrome = Chrome::base_for_theme(theme);
+    let chrome = Chrome::for_theme(theme);
     let m = chrome.metrics;
     let tokens = chrome.style;
     let mut style = Style {
@@ -743,7 +743,9 @@ mod tests {
             for (role, value) in roles.iter() {
                 let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
                 let expected = match role {
-                    "chrome" | "canvas" | "canvas_dot" | "card" | "field" => crate::style::colour(bg),
+                    "chrome" | "canvas" | "canvas_dot" | "card" | "field" => {
+                        crate::style::colour(bg)
+                    }
                     "text" => crate::style::colour(fg),
                     _ => colour(value),
                 };
@@ -828,8 +830,19 @@ mod tests {
                 "#404040",
             ),
         ];
-        for (scheme, mode, dark, _panel, _window, _field, hover, pressed, _text, selection, stroke) in
-            expected
+        for (
+            scheme,
+            mode,
+            dark,
+            _panel,
+            _window,
+            _field,
+            hover,
+            pressed,
+            _text,
+            selection,
+            stroke,
+        ) in expected
         {
             let t = theme(scheme, mode);
             let radius_sm = t.style().radius_sm;

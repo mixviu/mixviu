@@ -177,6 +177,10 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
                 .map(|(name, value)| (name.to_owned(), colour(value))),
         );
     }
+    for role in ["chrome", "canvas", "canvas_dot", "card", "field"] {
+        colours.insert(role.into(), colour(background));
+    }
+    colours.insert("text".into(), colour(foreground));
     let (mut body_weight, mut heading_weight) = if tokens.faces
         == design::family::style::Faces::Fixed
     {

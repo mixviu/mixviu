@@ -2,10 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! The editor's colours, from the MixViu theme.
 //!
-//! Surfaces and text come from the toolkit's chrome roles, the same ones
-//! every chrome component draws with, so the editor sits in any scheme the
-//! way a text field does: the `field` surface, `text`, `text_dim` and
-//! `text_faint`, the `hover` row and the scheme's selection.
+//! Surfaces and text use the shared scheme surface pair. Other roles start
+//! from toolkit chrome colours and are made legible against that surface.
 //!
 //! The design has no `syntax.*` tokens yet, so highlight classes map onto
 //! roles it has: keywords and headings take the accent, types, functions and
@@ -22,6 +20,8 @@ use egui::{Color32, Rgba};
 /// of the shell which embeds it.
 pub trait Theme {
     fn editor_colour(&self, role: &str) -> Color32;
+    /// Native themes override this with `design::surface::shared`. The
+    /// default supports small role-only adapters and external embedders.
     fn surface_pair(&self) -> (Color32, Color32) {
         (self.editor_colour("field"), self.editor_colour("text"))
     }
