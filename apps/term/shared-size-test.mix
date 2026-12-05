@@ -1,0 +1,13 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$text_pane=require("../../libraries/viu/mix/text-pane.mix")
+fn check($ok,$why) if not $ok then raise("TEST",$why) end end
+$values={"appearance.mono_size":16.67,"terminal.font.size":30,"ced.editor.font.size":9}
+check($text_pane.size($values)==16.67,"shared setting wins over both legacy app sizes")
+check($text_pane.size({"terminal.font.size":30,"ced.editor.font.size":9})==$text_pane.profile().size,"legacy keys cannot split the apps after migration")
+for $app in ["term","ced"]
+  $source=read_file(path_join(dirname(script_path()),"../"..$app.."/core.mix"))
+  check(contains($source,"$text_pane.size("),$app.." reads the shared text-pane resolver")
+end
+$app=read_file(path_join(dirname(script_path()),"app.mix"))
+check(not contains($app,"$state.startup.font_px"),"offline startup also uses the shared profile size")
+print("shared text-pane size: one key, common default and legacy isolation PASS")

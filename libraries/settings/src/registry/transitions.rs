@@ -104,6 +104,17 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 5,
+            defaults: vec![DefaultChange {
+                key: "appearance.mono_size",
+                old: Value::Null,
+                new: serde_json::json!(design::text_pane::profile().size),
+                policy: Policy::Adopt,
+            }],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
@@ -159,6 +170,11 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
                 new,
             })
         };
+        if step.from == 5
+            && let Some((old, new)) = crate::migrate::shared_mono_size(values)
+        {
+            record("shared_mono_size", "appearance.mono_size", old, new);
+        }
         for change in &step.defaults {
             // Sources are immutable inputs, never migration destinations.
             debug_assert_ne!(change.old, change.new, "no-op default transition");
@@ -219,6 +235,31 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_size_moves_once_and_an_authored_shared_size_wins() {
+        let table = declared();
+        let steps = chain(5, 6, &table).unwrap();
+        for size in [16.67, 16.666666666666668] {
+            let mut values = Values::from([("terminal.font.size".into(), serde_json::json!(size))]);
+            let old = historical(&values, &steps);
+            assert_eq!(old["terminal.font.size"], serde_json::json!(size));
+            assert!(old["appearance.mono_size"].is_null());
+            let report = apply(&mut values, &steps);
+            assert_eq!(values["appearance.mono_size"], serde_json::json!(size));
+            assert!(!values.contains_key("terminal.font.size"));
+            assert!(report.iter().any(|e| e.code == "shared_mono_size"));
+            let saved = values.clone();
+            assert!(apply(&mut values, &chain(6, 6, &table).unwrap()).is_empty());
+            assert_eq!(values, saved);
+        }
+        let mut values = Values::from([
+            ("terminal.font.size".into(), serde_json::json!(16.67)),
+            ("appearance.mono_size".into(), serde_json::json!(18.0)),
+        ]);
+        apply(&mut values, &steps);
+        assert_eq!(values["appearance.mono_size"], serde_json::json!(18.0));
+        assert!(!values.contains_key("terminal.font.size"));
+    }
     #[test]
     fn pin_same_default_then_pin_and_source_exemption() {
         let make = |from, old: &str, new: &str, policy| Transition {

@@ -276,6 +276,33 @@ mod tests {
     use crate::store::{BACKUP, Stored};
     use std::path::Path;
 
+    #[test]
+    fn registry_five_moves_terminal_size_to_shared_size_and_reopens_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = Accepted::initial(
+            old(registry::Values::new()).binding,
+            registry::Values::from([("terminal.font.size".into(), json!(16.67))]),
+        )
+        .unwrap();
+        record.registry_version = 5;
+        record.effective_map = record.resolve().unwrap().0;
+        record.effective_digest = settings::digest(&record.effective_map).unwrap();
+        record.seal().unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), encode(&record).unwrap()).unwrap();
+        let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(next.registry_version, 6);
+        assert_eq!(next.values["appearance.mono_size"], json!(16.67));
+        assert!(!next.values.contains_key("terminal.font.size"));
+        assert_eq!(next.effective_map, next.effective().unwrap());
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-5-6-2");
+        let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
+        drop(store);
+        let (_store, reopened) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(reopened.revision, next.revision);
+        assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), bytes);
+    }
+
     fn old(values: registry::Values) -> Accepted {
         let mut record = Accepted::initial(
             Binding {
@@ -328,7 +355,7 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-5-2");
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-6-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx"))
                 .unwrap(),
@@ -364,8 +391,8 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.interpretation_revision, 1);
-        assert_eq!(next.registry_version, 5);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-5-2");
+        assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-6-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry4.migration.mx"))
                 .unwrap(),
@@ -906,7 +933,8 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("registry 6") && error.contains("registry 5"),
+            error.contains(&format!("registry {}", registry::REGISTRY_VERSION + 1))
+                && error.contains(&format!("registry {}", registry::REGISTRY_VERSION)),
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
