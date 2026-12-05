@@ -2731,7 +2731,7 @@ fn create_with_theme(
 /// the provider owns transport and window lifetime, with no second Bus citizen.
 pub(crate) struct ProviderWindow {
     host: Host,
-    requests: VecDeque<Request>,
+    requests: std::collections::VecDeque<Request>,
     pub closed: bool,
     fullscreen: Option<bool>,
     session: Value,
@@ -2751,7 +2751,7 @@ impl ProviderWindow {
         host.session = None;
         Self {
             host,
-            requests: VecDeque::new(),
+            requests: std::collections::VecDeque::new(),
             closed: false,
             fullscreen: None,
             session: Value::Null,
