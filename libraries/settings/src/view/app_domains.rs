@@ -39,6 +39,9 @@ impl View for AppDomains {
                 _ => Ok(()),
             };
         }
+        if let Some(size) = r.authored("appearance.mono_size").and_then(|v| v.as_f64()) {
+            view.terminal.font.size = size;
+        }
         view
     }
 }

@@ -6,7 +6,8 @@ use std::sync::OnceLock;
 pub struct Profile {
     pub family: String,
     pub weight: u16,
-    pub size: f32,
+    pub size: f64,
+    pub size_key: String,
     pub inset: f32,
     pub frame_top: f32,
     pub frame_bottom: f32,

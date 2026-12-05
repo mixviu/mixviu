@@ -119,7 +119,7 @@ try
     check($s.font.has_read and $s.font.pending==nil and not $s.font.unsaved,"app clears unbound zoom and notice")
   end
   $binding={profile:"default"}
-  $body={values:{"terminal.font.size":19.33},incarnation:"authority",revision:"82",binding:$binding}
+  $body={values:{"appearance.mono_size":19.33},incarnation:"authority",revision:"82",binding:$binding}
   $s=$app.font_received(unbound(),{rc:0,body:{rc:0,body:$body},tag:{owner:{operation:"read"}}})
   rebased($s)
   for $missing in ["incarnation","revision",nil]

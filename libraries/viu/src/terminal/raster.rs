@@ -2126,14 +2126,15 @@ mod tests {
     fn term_and_ced_share_physical_rows_and_first_baselines() {
         let profile = design::text_pane::profile();
         let (_, bytes) = assets::mix::mono_face(profile.weight);
+        for size in [profile.size as f32, 16.67, 16.666666] {
         for scale in [1.0, 1.25, 2.0, 2.5] {
             let term =
-                Raster::from_font(Arc::from(bytes), 0, scale, profile.size, Cursor::Block).unwrap();
+                Raster::from_font(Arc::from(bytes), 0, scale, size, Cursor::Block).unwrap();
             let ctx = egui::Context::default();
             toolkit::fonts::install(&ctx, &toolkit::Theme::embedded());
             ctx.set_pixels_per_point(scale);
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let font = egui::FontId::monospace(profile.size);
+                let font = egui::FontId::monospace(size);
                 let _ = ui
                     .painter()
                     .layout_no_wrap("M".into(), font.clone(), egui::Color32::WHITE);
@@ -2153,6 +2154,7 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+        }
     }
 
     #[test]
@@ -2160,7 +2162,9 @@ mod tests {
         let term = include_str!("../../../../apps/term/core.mix");
         let ced = include_str!("../../../../apps/ced/core.mix");
         for source in [term, ced] {
-            assert!(source.contains("$pane.size"));
+            assert!(source.contains("$text_pane.size("));
+            assert!(!source.contains("[\"terminal.font.size\"]"));
+            assert!(!source.contains("[\"ced.editor.font.size\"]"));
             assert!(!source.contains("?? 14.667"));
             assert!(!source.contains("?? 13"));
         }

@@ -488,7 +488,7 @@ fn keymaps_and_the_app_domains_are_copied_leaf_by_leaf() {
         stored(&m, "keymaps.dopus.nav.parent"),
         Some(&json!(["Ctrl+U"]))
     );
-    assert_eq!(stored(&m, "terminal.font.size"), Some(&json!(13.5)));
+    assert_eq!(stored(&m, "appearance.mono_size"), Some(&json!(13.5)));
     assert_eq!(stored(&m, "terminal.padding"), Some(&json!(2)));
     assert_eq!(stored(&m, "email.mail.page_size"), Some(&json!(75)));
     assert_eq!(stored(&m, "ced.editor.padding"), Some(&json!(4)));
@@ -593,7 +593,7 @@ fn the_rich_record_maps_every_row_exactly() {
         ("shell.panels.bottom.mode", json!("overlay")),
         ("shell.panels.bottom.thickness", json!(56)),
         ("keymaps.dopus.nav.parent", json!(["Ctrl+U"])),
-        ("terminal.font.size", json!(13.5)),
+        ("appearance.mono_size", json!(13.5)),
         ("ced.editor.padding", json!(4)),
         ("email.mail.page_size", json!(75)),
         ("apps.term.scheme", json!("ocean")),

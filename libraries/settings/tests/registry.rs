@@ -8,6 +8,24 @@
 const GOLDEN: &str = include_str!("registry_describe.golden");
 
 #[test]
+fn shared_mono_size_default_range_description_and_compatibility_view() {
+    use settings::{registry::{self, Values}, view::{AppDomains, View}};
+    use serde_json::json;
+    assert_eq!(registry::effective(&Values::new(), "appearance.mono_size"), Some(json!(14.667)));
+    let meta = registry::describe(Some("appearance"));
+    let key = meta["keys"].as_array().unwrap().iter().find(|k| k["path"] == "appearance.mono_size").unwrap();
+    assert!(key["used_when"].as_str().unwrap().contains("Term and Ced"));
+    for size in [6.0, 16.67, 48.0] {
+        let values = registry::apply(&Values::new(), &Values::from([("appearance.mono_size".into(), json!(size))]), &[]).unwrap();
+        assert_eq!(AppDomains::of(&values).terminal.font.size, size);
+    }
+    for bad in [json!(5.9), json!(48.1), json!("16.67"), json!(true)] {
+        assert!(registry::check_value("appearance.mono_size", &bad).is_err());
+    }
+    assert!(registry::lookup("terminal.font.size").is_ok(), "legacy key remains readable");
+}
+
+#[test]
 fn narrow_form_is_validated_and_carried_by_the_live_look_topic() {
     use settings::{
         registry::{Values, apply},
