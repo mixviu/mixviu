@@ -109,7 +109,7 @@ fn mail_completed($s,$job,$reply)
         $m.saving=false;$m.sending=false;$m.parked=false
         $m.notice=if $reply.rc==0 then $body.message ?? "Saved" else $body.message end
         if $job.payload.call!=nil and $reply.rc==0 and $job.payload.close_after then
-          $s.waits[$job.payload.call]=merge($s.waits[$job.payload.call],{kind:"close",tab:to_number($key)})
+          $s.waits[$job.payload.call]=merge($s.waits[$job.payload.call],{kind:"close",tab:to_number($key),action:$job.payload.action})
         elif $job.payload.call!=nil then
           $s=$ced_bus.finish_call($s,$job.payload.call,$reply.rc,if $reply.rc==0 then {id:$job.payload.action,ok:true,result:{message:$m.notice}} else $body end)
         end
