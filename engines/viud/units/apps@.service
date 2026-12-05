@@ -20,6 +20,10 @@ Environment=XDG_SESSION_TYPE=wayland
 # frame to viud. A session env file that sets it still wins.
 Environment=XDG_CURRENT_DESKTOP=MixViu
 ExecStart=@{prefix}/bin/mix --serve @{share}/viud/scripts/apps.mix --name apps
+# One-shot waits on the native retained registry snapshot, then exits. Failure
+# is logged without taking down the application registry. No restart loop.
+ExecStartPost=-@{prefix}/bin/mix --serve @{share}/viud/scripts/startup.mix --name apps-startup
+TimeoutStartSec=60
 Delegate=yes
 KillMode=control-group
 TimeoutStopSec=10

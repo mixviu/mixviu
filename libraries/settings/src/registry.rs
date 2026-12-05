@@ -237,6 +237,8 @@ pub enum Kind {
     Chords,
     /// `{command: argv, bindings: chords}`.
     Spawn,
+    /// Optional workspace, placement, tile slot and output for a startup app.
+    StartupPlacement,
     /// A leaf of an app domain (terminal, email, ced), checked by its module.
     AppDomain,
     /// A `tune.*` entry, checked against `design::tunables()`.
@@ -478,6 +480,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "a dotted action id: 1-64 ASCII letters, digits, ., - or _",
     ),
     ("<category>", "a default-application category"),
+    ("<desktop_id>", "a desktop file id, including .desktop"),
     ("<token>", "a style token of design::tunables()"),
     ("<role>", "a chrome role of design::tunables()"),
 ];
@@ -524,6 +527,7 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
         "<tablet>" | "<app>" | "<name>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
+        "<desktop_id>" => value.len() <= 255 && kind::check(&Kind::Str(Grammar::DesktopId, 255), "desktop_id", &Value::String(value.into())).is_ok(),
         "<token>" => tunable(&format!("style.{value}")).is_some(),
         "<role>" => tunable(&format!("chrome.{value}")).is_some(),
         _ => false,
@@ -586,7 +590,7 @@ fn fit(parts: &[&'static str], segments: &[&str]) -> Fit {
     for (i, part) in parts.iter().enumerate() {
         // `<action>` takes the rest: action ids are dotted. It is always the
         // last part.
-        if *part == "<action>" {
+        if matches!(*part, "<action>" | "<desktop_id>") {
             if segments.len() <= i {
                 return Fit::No;
             }
