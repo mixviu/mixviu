@@ -16,6 +16,7 @@ struct Facts {
     mapped: bool,
     minimised: bool,
     workspace: Option<u32>,
+    all_workspaces: bool,
     shown: bool,
     visible: bool,
     output: String,
@@ -23,7 +24,7 @@ struct Facts {
 
 impl Facts {
     fn on_current(&self, workspaces: &HashMap<String, u32>) -> bool {
-        self.workspace == workspaces.get(&self.output).copied()
+        self.all_workspaces || self.workspace == workspaces.get(&self.output).copied()
     }
 }
 
@@ -254,11 +255,11 @@ pub fn service(lp: &mut Loop) -> bool {
                     mapped: r.mapped(),
                     minimised: r.minimized(),
                     workspace: r.workspace(),
+                    all_workspaces: r.all_workspaces(),
                     shown: r.mapped()
                         && visible
                         && !r.minimized()
-                        && r.workspace()
-                            == Some(lp.inner.comp.workspaces.current_for(Some(&output))),
+                        && policy::workspaces::on_workspace(r, lp.inner.comp.workspaces.current_for(Some(&output))),
                     visible,
                     output,
                 },
@@ -477,6 +478,7 @@ mod tests {
         let other = Facts {
             mapped: true,
             minimised: false,
+            all_workspaces: false,
             workspace: Some(2),
             shown: true,
             visible: true,
@@ -511,7 +513,8 @@ mod tests {
                 Facts {
                     mapped: true,
                     minimised: false,
-                    workspace: Some(1),
+                    all_workspaces: false,
+            workspace: Some(1),
                     shown: true,
                     visible: true,
                     output: "a".into(),

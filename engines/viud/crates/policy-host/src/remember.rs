@@ -42,7 +42,7 @@ pub fn capture_windows(
     });
     let mut apps = serde_json::Map::new();
     for record in records {
-        if record.band().name() != "normal" {
+        if !record.restore() {
             continue;
         }
         let Some(app_id) = record.app_id().filter(|s| !s.is_empty()) else {
@@ -102,7 +102,7 @@ pub fn capture_windows(
                 world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
             }
         };
-        rows.push(json!({"app_id":app_id,"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
+        rows.push(json!({"app_id":app_id,"band":record.band().name(),"all_workspaces":record.all_workspaces(),"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
     }
     Value::Object(apps)
 }

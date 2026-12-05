@@ -36,6 +36,8 @@ end
 
 fn restore_place($r, $ordinal)
   $p = {workspace: $r.workspace, placement: $r.placement, geometry: $r.float_geometry, ordinal: $ordinal}
+  $p.band = $r.band ?? "normal"
+  $p.all_workspaces = $r.all_workspaces ?? false
   if $r.output != nil then $p.output = $r.output end
   if $r.slot != nil then $p.slot = $r.slot end
   return $p

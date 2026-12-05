@@ -436,9 +436,8 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     // Register the window in the spatial world's draw-order authority
     // (non-destructive; spawn = top of stack).
     if let Some(uuid) = window.uuid() {
-        state
-            .inner
-            .register_drawable(uuid, world::order::track::base::DrawLayer::CONTENT);
+        let band = state.inner.comp.registry.id_for_uuid(uuid).and_then(|id| state.inner.comp.registry.get(id)).map(|r| r.band()).unwrap_or_default();
+        state.inner.register_drawable(uuid, world::comp::band::tier(band));
         let target = state.inner.worlds.spawn_target();
         let z = state
             .inner
@@ -473,7 +472,9 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
             .uuid()
             .and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
             .and_then(|id| state.inner.comp.registry.get(id))
-            .is_none_or(|r| r.workspace() == Some(current));
+            .is_none_or(|r| world::comp::on_workspace(r, current) && !r.no_focus_on_map());
+        if let Some(id) = window.uuid().and_then(|uuid| state.inner.comp.registry.id_for_uuid(uuid))
+            && state.inner.comp.registry.get(id).is_some_and(|r| r.no_focus_on_map()) { let _ = state.inner.comp.registry.set_attention(id, true); }
         if visible {
             activate_window(state, window.clone());
         }

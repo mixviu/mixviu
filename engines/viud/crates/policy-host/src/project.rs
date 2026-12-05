@@ -199,7 +199,7 @@ pub fn project(lp: &Loop, identity: Identity, scopes: &ReadScopes) -> CompSnapsh
     let workspace_windows = |index: u32| {
         surfaces
             .values()
-            .filter(|surface| surface.workspace == Some(index))
+            .filter(|surface| surface.window.all_workspaces || surface.workspace == Some(index))
             .count() as u32
     };
     let model = &lp.inner.comp.workspaces;
@@ -794,6 +794,11 @@ fn project_surface(
         foreign_id: window_row.then_some(placement.foreign_id).flatten(),
         generation: record.generation(),
         window: WindowExtras {
+            attention: record.attention(),
+            no_focus_on_map: record.no_focus_on_map(),
+            skip_tasks: record.skip_tasks(),
+            restore: record.restore(),
+            all_workspaces: record.all_workspaces(),
             wayland_surface_id: placement.wayland_surface_id,
             content_clipped: placement.content_clipped,
             fullscreen_pending: placement.fullscreen_pending,

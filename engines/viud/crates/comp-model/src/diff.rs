@@ -745,6 +745,11 @@ fn diff_window_row(
             PropValue::Bool(old.content_clipped),
             PropValue::Bool(new.content_clipped),
         ),
+        ("all_workspaces", PropValue::Bool(old.all_workspaces), PropValue::Bool(new.all_workspaces)),
+        ("restore", PropValue::Bool(old.restore), PropValue::Bool(new.restore)),
+        ("skip_tasks", PropValue::Bool(old.skip_tasks), PropValue::Bool(new.skip_tasks)),
+        ("no_focus_on_map", PropValue::Bool(old.no_focus_on_map), PropValue::Bool(new.no_focus_on_map)),
+        ("attention", PropValue::Bool(old.attention), PropValue::Bool(new.attention)),
         ("pid", prop_opt_u64(old.pid), prop_opt_u64(new.pid)),
         (
             "workspace",

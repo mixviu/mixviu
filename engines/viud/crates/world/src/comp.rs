@@ -22,6 +22,7 @@
 
 pub mod animation;
 pub mod animation_geometry;
+pub use surfaces::on_workspace;
 pub mod band;
 pub mod bindings;
 pub mod blank;
@@ -808,7 +809,7 @@ impl CompState {
             .find(|id| {
                 self.registry
                     .get(**id)
-                    .is_some_and(|record| record.workspace() == Some(current))
+                    .is_some_and(|record| policy::workspaces::on_workspace(record, current))
             })
             .or_else(|| self.minimize_lifo.iter().rev().find(live))
             .copied()

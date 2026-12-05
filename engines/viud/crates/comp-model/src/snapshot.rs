@@ -255,6 +255,11 @@ pub struct SurfaceSnapshot {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowExtras {
+    pub attention: bool,
+    pub no_focus_on_map: bool,
+    pub skip_tasks: bool,
+    pub restore: bool,
+    pub all_workspaces: bool,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
     pub fullscreen_pending: bool,
@@ -304,6 +309,11 @@ pub struct LayerSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    pub attention: bool,
+    pub no_focus_on_map: bool,
+    pub skip_tasks: bool,
+    pub restore: bool,
+    pub all_workspaces: bool,
     pub wayland_surface_id: u32,
     pub content_clipped: bool,
     pub fullscreen_pending: bool,
@@ -863,6 +873,11 @@ macro_rules! window_snapshot {
 }
 
 window_snapshot!(
+    attention,
+    no_focus_on_map,
+    skip_tasks,
+    restore,
+    all_workspaces,
     wayland_surface_id,
     content_clipped,
     agent_seat,
@@ -1106,6 +1121,11 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         fullscreen_pending: surface.window.fullscreen_pending,
         minimized: surface.minimized,
         output: surface.output.clone(),
+        all_workspaces: surface.window.all_workspaces,
+        restore: surface.window.restore,
+        skip_tasks: surface.window.skip_tasks,
+        no_focus_on_map: surface.window.no_focus_on_map,
+        attention: surface.window.attention,
         band: surface.band,
         generation: surface.generation,
         window_x: surface.window.window_x,
@@ -1642,7 +1662,7 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "Surface height",
         format = "logical_px"
     ),
-    descriptor!(&[L("surfaces"), S, L("band")], String, "Compositor stack band", enum = &["background", "bottom", "normal", "top", "overlay", "lock"]),
+    descriptor!(&[L("surfaces"), S, L("band")], String, "Compositor stack band", enum = &["background", "bottom", "normal", "above", "top", "overlay", "lock"]),
     descriptor!(
         &[L("surfaces"), S, L("sequence")],
         Number,
@@ -1844,12 +1864,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         String,
         "Output key or null"
     ),
-    // Writable (bottom|normal) and process-lifetime; the enum still lists
+    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("all_workspaces")], Bool, "Window all_workspaces flag") },
+    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("restore")], Bool, "Window restore flag") },
+    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("skip_tasks")], Bool, "Window skip_tasks flag") },
+    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("no_focus_on_map")], Bool, "Window no_focus_on_map flag") },
+    // Writable (bottom|normal|above) and process-lifetime; the enum still lists
     // every band a read can report.
     DescribeEntry {
         mutable: true,
         persistence: Some("none"),
-        ..descriptor!(&[L("windows"), S, L("band")], String, "Compositor stack band; writable as bottom|normal to demote a window behind all normal windows or restore it", enum = &["background", "bottom", "normal", "top", "overlay", "lock"])
+        ..descriptor!(&[L("windows"), S, L("band")], String, "Compositor stack band; writable as bottom|normal|above to demote a window behind all normal windows or restore it", enum = &["background", "bottom", "normal", "above", "top", "overlay", "lock"])
     },
     descriptor!(
         &[L("windows"), S, L("generation")],

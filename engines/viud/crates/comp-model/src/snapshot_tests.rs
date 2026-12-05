@@ -105,6 +105,7 @@ fn fixture() -> CompSnapshot {
         foreign_id: Some("foreign-2".into()),
         generation: 4,
         window: WindowExtras {
+            all_workspaces: false, restore: true, skip_tasks: false, no_focus_on_map: false, attention: false,
             wayland_surface_id: 0,
             content_clipped: false,
             fullscreen_pending: false,
@@ -161,6 +162,7 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
+            all_workspaces: false, restore: true, skip_tasks: false, no_focus_on_map: false, attention: false,
             wayland_surface_id: 0,
             content_clipped: false,
             fullscreen_pending: false,

@@ -82,7 +82,7 @@ fn fallback(lp: &Loop) -> Option<WlSurface> {
                 && record.mapped()
                 && !record.minimized()
                 && record.role().managed_toplevel()
-                && record.workspace() == Some(current)
+                && policy::workspaces::on_workspace(record, current)
         })
     })?;
     let handle = id.handle().clone();

@@ -6,6 +6,7 @@ use testkit::Harness;
 fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        band: None, all_workspaces: None, restore: None, skip_tasks: None, no_focus_on_map: None,
         pid: None,
         app_id: Some("restore".into()),
         workspace: Some(2),
@@ -42,6 +43,7 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
 fn expired_hint_does_not_change_first_configure() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        band: None, all_workspaces: None, restore: None, skip_tasks: None, no_focus_on_map: None,
         geometry: None,
         ordinal: None,
         pid: None,
@@ -69,6 +71,7 @@ fn expired_hint_does_not_change_first_configure() {
 fn forked_app_matches_app_id_before_first_configure() {
     let mut h = Harness::new();
     h.wire.inner.comp.expected.admit(ExpectPlacement {
+        band: None, all_workspaces: None, restore: None, skip_tasks: None, no_focus_on_map: None,
         geometry: None,
         ordinal: None,
         pid: Some(u32::MAX), // Firefox and Thunderbird fork: pid alone cannot match.

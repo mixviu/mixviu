@@ -83,7 +83,11 @@ end
 
 fn place_valid($p)
   if type($p) != "map" then return false end
-  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal"], $k))) > 0 then return false end
+  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output", "geometry", "ordinal", "band", "all_workspaces", "restore", "skip_tasks", "no_focus_on_map"], $k))) > 0 then return false end
+  if has_key($p, "band") and not contains(["bottom", "normal", "above"], $p.band) then return false end
+  for $flag in ["all_workspaces", "restore", "skip_tasks", "no_focus_on_map"]
+    if has_key($p, $flag) and type($p[$flag]) != "bool" then return false end
+  end
   if has_key($p, "ordinal") and (not is_int($p.ordinal) or $p.ordinal < 1 or $p.ordinal > 8) then return false end
   if has_key($p, "geometry") then
     $g = $p.geometry

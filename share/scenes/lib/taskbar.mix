@@ -6,7 +6,7 @@
 fn normal_windows($windows)
   $out = []
   for each $w in $windows ?? []
-    if type($w) == "map" and $w.band == "normal" then push($out, $w) end
+    if type($w) == "map" and contains(["normal", "above"], $w.band) and not ($w.skip_tasks ?? false) then push($out, $w) end
   end
   return sort_by($out, function ($w) = $w.id)
 end
@@ -48,6 +48,7 @@ end
 -- A window on another workspace than $ws_current. A window without a
 -- workspace, or with comp's 0 before its first map, belongs to the current one.
 fn elsewhere($w, $ws_current)
+  if $w.all_workspaces ?? false then return false end
   $ws = $w.workspace
   if type($ws) != "number" or $ws < 1 then return false end
   return $ws != $ws_current
