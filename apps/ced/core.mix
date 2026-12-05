@@ -163,7 +163,6 @@ fn publish_ced($s)
   $ced_ui=require("ui.mix")
   $t=if len($s.tabs)>0 then current($s) else {document:"",path:"No document",rev:nil,phase:"empty",language:"text",pending:0,dirty:false} end
   $has=len($s.tabs)>0;$look=$s.look.appearance;$prefs=$s.look.values
-  $density=if $look.density=="compact" then 0.85 elif $look.density=="spacious" then 1.2 else 1 end
   $labels={};$choices=[]
   for $i=0 to len($s.tabs)-1
     $k=to_string($i);push($choices,$k)
@@ -174,7 +173,7 @@ fn publish_ced($s)
   for $k in keys($prefs) if starts_with($k,"window.") then $window[$k]=$prefs[$k] end end
   $items=map(["save","undo","redo","refresh","close"],fn($op)={id:$op,label:$op,enabled:$has and $t.phase=="live"})
   $mail=$s.mail[$t.document]
-  $editor={id:"editor",kind:"editor",label:"Editing buffer",initial:"",properties:{native_document:true,font_size:max(3,min(144,(($prefs["ced.editor.font.size"] ?? $pane.size)+($s.zoom ?? 0))*($look.text_scale ?? 1))),padding:round(($prefs["ced.editor.padding"] ?? $pane.inset)*$density),light:$prefs["ced.editor.light"] ?? false,soft_wrap:$s.wrap,line_numbers:$s.line_numbers,whitespace:$s.whitespace,remote_carets:$s.remote_carets,read_only:not $has or $t.phase!="live" or ($mail!=nil and ($mail.sending or ($mail.saving and not $mail.parked)))}}
+  $editor={id:"editor",kind:"editor",label:"Editing buffer",initial:"",properties:{native_document:true,font_size:max(3,min(144,(($prefs["ced.editor.font.size"] ?? $pane.size)+($s.zoom ?? 0))*($look.text_scale ?? 1))),padding:$prefs["ced.editor.padding"] ?? $pane.inset,light:$prefs["ced.editor.light"] ?? false,soft_wrap:$s.wrap,line_numbers:$s.line_numbers,whitespace:$s.whitespace,remote_carets:$s.remote_carets,read_only:not $has or $t.phase!="live" or ($mail!=nil and ($mail.sending or ($mail.saving and not $mail.parked)))}}
   $model={editor:$editor,window_close:$s.window_close,tabs:{id:"tabs",kind:"tabs",label:"Documents",initial:if $has then to_string($s.active) else "none" end,properties:{labels:$labels,choices:$choices}},values:{editor:if $has then {document:$t.document} else "" end,"open-dialog":{open:$s.open_dialog,title:"Open file",body:"Absolute UTF-8 file path",field:$s.path,instance:1,choices:[{id:"open",label:"Open",enabled:true,default:true},{id:"cancel",label:"Cancel",enabled:true,cancel:true}]}}}
   $model.shortcuts=[];$model.on_shortcut="ced.key"
   $preview=if $has and $t.language=="markdown" then $s.previews[$t.document] ?? "source" else "source" end
@@ -189,7 +188,7 @@ fn publish_ced($s)
   $status=if $has then $t.phase.." · rev "..to_string($t.rev).." · "..$t.language.." · pending "..to_string($t.pending) else $s.status end
   $model=$ced_ui.ced_ui_model($s,$model)
   $local=$s.local_theme ?? {};if $local.decorations!=nil then $window["window.decorations"]=$local.decorations end;if $local.captions!=nil then $window["window.caption_side"]=$local.captions end
-  $model=$frame.apply($model,{padding_top:0,padding_bottom:0,identity:($local.decorations ?? "ssd")!="ssd",icon:"file-text",title:"MixViu Editor",menus:$ced_ui.ced_menus($s),toolbar:$ced_ui.ced_toolbar($s),status:$ced_ui.ced_status($s,$t),appearance:$look,window:$window})
+  $model=$frame.apply($model,{padding_top:$pane.frame_top,padding_bottom:$pane.frame_bottom,identity:($local.decorations ?? "ssd")!="ssd",icon:"file-text",title:"MixViu Editor",menus:$ced_ui.ced_menus($s),toolbar:$ced_ui.ced_toolbar($s),status:$ced_ui.ced_status($s,$t),appearance:$look,window:$window})
   $model=$mode.project($model,"ced",{scheme:$local.theme,mode:$local.mode,style:$local.style,decorations:$local.decorations,captions:$local.captions})
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
 end

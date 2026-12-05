@@ -155,8 +155,6 @@ struct Row {
     text: Option<String>,
 }
 
-/// Show `doc` filling the space left in `ui`. `id_salt` keeps the view state
-/// (scroll, drag, composition) apart from other editors in the same `ui`.
 /// Resolve the selected primary face through egui's installed family stack.
 pub fn text_grid(ctx: &egui::Context, font: &FontId) -> design::text_pane::Grid {
     let scale = ctx.pixels_per_point();
@@ -175,6 +173,8 @@ pub fn text_grid(ctx: &egui::Context, font: &FontId) -> design::text_pane::Grid 
     })
 }
 
+/// Show `doc` filling the space left in `ui`. `id_salt` keeps the view state
+/// (scroll, drag, composition) apart from other editors in the same `ui`.
 pub fn show(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
