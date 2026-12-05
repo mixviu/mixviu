@@ -1020,13 +1020,18 @@ mod panel_mode_tests {
                 });
                 let ink = scene_colour(&theme, "panel.accent").unwrap();
                 for surface in ["panel.background", "panel.raised", "panel.hover"] {
-                    assert!(contrast(ink, scene_colour(&theme, surface).unwrap()) >= 4.5,
-                        "{scheme:?} {mode:?} {surface}");
+                    assert!(
+                        contrast(ink, scene_colour(&theme, surface).unwrap()) >= 4.5,
+                        "{scheme:?} {mode:?} {surface}"
+                    );
                 }
                 // Cached colours must agree with a fresh resolution after
                 // every theme transition, including named scheme previews.
                 for role in ["panel.accent", "panel.selected", "panel.accent.ocean"] {
-                    assert_eq!(scene_colour(&theme, role), resolve_scene_colour(&theme, role));
+                    assert_eq!(
+                        scene_colour(&theme, role),
+                        resolve_scene_colour(&theme, role)
+                    );
                 }
             }
         }
