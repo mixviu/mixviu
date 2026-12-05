@@ -85,19 +85,8 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    /// The Mix binary under test: `MIX_TEST_MIX_EXE` (tools/ci.mix sets it to
-    /// the build's own mix), else the first `mix` on PATH.
     pub(crate) fn test_mix() -> std::path::PathBuf {
-        if let Some(exe) = std::env::var_os("MIX_TEST_MIX_EXE") {
-            return exe.into();
-        }
-        std::env::var_os("PATH")
-            .and_then(|paths| {
-                std::env::split_paths(&paths)
-                    .map(|dir| dir.join("mix"))
-                    .find(|candidate| candidate.is_file())
-            })
-            .expect("set MIX_TEST_MIX_EXE or put mix on PATH")
+        crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
     }
 
     #[test]

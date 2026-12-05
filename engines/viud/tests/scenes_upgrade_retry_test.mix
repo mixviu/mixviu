@@ -1,8 +1,9 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Reuse the owned-Bus harness, with a separate short scenario. Generated
 -- scripts use the shipped scheduler/handlers; only RPC and wait hooks differ.
 if $0 == nil then
-  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $native = $test_bins.binary("mix")
   $check = run_argv(concat([$native, script_path()], args()), {timeout:20})
   print($check.stdout)
   if not $check.ok then raise("SCENES_RETRY_TEST", $check.stderr) end
@@ -10,7 +11,7 @@ if $0 == nil then
 end
 $entry = script_path()
 $here = dirname($entry)
-$native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$native = $test_bins.binary("mix")
 $source = read_file($here .. "/scenes_boot_upgrade_test.mix")
 $prefix = slice($source, 0, index_of($source, "\ntry\n  if env("))
 $prefix = replace($prefix, '$here = dirname(script_path())', '$here = ' .. json_encode($here))
