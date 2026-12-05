@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focused worker-only checks; formatting is returned for local application.
+try
+  print(run_argv_must(["cargo", "fmt", "-p", "lib-viu", "-p", "scene"]))
+  print("PADDING_FMT_BEGIN")
+  print(run_argv_must(["git", "diff"]))
+  print("PADDING_FMT_END")
+finally
+  run_argv_must(["git", "checkout", "-q", "--", "."])
+end
+for $argv in [["cargo", "test", "--locked", "-p", "viu", "-p", "lib-viu", "-p", "scene", "--all-targets"], ["cargo", "clippy", "--locked", "-p", "viu", "-p", "lib-viu", "-p", "scene", "--all-targets"]]
+  $r = run_argv($argv, {timeout:3600, max_output:16000000, stderr:"stdout"})
+  print($r.stdout)
+  print("PADDING_CHILD_RC=" .. $r.exit_code .. " argv=" .. json_encode($argv))
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
