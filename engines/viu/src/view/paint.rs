@@ -43,7 +43,9 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
             mode: theme.mode(),
             ..Default::default()
         });
-        return Some(colour(crate::appearance::page(&preview, false).primary.surface));
+        return Some(colour(
+            crate::appearance::page(&preview, false).primary.surface,
+        ));
     }
     // The same surface app pages use (`page(theme, false)`: base is the
     // secondary pair), so every piece of furniture and every app agree:
@@ -989,11 +991,20 @@ mod panel_mode_tests {
                     let role = format!("panel.accent.{}", preview.name());
                     assert!(scene_colour(&theme, &role).is_some(), "{role}");
                 }
-                for source in FURNITURE.iter().copied().chain([include_str!(
-                    "../../../../share/scenes/lib/models.mix"
-                )]) {
-                    for role in source.split(['"', '\'']).map(|s| s.trim_end_matches('\\')).filter(|s| s.starts_with("panel.") && *s != "panel.accent.") {
-                        assert!(scene_colour(&theme, role).is_some(), "{scheme:?} {mode:?} {role}");
+                for source in FURNITURE
+                    .iter()
+                    .copied()
+                    .chain([include_str!("../../../../share/scenes/lib/models.mix")])
+                {
+                    for role in source
+                        .split(['"', '\''])
+                        .map(|s| s.trim_end_matches('\\'))
+                        .filter(|s| s.starts_with("panel.") && *s != "panel.accent.")
+                    {
+                        assert!(
+                            scene_colour(&theme, role).is_some(),
+                            "{scheme:?} {mode:?} {role}"
+                        );
                     }
                 }
                 for surface in [
