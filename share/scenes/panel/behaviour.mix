@@ -1,3 +1,4 @@
+-- host: viu
 -- version: 0.8.0
 -- The bottom panel's behaviour: compositor, tray, notification and popup
 -- state in; one complete model out through the loader (scenes.model). The
@@ -80,7 +81,7 @@ fn empty_icons()
 end
 
 $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], tray: [], notes_count: 0,
-  net: {up: false, wireless: false}, vol: {ok: false, level: 0, muted: false},
+  net: {loading: true, up: false, wireless: false}, vol: {loading: true, ok: false, level: 0, muted: false},
   open: {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false},
   icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
@@ -98,8 +99,8 @@ if $first.scope == nil then eprint("panel: " .. $SETTINGS .. ": " .. $first.why 
 -- ── status: network + volume, pushed by the kernel and PipeWire ─────────
 -- rtnetlink link events and a `pactl subscribe` stream (net_watch /
 -- audio_watch); every batch re-reads state (events are hints, state is
--- truth). A mix without these builtins shows the network offline and hides
--- volume, and says so: there is no polling fallback.
+-- truth). Until a source answers its status stays unknown; there is no
+-- polling fallback.
 fn start_status()
   if not has_builtin("net_watch") then
     eprint("panel: status events unavailable: this mix has no net_watch/audio_watch")
@@ -185,6 +186,19 @@ end
 fn apply_status()
   apply_net()
   apply_volume()
+end
+
+-- Keep the chips visible and neutral until their first state read completes.
+fn status_model($model, $net, $vol)
+  for $source in [{key:"network",state:$net,title:"Network"},{key:"volume",state:$vol,title:"Volume"}]
+    if $source.state.loading == true then
+      $model[$source.key].icon = "icon:ellipsis"
+      $model[$source.key].has_icon = true
+      $model[$source.key].shown = true
+      $model[$source.key].tip = {title:$source.title,subtitle:"Loading…"}
+    end
+  end
+  return $model
 end
 
 -- ── service state (events are hints; these reads are the truth) ─────────
@@ -471,7 +485,7 @@ fn rebuild()
     $state.windows_dirty = not fetch_windows()
   end
   resolve_icons()
-  $model = $m.panel(snapshot(), $state.icons, time())
+  $model = status_model($m.panel(snapshot(), $state.icons, time()), $state.net, $state.vol)
   $out = $r.publish_model($ctx, $model)
   if $out.ok then
     $state.model = $model
