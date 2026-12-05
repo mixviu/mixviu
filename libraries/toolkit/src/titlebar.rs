@@ -1019,8 +1019,11 @@ mod caption_stroke_tests {
             .chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned())))
         {
             for maximized in [false, true] {
-                let mut appearance = settings::model::Appearance::default();
-                appearance.style = style.clone();
+                let appearance = settings::model::Appearance {
+                    scheme: "breeze".into(),
+                    style: style.clone(),
+                    ..Default::default()
+                };
                 let mut h = Harness::builder()
                     .with_size(egui::vec2(180.0, 40.0))
                     .with_pixels_per_point(2.5)
