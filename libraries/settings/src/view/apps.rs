@@ -29,7 +29,6 @@ pub struct Applications {
     pub defaults: BTreeMap<String, String>,
     /// Desktop-entry ids started with the session.
     pub startup: Vec<String>,
-    pub restore: bool,
     /// Per desktop-id launch hints; absent means the normal launch policy.
     pub startup_place: BTreeMap<String, serde_json::Value>,
 }
@@ -42,7 +41,6 @@ impl View for Applications {
                 .filter_map(|c| Some((c.to_string(), r.opt_text(&format!("apps_default.{c}"))?)))
                 .collect(),
             startup: r.texts("apps_startup.entries"),
-            restore: r.bool("apps_startup.restore"),
             startup_place: r
                 .values()
                 .keys()

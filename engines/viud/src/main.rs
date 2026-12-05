@@ -835,9 +835,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // display and has programmed its own mode, so there is nothing of ours to put back.
     //
     // `try_borrow` because panicking here would replace one bad exit with another.
-    if let Err(error) = policy_host::remember::snapshot(&state) {
-        warn!("window snapshot at shutdown: {error}");
-    }
     if let Err(error) = world::comp::blank::set(&mut state, false, "shutdown") {
         warn!("panel unblank at shutdown: {error}");
     }

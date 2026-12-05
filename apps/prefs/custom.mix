@@ -191,7 +191,5 @@ fn startup($s)
   end
   if len($rows)==0 then push($rows,{id:"startup.empty",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-empty")}) end
   push($rows,{id:"startup.note",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-readonly")})
-  push($rows, row($s,"apps_startup.restore","startup-restore","toggle",{}))
-  push($rows, buttons($s,"startup-actions",["windows.forget"]))
   return [section("startup",nil,$rows)]
 end
