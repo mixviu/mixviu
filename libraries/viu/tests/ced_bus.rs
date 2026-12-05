@@ -923,7 +923,8 @@ fn close_session_child() {
     let mut bundle = Bundle::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced"), &[]).unwrap();
     bundle.program.source.push_str("\n$state.tabs=[viu_document(\"state\",\"1\",{})]\n$state.next_tab=1\n$state.classified={\"1\":true}\n");
     bundle.program.source.push_str(&format!(
-                r#"+$session=require("session.mix")
+                r#"
+$session=require("session.mix")
 on test.session
   $state.session_loaded=true;$state.session_path={}
   $state.session_seen=nil
