@@ -1399,10 +1399,7 @@ impl Terminal {
                     // Art and private-use prompt glyphs encode pixels or
                     // join neighbouring backgrounds with intentionally close colours;
                     // equal colours can also conceal ordinary text without SGR 8.
-                    if !style.flags.contains(StyleFlags::HIDDEN)
-                        && distinct
-                        && !art
-                    {
+                    if !style.flags.contains(StyleFlags::HIDDEN) && distinct && !art {
                         fg = ensure_contrast(fg, bg, MIN_TEXT_CONTRAST);
                     }
                     if selection.is_some_and(|range| {
@@ -2230,7 +2227,10 @@ mod tests {
             let snapshot = terminal.grid_snapshot();
             let cell = &snapshot.screen.cells[0];
             assert_eq!(cell.c, 'X');
-            assert!(contrast(cell.fg, cell.bg) >= MIN_TEXT_CONTRAST, "SGR {flags}");
+            assert!(
+                contrast(cell.fg, cell.bg) >= MIN_TEXT_CONTRAST,
+                "SGR {flags}"
+            );
         }
     }
 
@@ -2250,9 +2250,24 @@ mod tests {
 
     #[test]
     fn review_r3_bold_art_preserves_colours() {
-        for glyph in ['\u{2580}', '\u{259f}', '\u{2800}', '\u{28ff}', '\u{1fb00}', '\u{1fbff}', '\u{e000}', '\u{e0b0}', '\u{f8ff}', '\u{f0000}', '\u{ffffd}', '\u{100000}', '\u{10fffd}'] {
+        for glyph in [
+            '\u{2580}',
+            '\u{259f}',
+            '\u{2800}',
+            '\u{28ff}',
+            '\u{1fb00}',
+            '\u{1fbff}',
+            '\u{e000}',
+            '\u{e0b0}',
+            '\u{f8ff}',
+            '\u{f0000}',
+            '\u{ffffd}',
+            '\u{100000}',
+            '\u{10fffd}',
+        ] {
             for flags in ["1", "1;7"] {
-                let input = format!("\x1b[48;2;40;40;40m \x1b[{flags};38;2;40;40;40;48;2;60;56;54m{glyph}");
+                let input =
+                    format!("\x1b[48;2;40;40;40m \x1b[{flags};38;2;40;40;40;48;2;60;56;54m{glyph}");
                 let terminal = Terminal::from_test_vt(8, 2, input.as_bytes());
                 let snapshot = terminal.grid_snapshot();
                 let cell = &snapshot.screen.cells[1];
