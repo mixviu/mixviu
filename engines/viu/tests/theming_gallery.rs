@@ -58,7 +58,6 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
         let mut view = viu::view::SceneView::with_model(&source, model).unwrap();
         let ctx = egui::Context::default();
         viu::appearance::install_theme(&ctx, &theme).unwrap();
-        view.request_focus("field").unwrap();
         for t in [0., 1.] {
             ctx.run_ui(
                 egui::RawInput {
@@ -74,6 +73,9 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
                 },
             )
             .drop_without_applying_deltas();
+            if t == 0. {
+                view.request_focus("field").unwrap();
+            }
         }
         for id in [
             "panel", "primary", "field", "list.0", "list.1", "error", "link",
