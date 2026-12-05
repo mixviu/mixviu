@@ -10,6 +10,14 @@ use std::{
 };
 
 struct Owned(Child);
+struct Diagnostics(std::path::PathBuf);
+impl Drop for Diagnostics {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", std::fs::read_to_string(&self.0).unwrap_or_default());
+        }
+    }
+}
 impl Drop for Owned {
     fn drop(&mut self) {
         // Own the launcher and its child host even on an assertion failure.
@@ -40,7 +48,7 @@ async fn call(c: &NodedClient, command: &str, args: Value) -> (u8, Value) {
             Duration::from_secs(8),
         )
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("{command} {args}: {error}"));
     (rc, serde_json::from_str(&body).unwrap_or(json!(body)))
 }
 async fn capture(c: &NodedClient, viewport: &str, name: &str) -> image::RgbaImage {
@@ -113,6 +121,7 @@ fn dopus_provider_png_gif_and_thin_launcher() {
         std::os::unix::fs::symlink(bin.join(name), prefix.join("bin").join(name)).unwrap();
     }
     let log_path = root.path().join("native.log");
+    let _diagnostics = Diagnostics(log_path.clone());
     let log = std::fs::File::create(&log_path).unwrap();
     let command = |name: &str| {
         let mut c = Command::new(bin.join(name));
@@ -244,11 +253,13 @@ fn dopus_provider_png_gif_and_thin_launcher() {
             ("missing", root.path().join("absent.png")),
             ("design", png.clone()),
         ] {
+            eprintln!("provider launch scenario: {scenario}");
             if scenario == "design" {
                 let app = bundle.join("viewer/app.mix");
                 let source = std::fs::read_to_string(&app).unwrap();
                 assert!(source.contains("$m.appearance={}"));
-                std::fs::write(app, source.replace("$m.appearance={}", "$m.appearance=[]")).unwrap();
+                std::fs::write(app, source.replace("$m.appearance={}", "$m.appearance=[]"))
+                    .unwrap();
             }
             let mut launch = command("mix");
             launch
@@ -269,7 +280,10 @@ fn dopus_provider_png_gif_and_thin_launcher() {
                 let (rc, state) = call(c, "files.view.state", json!({"viewport":viewport})).await;
                 assert_eq!(rc, 0, "{state}");
                 if (scenario == "design"
-                    && state["error"].as_str().unwrap_or("").contains("design context must be an object"))
+                    && state["error"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("design context must be an object"))
                     || (scenario != "design" && state["ready"] == true && state["busy"] == false)
                 {
                     break state;
@@ -282,7 +296,10 @@ fn dopus_provider_png_gif_and_thin_launcher() {
                 tokio::time::sleep(Duration::from_millis(30)).await;
             };
             if scenario == "design" {
-                assert_eq!(state["ready"], false, "invalid design model remains refused");
+                assert_eq!(
+                    state["ready"], false,
+                    "invalid design model remains refused"
+                );
                 themed(&capture(c, viewport, "bad-design.png").await);
             } else if scenario == "missing" {
                 assert!(state["image"].is_null());

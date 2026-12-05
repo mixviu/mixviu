@@ -233,7 +233,10 @@ pub fn list_folder(path: &Path) -> Result<Vec<PathBuf>, String> {
     }
     paths.sort();
     if paths.is_empty() {
-        return Err(format!("{}: no PNG, JPEG, WebP or GIF images", path.display()));
+        return Err(format!(
+            "{}: no PNG, JPEG, WebP or GIF images",
+            path.display()
+        ));
     }
     Ok(paths)
 }
@@ -370,7 +373,11 @@ mod tests {
         let dir = dir();
         let corrupt = dir.path().join("corrupt.png");
         std::fs::write(&corrupt, b"not an image at all").unwrap();
-        assert!(load(&corrupt).unwrap_err().contains("PNG, JPEG, WebP or GIF"));
+        assert!(
+            load(&corrupt)
+                .unwrap_err()
+                .contains("PNG, JPEG, WebP or GIF")
+        );
         assert!(load(&dir.path().join("missing.png")).is_err());
         let big = dir.path().join("big.png");
         std::fs::File::create(&big)
