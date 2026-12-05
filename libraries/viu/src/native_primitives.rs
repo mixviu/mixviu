@@ -188,6 +188,13 @@ pub(crate) fn markdown_html() -> mix::evaluator::ExtFn {
 }
 pub(crate) fn palette() -> mix::evaluator::ExtFn {
     mix::sync_ext(|args| {
+        if let [Value::String(scheme), Value::String(mode), Value::String(scope)] = args.as_slice()
+            && scope == "panel"
+        {
+            let value = crate::furniture_palette::resolve(scheme, mode)
+                .map_err(|msg| MixError::RuntimeError { msg, span: None })?;
+            return crate::runtime::from_json(value);
+        }
         let fail = || MixError::RuntimeError {
             msg: "viu_palette expects a scheme and mode".into(),
             span: None,

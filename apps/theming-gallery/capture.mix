@@ -14,6 +14,8 @@ on job.run
       request($a.service,"theming-gallery.select",{index:$index})
       -- Let native focus and the newly installed app theme paint before readback.
       sleep(0.15)
+      request($a.service,"viu.ui.hover",{id:"list.1"})
+      request($a.service,"viu.ui.focus",{id:"field"})
       $shot=request($a.service,"viu.capture",{})
       push($paths,$shot.path)
     end
@@ -21,7 +23,7 @@ on job.run
   catch $message
     $receipt={error:$message}
   finally
-    request($a.service,"theming-gallery.select",{index:$a.restore})
+    try request($a.service,"theming-gallery.select",{index:$a.restore}) catch $message $receipt={error:"restore failed: "..$message} end
     -- Only files created by this job are removed, after assembly or failure.
     for $path in $paths
       if is_file($path) then remove($path) end

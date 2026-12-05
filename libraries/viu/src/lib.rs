@@ -47,6 +47,7 @@ pub mod native_bus;
 mod native_events;
 pub mod native_menu;
 mod native_primitives;
+pub mod furniture_palette;
 mod native_registration;
 mod native_theme;
 pub mod navigation_list;

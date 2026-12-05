@@ -3,10 +3,11 @@
 $core=require("core.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $ctx=viu_context()
-$state={index:0,busy:false,status:"Choose a tile through theming-gallery.select, or capture all twelve.",sheet:nil,serial:0,values:{field:"Text field"}}
+$state={index:0,busy:false,status:"Choose a tile through theming-gallery.select, or capture all twelve.",sheet:nil,sheet_handle:nil,serial:0,values:{field:"Text field",list:0},datasets:{rows:[["Selected row"],["Hovered row"]]}}
 fn publish_model()
   $tile=$core.tile($state.index)
-  $model=merge($state,{label:$tile.label,theme_choice:{scheme:$tile.scheme,mode:$tile.mode,style:"own"},native_focus:{id:"field",serial:$state.serial}})
+  $panel=viu_palette($tile.scheme,$tile.mode,"panel")
+  $model=merge($state,{label:$tile.label,panel:$panel,theme_values:{},theme_choice:{scheme:$tile.scheme,mode:$tile.mode,style:"own"},native_focus:{id:"field",serial:$state.serial}})
   $model=$frame.apply($model,{icon:"palette",title:$tile.label,menus:[],toolbar:[],status:$state.status})
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
   if $rc!=0 then raise("MODEL",to_string($result)) end
@@ -15,7 +16,8 @@ publish_model()
 on theming-gallery.select
   try
     $tile=$core.tile($event.args.index)
-    $state.index=$event.args.index;$state.sheet=nil;$state.serial=$state.serial+1
+    if $state.sheet_handle!=nil then viu_raster("release",$state.sheet_handle) end
+    $state.index=$event.args.index;$state.sheet=nil;$state.sheet_handle=nil;$state.serial=$state.serial+1
     publish_model();reply(0,json_encode($tile))
   catch $message
     reply(10,json_encode({message:$message}))
@@ -40,7 +42,7 @@ on viu.job.completed
   $state.receipt=$event.args
   $body=$event.args.body
   if $event.args.rc==0 and $body.path!=nil then
-    $state.sheet=$body.path;$state.status="Contact sheet: "..$body.path
+    $state.sheet=$body.path;$state.sheet_handle=viu_raster("load",$body.path).handle;$state.status="Contact sheet: "..$body.path
   else
     $state.status="Capture failed: "..json_encode($event.args)
   end
