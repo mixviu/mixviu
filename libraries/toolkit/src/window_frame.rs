@@ -11,8 +11,7 @@ fn compositor_owns(ctx: &Context) -> bool {
         // Resolve the viewport before holding Context's data read lock. A
         // pending Bus repaint writer makes a nested Context read deadlock.
         let key = owner::key(ctx);
-        ctx.data(|d| d.get_temp::<bool>(key))
-            .unwrap_or(false)
+        ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false)
     }
     #[cfg(not(target_os = "linux"))]
     {
