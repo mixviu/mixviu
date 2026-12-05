@@ -1,0 +1,19 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Raw unit catalogue shared by apps_bundle.mix and personality package checks.
+-- Caller supplies tracked repository-relative paths, from the repository root.
+$layout = require("../share/layout/files.mix")
+fn install($stage, $paths)
+  for $f in $paths
+    $unit = re_match($f, "\\.(service|socket|target|slice|timer|path)$")
+    $snippet = contains($f, "/units/") and ends_with($f, ".conf")
+    if ($unit or $snippet) and (starts_with($f, "engines/") or starts_with($f, "services/") or starts_with($f, "apps/")) and not contains($f, "/tests/") then
+      if not $layout.desk_unit(read_file($f)) then continue end
+      $owner = split($f, "/")[1]
+      $name = basename($f)
+      if $snippet and not starts_with($name, $owner .. ".") then $name = $owner .. "." .. $name end
+      $dest = $stage .. "/share/mixviu/units/" .. $name
+      mkdir(dirname($dest), {parents: true})
+      copy($f, $dest)
+    end
+  end
+end
