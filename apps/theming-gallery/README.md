@@ -16,7 +16,9 @@ send "theming-gallery" "theming-gallery.state" body={}
 ```
 
 The action returns `started`, and state reports `busy`, `status` and the
-completion receipt. The app displays the finished sheet. The PNG is four
+completion receipt, including each tile's painted frame, scene revision and
+resolved theme. Busy/progress text stays on the Bus, outside the specimen.
+The app displays the finished sheet. The PNG is four
 columns by three rows, ordered Ocean light/dark, Crimson light/dark, Stone
 light/dark, Forest light/dark, Sunset light/dark, Mono light/dark. Every tile
 has its own label and native title bar with caption controls. Resizing during
@@ -29,6 +31,13 @@ selected and hover states are held as labelled specimens. Native button,
 primary button, text field, list and link render through the app host. Bus
 hover targets `list.1`; focus targets `field` before each GPU readback. Error
 text sits beside the selected row, including Crimson's competing red hues.
+
+There are no timed waits in this capture path. Native `viu.capture` queues
+readback until the next completed app paint pass with consumed input and the
+current scene revision drawn. A discarded pass cannot arm capture; the GPU
+callback completes it. The gallery checks the returned theme and revision
+against selection/focus. Failure to paint or read back within four seconds
+returns `CAPTURE_TIMEOUT`. This proves rendered pixels, not physical scanout.
 
 `viu_palette(scheme, mode, "panel")` delegates to the shell engine's existing
 resolver without copying its colour maths. `viu_image("contact_sheet",

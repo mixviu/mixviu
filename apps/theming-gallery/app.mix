@@ -9,7 +9,7 @@ fn publish_model()
   $tile=$core.tile($state.index)
   $panel=viu_palette($tile.scheme,$tile.mode,"panel")
   $model=merge($state,{label:$tile.label,panel:$panel,theme_values:{},theme_choice:{scheme:$tile.scheme,mode:$tile.mode,style:"own"},native_focus:{id:"field",serial:$state.serial}})
-  $model=$frame.apply($model,{icon:"palette",title:$tile.label,menus:[],toolbar:[],status:$state.status})
+  $model=$frame.apply($model,{icon:"palette",title:$tile.label,menus:[],toolbar:[],status:nil})
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
   if $rc!=0 then raise("MODEL",to_string($result)) end
 end

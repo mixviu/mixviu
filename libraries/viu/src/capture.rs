@@ -17,6 +17,7 @@ struct Pending {
     token: u64,
     path: PathBuf,
     deadline: Instant,
+    painted: Option<Value>,
 }
 pub struct Capture {
     root: PathBuf,
@@ -66,17 +67,36 @@ impl Capture {
         }
         let token = self.next;
         let shared = self.shared.clone();
-        let wake = self.wake.clone();
         {
             let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
-            state.live = Some(token);
+            state.live = None;
             state.image = None;
         }
         self.pending = Some(Pending {
             token,
             path,
             deadline: Instant::now() + Duration::from_secs(4),
+            painted: None,
         });
+        ctx.request_repaint();
+        Ok(token)
+    }
+    /// Arm readback at the end of a painted app pass. eframe attaches this
+    /// Screenshot command to that pass's shapes, never the previous surface.
+    pub(crate) fn painted(&mut self, ctx: &Context, frame: Value) {
+        let Some(pending) = self.pending.as_mut() else { return };
+        if pending.painted.is_some() || ctx.will_discard() || Instant::now() >= pending.deadline {
+            return;
+        }
+        let token = pending.token;
+        pending.painted = Some(frame);
+        let shared = self.shared.clone();
+        let wake = self.wake.clone();
+        {
+            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+            state.live = Some(token);
+            state.image = None;
+        }
         ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(
             move |image| {
                 let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,8 +107,9 @@ impl Capture {
                 }
             },
         )));
-        ctx.request_repaint();
-        Ok(token)
+    }
+    pub(crate) fn waiting_for_paint(&self) -> bool {
+        self.pending.as_ref().is_some_and(|pending| pending.painted.is_none())
     }
     pub fn poll(&mut self, ctx: &Context) -> Option<(u64, Result<Value, String>)> {
         let pending = self.pending.as_ref()?;
@@ -104,6 +125,7 @@ impl Capture {
             ));
         }
         ctx.request_repaint_after(pending.deadline.saturating_duration_since(Instant::now()));
+        pending.painted.as_ref()?;
         let image = self
             .shared
             .lock()
@@ -112,7 +134,7 @@ impl Capture {
             .take()?;
         let pending = self.pending.take().unwrap();
         self.shared.lock().unwrap_or_else(|e| e.into_inner()).live = None;
-        let result=write_png(&pending.path,&image).map(|_|json!({"path":pending.path,"width":image.size[0],"height":image.size[1],"source":"application-gpu-readback","endpoint":"PNG written; not physical presentation"}));
+        let result=write_png(&pending.path,&image).map(|_|json!({"path":pending.path,"width":image.size[0],"height":image.size[1],"painted":pending.painted,"source":"application-gpu-readback","endpoint":"PNG written; not physical presentation"}));
         Some((pending.token, result))
     }
 }
@@ -209,6 +231,33 @@ mod tests {
     use super::*;
     use egui::Color32;
     #[test]
+    fn capture_waits_for_paint_and_discarded_passes_cannot_arm_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::default();
+        let mut capture = Capture::new(dir.path().into(), Arc::new(|| {}));
+        capture.request(&ctx, Some("next.png")).unwrap();
+        // Even an old buffered image cannot complete a capture awaiting paint.
+        capture.shared.lock().unwrap().image = Some(Arc::new(ColorImage::filled([1, 1], Color32::BLUE)));
+        assert!(capture.poll(&ctx).is_none());
+        assert!(!dir.path().join("next.png").exists());
+        let mut attempted = false;
+        ctx.run_ui(Default::default(), |ui| {
+            if !attempted {
+                attempted = true;
+                ui.ctx().request_discard("test discarded layout");
+                capture.painted(ui.ctx(), json!({"scene_revision":1}));
+            }
+        }).drop_without_applying_deltas();
+        assert!(capture.waiting_for_paint());
+        assert_eq!(capture.shared.lock().unwrap().live, None);
+        capture.painted(&ctx, json!({"scene_revision":2}));
+        assert!(capture.poll(&ctx).is_none(), "stale image must be cleared at arm");
+        capture.shared.lock().unwrap().image = Some(Arc::new(ColorImage::filled([1, 1], Color32::RED)));
+        let result = capture.poll(&ctx).unwrap().1.unwrap();
+        assert_eq!(result["painted"]["scene_revision"], 2);
+        assert_eq!(crate::image_view::decode_surface(&dir.path().join("next.png")).unwrap().pixels[0], Color32::RED);
+    }
+    #[test]
     fn sheet_keeps_tile_order_and_pixels_and_refuses_resize_or_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         let mut paths = Vec::new();
@@ -245,6 +294,7 @@ mod tests {
         assert!(capture.request(&ctx, Some("../escape.png")).is_err());
         let token = capture.request(&ctx, Some("native.png")).unwrap();
         assert!(capture.request(&ctx, None).is_err());
+        capture.painted(&ctx, json!({"scene_revision":1}));
         capture.shared.lock().unwrap().image =
             Some(Arc::new(ColorImage::filled([2, 3], egui::Color32::GREEN)));
         let (finished, result) = capture.poll(&ctx).unwrap();

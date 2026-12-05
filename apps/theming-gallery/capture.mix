@@ -8,19 +8,23 @@ fn request($service,$command,$body)
   return $reply
 end
 on job.run
-  $a=$event.args;$paths=[];$receipt=nil
+  $a=$event.args;$paths=[];$frames=[];$receipt=nil
   try
     for $index=0 to 11
       if viu_cancelled() then raise("CANCELLED","capture cancelled") end
-      request($a.service,"theming-gallery.select",{index:$index})
-      -- Let native focus and the newly installed app theme paint before readback.
-      sleep(0.15)
+      $tile=request($a.service,"theming-gallery.select",{index:$index})
       request($a.service,"viu.ui.hover",{id:"list.1"})
-      request($a.service,"viu.ui.focus",{id:"field"})
+      $focused=request($a.service,"viu.ui.focus",{id:"field"})
+      -- Capture arms on the next painted pass after these native UI replies.
       $shot=request($a.service,"viu.capture",{})
       push($paths,$shot.path)
+      if $shot.painted.theme.scheme!=$tile.scheme or $shot.painted.theme.mode!=$tile.mode or $shot.painted.scene_revision<$focused.revision then
+        raise("STALE_FRAME","readback did not carry the selected theme and input revision")
+      end
+      push($frames,{tile:$tile,painted:$shot.painted})
     end
     $receipt=viu_image("contact_sheet",json_encode($paths),$a.path)
+    $receipt.frames=$frames
   catch $message
     $receipt={error:$message}
   finally

@@ -34,6 +34,7 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
         assert!(completion.error.is_none(), "{:?}", completion.error);
         assert_eq!(completion.reply.unwrap().rc, 0);
         let model = completion.model.unwrap();
+        assert_eq!(model["frame"]["hide_status"], true);
         let choice = &model["theme_choice"];
         let theme = toolkit::Theme::for_context(design::DesignContext {
             scheme: design::Scheme::from_name(choice["scheme"].as_str().unwrap()).unwrap(),
