@@ -177,7 +177,8 @@ pub(super) fn show(
         .fade_in(false)
         .default_size(vec2(width + margin.x, bounds.height()))
         .show(ctx, |ui| {
-            Frame::menu(ui.style()).fill(chrome.palette.card).show(ui, |ui| {
+            let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
+            frame.show(ui, |ui| {
                 ui.set_min_width(width);
                 if let Some((search, query)) = header {
                     search_header(ui, chrome, search, query, width, entries.is_empty());

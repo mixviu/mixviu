@@ -593,19 +593,13 @@ mod tests {
             panic!("default design");
         };
         let style = resolve(&json!({})).unwrap().style;
-        let (_, bg, fg) = design::surface::shared(&compiled.candidate.dictionary().colours, DesignContext::default().mode);
-        assert_eq!(
-            style.visuals.panel_fill,
-            colour(bg)
+        let (_, bg, fg) = design::surface::shared(
+            &compiled.candidate.dictionary().colours,
+            DesignContext::default().mode,
         );
-        assert_eq!(
-            style.visuals.text_edit_bg_color,
-            Some(colour(bg))
-        );
-        assert_eq!(
-            style.visuals.override_text_color,
-            Some(colour(fg))
-        );
+        assert_eq!(style.visuals.panel_fill, colour(bg));
+        assert_eq!(style.visuals.text_edit_bg_color, Some(colour(bg)));
+        assert_eq!(style.visuals.override_text_color, Some(colour(fg)));
     }
 
     #[test]

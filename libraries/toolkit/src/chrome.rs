@@ -46,10 +46,9 @@ use egui::{
 /// Whether egui's dark base palette underlies `theme` (§1.5): for pair
 /// widgets the theme's mode; for chrome widgets the palette's own, read from
 /// its `chrome` role, so a palette's lightness and not its style decides
-/// (the shipped Pro is dark in both modes, its light mode being medium grey;
-/// Studio follows the mode; Classic is light).
+/// after applying the shared scheme surface.
 pub fn dark_base(theme: &Theme) -> bool {
-    let chrome = Chrome::base_for_theme(theme);
+    let chrome = Chrome::for_theme(theme);
     chrome.is_dark(theme.mode())
 }
 
@@ -792,7 +791,7 @@ mod tests {
             (
                 Scheme::Pro,
                 Mode::Light,
-                true,
+                false,
                 "#535353",
                 "#535353",
                 "#454545",

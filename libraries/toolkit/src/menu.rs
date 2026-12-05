@@ -2201,7 +2201,8 @@ fn show_level(
             nav.just_opened[level] = false;
         }
         crate::scene_motion::menu_surface(ui);
-        Frame::menu(ui.style()).fill(chrome.palette.card)
+        Frame::menu(ui.style())
+            .fill(chrome.palette.card)
             .show(ui, |ui| {
                 if let Some(width) = max_width {
                     // Area size is cached between openings. Grow to this

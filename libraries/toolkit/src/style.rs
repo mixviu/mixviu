@@ -135,9 +135,17 @@ pub fn legible_on(background: Color32, foreground: Color32, candidate: Color32) 
 pub fn readable_on(background: Color32, foreground: Color32) -> Color32 {
     let linear = |c: Color32| {
         let c = egui::Rgba::from(c);
-        design::LinearRgba { red: c.r().into(), green: c.g().into(), blue: c.b().into(), alpha: 1.0 }
+        design::LinearRgba {
+            red: c.r().into(),
+            green: c.g().into(),
+            blue: c.b().into(),
+            alpha: 1.0,
+        }
     };
-    colour(design::surface::readable(linear(background), linear(foreground)))
+    colour(design::surface::readable(
+        linear(background),
+        linear(foreground),
+    ))
 }
 
 /// Scale the interface's text to the session's font size, when it names one.
