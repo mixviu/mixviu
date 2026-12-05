@@ -3444,7 +3444,12 @@ mod search_input_tests {
                 _ => None,
             }).collect();
             assert_eq!(rings.len(), 1);
-            assert!(rings[0].center().x > 150.0, "ring must be on Light despite stale Dark model");
+            let tiles: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.height() == 100.0 && r.stroke.width == 0.0 => Some(r.rect),
+                _ => None,
+            }).collect();
+            assert_eq!(tiles.len(), 2);
+            assert_eq!(rings[0], tiles[1], "ring must be on Light despite stale Dark model");
             output.textures_delta.clear();
             output.drop_without_applying_deltas();
         });
