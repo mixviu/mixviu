@@ -14,6 +14,39 @@ use std::{
 };
 use unicode_script::{Script, UnicodeScript};
 
+// RFC 5646 syntax, without an IANA registry or canonicalisation database.
+// Input is already ASCII case-folded with underscores replaced by hyphens.
+// Return only structural language/script/region; extension values are not scripts.
+fn language_parts(tag: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    let p: Vec<_> = tag.split('-').collect();
+    if p.iter().any(|s| s.is_empty() || s.len() > 8 || !s.bytes().all(|c| c.is_ascii_alphanumeric())) { return None; }
+    if matches!(tag, "en-gb-oed" | "i-ami" | "i-bnn" | "i-default" | "i-enochian" | "i-hak" | "i-klingon" | "i-lux" | "i-mingo" | "i-navajo" | "i-pwn" | "i-tao" | "i-tay" | "i-tsu" | "sgn-be-fr" | "sgn-be-nl" | "sgn-ch-de") { return Some((tag,None,None)); }
+    if p[0] == "x" { return (p.len() > 1).then_some(("x",None,None)); }
+    let alpha = |s: &str| s.bytes().all(|c| c.is_ascii_alphabetic());
+    if !(2..=8).contains(&p[0].len()) || !alpha(p[0]) { return None; }
+    let mut i = 1;
+    if p[0].len() <= 3 {
+        for _ in 0..3 {
+            if i < p.len() && p[i].len() == 3 && alpha(p[i]) { i += 1; } else { break; }
+        }
+    }
+    let script = if i < p.len() && p[i].len() == 4 && alpha(p[i]) { let value=p[i]; i+=1; Some(value) } else { None };
+    let region = if i < p.len() && ((p[i].len() == 2 && alpha(p[i])) || (p[i].len() == 3 && p[i].bytes().all(|c| c.is_ascii_digit()))) { let value=p[i]; i+=1; Some(value) } else { None };
+    let mut variants = BTreeSet::new();
+    while i < p.len() && ((5..=8).contains(&p[i].len()) || (p[i].len() == 4 && p[i].as_bytes()[0].is_ascii_digit())) {
+        if !variants.insert(p[i]) { return None; } i += 1;
+    }
+    let mut extensions = BTreeSet::new();
+    while i < p.len() && p[i].len() == 1 && p[i] != "x" {
+        if !extensions.insert(p[i]) { return None; }
+        i += 1; let start = i;
+        while i < p.len() && p[i].len() >= 2 { i += 1; }
+        if i == start { return None; }
+    }
+    if i < p.len() && p[i] == "x" { i += 1; if i == p.len() { return None; } i = p.len(); }
+    (i == p.len()).then_some((p[0],script,region))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Ui,
@@ -39,17 +72,18 @@ impl Policy {
             | Script::Hangul
             | Script::Bopomofo => {
                 let lang = self.language.replace('_', "-").to_ascii_lowercase();
-                if lang == "ja" || lang.starts_with("ja-") {
+                let (language, script, region) = language_parts(&lang).unwrap_or(("",None,None));
+                if language == "ja" {
                     &["Noto Sans CJK JP"]
-                } else if lang == "ko" || lang.starts_with("ko-") {
+                } else if language == "ko" {
                     &["Noto Sans CJK KR"]
-                } else if lang.split('-').any(|s| s == "hant") {
+                } else if language == "zh" && script == Some("hant") {
                     &["Noto Sans CJK TC"]
-                } else if lang.split('-').any(|s| s == "hans") {
+                } else if language == "zh" && script == Some("hans") {
                     &["Noto Sans CJK SC"]
-                } else if lang == "zh-hk" || lang == "zh-mo" {
+                } else if language == "zh" && matches!(region, Some("hk" | "mo")) {
                     &["Noto Sans CJK HK", "Noto Sans CJK TC"]
-                } else if lang == "zh-tw" {
+                } else if language == "zh" && region == Some("tw") {
                     &["Noto Sans CJK TC"]
                 } else {
                     &["Noto Sans CJK SC"]
@@ -156,15 +190,7 @@ pub fn discover(
     caps: Caps,
 ) -> mpsc::Receiver<Catalogue> {
     policy.language = policy.language.replace('_', "-").to_ascii_lowercase();
-    let parts: Vec<_> = policy.language.split('-').collect();
-    if !policy.language.is_empty()
-        && !(parts[0].len() >= 2
-            && parts[0].len() <= 8
-            && parts[0].bytes().all(|c| c.is_ascii_alphabetic())
-            && parts.iter().skip(1).all(|p| {
-                !p.is_empty() && p.len() <= 8 && p.bytes().all(|c| c.is_ascii_alphanumeric())
-            }))
-    {
+    if !policy.language.is_empty() && language_parts(&policy.language).is_none() {
         eprintln!(
             "font lab: invalid text language {:?}; using SC fallback",
             policy.language
@@ -295,6 +321,27 @@ pub fn discover(
         })
         .expect("font worker");
     rx
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    #[test]
+    fn ruling_language_table_uses_structural_subtags() {
+        for (language, expected) in [
+            ("ja_JP", "JP"), ("ko-KR", "KR"), ("zh-MO", "HK"),
+            ("zh-Hant-CN", "TC"), ("zh-Hans-TW", "SC"),
+            ("en-Hant", "SC"), ("zh-u-co-hant", "SC"),
+            ("zh-TW-u-co-hans", "TC"), ("ja-x", "SC"),
+            ("ja-a", "SC"), ("zh-CN-Hant", "SC"),
+            ("ja-1901-1901", "SC"), ("x-hant", "SC"), ("i-klingon", "SC"),
+        ] {
+            let policy=Policy {role:Role::Ui,language:language.into(),primary:"Noto Sans".into(),mono:"Noto Sans Mono".into(),eager:true};
+            assert_eq!(policy.families(Script::Han)[0], format!("Noto Sans CJK {expected}"), "{language}");
+        }
+        for valid in ["en", "zh-cmn-hant-tw", "en-u-ca-gregory-x-example", "x-hant", "i-klingon", "en-gb-oed"] { assert!(language_parts(valid).is_some(), "{valid}"); }
+        for invalid in ["ja-x", "ja-a", "ja-1901-1901", "en-a-abc-a-def", "zh-cn-hant", "ja--jp", "ja-!!"] { assert!(language_parts(invalid).is_none(), "{invalid}"); }
+    }
 }
 
 /// Coverage is only an admission probe; it is NOT a shaping correctness test.

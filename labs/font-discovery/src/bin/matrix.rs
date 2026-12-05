@@ -34,7 +34,7 @@ fn oracle(cat: &Catalogue, mono: bool, cluster: &str) -> String {
     let han = match cat.policy.language.as_str() {
         "ja" | "ja-jp" => "Noto Sans CJK JP",
         "ko" | "ko-kr" => "Noto Sans CJK KR",
-        "zh-hant" | "zh-hant-cn" | "zh-tw" => "Noto Sans CJK TC",
+        "zh-hant" | "zh-hant-cn" | "zh-tw" | "zh-tw-u-co-hans" => "Noto Sans CJK TC",
         "zh-hk" | "zh-mo" if cat.faces.iter().any(|f| f.family == "Noto Sans CJK HK") => {
             "Noto Sans CJK HK"
         }
