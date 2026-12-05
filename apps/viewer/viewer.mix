@@ -1,0 +1,17 @@
+#!/opt/mix/bin/mix
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$argv=args()
+if contains($argv,"--help") then print("viewer [FILE|FOLDER] — PNG, JPEG, WebP; arrows step, +/- zoom, double-click fit/1:1");exit(0) end
+$path=if $argv[0]==nil then nil else realpath($argv[0]) ?? raise("PATH","File or folder does not exist") end
+if port_exists("viewer") then
+  if $path!=nil then
+    send "viewer" "viewer.open" body={path:$path}
+    if $rc!=0 then raise("OPEN",to_string($result)) end
+  end
+  exit(0)
+end
+$prefix=env("MIX_PREFIX","/opt/mix")
+$root=path_join($prefix,"share/mixviu/apps/viewer")
+if is_file(path_join(dirname(script_path()),"app.mix")) then $root=dirname(script_path()) end
+exec_argv(concat([env("MIX_VIU_EXE",path_join($prefix,"bin/viu")),"run",$root],if $path==nil then [] else [$path] end))

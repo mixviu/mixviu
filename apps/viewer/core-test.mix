@@ -1,0 +1,21 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+fn check($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+$s=$core.initial();$s.files=["/a.png","/b.JPG"]; $s.index=0
+check($core.destination($s,"prev")=="/a.png","first boundary")
+check($core.destination($s,"next")=="/b.JPG","next")
+$s.index=1
+check($core.destination($s,"next")=="/b.JPG","last boundary")
+check($core.destination($s,"first")=="/a.png","home")
+check($core.supported("photo.JPEG") and not $core.supported("photo.svg"),"format filter")
+$s=$core.view($s,"actual",{});$s=$core.view($s,"zoom",{factor:2})
+check($s.actual and $s.zoom==2,"actual zoom")
+$s=$core.view($s,"fit",{})
+check(not $s.actual and $s.zoom==1 and $s.pan.x==0,"fit resets")
+$caught=false
+try $s=$core.view($s,"zoom",{factor:0}) catch $ignored $caught=true end
+check($caught,"reject zero zoom")
+print("viewer core: pass")

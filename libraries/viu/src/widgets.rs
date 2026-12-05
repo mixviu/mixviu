@@ -1406,10 +1406,11 @@ impl Widgets {
                 ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())
             }
             "image-view" => self.images.draw(ui, id, value),
-            "image-canvas" => self
-                .canvases
-                .get_or_insert_with(crate::image_view::Images::document)
-                .draw_canvas(ui, id, value, events),
+            "image-canvas" => {
+                let images = self.canvases.get_or_insert_with(crate::image_view::Images::document);
+                images.set_rasters(self.rasters.clone());
+                images.draw_canvas(ui, id, value, events)
+            }
             "composition" => {
                 self.visible_compositions.insert(id.into());
                 let rasters = self.rasters.clone().unwrap_or_default();

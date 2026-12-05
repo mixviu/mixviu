@@ -1,0 +1,27 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn initial()
+  return {path:nil,files:[],index:0,image:nil,busy:false,serial:0,actual:false,zoom:1,pan:{x:0,y:0},message:"Open an image or drop a file or folder here."}
+end
+fn supported($path)
+  return contains(["png","jpg","jpeg","webp","gif"],lower(split($path,".")[-1]))
+end
+fn view($s,$id,$p)
+  if $id=="fit" or $id=="actual" then
+    $s.actual=$id=="actual";$s.zoom=1;$s.pan={x:0,y:0}
+  elif $id=="zoom" then
+    if type($p.factor)!="number" or $p.factor<=0 or $p.factor>100 then raise("INVALID_ARGUMENT","zoom requires factor > 0 and <= 100") end
+    $s.zoom=clamp($s.zoom*$p.factor,0.1,8);$s.pan={x:0,y:0}
+  elif $id=="pan" then
+    $s.pan.x=clamp($s.pan.x+$p.x,-1000000,1000000);$s.pan.y=clamp($s.pan.y+$p.y,-1000000,1000000)
+  else raise("INVALID_ARGUMENT","Unknown view action") end
+  return $s
+end
+fn destination($s,$id)
+  if len($s.files)==0 then return nil end
+  $i=if $id=="first" then 0 elif $id=="last" then len($s.files)-1 elif $id=="next" then min($s.index+1,len($s.files)-1) else max(0,$s.index-1) end
+  return $s.files[$i]
+end
+fn actions()
+  return [{id:"open",label:"Open file or folder",enabled:true},{id:"prev",label:"Previous",shortcut:"ArrowLeft",enabled:true},{id:"next",label:"Next",shortcut:"ArrowRight",enabled:true},{id:"first",label:"First",shortcut:"Home",enabled:true},{id:"last",label:"Last",shortcut:"End",enabled:true},{id:"fit",label:"Fit",enabled:true},{id:"actual",label:"1:1",enabled:true},{id:"zoom",label:"Zoom",enabled:true},{id:"state",label:"State",enabled:true}]
+end

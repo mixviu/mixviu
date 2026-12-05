@@ -1,0 +1,9 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$mix=args()[0] ?? "/opt/mix/bin/mix"
+for $path in ["apps/viewer/app.mix","apps/viewer/core.mix","apps/viewer/job.mix","apps/viewer/core-test.mix","apps/viewer/gate.mix","apps/viewer/viewer.mix"]
+  $r=run_argv([$mix,"lint",$path],{stdout:"inherit",stderr:"inherit"})
+  if not $r.ok then exit($r.exit_code ?? 1) end
+end
+$r=run_argv([$mix,"apps/viewer/core-test.mix"],{timeout:5,stdout:"inherit",stderr:"inherit"})
+exit($r.exit_code ?? 1)

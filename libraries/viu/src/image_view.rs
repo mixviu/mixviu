@@ -147,6 +147,32 @@ impl Images {
         if value["phase"] != "ready" {
             return response;
         }
+        if value["navigation"] == true {
+            let mut emit = |action: &str, value: Value| events.push(crate::widgets::Intent {
+                id: id.into(), action: action.into(), value,
+            });
+            if value["enabled"] == true {
+                if response.double_clicked() {
+                    emit("toggle", Value::Null);
+                }
+                if response.hovered() {
+                    let zoom = ui.input(|i| i.zoom_delta());
+                    if (zoom - 1.0).abs() > 0.001 {
+                        emit("zoom", serde_json::json!({"factor":zoom}));
+                    } else {
+                        let delta = ui.input(|i| i.smooth_scroll_delta);
+                        if delta != egui::Vec2::ZERO {
+                            emit("pan", serde_json::json!({"x":delta.x,"y":delta.y}));
+                        }
+                    }
+                }
+                if response.dragged() {
+                    let delta = ui.input(|i| i.pointer.delta());
+                    emit("pan", serde_json::json!({"x":delta.x,"y":delta.y}));
+                }
+            }
+            return response;
+        }
         use crate::annotation::{document::Point, viewport::Viewport};
         let view = Viewport::fit(
             (
@@ -326,7 +352,7 @@ impl Images {
         self.visible.insert(id.into());
         let rect = ui.available_rect_before_wrap();
         if fill {
-            if value["canvas"] == true {
+            if value["canvas"] == true && value["navigation"] != true {
                 toolkit::canvas::surround(ui, rect);
             } else {
                 let colour = if let Some(c) = value["colour"].as_array() {
@@ -401,7 +427,7 @@ impl Images {
                 }
                 // A released or unknown handle never falls back to opening a path.
                 if !self.slots.contains_key(id) {
-                    return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                    return ui.colored_label(egui::Color32::RED, "Image unavailable: raster released, texture too large or GPU budget exceeded");
                 }
             } else {
                 let key = (id.to_owned(), path.to_owned());
@@ -471,7 +497,7 @@ impl Images {
             if fill {
                 if value["canvas"] == true {
                     use crate::annotation::{document::Point, viewport::Viewport};
-                    let vp = Viewport::fit(
+                    let mut vp = Viewport::fit(
                         (
                             value["width"].as_u64().unwrap() as u32,
                             value["height"].as_u64().unwrap() as u32,
@@ -483,6 +509,19 @@ impl Images {
                             y: value["pan"]["y"].as_f64().unwrap() as f32,
                         },
                     );
+                    if value["navigation"] == true {
+                        if value["actual"] == true {
+                            vp.scale = value["zoom"].as_f64().unwrap() as f32 / ui.ctx().pixels_per_point();
+                            vp.width = value["width"].as_u64().unwrap() as f32 * vp.scale;
+                            vp.height = value["height"].as_u64().unwrap() as f32 * vp.scale;
+                        }
+                        let pan = |key: &str, image: f32, view: f32| {
+                            let limit = ((image - view) / 2.0).max(0.0);
+                            (value["pan"][key].as_f64().unwrap() as f32).clamp(-limit, limit)
+                        };
+                        vp.origin.x = (rect.width() - vp.width) / 2.0 + pan("x", vp.width, rect.width());
+                        vp.origin.y = (rect.height() - vp.height) / 2.0 + pan("y", vp.height, rect.height());
+                    }
                     let image = egui::Rect::from_min_size(
                         rect.min + egui::vec2(vp.origin.x, vp.origin.y),
                         egui::vec2(vp.width, vp.height),
@@ -662,6 +701,7 @@ pub fn admit_canvas(current: &Value, action: &str, payload: &Value) -> Result<()
         })
     };
     let valid = match action {
+        "toggle" => current["navigation"] == true && payload.is_null(),
         "viewport" => payload["scale"]
             .as_f64()
             .is_some_and(|n| n.is_finite() && n > 0.0),
