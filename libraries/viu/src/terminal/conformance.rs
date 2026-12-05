@@ -169,16 +169,27 @@ fn light_background_bold_darkens_and_faint_colours_reach_the_floor() {
     );
     let s = t.screen(false);
     assert!(s.cells[0].bold);
-    assert_eq!((s.cells[0].fg, s.cells[0].bg), ([8, 8, 14], [222, 222, 224]));
+    assert_eq!(
+        (s.cells[0].fg, s.cells[0].bg),
+        ([8, 8, 14], [222, 222, 224])
+    );
     let lum = |c: [u8; 3]| {
         let lin = |v: u8| {
             let c = f32::from(v) / 255.0;
-            if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            if c <= 0.040_45 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
         };
         0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
     };
     let (f, b) = (lum(s.cells[1].fg), lum(s.cells[1].bg));
-    assert!((b + 0.05) / (f + 0.05) >= 4.5, "153 on light: {:?}", s.cells[1].fg);
+    assert!(
+        (b + 0.05) / (f + 0.05) >= 4.5,
+        "153 on light: {:?}",
+        s.cells[1].fg
+    );
 }
 
 #[test]

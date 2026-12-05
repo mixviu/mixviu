@@ -1767,7 +1767,11 @@ fn ensure_contrast(fg: [u8; 3], bg: [u8; 3], min: f32) -> [u8; 3] {
     let target = away_target(bg);
     let mix = |t: f32| -> [u8; 3] {
         let m = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
-        [m(fg[0], target[0]), m(fg[1], target[1]), m(fg[2], target[2])]
+        [
+            m(fg[0], target[0]),
+            m(fg[1], target[1]),
+            m(fg[2], target[2]),
+        ]
     };
     if contrast(target, bg) < min {
         return target;
@@ -1799,8 +1803,14 @@ mod contrast_tests {
 
     #[test]
     fn readable_colours_are_untouched() {
-        assert_eq!(ensure_contrast([48, 48, 54], LIGHT_BG, MIN_TEXT_CONTRAST), [48, 48, 54]);
-        assert_eq!(ensure_contrast([175, 215, 255], DARK_BG, MIN_TEXT_CONTRAST), [175, 215, 255]);
+        assert_eq!(
+            ensure_contrast([48, 48, 54], LIGHT_BG, MIN_TEXT_CONTRAST),
+            [48, 48, 54]
+        );
+        assert_eq!(
+            ensure_contrast([175, 215, 255], DARK_BG, MIN_TEXT_CONTRAST),
+            [175, 215, 255]
+        );
     }
 
     #[test]
