@@ -349,6 +349,23 @@ fn guarded_toast_fits_the_behaviour_seat_height() {
 
 #[test]
 fn toast_content_has_exact_bottom_padding_and_square_close() {
+    let svg = crate::images::Svg {
+        id: 0,
+        bytes: toolkit::icons::source(toolkit::Icon::X, 1.5).into_bytes().into(),
+        symbolic: true,
+    };
+    let glyph = crate::images::rasterise(&svg, 16, 16).unwrap();
+    let mut min = egui::pos2(16.0, 16.0);
+    let mut max = egui::Pos2::ZERO;
+    for (i, pixel) in glyph.pixels.iter().enumerate() {
+        if pixel.a() > 0 {
+            min.x = min.x.min((i % 16) as f32);
+            min.y = min.y.min((i / 16) as f32);
+            max.x = max.x.max((i % 16 + 1) as f32);
+            max.y = max.y.max((i / 16 + 1) as f32);
+        }
+    }
+    assert!((egui::Rect::from_min_max(min,max).center() - egui::pos2(8.0,8.0)).length() <= 1.0);
     for lines in [1, 3, 6] {
         let mut model = json!({
             "app":"Example", "summary_lines":["Notice","",""],
