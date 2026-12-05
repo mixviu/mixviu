@@ -2132,7 +2132,7 @@ mod tests {
             let ctx = egui::Context::default();
             toolkit::fonts::install(&ctx, &toolkit::Theme::embedded());
             ctx.set_pixels_per_point(scale);
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let font = egui::FontId::monospace(profile.size);
                 let _ = ui
                     .painter()
@@ -2151,6 +2151,7 @@ mod tests {
                     inset + term.baseline as f32
                 );
             });
+            output.textures_delta.clear();
         }
     }
 

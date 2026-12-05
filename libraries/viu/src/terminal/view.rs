@@ -529,7 +529,7 @@ mod tests {
                         padding as f32,
                     );
                     assert!((rect.min.x * scale).fract().abs() < 0.001);
-                    assert!(rect.min.x >= border);
+                    assert_eq!(rect.min.x, design::text_pane::snap(padding as f32, scale));
                     assert!(border * scale >= 1.0);
                 }
             }
