@@ -2278,6 +2278,20 @@ impl Host {
         if self.ready && self.view.current_revision_drawn() {
             crate::design_validation::drain(ui.ctx(), &mut self.design_validation);
             self.design_validation.after_frame();
+            // Attach readback to the shapes above, after consumed input and
+            // the selected model/theme have crossed the paint boundary.
+            if self.capture.waiting_for_paint()
+                && self.input.now.is_empty()
+                && self.input.later.is_empty()
+                && self.inflight.is_empty()
+            {
+                self.capture.painted(ui.ctx(), json!({
+                    "frame":ui.ctx().cumulative_frame_nr(),
+                    "scene_revision":self.view.revision,
+                    "model_revision":self.model_revision,
+                    "theme":crate::native_theme::describe(&crate::appearance::session_theme(ui.ctx()))
+                }));
+            }
         }
     }
 

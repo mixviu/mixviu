@@ -43,6 +43,32 @@ pub const TITLEBAR: f32 = 32.0;
 /// The layout key of the frame's close button.
 pub const CLOSE_ID: &str = "chrome:close";
 
+/// Read-only projection of the paint resolver for the Mix colour gallery.
+pub fn panel_palette(scheme: &str, mode: &str) -> Result<Value, String> {
+    let theme = Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::from_name(scheme).ok_or("unknown scheme")?,
+        mode: design::Mode::from_name(mode).ok_or("unknown mode")?,
+        ..Default::default()
+    });
+    let mut colours = serde_json::Map::new();
+    for role in [
+        "background",
+        "hover",
+        "foreground",
+        "muted",
+        "selected",
+        "selected-foreground",
+    ] {
+        let c =
+            paint::scene_colour(&theme, &format!("panel.{role}")).ok_or("missing panel colour")?;
+        colours.insert(
+            role.into(),
+            json!(format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())),
+        );
+    }
+    Ok(Value::Object(colours))
+}
+
 /// What one surface draws: an accepted revision and its prepared rows.
 #[derive(Debug)]
 pub struct Content {
