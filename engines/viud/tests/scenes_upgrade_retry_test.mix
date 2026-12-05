@@ -230,7 +230,9 @@ end
 $generated = trim(run_argv_must(["mktemp", "/tmp/scenes-retry-driver.XXXXXXXX.mix"]))
 try
   write_file($generated, $prefix .. replace($body, "@SETUP@", $setup))
-  $r = run_argv(concat([$native, $generated], args()), {timeout:20})
+  -- binaries.mix finds the checkout from the calling script's path, which for
+  -- this /tmp driver is outside the tree: resolve here and pass them down.
+  $r = run_argv(concat([$native, $generated], args()), {timeout:20, env:{MIX_TEST_MIX_EXE:$native, MIX_TEST_NODED_EXE:$test_bins.binary("noded")}})
   print($r.stdout)
   if not $r.ok then raise("SCENES_RETRY_TEST", $r.stderr) end
 finally
