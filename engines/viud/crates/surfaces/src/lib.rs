@@ -26,6 +26,7 @@
 
 mod registry;
 
+/// Workspace membership shared by visibility, input, focus and pager counts.
 pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
     !record.role().carries_workspace()
         || record.all_workspaces()

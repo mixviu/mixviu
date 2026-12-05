@@ -1,7 +1,7 @@
 -- Pure taskbar decisions for the panel behaviour: window filtering and click
 -- payload validation. No Bus access, no document emission.
 
--- Normal-band windows in stable id order, so buttons do not jump when focus
+-- Normal and above windows in stable id order, so buttons do not jump when focus
 -- moves (Plasma's default launch order). Other bands never get a button.
 fn normal_windows($windows)
   $out = []

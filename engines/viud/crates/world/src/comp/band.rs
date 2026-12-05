@@ -30,9 +30,10 @@ pub fn tier(band: StackBand) -> DrawLayer {
     }
 }
 
-/// Move window `id` into `band` (`bottom` or `normal`): the registry's band
+/// Move window `id` into `band` (`bottom`, `normal` or `above`): the registry's band
 /// and its drawable's tier, on top of that tier. Returns the old and new
-/// band names, or `None` when `id` is not a mapped toplevel. A fullscreen
+/// band names, or `None` when `id` is not a managed toplevel. Before map the
+/// registry retains the band for initial drawable registration. A fullscreen
 /// window keeps the normal tier it was lifted to: the request becomes the
 /// band it gets back when it leaves fullscreen.
 pub fn set(lp: &mut Loop, id: SurfaceId, band: StackBand) -> Option<(&'static str, &'static str)> {
