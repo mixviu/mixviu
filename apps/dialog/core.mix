@@ -22,7 +22,7 @@ fn request($kind,$a)
   if not contains(["info","warning","error"],$a.level ?? "info") then raise("LEVEL","Invalid message level") end
   $default=$a.default ?? if $kind=="message" then "ok" else "yes" end
   if not contains(if $kind=="message" then ["ok"] else ["yes","no","cancel"] end,$default) then raise("DEFAULT","Invalid default button") end
-  return {kind:$kind,title:$a.title ?? if $kind=="message" then $a.level ?? "info" else "Question" end,text:$a.text ?? "",yes:if $kind=="message" then $a.ok ?? "OK" else $a.yes ?? "Yes" end,no:$a.no ?? "No",cancel:$a.cancel ?? "Cancel",default:$default,timeout:$timeout}
+  return {kind:$kind,level:$a.level ?? "info",title:$a.title ?? if $kind=="message" then $a.level ?? "info" else "Question" end,text:$a.text ?? "",yes:if $kind=="message" then $a.ok ?? "OK" else $a.yes ?? "Yes" end,no:$a.no ?? "No",cancel:$a.cancel ?? "Cancel",default:$default,timeout:$timeout}
 end
 fn result($button,$status=nil)
   return {status:$status ?? if $button=="cancel" then "cancel" else "ok" end,button:$button,value:if $button=="yes" or $button=="ok" then true elif $button=="no" then false else nil end}
