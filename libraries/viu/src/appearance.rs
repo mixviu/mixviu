@@ -184,7 +184,11 @@ pub(crate) fn terminal_palette(ctx: &egui::Context) -> Option<TerminalPalette> {
     for (index, slot) in ansi.iter_mut().enumerate() {
         *slot = rgb(&format!("terminal.ansi.{index}"))?;
     }
-    Some((rgb("terminal.foreground")?, rgb("terminal.background")?, ansi))
+    Some((
+        rgb("terminal.foreground")?,
+        rgb("terminal.background")?,
+        ansi,
+    ))
 }
 
 pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), String> {
