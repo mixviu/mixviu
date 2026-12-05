@@ -299,24 +299,24 @@ fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)
             if let Some(face) = matching_face(db, role)
                 && let fontdb::Source::File(path) = &face.source
             {
-                    let data = bytes.get(path).cloned().or_else(|| {
-                        let data = Arc::new(std::fs::read(path).ok()?);
-                        bytes.insert(path.clone(), data.clone());
-                        Some(data)
-                    });
-                    if let Some(data) = data {
-                        // Reparse admission: a package may have replaced the file
-                        // since discovery. Never return an index into different bytes.
-                        let mut current = fontdb::Database::new();
-                        current.load_font_source(fontdb::Source::Binary(data.clone()));
-                        if let Some(admitted) = matching_face(&current, role) {
-                            return Primary::Installed(InstalledFace {
-                                path: path.clone(),
-                                collection_index: admitted.index,
-                                bytes: data,
-                            });
-                        }
+                let data = bytes.get(path).cloned().or_else(|| {
+                    let data = Arc::new(std::fs::read(path).ok()?);
+                    bytes.insert(path.clone(), data.clone());
+                    Some(data)
+                });
+                if let Some(data) = data {
+                    // Reparse admission: a package may have replaced the file
+                    // since discovery. Never return an index into different bytes.
+                    let mut current = fontdb::Database::new();
+                    current.load_font_source(fontdb::Source::Binary(data.clone()));
+                    if let Some(admitted) = matching_face(&current, role) {
+                        return Primary::Installed(InstalledFace {
+                            path: path.clone(),
+                            collection_index: admitted.index,
+                            bytes: data,
+                        });
                     }
+                }
             }
             missing = true;
             embedded(role)
