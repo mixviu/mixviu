@@ -68,12 +68,19 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     };
     let foreground = readable(background, colour(palette.base.foreground));
     let hover = background.lerp_to_gamma(foreground, 0.08);
-    let tint = if theme.mode() == design::Mode::Light { 0.20 } else { 0.35 };
+    let tint = if theme.mode() == design::Mode::Light {
+        0.20
+    } else {
+        0.35
+    };
     // Keep selection quiet, but visible even for schemes with a faint accent.
     let tint = (0..=100)
         .map(|i| tint + (1.0 - tint) * i as f32 / 100.0)
-        .find(|t| contrast(background, background.lerp_to_gamma(accent, *t)) >= 1.2
-            && contrast(background, background.lerp_to_gamma(accent, *t)) > contrast(background, hover))
+        .find(|t| {
+            contrast(background, background.lerp_to_gamma(accent, *t)) >= 1.2
+                && contrast(background, background.lerp_to_gamma(accent, *t))
+                    > contrast(background, hover)
+        })
         .unwrap_or(tint);
     let selected = background.lerp_to_gamma(accent, tint);
     let selected_hover = background.lerp_to_gamma(accent, (tint + 0.04).min(1.0));
@@ -132,8 +139,11 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
         "panel.selected-foreground" => Some(
             (0..=100)
                 .map(|i| accent.lerp_to_gamma(foreground, i as f32 / 100.0))
-                .find(|ink| [selected, selected_hover].into_iter()
-                    .all(|surface| contrast(surface, *ink) >= 4.5))
+                .find(|ink| {
+                    [selected, selected_hover]
+                        .into_iter()
+                        .all(|surface| contrast(surface, *ink) >= 4.5)
+                })
                 .unwrap_or(foreground),
         ),
         _ => None,
@@ -1065,16 +1075,34 @@ mod panel_mode_tests {
     #[test]
     fn panel_selection_follows_user_accent() {
         for mode in [design::Mode::Light, design::Mode::Dark] {
-            let make = |name| toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Adwaita,
-                mode,
-                accent: design::AccentChoice::from_name(name).unwrap(),
-                ..Default::default()
-            });
+            let make = |name| {
+                toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Adwaita,
+                    mode,
+                    accent: design::AccentChoice::from_name(name).unwrap(),
+                    ..Default::default()
+                })
+            };
             let blue = make("#3584e4");
             let red = make("#e43535");
-            for role in ["panel.selected", "panel.selected-hover", "panel.selected-foreground"] {
-                assert_ne!(scene_colour(&blue, role), scene_colour(&red, role), "{mode:?} {role}");
+            let adwaita = toolkit::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Adwaita,
+                mode,
+                ..Default::default()
+            });
+            for role in ["panel.background", "panel.selected", "panel.selected-hover", "panel.hover", "panel.selected-foreground"] {
+                println!("ADWAITA {mode:?} {role} {:?}", scene_colour(&adwaita, role).unwrap());
+            }
+            for role in [
+                "panel.selected",
+                "panel.selected-hover",
+                "panel.selected-foreground",
+            ] {
+                assert_ne!(
+                    scene_colour(&blue, role),
+                    scene_colour(&red, role),
+                    "{mode:?} {role}"
+                );
             }
         }
     }
@@ -1083,8 +1111,18 @@ mod panel_mode_tests {
     fn every_scheme_and_mode_has_readable_panel_surfaces() {
         let doc = scene::parse(include_str!("../../../../share/scenes/panel/scene.mix")).unwrap();
         assert_eq!(doc.nodes["root"].ports["background"], "panel.background");
-        for port in ["height", "min_width", "radius", "padding", "align", "justify"] {
-            assert_eq!(doc.nodes["ws_btn"].ports[port], doc.nodes["task_btn"].ports[port]);
+        for port in [
+            "height",
+            "min_width",
+            "radius",
+            "padding",
+            "align",
+            "justify",
+        ] {
+            assert_eq!(
+                doc.nodes["ws_btn"].ports[port],
+                doc.nodes["task_btn"].ports[port]
+            );
         }
         for scheme in design::Scheme::ALL {
             for mode in [design::Mode::Light, design::Mode::Dark] {
@@ -1112,21 +1150,31 @@ mod panel_mode_tests {
                 let selected = scene_colour(&theme, "panel.selected").unwrap();
                 assert!(
                     contrast(bg, selected) >= 1.2,
-                    "selected stands out {scheme:?} {mode:?}: {}",
-                    contrast(bg, selected)
+                    "selected stands out {scheme:?} {mode:?}: {} bg={bg:?} selected={selected:?} accent={:?}",
+                    contrast(bg, selected), theme.accent()
                 );
                 let selected_hover = scene_colour(&theme, "panel.selected-hover").unwrap();
-                assert!(contrast(bg, hover) < contrast(bg, selected), "hover is quieter {scheme:?} {mode:?}");
-                assert!(contrast(bg, selected_hover) > contrast(bg, selected), "selected hover deepens tint {scheme:?} {mode:?}");
+                assert!(
+                    contrast(bg, hover) < contrast(bg, selected),
+                    "hover is quieter {scheme:?} {mode:?}"
+                );
+                assert!(
+                    contrast(bg, selected_hover) > contrast(bg, selected),
+                    "selected hover deepens tint {scheme:?} {mode:?}"
+                );
                 // Every channel follows the same gamma-space accent tint,
                 // rather than the often neutral primary surface.
                 let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
                 let accent = Color32::from_rgb(r, g, b);
-                assert!((1..=1000).any(|i| {
-                    bg.lerp_to_gamma(accent, i as f32 / 1000.0) == selected
-                }), "accent hue {scheme:?} {mode:?}");
+                assert!(
+                    (1..=1000).any(|i| { bg.lerp_to_gamma(accent, i as f32 / 1000.0) == selected }),
+                    "accent hue {scheme:?} {mode:?}"
+                );
                 if scheme == design::Scheme::Adwaita {
-                    println!("PANEL_COLOURS {mode:?} background={bg:?} selected={selected:?} selected_hover={selected_hover:?} hover={hover:?} ink={:?}", scene_colour(&theme, "panel.selected-foreground").unwrap());
+                    println!(
+                        "PANEL_COLOURS {mode:?} background={bg:?} selected={selected:?} selected_hover={selected_hover:?} hover={hover:?} ink={:?}",
+                        scene_colour(&theme, "panel.selected-foreground").unwrap()
+                    );
                 }
                 assert!(
                     contrast(bg, hover) >= 1.1,
