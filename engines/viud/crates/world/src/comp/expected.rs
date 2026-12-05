@@ -38,7 +38,9 @@ impl Pending {
             })
         });
         for (_, s) in &mut self.0 {
-            if (app_id.is_some() && s.app_id.as_deref() == app_id) || (pid.is_some() && s.pid == pid) {
+            if (app_id.is_some() && s.app_id.as_deref() == app_id)
+                || (pid.is_some() && s.pid == pid)
+            {
                 s.ordinal = s.ordinal.map(|n| n.saturating_sub(1));
             }
         }
