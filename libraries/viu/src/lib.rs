@@ -52,11 +52,11 @@ mod native_theme;
 pub mod navigation_list;
 pub mod raster;
 pub mod raster_decode;
-pub mod svg_image;
 pub mod raster_fill;
 pub mod raster_fit;
 #[cfg(test)]
 mod registry_tests;
+pub mod svg_image;
 
 pub(crate) mod model_patch;
 pub mod rich;

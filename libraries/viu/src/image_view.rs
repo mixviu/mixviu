@@ -525,26 +525,50 @@ impl Images {
             slot.active = active;
         }
         if let Some(slot) = self.slots.get_mut(id)
-            && let Some(svg) = slot.pixels.as_ref().and_then(|p|p.svg.as_ref())
+            && let Some(svg) = slot.pixels.as_ref().and_then(|p| p.svg.as_ref())
             && let Some(texture) = slot.texture.as_mut()
         {
-            let ppp=ui.ctx().pixels_per_point();
-            let zoom=value["zoom"].as_f64().unwrap_or(1.0) as f32;
-            let scale=if value["actual"]==true {zoom} else {(rect.width()*ppp/svg.size[0] as f32).min(rect.height()*ppp/svg.size[1] as f32)*zoom};
-            let target=[(svg.size[0] as f32*scale).ceil().max(1.0) as u32,(svg.size[1] as f32*scale).ceil().max(1.0) as u32];
-            let old=texture.size();
-            if target[0] as f32 > old[0] as f32*1.25 || target[1] as f32 > old[1] as f32*1.25 || (target[0] as f32)<old[0] as f32*0.5 {
+            let ppp = ui.ctx().pixels_per_point();
+            let zoom = value["zoom"].as_f64().unwrap_or(1.0) as f32;
+            let scale = if value["actual"] == true {
+                zoom
+            } else {
+                (rect.width() * ppp / svg.size[0] as f32)
+                    .min(rect.height() * ppp / svg.size[1] as f32)
+                    * zoom
+            };
+            let target = [
+                (svg.size[0] as f32 * scale).ceil().max(1.0) as u32,
+                (svg.size[1] as f32 * scale).ceil().max(1.0) as u32,
+            ];
+            let old = texture.size();
+            if target[0] as f32 > old[0] as f32 * 1.25
+                || target[1] as f32 > old[1] as f32 * 1.25
+                || (target[0] as f32) < old[0] as f32 * 0.5
+            {
                 match svg.render(target) {
-                    Ok(rgba)=>{
-                        if let Some(rasters)=&self.rasters {
-                            match rasters.texture(u64::from(target[0])*u64::from(target[1])*4) {
-                                Ok(lease)=>slot._lease=Some(lease),
-                                Err(error)=>{ui.label(error);return ui.allocate_rect(rect,egui::Sense::hover());}
+                    Ok(rgba) => {
+                        if let Some(rasters) = &self.rasters {
+                            match rasters.texture(u64::from(target[0]) * u64::from(target[1]) * 4) {
+                                Ok(lease) => slot._lease = Some(lease),
+                                Err(error) => {
+                                    ui.label(error);
+                                    return ui.allocate_rect(rect, egui::Sense::hover());
+                                }
                             }
                         }
-                        texture.set(egui::ColorImage::from_rgba_unmultiplied([target[0] as usize,target[1] as usize],rgba.as_raw()),egui::TextureOptions::LINEAR);
+                        texture.set(
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [target[0] as usize, target[1] as usize],
+                                rgba.as_raw(),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        );
                     }
-                    Err(error)=>{ui.label(error);return ui.allocate_rect(rect,egui::Sense::hover());}
+                    Err(error) => {
+                        ui.label(error);
+                        return ui.allocate_rect(rect, egui::Sense::hover());
+                    }
                 }
             }
         }
@@ -844,9 +868,12 @@ pub fn validate_fill(value: &Value) -> Result<(), String> {
 pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage> {
     let bytes = thumbs::cache::read_regular(path, 32 * 1024 * 1024).ok()?;
     if crate::svg_image::looks_like(&bytes) {
-        let svg=crate::svg_image::Svg::parse(&bytes).ok()?;
-        let rgba=svg.render(svg.size).ok()?;
-        return Some(egui::ColorImage::from_rgba_unmultiplied([svg.size[0] as usize,svg.size[1] as usize],rgba.as_raw()));
+        let svg = crate::svg_image::Svg::parse(&bytes).ok()?;
+        let rgba = svg.render(svg.size).ok()?;
+        return Some(egui::ColorImage::from_rgba_unmultiplied(
+            [svg.size[0] as usize, svg.size[1] as usize],
+            rgba.as_raw(),
+        ));
     }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -891,18 +918,27 @@ mod retained_tests {
     use super::*;
     #[test]
     fn svg_texture_tracks_zoom_and_preview_uses_the_same_decoder() {
-        let dir=tempfile::tempdir().unwrap();
-        let path=dir.path().join("a.svg");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.svg");
         std::fs::write(&path,"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>").unwrap();
-        assert_eq!(crate::thumbnail::decode(&path).unwrap().size,[512,512]);
-        let store=crate::raster::Rasters::default();
-        let loaded=store.load(&path).unwrap();
-        let mut images=Images::surface();images.set_rasters(Some(store));
-        let ctx=egui::Context::default();
-        for zoom in [1,8] {
-            let value=serde_json::json!({"phase":"ready","handle":loaded["handle"],"canvas":true,"navigation":true,"actual":true,"width":16,"height":16,"pan":{"x":0,"y":0},"zoom":zoom,"colour":"design.base","fit":"fit"});
-            ctx.run_ui(Default::default(),|ui|{images.begin();images.draw_fill(ui,"svg",&value);images.finish();}).drop_without_applying_deltas();
-            assert_eq!(images.slots["svg"].texture.as_ref().unwrap().size(),[16*zoom,16*zoom]);
+        assert_eq!(crate::thumbnail::decode(&path).unwrap().size, [512, 512]);
+        let store = crate::raster::Rasters::default();
+        let loaded = store.load(&path).unwrap();
+        let mut images = Images::surface();
+        images.set_rasters(Some(store));
+        let ctx = egui::Context::default();
+        for zoom in [1, 8] {
+            let value = serde_json::json!({"phase":"ready","handle":loaded["handle"],"canvas":true,"navigation":true,"actual":true,"width":16,"height":16,"pan":{"x":0,"y":0},"zoom":zoom,"colour":"design.base","fit":"fit"});
+            ctx.run_ui(Default::default(), |ui| {
+                images.begin();
+                images.draw_fill(ui, "svg", &value);
+                images.finish();
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                images.slots["svg"].texture.as_ref().unwrap().size(),
+                [16 * zoom, 16 * zoom]
+            );
         }
     }
     #[test]

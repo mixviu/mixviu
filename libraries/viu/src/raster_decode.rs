@@ -124,7 +124,11 @@ pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
 pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     if crate::svg_image::looks_like(bytes) {
         let svg = crate::svg_image::Svg::parse(bytes)?;
-        return Ok(Decoded {size:svg.size,original_size:svg.size,rgba:svg.render(svg.size)?});
+        return Ok(Decoded {
+            size: svg.size,
+            original_size: svg.size,
+            rgba: svg.render(svg.size)?,
+        });
     }
     let format = match image::guess_format(bytes) {
         Ok(

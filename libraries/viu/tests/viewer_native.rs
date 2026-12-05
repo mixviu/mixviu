@@ -211,7 +211,14 @@ fn dopus_provider_png_gif_and_thin_launcher() {
     let external = root.path().join("external.svg");
     std::fs::write(&external, r#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><image href="file:///etc/passwd"/></svg>"#).unwrap();
     let budget = root.path().join("budget.svg");
-    std::fs::write(&budget, format!("<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>{}</svg>", "<rect/>".repeat(4097))).unwrap();
+    std::fs::write(
+        &budget,
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>{}</svg>",
+            "<rect/>".repeat(4097)
+        ),
+    )
+    .unwrap();
     let mut provider = command("viu");
     provider
         .arg("run")
@@ -319,11 +326,41 @@ fn dopus_provider_png_gif_and_thin_launcher() {
                 assert_eq!(state["image"]["format"], "SVG");
                 assert_eq!(state["image"]["text_not_rendered"], true);
                 let first = capture(c, viewport, "svg.png").await;
-                assert!(first.pixels().filter(|p|p[0]<5 && p[1]<5 && p[2]<5).count()>10000);
-                assert_eq!(call(c,"files.view.execute",json!({"viewport":viewport,"id":"zoom","params":{"factor":4}})).await.0,0);
+                assert!(
+                    first
+                        .pixels()
+                        .filter(|p| p[0] < 5 && p[1] < 5 && p[2] < 5)
+                        .count()
+                        > 10000
+                );
+                assert_eq!(
+                    call(
+                        c,
+                        "files.view.execute",
+                        json!({"viewport":viewport,"id":"zoom","params":{"factor":4}})
+                    )
+                    .await
+                    .0,
+                    0
+                );
                 let zoomed = capture(c, viewport, "svg-zoom.png").await;
-                let grey = zoomed.enumerate_pixels().filter(|(x,y,p)|*x>200 && *x<800 && *y>100 && *y<500 && p[0]>10 && p[0]<245 && p[0]==p[1] && p[1]==p[2]).count();
-                assert!(grey<1000,"SVG diagonal was magnified from a small bitmap: {grey} grey pixels");
+                let grey = zoomed
+                    .enumerate_pixels()
+                    .filter(|(x, y, p)| {
+                        *x > 200
+                            && *x < 800
+                            && *y > 100
+                            && *y < 500
+                            && p[0] > 10
+                            && p[0] < 245
+                            && p[0] == p[1]
+                            && p[1] == p[2]
+                    })
+                    .count();
+                assert!(
+                    grey < 1000,
+                    "SVG diagonal was magnified from a small bitmap: {grey} grey pixels"
+                );
             } else if scenario == "png" {
                 assert_eq!(state["image"]["original_size"], json!([64, 64]));
                 let image = capture(c, viewport, "png.png").await;
