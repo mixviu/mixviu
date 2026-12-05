@@ -374,7 +374,12 @@ impl NativeSession {
     /// Only physical keyboard/pointer focus paths call this, not Bus mutations.
     pub fn activity(&self) {
         if let Some(now) = clock_ms() {
-            self.2.store(now / 1000 * 1000, Ordering::Release);
+            let last = self.2.swap(now / 1000 * 1000, Ordering::AcqRel);
+            if (last == 0 || now < last || now - last >= PRESENCE_MS)
+                && !self.1.lock().unwrap().waiting.is_empty()
+            {
+                let _ = self.0.send(Request::Provision);
+            }
         }
     }
     /// Invalidates locally under a short lock, then queues remote revocation.

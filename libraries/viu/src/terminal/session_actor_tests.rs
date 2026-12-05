@@ -196,6 +196,30 @@
     }
 
     #[test]
+    fn physical_input_wakes_a_startup_reservation_before_the_renew_tick() {
+        let broker = Broker::start();
+        let supervisor = Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+        let handle = &supervisor.handle;
+        let start = Instant::now();
+        handle.reserve(1, start);
+        // Let connection and the initial no-presence provisioning finish.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(handle.poll_launch(1, Instant::now()).is_none());
+        assert_eq!(handle.2.load(Ordering::Acquire), 0);
+        handle.activity();
+        loop {
+            if let Some(result) = handle.poll_launch(1, Instant::now()) {
+                result.unwrap();
+                let (_pane, _fd) = handle.prepare(1).unwrap();
+                assert!(handle.launched(1));
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
     fn startup_reservation_binds_after_input_inside_the_launch_window() {
         let broker = Broker::start();
         runtime().block_on(async {
