@@ -15,7 +15,7 @@ fn oracle(cat: &Catalogue, mono: bool, cluster: &str) -> String {
     if cluster.contains('\u{fe0f}') || (c as u32 >= 0x1f000 && !cluster.contains('\u{fe0e}')) { return "Noto Color Emoji".into(); }
     let primary = if mono {&cat.policy.mono} else {&cat.policy.primary};
     let mut chain: Vec<&str> = vec![primary];
-    let script = if (0x3000..=0x303f).contains(&(c as u32)) {Script::Han} else {c.script()};
+    let script = if matches!(c as u32, 0x3000..=0x303f | 0xff01..=0xff60 | 0xffe0..=0xffe6) {Script::Han} else {c.script()};
     chain.extend(cat.policy.families(script));
     chain.extend(cat.faces.iter().map(|f| f.family.as_str()));
     chain.into_iter().find(|n| cat.faces.iter().any(|f| f.family == *n && supports(f, c))).unwrap_or(primary).into()

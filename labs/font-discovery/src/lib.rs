@@ -308,7 +308,7 @@ impl FontProvider for Provider {
             .map(|c| c.script())
             .find(|s| !matches!(s, Script::Common | Script::Inherited))
             .unwrap_or(Script::Common);
-        if request.cluster.chars().next().is_some_and(|c| (0x3000..=0x303f).contains(&(c as u32))) { script = Script::Han; }
+        if request.cluster.chars().next().is_some_and(|c| matches!(c as u32, 0x3000..=0x303f | 0xff01..=0xff60 | 0xffe0..=0xffe6)) { script = Script::Han; }
         for family in self.0.policy.families(script) {
             if let Some(face) = self
                 .0
