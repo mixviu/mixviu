@@ -1392,7 +1392,12 @@ impl Terminal {
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
                     }
-                    if !style.flags.contains(StyleFlags::HIDDEN) {
+                    // Block art encodes pixels with intentionally close colours;
+                    // equal colours can also conceal ordinary text without SGR 8.
+                    if !style.flags.contains(StyleFlags::HIDDEN)
+                        && fg != bg
+                        && !matches!(square.c(), '\u{2580}'..='\u{259f}' | '\u{1fb00}'..='\u{1fbff}')
+                    {
                         fg = ensure_contrast(fg, bg, MIN_TEXT_CONTRAST);
                     }
                     if selection.is_some_and(|range| {
