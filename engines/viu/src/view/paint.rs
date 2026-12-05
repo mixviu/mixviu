@@ -1040,15 +1040,24 @@ mod panel_mode_tests {
                 ..Default::default()
             });
             let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
-            assert_eq!(scene_colour(&theme, "panel.accent.ocean"), Some(Color32::from_rgb(r, g, b)));
-            assert_eq!(scene_colour(&theme, "panel.accent.ocean.#123456"), scene_colour(&theme, "panel.accent.ocean"));
+            assert_eq!(
+                scene_colour(&theme, "panel.accent.ocean"),
+                Some(Color32::from_rgb(r, g, b))
+            );
+            assert_eq!(
+                scene_colour(&theme, "panel.accent.ocean.#123456"),
+                scene_colour(&theme, "panel.accent.ocean")
+            );
         }
     }
 
     #[test]
     fn unknown_scheme_preview_uses_snapshot_accent() {
         let theme = toolkit::Theme::embedded();
-        assert_eq!(scene_colour(&theme, "panel.accent.future-scheme.#123456"), Some(Color32::from_rgb(0x12, 0x34, 0x56)));
+        assert_eq!(
+            scene_colour(&theme, "panel.accent.future-scheme.#123456"),
+            Some(Color32::from_rgb(0x12, 0x34, 0x56))
+        );
         assert_eq!(scene_colour(&theme, "panel.accent.future-scheme"), None);
     }
 
