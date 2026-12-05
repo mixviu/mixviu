@@ -62,6 +62,7 @@ async fn furniture_theme_captures() {
             .env("XDG_CONFIG_HOME", root.path().join("config"))
             .env("XDG_STATE_HOME", root.path().join("state"))
             .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("MIX_SETTINGS_INSTANCE", "desktop").env("MIX_SETTINGS_PROFILE", "desktop")
             .env("MIX_NODED_URL", &url).env("MIX_VIU_COMP_SERVICE", "comp-headless")
             .env_remove("DISPLAY").env_remove("NOTIFY_SOCKET").env_remove("MIX_VT")
             .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();

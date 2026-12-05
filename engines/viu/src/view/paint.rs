@@ -64,11 +64,7 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
         } else {
             theme.dictionary().chrome.as_ref().and_then(|c| c.get(name))
         };
-        let source = source.map_or(fallback, |c| {
-            let c = design::SrgbColour::from_linear(c);
-            Color32::from_rgb((c.red * 255.0).round() as u8,
-                (c.green * 255.0).round() as u8, (c.blue * 255.0).round() as u8)
-        });
+        let source = source.map_or(fallback, linear);
         (0..=100).map(|i| source.lerp_to_gamma(foreground, i as f32 / 100.0))
             .find(|ink| [background, raised, hover, accent_soft].into_iter()
                 .all(|surface| contrast(surface, *ink) >= 4.5))
