@@ -351,6 +351,9 @@ impl WireTrait for TestHost {
             }
         }
     }
+    fn prepare_initial_placement(&mut self, window: &Window) {
+        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, None);
+    }
     fn session_restore_size(&self, _surface: &WlSurface) -> Option<Size<i32, Logical>> {
         None
     }
@@ -469,6 +472,8 @@ impl WireTrait for TestHost {
         Point::from((0.0, 0.0))
     }
     fn place_window(&mut self, window: Window, geometry: Rectangle<i32, Logical>) {
+        let geometry = window.user_data().get::<world::comp::expected::InitialArea>()
+            .and_then(|m| m.0.lock().unwrap().take()).unwrap_or(geometry);
         self.enqueue_lifecycle(WindowLifecycleEvent::InitialMap(window.clone()));
         self.to_place.push((window, geometry));
     }

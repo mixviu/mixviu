@@ -220,6 +220,7 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::Expect(spec) => Some(lp.inner.comp.expected.admit(spec.clone())),
         WindowOp::ExitFullscreen => Some(ControlReply::Body(serde_json::json!({
             "changed": world::window::interface::draw::fullscreen::fullscreen_unset_focused(lp)
         }))),

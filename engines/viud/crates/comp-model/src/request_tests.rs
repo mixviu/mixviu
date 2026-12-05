@@ -2079,3 +2079,12 @@ fn pointer_off_is_agent_only_and_has_a_closed_schema() {
         json!(["agent"])
     );
 }
+#[test]
+fn expected_placement_bounds() {
+    for body in [json!({"app_id":"firefox", "workspace":4,"placement":"maximized"}), json!({"pid":42,"placement":"tiled","slot":"left","ttl_ms":60000})] {
+        assert!(matches!(classify("comp.window.expect", &body, false), Ok(Request::Window(WindowOp::Expect(_)))));
+    }
+    for body in [json!({}), json!({"pid":0}), json!({"app_id":""}), json!({"pid":42,"ttl_ms":999}), json!({"pid":42,"ttl_ms":60001}), json!({"pid":42,"workspace":0}), json!({"pid":42,"placement":"tiled"}), json!({"pid":42,"placement":"maximized","slot":"left"}), json!({"pid":42,"typo":1})] {
+        assert!(classify("comp.window.expect", &body, false).is_err(), "{body}");
+    }
+}

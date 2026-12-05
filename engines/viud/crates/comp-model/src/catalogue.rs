@@ -94,6 +94,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.motion.run"
         | "comp.panel.hold"
         | "comp.panel.mode"
+        | "comp.window.expect"
         | "comp.window.place_as"
         | "comp.window.tile_key"
         | "comp.window.maximize"
@@ -175,6 +176,7 @@ pub const DIRECT_COMMANDS: &[&str] = &[
 /// workspace switch, count and rename).
 pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.display.blank",
+    "comp.window.expect",
     "comp.window.place_as",
     "comp.window.tile_key",
     "comp.window.maximize",

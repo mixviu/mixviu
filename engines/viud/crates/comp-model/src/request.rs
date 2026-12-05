@@ -60,6 +60,7 @@ pub enum StatsTarget {
 /// window is named; only `restore` may name none (most recently minimised).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WindowOp {
+    Expect(ExpectPlacement),
     /// Exit fullscreen on the primary keyboard focus (inputd recovery action).
     ExitFullscreen,
     /// Panel colour-pipeline state; never changes the desktop scene.
@@ -163,6 +164,17 @@ pub enum WindowOp {
         name: String,
         persist: bool,
     },
+}
+
+/// One-shot launch hint, consumed by a new toplevel before its first configure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpectPlacement {
+    pub pid: Option<u32>,
+    pub app_id: Option<String>,
+    pub workspace: Option<u32>,
+    pub placement: Option<PlacementKind>,
+    pub output: Option<String>,
+    pub ttl_ms: u64,
 }
 
 /// Where `comp.workspace.switch` / `send_to_workspace` aim: a 1-based
@@ -914,6 +926,25 @@ pub fn parse_window_command(
                 .and_then(Value::as_bool)
                 .ok_or_else(|| invalid_argument("on", "bool", "required: true|false"))?;
             Ok(WindowCommand::Op(WindowOp::DisplayBlank { on }))
+        }
+        "comp.window.expect" => {
+            let o = args_object(args, &empty, &["pid", "app_id", "workspace", "placement", "slot", "output", "ttl_ms"])?;
+            let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
+            let pid = o.get("pid").map(|v| v.as_u64().filter(|n| (1..=u32::MAX as u64).contains(n)).map(|n| n as u32).ok_or_else(|| bad("pid"))).transpose()?;
+            let app_id = o.get("app_id").map(|v| v.as_str().filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_owned).ok_or_else(|| bad("app_id"))).transpose()?;
+            if pid.is_none() && app_id.is_none() { return Err(bad("app_id")); }
+            let workspace = o.get("workspace").map(|v| v.as_u64().filter(|n| (1..=WORKSPACE_COUNT_MAX as u64).contains(n)).map(|n| n as u32).ok_or_else(|| bad("workspace"))).transpose()?;
+            let ttl_ms = o.get("ttl_ms").map_or(Some(15000), Value::as_u64).filter(|n| (1000..=60000).contains(n)).ok_or_else(|| bad("ttl_ms"))?;
+            let placement = if o.contains_key("placement") {
+                let mut p = json!({"id": 1, "generation": 1});
+                for key in ["placement", "slot", "output"] { if let Some(v) = o.get(key) { p[key] = v.clone(); } }
+                let WindowOp::PlaceAs { placement, .. } = parse_window_op("comp.window.place_as", &p)? else { unreachable!() };
+                Some(placement)
+            } else {
+                if o.contains_key("slot") { return Err(bad("slot")); }
+                None
+            };
+            Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement { pid, app_id, workspace, placement, output: output_arg(o)?, ttl_ms })))
         }
         "comp.window.place_as" => {
             let object = args_object(
