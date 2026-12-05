@@ -32,7 +32,32 @@ fn stroke_key() -> egui::Id {
 /// Make `stroke` the width [`stroke_of`] returns on `ctx` (done by
 /// [`crate::install`] from the theme).
 pub fn install(ctx: &egui::Context, stroke: f32) {
+    if stroke_of(ctx).to_bits() != stroke.to_bits() {
+        forget_uris(ctx, "toolkit.icon-uris");
+    }
     ctx.data_mut(|d| d.insert_temp(stroke_key(), stroke));
+}
+
+/// Track only icon URIs owned by this adapter, so style changes release all
+/// loader levels without evicting application artwork.
+pub fn track_uri(ctx: &egui::Context, owner: &'static str, uri: &str) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(egui::Id::unique(owner))
+            .insert(uri.to_owned());
+    });
+}
+
+pub fn forget_uris(ctx: &egui::Context, owner: &'static str) {
+    let uris = ctx.data_mut(|d| {
+        std::mem::take(
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(egui::Id::unique(
+                owner,
+            )),
+        )
+    });
+    for uri in uris {
+        ctx.forget_image(&uri);
+    }
 }
 
 /// The icon stroke width installed on `ctx`, else [`DEFAULT_STROKE`]: the
@@ -40,6 +65,12 @@ pub fn install(ctx: &egui::Context, stroke: f32) {
 pub fn stroke_of(ctx: &egui::Context) -> f32 {
     ctx.data(|d| d.get_temp(stroke_key()))
         .unwrap_or(DEFAULT_STROKE)
+}
+
+/// Procedural captions retain their authored baseline width, and follow the
+/// same session stroke as SVG icons. They paint each frame without a cache.
+pub fn caption_stroke(ctx: &egui::Context, baseline: f32) -> f32 {
+    baseline * (stroke_of(ctx) / DEFAULT_STROKE)
 }
 
 /// `icon`'s SVG source with its stroke at `stroke` and coloured `style.icon_mask`.
@@ -78,6 +109,7 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         mask.trim_start_matches('#')
     );
     let bytes = icons::render(icon, stroke, icons::Paint::Mask).into_bytes();
+    track_uri(ctx, "toolkit.icon-uris", &uri);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(uri),
         bytes: bytes.into(),
