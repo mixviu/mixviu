@@ -1900,7 +1900,11 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
             "Window no_focus_on_map flag"
         )
     },
-    descriptor!(&[L("windows"), S, L("attention")], Bool, "Waiting for operator attention"),
+    descriptor!(
+        &[L("windows"), S, L("attention")],
+        Bool,
+        "Waiting for operator attention"
+    ),
     // Writable (bottom|normal|above) and process-lifetime; the enum still lists
     // every band a read can report.
     DescribeEntry {
@@ -2917,7 +2921,7 @@ fn windows_list(snapshot: &CompSnapshot, args: &Value) -> (u8, Arc<str>) {
                         .is_some_and(|title| title.contains(needle))
                 })
                 && visible.is_none_or(|visible| row.visible == visible)
-                && workspace.is_none_or(|workspace| row.workspace == workspace)
+                && workspace.is_none_or(|workspace| row.all_workspaces || row.workspace == workspace)
         })
         .collect::<Vec<_>>();
     rows.sort_by_key(|row| row.id);

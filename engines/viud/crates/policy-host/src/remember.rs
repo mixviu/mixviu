@@ -102,7 +102,7 @@ pub fn capture_windows(
                 world::comp::Placement::Tiled { slot, .. } => ("tiled", Some(slot.name())),
             }
         };
-        rows.push(json!({"app_id":app_id,"band":record.band().name(),"all_workspaces":record.all_workspaces(),"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
+        rows.push(json!({"app_id":app_id,"band":comp.fullscreen.lifted(record.id()).unwrap_or(record.band()).name(),"all_workspaces":record.all_workspaces(),"title":record.title(),"workspace":record.workspace(),"placement":kind,"slot":slot,"float_geometry":geometry,"output":output}));
     }
     Value::Object(apps)
 }

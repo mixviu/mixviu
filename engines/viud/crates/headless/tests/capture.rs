@@ -6,8 +6,6 @@
 mod csd_corners;
 #[path = "support/fullscreen_security.rs"]
 mod fullscreen_security;
-#[path = "support/window_flags.rs"]
-mod window_flags;
 #[path = "support/osd.rs"]
 mod osd;
 #[path = "support/owned_bus.rs"]
@@ -19,6 +17,8 @@ mod panel_snapshot;
 mod pattern;
 #[path = "support/process.rs"]
 mod process;
+#[path = "support/window_flags.rs"]
+mod window_flags;
 #[path = "support/window_motion.rs"]
 mod window_motion;
 #[path = "support/window_motion_retention.rs"]

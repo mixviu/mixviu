@@ -501,6 +501,7 @@ impl<H: Clone + Eq + Hash> Registry<H> {
         let changed = record.focused != focused;
         record.focused = focused;
         if focused {
+            record.attention = false;
         }
         Ok(changed)
     }
