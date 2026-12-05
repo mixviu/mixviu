@@ -57,7 +57,7 @@ fn text_controls($s,$prefix,$title)
   $families=if $prefix=="email.reader" then [nil,"Inter","JetBrains Mono"] else [nil,"JetBrains Mono"] end
   return section($prefix,$title,[
     row($s,$prefix..".font.family","text-family","choice",{choices:choices($families,concat(["text-family-default"],slice($families,1))),description:if $prefix=="ced.editor" then $n.text_for("text-editor-mono") else "" end}),
-    row($s,if $prefix=="ced.editor" then "appearance.mono_size" else $prefix..".font.size" end,if $prefix=="ced.editor" then "terminal-size" else "text-size" end,"number",{slider:true,places:1,unit:"px",min:6,max:48}),
+    row($s,if $prefix=="ced.editor" then "appearance.mono_size" else $prefix..".font.size" end,if $prefix=="ced.editor" then "terminal-size" else "text-size" end,"number",{slider:true,places:if $prefix=="ced.editor" then 2 else 1 end,unit:"px",min:6,max:48}),
     row($s,$prefix..".padding","text-padding","choice",{choices:choices([1,2,4,8,16],[])}),
     row($s,$prefix..".light","text-light","toggle",{})])
 end

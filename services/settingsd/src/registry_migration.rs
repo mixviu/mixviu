@@ -933,7 +933,8 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("registry 6") && error.contains("registry 5"),
+            error.contains(&format!("registry {}", registry::REGISTRY_VERSION + 1))
+                && error.contains(&format!("registry {}", registry::REGISTRY_VERSION)),
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);
