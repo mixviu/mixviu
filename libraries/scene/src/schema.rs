@@ -471,7 +471,7 @@ pub fn describe(f: &str) -> Option<Vec<PortDescribe>> {
                     .and_then(|x| serde_json::from_str(x).ok())
                     .map(normalize_number),
                 min: p.min,
-                max: None,
+                max: matches!(p.name, "padding" | "padding_top" | "padding_right" | "padding_bottom" | "padding_left" | "padding_x" | "padding_y").then_some(1024.0),
             })
             .collect()
     })

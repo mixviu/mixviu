@@ -3759,6 +3759,11 @@ fn node_padding(node: &Node, side: &str) -> f32 {
 // Scene padding is a logical-pixel length, including fractional values. egui's
 // Frame margin is i8; keep the inset in f32 and let the frame paint its extent.
 fn padded_frame<R>(frame: egui::Frame, ui: &mut egui::Ui, node: &Node, contents: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let [left, right, top, bottom] = ["padding_left", "padding_right", "padding_top", "padding_bottom"].map(|side| node_padding(node, side));
+    // Preserve native frame layout and IDs for the existing integral range.
+    if [left, right, top, bottom].iter().all(|n| *n <= 127.0 && n.fract() == 0.0) {
+        return frame.inner_margin(egui::Margin {left:left as i8, right:right as i8, top:top as i8, bottom:bottom as i8}).show(ui, contents);
+    }
     frame.inner_margin(0).show(ui, |ui| {
         let outer = ui.available_rect_before_wrap();
         let start = outer.min + egui::vec2(node_padding(node, "padding_left"), node_padding(node, "padding_top"));
