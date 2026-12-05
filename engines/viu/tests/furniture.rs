@@ -149,8 +149,9 @@ async fn toast_rounded_corners_over_light_background() {
         .env_remove("DISPLAY").env_remove("NOTIFY_SOCKET").env_remove("MIX_VT")
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap(), log);
     ready(&client, "shell", "shell.ping").await;
-    let background = "---\nscene: 1\nname: light\ncitizen: test\nwindow: {\"kind\":\"edge\",\"edge\":\"top\",\"h\":720}\n---\n```mix\nroot: {widget: \"column\", fill: true, background: \"#f0f0f0\", children: []}\n```\n";
+    let background = "---\nscene: 1\nname: light\ncitizen: test\nwindow: {\"kind\":\"edge\",\"edge\":\"right\",\"w\":400}\n---\n```mix\nroot: {widget: \"column\", fill: true, background: \"#f0f0f0\", children: []}\n```\n";
     client.call("shell", "shell.scene.load", json!({"source":background,"output":"headless-0"})).await.unwrap();
+    client.call("shell","shell.panel.mode",json!({"edge":"right","output":"headless-0","mode":"pinned"})).await.unwrap();
     let dir = PathBuf::from(std::env::var("TOAST_CAPTURE_DIR").unwrap());
     fs::create_dir_all(&dir).unwrap();
     // Wait for the newly loaded client to present, bounded to this test.
