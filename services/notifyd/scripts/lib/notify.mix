@@ -7,7 +7,7 @@
 -- one (Mix maps are values), so the Bus surface owns the only copy.
 --
 -- State: {schema: 1, seq, records: [record, ...]} oldest first.
--- Record: {id, summary, body, app, source, actions: [{id, label}], thread,
+-- Record: {id, summary, body, app, source, actions: [{id, label, confirm?}], thread,
 --   request_id, urgency, presented, created_at, created_t, deadline_t, outcome}
 -- Outcome: nil while open, else {kind, action, at}; kind is one of
 --   action (a button; action is its id), dismissed (the human closed it
@@ -57,7 +57,12 @@ fn _actions($args)
     if $a.label == "" or len($a.label) > 32 then _usage("action label must be 1 to 32 characters") end
     if $seen[$a.id] != nil then _usage("duplicate action id " .. $a.id) end
     $seen[$a.id] = true
-    push($out, {id: $a.id, label: $a.label})
+    $action = {id: $a.id, label: $a.label}
+    if has_key($a, "confirm") then
+      if type($a.confirm) != "bool" then _usage("action confirm must be a bool") end
+      $action.confirm = $a.confirm
+    end
+    push($out, $action)
   end
   return $out
 end
@@ -284,6 +289,9 @@ fn restore($text)
       raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed outcome")
     end
     for each $a in $r.actions
+      if has_key($a, "confirm") and type($a.confirm) != "bool" then
+        raise("STATE_INVALID", "record has a malformed action confirm")
+      end
       if type($a) != "map" or type($a.id) != "string" or type($a.label) != "string" then
         raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed action")
       end

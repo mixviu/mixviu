@@ -278,7 +278,7 @@ fn luminance(c: LinearRgba) -> f64 {
 }
 
 /// A token colour as the sRGB the chrome draws with.
-fn srgba(c: LinearRgba) -> Srgba {
+pub(crate) fn srgba(c: LinearRgba) -> Srgba {
     let [r, g, b, a] = c.to_srgba8();
     Srgba::new(
         r as f32 / 255.0,

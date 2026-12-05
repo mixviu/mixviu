@@ -28,8 +28,8 @@ The panel's buttons are icon-only; names and details are in their tooltips
 (`lib/models.mix`). The furniture host preserves window thumbnail metadata
 only when viud advertises `capture_window_max` in `comp.info` (reported as
 `window_previews` in shell queries). `comp.capture.frame` supplies bounded
-images of current mapped, visible windows; minimised and hidden-workspace
-windows are refused. While a task tooltip is shown, viu requests serial captures
+images of current mapped windows, including minimised and other-workspace
+windows (from their last frame); windows hidden by visual policy are refused. While a task tooltip is shown, viu requests serial captures
 at the advertised interval and draws the resulting texture in the card.
 
 `settings/` is Settings/Appearance. It authors the scene `quoin-settings` on
