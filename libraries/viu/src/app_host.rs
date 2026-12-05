@@ -2778,26 +2778,35 @@ impl ProviderWindow {
         raw.events.append(&mut self.host.input.now);
         raw.dropped_files.append(&mut self.host.input.dropped);
         if !raw.dropped_files.is_empty() {
-            let paths: Vec<_> = raw.dropped_files.iter().map(|f| f.path().to_string_lossy().into_owned()).collect();
-            self.host.dispatch("viu.files.dropped".into(),json!({"paths":paths}),BTreeMap::new(),None);
+            let paths: Vec<_> = raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_string_lossy().into_owned())
+                .collect();
+            self.host.dispatch(
+                "viu.files.dropped".into(),
+                json!({"paths":paths}),
+                BTreeMap::new(),
+                None,
+            );
         }
     }
     pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
         let ctx = ui.ctx().clone();
         self.host.pump(&ctx);
-        if snapshot["state"]["values"].is_object() && self.session != *snapshot {
-            if let Ok(common) = crate::appearance::install_session(
+        if snapshot["state"]["values"].is_object() && self.session != *snapshot
+            && let Ok(common) = crate::appearance::install_session(
                 &ctx,
                 snapshot,
                 &self.host.app,
                 &self.host.file_theme,
                 &self.host.last_ui,
-            ) {
+            )
+        {
                 self.host.last_ui = common;
                 self.host.session_window = Some(snapshot["state"]["values"].clone());
                 self.host.session_appearance = Some(snapshot["appearance"].clone());
                 self.session = snapshot.clone();
-            }
         }
         while let Some(request) = self.requests.pop_front() {
             self.host.request(request, &ctx);

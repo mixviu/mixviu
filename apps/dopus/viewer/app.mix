@@ -34,7 +34,7 @@ fn open_viewer($path)
 end
 fn execute_viewer($id,$params)
   global $state
-  if $id=="open" then open_viewer($params.path)
+  if $id=="open" then $state.explicit_paths=nil;open_viewer($params.path)
   elif contains(["next","prev","first","last"],$id) then
     $path=$core.destination($state,$id)
     if $path!=nil then open_viewer($path) end
@@ -61,6 +61,7 @@ if $app_args[0]!=nil then
   catch $message $state.busy=false;$state.message=$message;publish_viewer() end
 end
 on viewer.close
+  if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
   $state.quitting=true;publish_viewer();reply(0,"{}")
 end
 on viewer.execute
@@ -73,7 +74,7 @@ on viewer.state
   reply(0,json_encode($state))
 end
 on app.describe
-  reply(0,json_encode({app:"viewer",schema:"viewer.v1",commands:["viewer.open","viewer.actions","viewer.execute","viewer.state"]}))
+  reply(0,json_encode({app:"viewer",schema:"viewer.v1",commands:["viewer.close","viewer.actions","viewer.execute","viewer.state"]}))
 end
 on viu.job.completed
   $a=$event.args
@@ -99,7 +100,7 @@ on viu.frame.intent
   $out=execute_viewer($event.args.value.command,{})
 end
 on viu.files.dropped
-  if $event.args.paths[0]!=nil then open_viewer($event.args.paths[0]);publish_viewer() end
+  if $event.args.paths[0]!=nil then $state.explicit_paths=nil;open_viewer($event.args.paths[0]);publish_viewer() end
 end
 on viu.key
   $a=$event.args

@@ -44,7 +44,12 @@ async fn call(c: &NodedClient, command: &str, args: Value) -> (u8, Value) {
     (rc, serde_json::from_str(&body).unwrap_or(json!(body)))
 }
 async fn capture(c: &NodedClient, viewport: &str, name: &str) -> image::RgbaImage {
-    let (rc, body) = call(c, "files.view.capture", json!({"name":name,"viewport":viewport})).await;
+    let (rc, body) = call(
+        c,
+        "files.view.capture",
+        json!({"name":name,"viewport":viewport}),
+    )
+    .await;
     assert_eq!(rc, 0, "capture: {body}");
     image::open(body["path"].as_str().unwrap())
         .unwrap()
@@ -164,83 +169,196 @@ fn dopus_provider_png_gif_and_thin_launcher() {
     .unwrap();
     let gif = root.path().join("animated.gif");
     let mut encoder = image::codecs::gif::GifEncoder::new(std::fs::File::create(&gif).unwrap());
-    encoder.set_repeat(image::codecs::gif::Repeat::Infinite).unwrap();
+    encoder
+        .set_repeat(image::codecs::gif::Repeat::Infinite)
+        .unwrap();
     for colour in [colours[0], colours[1]] {
-        encoder.encode_frame(image::Frame::from_parts(image::RgbaImage::from_pixel(64,64,image::Rgba(colour)),0,0,image::Delay::from_numer_denom_ms(100,1))).unwrap();
+        encoder
+            .encode_frame(image::Frame::from_parts(
+                image::RgbaImage::from_pixel(64, 64, image::Rgba(colour)),
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(100, 1),
+            ))
+            .unwrap();
     }
     drop(encoder);
     let mut provider = command("viu");
-    provider.arg("run").arg(workspace.join("apps/dopus")).arg("--choose-service").arg("--noded-url").arg(&broker.url);
+    provider
+        .arg("run")
+        .arg(workspace.join("apps/dopus"))
+        .arg("--choose-service")
+        .arg("--noded-url")
+        .arg(&broker.url);
     let mut provider = spawn(provider);
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(async {
-        let UnixConnectOutcome::VerifiedUnix(caller) = NodedClient::connect_unix("",&broker.url,&broker.options(),None).await.unwrap() else { panic!("verified ingress required") };
+        let UnixConnectOutcome::VerifiedUnix(caller) =
+            NodedClient::connect_unix("", &broker.url, &broker.options(), None)
+                .await
+                .unwrap()
+        else {
+            panic!("verified ingress required")
+        };
         let c = caller.client();
         let start = Instant::now();
         loop {
-            if let Ok((0,_,_))=c.call_with_headers_raw_within("files","files.choose.list",&Default::default(),"{}",Duration::from_secs(1)).await {break;}
-            assert!(start.elapsed()<Duration::from_secs(30),"{}",std::fs::read_to_string(&log_path).unwrap());
+            if let Ok((0, _, _)) = c
+                .call_with_headers_raw_within(
+                    "files",
+                    "files.choose.list",
+                    &Default::default(),
+                    "{}",
+                    Duration::from_secs(1),
+                )
+                .await
+            {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "{}",
+                std::fs::read_to_string(&log_path).unwrap()
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
-        for (scenario, path) in [("png",png.clone()),("gif",gif.clone()),("missing",root.path().join("absent.png"))] {
-            let mut launch=command("mix");
-            launch.arg(workspace.join("apps/viewer/viewer.mix")).arg(path).stdout(Stdio::piped()).stderr(Stdio::piped());
-            let output=launch.output().unwrap();
-            assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-            let opened:Value=serde_json::from_slice(&output.stdout).unwrap();
-            let viewport=opened["viewport"].as_str().unwrap();
-            let start=Instant::now();
-            let state=loop {
-                let (rc,state)=call(c,"files.view.state",json!({"viewport":viewport})).await;
-                assert_eq!(rc,0,"{state}");
-                if state["ready"]==true && state["busy"]==false {break state;}
-                assert!(start.elapsed()<Duration::from_secs(30),"{scenario}: {state} {}",std::fs::read_to_string(&log_path).unwrap());
+        for (scenario, path) in [
+            ("png", png.clone()),
+            ("gif", gif.clone()),
+            ("missing", root.path().join("absent.png")),
+        ] {
+            let mut launch = command("mix");
+            launch
+                .arg(workspace.join("apps/viewer/viewer.mix"))
+                .arg(path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let output = launch.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let opened: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let viewport = opened["viewport"].as_str().unwrap();
+            let start = Instant::now();
+            let state = loop {
+                let (rc, state) = call(c, "files.view.state", json!({"viewport":viewport})).await;
+                assert_eq!(rc, 0, "{state}");
+                if state["ready"] == true && state["busy"] == false {
+                    break state;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "{scenario}: {state} {}",
+                    std::fs::read_to_string(&log_path).unwrap()
+                );
                 tokio::time::sleep(Duration::from_millis(30)).await;
             };
-            if scenario=="missing" {
+            if scenario == "missing" {
                 assert!(state["image"].is_null());
                 assert!(!state["message"].as_str().unwrap().is_empty());
-                themed(&capture(c,viewport,"missing.png").await);
-            } else if scenario=="png" {
-                assert_eq!(state["image"]["original_size"],json!([64,64]));
-                let image=capture(c,viewport,"png.png").await;
+                themed(&capture(c, viewport, "missing.png").await);
+            } else if scenario == "png" {
+                assert_eq!(state["image"]["original_size"], json!([64, 64]));
+                let image = capture(c, viewport, "png.png").await;
                 for colour in colours {
-                    assert!(image.pixels().filter(|p|p.0.iter().zip(colour).all(|(a,b)|a.abs_diff(b)<5)).count()>1000,"PNG quadrant missing from provider GPU readback");
+                    assert!(
+                        image
+                            .pixels()
+                            .filter(|p| p.0.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 5))
+                            .count()
+                            > 1000,
+                        "PNG quadrant missing from provider GPU readback"
+                    );
                 }
-                assert_eq!(call(c,"files.view.execute",json!({"viewport":viewport,"id":"fullscreen"})).await.0,0);
-                let (_,state)=call(c,"files.view.state",json!({"viewport":viewport})).await;
-                assert_eq!(state["fullscreen"],true);
+                assert_eq!(
+                    call(
+                        c,
+                        "files.view.execute",
+                        json!({"viewport":viewport,"id":"fullscreen"})
+                    )
+                    .await
+                    .0,
+                    0
+                );
+                let (_, state) = call(c, "files.view.state", json!({"viewport":viewport})).await;
+                assert_eq!(state["fullscreen"], true);
             } else {
-                assert_eq!(state["image"]["frames"],2);
-                let mut seen=[false,false];let start=Instant::now();let mut i=0;
-                while !seen.iter().all(|v|*v) {
-                    let image=capture(c,viewport,&format!("gif-{i}.png")).await;i+=1;
-                    for (n,colour) in [colours[0],colours[1]].iter().enumerate() {
-                        if image.pixels().filter(|p|p.0.iter().zip(colour).all(|(a,b)|a.abs_diff(*b)<5)).count()>1000 {seen[n]=true;}
+                assert_eq!(state["image"]["frames"], 2);
+                let mut seen = [false, false];
+                let start = Instant::now();
+                let mut i = 0;
+                while !seen.iter().all(|v| *v) {
+                    let image = capture(c, viewport, &format!("gif-{i}.png")).await;
+                    i += 1;
+                    for (n, colour) in [colours[0], colours[1]].iter().enumerate() {
+                        if image
+                            .pixels()
+                            .filter(|p| p.0.iter().zip(colour).all(|(a, b)| a.abs_diff(*b) < 5))
+                            .count()
+                            > 1000
+                        {
+                            seen[n] = true;
+                        }
                     }
-                    assert!(start.elapsed()<Duration::from_secs(8),"GIF never painted both timed frames");
+                    assert!(
+                        start.elapsed() < Duration::from_secs(8),
+                        "GIF never painted both timed frames"
+                    );
                     tokio::time::sleep(Duration::from_millis(40)).await;
                 }
             }
-            assert_eq!(call(c,"files.view.close",json!({"viewport":viewport})).await.0,0);
-            let start=Instant::now();
+            assert_eq!(
+                call(c, "files.view.close", json!({"viewport":viewport}))
+                    .await
+                    .0,
+                0
+            );
+            let start = Instant::now();
             loop {
-                if call(c,"files.view.state",json!({"viewport":viewport})).await.0!=0 {break;}
-                assert!(start.elapsed()<Duration::from_secs(10),"provider window did not close");
+                if call(c, "files.view.state", json!({"viewport":viewport}))
+                    .await
+                    .0
+                    != 0
+                {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "provider window did not close"
+                );
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
         }
-        assert_eq!(call(c,"files.quit",json!({})).await.0,0);
-        let start=Instant::now();
+        assert_eq!(call(c, "files.quit", json!({})).await.0, 0);
+        let start = Instant::now();
         loop {
-            if let Some(status)=provider.0.try_wait().unwrap(){assert!(status.success());break;}
-            assert!(start.elapsed()<Duration::from_secs(10),"provider did not close");
+            if let Some(status) = provider.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "provider did not close"
+            );
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         caller.client().close().await;
     });
     let mut unavailable = command("mix");
-    let output = unavailable.arg(workspace.join("apps/viewer/viewer.mix")).arg(&png).stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
+    let output = unavailable
+        .arg(workspace.join("apps/viewer/viewer.mix"))
+        .arg(&png)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Dopus image provider is unavailable"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Dopus image provider is unavailable")
+    );
 }

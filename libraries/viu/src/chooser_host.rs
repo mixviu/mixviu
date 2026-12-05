@@ -556,7 +556,7 @@ impl Shell {
                 }
             }
             "HELP" | "app.describe" => {
-                let _=request.reply.send((0,json!({"commands":commands(),"contract":"files.choose","topic":self.topic,"view":"shared Viu widgets / Mix behaviour"})));
+                let _=request.reply.send((0,json!({"commands":commands(),"contract":"files.choose / files.view","topic":self.topic,"view":"shared Viu widgets / Mix behaviour"})));
             }
             "files.quit" => {
                 for (id, window) in &self.viewers {
@@ -987,10 +987,12 @@ pub fn run(
                         bus::CommandDescriptor::new(
                             &name,
                             &[],
-                            "Native files.choose contract / shared Viu chooser",
+                            "Native files chooser and image provider / shared Viu widgets",
                             name.ends_with("result")
                                 || name.ends_with("list")
-                                || name.ends_with("tree"),
+                                || name.ends_with("tree")
+                                || name.ends_with("state")
+                                || name.ends_with("actions"),
                         )
                     })
                     .collect(),
