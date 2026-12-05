@@ -4246,10 +4246,11 @@ mod round7_tests {
         for family in ["row", "column"] {
             for padding in [138.0, 138.5, 1024.0] {
                 let source = format!(
-                    "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{{root:{{widget:\"{family}\",padding_top:{padding},padding_left:{padding},children:[\"child\"]}},child:{{widget:\"spacer\",size:10}}}}\n```\n"
+                    "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{{root:{{widget:\"{family}\",padding_top:{padding},padding_left:{padding},children:[\"child\"]}},child:{{widget:\"drawing\",w:10,h:10,primitives:[]}}}}\n```\n"
                 );
                 let mut view = SceneView::new(&source).unwrap();
                 let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(2.0);
                 for _ in 0..3 {
                     ctx.run_ui(
                         egui::RawInput {
