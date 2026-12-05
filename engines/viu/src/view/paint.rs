@@ -35,6 +35,16 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
+    // Settings scheme previews resolve the named scheme in the current mode.
+    if let Some(name) = role.strip_prefix("panel.accent.") {
+        let scheme = design::Scheme::ALL.into_iter().find(|s| s.name() == name)?;
+        let preview = toolkit::Theme::for_context(design::DesignContext {
+            scheme,
+            mode: theme.mode(),
+            ..Default::default()
+        });
+        return Some(colour(crate::appearance::page(&preview, false).primary.surface));
+    }
     // The same surface app pages use (`page(theme, false)`: base is the
     // secondary pair), so every piece of furniture and every app agree:
     // dark grey in dark mode, light grey (never white) in light mode.
@@ -975,10 +985,14 @@ mod panel_mode_tests {
                     mode,
                     ..Default::default()
                 });
+                for preview in design::Scheme::ALL {
+                    let role = format!("panel.accent.{}", preview.name());
+                    assert!(scene_colour(&theme, &role).is_some(), "{role}");
+                }
                 for source in FURNITURE.iter().copied().chain([include_str!(
                     "../../../../share/scenes/lib/models.mix"
                 )]) {
-                    for role in source.split(['"', '\'']).filter(|s| s.starts_with("panel.")) {
+                    for role in source.split(['"', '\'']).filter(|s| s.starts_with("panel.") && *s != "panel.accent.") {
                         assert!(scene_colour(&theme, role).is_some(), "{scheme:?} {mode:?} {role}");
                     }
                 }
