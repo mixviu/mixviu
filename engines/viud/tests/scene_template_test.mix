@@ -420,7 +420,7 @@ if $record then write_file($fixtures .. "/panel-cases.json", json_encode($panel_
 -- renders an empty, clockless panel until the behaviour's first model.
 $default = resolve_template($panel_source, json_parse(header($panel_source, "model")), $tmp)
 $empty = visible("root", $default.nodes, $default.values, "", nil)
-check(length($empty.children) == 8 and length($empty.children[2].children) == 0 and length($empty.children[4].children) == 0, "default model: no pager/task instances and no tray")
+check(length($empty.children) == 6 and length($empty.children[1].children) == 0 and length($empty.children[2].children) == 0, "default model: no pager/task instances and no tray")
 check(deep_eq(sort(keys(json_parse(header($panel_source, "model")))), sort(keys($panel_models["panel-busy"]))), "default model declares every published key")
 
 -- Caps, fallbacks and stable IDs.
