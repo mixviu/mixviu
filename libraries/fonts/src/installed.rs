@@ -339,14 +339,19 @@ fn matching_face<'a>(db: &'a fontdb::Database, role: &Role) -> Option<&'a fontdb
     // fontdb's attribute matcher uses exact family spelling. CSS family names
     // are caseless; recover the catalogue spelling before delegating attributes.
     let wanted = role.family.as_deref()?.to_lowercase();
-    let name = db.faces().flat_map(|f| &f.families)
-        .find(|(name, _)| name.to_lowercase() == wanted)?.0.as_str();
+    let name = db
+        .faces()
+        .flat_map(|f| &f.families)
+        .find(|(name, _)| name.to_lowercase() == wanted)?
+        .0
+        .as_str();
     db.query(&fontdb::Query {
         families: &[fontdb::Family::Name(name)],
         weight: role.weight,
         style: role.style,
         stretch: role.stretch,
-    }).and_then(|id| db.face(id))
+    })
+    .and_then(|id| db.face(id))
 }
 
 #[cfg(test)]
@@ -472,13 +477,17 @@ mod tests {
             (300, Style::Normal, Stretch::Normal, 0),
         ] {
             assert_eq!(
-                matching_face(&db, &Role {
-                    family: Some("inter".into()),
-                    weight: Weight(weight),
-                    style,
-                    stretch,
-                    monospace: false,
-                }).map(|f| f.id),
+                matching_face(
+                    &db,
+                    &Role {
+                        family: Some("inter".into()),
+                        weight: Weight(weight),
+                        style,
+                        stretch,
+                        monospace: false,
+                    }
+                )
+                .map(|f| f.id),
                 Some(ids[expected])
             );
         }

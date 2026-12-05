@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Shared embedded faces and opt-in asynchronous installed-family discovery.
 
+#[cfg(feature = "discovery")]
 pub mod installed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
