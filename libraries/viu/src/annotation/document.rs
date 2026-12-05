@@ -374,14 +374,21 @@ impl Document {
     pub fn add(&mut self, shape: Shape) -> Result<u64, String> {
         shape.validate()?;
         let shape = if shape.kind == Kind::Text {
-            let face = super::paint::Face::new(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))?;
+            let face =
+                super::paint::Face::new(include_bytes!("../../assets/fonts/Inter-Regular.ttf"))?;
             let fitted = super::paint::fit_text(shape, &face)?;
             let (left, top, right, bottom) = fitted.bounds();
-            if left < 0.0 || top < 0.0 || right > self.original.width() as f32 || bottom > self.original.height() as f32 {
+            if left < 0.0
+                || top < 0.0
+                || right > self.original.width() as f32
+                || bottom > self.original.height() as f32
+            {
                 return Err("fitted text box exceeds image bounds; move or resize it".into());
             }
             fitted
-        } else { shape };
+        } else {
+            shape
+        };
         if self.history.current().objects.len() >= MAX_OBJECTS {
             return Err("annotation limit reached".into());
         }

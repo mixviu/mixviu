@@ -56,7 +56,8 @@ impl Documents {
                     serde_json::from_value(args["shape"].clone()).map_err(|e| e.to_string())?;
                 let id = doc.add(shape)?;
                 result["id"] = json!(id);
-                result["fitted_box"] = json!(doc.object(id).ok_or("missing annotation")?.shape.points);
+                result["fitted_box"] =
+                    json!(doc.object(id).ok_or("missing annotation")?.shape.points);
             }
             "move" => doc.move_object(
                 number(args, "id")?,
