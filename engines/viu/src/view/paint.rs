@@ -35,7 +35,10 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
-    let palette = crate::appearance::page(theme, true);
+    // The same surface app pages use (`page(theme, false)`: base is the
+    // secondary pair), so every piece of furniture and every app agree:
+    // dark grey in dark mode, light grey (never white) in light mode.
+    let palette = crate::appearance::page(theme, false);
     let background = colour(palette.base.surface);
     // The accent, not the secondary surface: on a dark scheme secondary is a
     // near-black grey that hides the current workspace and active task.
@@ -897,7 +900,11 @@ mod panel_mode_tests {
                         contrast(bg, Color32::BLACK) > contrast(bg, Color32::WHITE),
                         "light panel {scheme:?}"
                     );
+                    assert_ne!(bg, Color32::WHITE, "light panel is not white {scheme:?}");
                 }
+                // One surface for furniture and app pages.
+                let page = crate::appearance::page(&theme, false);
+                assert_eq!(bg, colour(page.base.surface), "panel = page {scheme:?} {mode:?}");
                 for node in doc.nodes.values() {
                     if let Some(role) = node.ports.get("color").and_then(|v| v.as_str()) {
                         assert!(
