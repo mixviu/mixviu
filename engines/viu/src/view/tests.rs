@@ -379,7 +379,7 @@ fn toast_content_has_exact_bottom_padding_and_square_close() {
             InteractionState::Hovered,
             InteractionState::Pressed,
         ] {
-            let pair = look
+            let pair = &look
                 .theme
                 .design()
                 .tables()
