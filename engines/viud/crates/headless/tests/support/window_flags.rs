@@ -11,10 +11,14 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
         return;
     }
     let bus = Bus::start("window-flags");
-    let mut process = process::spawn(1, None, "window-flags", Some(&bus.url));
+    let mut process = process::spawn_transitions("window-flags", &bus.url);
     let mut panel = Pattern::named(connect(&mut process), "flags-panel", false);
     panel.wait_callback(0);
-    let _layer = panel.layer("viu-panel-bottom", wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer::Top, 0xff213243);
+    let _layer = panel.layer(
+        "viu-panel-bottom",
+        wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer::Top,
+        0xff213243,
+    );
     let mut first = Pattern::named(connect(&mut process), "flags-first", false);
     first.wait_callback(0);
     bus.ready();
@@ -84,10 +88,18 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     assert_eq!(refusal["error"], "already_mapped");
     let rows = bus.call("comp.windows.list", json!({}));
     for candidate in rows["windows"].as_array().unwrap() {
-        if candidate["id"] != first_row["id"] { set(&bus, candidate, "skip_tasks", json!(true)); }
+        if candidate["id"] != first_row["id"] {
+            set(&bus, candidate, "skip_tasks", json!(true));
+        }
     }
-    bus.call("comp.input.key", json!({"seat":"human", "key":"Tab", "modifiers":["alt"]}));
-    assert_eq!(bus.window_for("flags-first", &mut [&mut first])["focused"], true);
+    bus.call(
+        "comp.input.key",
+        json!({"seat":"human", "key":"Tab", "modifiers":["alt"]}),
+    );
+    assert_eq!(
+        bus.window_for("flags-first", &mut [&mut first])["focused"],
+        true
+    );
     // Every writable post-map flag is reported by the same list path.
     for (flag, value) in [
         ("band", json!("above")),
@@ -119,8 +131,14 @@ fn pre_map_flags_preserve_keyboard_and_keep_above_across_workspaces() {
     assert_eq!(row["visible"], true);
     assert_eq!(row["maximized"], true);
     let before = above.state.pointer_buttons;
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":300,"y":200}));
-    bus.call("comp.input.pointer.button", json!({"seat":"human","button":"left","action":"click"}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":300,"y":200}),
+    );
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"click"}),
+    );
     pump_patterns(&mut [&mut first, &mut above]);
     assert_eq!(above.state.pointer_buttons, before + 2);
     bus.call("comp.window.focus", target(&row));
