@@ -110,14 +110,18 @@ mod tests {
                 });
                 let ctx = egui::Context::default();
                 crate::appearance::install_theme(&ctx, &theme).unwrap();
-                let terminal = super::super::model::Terminal::from_test_vt(12, 3, b"text");
+                let mut bytes = b"text".to_vec();
+                for slot in 0..16 {
+                    bytes.extend_from_slice(format!("\x1b[0;38;5;{slot}mX").as_bytes());
+                }
+                let terminal = super::super::model::Terminal::from_test_vt(24, 3, &bytes);
                 let mut widget = Widget::new("term", "terminal", "Term", json!("vt-1"));
                 for light in [false, true] {
                     widget.properties = json!({"light":light});
                     ctx.run_ui(Default::default(), |ui| {
                         let body = crate::editor::native_palette(ui, &widget);
                         let rgb = |c: Color32| [c.r(), c.g(), c.b()];
-                        terminal.set_default_colours(rgb(body.text), rgb(body.background));
+                        terminal.set_text_palette(&body);
                         let grid = terminal.grid_snapshot();
                         let expected = editor::Palette::from_theme(if light {
                             toolkit::content::light_theme()
@@ -125,6 +129,10 @@ mod tests {
                             &theme
                         });
                         assert_eq!(grid.screen.cells[0].bg, rgb(expected.background));
+                        assert_eq!(grid.screen.cursor_colour, rgb(expected.text));
+                        for slot in 0..16 {
+                            assert_eq!(grid.screen.cells[4 + slot].fg, expected.ansi[slot]);
+                        }
                         assert!(editor::palette::contrast(body.text, body.background) >= 4.5);
                         assert_ne!(body.background, Color32::WHITE);
                         assert_ne!(body.selection, body.background);

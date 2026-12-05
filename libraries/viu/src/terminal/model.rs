@@ -1181,7 +1181,11 @@ impl Terminal {
     pub(crate) fn set_text_palette(&self, body: &editor::Palette) {
         self.set_theme_colours(
             [body.text.r(), body.text.g(), body.text.b()],
-            [body.background.r(), body.background.g(), body.background.b()],
+            [
+                body.background.r(),
+                body.background.g(),
+                body.background.b(),
+            ],
             Some(body.ansi),
         );
     }
@@ -1449,7 +1453,9 @@ impl Terminal {
                     };
                     if defaults.is_none_or(|(_, _, ansi)| ansi.is_none())
                         && legacy_ansi.is_some_and(|i| i < 16 && term.colors()[i].is_none())
-                        && !style.flags.intersects(StyleFlags::HIDDEN | StyleFlags::INVERSE)
+                        && !style
+                            .flags
+                            .intersects(StyleFlags::HIDDEN | StyleFlags::INVERSE)
                     {
                         fg = ensure_contrast(fg, bg, MIN_TEXT_CONTRAST);
                     }
@@ -2292,9 +2298,8 @@ mod tests {
                     let [r, g, b, _] = c.to_srgba8();
                     [r, g, b]
                 };
-                let (_, surface, ink) = design::surface::shared(
-                    &result.candidate.dictionary().colours, mode,
-                );
+                let (_, surface, ink) =
+                    design::surface::shared(&result.candidate.dictionary().colours, mode);
                 let surface = design::SrgbColour::from_linear(surface);
                 let hues = design::roles::text_hues(surface);
                 let ink = design::SrgbColour::from_linear(ink);
@@ -2304,11 +2309,8 @@ mod tests {
                     defaults.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
                 }
                 let unset = Terminal::from_test_vt(40, 2, defaults.as_bytes());
-                *unset.default_colours.lock().unwrap() = Some((
-                    rgb(ink),
-                    rgb(surface),
-                    Some(slots),
-                ));
+                *unset.default_colours.lock().unwrap() =
+                    Some((rgb(ink), rgb(surface), Some(slots)));
                 let resolved = unset.screen(false);
                 for i in 0..16 {
                     assert_eq!(resolved.cells[i * 2].fg, slots[i]);
@@ -2325,11 +2327,8 @@ mod tests {
                 }
                 let terminal = Terminal::from_test_vt(512, 2, bytes.as_bytes());
                 let baseline = terminal.screen(false);
-                *terminal.default_colours.lock().unwrap() = Some((
-                    rgb(ink),
-                    rgb(surface),
-                    Some(slots),
-                ));
+                *terminal.default_colours.lock().unwrap() =
+                    Some((rgb(ink), rgb(surface), Some(slots)));
                 let themed = terminal.screen(false);
                 assert_eq!(themed.cursor_colour, rgb(ink));
                 assert_eq!(themed.cells[0].fg, [18, 52, 86]);

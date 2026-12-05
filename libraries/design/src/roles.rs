@@ -144,9 +144,8 @@ mod tests {
                 ) else {
                     panic!("compile")
                 };
-                let (_, bg, _) = crate::surface::shared(
-                    &result.candidate.dictionary().colours, mode,
-                );
+                let (_, bg, _) =
+                    crate::surface::shared(&result.candidate.dictionary().colours, mode);
                 let bg = SrgbColour::from_linear(bg);
                 let hues = text_hues(bg);
                 let ansi = hues.ansi(bg);
