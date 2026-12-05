@@ -33,7 +33,11 @@ pub struct Policy {
 impl Policy {
     pub fn families(&self, script: Script) -> &'static [&'static str] {
         match script {
-            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo => {
+            Script::Han
+            | Script::Hiragana
+            | Script::Katakana
+            | Script::Hangul
+            | Script::Bopomofo => {
                 let lang = self.language.replace('_', "-").to_ascii_lowercase();
                 if lang == "ja" || lang.starts_with("ja-") {
                     &["Noto Sans CJK JP"]
@@ -153,8 +157,18 @@ pub fn discover(
 ) -> mpsc::Receiver<Catalogue> {
     policy.language = policy.language.replace('_', "-").to_ascii_lowercase();
     let parts: Vec<_> = policy.language.split('-').collect();
-    if !policy.language.is_empty() && !(parts[0].len() >= 2 && parts[0].len() <= 8 && parts[0].bytes().all(|c| c.is_ascii_alphabetic()) && parts.iter().skip(1).all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|c| c.is_ascii_alphanumeric()))) {
-        eprintln!("font lab: invalid text language {:?}; using SC fallback", policy.language);
+    if !policy.language.is_empty()
+        && !(parts[0].len() >= 2
+            && parts[0].len() <= 8
+            && parts[0].bytes().all(|c| c.is_ascii_alphabetic())
+            && parts.iter().skip(1).all(|p| {
+                !p.is_empty() && p.len() <= 8 && p.bytes().all(|c| c.is_ascii_alphanumeric())
+            }))
+    {
+        eprintln!(
+            "font lab: invalid text language {:?}; using SC fallback",
+            policy.language
+        );
         policy.language.clear();
     }
     let (tx, rx) = mpsc::sync_channel(1);
@@ -288,18 +302,36 @@ fn covers(data: &FontData, cluster: &str) -> bool {
     let Ok(face) = ttf_parser::Face::parse(data.bytes(), data.index) else {
         return false;
     };
-    cluster.chars().next().is_some_and(|c| face.glyph_index(c).is_some())
+    cluster
+        .chars()
+        .next()
+        .is_some_and(|c| face.glyph_index(c).is_some())
 }
 pub struct Provider(pub Arc<Catalogue>);
 impl FontProvider for Provider {
     fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
-        let primary = if *family == FontFamily::Monospace { &self.0.policy.mono } else { &self.0.policy.primary };
+        let primary = if *family == FontFamily::Monospace {
+            &self.0.policy.mono
+        } else {
+            &self.0.policy.primary
+        };
         let mut chain = vec![primary.as_str()];
         if self.0.policy.eager {
-            if let Some(han) = self.0.han() { chain.push(&han.family); }
+            if let Some(han) = self.0.han() {
+                chain.push(&han.family);
+            }
         }
-        chain.into_iter().filter_map(|name| self.0.faces.iter().find(|f| f.family == name))
-            .map(|f| FontInsert::new(&format!("lab:{}:{}", self.0.generation, f.family), f.data.clone(), vec![])).collect()
+        chain
+            .into_iter()
+            .filter_map(|name| self.0.faces.iter().find(|f| f.family == name))
+            .map(|f| {
+                FontInsert::new(
+                    &format!("lab:{}:{}", self.0.generation, f.family),
+                    f.data.clone(),
+                    vec![],
+                )
+            })
+            .collect()
     }
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
         let mut script = request
@@ -308,7 +340,11 @@ impl FontProvider for Provider {
             .map(|c| c.script())
             .find(|s| !matches!(s, Script::Common | Script::Inherited))
             .unwrap_or(Script::Common);
-        if request.cluster.chars().next().is_some_and(|c| matches!(c as u32, 0x3000..=0x303f | 0xff01..=0xff60 | 0xffe0..=0xffe6)) { script = Script::Han; }
+        if request.cluster.chars().next().is_some_and(
+            |c| matches!(c as u32, 0x3000..=0x303f | 0xff01..=0xff60 | 0xffe0..=0xffe6),
+        ) {
+            script = Script::Han;
+        }
         for family in self.0.policy.families(script) {
             if let Some(face) = self
                 .0
@@ -318,7 +354,10 @@ impl FontProvider for Provider {
             {
                 // A single locale Han face per generation: HK may fall back to TC,
                 // but never admit both, even if a later request misses HK.
-                if covers(&face.data, "一") && self.0.han().is_some_and(|h| h.family != face.family) { continue; }
+                if covers(&face.data, "一") && self.0.han().is_some_and(|h| h.family != face.family)
+                {
+                    continue;
+                }
                 return Some(FontInsert::new(
                     &format!("lab:{}:{}", self.0.generation, face.family),
                     face.data.clone(),
@@ -331,7 +370,10 @@ impl FontProvider for Provider {
 }
 impl Catalogue {
     pub fn han(&self) -> Option<&LoadedFace> {
-        self.policy.families(Script::Han).iter().find_map(|name| self.faces.iter().find(|f| f.family == *name))
+        self.policy
+            .families(Script::Han)
+            .iter()
+            .find_map(|name| self.faces.iter().find(|f| f.family == *name))
     }
     /// Restricted DB prevents cosmic's catch-all fallback escaping the face cap.
     /// Construct off the render thread. No call to load_system_fonts().
@@ -358,18 +400,32 @@ impl Catalogue {
 /// Disposable native wiring, opt-in on the staging desk only. These variables
 /// are lab controls, not settings keys or the future policy contract.
 pub fn native_catalogue(primary: Option<&str>, mono: Option<&str>) -> Option<Arc<Catalogue>> {
-    if std::env::var("FONT_LAB_NATIVE").as_deref() != Ok("1") { return None; }
+    if std::env::var("FONT_LAB_NATIVE").as_deref() != Ok("1") {
+        return None;
+    }
     let policy = Policy {
         role: Role::Ui,
         language: std::env::var("FONT_LAB_LANGUAGE").unwrap_or("ja".into()),
-        primary: primary.map(str::to_owned).or_else(|| std::env::var("FONT_LAB_PRIMARY").ok()).unwrap_or("Noto Sans".into()),
-        mono: mono.map(str::to_owned).or_else(|| std::env::var("FONT_LAB_MONO").ok()).unwrap_or("Noto Sans Mono".into()),
+        primary: primary
+            .map(str::to_owned)
+            .or_else(|| std::env::var("FONT_LAB_PRIMARY").ok())
+            .unwrap_or("Noto Sans".into()),
+        mono: mono
+            .map(str::to_owned)
+            .or_else(|| std::env::var("FONT_LAB_MONO").ok())
+            .unwrap_or("Noto Sans Mono".into()),
         eager: std::env::var("FONT_LAB_CHAIN").as_deref() != Ok("lazy"),
     };
-    Some(Arc::new(discover(1, directories(None), policy, Caps::default()).recv().expect("lab native catalogue worker")))
+    Some(Arc::new(
+        discover(1, directories(None), policy, Caps::default())
+            .recv()
+            .expect("lab native catalogue worker"),
+    ))
 }
 pub fn native_install(ctx: &egui::Context, primary: Option<&str>, mono: Option<&str>) -> bool {
-    if std::env::var("FONT_LAB_NATIVE").as_deref() != Ok("1") { return false; }
+    if std::env::var("FONT_LAB_NATIVE").as_deref() != Ok("1") {
+        return false;
+    }
     let key = egui::Id::new("font-lab-native-choice");
     let stats_key = egui::Id::new("font-lab-native-stats");
     if !ctx.data(|d| d.get_temp::<bool>(stats_key)).unwrap_or(false) {
@@ -384,11 +440,20 @@ pub fn native_install(ctx: &egui::Context, primary: Option<&str>, mono: Option<&
         }));
         ctx.data_mut(|d| d.insert_temp(stats_key, true));
     }
-    let choice = (primary.unwrap_or("").to_owned(), mono.unwrap_or("").to_owned());
-    if ctx.data(|d| d.get_temp::<(String,String)>(key)) == Some(choice.clone()) { return true; }
+    let choice = (
+        primary.unwrap_or("").to_owned(),
+        mono.unwrap_or("").to_owned(),
+    );
+    if ctx.data(|d| d.get_temp::<(String, String)>(key)) == Some(choice.clone()) {
+        return true;
+    }
     let cat = native_catalogue(primary, mono).unwrap();
     let mut definitions = egui::FontDefinitions::empty();
-    for name in ["medium", "heading", "viu-medium", "viu-heading"] { definitions.families.insert(FontFamily::Name(name.into()), vec![]); }
+    for name in ["medium", "heading", "viu-medium", "viu-heading"] {
+        definitions
+            .families
+            .insert(FontFamily::Name(name.into()), vec![]);
+    }
     ctx.set_fonts(definitions);
     ctx.set_font_providers(vec![Arc::new(Provider(cat))]);
     ctx.data_mut(|d| d.insert_temp(key, choice));

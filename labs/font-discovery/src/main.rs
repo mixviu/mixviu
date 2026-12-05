@@ -9,11 +9,21 @@ fn rss() -> String {
         .unwrap_or_default()
         .lines()
         .filter(|l| l.starts_with("VmRSS:") || l.starts_with("VmHWM:"))
-        .chain(std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default().lines().filter(|l| l.starts_with("Pss:")))
-        .collect::<Vec<_>>().join(" ")
+        .chain(
+            std::fs::read_to_string("/proc/self/smaps_rollup")
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.starts_with("Pss:")),
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 fn main() {
-    println!("build_sha={} argv={:?}", env!("FONT_LAB_SHA"), std::env::args().collect::<Vec<_>>());
+    println!(
+        "build_sha={} argv={:?}",
+        env!("FONT_LAB_SHA"),
+        std::env::args().collect::<Vec<_>>()
+    );
     let language = std::env::args().nth(1).unwrap_or("ja".into());
     let primary = std::env::args().nth(2).unwrap_or("Noto Sans".into());
     let policy = Policy {
@@ -27,7 +37,9 @@ fn main() {
         let catalogue = Arc::new(
             discover(
                 generation,
-                std::env::var_os("FONT_LAB_DIR").map(|p| vec![p.into()]).unwrap_or_else(|| directories(None)),
+                std::env::var_os("FONT_LAB_DIR")
+                    .map(|p| vec![p.into()])
+                    .unwrap_or_else(|| directories(None)),
                 policy.clone(),
                 Caps::default(),
             )
@@ -53,7 +65,13 @@ fn main() {
         ctx.add_font_provider(Arc::new(Provider(catalogue.clone())));
         let start = Instant::now();
         let _first = ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.fonts_mut(|fonts| { fonts.layout_no_wrap("骨".into(), egui::FontId::proportional(14.667), egui::Color32::WHITE); });
+            ui.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(
+                    "骨".into(),
+                    egui::FontId::proportional(14.667),
+                    egui::Color32::WHITE,
+                );
+            });
         });
         println!("first_cjk_glyph_frame_us={}", start.elapsed().as_micros());
         let worker = catalogue.clone();
@@ -61,7 +79,9 @@ fn main() {
             let start = Instant::now();
             let fonts = worker.cosmic();
             (fonts, start.elapsed().as_micros())
-        }).join().unwrap();
+        })
+        .join()
+        .unwrap();
         println!("cosmic_worker_us={cosmic_us}");
         for face in &catalogue.faces {
             println!("face={} collection_index={}", face.family, face.data.index);
@@ -100,7 +120,16 @@ fn main() {
                 .filter(|g| g.glyph_id == 0)
                 .count();
             for glyph in buffer.layout_runs().flat_map(|r| r.glyphs) {
-                println!("cosmic sample={name} start={} end={} glyph={} face={:?}", glyph.start, glyph.end, glyph.glyph_id, cosmic.db().face(glyph.font_id).map(|f| (&f.families, f.index)));
+                println!(
+                    "cosmic sample={name} start={} end={} glyph={} face={:?}",
+                    glyph.start,
+                    glyph.end,
+                    glyph.glyph_id,
+                    cosmic
+                        .db()
+                        .face(glyph.font_id)
+                        .map(|f| (&f.families, f.index))
+                );
             }
             println!(
                 "sample={name} egui_layout_raster_us={egui_us} texture_upload_bytes={uploaded} cosmic_shape_us={} cosmic_missing={} {}",
@@ -119,7 +148,13 @@ fn main() {
                 );
             });
         });
-        let uploaded: usize = output.textures_delta.set.values().flatten().map(|d| d.image.width()*d.image.height()*4).sum();
+        let uploaded: usize = output
+            .textures_delta
+            .set
+            .values()
+            .flatten()
+            .map(|d| d.image.width() * d.image.height() * 4)
+            .sum();
         println!("cjk_upload_bytes={uploaded}");
         output.textures_delta.clear();
         let atlas = ctx.fonts(|f| f.font_image_size());
