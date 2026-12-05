@@ -1,0 +1,51 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix");$ctx=viu_context();$open={};$serial=0
+$scene=read_file(path_join(dirname(script_path()),"scene.mix"))
+fn publish_dialogs()
+  $windows=[]
+  for $key in keys($open)
+    $d=$open[$key];$m=merge($d,{message:$d.kind=="message",on_shortcut:"dialog.key",shortcuts:[{chord:"Escape",id:"cancel"},{chord:"Enter",id:"default"}]})
+    push($windows,{key:$key,title:$d.title,size:[480,260],persist:false,scene:$scene,model:$m})
+  end
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:{native_windows:$windows}}
+  if $rc!=0 then raise("MODEL","Dialog publication failed") end
+end
+fn settle($key,$button,$status=nil)
+  $d=$open[$key]
+  if $d==nil then return end
+  send "viu-local" "requests.reply" token=$key rc=0 value=$core.result($button,$status)
+  if $rc!=0 then raise("REPLY","Dialog reply failed") end
+  viu_timer($key,nil,{})
+  $open=delete($open,$key);publish_dialogs()
+end
+publish_dialogs()
+on dialog.actions
+  reply(0,json_encode({actions:[{id:"message",label:"Show a message",enabled:true,class:"intent"},{id:"question",label:"Ask a question",enabled:true,class:"intent"}]}))
+end
+on dialog.execute
+  try
+    $who=$core.identity($event.headers);$d=$core.request($event.args.id,$event.args.params ?? {})
+    if len(keys($open))>=4 or any(values($open),fn($v)=$v.caller==$who.caller) then reply(0,json_encode($core.result(nil,"refused")));return end
+    $serial=$serial+1;$key="request-"..to_string($serial)
+    -- A unique app_id is the per-window token carried by the pre-map hint.
+    send "comp" "comp.window.expect" body={token:"dialog."..$key,app_id:"dialog."..$key,band:"above",skip_tasks:false,restore:false,no_focus_on_map:$who.agent}
+    if $rc!=0 then reply(0,json_encode($core.result(nil,"refused")));return end
+    send "viu-local" "requests.defer" token=$key
+    if $rc!=0 then raise("DEFER","Could not hold dialog reply") end
+    $open[$key]=merge($d,$who);viu_timer($key,$d.timeout*1000,{window:$key});publish_dialogs()
+  catch $message
+    reply(0,json_encode(merge($core.result(nil,"refused"),{reason:$message})))
+  end
+end
+on dialog.yes settle($event.args.window,if $open[$event.args.window].kind=="message" then "ok" else "yes" end) end
+on dialog.no settle($event.args.window,"no") end
+on dialog.cancel settle($event.args.window,"cancel") end
+on dialog.default settle($event.args.window,$open[$event.args.window].default) end
+on dialog.key
+  $key=$event.args.window
+  settle($key,if $event.args.id=="cancel" then "cancel" else $open[$key].default end)
+end
+on viu.window.close settle($event.args.window,"cancel") end
+on viu.timer settle($event.args.window,nil,"timeout") end

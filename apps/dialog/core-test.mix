@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$c=require("core.mix")
+fn check($ok,$message)
+  if not $ok then raise("TEST",$message) end
+end
+check($c.request("question",{}).timeout==120,"default timeout")
+check($c.request("message",{timeout:3600}).timeout==3600,"long timeout")
+check($c.result("no").status=="ok" and $c.result("no").value==false,"No is an answer")
+check($c.result("cancel").status=="cancel","Cancel is distinct")
+check($c.result(nil,"timeout").value==nil,"timeout is not an answer")
+check($c.identity({broker_origin:"local",from:"mcp-s-test"}).agent,"agents do not focus")
+check(not $c.identity({broker_origin:"local",from:"term"}).agent,"interactive app")
+for $a in [{timeout:3601},{timeout:0},{default:"invalid"},{text:42},{level:"bogus"},{extra:true}]
+  $failed=false
+  try $c.request("question",$a) catch $message $failed=true end
+  check($failed,"invalid arguments refused")
+end
+for $h in [{},{broker_origin:"mesh",from:"term"},{broker_origin:"local"}]
+  $failed=false
+  try $c.identity($h) catch $message $failed=true end
+  check($failed,"unattested or remote callers refused")
+end
+print("dialog core: passed")

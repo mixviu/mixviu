@@ -1,0 +1,1 @@
+{"host":{"service":"dialog","title":"Dialogs","surface":"window","root_visible":false,"deferred_timeout_secs":3605,"reply_timeout_secs":3605,"commands":["dialog.actions","dialog.execute"],"require_bus":true,"follow_settings":true}}

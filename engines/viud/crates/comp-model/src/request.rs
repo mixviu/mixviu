@@ -176,6 +176,8 @@ pub enum WindowOp {
 /// One-shot launch hint, consumed by a new toplevel before its first configure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpectPlacement {
+    /// Unique native app_id for one window; takes precedence over process hints.
+    pub token: Option<String>,
     pub pid: Option<u32>,
     pub app_id: Option<String>,
     pub workspace: Option<u32>,
@@ -991,6 +993,7 @@ pub fn parse_window_command(
                     "band",
                     "all_workspaces",
                     "restore",
+                    "token",
                 ],
             )?;
             let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
@@ -1049,6 +1052,7 @@ pub fn parse_window_command(
                 None
             };
             Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
+                token: o.get("token").map(|v| v.as_str().filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned).ok_or_else(|| bad("token"))).transpose()?,
                 pid,
                 app_id,
                 workspace,
