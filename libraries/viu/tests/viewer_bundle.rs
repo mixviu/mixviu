@@ -29,7 +29,6 @@ fn viewer_loads_and_routes_bus_actions() {
             r#"{"id":"zoom","params":{"factor":0}}"#,
             10,
         ),
-
     ] {
         let seq = runtime
             .event_with_body(command.into(), body.into(), Default::default())

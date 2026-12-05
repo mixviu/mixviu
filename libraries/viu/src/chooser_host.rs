@@ -488,29 +488,48 @@ impl Shell {
         match command.as_str() {
             "files.view" => {
                 if self.viewers.len() >= 8 || !request.args.is_object() {
-                    let _ = request.reply.send((10, json!({"error_code":"BUSY_OR_INVALID_ARGUMENT"})));
+                    let _ = request
+                        .reply
+                        .send((10, json!({"error_code":"BUSY_OR_INVALID_ARGUMENT"})));
                     return;
                 }
                 self.next_viewer += 1;
                 let id = format!("view-{}", self.next_viewer);
-                match crate::bundle::Bundle::load(&self.app_dir.join("viewer"), &[request.args.to_string()]) {
+                match crate::bundle::Bundle::load(
+                    &self.app_dir.join("viewer"),
+                    &[request.args.to_string()],
+                ) {
                     Ok(bundle) => {
-                        let window = crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
-                        self.viewers.insert(id.clone(), Arc::new(Mutex::new(window)));
-                        let _ = request.reply.send((0, json!({"viewport":id,"accepted":true})));
+                        let window =
+                            crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
+                        self.viewers
+                            .insert(id.clone(), Arc::new(Mutex::new(window)));
+                        let _ = request
+                            .reply
+                            .send((0, json!({"viewport":id,"accepted":true})));
                         ctx.request_repaint();
                     }
-                    Err(message) => { let _ = request.reply.send((10, json!({"error_code":"VIEW_FAILED","message":message}))); }
+                    Err(message) => {
+                        let _ = request
+                            .reply
+                            .send((10, json!({"error_code":"VIEW_FAILED","message":message})));
+                    }
                 }
             }
             command if command.starts_with("files.view.") => {
-                let id = request.args["viewport"].as_str().map(str::to_owned).or_else(|| {
-                    (self.viewers.len() == 1).then(|| self.viewers.keys().next().unwrap().clone())
-                });
-                if let Some((id, window)) = id.and_then(|id| self.viewers.get(&id).map(|w| (id, w))) {
+                let id = request.args["viewport"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        (self.viewers.len() == 1)
+                            .then(|| self.viewers.keys().next().unwrap().clone())
+                    });
+                if let Some((id, window)) = id.and_then(|id| self.viewers.get(&id).map(|w| (id, w)))
+                {
                     let mut window = window.lock().unwrap();
                     if command == "files.view.state" {
-                        let mut state = window.state(); state["viewport"] = json!(id);
+                        let mut state = window.state();
+                        state["viewport"] = json!(id);
                         let _ = request.reply.send((0, state));
                     } else {
                         let mut request = request;
@@ -520,12 +539,21 @@ impl Shell {
                             "close" => "viewer.close".into(),
                             "capture" => "viu.capture".into(),
                             suffix if suffix.starts_with("ui.") => format!("viu.{suffix}"),
-                            _ => { let _ = request.reply.send((10,json!({"error_code":"UNKNOWN_COMMAND"}))); return; }
+                            _ => {
+                                let _ = request
+                                    .reply
+                                    .send((10, json!({"error_code":"UNKNOWN_COMMAND"})));
+                                return;
+                            }
                         };
                         window.request(request);
                         ctx.request_repaint_of(viewport(&id));
                     }
-                } else { let _ = request.reply.send((10,json!({"error_code":"INVALID_VIEWPORT"}))); }
+                } else {
+                    let _ = request
+                        .reply
+                        .send((10, json!({"error_code":"INVALID_VIEWPORT"})));
+                }
             }
             "HELP" | "app.describe" => {
                 let _=request.reply.send((0,json!({"commands":commands(),"contract":"files.choose","topic":self.topic,"view":"shared Viu widgets / Mix behaviour"})));
@@ -620,7 +648,10 @@ fn caller_key(request: &Request) -> String {
 impl eframe::App for Shell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         for (id, window) in &self.viewers {
-            if viewport(id) == input.viewport_id { window.lock().unwrap().raw_input(ctx, input); return; }
+            if viewport(id) == input.viewport_id {
+                window.lock().unwrap().raw_input(ctx, input);
+                return;
+            }
         }
         for (id, window) in self.windows.lock().unwrap().iter() {
             // The Context still names the preceding pass here. RawInput is
@@ -636,7 +667,9 @@ impl eframe::App for Shell {
             if window.lock().unwrap().closed {
                 ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
                 false
-            } else { true }
+            } else {
+                true
+            }
         });
         while let Ok(notice) = self.bus.notices.try_recv() {
             self.session.hint(&notice.command, &notice.args);
@@ -833,9 +866,12 @@ impl eframe::App for Shell {
         for (id, window) in &self.viewers {
             let window = window.clone();
             let snapshot = self.session.snapshot.clone();
-            ui.ctx().show_viewport_deferred(viewport(id),
-                toolkit::titlebar::viewport("dev.mixos.dopus.viewer", "Image — Dopus").with_inner_size([1040.,720.]),
-                move |ui, _| window.lock().unwrap().show(ui, &snapshot));
+            ui.ctx().show_viewport_deferred(
+                viewport(id),
+                toolkit::titlebar::viewport("dev.mixos.dopus.viewer", "Image — Dopus")
+                    .with_inner_size([1040., 720.]),
+                move |ui, _| window.lock().unwrap().show(ui, &snapshot),
+            );
         }
         let windows: Vec<_> = self
             .windows

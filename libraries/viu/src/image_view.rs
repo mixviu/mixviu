@@ -429,7 +429,10 @@ impl Images {
                                 answered: true,
                                 pixels: Some(pixels),
                                 _lease: Some(lease),
-                                frame: 0, elapsed: std::time::Duration::ZERO, last: std::time::Instant::now(), active:false,
+                                frame: 0,
+                                elapsed: std::time::Duration::ZERO,
+                                last: std::time::Instant::now(),
+                                active: false,
                             },
                         );
                     }
@@ -449,7 +452,10 @@ impl Images {
                         answered: !accepted && value["natural"] != true,
                         pixels: None,
                         _lease: None,
-                        frame: 0, elapsed: std::time::Duration::ZERO, last: std::time::Instant::now(), active:false,
+                        frame: 0,
+                        elapsed: std::time::Duration::ZERO,
+                        last: std::time::Instant::now(),
+                        active: false,
                     },
                 );
             }
@@ -479,23 +485,41 @@ impl Images {
             && animation.delays.len() > 1
         {
             let now = std::time::Instant::now();
-            let active = ui.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false));
+            let active = ui.input(|i| {
+                i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
+            });
             if active {
-                if slot.active { slot.elapsed += now.saturating_duration_since(slot.last); }
+                if slot.active {
+                    slot.elapsed += now.saturating_duration_since(slot.last);
+                }
                 let total: std::time::Duration = animation.delays.iter().sum();
-                let mut time = std::time::Duration::from_secs_f64(slot.elapsed.as_secs_f64() % total.as_secs_f64());
+                let mut time = std::time::Duration::from_secs_f64(
+                    slot.elapsed.as_secs_f64() % total.as_secs_f64(),
+                );
                 let mut frame = 0;
                 while frame + 1 < animation.delays.len() && time >= animation.delays[frame] {
-                    time -= animation.delays[frame]; frame += 1;
+                    time -= animation.delays[frame];
+                    frame += 1;
                 }
                 if frame != slot.frame {
-                    let rgba = if frame == 0 { &pixels.decoded.rgba } else { &animation.frames[frame - 1] };
+                    let rgba = if frame == 0 {
+                        &pixels.decoded.rgba
+                    } else {
+                        &animation.frames[frame - 1]
+                    };
                     if let Some(texture) = &mut slot.texture {
-                        texture.set(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize,rgba.height() as usize],rgba.as_raw()), egui::TextureOptions::LINEAR);
+                        texture.set(
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        );
                     }
                     slot.frame = frame;
                 }
-                ui.ctx().request_repaint_after(animation.delays[frame].saturating_sub(time));
+                ui.ctx()
+                    .request_repaint_after(animation.delays[frame].saturating_sub(time));
             }
             slot.last = now;
             slot.active = active;
@@ -800,7 +824,12 @@ pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage>
         .ok()?;
     if !matches!(
         reader.format(),
-        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP | image::ImageFormat::Gif)
+        Some(
+            image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Gif
+        )
     ) {
         return None;
     }

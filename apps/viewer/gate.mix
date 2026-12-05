@@ -6,7 +6,8 @@ for $p in ["apps/viewer/viewer.mix","apps/viewer/client.mix","apps/viewer/client
   $r=run_argv([$mix,"lint",$p],{stdout:"inherit",stderr:"inherit"})
   if not $r.ok then exit($r.exit_code ?? 1) end
 end
-for $p in ["apps/viewer/client-test.mix","apps/dopus/viewer/core-test.mix","apps/dopus/core-test.mix","apps/dopus/config-test.mix","apps/dopus/effect-test.mix"]
+-- Filesystem/effect Dopus scripts need the real host; dopus_contract runs them.
+for $p in ["apps/viewer/client-test.mix","apps/dopus/viewer/core-test.mix","apps/dopus/config-test.mix"]
   $r=run_argv([$mix,$p],{timeout:5,stdout:"inherit",stderr:"inherit"})
   if not $r.ok then exit($r.exit_code ?? 1) end
 end
