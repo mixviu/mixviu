@@ -2580,6 +2580,9 @@ impl MailStore for SqliteMailStore {
 
         self.mds
             .with_set_tx(&set, |tx| {
+                // Cancellation may retire bytes after put_blob but before this
+                // upload acquires its first reference. Recheck under the gate.
+                self.mds.blob_size(&hash)?;
                 let staging =
                     tx.ensure_container_by_name(None, UPLOAD_STAGING_NAME, &staging_attrs)?;
 

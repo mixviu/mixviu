@@ -366,17 +366,58 @@ pub async fn delivery_worker(state: Arc<SmtpState>) {
 
 /// Process all ready queue entries.
 async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<usize> {
+    if let Err(error) = queue::retire_terminal(&state.db, &state.mailstore).await {
+        tracing::error!(%error, "Terminal queue retirement pending; continuing delivery");
+    }
+    // Queue DB -> MDS gate is the cleanup lock order. Failure must not
+    // prevent delivery; durable cleanup intent is retried next pass.
+    if let Err(error) = queue::cleanup_cancelled(&state.db, &state.mailstore).await {
+        tracing::error!(%error, "Cancelled payload cleanup pending; continuing delivery");
+    }
+    if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
+        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+    })
+    .await
+    {
+        tracing::error!(%error,"NDR retry pass failed; continuing delivery");
+    }
     queue::sweep_receipts(&state.db.conn, state.config.delivery_retention_days).await?;
-    let entries = queue::fetch_ready(&state.db.conn, 50).await?;
+    let local_domains = if state.config.remote_delivery {
+        None
+    } else {
+        let snapshot = state
+            .domains_runtime
+            .store()
+            .list(&props::domains::namespace_name())
+            .await;
+        let mut domains = Vec::new();
+        for record in domain_snapshot(snapshot) {
+            match props::domains::view(&record) {
+                Ok(view) if view.role == "authoritative" => domains.push(record.key.key),
+                Ok(_) => {}
+                Err(error) => {
+                    // Select this domain's work for a live policy check. A
+                    // corrupt record defers only its own rows, never delivery
+                    // for unrelated domains or accounts.
+                    tracing::error!(domain=%record.key.key,%error,"Invalid domain record; affected rows will defer");
+                    domains.push(record.key.key);
+                }
+            }
+        }
+        Some(domains)
+    };
+    let entries = queue::fetch_ready_for_delivery(&state.db.conn, 50, local_domains).await?;
     let mut delivered = 0;
 
     for entry in entries {
-        if let Some(account_id) = entry.local_account_id {
-            // Recover a crash after recording delivery but before retiring its payload.
-            if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
-                queue::mark_delivered(&state.db.conn, entry.id).await?;
-                continue;
-            }
+        let _delivery = queue::DELIVERY_LOCK.lock().await;
+        // Cancellation may have retired a row after fetch_ready took its snapshot.
+        if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
+            queue::mark_delivered(&state.db.conn, entry.id).await?;
+            continue;
+        }
+        let local_pending = queue::pending_local(&state.db.conn, entry.id).await?;
+        if let Some(account_id) = entry.local_account_id.filter(|_| !local_pending.is_empty()) {
             let result = match entry.blob_hash {
                 Some(hash) => match db::account::get_by_id(&state.db.conn, account_id).await? {
                     Some(_) => {
@@ -386,7 +427,7 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             account_id,
                             hash,
                             &entry.from_addr,
-                            entry.to_addrs.first().map(String::as_str).unwrap_or(""),
+                            &local_pending[0],
                         )
                         .await
                     }
@@ -406,31 +447,69 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                         "250 2.0.0 Local delivery completed",
                     )
                     .await?;
-                    queue::mark_delivered(&state.db.conn, entry.id).await?;
+                    if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
+                        queue::mark_delivered(&state.db.conn, entry.id).await?;
+                    }
                     delivered += 1;
                 }
                 Err(error) if is_permanent(&error) || entry.attempts >= 9 => {
-                    queue::mark_permanent_failure(&state.db.conn, entry.id, &error.to_string())
+                    notify_failure(state, &entry, &local_pending, &error.to_string()).await?;
+                    queue::local_result(&state.db.conn, entry.id, "bounced", &error.to_string())
                         .await?;
-                    if let Err(bounce_error) = generate_bounce(
-                        state,
-                        &entry.from_addr,
-                        &entry.to_addrs,
-                        &error.to_string(),
-                    )
-                    .await
-                    {
-                        tracing::error!(error=%bounce_error,"Failed to generate local retry exhaustion bounce");
+                    if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
+                        queue::mark_delivered(&state.db.conn, entry.id).await?;
                     }
                 }
                 Err(error) => {
-                    queue::mark_failed(
+                    queue::local_result(
                         &state.db.conn,
                         entry.id,
+                        "deferred",
                         &format!("451 4.3.0 Local delivery deferred: {error}"),
                     )
                     .await?;
+                    queue::retry_pending(&state.db.conn, entry.id).await?;
                 }
+            }
+            continue;
+        }
+        // Hold outbound rows without consuming attempts while the switch is off.
+        if !state.config.remote_delivery {
+            let mut hold_reason = "remote delivery disabled; held".to_string();
+            let ownership_check_only = true;
+            // Ownership refusal is local work, including envelopes that also
+            // contain remote recipients. Never open an SMTP connection here.
+            for recipient in queue::pending(&state.db.conn, entry.id).await? {
+                let domain = recipient.rsplit_once('@').map(|(_, d)| d).unwrap_or("");
+                match outbound_policy(&state.domains_runtime, ownership_check_only, domain).await {
+                    Err(error) if is_permanent(&error) => {
+                        notify_failure(
+                            state,
+                            &entry,
+                            std::slice::from_ref(&recipient),
+                            &error.to_string(),
+                        )
+                        .await?;
+                        queue::recipient_result(
+                            &state.db.conn,
+                            entry.id,
+                            &recipient,
+                            "bounced",
+                            &error.to_string(),
+                        )
+                        .await?;
+                    }
+                    Err(error) => {
+                        tracing::warn!(queue_id=entry.id,%error,"Domain policy unavailable; holding row");
+                        hold_reason = error.to_string();
+                    }
+                    Ok(()) => {}
+                }
+            }
+            if queue::pending(&state.db.conn, entry.id).await?.is_empty() {
+                queue::mark_delivered(&state.db.conn, entry.id).await?;
+            } else {
+                queue::defer_held(&state.db.conn, entry.id, &hold_reason).await?;
             }
             continue;
         }
@@ -604,6 +683,13 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                                 crate::maillog::sanitize(&e.to_string()),
                             );
                         }
+                        notify_failure(
+                            state,
+                            &entry,
+                            std::slice::from_ref(recipient),
+                            &e.to_string(),
+                        )
+                        .await?;
                         queue::recipient_result(
                             &state.db.conn,
                             entry.id,
@@ -612,18 +698,6 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
                             &e.to_string(),
                         )
                         .await?;
-
-                        // Generate and deliver bounce to sender
-                        if let Err(be) = generate_bounce(
-                            state,
-                            &entry.from_addr,
-                            std::slice::from_ref(recipient),
-                            &e.to_string(),
-                        )
-                        .await
-                        {
-                            tracing::warn!(error = %be, "Failed to generate bounce");
-                        }
                     } else {
                         queue::recipient_result(
                             &state.db.conn,
@@ -647,7 +721,40 @@ async fn process_queue(state: &SmtpState, resolver: &TokioResolver) -> Result<us
         }
     }
 
+    if let Err(error) = queue::retry_ndrs(&state.db.conn, |ndr| async move {
+        generate_bounce(state, &ndr.from, &[ndr.recipient], &ndr.error).await
+    })
+    .await
+    {
+        tracing::error!(%error,"NDR retry pass failed; continuing delivery");
+    }
     Ok(delivered)
+}
+
+/// Commit terminal failure and independent notification ownership together.
+async fn notify_failure(
+    state: &SmtpState,
+    entry: &queue::QueueEntry,
+    to: &[String],
+    error: &str,
+) -> Result<()> {
+    queue::fail_with_ndr(&state.db.conn, entry.id, &entry.from_addr, to, error).await?;
+    Ok(())
+}
+
+fn domain_snapshot(
+    snapshot: std::result::Result<
+        ::props::store::Snapshot<Vec<::props::record::Record>>,
+        StoreError,
+    >,
+) -> Vec<::props::record::Record> {
+    match snapshot {
+        Ok(snapshot) => snapshot.value,
+        Err(error) => {
+            tracing::error!(%error,"Domain list unavailable; selecting only local targets and invalid recipients");
+            Vec::new()
+        }
+    }
 }
 
 /// Generate a bounce message and deliver to the sender if they're local.
@@ -708,6 +815,7 @@ async fn deliver_to_domain(
     domain: &str,
     data: &[u8],
 ) -> Result<String> {
+    outbound_policy(&state.domains_runtime, state.config.remote_delivery, domain).await?;
     // RFC 5321 section 5.1: a literal is the destination host, not an MX
     // lookup name. Bare IPs also let rustls verify IP subjectAltNames.
     let literal_host = super::envelope::literal_ip(domain).map(|ip| ip.to_string());
@@ -775,6 +883,37 @@ async fn deliver_to_domain(
     }
 
     Err(last_error.unwrap_or_else(|| anyhow::anyhow!("All MX hosts failed for {domain}")))
+}
+
+/// Check before any DNS lookup, test override or connection. Store errors fail closed.
+async fn outbound_policy(
+    runtime: &Arc<::props::Runtime>,
+    enabled: bool,
+    domain: &str,
+) -> Result<()> {
+    anyhow::ensure!(enabled, "451 4.7.1 Remote delivery disabled");
+    let domain = match super::envelope::dns_domain(domain) {
+        Some(domain) => domain,
+        // domains::validate_key calls validate_fqdn, which rejects brackets
+        // (and IPv6 colons). A literal cannot be an authoritative domain key.
+        None if super::envelope::address_literal(domain) => return Ok(()),
+        None => return Err(PermanentFailure("553 5.1.3 Invalid recipient domain".into()).into()),
+    };
+    let key = RecordKey::collection(props::domains::namespace_name(), domain);
+    match runtime.store().get(&key).await {
+        Ok(snapshot) => {
+            let view = props::domains::view(&snapshot.value)?;
+            if view.role == "authoritative" {
+                return Err(PermanentFailure(
+                    "550 5.1.1 Recipient has no local delivery route".into(),
+                )
+                .into());
+            }
+        }
+        Err(StoreError::NotFound) => {}
+        Err(error) => return Err(anyhow::anyhow!("domain lookup failed: {error}")),
+    }
+    Ok(())
 }
 
 /// Resolve MX records for a domain, sorted by preference.
@@ -1632,6 +1771,117 @@ mod effective_host_tests {
             crate::props::domains::spec(Hooks::new(crate::props::domains::DomainsHooks::new())),
             store,
         ))
+    }
+
+    #[tokio::test]
+    async fn lane_c_outbound_policy() {
+        let rt = build_runtime();
+        seed(&rt, "example.org", |_| {}).await;
+        let error = outbound_policy(&rt, true, "EXAMPLE.ORG")
+            .await
+            .expect_err("authoritative recipients must never reach MX");
+        assert!(
+            is_permanent(&error),
+            "authoritative recipients must never reach MX"
+        );
+        assert!(error.to_string().contains("550 5.1.1"));
+        outbound_policy(&rt, true, "example.net").await.unwrap();
+        // Recipient ownership is exact; a child can have a delegated MX.
+        outbound_policy(&rt, true, "child.example.org")
+            .await
+            .unwrap();
+        let error = outbound_policy(&rt, false, "example.net")
+            .await
+            .expect_err("remote delivery switch must refuse outbound delivery");
+        assert!(error.to_string().contains("Remote delivery disabled"));
+        assert!(!is_permanent(&error));
+        let (rt, faulty) = build_runtime_with_faulty();
+        faulty.set_fail_get(true);
+        assert!(outbound_policy(&rt, true, "example.org").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lane_c_idn_domain_policy() {
+        let rt = build_runtime();
+        seed(&rt, "xn--bcher-kva.example.org", |_| {}).await;
+        let error = outbound_policy(&rt, true, "bücher.example.org")
+            .await
+            .expect_err("Unicode authoritative domain must never reach MX");
+        assert!(is_permanent(&error));
+        assert!(is_permanent(
+            &outbound_policy(&rt, true, "example.org.")
+                .await
+                .unwrap_err()
+        ));
+        outbound_policy(&rt, true, "[192.0.2.1]").await.unwrap();
+        assert!(outbound_policy(&rt, false, "[192.0.2.1]").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn lane_c_literal_authority_registration_refused() {
+        let rt = build_runtime();
+        for literal in ["[192.0.2.1]", "[::1]", "example.org."] {
+            let result = rt
+                .set(
+                    RecordKey::collection(crate::props::domains::namespace_name(), literal),
+                    crate::props::domains::defaults_value(literal),
+                    SetOpts {
+                        expected_version: Some(Version::zero()),
+                        merge: MergeMode::Replace,
+                        actor: Actor::service("queue-test").unwrap(),
+                        cause: None,
+                        ts_ms: 0,
+                    },
+                )
+                .await;
+            assert!(
+                result.is_err(),
+                "IP-literal authoritative registration must be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn lane_c_domain_registration_is_canonical_and_list_is_complete() {
+        let rt = build_runtime();
+        for invalid in ["bücher.example.org", "EXAMPLE.ORG"] {
+            let result = rt
+                .set(
+                    RecordKey::collection(crate::props::domains::namespace_name(), invalid),
+                    crate::props::domains::defaults_value(invalid),
+                    SetOpts {
+                        expected_version: Some(Version::zero()),
+                        merge: MergeMode::Replace,
+                        actor: Actor::service("queue-test").unwrap(),
+                        cause: None,
+                        ts_ms: 0,
+                    },
+                )
+                .await;
+            assert!(
+                result.is_err(),
+                "non-canonical registration must be refused"
+            );
+        }
+        seed(&rt, "xn--bcher-kva.example.org", |_| {}).await;
+        for n in 0..60 {
+            seed(&rt, &format!("domain{n}.example.org"), |_| {}).await;
+        }
+        let all = rt
+            .store()
+            .list(&crate::props::domains::namespace_name())
+            .await
+            .unwrap();
+        assert_eq!(
+            all.value.len(),
+            61,
+            "domain list must not truncate at a batch boundary"
+        );
+        assert!(
+            outbound_policy(&rt, true, "BÜCHER.example.org")
+                .await
+                .is_err()
+        );
     }
 
     async fn seed(runtime: &Arc<Runtime>, domain: &str, mutate: impl FnOnce(&mut PropValue)) {

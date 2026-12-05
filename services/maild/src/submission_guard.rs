@@ -101,13 +101,15 @@ pub(crate) fn reserve_on(
         "DELETE FROM submission_rate WHERE account_id=?1 AND reserved_at<=?2",
         rusqlite::params![account, now - 3600],
     )?;
-    let used: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1",
-        [account],
-        |r| r.get(0),
-    )?;
-    if rate.is_some_and(|r| used.checked_add(messages).is_none_or(|total| total > r)) {
-        return Err(Refusal::Rate.into());
+    if let Some(rate) = rate {
+        let used: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM submission_rate WHERE account_id=?1",
+            [account],
+            |r| r.get(0),
+        )?;
+        if used.checked_add(messages).is_none_or(|total| total > rate) {
+            return Err(Refusal::Rate.into());
+        }
     }
     for _ in 0..messages {
         tx.execute(

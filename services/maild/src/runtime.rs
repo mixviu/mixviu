@@ -760,6 +760,7 @@ pub async fn build_runtime_with_sockets(
             .as_ref()
             .map(|s| s.to_vec())
             .unwrap_or_default(),
+        remote_delivery: cfg.remote_delivery,
         outbound_bind: cfg
             .smtp_outbound_bind
             .iter()
