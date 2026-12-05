@@ -776,7 +776,9 @@ mod caption_stroke_tests {
                     .build_ui_state(
                         move |ui, appearance| {
                             let theme = toolkit::session_look::theme(appearance).unwrap();
-                            if toolkit::icons::stroke_of(ui.ctx()) != toolkit::icons::stroke_width(&theme) {
+                            if toolkit::icons::stroke_of(ui.ctx())
+                                != toolkit::icons::stroke_width(&theme)
+                            {
                                 toolkit::install(ui.ctx(), &theme);
                             }
                             let chrome = toolkit::chrome::Chrome::of(ui.ctx());

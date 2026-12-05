@@ -1033,7 +1033,9 @@ mod caption_stroke_tests {
                     .build_ui_state(
                         move |ui, appearance| {
                             let theme = crate::session_look::theme(appearance).unwrap();
-                            if crate::icons::stroke_of(ui.ctx()) != crate::icons::stroke_width(&theme) {
+                            if crate::icons::stroke_of(ui.ctx())
+                                != crate::icons::stroke_width(&theme)
+                            {
                                 crate::install(ui.ctx(), &theme);
                             }
                             let chrome = crate::chrome::Chrome::of(ui.ctx());
