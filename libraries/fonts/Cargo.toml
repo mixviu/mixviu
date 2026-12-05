@@ -10,6 +10,9 @@ cosmic-text = ["dep:cosmic-text"]
 
 [dependencies]
 fontdb = { version = "=0.23.0", default-features = false, features = ["std", "fs"] }
-log.workspace = true
+log = "0.4"
 cosmic-text = { workspace = true, optional = true }
 epaint_default_fonts = { version = "=0.37.0", features = ["monochrome_emoji_fonts"] }
+
+[dev-dependencies]
+ttf-parser = "=0.25.1"

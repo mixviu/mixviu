@@ -328,16 +328,36 @@ mod tests {
         assert_eq!(db.len(), 1);
         assert!(matches!(&db.faces().next().unwrap().source,
             fontdb::Source::File(path) if path == &user.join("test.ttf")));
-        // Resolve under a non-embedded alias to exercise installed admission.
-        let mut face = db.faces().next().unwrap().clone();
-        face.families[0].0 = "Test family".into();
-        // The bytes must carry that family too; test the raw owned admission
-        // property directly, then verify removal falls back once on refresh.
-        let bytes = Arc::new(std::fs::read(user.join("test.ttf")).unwrap());
-        let admitted = InstalledFace { path: user.join("test.ttf"), collection_index: 0, bytes };
+        let mut data = crate::EMBEDDED[1].bytes.to_vec();
+        // Equal-length ASCII/UTF-16 substitutions preserve the name table.
+        for (old, new) in [(b"Inter".as_slice(), b"TestX".as_slice()),
+            (b"\0I\0n\0t\0e\0r".as_slice(), b"\0T\0e\0s\0t\0X".as_slice())] {
+            for offset in 0..=data.len() - old.len() {
+                if &data[offset..offset + old.len()] == old {
+                    data[offset..offset + old.len()].copy_from_slice(new);
+                }
+            }
+        }
+        std::fs::write(user.join("test.ttf"), &data).unwrap();
+        let db = scan(&[user]);
+        let request = Request { generation: 1, roles: vec![role(Some("TestX"))], refresh: false };
+        let result = resolve(&db, &request, |_| panic!("unexpected fallback"));
+        let Primary::Installed(admitted) = &result.primaries[0] else { panic!("not installed") };
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(admitted.bytes.as_slice(), crate::EMBEDDED[1].bytes);
+        assert_eq!(admitted.bytes.as_slice(), data);
         assert_eq!(admitted.collection_index, 0);
+        let mut lines = Vec::new();
+        let result = resolve(&db, &request, |line| lines.push(line));
+        assert!(matches!(result.primaries[0], Primary::Embedded(_)));
+        assert_eq!(lines.len(), 1);
+    }
+
+    #[test]
+    fn embedded_defaults_do_not_cover_han() {
+        for face in crate::catalogue() {
+            let parsed = ttf_parser::Face::parse(face.bytes, face.collection_index).unwrap();
+            assert!(parsed.glyph_index('\u{4e00}').is_none(), "{}", face.name);
+        }
     }
 }
 
