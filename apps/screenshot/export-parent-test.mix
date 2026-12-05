@@ -1,0 +1,23 @@
+-- host: viu
+$states=require("state.mix")
+$tmp=trim(run_argv_must(["mktemp","-d"]))
+$home=env("HOME").."/.screenshot-export-test-"..uuid()
+try
+  mkdir($tmp.."/captures")
+  for $path in [$tmp.."/captures/new/nested/image.png",$home.."/new/image.png"]
+    if $states.export_path($path,$tmp.."/captures")!=$path or not is_dir(dirname($path)) then raise("EXPORT","Allowed parent not created") end
+  end
+  run_argv_must(["ln","-s",$tmp,$tmp.."/captures/escape"])
+  for $path in [$tmp.."/outside/image.png",$tmp.."/captures/escape/no/image.png",$tmp.."/captures/../no/image.png"]
+    $refused=false
+    try $states.export_path($path,$tmp.."/captures")
+    catch $message,$error
+      $refused=$error.code=="PARENT_MISSING" and contains($message,dirname($path)) and $error.details.path==$path
+    end
+    if not $refused or is_dir(dirname($path)) then raise("EXPORT","Unsafe creation or missing diagnostic: "..$path) end
+  end
+  print("PASS export parent home/capture creation and outside/traversal/symlink refusals")
+finally
+  run_argv_must(["rm","-r",$tmp])
+  if is_dir($home) then remove_dir($home) end
+end
