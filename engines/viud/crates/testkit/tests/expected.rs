@@ -28,7 +28,7 @@ fn missing_output_clamps_float_and_second_hint_waits_for_second_window() {
         h.roundtrip();
         assert_eq!(
             h.record(&h.handle_of(&surface)).unwrap().workspace(),
-            Some(if index == 2 { 2 } else { 1 })
+            if index == 2 { Some(2) } else { None }
         );
         if index == 2 {
             let config = h.client.state.toplevel_configures.last().unwrap();
