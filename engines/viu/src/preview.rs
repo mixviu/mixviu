@@ -36,6 +36,7 @@ impl Tools {
 }
 
 struct Preview {
+    theme: Arc<toolkit::Theme>,
     tools: Tools,
     dir: PathBuf,
     model: Option<PathBuf>,
@@ -96,7 +97,7 @@ impl Preview {
                 if let Some(view) = &mut self.view {
                     view.update(SceneMessage::Replace(content));
                 } else {
-                    let mut view = SceneUi::new(content);
+                    let mut view = SceneUi::with_theme(content, self.theme.clone());
                     view.setup(ctx);
                     self.view = Some(view);
                 }
@@ -145,9 +146,10 @@ pub fn run(args: &[String]) -> eframe::Result {
         "Scene Preview",
         eframe::NativeOptions::default(),
         Box::new(move |cc| {
-            viu::appearance::install_theme(&cc.egui_ctx, &toolkit::Theme::load())
-                .map_err(std::io::Error::other)?;
+            let theme = Arc::new(toolkit::Theme::load());
+            crate::appearance::install(&cc.egui_ctx, &theme, 1.0, false);
             Ok(Box::new(Preview {
+                theme,
                 tools,
                 dir,
                 model,
@@ -225,6 +227,7 @@ mod tests {
         let model = temp.path().join("model.json");
         std::fs::write(&model, r#"{"text":"recorded"}"#).unwrap();
         let mut preview = Preview {
+            theme: Arc::new(toolkit::Theme::embedded()),
             tools: Tools {
                 mix: crate::dev_loop::tests::test_mix(),
                 validator: PathBuf::from(concat!(
