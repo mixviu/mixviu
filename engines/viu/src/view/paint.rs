@@ -992,7 +992,7 @@ mod panel_mode_tests {
                 for source in FURNITURE.iter().copied().chain([include_str!(
                     "../../../../share/scenes/lib/models.mix"
                 )]) {
-                    for role in source.split(['"', '\'']).filter(|s| s.starts_with("panel.") && *s != "panel.accent.") {
+                    for role in source.split(['"', '\'']).map(|s| s.trim_end_matches('\\')).filter(|s| s.starts_with("panel.") && *s != "panel.accent.") {
                         assert!(scene_colour(&theme, role).is_some(), "{scheme:?} {mode:?} {role}");
                     }
                 }
