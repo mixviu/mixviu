@@ -41,9 +41,16 @@ impl View for Applications {
                 .filter_map(|c| Some((c.to_string(), r.opt_text(&format!("apps_default.{c}"))?)))
                 .collect(),
             startup: r.texts("apps_startup.entries"),
-            startup_place: r.values().keys().filter_map(|path| {
-                Some((path.strip_prefix("apps_startup.place.")?.to_owned(), r.value(path)))
-            }).collect(),
+            startup_place: r
+                .values()
+                .keys()
+                .filter_map(|path| {
+                    Some((
+                        path.strip_prefix("apps_startup.place.")?.to_owned(),
+                        r.value(path),
+                    ))
+                })
+                .collect(),
         }
     }
 }
