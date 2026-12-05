@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- peers_federation_test: two nodes' peersd, one registry each, reached
@@ -21,7 +22,7 @@ fn absolute($path)
   return if starts_with($path, "/") then $path else cwd() .. "/" .. $path end
 end
 $mix = absolute(env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe")))
-$noded = absolute(env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded"))
+$noded = absolute($test_bins.binary("noded"))
 $tmp = env("TMPDIR", "/tmp") .. "/peers-fed-test." .. uuid()
 $results = []
 $pids = []
