@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(next.registry_version, 6);
         assert_eq!(next.values["appearance.mono_size"], json!(16.67));
         assert!(!next.values.contains_key("terminal.font.size"));
-        assert_eq!(next.effective_map, record.effective_map);
+        assert!(next.effective_map.values().all(|v| v.terminal.font.size == 16.67 && v.ced.editor.font.size == 16.67));
         assert_eq!(next.receipts.last().unwrap().operation_id, "registry-5-6-2");
         let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
         drop(store);

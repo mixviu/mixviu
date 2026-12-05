@@ -34,6 +34,7 @@ fn shared_mono_size_default_range_description_and_compatibility_view() {
         )
         .unwrap();
         assert_eq!(AppDomains::of(&values).terminal.font.size, size);
+        assert_eq!(AppDomains::of(&values).ced.editor.font.size, size);
     }
     for bad in [json!(5.9), json!(48.1), json!("16.67"), json!(true)] {
         assert!(registry::check_value("appearance.mono_size", &bad).is_err());

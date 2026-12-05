@@ -2147,7 +2147,7 @@ mod tests {
                         assert_eq!(y, y.round());
                     }
                     eprintln!(
-                        "TEXT_PANE scale={scale} pitch_px={} first_baseline_px={}",
+                        "TEXT_PANE size={size} scale={scale} pitch_px={} first_baseline_px={}",
                         term.height,
                         inset + term.baseline as f32
                     );
