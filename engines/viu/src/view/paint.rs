@@ -96,6 +96,11 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     let tint = resolved_tint.unwrap_or(tint);
     let selected = background.lerp_to_gamma(selection_accent, tint);
     let selected_hover = background.lerp_to_gamma(selection_accent, (tint + 0.04).min(1.0));
+    // Near the accent endpoint, byte rounding can erase the hover step.
+    let selected_hover = (0..=100)
+        .map(|i| selected_hover.lerp_to_gamma(foreground, i as f32 / 100.0))
+        .find(|fill| contrast(background, *fill) > contrast(background, selected))
+        .unwrap_or(foreground);
     let raised = background.lerp_to_gamma(foreground, 0.06);
     let accent_soft = background.lerp_to_gamma(accent, 0.12);
     // Status ink keeps the dictionary hue, moving towards panel ink only
@@ -1141,10 +1146,18 @@ mod panel_mode_tests {
         let accent = Color32::from_rgb(r, g, b);
         assert!((0..=100).all(|i| contrast(bg, bg.lerp_to_gamma(accent, i as f32 / 100.0)) < 1.2));
         let selected = scene_colour(&theme, "panel.selected").unwrap();
-        let step = (1..=100).find(|i| {
-            contrast(bg, bg.lerp_to_gamma(accent.lerp_to_gamma(fg, *i as f32 / 100.0), 0.20)) >= 1.2
-        }).unwrap();
-        assert_eq!(selected, bg.lerp_to_gamma(accent.lerp_to_gamma(fg, step as f32 / 100.0), 0.20));
+        let step = (1..=100)
+            .find(|i| {
+                contrast(
+                    bg,
+                    bg.lerp_to_gamma(accent.lerp_to_gamma(fg, *i as f32 / 100.0), 0.20),
+                ) >= 1.2
+            })
+            .unwrap();
+        assert_eq!(
+            selected,
+            bg.lerp_to_gamma(accent.lerp_to_gamma(fg, step as f32 / 100.0), 0.20)
+        );
         assert_eq!(selected.a(), 255);
         let ink = scene_colour(&theme, "panel.selected-foreground").unwrap();
         for role in ["panel.selected", "panel.selected-hover"] {
@@ -1161,9 +1174,15 @@ mod panel_mode_tests {
             (design::Mode::Dark, "#1a3557", "#1b3a60", "#6ea5e7"),
         ] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Adwaita, mode, ..Default::default()
+                scheme: design::Scheme::Adwaita,
+                mode,
+                ..Default::default()
             });
-            for (role, expected) in [("panel.selected", selected), ("panel.selected-hover", hover), ("panel.selected-foreground", ink)] {
+            for (role, expected) in [
+                ("panel.selected", selected),
+                ("panel.selected-hover", hover),
+                ("panel.selected-foreground", ink),
+            ] {
                 assert_eq!(scene_colour(&theme, role), hex(expected));
             }
         }
@@ -1230,10 +1249,18 @@ mod panel_mode_tests {
                 let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
                 let accent = Color32::from_rgb(r, g, b);
                 let foreground = scene_colour(&theme, "panel.foreground").unwrap();
-                let soft_tint = if mode == design::Mode::Light { 0.20 } else { 0.35 };
+                let soft_tint = if mode == design::Mode::Light {
+                    0.20
+                } else {
+                    0.35
+                };
                 assert!(
-                    (1..=10000).any(|i| { bg.lerp_to_gamma(accent, i as f32 / 10000.0) == selected })
-                    || (1..=100).any(|i| bg.lerp_to_gamma(accent.lerp_to_gamma(foreground, i as f32 / 100.0), soft_tint) == selected),
+                    (1..=10000)
+                        .any(|i| { bg.lerp_to_gamma(accent, i as f32 / 10000.0) == selected })
+                        || (1..=100).any(|i| bg.lerp_to_gamma(
+                            accent.lerp_to_gamma(foreground, i as f32 / 100.0),
+                            soft_tint
+                        ) == selected),
                     "accent hue {scheme:?} {mode:?}"
                 );
                 if scheme == design::Scheme::Adwaita {
