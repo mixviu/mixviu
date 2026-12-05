@@ -761,15 +761,25 @@ fn theme_switch_same_stroke_refreshes_all_open_scenes() {
         std::fs::write(path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="{colour}"/></svg>"#)).unwrap();
     }
     std::os::unix::fs::symlink(&first, &selected).unwrap();
-    let source = format!("---\nscene: 1\nname: theme\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: {}, w: 20, h: 20}}\n```\n", serde_json::to_string(&selected).unwrap());
-    let mut scenes: Vec<_> = (0..2).map(|_| SceneUi::new(content(&source, None, true))).collect();
+    let source = format!(
+        "---\nscene: 1\nname: theme\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: {}, w: 20, h: 20}}\n```\n",
+        serde_json::to_string(&selected).unwrap()
+    );
+    let mut scenes: Vec<_> = (0..2)
+        .map(|_| SceneUi::new(content(&source, None, true)))
+        .collect();
     let look = crate::appearance::fixture("light", 1.0);
-    for scene in &mut scenes { scene.apply_appearance(look.clone()); }
+    for scene in &mut scenes {
+        scene.apply_appearance(look.clone());
+    }
     std::fs::remove_file(&selected).unwrap();
     std::os::unix::fs::symlink(&second, &selected).unwrap();
     for scene in &mut scenes {
         scene.apply_appearance(look.clone());
-        let crate::images::Asset::Svg(svg) = &scene.images[&crate::images::key("root", None)] else { panic!("SVG") };
+        let crate::images::Asset::Svg(svg) = &scene.images[&crate::images::key("root", None)]
+        else {
+            panic!("SVG")
+        };
         assert!(String::from_utf8_lossy(&svg.bytes).contains("blue"));
     }
 }

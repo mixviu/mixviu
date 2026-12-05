@@ -491,7 +491,9 @@ mod tests {
     fn theme_switch_same_stroke_resolves_new_file_in_shared_cache() {
         let root = tempfile::tempdir().unwrap();
         for (theme, colour) in [("First", "red"), ("Second", "blue")] {
-            let path = root.path().join(format!("icons/{theme}/scalable/apps/example.svg"));
+            let path = root
+                .path()
+                .join(format!("icons/{theme}/scalable/apps/example.svg"));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="{colour}"/></svg>"#)).unwrap();
         }
@@ -500,10 +502,22 @@ mod tests {
         let cache = Mutex::new(AssetCache::default());
         let mut ids = Vec::new();
         for theme in ["First", "Second", "Second"] {
-            let resolver = crate::freedesktop::Resolver::new(crate::freedesktop::Lookup::in_data_dirs(theme, [root.path().into()]));
-            let images = prepare_with(&tree, &lists, &cache, 1.5, |source, size, app| resolver.resolve(source, size, app));
-            let Asset::Svg(svg) = &images[&key("root", None)] else { panic!("SVG") };
-            assert!(String::from_utf8_lossy(&svg.bytes).contains(if theme == "First" { "red" } else { "blue" }));
+            let resolver = crate::freedesktop::Resolver::new(
+                crate::freedesktop::Lookup::in_data_dirs(theme, [root.path().into()]),
+            );
+            let images = prepare_with(&tree, &lists, &cache, 1.5, |source, size, app| {
+                resolver.resolve(source, size, app)
+            });
+            let Asset::Svg(svg) = &images[&key("root", None)] else {
+                panic!("SVG")
+            };
+            assert!(
+                String::from_utf8_lossy(&svg.bytes).contains(if theme == "First" {
+                    "red"
+                } else {
+                    "blue"
+                })
+            );
             ids.push(svg.id);
         }
         assert_ne!(ids[0], ids[1]);
@@ -730,9 +744,7 @@ shown: {widget: "image", src: "visible", w: 20, h: 20}
             Some(path.clone())
         });
         assert_eq!(first.len(), 1);
-        let second = prepare_with(&tree, &lists, &cache, 1.5, |_, _, _| {
-            Some(path.clone())
-        });
+        let second = prepare_with(&tree, &lists, &cache, 1.5, |_, _, _| Some(path.clone()));
         let Some(Asset::Svg(a)) = first.get(&key("shown", None)) else {
             panic!("SVG");
         };

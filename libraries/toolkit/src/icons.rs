@@ -33,7 +33,10 @@ fn stroke_key() -> egui::Id {
 /// [`crate::install`] from the theme).
 pub fn install(ctx: &egui::Context, stroke: f32) {
     let style_key = egui::Id::unique("toolkit.icon-style");
-    let style = (stroke.to_bits(), crate::chrome::Chrome::of(ctx).style.icon_mask.0);
+    let style = (
+        stroke.to_bits(),
+        crate::chrome::Chrome::of(ctx).style.icon_mask.0,
+    );
     let old = ctx.data(|d| d.get_temp::<(u32, [u8; 4])>(style_key));
     if old != Some(style) {
         forget_uris(ctx, "toolkit.icon-uris");
@@ -155,7 +158,16 @@ mod tests {
             });
             output.textures_delta.clear();
             counts.push(ctx.tex_manager().read().num_allocated());
-            assert_eq!(ctx.data(|d| d.get_temp::<std::collections::BTreeSet<String>>(egui::Id::unique("toolkit.icon-uris"))).unwrap().len(), 1);
+            assert_eq!(
+                ctx.data(
+                    |d| d.get_temp::<std::collections::BTreeSet<String>>(egui::Id::unique(
+                        "toolkit.icon-uris"
+                    ))
+                )
+                .unwrap()
+                .len(),
+                1
+            );
         }
         assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
     }
