@@ -129,6 +129,143 @@ fn ticks(pid: u32) -> u64 {
     let words: Vec<_> = s.rsplit_once(')').unwrap().1.split_whitespace().collect();
     words[11].parse::<u64>().unwrap() + words[12].parse::<u64>().unwrap()
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "CBC GPU capture; requires MIX_TEST_VIUD_NATIVE_EXE and TOAST_CAPTURE_DIR"]
+async fn toast_rounded_corners_over_light_background() {
+    let broker = test_broker::Broker::start();
+    let url = format!("unix://{}", broker.endpoint.display());
+    let root = tempfile::tempdir().unwrap();
+    let binary = PathBuf::from(std::env::var("MIX_TEST_VIUD_NATIVE_EXE").unwrap());
+    let _comp = spawn(root.path(), &binary, false, &url, None);
+    let client = bus::SupervisedClient::connect_options("toast-capture", &url)
+        .connect()
+        .await
+        .unwrap();
+    ready(&client, "comp-headless", "comp.ping").await;
+    let log = root.path().join("viu.log");
+    let file = fs::File::create(&log).unwrap();
+    let _viu = Owned::new(
+        Command::new(env!("CARGO_BIN_EXE_viu"))
+            .arg("--host")
+            .env("WAYLAND_DISPLAY", "wayland-furniture-test")
+            .env("XDG_RUNTIME_DIR", root.path())
+            .env("HOME", root.path())
+            .env("MIX_NODED_URL", &url)
+            .env("MIX_VIU_COMP_SERVICE", "comp-headless")
+            .env_remove("DISPLAY")
+            .env_remove("NOTIFY_SOCKET")
+            .env_remove("MIX_VT")
+            .stdout(file.try_clone().unwrap())
+            .stderr(file)
+            .spawn()
+            .unwrap(),
+        log,
+    );
+    ready(&client, "shell", "shell.ping").await;
+    let background = "---\nscene: 1\nname: light\ncitizen: test\nwindow: {\"kind\":\"edge\",\"edge\":\"right\",\"w\":400}\n---\n```mix\nroot: {widget: \"column\", fill: true, background: \"#f0f0f0\", children: []}\n```\n";
+    client
+        .call(
+            "shell",
+            "shell.scene.load",
+            json!({"source":background,"output":"headless-0"}),
+        )
+        .await
+        .unwrap();
+    client
+        .call(
+            "shell",
+            "shell.panel.mode",
+            json!({"edge":"right","output":"headless-0","mode":"pinned"}),
+        )
+        .await
+        .unwrap();
+    let dir = PathBuf::from(std::env::var("TOAST_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&dir).unwrap();
+    // Wait for the newly loaded client to present, bounded to this test.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let capture = |name: &str| json!({"output":"headless-0","region":{"x":904,"y":16,"width":360,"height":132},"cursor":false,"format":"png","path":dir.join(name)});
+    client
+        .call(
+            "comp-headless",
+            "comp.capture.frame",
+            capture("toast-light-before.png"),
+        )
+        .await
+        .unwrap();
+    let toast = include_str!("../../../share/scenes/toast/scene.mix")
+        .replace(
+            "\"summary_lines\":[\"\",\"\",\"\"]",
+            "\"summary_lines\":[\"Notification\",\"\",\"\"]",
+        )
+        .replace(
+            "\"summary_shown\":[false,false,false]",
+            "\"summary_shown\":[true,false,false]",
+        )
+        .replace("\"has_body\":false", "\"has_body\":true")
+        .replace(
+            "\"lines\":[\"\",\"\",\"\",\"\",\"\",\"\"]",
+            "\"lines\":[\"One body line\",\"\",\"\",\"\",\"\",\"\"]",
+        )
+        .replace(
+            "\"line_shown\":[false,false,false,false,false,false]",
+            "\"line_shown\":[true,false,false,false,false,false]",
+        )
+        .replace(
+            "\"labels\":[\"\",\"\",\"\",\"\"]",
+            "\"labels\":[\"OK\",\"\",\"\",\"\"]",
+        )
+        .replace(
+            "\"shown\":[false,false,false,false]",
+            "\"shown\":[true,false,false,false]",
+        );
+    client
+        .call(
+            "shell",
+            "shell.scene.load",
+            json!({"source":toast,"output":"headless-0"}),
+        )
+        .await
+        .unwrap();
+    client
+        .call(
+            "shell",
+            "shell.toast.show",
+            json!({"scene":"toast","output":"headless-0","h":132}),
+        )
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    client
+        .call(
+            "comp-headless",
+            "comp.capture.frame",
+            capture("toast-light-after.png"),
+        )
+        .await
+        .unwrap();
+    let before = image::open(dir.join("toast-light-before.png"))
+        .unwrap()
+        .to_rgba8();
+    let after = image::open(dir.join("toast-light-after.png"))
+        .unwrap()
+        .to_rgba8();
+    assert_eq!(after.dimensions(), (360, 132));
+    for (x, y) in [(0, 0), (359, 0), (0, 131), (359, 131)] {
+        assert_eq!(
+            before.get_pixel(x, y),
+            after.get_pixel(x, y),
+            "opaque corner {x},{y}"
+        );
+        assert!(
+            before.get_pixel(x, y).0[0] > 200,
+            "background must be light"
+        );
+    }
+    assert_ne!(before.get_pixel(180, 10), after.get_pixel(180, 10));
+    println!("TOAST_CAPTURE {}", dir.display());
+    client.close().await;
+}
 async fn exercise(old: bool, parent: Option<&Path>) {
     let broker = test_broker::Broker::start();
     let url = format!("unix://{}", broker.endpoint.display());
