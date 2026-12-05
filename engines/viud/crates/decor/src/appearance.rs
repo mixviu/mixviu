@@ -187,12 +187,7 @@ pub fn build(snapshot: &Snapshot) -> Result<Look, Diagnostic> {
             chrome.deco.metrics.corner_radius =
                 design::geometry::round(theme.style(), roundness).radius_lg as f32;
             chrome.clip_floating = profile.window.clip_floating;
-            chrome.action_stroke = snapshot
-                .effective
-                .get(CONTEXT)
-                .and_then(|e| e.icon_stroke)
-                .map(|stroke| stroke as f32)
-                .unwrap_or_else(|| stroke_width(&theme));
+            chrome.action_stroke = theme::icons::stroke_width(&theme);
             chrome
         })
         .collect();
@@ -228,17 +223,6 @@ pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
         palette.base = palette.secondary;
     }
     palette
-}
-
-fn stroke_width(theme: &Theme) -> f32 {
-    theme.overlay().stroke.unwrap_or_else(|| {
-        theme
-            .dictionary()
-            .metrics
-            .get("icon.stroke_width")
-            .filter(|metric| metric.kind == design::ResolvedMetricKind::Px && metric.value > 0.0)
-            .map_or(theme::icons::DEFAULT_STROKE, |metric| metric.value as f32)
-    })
 }
 
 #[cfg(test)]

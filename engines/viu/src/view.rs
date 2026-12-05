@@ -313,7 +313,11 @@ impl SceneUi {
         SceneUi {
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
-            images: crate::images::prepare(&content.tree, &content.lists),
+            images: crate::images::prepare(
+                &content.tree,
+                &content.lists,
+                toolkit::icons::DEFAULT_STROKE,
+            ),
             content,
             look: None,
             edits: BTreeMap::new(),
@@ -329,7 +333,7 @@ impl SceneUi {
     #[cfg(test)]
     pub(crate) fn with_look(content: Arc<Content>, look: Arc<Look>) -> SceneUi {
         let mut ui = Self::new(content);
-        ui.look = Some(look);
+        ui.apply_appearance(look);
         ui
     }
 
@@ -356,6 +360,11 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
+        self.images = crate::images::prepare(
+            &self.content.tree,
+            &self.content.lists,
+            toolkit::icons::stroke_width(&look.theme),
+        );
         self.look = Some(look);
         self.installed = None;
     }
@@ -500,7 +509,11 @@ impl SceneUi {
         match message {
             SceneMessage::Replace(content) => {
                 self.forget_overridden(&content);
-                self.images = crate::images::prepare(&content.tree, &content.lists);
+                self.images = crate::images::prepare(
+                    &content.tree,
+                    &content.lists,
+                    toolkit::icons::stroke_width(&self.theme()),
+                );
                 if self.content.dialog != content.dialog {
                     self.installed = None;
                 }
