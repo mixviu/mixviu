@@ -371,6 +371,19 @@ pub fn native_catalogue(primary: Option<&str>, mono: Option<&str>) -> Option<Arc
 pub fn native_install(ctx: &egui::Context, primary: Option<&str>, mono: Option<&str>) -> bool {
     if std::env::var("FONT_LAB_NATIVE").as_deref() != Ok("1") { return false; }
     let key = egui::Id::new("font-lab-native-choice");
+    let stats_key = egui::Id::new("font-lab-native-stats");
+    if !ctx.data(|d| d.get_temp::<bool>(stats_key)).unwrap_or(false) {
+        ctx.on_end_pass("font-lab-native-stats", Arc::new(move |ui| {
+            let ctx = ui.ctx();
+            let size = ctx.fonts(|f| f.font_image_size());
+            let textures = ctx.tex_manager().read().allocated().len();
+            let memory: Vec<_> = ["/proc/self/status", "/proc/self/smaps_rollup"].iter().flat_map(|path| {
+                std::fs::read_to_string(path).unwrap_or_default().lines().filter(|l| ["VmRSS:", "VmHWM:", "Pss:"].iter().any(|p| l.starts_with(p))).map(str::to_owned).collect::<Vec<_>>()
+            }).collect();
+            eprintln!("FONT_LAB_FRAME choice={:?} textures={textures} atlas_bytes={} memory={memory:?}", ctx.data(|d| d.get_temp::<(String,String)>(key)), size[0]*size[1]*4);
+        }));
+        ctx.data_mut(|d| d.insert_temp(stats_key, true));
+    }
     let choice = (primary.unwrap_or("").to_owned(), mono.unwrap_or("").to_owned());
     if ctx.data(|d| d.get_temp::<(String,String)>(key)) == Some(choice.clone()) { return true; }
     let cat = native_catalogue(primary, mono).unwrap();
