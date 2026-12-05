@@ -293,16 +293,10 @@ fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)
         .roles
         .iter()
         .map(|role| {
-            let Some(family) = role.family.as_deref().filter(|f| !is_embedded(f)) else {
+            let Some(_) = role.family.as_deref().filter(|f| !is_embedded(f)) else {
                 return embedded(role);
             };
-            let query = fontdb::Query {
-                families: &[fontdb::Family::Name(family)],
-                weight: role.weight,
-                style: role.style,
-                stretch: role.stretch,
-            };
-            if let Some(face) = db.query(&query).and_then(|id| db.face(id)) {
+            if let Some(face) = matching_face(db, role) {
                 if let fontdb::Source::File(path) = &face.source {
                     let data = bytes.get(path).cloned().or_else(|| {
                         let data = Arc::new(std::fs::read(path).ok()?);
@@ -314,9 +308,7 @@ fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)
                         // since discovery. Never return an index into different bytes.
                         let mut current = fontdb::Database::new();
                         current.load_font_source(fontdb::Source::Binary(data.clone()));
-                        if let Some(admitted) =
-                            current.query(&query).and_then(|id| current.face(id))
-                        {
+                        if let Some(admitted) = matching_face(&current, role) {
                             return Primary::Installed(InstalledFace {
                                 path: path.clone(),
                                 collection_index: admitted.index,
@@ -341,6 +333,20 @@ fn resolve(db: &fontdb::Database, request: &Request, mut log: impl FnMut(String)
         families,
         primaries,
     }
+}
+
+fn matching_face<'a>(db: &'a fontdb::Database, role: &Role) -> Option<&'a fontdb::FaceInfo> {
+    // fontdb's attribute matcher uses exact family spelling. CSS family names
+    // are caseless; recover the catalogue spelling before delegating attributes.
+    let wanted = role.family.as_deref()?.to_lowercase();
+    let name = db.faces().flat_map(|f| &f.families)
+        .find(|(name, _)| name.to_lowercase() == wanted)?.0.as_str();
+    db.query(&fontdb::Query {
+        families: &[fontdb::Family::Name(name)],
+        weight: role.weight,
+        style: role.style,
+        stretch: role.stretch,
+    }).and_then(|id| db.face(id))
 }
 
 #[cfg(test)]
@@ -507,7 +513,7 @@ mod tests {
         let db = scan(&[user]);
         let request = Request {
             generation: 1,
-            roles: vec![role(Some("TestX"))],
+            roles: vec![role(Some("tEsTx"))],
             refresh: false,
         };
         let result = resolve(&db, &request, |_| panic!("unexpected fallback"));
@@ -531,4 +537,3 @@ mod tests {
         }
     }
 }
-
