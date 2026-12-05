@@ -67,7 +67,15 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
         }
     };
     let foreground = readable(background, colour(palette.base.foreground));
-    let hover = background.lerp_to_gamma(foreground, 0.08);
+    let hover_strength = if theme.mode() == design::Mode::Dark {
+        0.14
+    } else {
+        0.11
+    };
+    let hover = (0..=100)
+        .map(|i| background.lerp_to_gamma(foreground, hover_strength + i as f32 / 1000.0))
+        .find(|fill| contrast(background, *fill) >= 1.25)
+        .unwrap_or_else(|| background.lerp_to_gamma(foreground, hover_strength));
     let tint = if theme.mode() == design::Mode::Light {
         0.20
     } else {
@@ -78,6 +86,7 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
         let fill = background.lerp_to_gamma(accent, tint);
         contrast(background, fill) >= 1.2
             && contrast(background, fill) > contrast(background, hover)
+            && contrast(hover, fill) >= 1.1
     };
     let resolved_tint = (0..=100)
         .map(|i| tint + (1.0 - tint) * i as f32 / 100.0)
@@ -1205,12 +1214,13 @@ mod panel_mode_tests {
         let accent = Color32::from_rgb(r, g, b);
         assert!((0..=100).all(|i| contrast(bg, bg.lerp_to_gamma(accent, i as f32 / 100.0)) < 1.2));
         let selected = scene_colour(&theme, "panel.selected").unwrap();
+        let hover = scene_colour(&theme, "panel.hover").unwrap();
         let step = (1..=100)
             .find(|i| {
-                contrast(
-                    bg,
-                    bg.lerp_to_gamma(accent.lerp_to_gamma(fg, *i as f32 / 100.0), 0.20),
-                ) >= 1.2
+                let fill = bg.lerp_to_gamma(accent.lerp_to_gamma(fg, *i as f32 / 100.0), 0.20);
+                contrast(bg, fill) >= 1.2
+                    && contrast(bg, fill) > contrast(bg, hover)
+                    && contrast(hover, fill) >= 1.1
             })
             .unwrap();
         assert_eq!(
@@ -1227,42 +1237,54 @@ mod panel_mode_tests {
     }
 
     #[test]
-    fn adwaita_selection_colours_are_unchanged() {
-        for (mode, selected, hover, ink) in [
-            (design::Mode::Light, "#ccdcef", "#c5d8ef", "#2a5d9c"),
-            (design::Mode::Dark, "#1a3557", "#1b3a60", "#6ea5e7"),
-        ] {
-            let theme = toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Adwaita,
-                mode,
-                ..Default::default()
-            });
-            for (role, expected) in [
-                ("panel.selected", selected),
-                ("panel.selected-hover", hover),
-                ("panel.selected-foreground", ink),
-            ] {
-                assert_eq!(scene_colour(&theme, role), hex(expected));
-            }
-        }
-    }
-
-    #[test]
     fn every_scheme_and_mode_has_readable_panel_surfaces() {
         let doc = scene::parse(include_str!("../../../../share/scenes/panel/scene.mix")).unwrap();
         assert_eq!(doc.nodes["root"].ports["background"], "panel.background");
-        for port in [
-            "height",
-            "min_width",
-            "radius",
-            "padding",
-            "align",
-            "justify",
+        for chip in [
+            "launcher_btn",
+            "task_btn",
+            "tray_btn",
+            "st_notes",
+            "st_vol",
+            "st_net",
+            "st_settings",
+            "clock",
         ] {
-            assert_eq!(
-                doc.nodes["ws_btn"].ports[port],
-                doc.nodes["task_btn"].ports[port]
+            for port in [
+                "height",
+                "min_width",
+                "radius",
+                "padding",
+                "align",
+                "justify",
+            ] {
+                assert_eq!(
+                    doc.nodes[chip].ports[port], doc.nodes["ws_btn"].ports[port],
+                    "{chip} {port}"
+                );
+            }
+            assert!(
+                doc.nodes[chip].ports["hover"]
+                    .as_str()
+                    .unwrap()
+                    .contains("panel.selected-hover")
             );
+            assert!(doc.nodes[chip].ports.contains_key("background"));
+        }
+        for id in ["root", "pager", "tasks", "tray", "status"] {
+            assert_eq!(doc.nodes[id].ports["gap"].as_f64(), Some(4.0), "{id}");
+        }
+        for id in [
+            "launcher_icon",
+            "task_icon",
+            "tray_icon",
+            "st_notes_i",
+            "st_vol_i",
+            "st_net_i",
+            "st_settings_i",
+        ] {
+            assert_eq!(doc.nodes[id].ports["w"].as_f64(), Some(24.0), "{id}");
+            assert_eq!(doc.nodes[id].ports["h"].as_f64(), Some(24.0), "{id}");
         }
         for scheme in design::Scheme::ALL {
             for mode in [design::Mode::Light, design::Mode::Dark] {
@@ -1300,6 +1322,10 @@ mod panel_mode_tests {
                     "hover is quieter {scheme:?} {mode:?}"
                 );
                 assert!(
+                    contrast(hover, selected) >= 1.1,
+                    "hover differs from selection {scheme:?} {mode:?}"
+                );
+                assert!(
                     contrast(bg, selected_hover) > contrast(bg, selected),
                     "selected hover deepens tint {scheme:?} {mode:?}"
                 );
@@ -1328,8 +1354,15 @@ mod panel_mode_tests {
                         scene_colour(&theme, "panel.selected-foreground").unwrap()
                     );
                 }
+                assert_ne!(
+                    selected_hover, hover,
+                    "distinct hover states {scheme:?} {mode:?}"
+                );
+                if matches!(scheme, design::Scheme::Adwaita | design::Scheme::Mono) {
+                    println!("PANEL_HOVER {scheme:?} {mode:?} bg={bg:?} hover={hover:?}");
+                }
                 assert!(
-                    contrast(bg, hover) >= 1.1,
+                    contrast(bg, hover) >= 1.25,
                     "hover is visible {scheme:?} {mode:?}: {}",
                     contrast(bg, hover)
                 );
