@@ -1,0 +1,20 @@
+---
+scene: 1
+name: font-lab
+citizen: font-lab
+model: {}
+---
+```mix
+root: {widget:"column",padding:10,gap:4,children:["ja","han","hi","th","ar","mixed","emoji","ko","tc","mono","presentation"]}
+ja: {widget:"text",size:14.667,text:"日本語のファイル一覧：東京、大阪、京都。"}
+han: {widget:"text",size:14.667,text:"骨直令逸遍葛辻"}
+hi: {widget:"text",size:14.667,text:"हिन्दी क्ष त्र ज्ञ श्र क्त स्त्र"}
+th: {widget:"text",size:14.667,text:"ภาษาไทย กำลัง ทดสอบ น้ำ"}
+ar: {widget:"text",size:14.667,text:"العربية السلام عليكم"}
+mixed: {widget:"text",size:14.667,text:"Files العربية report-2026.txt"}
+emoji: {widget:"text",size:14.667,text:"👨‍👩‍👧‍👦 👍🏽 🇦🇺 🇯🇵 🏳️‍🌈"}
+ko: {widget:"text",size:14.667,text:"한국어 한글"}
+tc: {widget:"text",size:14.667,text:"繁體中文 骨直令"}
+mono: {widget:"text",size:14.667,mono:true,text:"Mono Latin 骨 한"}
+presentation: {widget:"text",size:14.667,text:"©︎ ©️"}
+```

@@ -1,0 +1,8 @@
+-- Disposable static native sample. Composition and behaviour stay in Mix.
+send "viu-local" "scenes.model" body={generation:$ctx.generation,value:{}}
+on font-lab.actions
+  reply(0, {actions:[]})
+end
+on font-lab.execute
+  reply(1, {error:"no actions"})
+end
