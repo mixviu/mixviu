@@ -80,11 +80,12 @@ press(0, 115)
 check(len(answers()) == 3, "closed toast cannot answer")
 print("toast guard: OK")
 '
--- source() runs in this test host, so the app pool needs no child process.
+-- require() runs in this test host, so the app pool needs no child process
+-- (and, unlike source(), keeps the lint undefined-name analysis on).
 $tmp = env("TMPDIR", "/tmp") .. "/toast-guard-" .. uuid() .. ".mix"
 try
   write_file($tmp, $setup .. $code .. $checks)
-  source($tmp)
+  require($tmp)
 finally
   remove($tmp)
 end
