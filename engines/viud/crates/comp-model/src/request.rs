@@ -1052,7 +1052,15 @@ pub fn parse_window_command(
                 None
             };
             Ok(WindowCommand::Op(WindowOp::Expect(ExpectPlacement {
-                token: o.get("token").map(|v| v.as_str().filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned).ok_or_else(|| bad("token"))).transpose()?,
+                token: o
+                    .get("token")
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 128)
+                            .map(str::to_owned)
+                            .ok_or_else(|| bad("token"))
+                    })
+                    .transpose()?,
                 pid,
                 app_id,
                 workspace,

@@ -28,20 +28,26 @@ impl Pending {
 
     pub fn take(&mut self, pid: Option<u32>, app_id: Option<&str>) -> Option<ExpectPlacement> {
         self.0.retain(|(until, _)| *until > Instant::now());
-        let token = self.0.iter().position(|(_, s)| s.token.as_deref().is_some_and(|t| Some(t) == app_id));
-        let exact = self
+        let token = self
             .0
             .iter()
-            .position(|(_, s)| s.token.is_none() && pid.is_some() && s.pid == pid && s.ordinal.unwrap_or(1) == 1);
+            .position(|(_, s)| s.token.as_deref().is_some_and(|t| Some(t) == app_id));
+        let exact = self.0.iter().position(|(_, s)| {
+            s.token.is_none() && pid.is_some() && s.pid == pid && s.ordinal.unwrap_or(1) == 1
+        });
         let index = token.or(exact).or_else(|| {
             self.0.iter().position(|(_, s)| {
-                s.token.is_none() && app_id.is_some() && s.app_id.as_deref() == app_id && s.ordinal.unwrap_or(1) == 1
+                s.token.is_none()
+                    && app_id.is_some()
+                    && s.app_id.as_deref() == app_id
+                    && s.ordinal.unwrap_or(1) == 1
             })
         });
         for (_, s) in &mut self.0 {
-            if s.token.is_none() && ((app_id.is_some() && s.app_id.as_deref() == app_id)
-                || (pid.is_some() && s.pid == pid)
-            ) {
+            if s.token.is_none()
+                && ((app_id.is_some() && s.app_id.as_deref() == app_id)
+                    || (pid.is_some() && s.pid == pid))
+            {
                 s.ordinal = s.ordinal.map(|n| n.saturating_sub(1));
             }
         }
@@ -175,8 +181,21 @@ mod tests {
         let mut second = spec();
         second.token = Some("dialog.second".into());
         pending.admit(second);
-        assert_eq!(pending.take(Some(1), Some("dialog.second")).unwrap().token.as_deref(), Some("dialog.second"));
-        assert!(pending.take(Some(1), Some("dialog.first")).unwrap().token.is_none());
+        assert_eq!(
+            pending
+                .take(Some(1), Some("dialog.second"))
+                .unwrap()
+                .token
+                .as_deref(),
+            Some("dialog.second")
+        );
+        assert!(
+            pending
+                .take(Some(1), Some("dialog.first"))
+                .unwrap()
+                .token
+                .is_none()
+        );
         let mut only = spec();
         only.token = Some("dialog.only".into());
         pending.admit(only);
