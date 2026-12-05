@@ -37,7 +37,9 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     }
     let palette = crate::appearance::page(theme, true);
     let background = colour(palette.base.surface);
-    let selected = colour(palette.secondary.surface);
+    // The accent, not the secondary surface: on a dark scheme secondary is a
+    // near-black grey that hides the current workspace and active task.
+    let selected = colour(palette.primary.surface);
     let readable = |surface, foreground| {
         if contrast(surface, foreground) >= 4.5 {
             foreground
@@ -50,7 +52,7 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     match role {
         "panel.background" => Some(background),
         "panel.hover" => Some(
-            background.lerp_to_gamma(readable(background, colour(palette.base.foreground)), 0.08),
+            background.lerp_to_gamma(readable(background, colour(palette.base.foreground)), 0.16),
         ),
         "panel.foreground" => Some(readable(background, colour(palette.base.foreground))),
         "panel.muted" => Some(readable(
@@ -871,6 +873,19 @@ mod panel_mode_tests {
                 let bg = scene_colour(&theme, "panel.background").unwrap();
                 let hover = scene_colour(&theme, "panel.hover").unwrap();
                 assert_ne!(bg, hover, "hover feedback {scheme:?} {mode:?}");
+                // The current workspace and active task must stand out from
+                // the panel, not only by a bolder label.
+                let selected = scene_colour(&theme, "panel.selected").unwrap();
+                assert!(
+                    contrast(bg, selected) >= 1.5,
+                    "selected stands out {scheme:?} {mode:?}: {}",
+                    contrast(bg, selected)
+                );
+                assert!(
+                    contrast(bg, hover) >= 1.1,
+                    "hover is visible {scheme:?} {mode:?}: {}",
+                    contrast(bg, hover)
+                );
                 for role in ["panel.foreground", "panel.muted"] {
                     assert!(
                         contrast(hover, scene_colour(&theme, role).unwrap()) >= 4.5,
