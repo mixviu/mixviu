@@ -113,6 +113,15 @@ pub fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
 /// Decode PNG, JPEG or WebP `bytes` under the limits, downscaled to the texture
 /// target. `shown` names the source in errors.
 pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
+    decode_original(bytes, shown).map(|mut decoded| {
+        decoded.rgba = downscale(decoded.rgba);
+        decoded.size = [decoded.rgba.width(), decoded.rgba.height()];
+        decoded
+    })
+}
+
+/// Bounded full-resolution decode for inspecting original pixels.
+pub fn decode_original(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     let format = match image::guess_format(bytes) {
         Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => format,
         Ok(other) => return Err(format!("{shown} is {other:?}, not PNG, JPEG or WebP")),
@@ -134,7 +143,6 @@ pub fn decode_bytes(bytes: &[u8], shown: &str) -> Result<Decoded, String> {
     if rgba.dimensions() != (width, height) {
         return Err(format!("{shown}: the header and the pixels disagree"));
     }
-    let rgba = downscale(rgba);
     Ok(Decoded {
         size: [rgba.width(), rgba.height()],
         original_size: [width, height],

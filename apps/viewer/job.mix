@@ -1,0 +1,36 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+on job.run
+  try
+    $path=$event.args.path
+    if type($path)!="string" or not starts_with($path,"/") then raise("PATH","Open requires an absolute local path") end
+    $meta=viu_files("stat",{path:$path})
+    $folder=if $meta.is_dir then $path else dirname($path) end
+    $listing=viu_files("entries",{path:$folder,limit:4096})
+    $files=[]
+    for $e in $listing.entries
+      if $core.supported($e.name) then
+        try
+          if viu_files("stat",{path:$e.path}).is_file then push($files,$e.path) end
+        catch $ignored
+          continue
+        end
+      end
+    end
+    $files=sort($files)
+    if $meta.is_dir then $path=$files[0] end
+    if $path==nil then raise("EMPTY","No image files in this folder") end
+    if not contains($files,$path) then $files=concat([$path],$files) end
+    $out={path:$path,files:$files,truncated:$listing.truncated,image:nil,message:""}
+    try
+      $out.image=viu_raster("load-original",$path)
+    catch $message
+      $out.message=$message
+    end
+    reply(0,json_encode($out))
+  catch $message
+    reply(10,json_encode({message:$message}))
+  end
+end

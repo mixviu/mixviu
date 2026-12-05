@@ -213,6 +213,22 @@ impl Rasters {
                 ));
             };
             let result = match op.as_str() {
+                "load-original" => {
+                    if !Path::new(value).is_absolute() || !rest.is_empty() {
+                        return Err(fail("load-original expects one absolute path".into()));
+                    }
+                    let _lane = rasters
+                        .lane
+                        .lock()
+                        .map_err(|_| fail("decode lane poisoned".into()))?;
+                    let bytes = raster_decode::read_bounded(Path::new(value)).map_err(fail)?;
+                    let decoded = raster_decode::decode_original(&bytes, value).map_err(fail)?;
+                    let format = image::guess_format(&bytes).map_err(|e| fail(e.to_string()))?;
+                    let mut result = rasters.insert(decoded, None).map_err(fail)?;
+                    result["file_bytes"] = json!(bytes.len());
+                    result["format"] = json!(format!("{format:?}"));
+                    result
+                }
                 "deck" => {
                     let [
                         mix::value::Value::String(deck),

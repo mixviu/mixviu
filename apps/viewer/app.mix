@@ -1,0 +1,103 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- lint: globals app_args
+$core=require("core.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
+$ctx=viu_context()
+$state=$core.initial()
+fn publish_viewer()
+  $s=$state;$im=$s.image
+  $picture={canvas:true,navigation:true,phase:if $im==nil then "none" else "ready" end,colour:"design.base",fit:"fit",enabled:$im!=nil,actual:$s.actual,zoom:$s.zoom,pan:$s.pan,empty_text:$s.message}
+  if $im!=nil then $picture.handle=$im.handle;$picture.width=$im.original_size[0];$picture.height=$im.original_size[1] end
+  $title=if $s.path==nil then "Viewer" else basename($s.path).." — Viewer" end
+  $details=if $im==nil then "" else to_string($im.original_size[0]).." × "..to_string($im.original_size[1]).." · "..to_string($im.file_bytes).." bytes · "..$im.format end
+  if len($s.files)>0 then $details=$details.." · "..to_string($s.index+1).." / "..to_string(len($s.files)) end
+  $toolbar=filter($core.actions(),fn($a)=contains(["prev","next","fit","actual"],$a.id))
+  $m=$frame.apply({native_header:true,native_status:true,native_menus:true,keyboard_events:true,message:$s.message,values:{picture:$picture,"gold-actions":$core.actions()}},{icon:"camera",title:$title,native_title:$title,menus:[],toolbar:$toolbar,status:{left:$details,right:[],icon:nil}})
+  -- Empty overrides inherit the current session surface and appearance.
+  $m=delete($m,"appearance");$m=delete($m,"window_settings")
+  $m.window_close=$s.quitting ?? false
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$m}
+  if $rc!=0 then raise("MODEL",to_string($result)) end
+end
+fn open_viewer($path)
+  global $state
+  if type($path)!="string" or not starts_with($path,"/") then raise("INVALID_ARGUMENT","Open requires an absolute local path") end
+  $state.serial=$state.serial+1;$state.busy=true;$state.path=$path;$state.message="Opening…"
+  if $state.image!=nil then viu_raster("release",$state.image.handle);$state.image=nil end
+  $job=path_join(dirname(script_path()),"job.mix")
+  send "viu-local" "jobs.start" body={id:"viewer-open-"..to_string($state.serial),owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{path:$path}}
+  if $rc!=0 then $state.busy=false;$state.message="Could not start image decode" end
+end
+fn execute_viewer($id,$params)
+  global $state
+  if $id=="open" then open_viewer($params.path)
+  elif contains(["next","prev","first","last"],$id) then
+    $path=$core.destination($state,$id)
+    if $path!=nil then open_viewer($path) end
+  elif $id!="state" then $state=$core.view($state,$id,$params) end
+  publish_viewer()
+  return $state
+end
+fn request_viewer($id,$params)
+  try
+    $out=execute_viewer($id,$params)
+    reply(0,json_encode($out))
+  catch $message
+    reply(10,json_encode({error_code:"INVALID_ARGUMENT",message:$message}))
+  end
+end
+publish_viewer()
+if $app_args[0]!=nil then open_viewer($app_args[0]);publish_viewer() end
+on viewer.open
+  request_viewer("open",$event.args)
+end
+on viewer.execute
+  request_viewer($event.args.id,$event.args.params ?? {})
+end
+on viewer.actions
+  reply(0,json_encode({actions:$core.actions()}))
+end
+on viewer.state
+  reply(0,json_encode($state))
+end
+on app.describe
+  reply(0,json_encode({app:"viewer",schema:"viewer.v1",commands:["viewer.open","viewer.actions","viewer.execute","viewer.state"]}))
+end
+on viu.job.completed
+  $a=$event.args
+  if $a.tag.owner!=$state.serial then
+    if $a.body.image!=nil then viu_raster("release",$a.body.image.handle) end
+    return
+  end
+  $state.busy=false
+  if $a.rc==0 then
+    for $k in ["path","files","image","message"] $state[$k]=$a.body[$k] end
+    $state.index=index_of($state.files,$state.path)
+    $state=$core.view($state,"fit",{})
+    if $a.body.truncated then $state.message=$state.message.." Folder list limited to 4096 entries." end
+  else $state.message=$a.body.message ?? "Could not open image" end
+  publish_viewer()
+end
+on viewer.intent
+  $a=$event.args
+  if $a.action=="toggle" then $out=execute_viewer(if $state.actual then "fit" else "actual" end,{})
+  elif contains(["zoom","pan"],$a.action) then $out=execute_viewer($a.action,$a.value) end
+end
+on viu.frame.intent
+  $out=execute_viewer($event.args.value.command,{})
+end
+on viu.files.dropped
+  if $event.args.paths[0]!=nil then open_viewer($event.args.paths[0]);publish_viewer() end
+end
+on viu.key
+  $a=$event.args
+  if $a.typing or $a.ctrl or $a.alt or ($a.shift and not contains(["Plus","Equals"],$a.key)) then return end
+  $id={ArrowLeft:"prev",ArrowRight:"next",Home:"first",End:"last",Plus:"zoom",Equals:"zoom",Minus:"zoom"}[$a.key]
+  if $id!=nil then $out=execute_viewer($id,{factor:if $a.key=="Minus" then 0.8 else 1.25 end}) end
+end
+on viu.frame.close
+  if $state.image!=nil then viu_raster("release",$state.image.handle) end
+  $state.quitting=true;publish_viewer()
+end
