@@ -1864,10 +1864,42 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         String,
         "Output key or null"
     ),
-    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("all_workspaces")], Bool, "Window all_workspaces flag") },
-    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("restore")], Bool, "Window restore flag") },
-    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("skip_tasks")], Bool, "Window skip_tasks flag") },
-    DescribeEntry { mutable: true, persistence: Some("none"), ..descriptor!(&[L("windows"), S, L("no_focus_on_map")], Bool, "Window no_focus_on_map flag") },
+    DescribeEntry {
+        mutable: true,
+        persistence: Some("none"),
+        ..descriptor!(
+            &[L("windows"), S, L("all_workspaces")],
+            Bool,
+            "Window all_workspaces flag"
+        )
+    },
+    DescribeEntry {
+        mutable: true,
+        persistence: Some("none"),
+        ..descriptor!(
+            &[L("windows"), S, L("restore")],
+            Bool,
+            "Window restore flag"
+        )
+    },
+    DescribeEntry {
+        mutable: true,
+        persistence: Some("none"),
+        ..descriptor!(
+            &[L("windows"), S, L("skip_tasks")],
+            Bool,
+            "Window skip_tasks flag"
+        )
+    },
+    DescribeEntry {
+        mutable: true,
+        persistence: Some("none"),
+        ..descriptor!(
+            &[L("windows"), S, L("no_focus_on_map")],
+            Bool,
+            "Window no_focus_on_map flag"
+        )
+    },
     // Writable (bottom|normal|above) and process-lifetime; the enum still lists
     // every band a read can report.
     DescribeEntry {

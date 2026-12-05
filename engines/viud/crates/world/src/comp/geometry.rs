@@ -201,7 +201,9 @@ pub fn tiles_get(
             let mut windows: Vec<_> = comp
                 .registry
                 .surface_rows()
-                .filter(|record| record.mapped() && policy::workspaces::on_workspace(record, workspace))
+                .filter(|record| {
+                    record.mapped() && policy::workspaces::on_workspace(record, workspace)
+                })
                 .filter(|record| {
                     comp.placement(record.id())
                         == (Placement::Tiled {

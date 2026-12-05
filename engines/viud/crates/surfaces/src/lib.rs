@@ -27,7 +27,9 @@
 mod registry;
 
 pub fn on_workspace<H>(record: &SurfaceRecord<H>, current: u32) -> bool {
-    !record.role().carries_workspace() || record.all_workspaces() || record.workspace() == Some(current)
+    !record.role().carries_workspace()
+        || record.all_workspaces()
+        || record.workspace() == Some(current)
 }
 
 pub use registry::{BindOutcome, Registry, RegistryError, SurfaceRecord, WindowTargetError};

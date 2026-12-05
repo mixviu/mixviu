@@ -991,7 +991,10 @@ pub fn parse_window_command(
                     "no_focus_on_map",
                     "skip_tasks",
                     "no_focus_on_map",
-                    "ordinal", "band", "all_workspaces", "restore",
+                    "ordinal",
+                    "band",
+                    "all_workspaces",
+                    "restore",
                 ],
             )?;
             let bad = |field| invalid_argument(field, "launch placement", "bounded nonempty value");
@@ -1056,11 +1059,29 @@ pub fn parse_window_command(
                 placement,
                 output: output_arg(o)?,
                 ttl_ms,
-                no_focus_on_map: o.get("no_focus_on_map").map(|v| v.as_bool().ok_or_else(|| bad("no_focus_on_map"))).transpose()?,
-                skip_tasks: o.get("skip_tasks").map(|v| v.as_bool().ok_or_else(|| bad("skip_tasks"))).transpose()?,
-                band: o.get("band").map(|v| crate::observation::validate_window_band_value("band", v).map_err(|_| bad("band"))).transpose()?,
-                all_workspaces: o.get("all_workspaces").map(|v| v.as_bool().ok_or_else(|| bad("all_workspaces"))).transpose()?,
-                restore: o.get("restore").map(|v| v.as_bool().ok_or_else(|| bad("restore"))).transpose()?,
+                no_focus_on_map: o
+                    .get("no_focus_on_map")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("no_focus_on_map")))
+                    .transpose()?,
+                skip_tasks: o
+                    .get("skip_tasks")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("skip_tasks")))
+                    .transpose()?,
+                band: o
+                    .get("band")
+                    .map(|v| {
+                        crate::observation::validate_window_band_value("band", v)
+                            .map_err(|_| bad("band"))
+                    })
+                    .transpose()?,
+                all_workspaces: o
+                    .get("all_workspaces")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("all_workspaces")))
+                    .transpose()?,
+                restore: o
+                    .get("restore")
+                    .map(|v| v.as_bool().ok_or_else(|| bad("restore")))
+                    .transpose()?,
                 geometry: o
                     .get("geometry")
                     .map(|v| {

@@ -44,10 +44,6 @@ pub struct SurfaceRecord<H> {
     no_focus_on_map: bool,
     attention: bool,
     ever_mapped: bool,
-    skip_tasks: bool,
-    no_focus_on_map: bool,
-    attention: bool,
-    ever_mapped: bool,
     band: StackBand,
     app_id: Option<Arc<str>>,
     title: Option<Arc<str>>,
@@ -87,16 +83,24 @@ impl<H> SurfaceRecord<H> {
     pub fn workspace(&self) -> Option<u32> {
         self.workspace
     }
-    pub fn all_workspaces(&self) -> bool { self.all_workspaces }
-    pub fn restore(&self) -> bool { self.restore }
-    pub fn skip_tasks(&self) -> bool { self.skip_tasks }
-    pub fn no_focus_on_map(&self) -> bool { self.no_focus_on_map }
-    pub fn attention(&self) -> bool { self.attention }
-    pub fn ever_mapped(&self) -> bool { self.ever_mapped }
-    pub fn skip_tasks(&self) -> bool { self.skip_tasks }
-    pub fn no_focus_on_map(&self) -> bool { self.no_focus_on_map }
-    pub fn attention(&self) -> bool { self.attention }
-    pub fn ever_mapped(&self) -> bool { self.ever_mapped }
+    pub fn all_workspaces(&self) -> bool {
+        self.all_workspaces
+    }
+    pub fn restore(&self) -> bool {
+        self.restore
+    }
+    pub fn skip_tasks(&self) -> bool {
+        self.skip_tasks
+    }
+    pub fn no_focus_on_map(&self) -> bool {
+        self.no_focus_on_map
+    }
+    pub fn attention(&self) -> bool {
+        self.attention
+    }
+    pub fn ever_mapped(&self) -> bool {
+        self.ever_mapped
+    }
     pub fn band(&self) -> StackBand {
         self.band
     }
@@ -295,10 +299,6 @@ impl<H: Clone + Eq + Hash> Registry<H> {
             record.no_focus_on_map = false;
             record.attention = false;
             record.ever_mapped = false;
-            record.skip_tasks = false;
-            record.no_focus_on_map = false;
-            record.attention = false;
-            record.ever_mapped = false;
             record.band = StackBand::default();
             record.app_id = None;
             record.title = None;
@@ -322,10 +322,6 @@ impl<H: Clone + Eq + Hash> Registry<H> {
                 workspace: None,
                 all_workspaces: false,
                 restore: true,
-                skip_tasks: false,
-                no_focus_on_map: false,
-                attention: false,
-                ever_mapped: false,
                 skip_tasks: false,
                 no_focus_on_map: false,
                 attention: false,
@@ -504,7 +500,8 @@ impl<H: Clone + Eq + Hash> Registry<H> {
         let record = self.record_mut(id)?;
         let changed = record.focused != focused;
         record.focused = focused;
-        if focused { record.attention = false; }
+        if focused {
+        }
         Ok(changed)
     }
 
@@ -527,21 +524,25 @@ impl<H: Clone + Eq + Hash> Registry<H> {
         Ok(())
     }
 
-    pub fn set_skip_tasks(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.skip_tasks = value; Ok(()) }
+    pub fn set_skip_tasks(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> {
+        self.record_mut(id)?.skip_tasks = value;
+        Ok(())
+    }
 
-    pub fn set_no_focus_on_map(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.no_focus_on_map = value; Ok(()) }
+    pub fn set_no_focus_on_map(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> {
+        self.record_mut(id)?.no_focus_on_map = value;
+        Ok(())
+    }
 
-    pub fn set_attention(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.attention = value; Ok(()) }
+    pub fn set_attention(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> {
+        self.record_mut(id)?.attention = value;
+        Ok(())
+    }
 
-    pub fn set_ever_mapped(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.ever_mapped = value; Ok(()) }
-
-    pub fn set_skip_tasks(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.skip_tasks = value; Ok(()) }
-
-    pub fn set_no_focus_on_map(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.no_focus_on_map = value; Ok(()) }
-
-    pub fn set_attention(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.attention = value; Ok(()) }
-
-    pub fn set_ever_mapped(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> { self.record_mut(id)?.ever_mapped = value; Ok(()) }
+    pub fn set_ever_mapped(&mut self, id: SurfaceId, value: bool) -> Result<(), RegistryError> {
+        self.record_mut(id)?.ever_mapped = value;
+        Ok(())
+    }
 
     pub fn set_band(&mut self, id: SurfaceId, band: StackBand) -> Result<(), RegistryError> {
         self.record_mut(id)?.band = band;
@@ -667,7 +668,13 @@ impl<H: Clone + Eq + Hash> Registry<H> {
     /// Projection: `workspaces.list[*].windows` for workspaces `1..=count`:
     /// every row whose workspace leaf is non-null counts (X11 included).
     pub fn workspace_window_counts(&self, count: u32) -> Vec<u32> {
-        (1..=count).map(|ws| self.windows().filter(|r| crate::on_workspace(r, ws)).count() as u32).collect()
+        (1..=count)
+            .map(|ws| {
+                self.windows()
+                    .filter(|r| crate::on_workspace(r, ws))
+                    .count() as u32
+            })
+            .collect()
     }
 
     /// `(id, generation)` of the window `id` belongs to for presentation

@@ -538,7 +538,10 @@ impl WorkspaceState {
         allowed: Option<u32>,
     ) -> Option<Vec<Effect>> {
         let workspace = allowed?;
-        if registry.get(id).is_some_and(|r| on_workspace(r, self.current(default_output))) {
+        if registry
+            .get(id)
+            .is_some_and(|r| on_workspace(r, self.current(default_output)))
+        {
             return None;
         }
         self.switch(

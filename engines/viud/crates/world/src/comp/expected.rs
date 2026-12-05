@@ -64,11 +64,21 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
     let Some(id) = comp.registry.id_for_handle(&handle) else {
         return;
     };
-    if let Some(value) = spec.skip_tasks { let _ = comp.registry.set_skip_tasks(id, value); }
-    if let Some(value) = spec.no_focus_on_map { let _ = comp.registry.set_no_focus_on_map(id, value); }
-    if let Some(band) = spec.band { let _ = comp.registry.set_band(id, band); }
-    if let Some(value) = spec.all_workspaces { let _ = comp.registry.set_all_workspaces(id, value); }
-    if let Some(value) = spec.restore { let _ = comp.registry.set_restore(id, value); }
+    if let Some(value) = spec.skip_tasks {
+        let _ = comp.registry.set_skip_tasks(id, value);
+    }
+    if let Some(value) = spec.no_focus_on_map {
+        let _ = comp.registry.set_no_focus_on_map(id, value);
+    }
+    if let Some(band) = spec.band {
+        let _ = comp.registry.set_band(id, band);
+    }
+    if let Some(value) = spec.all_workspaces {
+        let _ = comp.registry.set_all_workspaces(id, value);
+    }
+    if let Some(value) = spec.restore {
+        let _ = comp.registry.set_restore(id, value);
+    }
     if let Some(ws) = spec.workspace.filter(|ws| *ws <= comp.workspaces.count) {
         comp.expected_workspaces.insert(id, ws);
         let _ = comp.registry.set_workspace(id, ws);
@@ -151,7 +161,9 @@ mod tests {
             skip_tasks: None,
             no_focus_on_map: None,
             ordinal: None,
-            band: None, all_workspaces: None, restore: None,
+            band: None,
+            all_workspaces: None,
+            restore: None,
         }
     }
     #[test]

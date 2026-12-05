@@ -259,7 +259,10 @@ pub fn service(lp: &mut Loop) -> bool {
                     shown: r.mapped()
                         && visible
                         && !r.minimized()
-                        && policy::workspaces::on_workspace(r, lp.inner.comp.workspaces.current_for(Some(&output))),
+                        && policy::workspaces::on_workspace(
+                            r,
+                            lp.inner.comp.workspaces.current_for(Some(&output)),
+                        ),
                     visible,
                     output,
                 },
@@ -514,7 +517,7 @@ mod tests {
                     mapped: true,
                     minimised: false,
                     all_workspaces: false,
-            workspace: Some(1),
+                    workspace: Some(1),
                     shown: true,
                     visible: true,
                     output: "a".into(),

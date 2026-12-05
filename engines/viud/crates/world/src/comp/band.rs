@@ -23,7 +23,11 @@ pub const BOTTOM: DrawLayer = DrawLayer(-50);
 pub const ABOVE: DrawLayer = DrawLayer(50);
 
 pub fn tier(band: StackBand) -> DrawLayer {
-    match band { StackBand::Bottom => BOTTOM, StackBand::Above => ABOVE, _ => DrawLayer::CONTENT }
+    match band {
+        StackBand::Bottom => BOTTOM,
+        StackBand::Above => ABOVE,
+        _ => DrawLayer::CONTENT,
+    }
 }
 
 /// Move window `id` into `band` (`bottom` or `normal`): the registry's band
