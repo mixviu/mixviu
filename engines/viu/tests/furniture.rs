@@ -74,6 +74,11 @@ async fn furniture_theme_captures() {
             if name == "notes" {
                 source = source.replace("\"empty\":true", "\"empty\":false").replace("\"rows\":[]", "\"rows\":[{\"id\":\"1\",\"cells\":[\"Example\",\"Theme check\",\"Readable notification body\"]}]");
             }
+            if name == "calendar" {
+                let model = include_str!("../../viud/tests/fixtures/scenes/calendar-leap.model.json");
+                let old = source.lines().find(|line| line.starts_with("model: ")).unwrap().to_owned();
+                source = source.replace(&old, &format!("model: {}", model.trim()));
+            }
             let loaded = client.call("shell", "shell.scene.load", json!({"source":source,"output":"headless-0"})).await.unwrap();
             println!("CAPTURE_LOAD {mode} {name} {loaded}");
             tokio::time::sleep(Duration::from_secs(2)).await;

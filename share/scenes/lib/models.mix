@@ -126,7 +126,7 @@ end
 fn topbar_power($p)
   $what = $p.label .. " " .. $p.desk .. " (VT" .. $p.vt .. ")"
   $m = {label: $p.label, icon: $p.icon, has_icon: $p.icon != "", show_label: $p.icon == "",
-    background: nil, enabled: topbar_power_enabled($p.desk), tip: {title: $what}}
+    background: nil, color: "panel.foreground", enabled: topbar_power_enabled($p.desk), tip: {title: $what}}
   if not $m.enabled then
     $m.tip = {title: "Desk identity isn't configured ($MIX_ETC/desk.env)"}
     $m.background = "panel.raised"
@@ -134,6 +134,7 @@ fn topbar_power($p)
     $m.label = "Click again to " .. lower($p.label) .. " (" .. to_string($p.left) .. ")"
     $m.show_label = true
     $m.background = "panel.accent-soft"
+    $m.color = "panel.danger"
     $m.tip = {title: $what, subtitle: "Click again within " .. to_string($p.left) .. " s to confirm"}
   elif $p.sent then
     $m.label = $p.label == "Restart" ? "Restarting…" : "Shutting down…"
@@ -143,6 +144,7 @@ fn topbar_power($p)
     $m.label = $p.notice == "in_container" ? "Power actions aren't available on this desk yet" : $p.label .. " failed: " .. $p.notice
     $m.show_label = true
     $m.background = "panel.accent-soft"
+    $m.color = "panel.warning"
     $m.tip = {title: $what, subtitle: $p.notice == "in_container" ? $m.label : "hostd refused: " .. $p.notice}
   end
   return $m
