@@ -8,23 +8,26 @@ fn rss() -> String {
     std::fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
         .lines()
-        .find(|l| l.starts_with("VmRSS:"))
-        .unwrap_or("VmRSS: unavailable")
-        .to_owned()
+        .filter(|l| l.starts_with("VmRSS:") || l.starts_with("VmHWM:"))
+        .chain(std::fs::read_to_string("/proc/self/smaps_rollup").unwrap_or_default().lines().filter(|l| l.starts_with("Pss:")))
+        .collect::<Vec<_>>().join(" ")
 }
 fn main() {
+    println!("build_sha={} argv={:?}", env!("FONT_LAB_SHA"), std::env::args().collect::<Vec<_>>());
     let language = std::env::args().nth(1).unwrap_or("ja".into());
     let primary = std::env::args().nth(2).unwrap_or("Noto Sans".into());
     let policy = Policy {
         role: Role::Ui,
         language,
         primary,
+        mono: "Noto Sans Mono".into(),
+        eager: std::env::args().nth(3).as_deref() == Some("eager"),
     };
     for generation in 1..=2 {
         let catalogue = Arc::new(
             discover(
                 generation,
-                directories(None),
+                std::env::var_os("FONT_LAB_DIR").map(|p| vec![p.into()]).unwrap_or_else(|| directories(None)),
                 policy.clone(),
                 Caps::default(),
             )
@@ -48,7 +51,13 @@ fn main() {
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::empty());
         ctx.add_font_provider(Arc::new(Provider(catalogue.clone())));
-        let mut cosmic = catalogue.cosmic();
+        let worker = catalogue.clone();
+        let (mut cosmic, cosmic_us) = std::thread::spawn(move || {
+            let start = Instant::now();
+            let fonts = worker.cosmic();
+            (fonts, start.elapsed().as_micros())
+        }).join().unwrap();
+        println!("cosmic_worker_us={cosmic_us}");
         for face in &catalogue.faces {
             println!("face={} collection_index={}", face.family, face.data.index);
         }
@@ -85,6 +94,9 @@ fn main() {
                 .flat_map(|r| r.glyphs)
                 .filter(|g| g.glyph_id == 0)
                 .count();
+            for glyph in buffer.layout_runs().flat_map(|r| r.glyphs) {
+                println!("cosmic sample={name} start={} end={} glyph={} face={:?}", glyph.start, glyph.end, glyph.glyph_id, cosmic.db().face(glyph.font_id).map(|f| (&f.families, f.index)));
+            }
             println!(
                 "sample={name} egui_layout_raster_us={egui_us} texture_upload_bytes={uploaded} cosmic_shape_us={} cosmic_missing={} {}",
                 start.elapsed().as_micros(),
@@ -102,6 +114,8 @@ fn main() {
                 );
             });
         });
+        let uploaded: usize = output.textures_delta.set.values().flatten().map(|d| d.image.width()*d.image.height()*4).sum();
+        println!("cjk_upload_bytes={uploaded}");
         output.textures_delta.clear();
         let atlas = ctx.fonts(|f| f.font_image_size());
         println!(

@@ -11,4 +11,5 @@ cosmic-text.workspace = true
 fontdb = { version = "=0.23.0", default-features = false, features = ["std", "fs"] }
 unicode-script = "0.5"
 ttf-parser = "0.25"
+memmap2 = "0.9"
 

@@ -27,21 +27,25 @@ pub struct Policy {
     pub role: Role,
     pub language: String,
     pub primary: String,
+    pub mono: String,
+    pub eager: bool,
 }
 impl Policy {
     pub fn families(&self, script: Script) -> &'static [&'static str] {
         match script {
-            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul => {
-                let lang = self.language.to_ascii_lowercase();
+            Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul | Script::Bopomofo => {
+                let lang = self.language.replace('_', "-").to_ascii_lowercase();
                 if lang == "ja" || lang.starts_with("ja-") {
                     &["Noto Sans CJK JP"]
                 } else if lang == "ko" || lang.starts_with("ko-") {
                     &["Noto Sans CJK KR"]
-                } else if lang == "zh-hant"
-                    || lang.starts_with("zh-hant-")
-                    || lang == "zh-tw"
-                    || lang == "zh-hk"
-                {
+                } else if lang.split('-').any(|s| s == "hant") {
+                    &["Noto Sans CJK TC"]
+                } else if lang.split('-').any(|s| s == "hans") {
+                    &["Noto Sans CJK SC"]
+                } else if lang == "zh-hk" || lang == "zh-mo" {
+                    &["Noto Sans CJK HK", "Noto Sans CJK TC"]
+                } else if lang == "zh-tw" {
                     &["Noto Sans CJK TC"]
                 } else {
                     &["Noto Sans CJK SC"]
@@ -182,7 +186,7 @@ pub fn discover(
                         .or_insert(face.id);
                 }
             }
-            let mut desired = vec![policy.primary.clone()];
+            let mut desired = vec![policy.primary.clone(), policy.mono.clone()];
             for script in [
                 Script::Han,
                 Script::Devanagari,
@@ -193,7 +197,7 @@ pub fn discover(
                 desired.extend(policy.families(script).iter().map(|s| s.to_string()));
             }
             let mut faces = Vec::new();
-            let mut blobs: BTreeMap<PathBuf, Arc<Vec<u8>>> = BTreeMap::new();
+            let mut blobs: BTreeMap<PathBuf, Arc<memmap2::Mmap>> = BTreeMap::new();
             let mut used = BTreeSet::new();
             let mut refused = Vec::new();
             let mut file_bytes = 0;
@@ -234,7 +238,13 @@ pub fn discover(
                         refused.push(family);
                         continue;
                     }
-                    let Ok(bytes) = std::fs::read(path) else {
+                    let Ok(file) = std::fs::File::open(path) else {
+                        refused.push(family);
+                        continue;
+                    };
+                    // Lab fixtures must remain unchanged while this generation lives.
+                    // Read-only file mappings are shared between processes.
+                    let Ok(bytes) = (unsafe { memmap2::MmapOptions::new().map(&file) }) else {
                         refused.push(family);
                         continue;
                     };
@@ -272,34 +282,27 @@ fn covers(data: &FontData, cluster: &str) -> bool {
     let Ok(face) = ttf_parser::Face::parse(data.bytes(), data.index) else {
         return false;
     };
-    cluster
-        .chars()
-        .filter(|c| !matches!(*c, '\u{200d}' | '\u{fe0f}' | '\u{fe0e}'))
-        .all(|c| face.glyph_index(c).is_some())
+    cluster.chars().next().is_some_and(|c| face.glyph_index(c).is_some())
 }
 pub struct Provider(pub Arc<Catalogue>);
 impl FontProvider for Provider {
-    fn fonts_for_family(&self, _family: &FontFamily) -> Vec<FontInsert> {
-        self.0
-            .faces
-            .iter()
-            .find(|f| f.family == self.0.policy.primary)
-            .map(|f| {
-                vec![FontInsert::new(
-                    &format!("lab:{}:{}", self.0.generation, f.family),
-                    f.data.clone(),
-                    vec![],
-                )]
-            })
-            .unwrap_or_default()
+    fn fonts_for_family(&self, family: &FontFamily) -> Vec<FontInsert> {
+        let primary = if *family == FontFamily::Monospace { &self.0.policy.mono } else { &self.0.policy.primary };
+        let mut chain = vec![primary.as_str()];
+        if self.0.policy.eager {
+            if let Some(han) = self.0.han() { chain.push(&han.family); }
+        }
+        chain.into_iter().filter_map(|name| self.0.faces.iter().find(|f| f.family == name))
+            .map(|f| FontInsert::new(&format!("lab:{}:{}", self.0.generation, f.family), f.data.clone(), vec![])).collect()
     }
     fn font_for(&self, request: &FallbackRequest<'_>) -> Option<FontInsert> {
-        let script = request
+        let mut script = request
             .cluster
             .chars()
             .map(|c| c.script())
             .find(|s| !matches!(s, Script::Common | Script::Inherited))
             .unwrap_or(Script::Common);
+        if request.cluster.chars().next().is_some_and(|c| (0x3000..=0x303f).contains(&(c as u32))) { script = Script::Han; }
         for family in self.0.policy.families(script) {
             if let Some(face) = self
                 .0
@@ -307,6 +310,9 @@ impl FontProvider for Provider {
                 .iter()
                 .find(|f| f.family == *family && covers(&f.data, request.cluster))
             {
+                // A single locale Han face per generation: HK may fall back to TC,
+                // but never admit both, even if a later request misses HK.
+                if covers(&face.data, "一") && self.0.han().is_some_and(|h| h.family != face.family) { continue; }
                 return Some(FontInsert::new(
                     &format!("lab:{}:{}", self.0.generation, face.family),
                     face.data.clone(),
@@ -318,6 +324,9 @@ impl FontProvider for Provider {
     }
 }
 impl Catalogue {
+    pub fn han(&self) -> Option<&LoadedFace> {
+        self.policy.families(Script::Han).iter().find_map(|name| self.faces.iter().find(|f| f.family == *name))
+    }
     /// Restricted DB prevents cosmic's catch-all fallback escaping the face cap.
     /// Construct off the render thread. No call to load_system_fonts().
     pub fn cosmic(&self) -> cosmic_text::FontSystem {
@@ -331,7 +340,7 @@ impl Catalogue {
             }
         }
         db.set_sans_serif_family(&self.policy.primary);
-        db.set_monospace_family(&self.policy.primary);
+        db.set_monospace_family(&self.policy.mono);
         cosmic_text::FontSystem::new_with_locale_and_db_and_fallback(
             self.policy.language.clone(),
             db,
