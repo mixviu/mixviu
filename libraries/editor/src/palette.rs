@@ -116,7 +116,7 @@ impl Palette {
         };
         let mut highlight = [get("text"); HL_CLASSES];
         for (slot, class) in highlight.iter_mut().zip(ALL_CLASSES) {
-            *slot = legible(class_role(&roles, class), get("text"), background);
+            *slot = legible(class_role(&roles, class), text, background);
         }
         Self {
             ansi: hues.ansi(
@@ -127,7 +127,7 @@ impl Palette {
             ),
             background,
             text,
-            gutter_text: legible(get("text_faint"), get("text"), background),
+            gutter_text: legible(get("text_faint"), text, background),
             current_line: background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
             selection: selection(get("selection"), get("accent")),
             caret: get("text"),
@@ -238,6 +238,10 @@ mod tests {
             Scheme::Studio,
             Scheme::Classic,
             Scheme::Ocean,
+            Scheme::Crimson,
+            Scheme::Stone,
+            Scheme::Forest,
+            Scheme::Sunset,
             Scheme::Mono,
         ];
         for scheme in schemes {
