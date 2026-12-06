@@ -72,7 +72,7 @@ ureq = "2"
 datetime.workspace = true
 rusqlite.workspace = true
 blake3 = "1"
-ed25519-dalek = { version = "2", features = ["zeroize"] }
+ed25519-dalek = { version = "3", features = ["zeroize"] }
 zeroize = "1"
 sha2 = "0.10"
 # `mix man` reads the manual built into the binary (src/manual.rs): docs/mix
