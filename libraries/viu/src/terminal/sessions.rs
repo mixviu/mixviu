@@ -578,7 +578,18 @@ impl Sessions {
                 let immediate = native.poll_launch(pane_id, created).and_then(Result::err);
                 if let Some(reason) = immediate {
                     terminal.launch_notice = Some(reason);
-                    terminal.launch_in(Settings { config: Config { scrollback, ..Default::default() }, term: term.into() }, None, pane_id, cwd.clone())?;
+                    terminal.launch_in(
+                        Settings {
+                            config: Config {
+                                scrollback,
+                                ..Default::default()
+                            },
+                            term: term.into(),
+                        },
+                        None,
+                        pane_id,
+                        cwd.clone(),
+                    )?;
                 }
                 let answer = if terminal.launching() {
                     json!({"handle":format!("vt-{id}"),"binding":"pending","native_id":pane_id})
@@ -612,8 +623,10 @@ impl Sessions {
                             if terminal.rebind_requested {
                                 native.rebind_status(pane_id, "rebind starting");
                                 if let Err(error) = terminal.reset_for_rebind(scrollback) {
-                                    native.rebind_status(pane_id, &format!("rebind failed: {error}"));
-                                    terminal.launch_notice = Some(format!("rebind failed: {error}"));
+                                    native
+                                        .rebind_status(pane_id, &format!("rebind failed: {error}"));
+                                    terminal.launch_notice =
+                                        Some(format!("rebind failed: {error}"));
                                     terminal.failed_launch();
                                     terminal.listener.wake();
                                     return;
@@ -626,7 +639,11 @@ impl Sessions {
                                 notified = false;
                             }
                             if !terminal.launching() {
-                                if terminal.rebind_attempted || terminal.launch_notice.as_deref() != Some("no user presence at launch") || !native.never_minted(pane_id) {
+                                if terminal.rebind_attempted
+                                    || terminal.launch_notice.as_deref()
+                                        != Some("no user presence at launch")
+                                    || !native.never_minted(pane_id)
+                                {
                                     return;
                                 }
                                 drop(terminal);
@@ -662,7 +679,14 @@ impl Sessions {
                                         Some("grant withdrawn before spawn".into());
                                 }
                                 if terminal.rebind_attempted {
-                                    native.rebind_status(pane_id, if terminal.launch_notice.is_none() { "rebind granted; awaiting child enrolment" } else { "rebind failed; no Bus session" });
+                                    native.rebind_status(
+                                        pane_id,
+                                        if terminal.launch_notice.is_none() {
+                                            "rebind granted; awaiting child enrolment"
+                                        } else {
+                                            "rebind failed; no Bus session"
+                                        },
+                                    );
                                 }
                                 terminal.listener.wake();
                                 drop(terminal);
@@ -901,7 +925,11 @@ mod tests {
         }
         let cwd = tempfile::tempdir().unwrap();
         let created = sessions
-            .call("create", "", json!({"source":"startup","pane_id":1,"cwd":cwd.path()}))
+            .call(
+                "create",
+                "",
+                json!({"source":"startup","pane_id":1,"cwd":cwd.path()}),
+            )
             .unwrap();
         let handle = created["handle"].as_str().unwrap();
         assert_eq!(
@@ -1137,7 +1165,11 @@ mod tests {
         assert!(!sessions.native.lock().unwrap().attempted);
         let home = tempfile::tempdir().unwrap();
         let created = sessions
-            .call("create", "", json!({"source":"startup","pane_id":1,"cwd":home.path()}))
+            .call(
+                "create",
+                "",
+                json!({"source":"startup","pane_id":1,"cwd":home.path()}),
+            )
             .unwrap();
         assert_eq!(created["binding"], "pending");
         assert!(created.get("pid").is_none());

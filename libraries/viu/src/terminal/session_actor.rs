@@ -252,7 +252,11 @@ enum Request {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LaunchSource { Startup, User, Bus }
+pub(crate) enum LaunchSource {
+    Startup,
+    User,
+    Bus,
+}
 
 impl NativeSession {
     pub(crate) fn reserve(&self, id: u64, now: Instant) {
@@ -286,7 +290,14 @@ impl NativeSession {
             last == 0 || clock < last || clock - last >= PRESENCE_MS
         });
         let reason = if now >= deadline {
-            Some(if absent { "no user presence at launch" } else { "3 s launch deadline elapsed" }.to_owned())
+            Some(
+                if absent {
+                    "no user presence at launch"
+                } else {
+                    "3 s launch deadline elapsed"
+                }
+                .to_owned(),
+            )
         } else if !shared.connected && !shared.connecting {
             Some("no connection".to_owned())
         } else if absent {

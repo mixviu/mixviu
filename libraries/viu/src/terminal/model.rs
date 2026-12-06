@@ -1051,15 +1051,27 @@ impl Terminal {
     /// Called only before physical input is dispatched. The writer lock also
     /// excludes an agent write racing this eligibility check.
     pub(crate) fn physical_launch_input(&mut self) {
-        if self.rebind_attempted || self.launching() || !self.default_shell
+        if self.rebind_attempted
+            || self.launching()
+            || !self.default_shell
             || self.launch_notice.as_deref() != Some("no user presence at launch")
-            || !self.pending_owner.as_ref().is_some_and(|(native, id)| native.never_minted(*id))
-            || self.session.is_some() || self.pid <= 0 {
+            || !self
+                .pending_owner
+                .as_ref()
+                .is_some_and(|(native, id)| native.never_minted(*id))
+            || self.session.is_some()
+            || self.pid <= 0
+        {
             return;
         }
         let mut writes = self.listener.writes.lock().unwrap();
-        if !writes.pending.is_empty() || self.stats.lock().unwrap().bytes_written != 0
-            || !writes.pty.as_ref().is_some_and(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) } == self.pid) {
+        if !writes.pending.is_empty()
+            || self.stats.lock().unwrap().bytes_written != 0
+            || !writes
+                .pty
+                .as_ref()
+                .is_some_and(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) } == self.pid)
+        {
             return;
         }
         // Hold before dispatching the triggering event, so it is queued first.
@@ -1082,12 +1094,15 @@ impl Terminal {
         // Shutdown joins the Machine and reaps the shell. Fail closed if its
         // bounded cleanup did not finish; never spawn over a surviving shell.
         if unsafe { libc::kill(pid, 0) } == 0
-            || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+            || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+        {
             return Err("old shell cleanup incomplete".into());
         }
         let fresh = Self::empty(cols, rows, scrollback);
         fresh.set_osc52_read(osc52);
-        if let Some(wake) = wake { fresh.set_wake(wake); }
+        if let Some(wake) = wake {
+            fresh.set_wake(wake);
+        }
         {
             let mut writes = fresh.listener.writes.lock().unwrap();
             writes.launching = true;
@@ -1972,8 +1987,20 @@ mod tests {
     use super::*;
     fn unbound_shell() -> (Terminal, crate::terminal::session_actor::Supervisor) {
         let broker = test_broker::Broker::start();
-        let supervisor = crate::terminal::session_actor::Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
-        let mut terminal = Terminal::start_session(Settings { config: Default::default(), term: "xterm-256color".into() }, None, 1).unwrap();
+        let supervisor = crate::terminal::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
+        let mut terminal = Terminal::start_session(
+            Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+        )
+        .unwrap();
         terminal.launch_notice = Some("no user presence at launch".into());
         terminal.pending_owner = Some((supervisor.handle.clone(), 1));
         (terminal, supervisor)
@@ -1985,7 +2012,10 @@ mod tests {
             let (mut terminal, _supervisor) = unbound_shell();
             let pid = terminal.pid;
             match writer {
-                "human" => terminal.listener.key(crate::terminal::Key::Char('x'), Instant::now()).unwrap(),
+                "human" => terminal
+                    .listener
+                    .key(crate::terminal::Key::Char('x'), Instant::now())
+                    .unwrap(),
                 "paste" => terminal.paste("x").unwrap(),
                 _ => terminal.listener.bus_text("x").unwrap(),
             }
@@ -1997,7 +2027,10 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             terminal.physical_launch_input();
-            assert!(!terminal.rebind_requested, "{writer} write must prevent replacement");
+            assert!(
+                !terminal.rebind_requested,
+                "{writer} write must prevent replacement"
+            );
             assert_eq!(terminal.pid, pid);
             assert!(!terminal.launching());
         }
@@ -2018,7 +2051,10 @@ mod tests {
         terminal.listener.writes.lock().unwrap().pty = fd;
         terminal.physical_launch_input();
         assert!(terminal.rebind_requested);
-        terminal.listener.key(crate::terminal::Key::Char('x'), Instant::now()).unwrap();
+        terminal
+            .listener
+            .key(crate::terminal::Key::Char('x'), Instant::now())
+            .unwrap();
         terminal.reset_for_rebind(1000).unwrap();
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
         assert_eq!(terminal.pid, 0);

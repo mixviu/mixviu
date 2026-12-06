@@ -95,13 +95,13 @@
       },
       {
         "args": [],
-        "description": "Read terminal identity and diagnostics",
+        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. Only first physical key, text, IME commit or pointer press may replace an untouched default foreground shell once; focus and Bus calls never trigger replacement",
         "name": "term.info",
         "read_only": true
       },
       {
         "args": [],
-        "description": "Read terminal identity and diagnostics",
+        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. Only first physical key, text, IME commit or pointer press may replace an untouched default foreground shell once; focus and Bus calls never trigger replacement",
         "name": "term.session",
         "read_only": true
       },
@@ -113,7 +113,7 @@
       },
       {
         "args": [],
-        "description": "term.tab.new {cwd?:<absolute existing directory>, title?:<string>}: open and activate a tab; the reply adds binding=pending (no pid yet; at most 3 s), granted (native launch grant delivered, enrolment async), graphics-only (no usable grant) or unavailable (no native session); resolved panes may report failed (launch failed, child_pid=none); read term.panes for resolution and term.session for the fallback reason",
+        "description": "term.tab.new {cwd?:<absolute existing directory>, title?:<string>}: open and activate a tab; the reply adds binding=pending (no pid yet; at most 3 s), granted (native launch grant delivered, enrolment async), graphics-only (no usable grant) or unavailable (no native session); resolved panes may report failed (launch failed, child_pid=none); without user presence Bus creates fall back immediately, with or without a slot; read term.panes for resolution, rebind and binding_reason, and term.session for diagnostics",
         "name": "term.tab.new",
         "read_only": false
       },
