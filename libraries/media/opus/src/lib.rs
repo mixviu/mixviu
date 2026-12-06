@@ -86,6 +86,9 @@ pub struct OpusEncoder {
     closed: bool,
 }
 impl OpusEncoder {
+    pub fn final_range(&self) -> u32 {
+        self.inner.final_range()
+    }
     pub fn new(channels: Channels, bitrate: u32) -> Result<Self, Error> {
         if !(6_000..=512_000).contains(&bitrate) {
             return Err(Error("bitrate must be 6000..=512000 bits/second".into()));

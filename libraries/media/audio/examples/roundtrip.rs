@@ -24,6 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let p = enc.encode(&pcm)?;
         w.opus_packet(k as u64 * 20, &p.data, 0)?;
         let frame = dec.decode(Some(&p.data))?;
+        if enc.final_range() != dec.final_range() { eprintln!("RANGE {k} enc={} dec={} bytes={}", enc.final_range(), dec.final_range(), p.data.len()); }
         let peak = frame.pcm.iter().fold(0.0_f32, |a,b| a.max(b.abs()));
         if peak > 1.0 { eprintln!("{k} toc={} peak={peak}", p.data[0]); }
         samples.extend(frame.pcm.into_iter().map(f64::from));
@@ -31,6 +32,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     w.finish()?;
     let output = Audio::new(48000, 2, samples)?;
     eprintln!("output {:?}", output.measure()?);
-    output.write_wav(std::fs::File::create("probe.wav")?, WavFormat::Float32)?;
+    output.write_wav(std::io::BufWriter::new(std::fs::File::create("probe.wav")?), WavFormat::Float32)?;
     Ok(())
 }
