@@ -23,7 +23,10 @@ $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
 -- The loader-owned popup scenes the panel's buttons toggle.
 $POPUPS = {launcher: env("PANEL_LAUNCHER_SCENE", "launcher"),
   calendar: env("PANEL_CALENDAR_SCENE", "calendar"), notes: env("PANEL_NOTES_SCENE", "notes"),
-  network: env("PANEL_NETWORK_SCENE", "network"), volume: env("PANEL_VOLUME_SCENE", "volume")}
+  network: env("PANEL_NETWORK_SCENE", "network"), volume: env("PANEL_VOLUME_SCENE", "volume"),
+  settings: env("PANEL_SETTINGS_SCENE", "quoin-settings")}
+$POPUP_TEMPLATES = {launcher: "launcher", calendar: "calendar", notes: "notes",
+  network: "network", volume: "volume", settings: "settings"}
 
 -- The panel's own settings, beside its scene (SCENE_DIR, the user copy on a
 -- live desktop), canonicalised because inotify reports canonical paths.
@@ -78,7 +81,7 @@ end
 
 $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], tray: [], notes_count: 0,
   net: {up: false, wireless: false}, vol: {ok: false, level: 0, muted: false},
-  open: {launcher: false, calendar: false, notes: false, network: false, volume: false},
+  open: {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false},
   icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
@@ -374,7 +377,7 @@ end
 -- scenes.changed. The panel only tints the matching button.
 fn apply_scenes($inventory)
   if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
-  $open = {launcher: false, calendar: false, notes: false, network: false, volume: false}
+  $open = {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false}
   for each $row in $inventory.scenes
     for each $key, $scene in $POPUPS
       if type($row) == "map" and $row.name == $scene and $row.open == true then $open[$key] = true end
@@ -689,15 +692,15 @@ fn toggle_popup($key, $event)
   -- (SCENES_DISABLED) stays off: that was the user's choice. Output/transport
   -- refusals must return untouched, without attempting an install.
   if not $out.ok and loader_error($out) == "SCENES_NOT_FOUND" then
-    -- The shipped template is the key; the install takes the configured name.
-    $add = $r.call($ctx.loader, "scenes.install", {template: $key, name: $POPUPS[$key], enable: true})
+    -- Template ids and installed names differ (settings -> quoin-settings).
+    $add = $r.call($ctx.loader, "scenes.install", {template: $POPUP_TEMPLATES[$key], name: $POPUPS[$key], enable: true})
     -- Two quick clicks both install; the second finds it there (COLLISION).
     if not $add.ok and loader_error($add) != "SCENES_COLLISION" then return $add end
     $out = $r.call($ctx.loader, "scenes.toggle", $args)
   end
   if $out.ok and type($out.value) == "map" then
     -- The loader keeps one popup open at a time.
-    $open = {launcher: false, calendar: false, notes: false, network: false, volume: false}
+    $open = {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false}
     $open[$key] = $out.value.open == true
     $state.open = $open
     schedule()
@@ -720,6 +723,9 @@ end
 -- The volume popup owns every audio control, mute included.
 on volume async
   $r.respond(toggle_popup("volume", $event))
+end
+on settings async
+  $r.respond(toggle_popup("settings", $event))
 end
 
 -- The toast (notifyd's notifications, top right) is a shipped system scene

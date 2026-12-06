@@ -186,6 +186,7 @@ pub fn check(kind: &Kind, path: &str, value: &Value) -> Result<Value, Diagnostic
         }
         Kind::Chords => chords(path, value),
         Kind::Spawn => spawn(path, value),
+        Kind::StartupPlacement => startup_placement(path, value),
         // The domain module checks the whole domain after the write.
         Kind::AppDomain => Ok(value.clone()),
         Kind::Tunable => tunable(path, value),
@@ -198,6 +199,44 @@ fn colour_message(alpha: Alpha) -> &'static str {
         Alpha::Opaque => "a #rrggbb colour",
         Alpha::Any => "a #rrggbb or #rrggbbaa colour",
     }
+}
+
+fn startup_placement(path: &str, value: &Value) -> Result<Value, Diagnostic> {
+    let record = value
+        .as_object()
+        .ok_or_else(|| error(path, "Expected a placement record"))?;
+    let mut normal = Map::new();
+    for (key, value) in record {
+        let kind = match key.as_str() {
+            "workspace" => Kind::Int {
+                min: 1,
+                max: 16,
+                step: 1,
+            },
+            "placement" => Kind::Enum(&["floating", "maximized", "tiled"]),
+            "slot" => Kind::Enum(&[
+                "left",
+                "right",
+                "top",
+                "bottom",
+                "top_left",
+                "top_right",
+                "bottom_left",
+                "bottom_right",
+            ]),
+            "output" => Kind::Str(Grammar::Plain, 256),
+            _ => return Err(error(path, format!("Unknown placement field {key}"))),
+        };
+        normal.insert(key.clone(), check(&kind, path, value)?);
+    }
+    let tiled = normal.get("placement").and_then(Value::as_str) == Some("tiled");
+    if tiled != normal.contains_key("slot") {
+        return Err(error(
+            path,
+            "slot is required exactly when placement is tiled",
+        ));
+    }
+    Ok(Value::Object(normal))
 }
 
 fn image(path: &str) -> bool {

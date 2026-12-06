@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- notifyd_test: the notify.* commands over a real Bus. A private noded broker
@@ -11,7 +12,7 @@ $pb = require("../../../tests/lib/private_bus.mix")
 $here = dirname(realpath($0))
 $citizen = realpath($here .. "/../scripts/notifyd.mix")
 $listener = realpath($here .. "/fixtures/listener.mix")
-$noded = (mix_path("prefix") .. "/bin/noded")
+$noded = $test_bins.binary("noded")
 $a = args()
 if len($a) == 2 and $a[0] == "--noded" then $noded = $a[1] end
 $tmp = env("TMPDIR", "/tmp") .. "/notifyd-test." .. uuid()
@@ -52,7 +53,7 @@ fn wait_for($command, $body)
 end
 
 fn start_notifyd($env)
-  return spawn([(mix_path("prefix") .. "/bin/mix"), "--serve", $citizen, "--name", "notify"],
+  return spawn([$test_bins.binary("mix"), "--serve", $citizen, "--name", "notify"],
     {detach: true, env: $env, stdout: {file: $tmp .. "/notifyd.log", append: true}, stderr: "stdout"})
 end
 
@@ -75,7 +76,7 @@ mkdir($tmp, {parents: true})
 try
   $bus = $pb.start({dir: $tmp .. "/bus", name: "notifyd-test", noded: $noded})
   $env = merge($pb.client_env($bus), {HOME: $tmp .. "/home", MIX_NOTIFYD_STATE: $tmp .. "/state/state.json"})
-  push($pids, spawn([(mix_path("prefix") .. "/bin/mix"), "--serve", $listener, "--name", "listener"],
+  push($pids, spawn([$test_bins.binary("mix"), "--serve", $listener, "--name", "listener"],
     {detach: true, env: merge($env, {NOTIFY_EVENTS: $tmp .. "/events"}), stdout: {file: $tmp .. "/listener.log"}, stderr: "stdout"}))
   push($pids, start_notifyd($env))
   send listener listener.ready timeout=2
@@ -86,8 +87,10 @@ try
   $p = call("notify.send", {summary: "Job done", source: "test"})
   check("send replies at once with an id", $p.rc == 0 and $p.v.id == 1 and $p.v.status == "open")
   check("created event published", saw("notification.created 1 -"))
-  $q = call("notify.send", {summary: "Is this okay?", level: "error", actions: [{id: "yes", label: "Yes"}, {id: "no", label: "No"}]})
+  $q = call("notify.send", {summary: "Is this okay?", level: "error", actions: [{id: "yes", label: "Yes", confirm: true}, {id: "no", label: "No"}]})
   check("a question gets id 2", $q.rc == 0 and $q.v.id == 2)
+  check("confirm returned and published", call("notify.get", {id: 2}).v.actions[0].confirm == true and saw("confirm 2"))
+  check("confirm listed", call("notify.list", {}).v[1].actions[0].confirm == true)
   check("list shows both open", len(call("notify.list", {}).v) == 2)
   $pr = call("notify.present", {id: 2, surface: "plasma", ref: "41"})
   check("present records a local surface", $pr.rc == 0 and $pr.v.presented.plasma == "41")
@@ -125,11 +128,21 @@ try
 
   -- close_all closes passive notes, leaves questions open.
   $open_q = call("notify.send", {summary: "Still asking", urgency: "low", actions: [{id: "ok", label: "OK"}]})
+  $settled_before_clear = filter(call("notify.list", {all: true}).v, fn($r) = $r.status == "done")
   $ca = call("notify.close_all", {})
   check("close_all closed the passive note only", $ca.rc == 0 and deep_eq($ca.v.closed, [1]))
   check("the question is still open", call("notify.get", {id: $open_q.v.id}).v.status == "open")
+  $after_clear = call("notify.list", {all: true}).v
+  check("Clear all preserves every settled history record unchanged", deep_eq(filter($after_clear, fn($r) = contains([2, 3, 4], $r.id)), $settled_before_clear))
+  check("Clear all adds the newly closed record to history", $after_clear[0].id == 1 and $after_clear[0].outcome.kind == "closed" and len($after_clear) == 5)
 
   -- Restart: open records survive and their timeouts are re-armed.
+  $forget = call("notify.forget", {ids: [1, $open_q.v.id, 999]})
+  check("forget skips open and unknown records", $forget.rc == 0 and deep_eq($forget.v.forgotten, [1]))
+  check("forget event published", saw("notification.forgotten [1]"))
+  check("forgotten record is gone", call("notify.get", {id: 1}).rc == 14)
+  $clear = call("notify.forget", {})
+  check("forget all clears only settled history", $clear.rc == 0 and len(call("notify.list", {all: true}).v) == 1 and call("notify.get", {id: $open_q.v.id}).v.status == "open")
   $t = call("notify.send", {summary: "Across a restart", actions: [{id: "ok", label: "OK"}], timeout_ms: 4000})
   call("notify.present", {id: $open_q.v.id, surface: "plasma", ref: "50"})
   send notify QUIT timeout=5
@@ -138,6 +151,7 @@ try
   push($pids, start_notifyd($env))
   check("notifyd answers after restart", wait_for("notify.list", {}))
   check("the open question survived", call("notify.get", {id: $open_q.v.id}).v.status == "open")
+  check("forgotten history stays gone after restart", call("notify.get", {id: 1}).rc == 14 and call("notify.get", {id: 2}).rc == 14)
   check("presentation survived service restart", call("notify.get", {id: $open_q.v.id}).v.presented.plasma == "50")
   check("urgency survived service restart", call("notify.get", {id: $open_q.v.id}).v.urgency == "low")
   check("ids continue after restart", call("notify.send", {summary: "next"}).v.id == $t.v.id + 1)

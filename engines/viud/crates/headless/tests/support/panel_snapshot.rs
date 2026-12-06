@@ -87,7 +87,7 @@ fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::
 
 #[test]
 fn loader_panel_snapshot_read_fence_survives_restart_and_failed_reads() {
-    let mix = std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix");
+    let mix = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string();
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_test.mix");
     let mut command = Command::new(mix);
@@ -274,7 +274,8 @@ fn run_case(case: &str) {
     // Use the freshly built multi-call service host, never a stale standalone.
     let settingsd = root.path().join("settingsd");
     std::os::unix::fs::symlink(super::binary("mixd"), &settingsd).unwrap();
-    let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
+    let mix =
+        PathBuf::from(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     let viud =
         PathBuf::from(std::env::var_os("MIX_TEST_VIUD_EXE").expect("CI supplies native viud"));
     let viu = PathBuf::from(std::env::var_os("MIX_TEST_VIU_EXE").expect("CI supplies built viu"));
@@ -422,3 +423,5 @@ fn run_case(case: &str) {
     }
     assert!(output.contains("LIVE_RESULT {\"ok\":true}"));
 }
+
+use super::test_binaries;

@@ -44,6 +44,7 @@ pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
 #[path = "app_host_publication_audit.rs"]
 mod publication_audit;
 struct Host {
+    clear_context: Option<egui::Context>,
     #[cfg(feature = "test-support")]
     publication_audit: Option<publication_audit::Audit>,
     initial_fullscreen: bool,
@@ -773,6 +774,17 @@ impl Host {
     }
 }
 impl eframe::App for Host {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let surface = self
+            .clear_context
+            .as_ref()
+            .filter(|_| self.framed)
+            .map_or(visuals.panel_fill, |ctx| {
+                crate::appearance::root_surface(ctx, visuals)
+            });
+        crate::appearance::clear_color(surface, self.framed)
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         // Request after the surface exists: restored geometry can override the
         // initial viewport builder on Wayland.
@@ -790,10 +802,11 @@ impl eframe::App for Host {
             self.dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
         }
     }
-    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.windows.raw_input(raw) {
             return;
         }
+        crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.view.app_key_focus());
         raw.dropped_files.append(&mut self.input.dropped);
         if !raw.dropped_files.is_empty() {
             let paths = raw
@@ -1766,8 +1779,9 @@ impl Host {
         {
             let refresh_key = self.model.get("theme_refresh_key");
             let key_changed = refresh_key.is_some_and(|key| key != &self.session_key);
-            if let Some(snapshot) = session
-                .poll()
+            let polled = session.poll();
+            let session_changed = polled.is_some();
+            if let Some(snapshot) = polled
                 .or_else(|| (self.session_dirty || key_changed).then(|| session.snapshot.clone()))
             {
                 let appearance = snapshot["appearance"].clone();
@@ -1776,7 +1790,7 @@ impl Host {
                     authored["state"]["values"] = self.model["theme_values"].clone();
                     authored["state"]["lost"] = Value::Bool(false);
                 }
-                let installed = if refresh_key.is_none() || key_changed {
+                let installed = if refresh_key.is_none() || key_changed || session_changed {
                     crate::appearance::checked_session_choice(
                         ctx,
                         &authored,
@@ -1945,20 +1959,7 @@ impl Host {
             let keyboard = self.model["keyboard_events"] == true;
             let text = self.model["text_events"] == true;
             let typing = self.view.text_input_active();
-            ui.input_mut(|input| {
-                let events = crate::input::owner_events(
-                    &input.events,
-                    input.modifiers,
-                    self.model["keyboard_events"] == true,
-                    self.model["text_events"] == true,
-                    typing,
-                );
-                input.events.retain(|event| {
-                    !(keyboard && matches!(event, egui::Event::Key { .. })
-                        || text && matches!(event, egui::Event::Text(_)))
-                });
-                events
-            })
+            crate::input::capture_scene_events(ui.ctx(), keyboard, text, typing)
         });
         let rect = ui.ctx().content_rect();
         let viewport = [rect.width(), rect.height(), ui.ctx().pixels_per_point()];
@@ -2002,7 +2003,7 @@ impl Host {
                 ui.painter().rect_filled(
                     ui.max_rect(),
                     0.0,
-                    crate::appearance::colour(ui.ctx(), "dock").unwrap_or(ui.visuals().panel_fill),
+                    crate::appearance::root_surface(ui.ctx(), ui.visuals()),
                 );
                 let settings = self.window_settings(&self.model);
                 if let Some(title) = self.model["window_title"].as_str() {
@@ -2130,17 +2131,17 @@ impl Host {
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
-            if self.model["keyboard_events"] == true || self.model["text_events"] == true {
+            if crate::input::frame_app_focus(ui.ctx())
+                || self.model["keyboard_events"] == true
+                || self.model["text_events"] == true
+            {
                 let events = captured.unwrap_or_else(|| {
-                    ui.input(|i| {
-                        crate::input::owner_events(
-                            &i.events,
-                            i.modifiers,
-                            self.model["keyboard_events"] == true,
-                            self.model["text_events"] == true,
-                            self.view.text_input_active(),
-                        )
-                    })
+                    crate::input::scene_events(
+                        ui.ctx(),
+                        self.model["keyboard_events"] == true,
+                        self.model["text_events"] == true,
+                        self.view.text_input_active(),
+                    )
                 });
                 for (command, body) in events {
                     self.dispatch(command.into(), body, BTreeMap::new(), None);
@@ -2573,6 +2574,7 @@ fn create_with_theme(
     let mut design_validation = crate::design_validation::Validation::default();
     design_validation.observe(&file_theme);
     Host {
+        clear_context: None,
         initial_fullscreen: bundle.manifest.fullscreen,
         widget_command: format!("{}.widgets", bundle.manifest.app()),
         widget_requests: Vec::new(),
@@ -3046,6 +3048,9 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             }
             let wake = owner_wake(cc.egui_ctx.clone());
             let mut host = create(bundle, wake.clone());
+            host.clear_context = Some(cc.egui_ctx.clone());
+            crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
+                .map_err(std::io::Error::other)?;
             host.bus.stats_surface(String::new(), cc.egui_ctx.clone());
             use raw_window_handle::HasDisplayHandle;
             // SAFETY: eframe keeps its display alive until after Host drops,
@@ -3268,17 +3273,21 @@ pub mod test_support {
                 "commands_us":p.by_command.iter().map(|(k,v)|(k.clone(),distribution(v))).collect::<BTreeMap<_,_>>()})
         }
         pub fn draw(&mut self) {
+            self.draw_input(Vec::new());
+        }
+        /// Feed the platform RawInput path, including all installed input hooks.
+        pub fn draw_input(&mut self, events: Vec<egui::Event>) {
+            let mut raw = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 760.),
+                )),
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
             self.ctx
-                .run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1100., 760.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| self.host.frame(ui),
-                )
+                .run_ui(raw, |ui| self.host.frame(ui))
                 .drop_without_applying_deltas();
         }
         pub fn active_context(&self) -> Value {
@@ -3698,6 +3707,44 @@ fn contexts_wake(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_input_hook_refreshes_scene_focus_before_the_next_batch() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&root, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        for app in [true, false] {
+            let mode = if app { "app" } else { "host" };
+            host.view = crate::view::SceneView::new(&format!(
+                "---\nscene: 1\nname: focus\ncitizen: focus\nkey_focus: \"{mode}\"\n---\n```mix\n{{root:{{widget:\"text\",text:\"Focus\"}}}}\n```\n"
+            )).unwrap();
+            // Simulate a scene accepted after the previous pass. No view is
+            // drawn before this batch, and the cached policy is deliberately stale.
+            crate::input::key_focus(&ctx, !app);
+            let mut raw = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut host, &ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                assert_eq!(crate::input::frame_app_focus(ui.ctx()), app);
+                assert_eq!(ui.input(|i| i.key_pressed(egui::Key::Tab)), !app);
+                let events = crate::input::scene_events(ui.ctx(), false, false, false);
+                assert_eq!(events.len(), usize::from(app));
+                if app {
+                    assert_eq!(events[0].1["key"], "Tab");
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     // Verified against egui 0.37.0 context.rs: request_repaint_of calls
     // ContextImpl::request_repaint under Context::write, which invokes the
     // repaint callback synchronously. The start/completion handshake below

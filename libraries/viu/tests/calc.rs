@@ -71,6 +71,83 @@ mod native_bus {
     }
 
     #[test]
+    fn app_focus_fixture_take_is_42_from_content_and_header_focus() {
+        // Fixture uses calc's real Mix handler and scene, with only the scene
+        // contract opted in. The shipped calculator remains unchanged.
+        for drive in [false, true] {
+            for parked in ["content", "header"] {
+                let broker = test_broker::Broker::start();
+                let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+                let mut bundle = Bundle::load(&root, &[]).unwrap();
+                bundle.scene = bundle
+                    .scene
+                    .replacen("scene: 1", "scene: 1\nkey_focus: \"app\"", 1);
+                bundle.manifest.bus_url = Some(broker.url.clone());
+                let mut host = Harness::new(bundle);
+                settle(&mut host, |h| h.ready() && h.callbacks_idle());
+                host.windowed();
+                host.session_snapshot(json!({"appearance":{"scheme":"studio","mode":"dark"},"state":{"lost":false,"values":{"window.decorations":"csd"}}}));
+                settle(&mut host, |h| h.callbacks_idle());
+                let rt = tokio::runtime::Runtime::new().unwrap();
+                let client = Arc::new(
+                    rt.block_on(
+                        bus::SupervisedClient::connect_options("focus-test", &broker.url).connect(),
+                    )
+                    .unwrap(),
+                );
+                // Park a native focus before any reserved keys are delivered.
+                // A header focus must not steal Space from the app.
+                if parked == "header" {
+                    let tree =
+                        toolkit::drive::request(&host.ctx, 999, "ui.tree", &json!({})).unwrap();
+                    let header = tree.body["nodes"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|node| {
+                            node["role"] == "Button"
+                                && node["rect"][1].as_f64().is_some_and(|y| y < 32.0)
+                        })
+                        .unwrap_or_else(|| panic!("header widget: {}", tree.body));
+                    let bits = header["id"]
+                        .as_str()
+                        .and_then(|id| id.parse::<u64>().ok())
+                        .unwrap_or_else(|| panic!("header widget ID: {}", tree.body));
+                    // SAFETY: this ID was produced by egui for the header
+                    // widget, so it retains egui's high-entropy hash.
+                    let id = unsafe { egui::Id::from_high_entropy_bits(bits) };
+                    host.ctx.memory_mut(|m| m.request_focus(id));
+                    assert_eq!(host.ctx.memory(|m| m.focused()), Some(id));
+                } else {
+                    host.ctx.memory_mut(|m| m.stop_text_input());
+                }
+                for key in ["Escape", "7", "Tab", "Tab", "Tab", "Space", "6", "Enter"] {
+                    if drive {
+                        assert_eq!(
+                            call(&mut host, &rt, &client, "calc.ui.key", json!({"key":key})).0,
+                            0
+                        );
+                    } else {
+                        host.draw_input(vec![egui::Event::Key {
+                            key: toolkit::drive::key_name(key).unwrap(),
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]);
+                    }
+                    settle(&mut host, |h| h.callbacks_idle());
+                }
+                assert_eq!(
+                    host.state()["model"]["display"],
+                    "42",
+                    "drive={drive} parked={parked}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn calculator_local_mode_overlays_session_appearance() {
         let broker = test_broker::Broker::start();
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
@@ -893,7 +970,7 @@ fn footer_margin_matches_keypad_sides_after_resize() {
 }
 
 #[test]
-fn operator_background_contrasts_with_canvas_in_both_modes() {
+fn operator_background_shares_canvas_in_both_modes() {
     let view = layout_view();
     let ctx = egui::Context::default();
     viu::appearance::install(&ctx);
@@ -907,10 +984,7 @@ fn operator_background_contrasts_with_canvas_in_both_modes() {
                 .strip_prefix("design.")
                 .unwrap();
             let key = viu::appearance::colour(&ctx, role).unwrap();
-            assert!(
-                (0..3).any(|channel| key[channel].abs_diff(canvas[channel]) >= 12),
-                "{mode} {id}: {key:?} vs {canvas:?}"
-            );
+            assert_eq!(key, canvas, "{mode} {id}: shared surface");
         }
         assert_eq!(
             view.model()["keys"]["equals"]["background"],

@@ -6,6 +6,8 @@ mod corner_tests;
 mod mode;
 mod order;
 mod snapshot;
+#[cfg(test)]
+mod tip_placement_tests;
 mod toast;
 use crate::{
     appearance,
@@ -28,6 +30,20 @@ use toolkit::layer::{
 
 type Shared = Arc<Mutex<State>>;
 type Key = (String, String);
+fn supports_window_previews(info: &Value) -> bool {
+    info["capture_window_max"]["width"]
+        .as_u64()
+        .is_some_and(|n| n > 0)
+        && info["capture_window_max"]["height"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+        && info["capture_window_max"]["in_flight"]
+            .as_u64()
+            .is_some_and(|n| n >= 1)
+        && info["capture_window_max"]["interval_ms"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+}
 #[cfg(test)]
 mod sizing_tests {
     use super::*;
@@ -122,6 +138,8 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
     })
 }
 struct State {
+    window_previews: bool,
+    thumbnails: crate::thumbnails::Shared,
     panel_generation: String,
     panel_revision: u64,
     panel_signature: Value,
@@ -145,7 +163,6 @@ struct State {
     publish: Vec<String>,
     hover: Value,
     tips: BTreeMap<String, (String, view::tip::TipAt)>,
-    output_size: BTreeMap<String, (f32, f32)>,
     preferences: crate::preferences::Preferences,
     selected: BTreeMap<Key, String>,
     errors: BTreeMap<String, String>,
@@ -176,6 +193,8 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            window_previews: false,
+            thumbnails: Default::default(),
             panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
                 .expect("random host incarnation token")
                 .trim()
@@ -202,7 +221,6 @@ impl State {
             publish: Vec::new(),
             hover: Value::Null,
             tips: BTreeMap::new(),
-            output_size: BTreeMap::new(),
             selected: BTreeMap::new(),
             errors: BTreeMap::new(),
             bus_wake: Arc::new(tokio::sync::Notify::new()),
@@ -390,8 +408,8 @@ impl LayerProgram for Program {
         let output = info.output.as_deref().unwrap_or("default");
         let mut state = self.state.lock().unwrap();
         let key = (output.into(), self.edge.clone());
-        if !state.contexts.contains_key(&key) {
-            state.contexts.insert(key, ctx.clone());
+        if let std::collections::btree_map::Entry::Vacant(entry) = state.contexts.entry(key) {
+            entry.insert(ctx.clone());
             let _ = self
                 .send
                 .send(Outgoing::Register(output.into(), self.edge.clone()));
@@ -410,12 +428,6 @@ impl LayerProgram for Program {
                 .as_f64()
             })
             .unwrap_or(0.0) as f32;
-        let size = state.output_size.entry(output.into()).or_default();
-        if self.edge == "top" || self.edge == "bottom" {
-            size.0 = info.width as f32;
-        } else {
-            size.1 = info.height as f32;
-        }
         let now = state.started.elapsed();
         state.fit_panel(output, &self.edge, minimum);
         let model = state.panel(output, &self.edge);
@@ -431,15 +443,14 @@ impl LayerProgram for Program {
         if mode_changed {
             state.bus_wake.notify_one();
         }
-        if !has_content || !snap.mapped {
-            if state
+        if (!has_content || !snap.mapped)
+            && state
                 .tips
                 .get(output)
                 .is_some_and(|(edge, _)| edge == &self.edge)
-            {
-                state.tips.remove(output);
-                state.wake();
-            }
+        {
+            state.tips.remove(output);
+            state.wake();
         }
         let margin = match self.edge.as_str() {
             "left" => (0, 0, 0, -offset),
@@ -497,14 +508,14 @@ impl LayerProgram for Program {
         }
         let mut messages = Vec::new();
         entry.1.show(ui, &mut messages);
-        if let Some(error) = self.state.lock().unwrap().errors.get(&name) {
-            if crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor")) {
-                let _ = self.send.send(Outgoing::Fire(
-                    crate::dev_loop::scenes_service(),
-                    "scenes.editor.open".into(),
-                    json!({"scene":name}),
-                ));
-            }
+        if let Some(error) = self.state.lock().unwrap().errors.get(&name)
+            && crate::dev_loop::error_strip(ui, &format!("{error} — open Scene Editor"))
+        {
+            let _ = self.send.send(Outgoing::Fire(
+                crate::dev_loop::scenes_service(),
+                "scenes.editor.open".into(),
+                json!({"scene":name}),
+            ));
         }
         for message in messages {
             if let Some((service, command, mut body)) = view::event_of(&message) {
@@ -611,6 +622,7 @@ impl LayerProgram for TooltipProgram {
                 tip: Tip::default(),
                 look: shared.look.clone(),
                 installed: None,
+                previews: shared.thumbnails.clone(),
             };
             view.setup(ctx);
             CardState {
@@ -680,10 +692,12 @@ impl LayerProgram for TooltipProgram {
             Outcome::Wait(delay) => ctx.request_repaint_after(delay),
             Outcome::Same => {}
         }
+        // Panel configures describe the surface after exclusive-zone layout,
+        // not the output. Placement and layer-shell margins use full output
+        // logical pixels; the compositor alone converts them to physical.
         let mut size = shared
-            .output_size
-            .get(output)
-            .copied()
+            .output_geometry(output)
+            .map(|size| (size.width(), size.height()))
             .unwrap_or((0.0, 0.0));
         let want = if let Some(at) = &card.shown {
             if let Some(values) = hover["output_size"].as_array() {
@@ -699,10 +713,8 @@ impl LayerProgram for TooltipProgram {
         } else {
             shared.tips.get(output).map(|(edge, at)| {
                 let mut at = at.clone();
-                if at.tip.thumbnail.take().is_some() {
-                    at.tip
-                        .lines
-                        .push("Window previews unavailable until B7".into());
+                if !shared.window_previews && at.tip.thumbnail.take().is_some() {
+                    at.tip.lines.push("Window previews unavailable".into());
                     let laid = measure(&at.tip);
                     at.size = laid.size;
                     at.thumb = None;
@@ -710,7 +722,7 @@ impl LayerProgram for TooltipProgram {
                 let thickness = shared
                     .panels
                     .get(&(output.into(), edge.clone()))
-                    .map_or(40.0, |p| p.snapshot().thickness_px as f32);
+                    .map_or(40.0, |p| p.snapshot().thickness_px);
                 let scene = match edge.as_str() {
                     "left" => (0.0, 0.0, thickness, size.1),
                     "right" => (size.0 - thickness, 0.0, thickness, size.1),
@@ -880,6 +892,88 @@ async fn report(
         Ok(Ok(_))
     )
 }
+// Keep this projection aligned with decor::appearance::{build, theme_of} and
+// theme::Overlay::from_appearance: authored framing/source, resolved context,
+// legacy font overlay and text scale. Snapshot fences are not look inputs.
+fn same_look_inputs(a: &settings::Snapshot, b: &settings::Snapshot) -> bool {
+    use settings::view::{Accessibility, Appearance, View, Window};
+    let inputs = |s: &settings::Snapshot| {
+        let appearance = Appearance::of(&s.values);
+        let window = Window::of(&s.values);
+        let overlay = &s.desktop.appearance;
+        (
+            s.interpretation_revision,
+            appearance.source,
+            appearance.style,
+            window.framing,
+            window.gaps,
+            window.clip_floating,
+            Accessibility::of(&s.values).text_scale,
+            (
+                overlay.icon_stroke,
+                overlay.font_family.clone(),
+                overlay.font_weight,
+                overlay.font_size,
+                overlay.mono_family.clone(),
+            ),
+            s.effective.get("desktop").map(|e| {
+                (
+                    e.scheme.clone(),
+                    e.mode.clone(),
+                    e.contrast.clone(),
+                    e.roundness.clone(),
+                    e.icon_stroke,
+                )
+            }),
+        )
+    };
+    inputs(a) == inputs(b)
+}
+
+fn adopt_look(
+    shared: &mut State,
+    snapshot: &settings::Snapshot,
+) -> Result<(), settings::Diagnostic> {
+    if shared.look.is_none()
+        || !shared
+            .settings_snapshot
+            .as_ref()
+            .is_some_and(|old| same_look_inputs(old, snapshot))
+    {
+        let look = appearance::build(snapshot)?;
+        shared.look = Some(Arc::new(look));
+        shared.look_revision += 1;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn panel_revisions_reuse_the_look_but_appearance_changes_rebuild_it() {
+    let mut shared = State::new();
+    let mut snapshot = appearance::snapshot_of(settings::Desktop::default());
+    adopt_look(&mut shared, &snapshot).unwrap();
+    shared.settings_snapshot = Some(snapshot.clone());
+    let look = shared.look.clone().unwrap();
+    snapshot.revision = settings::Revision(2);
+    snapshot
+        .values
+        .insert("shell.panels.bottom.autohide".into(), json!(true));
+    adopt_look(&mut shared, &snapshot).unwrap();
+    assert_eq!(shared.look_revision, 1);
+    assert!(Arc::ptr_eq(shared.look.as_ref().unwrap(), &look));
+    shared.settings_snapshot = Some(snapshot.clone());
+    snapshot
+        .values
+        .insert("appearance.mode".into(), json!("light"));
+    snapshot.effective =
+        settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE)
+            .unwrap();
+    adopt_look(&mut shared, &snapshot).unwrap();
+    assert_eq!(shared.look_revision, 2);
+    assert!(!Arc::ptr_eq(shared.look.as_ref().unwrap(), &look));
+}
+
 async fn recovery_deadline(deadline: Option<Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(at.into()).await,
@@ -1108,6 +1202,12 @@ async fn worker_connected(
     mut incoming: tokio::sync::mpsc::UnboundedReceiver<bus::IncomingCommand>,
 ) -> Result<(), String> {
     let scenes = std::env::var("SCENES_SERVICE").unwrap_or_else(|_| "scenes".into());
+    let client = Arc::new(client);
+    let _previews = crate::thumbnails::start(
+        client.clone(),
+        comp.clone(),
+        state.lock().unwrap().thumbnails.clone(),
+    );
     client
         .subscribe_topic(&format!("{scenes}.changed"))
         .await
@@ -1183,16 +1283,26 @@ async fn worker_connected(
             }
         } else {
             generation = None;
+            state.lock().unwrap().window_previews = false;
             consumer.disconnected();
         }
         if client.is_connected() && comp_dirty && comp_retry.is_none_or(|at| Instant::now() >= at) {
+            state.lock().unwrap().window_previews = false;
             let synced = async {
                 client.subscribe_topic("noded.props.changed").await?;
                 client.call(&comp, "comp.props.watch", json!({})).await?;
                 let outputs = client
                     .call(&comp, "comp.props.get", json!({"path":"outputs"}))
                     .await?;
+                let info = client.call(&comp, "comp.info", json!({})).await?;
                 let mut shared = state.lock().unwrap();
+                shared.window_previews = supports_window_previews(&info);
+                let mut previews = shared.thumbnails.lock().unwrap();
+                previews.bounds = Some(crate::thumbnails::bounds(&info));
+                previews.interval_ms = info["capture_window_max"]["interval_ms"]
+                    .as_u64()
+                    .unwrap_or(250);
+                drop(previews);
                 shared.outputs = outputs;
                 shared.observe_panels();
                 Ok::<_, bus::SupervisedError>(())
@@ -1241,7 +1351,10 @@ async fn worker_connected(
                 .cloned()
         });
         if let Some(snapshot) = snapshot.filter(|_| !hold)
-            && let Ok(look) = appearance::build(&snapshot)
+            && let Ok(()) = {
+                let mut shared = state.lock().unwrap();
+                adopt_look(&mut shared, &snapshot)
+            }
         {
             use settings::view::View;
             let preferences = crate::preferences::Preferences::prepare(
@@ -1271,8 +1384,6 @@ async fn worker_connected(
                 shared.preferences = preferences;
                 shared.settings_snapshot = Some(snapshot.clone());
             }
-            shared.look = Some(Arc::new(look));
-            shared.look_revision += 1;
             shared.panel_preferences =
                 serde_json::to_value(&snapshot.values).expect("accepted preference values");
             shared.observe_panels();
@@ -1392,6 +1503,10 @@ async fn worker_connected(
                             // which incarnation changed. Re-sync per delivery
                             // until native discovery carries registration ids.
                             let arrived = body["path"] == "services.registered" && body["new"].as_array().is_some_and(|names| names.contains(&json!(comp)));
+                            let left = body["path"] == "services.registered" && !arrived && body["old"].as_array().is_some_and(|names| names.contains(&json!(comp)));
+                            if arrived || left {
+                                state.lock().unwrap().window_previews = false;
+                            }
                             if arrived || body["gap"] == true || command.header("gap")==Some("true") {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                     }
                     // This public topic is not broker-owner-stamped. Treat it
@@ -1401,11 +1516,10 @@ async fn worker_connected(
                         if scenes_refresh.is_some() {scenes_refresh_again=true;}
                         else {scenes_refresh=Some(Box::pin(scenes_snapshot(&client,&scenes)));}
                     }
-                    if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local") {
-                        if let Ok(body)=serde_json::from_str::<Value>(&command.body) {
+                    if command.header("broker_service")==Some(comp.as_str()) && command.header("broker_origin")==Some("local")
+                        && let Ok(body)=serde_json::from_str::<Value>(&command.body) {
                             if command.topic()==Some(format!("{comp}.props.changed").as_str()) && (body["gap"]==true || command.header("gap")==Some("true")) {comp_dirty=true;comp_retry=None;comp_delay=Duration::from_secs(1);reported.clear();}
                             topic(&state,&comp,command.topic().unwrap_or(""),&body);
-                        }
                     }
                     if let Some(next)=consumer.native_delivery(&command) {work=Some(next);}
                     continue;
@@ -1632,7 +1746,7 @@ fn dispatch_inner(
         SceneCommand::Stats => unreachable!("passive query handled before locking"),
         SceneCommand::Ping => json!({"service":service,"status":"ok","engine":"viu"}),
         SceneCommand::Info => {
-            json!({"service":service,"engine":"viu","commands":SceneCommand::names(service),"pending":["dialogs"],"window_previews":false})
+            json!({"service":service,"engine":"viu","commands":SceneCommand::names(service),"pending":["dialogs"],"window_previews":shared.window_previews})
         }
         SceneCommand::List => shared
             .store
@@ -1644,7 +1758,7 @@ fn dispatch_inner(
             let mut snapshot = shared.panel_snapshot(&id);
             snapshot["corner_events"] = json!(shared.corner_events);
             snapshot["corner_phases"] = json!(shared.corner_phases);
-            snapshot["window_previews"] = json!(false);
+            snapshot["window_previews"] = json!(shared.window_previews);
             if let Some(path) = args["path"].as_str().filter(|path| !path.is_empty()) {
                 for part in path.split('.') {
                     snapshot = snapshot.get(part).cloned().unwrap_or(Value::Null);
@@ -1720,21 +1834,19 @@ fn dispatch_inner(
                 },
                 _ => unreachable!(),
             };
-            if edge != "top"
-                && !matches!(input, PanelInput::Reveal | PanelInput::ToggleShown)
+            // A disabled record leaves its edge to Quoin's own model: the mode
+            // applies live and is not persisted, as on top. Refusing it broke
+            // the scenes loader, which pins an edge to open a popup scene.
+            let unmanaged = edge != "top"
                 && shell_edge(edge)
                     .and_then(|e| shared.preferences.record(e))
-                    .is_none()
-            {
-                return (
-                    10,
-                    json!({"error_code":"PANEL_NOT_MANAGED","edge":edge,"message":"No settings record manages this edge"}),
-                );
-            }
+                    .is_none();
             shared.input_at(&output, edge, input, args.get("expected_revision"));
             let mode = shared.panel(&output, edge).snapshot().mode.as_str();
             if edge == "top" {
                 json!({"edge":edge,"mode":mode,"persisted":false,"reason":"TOP_MODE_NOT_PERSISTED"})
+            } else if unmanaged {
+                json!({"edge":edge,"mode":mode,"persisted":false,"reason":"PANEL_NOT_MANAGED"})
             } else {
                 json!({"edge":edge,"mode":mode})
             }
@@ -1825,6 +1937,105 @@ mod idle_bus;
 #[cfg(test)]
 mod idle_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn previews_follow_only_compositor_registration_lifecycle() {
+        let broker = test_broker::Broker::start();
+        let _settings = idle_bus::Service::start(&broker, "settingsd").await;
+        let comp = idle_bus::Service::start(&broker, "comp").await;
+        comp.responses.lock().unwrap().insert("comp.info".into(),
+            json!({"capture_window_max":{"width":1024,"height":768,"in_flight":1,"interval_ms":200}}));
+        let state = Arc::new(Mutex::new(State::new()));
+        let (client, mut incoming, native_forward) = idle_bus::native(&broker, "shell").await;
+        let generation = client.connection_generation();
+        let (inject, receive) = tokio::sync::mpsc::unbounded_channel();
+        let forward = inject.clone();
+        let bridge = tokio::spawn(async move {
+            while let Some(command) = incoming.recv().await {
+                // Supply deterministic full-set/arrival/removal shapes below.
+                if command.topic() != Some("noded.props.changed") {
+                    forward.send(command).unwrap();
+                }
+            }
+        });
+        let (_send, recv) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(worker_connected(
+            client,
+            "shell".into(),
+            "comp".into(),
+            state.clone(),
+            recv,
+            receive,
+        ));
+        comp.checkpoint("shell").await;
+        assert!(state.lock().unwrap().window_previews);
+        for (old, new, expected) in [
+            (json!([]), json!(["unrelated"]), true),
+            (json!(["comp"]), json!([]), false),
+            (json!([]), json!(["comp"]), true),
+        ] {
+            let before = comp.count("comp.info");
+            inject
+                .send(bus::IncomingCommand {
+                    generation,
+                    from: "noded".into(),
+                    command: "props.changed".into(),
+                    id: None,
+                    args: Value::Null,
+                    body: json!({"path":"services.registered","old":old,"new":new}).to_string(),
+                    headers: BTreeMap::from([
+                        ("topic".into(), "noded.props.changed".into()),
+                        ("broker_service".into(), "noded".into()),
+                        ("broker_origin".into(), "local".into()),
+                    ]),
+                })
+                .unwrap();
+            comp.checkpoint("shell").await; // Same incoming FIFO, after this event's recovery.
+            assert_eq!(
+                state.lock().unwrap().window_previews,
+                expected,
+                "registration lifecycle must preserve truthful previews: old={old}, new={new}"
+            );
+            if new == json!(["comp"]) {
+                assert_eq!(
+                    comp.count("comp.info"),
+                    before + 1,
+                    "arrival must refresh capability"
+                );
+            } else {
+                assert_eq!(
+                    comp.count("comp.info"),
+                    before,
+                    "unrelated/departure must not refresh"
+                );
+            }
+        }
+        task.abort();
+        bridge.abort();
+        native_forward.abort();
+    }
+
+    #[test]
+    fn previews_require_the_bounded_capture_contract() {
+        assert!(!supports_window_previews(&json!({})));
+        assert!(!supports_window_previews(&json!({"window_previews":true})));
+        let mut info = json!({"capture_window_max":{"width":512,"height":512,"in_flight":1,"interval_ms":250}});
+        assert!(supports_window_previews(&info));
+        info["capture_window_max"] =
+            json!({"width":1024,"height":768,"in_flight":2,"interval_ms":500});
+        assert!(supports_window_previews(&info));
+        info["capture_window_max"]["in_flight"] = json!(0);
+        assert!(!supports_window_previews(&info));
+        info["capture_window_max"]["in_flight"] = json!(1);
+        info["capture_window_max"]["interval_ms"] = json!(0);
+        assert!(!supports_window_previews(&info));
+        info["capture_window_max"]["interval_ms"] = json!(250);
+        info["capture_window_max"]
+            .as_object_mut()
+            .unwrap()
+            .remove("height");
+        assert!(!supports_window_previews(&info));
+    }
 
     #[tokio::test]
     async fn silent_scenes_does_not_block_first_validation() {

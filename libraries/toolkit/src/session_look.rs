@@ -23,7 +23,7 @@ use design::{
     CaptionSide, Contrast, DesignContext, Mode, RequestedDecorations as Decorations, Scheme, Style,
 };
 use settings::model::Appearance;
-use settings::view::{Accent, Framing, Look};
+use settings::view::{Framing, Look};
 
 /// The theme `appearance` describes, or `None` when this build cannot draw
 /// it (a design package of its own, or an unknown name): keep the session
@@ -145,24 +145,6 @@ pub fn look(look: &Look, app: Option<&str>) -> Option<Theme> {
     };
     // Step 2: the compile, with the accent and, under the derived scheme
     // only, the tints (an authored scheme has no slot for them, A3).
-    let accent = match &appearance.accent {
-        Accent::Auto => design::AccentChoice::Auto,
-        Accent::Swatch(text) | Accent::Colour(text) => design::AccentChoice::from_name(text)?,
-    };
-    let tint = |value: &Option<String>| match value {
-        None => Some(None),
-        Some(hex) => design::Colour8::from_hex(hex).map(Some),
-    };
-    let tints = if scheme.is_derived() {
-        design::Tints {
-            window_bg: tint(&appearance.window_bg)?,
-            container_bg: tint(&appearance.container_bg)?,
-            text_tint: tint(&appearance.text_tint)?,
-            control_tint: tint(&appearance.control_tint)?,
-        }
-    } else {
-        design::Tints::default()
-    };
     let context = DesignContext {
         scheme,
         mode,
@@ -173,9 +155,9 @@ pub fn look(look: &Look, app: Option<&str>) -> Option<Theme> {
         // app; a design that claims it is a source of its own, which this
         // build does not draw (above).
         app: app.map(str::to_owned),
-        accent,
-        tints,
+        ..DesignContext::default()
     };
+    let context = theme::session_context::colours(context, appearance)?;
     let framing = &look.framing;
     let decorations = Decorations::from_name(&framing.decorations)?;
     let theme = Theme::for_context(context)
@@ -248,11 +230,13 @@ pub fn framed_session(look: &Look, session: &Theme) -> Theme {
 /// source of its own (`custom_source`), the session design with the look's
 /// framing and font choices. Either way with the look's ui ([`ui`]).
 pub fn follow_look(look: &Look, app: Option<&str>, custom_source: bool, session: &Theme) -> Theme {
-    if custom_source {
+    let mut theme = if custom_source {
         framed_session(look, session).with_ui(ui(look, app))
     } else {
         look_or(look, app, session)
-    }
+    };
+    theme.1 = crate::menu::NarrowForm::from_name(&look.narrow_form);
+    theme
 }
 
 /// The one call a shell makes for its session theme: [`follow_look`] while
