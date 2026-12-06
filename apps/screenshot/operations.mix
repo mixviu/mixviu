@@ -70,6 +70,7 @@ fn edited($s,$op,$params)
   $s=render($s)
   $value=$result.document
   if $result.id!=nil then $value.id=$result.id end
+  if $result.fitted_box!=nil then $value.fitted_box=$result.fitted_box end
   if $history>0 then $s=$journal.record_action($s,"edit."..$op,if contains(["undo","redo"],$op) then nil else $params end,$value) end
   return {state:$s,result:$value}
 end
