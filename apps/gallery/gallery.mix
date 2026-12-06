@@ -4,6 +4,7 @@
 -- Mix application composition and behaviour. No Rust gallery controller called.
 $app_mode=require("../../libraries/viu/mix/app-mode.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
+$errors=require("errors.mix")
 $choice={mode:$app_mode.load("gallery")};$effective={}
 $widgets = [
  {id:"label",kind:"label",label:"Label",initial:"Shared Viu typography"},
@@ -102,7 +103,7 @@ on gallery.execute
       viu_widget_admit($matches[0],{values:$state.values},$a.action,$a.value)
     end
   catch $message, $error
-    reply(10,json_encode({error_code:if contains(["UNKNOWN_WIDGET","UNKNOWN_ACTION","ARGUMENT"],$error.code) then $error.code else "ARGUMENT" end,message:$message}))
+    reply(10,json_encode($errors.refusal($message,$error.code)))
     return
   end
   if $a.action == "reset" then
