@@ -16,3 +16,5 @@ $watch = process_watch(["printf", "promotion-line\n"])
 wait_for_exit()
 if not deep_eq($lines, ["promotion-line"]) then raise("TEST", json_encode($lines)) end
 print("PASS embedded process_watch helper sleep")
+
+exit(0)

@@ -6,8 +6,9 @@ All three behaviours should be supported; none requires a module-init task.
 `apps/av/promotion-test.mix` is discovered by the existing `lib-viu/app_mix`
 test. It delivers process output and exit while a helper loops on `sleep(0.01)`,
 and checks both handler state and a caller-local sentinel. Its wait is bounded
-at two seconds. Run it with the embedded Runtime, not a standalone resident
-interpreter:
+at two seconds. It exits explicitly so the standalone Mix test finishes rather
+than remaining resident after registering its handlers. Run the embedded Runtime
+path too:
 
 ```
 MIX_TEST_VIU_APP_SCRIPT=/absolute/repo/apps/av/promotion-test.mix cargo test -p lib-viu --test app_mix -- --nocapture
