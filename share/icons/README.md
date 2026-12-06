@@ -6,7 +6,7 @@ and third-party caption buttons. It holds:
 - `manifest.conf.mix`: the finite catalogue, strict data loaded with `load_data`
   and never executed. Schema 1, family `lucide`, release `1.54.0`, stroke width
   `1.5` on the 24-unit canvas.
-- `lucide/*.svg`: the 30 upstream SVGs, copied byte for byte. Each is pinned by
+- `lucide/*.svg`: the 31 upstream SVGs, copied byte for byte. Each is pinned by
   its SHA-256 in the manifest.
 - `scalable/actions/window-{minimize,maximize,restore,close}-symbolic.svg`:
   four original MixViu caption glyphs, under MIT OR Apache-2.0. The manifest's
@@ -104,6 +104,14 @@ through the apps citizen (`engines/viud/scripts/lib/apps.mix`):
   appended, except `start-here-kde`, which is the KDE launcher and not a bundle name.
 - `application-x-executable-symbolic`, the window fallback.
 - MixViu application aliases (`dev.mixos.<app>-symbolic`).
+- Firefox (`firefox-symbolic` → `globe`) and Thunderbird
+  (`org.mozilla.Thunderbird-symbolic`, `thunderbird-symbolic` → `mail`).
+
+The apps citizen prefers `<name>-symbolic` in the selected theme before
+resolving a plain icon name. This preference never searches inherited or
+fallback themes. Without a selected-theme alias, lookup is unchanged. Absolute
+paths and explicit symbolic names keep their existing behaviour. The fixture
+test is `engines/viud/tests/apps_outline_icons_test.mix`.
 
 The tests in `engines/viud/tests/desktop_icons_test.mix` run the real lookup
 against every manifest alias and panel name at several sizes. Their rollback
@@ -123,10 +131,9 @@ decoded image cache.
 ## Scene coverage
 
 - Panel: Lucide status icons and the generic `start-here-symbolic` fallback.
-  Existing MixViu brand artwork has priority. Application and tray artwork
-  keeps its original lookup.
+  Existing MixViu brand artwork has priority. Application and tray names use the selected-theme alias rule above.
 - Launcher: the MixViu app aliases and generic executable fallback come from
-  this bundle; third-party application artwork keeps its original lookup.
+  this bundle; third-party application names use the same selected-theme alias rule.
 - Editor: eight order arrows use `go-previous-symbolic` and
   `go-next-symbolic`; eight size controls use `minus-symbolic` and `plus-symbolic`.
 - Calendar: paging uses `chevron-left-symbolic` and `chevron-right-symbolic`.

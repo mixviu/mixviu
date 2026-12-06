@@ -45,6 +45,9 @@ impl<K: Ord + Clone, V> Cache<K, V> {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
+        self.entries.retain(|key, (_, value)| keep(key, value));
+    }
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()

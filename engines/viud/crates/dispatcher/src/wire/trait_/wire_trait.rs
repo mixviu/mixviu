@@ -52,6 +52,8 @@ pub trait WireTrait {
     /// Searched across every world (a session is bound to a placeholder, whose world
     /// owns the window). NOT gated on the transient-capture preference: that governs
     /// whether a placeholder may CLAIM a window it did not launch.
+    fn prepare_initial_placement(&mut self, _window: &Window) {}
+
     fn session_restore_size(
         &self,
         surface: &WlSurface,

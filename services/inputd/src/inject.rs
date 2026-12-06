@@ -42,6 +42,28 @@ pub fn key_code(key: &str) -> Result<u16, String> {
 
 // input-event-codes.h; letter codes follow the physical rows.
 const KEY_NAMES: &[(&str, u16)] = &[
+    ("minus", 12),
+    ("equal", 13),
+    ("leftbrace", 26),
+    ("rightbrace", 27),
+    ("semicolon", 39),
+    ("apostrophe", 40),
+    ("grave", 41),
+    ("backslash", 43),
+    ("comma", 51),
+    ("dot", 52),
+    ("slash", 53),
+    ("capslock", 58),
+    ("insert", 110),
+    ("102nd", 86),
+    ("kpasterisk", 55),
+    ("kpminus", 74),
+    ("kpplus", 78),
+    ("kpdot", 83),
+    ("kpslash", 98),
+    ("kpequal", 117),
+    ("kpplusminus", 118),
+    ("kpcomma", 121),
     ("f1", 59),
     ("f2", 60),
     ("f3", 61),
@@ -207,6 +229,28 @@ mod tests {
     #[test]
     fn linux_key_names_and_raw_codes() {
         for (name, code) in [
+            ("Minus", 12),
+            ("Equal", 13),
+            ("LeftBrace", 26),
+            ("RightBrace", 27),
+            ("Semicolon", 39),
+            ("Apostrophe", 40),
+            ("Grave", 41),
+            ("Backslash", 43),
+            ("Comma", 51),
+            ("Dot", 52),
+            ("Slash", 53),
+            ("CapsLock", 58),
+            ("Insert", 110),
+            ("102nd", 86),
+            ("KPAsterisk", 55),
+            ("KPMinus", 74),
+            ("KPPlus", 78),
+            ("KPDot", 83),
+            ("KPSlash", 98),
+            ("KPEqual", 117),
+            ("KPPlusMinus", 118),
+            ("KPComma", 121),
             ("F1", 59),
             ("F10", 68),
             ("F11", 87),
@@ -237,6 +281,7 @@ mod tests {
             assert_eq!(key_code(name), Ok(code));
             assert_eq!(key_code(&name.to_ascii_lowercase()), Ok(code));
             assert_eq!(key_code(&name.to_ascii_uppercase()), Ok(code));
+            assert_eq!(key_code(&format!("KEY_{name}")), Ok(code));
         }
         for (name, code) in ('a'..='z').zip([
             30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47,

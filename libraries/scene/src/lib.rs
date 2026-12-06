@@ -3,7 +3,7 @@
 //! Mix Scenes: the renderer-neutral document core.
 //!
 //! A scene is a `---` envelope of headers (`scene`, `name`, `citizen` and
-//! the optional JSON headers `window`, `subscribe`, `targets`, `model`)
+//! the optional JSON headers `window`, `subscribe`, `targets`, `model`, `key_focus`)
 //! followed by one ```` ```mix ```` fence holding a strict-data map of
 //! nodes. This crate parses that document, lints it against the widget
 //! schema, resolves it to a tree with defaults filled and bindings
@@ -123,6 +123,7 @@ impl Diagnostic {
 pub struct SceneDocument {
     pub name: String,
     pub citizen: String,
+    pub key_focus: KeyFocus,
     pub window: Option<JsonValue>,
     pub subscribe: Option<JsonValue>,
     pub targets: Option<JsonValue>,
@@ -181,6 +182,8 @@ pub struct Node {
 pub struct ResolvedScene {
     pub name: String,
     pub citizen: String,
+    #[serde(default, skip_serializing_if = "KeyFocus::is_host")]
+    pub key_focus: KeyFocus,
     pub window: Option<JsonValue>,
     pub subscribe: Option<JsonValue>,
     pub nodes: IndexMap<String, Node>,
@@ -195,6 +198,21 @@ pub struct ResolvedScene {
 
 fn empty_model() -> JsonValue {
     json!({})
+}
+
+/// The owner of content keyboard focus. Window chrome retains its own input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyFocus {
+    #[default]
+    Host,
+    App,
+}
+
+impl KeyFocus {
+    fn is_host(&self) -> bool {
+        *self == Self::Host
+    }
 }
 
 fn is_empty_model(value: &JsonValue) -> bool {
@@ -516,6 +534,21 @@ pub fn parse(source: &str) -> Result<SceneDocument, Vec<Diagnostic>> {
     let document = SceneDocument {
         name: msg.get("name").unwrap_or_default().into(),
         citizen: msg.get("citizen").unwrap_or_default().into(),
+        key_focus: match header_json(msg.get("key_focus"), &mut ds, 1) {
+            None => KeyFocus::Host,
+            Some(v) => match v.as_str() {
+                Some("host") => KeyFocus::Host,
+                Some("app") => KeyFocus::App,
+                _ => {
+                    ds.push(Diagnostic::error(
+                        "enum-value",
+                        1,
+                        "key_focus must be host or app",
+                    ));
+                    KeyFocus::Host
+                }
+            },
+        },
         window: header_json(msg.get("window"), &mut ds, 1),
         subscribe: header_json(msg.get("subscribe"), &mut ds, 1),
         targets: header_json(msg.get("targets"), &mut ds, 1),
@@ -878,6 +911,7 @@ pub fn resolve(doc: &SceneDocument) -> Result<ResolvedScene, Vec<Diagnostic>> {
     Ok(ResolvedScene {
         name: doc.name.clone(),
         citizen: doc.citizen.clone(),
+        key_focus: doc.key_focus,
         window: doc.window.clone(),
         subscribe: doc.subscribe.clone(),
         nodes,
@@ -936,6 +970,7 @@ pub fn diff(old: &ResolvedScene, new: &ResolvedScene) -> Vec<Op> {
     for (field, a, b) in [
         ("name", json!(old.name), json!(new.name)),
         ("citizen", json!(old.citizen), json!(new.citizen)),
+        ("key_focus", json!(old.key_focus), json!(new.key_focus)),
         (
             "window",
             old.window.clone().unwrap_or(JsonValue::Null),

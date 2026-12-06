@@ -89,6 +89,8 @@ pub struct State {
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
+    pub keyboard_focus: Option<WlSurface>,
+    pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
     pub pointer_focus: Option<WlSurface>,
@@ -1227,7 +1229,11 @@ impl Dispatch<WlKeyboard, ()> for State {
                 state.keys += 1;
                 state.key_codes.push(key);
             }
-            wl_keyboard::Event::Enter { .. } => state.keyboard_enters += 1,
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.keyboard_enters += 1;
+                state.keyboard_focus = Some(surface);
+            }
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             _ => {}
         }
     }
@@ -1241,8 +1247,10 @@ impl Dispatch<XdgPopup, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, xdg_popup::Event::Configure { .. }) {
-            state.popup_configured = true;
+        match event {
+            xdg_popup::Event::Configure { .. } => state.popup_configured = true,
+            xdg_popup::Event::PopupDone => state.popup_done += 1,
+            _ => {}
         }
     }
 }

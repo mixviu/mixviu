@@ -11,6 +11,10 @@ use toolkit::{Icon, Strings, Theme, titlebar};
 
 const FTL: &str = "menu-file = File\ncmd-quit = Quit\n";
 
+#[cfg(all(target_os = "linux", feature = "shadow"))]
+#[path = "../../../vendor/eframe/src/native/keyboard.rs"]
+mod native_keyboard;
+
 #[test]
 fn minimum_window_keeps_menu_tail_and_captions_disjoint() {
     let mut registry = registry();
@@ -96,6 +100,79 @@ fn registry() -> Registry<()> {
     r
 }
 
+#[test]
+fn tab_and_shift_tab_cycle_only_through_content() {
+    for style in [design::MenuStyle::Bar, design::MenuStyle::Button] {
+        let registry = registry();
+        let strings = Strings::new(FTL);
+        let mut selected = 0;
+        let options = vec!["One".into(), "Two".into()];
+        let mut h = test_harness::configure(Harness::builder())
+            .with_size(egui::vec2(640.0, 240.0))
+            .with_context_setup(move |ctx| {
+                toolkit::install(
+                    ctx,
+                    &Theme::embedded()
+                        .framed(design::Decorations::Client, design::CaptionSide::Right)
+                        .with_menus(style, design::MenuSide::Left),
+                );
+            })
+            .build_ui(move |ui| {
+                titlebar::show_with(
+                    ui,
+                    "Demo",
+                    Some(Icon::Server),
+                    &registry,
+                    &(),
+                    &strings,
+                    &mut [
+                        titlebar::Control::Icon {
+                            command: "file.quit",
+                            icon: Icon::X,
+                            selected: false,
+                        },
+                        titlebar::Control::Combo {
+                            id: "workspace",
+                            label: "Workspace",
+                            selected: &mut selected,
+                            options: &options,
+                        },
+                    ],
+                );
+                egui::CentralPanel::default().show(ui, |ui| {
+                    for index in 0..3 {
+                        ui.add(egui::Button::new(format!("Content {index}")));
+                    }
+                });
+            });
+        h.run();
+        h.get_by_label("Content 0").click();
+        h.run();
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..24 {
+                h.key_press_modifiers(modifiers, egui::Key::Tab);
+                h.run();
+                if h.ctx.memory(|m| m.focused()).is_some() {
+                    assert!(
+                        (0..3)
+                            .any(|index| h.get_by_label(&format!("Content {index}")).is_focused()),
+                        "Tab focused a header control"
+                    );
+                }
+                if let Some(focus) = h.ctx.memory(|m| m.focused()) {
+                    seen.insert(focus);
+                }
+            }
+            assert_eq!(
+                seen.len(),
+                3,
+                "header entered traversal: {style:?}, {modifiers:?}: {seen:?}"
+            );
+        }
+    }
+}
+
 fn harness() -> Harness<'static> {
     let registry = registry();
     let strings = Strings::new(FTL);
@@ -129,6 +206,121 @@ fn commands(harness: &Harness<'_>) -> Vec<ViewportCommand> {
         .get(&ViewportId::ROOT)
         .map(|v| v.commands.clone())
         .unwrap_or_default()
+}
+
+#[test]
+fn alt_space_release_does_not_open_the_application_menu() {
+    let mut h = harness();
+    toolkit::install(
+        &h.ctx,
+        &Theme::embedded()
+            .framed(design::Decorations::Client, design::CaptionSide::Right)
+            .with_menus(design::MenuStyle::Bar, design::MenuSide::Left),
+    );
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::Space);
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 1);
+    // A fresh bare Alt gesture must not stack the app menu over this menu.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 1);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 0);
+    // The next deliberate bare Alt gesture still opens the app menu.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(toolkit::menu::is_open(&h.ctx));
+}
+
+#[cfg(all(target_os = "linux", feature = "shadow"))]
+#[test]
+fn xkb_group_action_opens_neither_menu_and_never_falls_back_to_space() {
+    use winit::keyboard::{Key, KeyCode, NamedKey, NativeKey, PhysicalKey};
+    let mut h = harness();
+    toolkit::install(
+        &h.ctx,
+        &Theme::embedded()
+            .framed(design::Decorations::Client, design::CaptionSide::Right)
+            .with_menus(design::MenuStyle::Bar, design::MenuSide::Left),
+    );
+    h.run();
+    let space = PhysicalKey::Code(KeyCode::Space);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run();
+    // viud's configured grp:alt_space_toggle produces ISO_Next_Group;
+    // winit names it GroupNext (or retains its native XKB keysym).
+    assert!(native_keyboard::group_action(
+        &h.ctx,
+        ViewportId::ROOT,
+        &Key::Named(NamedKey::GroupNext),
+        space,
+        true
+    ));
+    h.run();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run();
+    assert!(native_keyboard::group_action(
+        &h.ctx,
+        ViewportId::ROOT,
+        &Key::Character(" ".into()),
+        space,
+        false
+    ));
+    h.run();
+    assert!(!toolkit::menu::is_open(&h.ctx));
+    assert_eq!(h.query_all_by_label("Menus").count(), 0);
+    assert!(!native_keyboard::group_action(
+        &h.ctx,
+        ViewportId::ROOT,
+        &Key::Character(" ".into()),
+        space,
+        true
+    ));
+    // A stale press cannot swallow Space after focus leaves the window.
+    native_keyboard::group_action(
+        &h.ctx,
+        ViewportId::ROOT,
+        &Key::Named(NamedKey::GroupNext),
+        space,
+        true,
+    );
+    native_keyboard::focus_lost(&h.ctx, ViewportId::ROOT);
+    assert!(!native_keyboard::group_action(
+        &h.ctx,
+        ViewportId::ROOT,
+        &Key::Character(" ".into()),
+        space,
+        false
+    ));
+    h.run();
+    h.get_by_label("File").click();
+    h.run();
+    assert!(toolkit::menu::is_open(&h.ctx));
+    native_keyboard::group_action(
+        &h.ctx,
+        ViewportId::ROOT,
+        &Key::Unidentified(NativeKey::Xkb(0xfe08)),
+        space,
+        true,
+    );
+    h.run();
+    assert!(
+        toolkit::menu::is_open(&h.ctx),
+        "changing layout preserves an already open app menu"
+    );
 }
 
 #[test]

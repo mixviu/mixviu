@@ -80,5 +80,8 @@ pub fn colours(theme: &Theme) -> Colours {
             }
         }
     }
+    let (_, background, foreground) = design::surface::shared(&dictionary.colours, theme.mode());
+    result.back = background.to_srgba8();
+    result.text = foreground.to_srgba8();
     result
 }
