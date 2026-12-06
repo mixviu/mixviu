@@ -33,7 +33,7 @@ pub const READ_COMMANDS: &[&str] = &[
     "comp.workspaces.list",
 ];
 
-/// Audit classes only. Step 1 makes no admission decision from these values.
+/// Caller audit classes. Capture also requires verified same-uid admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CommandClass {
     Read,
