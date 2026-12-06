@@ -63,6 +63,10 @@ only after a measured, diagnosed performance failure.
   behaviours. Scene documents describe composition and bindings; Mix
   behaviours make the decisions. The same widgets serve shell surfaces and
   ordinary application windows, as Wayland clients of viud.
+- **The Bus, the beating heart.** Every boundary is the Bus, so monitored Bus
+  activity is the very beating heart of a live system: watcher, caretaker and
+  doctor agents read it, heal a broken system and improve it with more
+  efficient Bus paths. Self-disclosure (the Bus history) is its first piece.
 
 **How agents reach it.** There is one transport, the Bus (`owner.verb`
 commands, routed by the node daemon). Each application exposes its actions as
@@ -89,6 +93,20 @@ a different shell can use the same host. The volume specimen at
 `apps/volume-lab` is a lab app, not the shell. See
 [the scene-document reference](scene-documents.md) for the current grammar,
 loader contracts and limits.
+
+Clicks on an engaged hot corner control its panel:
+
+| Click | Action |
+|---|---|
+| Left, with any modifiers (including Shift) | Toggle Pin |
+| Right, with any modifiers (including Shift) | Toggle Dock |
+| Any other button | Nothing |
+
+Shift+left toggles Pin; it no longer docks. There is no corner menu.
+Corners map to panel edges: top-left → left, bottom-left → bottom,
+bottom-right → right, top-right → top. `corner.clicked.v2` is the single
+click authority; `corner.input` and legacy `corner.clicked` do not change
+panel modes.
 
 ## Principles
 

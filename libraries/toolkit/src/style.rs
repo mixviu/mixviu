@@ -98,7 +98,54 @@ pub fn style(theme: &Theme) -> Style {
         style.scroll_animation = egui::style::ScrollAnimation::none();
     }
     apply_role_overlay(&mut style.visuals, theme);
+    let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, theme.mode());
+    shared_surface(&mut style.visuals, colour(bg), colour(fg));
     style
+}
+
+/// Page, popup and prose backgrounds share the scheme surface. Interactive
+/// controls retain their own hover/selection/accent fills.
+pub fn shared_surface(v: &mut Visuals, background: Color32, foreground: Color32) {
+    v.weak_text_color = Some(legible_on(background, foreground, v.weak_text_color()));
+    v.panel_fill = background;
+    v.window_fill = background;
+    v.extreme_bg_color = background;
+    v.faint_bg_color = background;
+    v.code_bg_color = background;
+    v.text_edit_bg_color = Some(background);
+    v.override_text_color = Some(foreground);
+    v.widgets.noninteractive.bg_fill = background;
+    v.widgets.noninteractive.weak_bg_fill = background;
+    v.widgets.noninteractive.fg_stroke.color = foreground;
+}
+
+/// Preserve secondary ink where readable, otherwise pull it towards the
+/// shared foreground. This also covers chrome families that stay dark in
+/// light mode: their old pale labels cannot be used on a light page.
+pub fn legible_on(background: Color32, foreground: Color32, candidate: Color32) -> Color32 {
+    for step in 0..=10 {
+        let ink = candidate.lerp_to_gamma(foreground, step as f32 / 10.0);
+        if editor::palette::contrast(background, ink) >= 4.5 {
+            return ink;
+        }
+    }
+    foreground
+}
+
+pub fn readable_on(background: Color32, foreground: Color32) -> Color32 {
+    let linear = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        design::LinearRgba {
+            red: c.r().into(),
+            green: c.g().into(),
+            blue: c.b().into(),
+            alpha: 1.0,
+        }
+    };
+    colour(design::surface::readable(
+        linear(background),
+        linear(foreground),
+    ))
 }
 
 /// Scale the interface's text to the session's font size, when it names one.
@@ -472,7 +519,8 @@ mod tests {
                 });
                 let colours = &theme.dictionary().colours;
                 let v = visuals(&theme);
-                let (base, text) = pair(colours, "base").expect("base pair");
+                let (_, base, text) = design::surface::shared(colours, mode);
+                let (base, text) = (colour(base), colour(text));
                 assert_eq!(v.panel_fill, base, "{scheme:?}/{mode:?}");
                 assert_eq!(v.override_text_color, Some(text));
                 assert_eq!(v.dark_mode, mode == Mode::Dark);

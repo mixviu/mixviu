@@ -121,15 +121,6 @@ pub struct MixServeRuntime {
 /// is always actively serving; the leaf exists so meta-subscribers can
 /// branch on it once Phase 2 adds drain/paused modes.
 const MODE_SERVING: &str = "serving";
-#[cfg(test)]
-#[test]
-fn manifest_warnings_are_once_per_name_per_generation() {
-    let runtime = MixServeRuntime::new("example");
-    assert!(runtime.manifest_warning_is_new("example.read"));
-    assert!(!runtime.manifest_warning_is_new("example.read"));
-    runtime.identity.committed_reload();
-    assert!(runtime.manifest_warning_is_new("example.read"));
-}
 /// Health classification for `lifecycle.health`. Phase 1 has no health
 /// degradation path (handler faults are isolated by WS6, not surfaced
 /// as daemon-wide health yet), so this is a constant `ok`.
@@ -546,7 +537,8 @@ impl ServeRuntime for MixServeRuntime {
                                 if error == ::bus::ManifestNameError::Count {
                                     tracing::warn!(
                                         name,
-                                        "omitting command name: over the 512-name limit"
+                                        "omitting command name: over the {}-name limit",
+                                        ::bus::MAX_MANIFEST_NAMES
                                     );
                                 } else {
                                     tracing::warn!(name, "omitting invalid serve command name");
@@ -691,6 +683,15 @@ impl ServeRuntime for MixServeRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manifest_warnings_are_once_per_name_per_generation() {
+        let runtime = MixServeRuntime::new("example");
+        assert!(runtime.manifest_warning_is_new("example.read"));
+        assert!(!runtime.manifest_warning_is_new("example.read"));
+        runtime.identity.committed_reload();
+        assert!(runtime.manifest_warning_is_new("example.read"));
+    }
 
     fn rt() -> MixServeRuntime {
         MixServeRuntime::new("statecache")

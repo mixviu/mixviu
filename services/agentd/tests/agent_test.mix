@@ -50,6 +50,11 @@ refuses("agent without roots", "USAGE", fn() = $a.check_conf({agents: {x: {argv:
 refuses("relative root", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["tmp"]}}}))
 refuses("allow_always policy", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], policy: "allow_always"}}}))
 refuses("bad agent name", "USAGE", fn() = $a.check_conf({agents: {"Bad Name": {argv: ["a"], roots: ["/tmp"]}}}))
+check("driver defaults to acp", $conf.agents.fake.driver == "acp")
+check("claude and codex drivers are accepted",
+  $a.check_conf({agents: {c: {argv: ["claude"], roots: ["/tmp"], driver: "claude"}, x: {argv: ["codex"], roots: ["/tmp"], driver: "codex"}}}).agents.x.driver == "codex")
+refuses("unknown driver", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], driver: "gemini"}}}))
+refuses("unknown codex mode", "USAGE", fn() = $a.check_conf({agents: {x: {argv: ["codex"], roots: ["/tmp"], driver: "codex", mode: "plan"}}}))
 
 $configured = $a.check_conf({agents: {x: {argv: ["a"], roots: ["/tmp"], mode: "plan", close_on_done: true}}})
 check("instance mode and close_on_done are preserved", $configured.agents.x.mode == "plan" and $configured.agents.x.close_on_done == true)

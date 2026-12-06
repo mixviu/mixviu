@@ -169,11 +169,27 @@ fn email_sections($s)
   $mail=[row($s,"email.mail.page_size","email-page-size","number",{slider:true}),row($s,"email.mail.mark_read_on_open","email-mark-read","toggle",{}),row($s,"email.mail.confirm_delete","email-confirm-delete","toggle",{}),row($s,"email.mail.quote_on_reply","email-quote-on-reply","toggle",{}),row($s,"email.mail.reply_position","email-reply-position","choice",{presentation:"radio"})]
   return [section("email-accounts",nil,$rows),section("email-mail","email-mail",$mail),text_controls($s,"email.reader","text-reader"),text_controls($s,"email.composer","text-composer"),section("email-reset",nil,[$reset])]
 end
+$sound=require("sound.mix")
 fn sections($s,$page)
+  if $page=="startup_apps" then return startup($s) end
+  if $page=="sound" then return $sound.sections($s) end
   if $page=="agent_seat" then return agent_seat($s) end
   if $page=="term" then return terminal($s) end
   if $page=="ced" then return [text_controls($s,"ced.editor","text-editor")] end
   if $page=="software" then return software($s) end
   if $page=="email" then return email_sections($s) end
   return nil
+end
+
+fn startup($s)
+  $rows=[]
+  for $id in $s.values["apps_startup.entries"] ?? []
+    $place=$s.values["apps_startup.place."..$id] ?? {}
+    $workspace=if $place.workspace==nil then $n.text_for("startup-default") else to_string($place.workspace) end
+    $placement=$place.placement ?? "floating"
+    push($rows,{id:"startup."..$id,title:$id,kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-workspace")..": "..$workspace.." · "..$n.text_for("startup-placement-"..$placement)})
+  end
+  if len($rows)==0 then push($rows,{id:"startup.empty",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-empty")}) end
+  push($rows,{id:"startup.note",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-readonly")})
+  return [section("startup",nil,$rows)]
 end

@@ -23,10 +23,11 @@ pub const LOOK_TOPIC_PREFIX: &str = "settingsd.desktop.look.";
 pub const SNAPSHOT_TOPIC_PREFIX: &str = "settingsd.desktop.snapshot.";
 
 /// The prefixes with a topic of their own, one per Prefs page.
-pub const PREFIXES: [&str; 23] = [
+pub const PREFIXES: [&str; 24] = [
     "wallpaper",
     "appearance",
     "window",
+    "menu",
     "shell.panels",
     "workspaces",
     "displays",
@@ -106,6 +107,7 @@ fn filled(values: &Values, m: &registry::Matched, path: &str) -> Value {
 fn closed_members(placeholder: &str) -> Option<&'static [&'static str]> {
     match placeholder {
         "<panel>" => Some(registry::PANELS),
+        "<horizontal_panel>" => Some(&["top", "bottom"]),
         "<category>" => Some(registry::CATEGORIES),
         _ => None,
     }
@@ -324,6 +326,7 @@ pub const FRAMING: [&str; 8] = [
 pub fn in_look(path: &str) -> bool {
     ["appearance", "state", "apps", "tune"].contains(&prefix_of(path).unwrap_or(""))
         || FRAMING.contains(&path)
+        || path == "menu.narrow_form"
         || path == "accessibility.text_scale"
         || path == "accessibility.reduced_motion"
 }
@@ -344,6 +347,7 @@ pub fn look_content(values: &Values, resolved: &Resolved, source_digest: &str) -
         "appearance",
         "state",
         "window",
+        "menu",
         "accessibility",
         "apps",
         "tune",

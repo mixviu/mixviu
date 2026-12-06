@@ -46,12 +46,13 @@ pub(crate) fn concrete(pattern: &str) -> String {
         .split('.')
         .map(|part| match part {
             "<connector>" => "HDMI-A-1",
-            "<panel>" => "top",
+            "<panel>" | "<horizontal_panel>" => "top",
             "<tablet>" => "pen",
             "<app>" => "term",
             "<action>" => "nav.back",
             "<name>" => "browser",
             "<category>" => "web",
+            "<desktop_id>" => "org.example.Clock.desktop",
             "<token>" => token,
             "<role>" => role,
             literal => literal,
@@ -105,6 +106,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::XkbLayout => json!(["de", ""]),
         Kind::Chords => json!(["Ctrl+Alt+U"]),
         Kind::Spawn => json!({"command": ["term"], "bindings": ["Super+T"]}),
+        Kind::StartupPlacement => json!({"workspace":4,"placement":"maximized"}),
         Kind::Tunable | Kind::AppDomain | Kind::Catalogue(_) => unreachable!(),
     }
 }
@@ -286,7 +288,7 @@ fn live_keys_are_refused_by_set_and_reset() {
 }
 
 /// §2.18 as corrected: `apps_default.<category>` is one pattern, so its row
-/// is 6; agent_seat adds three applied keys. Desktop totals 168 (153 non-live).
+/// is 6; agent_seat adds three applied keys. Desktop totals 171 (156 non-live).
 #[test]
 fn the_counts_match_the_design() {
     let group = |path: &'static str| -> &'static str {
@@ -307,14 +309,15 @@ fn the_counts_match_the_design() {
         ("wallpaper", (13, 0)),
         ("appearance", (27, 0)),
         ("window", (22, 0)),
-        ("shell", (14, 0)),
+        ("menu", (1, 0)),
+        ("shell", (16, 0)),
         ("workspaces", (4, 0)),
         ("displays", (7, 0)),
-        ("sound", (9, 7)),
+        ("sound", (13, 7)),
         ("power", (6, 2)),
         ("input", (23, 0)),
         ("keymaps", (2, 0)),
-        ("apps_default+", (6, 0)),
+        ("apps_default+", (7, 0)),
         ("agent_seat", (3, 0)),
         ("time+", (9, 0)),
         ("system", (4, 4)),
@@ -336,10 +339,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 169);
+    assert_eq!(desktop.len(), 177);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 154);
-    assert_eq!(keys().len(), 208);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 162);
+    assert_eq!(keys().len(), 216);
 }
 
 #[test]
@@ -523,7 +526,7 @@ fn kinds_refuse_what_they_do_not_accept() {
 #[test]
 fn placeholders_are_typed_and_unknown_paths_refused() {
     for path in [
-        "shell.panels.left.enabled",
+        "shell.panels.unknown.enabled",
         "displays.HDMI A.enabled",
         "apps_default.browser",
         "apps.bad app.mode",
@@ -945,4 +948,30 @@ fn app_domains_report_every_error() {
     .unwrap_err();
     let paths: Vec<&str> = errors.iter().map(|d| d.path.as_str()).collect();
     assert_eq!(paths, ["terminal.padding", "ced.editor.font.family"]);
+}
+#[test]
+fn startup_records_preserve_legacy_entries_and_validate_placement() {
+    let path = "apps_startup.place.org.example.Clock.desktop";
+    assert_eq!(lookup(path).unwrap().def.owner, Some("apps-startup"));
+    assert!(
+        set(&[
+            ("apps_startup.entries", json!(["org.example.Clock.desktop"])),
+            (path, json!({"workspace":4,"placement":"maximized"}))
+        ])
+        .is_ok()
+    );
+    for bad in [
+        json!({"workspace":0}),
+        json!({"workspace":17}),
+        json!({"workspace":1.5}),
+        json!({"placement":"full"}),
+        json!({"placement":"tiled"}),
+        json!({"slot":"left"}),
+        json!({"output":""}),
+        json!({"typo":true}),
+        json!("maximized"),
+    ] {
+        assert!(set(&[(path, bad)]).is_err());
+    }
+    assert!(lookup("apps_startup.place.invalid").is_err());
 }

@@ -655,7 +655,7 @@ impl Orchestrator {
         // Seconds since startup on the orchestrator's own clock; only
         // differences matter here.
         let now = self.start_time.elapsed().as_secs_f32();
-        let on_pane_awake: std::collections::HashSet<uuid::Uuid> = self
+        let mut on_pane_awake: std::collections::HashSet<uuid::Uuid> = self
             .output_views()
             .map
             .values()
@@ -663,6 +663,12 @@ impl Orchestrator {
             .flatten()
             .copied()
             .collect();
+        for window in crate::window::draw::thumbnail::captured_windows() {
+            use crate::window::interface::record::window::LoopWindow;
+            if let Some(uuid) = window.uuid() {
+                on_pane_awake.insert(uuid);
+            }
+        }
         for uuid in &on_pane_awake {
             self.last_on_pane_awake.insert(*uuid, now);
         }
