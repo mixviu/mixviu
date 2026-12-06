@@ -18,10 +18,23 @@ fn account_name(uid: u32) -> String {
     let mut buffer = vec![0_u8; 65536];
     let mut result = std::ptr::null_mut();
     // SAFETY: output and backing buffer remain live through copying pw_name.
-    let rc = unsafe { libc::getpwuid_r(uid, entry.as_mut_ptr(), buffer.as_mut_ptr().cast(), buffer.len(), &mut result) };
+    let rc = unsafe {
+        libc::getpwuid_r(
+            uid,
+            entry.as_mut_ptr(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut result,
+        )
+    };
     assert!(rc == 0 && !result.is_null());
     // SAFETY: successful NSS lookup initialised the entry and its C string.
-    unsafe { std::ffi::CStr::from_ptr(entry.assume_init().pw_name).to_str().unwrap().to_owned() }
+    unsafe {
+        std::ffi::CStr::from_ptr(entry.assume_init().pw_name)
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
 }
 
 fn set_owner(path: &std::path::Path, uid: u32) {
@@ -35,8 +48,20 @@ fn set_owner(path: &std::path::Path, uid: u32) {
 fn selection_and_connect_refuse_untrusted_endpoints() {
     let broker = test_broker::Broker::start();
     for scenario in [
-        "foreign", "connector_foreign", "empty_env", "empty_file",
-        "positive", "positive_env", "missing", "relative", "tcp", "swap", "mode", "peer", "peer_uid", "non_socket",
+        "foreign",
+        "connector_foreign",
+        "empty_env",
+        "empty_file",
+        "positive",
+        "positive_env",
+        "missing",
+        "relative",
+        "tcp",
+        "swap",
+        "mode",
+        "peer",
+        "peer_uid",
+        "non_socket",
     ] {
         let root = Directory(std::env::temp_dir().join(format!(
             "capture-selection-{}-{scenario}",
@@ -51,7 +76,11 @@ fn selection_and_connect_refuse_untrusted_endpoints() {
         // Other users exercise the identical selection seam with an injected
         // compositor uid below, without requiring elevated test privileges.
         // SAFETY: geteuid has no preconditions.
-        if matches!(scenario, "foreign" | "connector_foreign" | "empty_env" | "empty_file") && unsafe { libc::geteuid() } == 0 {
+        if matches!(
+            scenario,
+            "foreign" | "connector_foreign" | "empty_env" | "empty_file"
+        ) && unsafe { libc::geteuid() } == 0
+        {
             set_owner(&endpoint, 65534);
         }
         let config = root.0.join("node.conf.mix");
@@ -125,7 +154,9 @@ async fn isolated_selection_child() {
     match scenario.as_str() {
         // Inject the compositor identity instead of requiring root/chown:
         // genuine kernel socket metadata is foreign to this selected euid.
-        "foreign" | "connector_foreign" | "empty_env" | "empty_file" if own.uid != 0 => own.uid = own.uid.wrapping_add(1),
+        "foreign" | "connector_foreign" | "empty_env" | "empty_file" if own.uid != 0 => {
+            own.uid = own.uid.wrapping_add(1)
+        }
         "positive" | "positive_env" => own.uid = own.uid.wrapping_add(1),
         "missing" => url = format!("unix://{}/missing.sock", root.display()),
         "relative" => url = "unix://relative/bus.sock".into(),
@@ -146,10 +177,15 @@ async fn isolated_selection_child() {
                 crate::port::connect_broker("capture-connector-refusal", &url).await
             } else {
                 // The same production connector error path without chown.
-                crate::port::connect_selected_broker("capture-connector-refusal", &url, selected).await
+                crate::port::connect_selected_broker("capture-connector-refusal", &url, selected)
+                    .await
             }
-        }).await.expect("selection refusal must never attempt WebSocket setup");
-        assert!(matches!(outcome, Err(crate::port::ConnectAttemptError::Retry(ref message)) if message == "broker_account_unconfigured"));
+        })
+        .await
+        .expect("selection refusal must never attempt WebSocket setup");
+        assert!(
+            matches!(outcome, Err(crate::port::ConnectAttemptError::Retry(ref message)) if message == "broker_account_unconfigured")
+        );
         return;
     }
     if matches!(scenario.as_str(), "foreign" | "empty_env" | "empty_file") {
@@ -235,7 +271,10 @@ async fn isolated_selection_child() {
             error.endpoint_cause(),
             ConnectError::PeerCredentials
         )),
-        "non_socket" => assert!(matches!(error.endpoint_cause(), ConnectError::EndpointOwnership)),
+        "non_socket" => assert!(matches!(
+            error.endpoint_cause(),
+            ConnectError::EndpointOwnership
+        )),
         _ => unreachable!(),
     }
 }

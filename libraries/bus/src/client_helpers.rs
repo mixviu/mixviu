@@ -193,7 +193,8 @@ impl AccountSelection<'_> {
         self.lookup_inner().with_context(|| {
             format!(
                 "broker account {:?} from {} is unavailable",
-                self.name, self.source.label()
+                self.name,
+                self.source.label()
             )
         })
     }
@@ -1081,8 +1082,16 @@ pub(crate) mod tests {
 
     #[test]
     fn node_files_without_valid_accounts_are_implicit() {
-        assert_eq!(environment_account(Some(std::ffi::OsStr::new(""))).unwrap(), None);
-        for contents in ["{}", "noded: {}", "noded: { unix_socket: '/tmp/example.sock' }", "noded: { account: '' }"] {
+        assert_eq!(
+            environment_account(Some(std::ffi::OsStr::new(""))).unwrap(),
+            None
+        );
+        for contents in [
+            "{}",
+            "noded: {}",
+            "noded: { unix_socket: '/tmp/example.sock' }",
+            "noded: { account: '' }",
+        ] {
             let dir = TestDir::new();
             let path = dir.0.join("node.conf.mix");
             std::fs::write(&path, contents).unwrap();
@@ -1092,14 +1101,29 @@ pub(crate) mod tests {
                 ..Default::default()
             };
             let configuration = BrokerEnvironment {
-                search: config::node::NodeConfigSearch::from_environment(Some(path), directories.clone()),
+                search: config::node::NodeConfigSearch::from_environment(
+                    Some(path),
+                    directories.clone(),
+                ),
                 directories,
                 endpoint: None,
                 account: None,
                 url: None,
-            }.configuration().unwrap();
-            assert_eq!(configuration.account_source, AccountSource::Implicit, "{contents}");
-            assert!(configuration.into_explicit_account_options().unwrap_err().is::<BrokerAccountUnconfigured>(), "{contents}");
+            }
+            .configuration()
+            .unwrap();
+            assert_eq!(
+                configuration.account_source,
+                AccountSource::Implicit,
+                "{contents}"
+            );
+            assert!(
+                configuration
+                    .into_explicit_account_options()
+                    .unwrap_err()
+                    .is::<BrokerAccountUnconfigured>(),
+                "{contents}"
+            );
         }
     }
 
@@ -1133,6 +1157,9 @@ pub(crate) mod tests {
             dir.0.join("run/noded/bus.sock")
         );
         assert_eq!(configuration.account, "config-user");
-        assert_eq!(configuration.account_source, AccountSource::Explicit(ExplicitAccountSource::NodeFile));
+        assert_eq!(
+            configuration.account_source,
+            AccountSource::Explicit(ExplicitAccountSource::NodeFile)
+        );
     }
 }
