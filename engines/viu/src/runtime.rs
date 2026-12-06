@@ -473,6 +473,7 @@ impl LayerProgram for Program {
             _ => (0, 0, -offset, 0),
         };
         LayerPresentation {
+            keyboard_request: None,
             input_passthrough: false,
             input_regions: None,
             visible: has_content && snap.mapped,
