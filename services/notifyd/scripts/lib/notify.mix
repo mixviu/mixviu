@@ -289,11 +289,11 @@ fn restore($text)
       raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed outcome")
     end
     for each $a in $r.actions
-      if has_key($a, "confirm") and type($a.confirm) != "bool" then
-        raise("STATE_INVALID", "record has a malformed action confirm")
-      end
       if type($a) != "map" or type($a.id) != "string" or type($a.label) != "string" then
         raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed action")
+      end
+      if has_key($a, "confirm") and type($a.confirm) != "bool" then
+        raise("STATE_INVALID", "record has a malformed action confirm")
       end
     end
     -- An id is never handed out twice, even from a hand-edited file.

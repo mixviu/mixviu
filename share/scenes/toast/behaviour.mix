@@ -269,14 +269,17 @@ fn forget_shown($id)
 end
 
 fn expire_arm($token, $now)
-  if $state.armed != nil and $state.arm_token == $token and $now >= $state.armed.until then
+  if $state.armed == nil or $state.arm_token != $token then return end
+  if $now < $state.armed.until then
+    task_start("toast.arm_end", json_encode({token: $token, delay: $state.armed.until - $now}))
+  else
     disarm()
     schedule()
   end
 end
 
 on toast.arm_end async
-  sleep(5)
+  sleep($r.event_args($event).delay ?? 5)
 end
 on toast.arm_end
   expire_arm($r.event_args($event).token, time())
@@ -310,7 +313,11 @@ fn press($index, $now = time())
     end
   end
   disarm()
-  $out = $r.call($NOTIFY, "notify.action", {id: $state.shown_id, action: $state.actions[$index].id})
+  $id = $state.shown_id
+  -- No press may re-arm or answer these buttons while the RPC yields.
+  $state.shown_id = 0
+  $state.actions = []
+  $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id})
   schedule()
   return $out
 end
