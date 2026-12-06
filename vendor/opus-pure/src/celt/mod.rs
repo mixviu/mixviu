@@ -2365,6 +2365,7 @@ impl CeltEncoder {
                 // decoder reconstructed a garbage period (the prefilter's AM/PM
                 // sideband bug). pi >= MINPERIOD+1 = 16 keeps this >= 0.
                 let octave = 32 - pi.leading_zeros() - 5;
+                if std::env::var_os("AV_PITCH_TRACE").is_some() { eprintln!("ENC pitch={pitch_index} octave={octave} gain={qg} rng={}", rc.rng); }
                 rc.enc_uint(octave, 6);
                 rc.enc_bits(pi - (16 << octave), 4 + octave);
                 rc.enc_bits(qg as u32, 3);
