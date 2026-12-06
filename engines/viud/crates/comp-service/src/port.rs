@@ -886,7 +886,9 @@ pub(crate) async fn connect_selected_broker(
         .await
         .map_err(|error| classify_connect_error(service, error))?;
     if !client.protected_recipient().await {
-        tracing::error!("COMP CAPTURE DISABLED: TCP recipient is unprotected; all capture calls will be refused");
+        tracing::error!(
+            "COMP CAPTURE DISABLED: TCP recipient is unprotected; all capture calls will be refused"
+        );
     }
     Ok(client)
 }
