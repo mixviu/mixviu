@@ -55,10 +55,21 @@ fn ready($ctx)
   -- Disconnects can raise as well as return a non-zero rc. Leave the scene
   -- alive so the next registration event can retry the handshake.
   try
-    return ready_once($ctx)
+    $outcome = ready_once($ctx)
   catch $message
     return failure("scene_not_ready", to_string($message))
   end
+  if $outcome.ok then
+    -- Proof that this child received a successful reply. One-way: a failed
+    -- confirmation delivery must never turn that success back into failure.
+    -- Idle toast/rename scenes legitimately have no initial model to publish.
+    try
+      emit $ctx.loader scenes.confirm body=json_encode({name:$ctx.name, generation:$ctx.generation})
+    catch $ignored
+      -- A later model also confirms; otherwise the loader deadline applies.
+    end
+  end
+  return $outcome
 end
 
 -- One handshake per event/request, never a standing timer or retry loop.

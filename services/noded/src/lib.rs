@@ -16,6 +16,7 @@ use std::process::ExitCode;
 
 mod admission;
 mod authority;
+mod discovery;
 mod log_props;
 mod logger;
 mod mon_props;
@@ -30,6 +31,7 @@ mod routing;
 mod spec;
 mod spec_release;
 mod subscription;
+mod tls_ingress;
 
 /// `--version` line including git sha + build time (build-provenance
 /// contract). `MIX_*` are set by `build.rs` → `buildinfo::emit()`.
@@ -95,11 +97,13 @@ pub fn main() -> ExitCode {
     // --version/-V first, before the tokio runtime exists: a thread- or
     // fd-starved host must still get an answer, not a runtime-build panic.
     buildinfo::exit_on_version!();
-    let result = tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("build the tokio runtime")
-        .block_on(async_main());
+        .expect("build the tokio runtime");
+    let result = runtime.block_on(async_main());
+    // A wedged history syscall must not hold process shutdown in runtime Drop.
+    runtime.shutdown_timeout(std::time::Duration::ZERO);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -138,6 +142,11 @@ async fn async_main() -> Result<()> {
     let listen = cli_listen.unwrap_or_else(|| node_cfg.noded_listen());
     let node = cli_node.unwrap_or_else(|| node_cfg.node.clone());
     let mesh_config = cli_mesh_config.or_else(|| node_cfg.noded.mesh_config.clone());
+    let history_config = if no_log {
+        None
+    } else {
+        logger::HistoryConfig::load(mesh_config.as_deref())
+    };
 
     let noded_url = format!("unix://{}", node_cfg.noded.broker_unix_endpoint().display());
 
@@ -159,17 +168,26 @@ async fn async_main() -> Result<()> {
             .ok()
             .as_deref(),
     )?;
-    let wg_ip = node_cfg.wg_ip.clone();
+    let mesh_addr = node_cfg.mesh_addr.clone();
     let unix_socket = Some(node_cfg.noded.broker_unix_endpoint());
     let pending_grants_per_parent = node_cfg.noded.pending_grants_per_parent;
+    let network = Some(node_cfg.noded.clone());
+    let tasks = noded::task_identity::TaskIdentities {
+        logger: history_config
+            .as_ref()
+            .map(|_| noded::task_identity::Token::new()),
+        monitor: (!no_monitor).then(noded::task_identity::Token::new),
+    };
+    let broker_tasks = tasks.clone();
     let mut noded_handle = tokio::spawn(async move {
-        noded::run(
+        noded::run_with_tasks(
             noded::RunConfig {
+                network,
                 #[cfg(test)]
                 session_probe: None,
                 listen,
                 node: noded_node,
-                wg_ip,
+                mesh_addr,
                 mesh_config_path: mesh_config,
                 spec_dir,
                 admission_mode,
@@ -178,6 +196,7 @@ async fn async_main() -> Result<()> {
                 pending_grants_per_parent,
             },
             ready_tx,
+            broker_tasks,
         )
         .await
     });
@@ -197,7 +216,9 @@ async fn async_main() -> Result<()> {
     let monitor_handle = if !no_monitor {
         let mon_url = noded_url.clone();
         Some(tokio::spawn(async move {
-            if let Err(e) = monitor::run(&mon_url).await {
+            if let Err(e) =
+                monitor::run(&mon_url, tasks.monitor.expect("enabled monitor token")).await
+            {
                 tracing::error!("Monitor module failed: {e}");
             }
         }))
@@ -205,10 +226,19 @@ async fn async_main() -> Result<()> {
         None
     };
 
-    let logger_handle = if !no_log {
+    let (logger_stop, logger_shutdown) = tokio::sync::oneshot::channel();
+    let logger_handle = if let Some(history_config) = history_config {
         let log_url = noded_url.clone();
         Some(tokio::spawn(async move {
-            if let Err(e) = logger::run(&log_url).await {
+            if let Err(e) = logger::run(
+                &log_url,
+                node,
+                history_config,
+                logger_shutdown,
+                tasks.logger.expect("enabled logger token"),
+            )
+            .await
+            {
                 tracing::error!("Logger module failed: {e}");
             }
         }))
@@ -232,7 +262,8 @@ async fn async_main() -> Result<()> {
         h.abort();
     }
     if let Some(h) = logger_handle {
-        h.abort();
+        let _ = logger_stop.send(());
+        stop_logger(h).await;
     }
 
     if let Some(result) = broker_exit {
@@ -245,6 +276,16 @@ async fn async_main() -> Result<()> {
 
     tracing::info!("noded stopped");
     Ok(())
+}
+
+async fn stop_logger(mut handle: tokio::task::JoinHandle<()>) {
+    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut handle)
+        .await
+        .is_err()
+    {
+        tracing::warn!("History shutdown exceeded 2 seconds; aborting logger");
+        handle.abort();
+    }
 }
 
 async fn shutdown_signal() {

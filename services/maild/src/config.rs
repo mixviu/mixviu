@@ -39,6 +39,9 @@ pub struct Config {
     pub listen: String,
     /// Public base URL for JMAP
     pub base_url: String,
+    /// Allowed HTTPS front doors for session URLs.
+    #[serde(deserialize_with = "::config::node::deserialize_jmap_origins")]
+    pub jmap_origins: Vec<String>,
     /// SQLite database file path
     #[serde(alias = "database")]
     pub database_path: String,
@@ -160,6 +163,13 @@ pub struct Config {
     /// $HEADER_FROM (From: header display-name + address, survives a null
     /// envelope sender — i.e. bounces), $SPAM_VERDICT, $SPAM_SCORE as globals
     /// and should `return` a mailbox name (e.g. "Inbox", "Work").
+    /// Also exposes $AUTH (local-auth/external), $AUTH_USER (session identity,
+    /// empty for external), $SPF, $DKIM, $DMARC (lowercase computed results),
+    /// and $REMOTE_IP (socket peer, never a supplied header; direct socket exposure required).
+    /// $DMARC currently has a known computation issue: none may mean fail.
+    /// Do not use it as a security guard until the DMARC result defect is fixed.
+    /// Return "junk-if-missing:Folder" to route to Junk if Folder is absent;
+    /// a plain folder name retains the historical Inbox fallback.
     pub inbound_filter: Option<String>,
 
     // Spam filter settings
@@ -283,6 +293,7 @@ impl Default for Config {
         Self {
             listen: "127.0.0.1:8088".into(),
             base_url: "http://127.0.0.1:8088".into(),
+            jmap_origins: Vec::new(),
             database_path: default_db_path(),
             blob_dir: default_blob_dir(),
             mds_dir: default_mds_dir(),
@@ -385,6 +396,7 @@ impl From<&::config::node::NodeConfig> for Config {
         Self {
             listen: nc.jmap_listen(),
             base_url: nc.jmap_upstream(),
+            jmap_origins: m.jmap_origins.clone(),
             database_path: m.database.clone(),
             blob_dir: m.blob_dir.clone(),
             mds_dir: m.mds_dir.clone(),

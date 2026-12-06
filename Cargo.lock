@@ -149,7 +149,7 @@ dependencies = [
  "once_cell",
  "serde",
  "version_check",
- "zerocopy",
+ "zerocopy 0.8.56",
 ]
 
 [[package]]
@@ -438,6 +438,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "assert_matches"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
+
+[[package]]
 name = "assets"
 version = "0.1.2"
 dependencies = [
@@ -624,6 +630,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "atomig"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0f41f4bb89f5c6450325e283fb78c4a3d042181b54f3855ee2f872919f9863"
+dependencies = [
+ "atomig-macro",
+]
+
+[[package]]
+name = "atomig-macro"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49c98dba06b920588de7d63f6acc23f1e6a9fade5fd6198e564506334fb5a4f5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "atspi"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -698,6 +724,38 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
+
+[[package]]
+name = "av"
+version = "0.1.2"
+dependencies = [
+ "hound",
+ "libc",
+ "md-5",
+ "media-audio",
+ "media-av1",
+ "media-frame",
+ "media-opus",
+ "media-vfl",
+ "media-webm",
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "av-data"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fca67ba5d317924c02180c576157afd54babe48a76ebc66ce6d34bb8ba08308e"
+dependencies = [
+ "byte-slice-cast",
+ "bytes",
+ "num-derive",
+ "num-rational",
+ "num-traits",
+]
 
 [[package]]
 name = "av-scenechange"
@@ -982,6 +1040,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.26.2",
  "tokio-util",
  "tracing",
  "uuid",
@@ -1122,6 +1181,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "byte-slice-cast"
+version = "1.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7575182f7272186991736b70173b0ea045398f984bf5ebbb3804736ce1330c9d"
+
+[[package]]
 name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1230,7 +1295,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokenizers",
  "yoke",
- "zerocopy",
+ "zerocopy 0.8.56",
  "zip",
 ]
 
@@ -1515,6 +1580,7 @@ dependencies = [
  "design",
  "ledger",
  "motion",
+ "schemars",
  "serde",
  "serde_json",
  "surfaces",
@@ -1595,6 +1661,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio-rustls",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -3184,9 +3251,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -3752,7 +3819,7 @@ dependencies = [
  "num-traits",
  "rand 0.9.5",
  "rand_distr",
- "zerocopy",
+ "zerocopy 0.8.56",
 ]
 
 [[package]]
@@ -3849,6 +3916,7 @@ dependencies = [
  "frames",
  "graphics",
  "headless",
+ "inputd-core",
  "ledger",
  "libc",
  "lz4_flex",
@@ -3857,14 +3925,19 @@ dependencies = [
  "motion",
  "outputs",
  "paths",
+ "policy",
+ "policy-host",
  "protocols",
  "recorder",
  "render-gles",
  "scenegraph",
  "screencopy",
  "serde_json",
+ "settings",
+ "settingsd",
  "slots",
  "smithay",
+ "tempfile",
  "testkit",
  "wayland-client",
  "wayland-protocols",
@@ -5023,6 +5096,7 @@ dependencies = [
  "fontdb",
  "icons",
  "image",
+ "inputd-core",
  "lib-mix",
  "libc",
  "macros",
@@ -5610,7 +5684,11 @@ version = "0.1.2"
 dependencies = [
  "ebur128",
  "hound",
+ "libc",
+ "media-opus",
+ "media-webm",
  "rubato",
+ "serde",
  "serde_json",
 ]
 
@@ -5618,9 +5696,12 @@ dependencies = [
 name = "media-av1"
 version = "0.1.2"
 dependencies = [
+ "libc",
  "media-frame",
  "media-webm",
+ "rav1d",
  "rav1e",
+ "tempfile",
 ]
 
 [[package]]
@@ -5694,15 +5775,23 @@ dependencies = [
  "base64 0.22.1",
  "bus",
  "config",
+ "ed25519-dalek",
  "futures-util",
+ "libc",
  "mesh-trust",
+ "rcgen 0.13.2",
+ "rustls",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.26.2",
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
@@ -5885,14 +5974,17 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "blake3",
  "buildinfo",
  "bus",
  "clap",
+ "config",
  "curve25519-dalek",
  "datetime",
  "ed25519-dalek",
  "lib-mix",
  "libc",
+ "mesh",
  "mesh-trust",
  "mimalloc",
  "mix-shell",
@@ -6015,6 +6107,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite 0.26.2",
  "zbus",
 ]
 
@@ -6328,15 +6421,19 @@ dependencies = [
  "bus",
  "clap",
  "config",
+ "constant_time_eq 0.4.2",
  "datetime",
  "ed25519-dalek",
  "futures-util",
+ "hickory-resolver",
+ "lib-mix",
  "libc",
  "log",
  "logging",
  "mesh",
  "mesh-trust",
  "mimalloc",
+ "mix-shell",
  "notify",
  "paths",
  "props",
@@ -6347,10 +6444,12 @@ dependencies = [
  "sysinfo",
  "test-broker",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.26.2",
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -7538,7 +7637,7 @@ version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
 dependencies = [
- "zerocopy",
+ "zerocopy 0.8.56",
 ]
 
 [[package]]
@@ -7972,6 +8071,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "rav1d"
+version = "1.1.1"
+source = "git+https://github.com/memorysafety/rav1d?rev=2e7216c20ac2a75de204d6c8d7268b75a45959b4#2e7216c20ac2a75de204d6c8d7268b75a45959b4"
+dependencies = [
+ "assert_matches",
+ "atomig",
+ "av-data",
+ "bitflags 2.13.2",
+ "cc",
+ "cfg-if",
+ "libc",
+ "nasm-rs",
+ "parking_lot",
+ "paste",
+ "raw-cpuid",
+ "static_assertions",
+ "strum",
+ "to_method",
+ "zerocopy 0.7.35",
 ]
 
 [[package]]
@@ -9588,6 +9709,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "strum"
+version = "0.27.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af23d6f6c1a224baef9d3f61e287d2761385a5b88fdab4eb4c6f11aeb54c4bcf"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.27.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7695ce3845ea4b33927c055a39dc438a45b059f7c1b3d91d38d10355fb8cbca7"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9853,13 +9995,16 @@ dependencies = [
  "buildinfo",
  "bus",
  "config",
+ "constant_time_eq 0.4.2",
  "datetime",
  "ed25519-dalek",
  "futures-util",
+ "hickory-resolver",
  "libc",
  "mesh",
  "mesh-trust",
  "notify",
+ "paths",
  "props",
  "rand 0.8.8",
  "serde",
@@ -9867,6 +10012,7 @@ dependencies = [
  "sha2 0.10.9",
  "socket2",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "zeroize",
@@ -10070,6 +10216,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
+name = "to_method"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7c4ceeeca15c8384bbc3e011dbd8fccb7f068a440b752b7d9b32ceb0ca0e2e8"
+
+[[package]]
 name = "tokenizers"
 version = "0.23.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10186,6 +10338,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
@@ -10775,9 +10928,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -10928,6 +11081,7 @@ dependencies = [
  "decor",
  "design",
  "edges",
+ "editor",
  "eframe",
  "egui",
  "egui_kittest",
@@ -10949,6 +11103,7 @@ dependencies = [
  "toolkit",
  "tracing",
  "ui",
+ "viu",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
@@ -11309,6 +11464,7 @@ dependencies = [
  "hickory-resolver",
  "http-body",
  "http-body-util",
+ "hyper",
  "hyper-util",
  "lib-mix",
  "libc",
@@ -11332,6 +11488,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.26.2",
+ "tokio-util",
  "tower",
  "tower-http",
  "tracing",
@@ -12707,11 +12864,32 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zerocopy"
+version = "0.7.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b9b4fd18abc82b8136838da5d50bae7bdea537c574d8dc1a34ed098d6c166f0"
+dependencies = [
+ "byteorder",
+ "zerocopy-derive 0.7.35",
+]
+
+[[package]]
+name = "zerocopy"
 version = "0.8.56"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "556764e583adb45a9f8d413c2a147fa7e8d821e48e12b14fd560b607998b75eb"
 dependencies = [
- "zerocopy-derive",
+ "zerocopy-derive 0.8.56",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.7.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa4f8080344d4671fb4e831a13ad1e68092748387dfc4f55e356242fae12ce3e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

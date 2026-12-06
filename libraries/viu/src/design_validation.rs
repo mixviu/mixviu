@@ -218,10 +218,7 @@ impl Validation {
     }
 
     pub fn poll(&mut self) {
-        loop {
-            let Some(receiver) = &self.receiver else {
-                break;
-            };
+        while let Some(receiver) = &self.receiver {
             match receiver.try_recv() {
                 Ok(report) => {
                     if report.solicited {

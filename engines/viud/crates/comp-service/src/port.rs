@@ -1567,6 +1567,17 @@ fn dispatch_incoming(
         );
         return;
     }
+    if command.command == "comp.actions" {
+        queue_reply(
+            reply_sender,
+            reply_timeouts,
+            PendingReply::new(
+                command,
+                (0, Arc::from(comp_model::catalogue::actions().to_string())),
+            ),
+        );
+        return;
+    }
     // viud's truth command is not part of the frozen `comp.*` surface, so it is
     // routed before `classify` (which answers every other name `unknown_command`).
     if command.command == TRUTH_COMMAND {

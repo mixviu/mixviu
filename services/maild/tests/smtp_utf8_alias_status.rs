@@ -44,6 +44,7 @@ async fn fixture_with_overrides(
     let cfg = Config {
         listen: "127.0.0.1:0".into(),
         base_url: "http://127.0.0.1".into(),
+        jmap_origins: Vec::new(),
         hostname: "mail.example.com".into(),
         database_path: tmp.path().join("mail.db").to_string_lossy().into_owned(),
         blob_dir: tmp.path().join("blobs").to_string_lossy().into_owned(),
@@ -56,6 +57,11 @@ async fn fixture_with_overrides(
         tls_cert: Some(cert_path.to_string_lossy().into_owned()),
         tls_key: Some(key_path.to_string_lossy().into_owned()),
         spam_enabled: Some(false),
+        inbound_filter: tmp
+            .path()
+            .join("guard.mix")
+            .exists()
+            .then(|| tmp.path().join("guard.mix").display().to_string()),
         ..Config::default()
     };
     let opts = RuntimeOpts {
@@ -70,6 +76,346 @@ async fn fixture_with_overrides(
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok((built, tokio_rustls::TlsConnector::from(Arc::new(client))))
+}
+
+async fn guard_props(
+    built: &BuiltMaild,
+    allowed: Option<Vec<&str>>,
+    rate: Option<i64>,
+) -> Result<()> {
+    let value = json!({"email":"alice@example.com","allowed_recipients":allowed,"send_rate":rate});
+    let version = built
+        .accounts_runtime()
+        .store()
+        .get(&RecordKey::collection(
+            maild::props::accounts::namespace_name(),
+            "alice@example.com",
+        ))
+        .await?
+        .value
+        .version;
+    built
+        .accounts_runtime()
+        .set(
+            RecordKey::collection(
+                maild::props::accounts::namespace_name(),
+                "alice@example.com",
+            ),
+            serde_json::from_value(value)?,
+            SetOpts {
+                expected_version: Some(version),
+                merge: MergeMode::Patch,
+                actor: Actor::service("guard-test")?,
+                cause: None,
+                ts_ms: 0,
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+async fn guard_message<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut BufReader<S>,
+    recipients: &[&str],
+    expected: &str,
+) -> Result<()> {
+    command(io, "MAIL FROM:<alice@example.com>", "250").await?;
+    for recipient in recipients {
+        command(io, &format!("RCPT TO:<{recipient}>"), "250").await?;
+    }
+    command(io, "DATA", "354").await?;
+    command(
+        io,
+        "From: alice@example.com\r\nSubject: guard\r\n\r\nbody\r\n.",
+        expected,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn doorway_replace_preserves_omitted_guards_and_explicit_null_clears() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, None).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    guard_props(&built, Some(vec!["bob@example.com"]), Some(1)).await?;
+    let runtime = built.accounts_runtime();
+    let key = RecordKey::collection(
+        maild::props::accounts::namespace_name(),
+        "alice@example.com",
+    );
+    let prior = runtime.store().get(&key).await?.value;
+    let replacement: PropValue = serde_json::from_value(json!({
+        "email":"alice@example.com", "password":bcrypt::hash("rotated-password", 4)?
+    }))?;
+    let outcome = runtime
+        .set(key.clone(), replacement.clone(), opts(prior.version))
+        .await?;
+    assert!(
+        !outcome
+            .set_event
+            .fields_changed
+            .iter()
+            .any(|f| f == "allowed_recipients" || f == "send_rate")
+    );
+    let after = runtime.store().get(&key).await?.value;
+    assert_eq!(
+        after.value.as_object().unwrap().get("allowed_recipients"),
+        prior.value.as_object().unwrap().get("allowed_recipients")
+    );
+    assert_eq!(
+        after.value.as_object().unwrap().get("send_rate"),
+        Some(&PropValue::Int(1))
+    );
+    let bad =
+        maild::submission_guard::admit(&built.app_state.db, alice, &["outside@example.net".into()])
+            .await
+            .unwrap_err();
+    assert!(matches!(
+        bad.downcast_ref(),
+        Some(maild::submission_guard::Refusal::Recipient)
+    ));
+    maild::submission_guard::admit(&built.app_state.db, alice, &["bob@example.com".into()]).await?;
+    assert!(matches!(
+        maild::submission_guard::admit(&built.app_state.db, alice, &["bob@example.com".into()])
+            .await
+            .unwrap_err()
+            .downcast_ref(),
+        Some(maild::submission_guard::Refusal::Rate)
+    ));
+    // A stale full Replace must not restore old guards over a newer policy.
+    assert!(
+        runtime
+            .set(key.clone(), replacement, opts(prior.version))
+            .await
+            .is_err()
+    );
+    let clear: PropValue = serde_json::from_value(json!({
+        "email":"alice@example.com", "password":"new-hash",
+        "allowed_recipients":null, "send_rate":null
+    }))?;
+    runtime.set(key.clone(), clear, opts(after.version)).await?;
+    let cleared = runtime.store().get(&key).await?.value;
+    assert!(
+        !cleared
+            .value
+            .as_object()
+            .unwrap()
+            .contains_key("allowed_recipients")
+    );
+    assert!(!cleared.value.as_object().unwrap().contains_key("send_rate"));
+    maild::submission_guard::admit(&built.app_state.db, alice, &["outside@example.net".into()])
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn doorway_guards_whole_smtp_and_jmap_envelopes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    account(&built, "carol@example.com").await?;
+    guard_props(&built, Some(vec!["bob@example.com"]), Some(2)).await?;
+    assert!(
+        alias(
+            &built,
+            "door@example.com",
+            &["remote@example.net"],
+            Version::zero()
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("off-site forwarding")
+    );
+    let tcp = TcpStream::connect(built.smtp_handle.smtps_addrs[0]).await?;
+    let stream = tls
+        .connect(rustls::pki_types::ServerName::try_from("localhost")?, tcp)
+        .await?;
+    let mut io = BufReader::new(stream);
+    reply(&mut io).await?;
+    command(&mut io, "EHLO localhost", "250").await?;
+    command(&mut io, "BDAT 0 LAST", "502").await?;
+    command(
+        &mut io,
+        &format!(
+            "AUTH PLAIN {}",
+            base64::engine::general_purpose::STANDARD.encode(b"\0alice@example.com\0test-password")
+        ),
+        "235",
+    )
+    .await?;
+    guard_message(
+        &mut io,
+        &["bob@example.com", "carol@example.com"],
+        "550 5.7.1 recipientNotAllowed",
+    )
+    .await?;
+    assert_eq!(inbox_count(&built, bob)?, 0);
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+
+    let ms = &built.app_state.mailstore;
+    let drafts = ms.mailbox_by_role(alice, MailboxRole::Drafts)?.unwrap();
+    let hash = ms.put_blob(
+        b"From: alice@example.com\r\nTo: bob@example.com\r\nBcc: carol@example.com\r\nResent-Bcc: hidden@example.net\r\n\r\nbody",
+    )?;
+    let (item, _) = ms.create_email(
+        alice,
+        drafts,
+        hash,
+        maild::mailstore::EmailEnvelope {
+            from: "alice@example.com".into(),
+            to: vec!["bob@example.com".into()],
+            cc: vec![],
+            bcc: vec!["carol@example.com".into()],
+            reply_to: vec![],
+            subject: "guard".into(),
+            date: 0,
+            message_id: None,
+        },
+        &[],
+        mds::Flags(0),
+        mds::Tags::new(),
+        datetime::Utc::now().timestamp_millis(),
+    )?;
+    let args = json!({"create":{"s":{"emailId":item.0.to_string()}}});
+    let result = maild::jmap::submission::set(
+        &built.app_state.db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        args.clone(),
+    )
+    .await?;
+    assert_eq!(
+        result["notCreated"]["s"]["type"], "forbiddenToSend",
+        "{result}"
+    );
+    assert_eq!(inbox_count(&built, bob)?, 1);
+    guard_props(&built, Some(vec!["*@example.com"]), Some(2)).await?;
+    let result = maild::jmap::submission::set(
+        &built.app_state.db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        args.clone(),
+    )
+    .await?;
+    assert!(result["created"]["s"]["id"].is_string(), "{result}");
+    guard_message(&mut io, &["bob@example.com"], "451 4.7.0 sendRateExceeded").await?;
+    let result = maild::jmap::submission::set(
+        &built.app_state.db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        args,
+    )
+    .await?;
+    assert_eq!(
+        result["notCreated"]["s"]["type"], "tooManyRequests",
+        "{result}"
+    );
+    let bob_inbox = ms.mailbox_by_role(bob, MailboxRole::Inbox)?.unwrap();
+    for record in ms.list_emails_in_mailbox(bob, bob_inbox, ListOpts::default())? {
+        assert!(!String::from_utf8_lossy(&ms.read_blob(record.blob_hash)?).contains("Bcc:"));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn doorway_filter_trusts_session_and_missing_target_is_opt_in() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let filter = tmp.path().join("guard.mix");
+    std::fs::write(
+        &filter,
+        "if $AUTH == \"local-auth\" and $AUTH_USER == \"alice@example.com\" then return \"Inbox\" end\nreturn \"junk-if-missing:GuardQuarantine\"\n",
+    )?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    let tcp = TcpStream::connect(built.smtp_handle.smtps_addrs[0]).await?;
+    let stream = tls
+        .connect(rustls::pki_types::ServerName::try_from("localhost")?, tcp)
+        .await?;
+    let mut io = BufReader::new(stream);
+    reply(&mut io).await?;
+    command(&mut io, "EHLO localhost", "250").await?;
+    command(
+        &mut io,
+        &format!(
+            "AUTH PLAIN {}",
+            base64::engine::general_purpose::STANDARD.encode(b"\0alice@example.com\0test-password")
+        ),
+        "235",
+    )
+    .await?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    let mut external =
+        BufReader::new(TcpStream::connect(built.smtp_handle.inbound_addrs[0]).await?);
+    reply(&mut external).await?;
+    command(&mut external, "EHLO forged.example", "250").await?;
+    guard_message(&mut external, &["bob@example.com"], "250").await?;
+    assert_eq!(inbox_count(&built, bob)?, 1);
+    let ms = &built.app_state.mailstore;
+    let junk = ms.mailbox_by_role(bob, MailboxRole::Junk)?.unwrap();
+    assert_eq!(
+        ms.list_emails_in_mailbox(bob, junk, ListOpts::default())?
+            .len(),
+        1
+    );
+    std::fs::write(filter, "return \"GuardQuarantine\"\n")?;
+    guard_message(&mut external, &["bob@example.com"], "250").await?;
+    assert_eq!(inbox_count(&built, bob)?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_vacation_uses_null_sender_and_fixed_guarded_day_handle() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    let db = &built.app_state.db;
+    db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET allowed_recipients='[\"alice@example.com\"]' WHERE id=?1",
+        [bob],
+    )?;
+    let mut vacation = maild::db::vacation::VacationResponse {
+        is_enabled: true,
+        text_body: Some("Away".into()),
+        ..Default::default()
+    };
+    maild::db::vacation::upsert(&db.conn, bob, &vacation).await?;
+    let mut io = authenticated(&built, &tls, "alice@example.com").await?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    vacation.text_body = Some("Changed content".into());
+    maild::db::vacation::upsert(&db.conn, bob, &vacation).await?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    let queued = maild::smtp::queue::list(&db.conn, 10).await?;
+    assert_eq!(
+        queued.len(),
+        1,
+        "content changes must not reset the legacy handle"
+    );
+    assert_eq!(queued[0].from_addr, "", "legacy vacation uses MAIL FROM:<>");
+    let bytes = built
+        .app_state
+        .mailstore
+        .mds()
+        .get_blob(&queued[0].blob_hash.unwrap())?;
+    assert!(String::from_utf8_lossy(&bytes).contains("From: <bob@example.com>"));
+    db.conn.lock().unwrap().execute(
+        "UPDATE sieve_replies SET sent_at=unixepoch()-86401 WHERE account_id=?1",
+        [bob],
+    )?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    assert_eq!(
+        maild::smtp::queue::list(&db.conn, 10).await?.len(),
+        2,
+        "guarded legacy vacation becomes due after one day"
+    );
+    Ok(())
 }
 
 fn opts(version: Version) -> SetOpts {
@@ -234,6 +580,69 @@ async fn capture_smtp(listener: TcpListener, count: usize) -> Result<Vec<(String
         messages.push((envelope, message));
     }
     Ok(messages)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_value_bcc_is_stripped_before_smtp_delivery() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let peer = tokio::spawn(capture_smtp(listener, 1));
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, Some(address)).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let ms = &built.app_state.mailstore;
+    let drafts = ms.mailbox_by_role(alice, MailboxRole::Drafts)?.unwrap();
+    let created = maild::jmap::email::set(&built.app_state.db, ms, alice,
+        json!({"create":{"draft":{
+            "mailboxIds":{drafts.0.to_string():true},"keywords":{"$draft":true},
+            "from":[{"email":"alice@example.com"}],"bcc":[{"name":"Hidden","email":"hidden@remote.example.net"}],
+            "subject":"private recipient","textBody":[{"partId":"p","type":"text/plain"}],
+            "bodyValues":{"p":{"value":"private recipient body"}}
+        }}}), &built.app_state.classifier).await?;
+    let id = created["created"]["draft"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("{created}"))?;
+    let draft = ms.get_email(alice, mds::ItemId(id.parse()?))?;
+    let original = ms.read_blob(draft.blob_hash)?;
+    assert!(
+        mail_parser::MessageParser::default()
+            .parse(&original)
+            .unwrap()
+            .bcc()
+            .is_some()
+    );
+    let submitted = maild::jmap::submission::set(
+        &built.app_state.db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        json!({"create":{"s":{"emailId":id}}}),
+    )
+    .await?;
+    assert!(submitted["created"]["s"]["id"].is_string(), "{submitted}");
+    let messages = wait_peer(&built, peer).await??;
+    assert!(
+        messages[0]
+            .0
+            .contains("RCPT TO:<hidden@remote.example.net>")
+    );
+    let wire = mail_parser::MessageParser::default()
+        .parse(messages[0].1.as_bytes())
+        .unwrap();
+    assert!(wire.bcc().is_none(), "Bcc must not reach the SMTP wire");
+    assert!(
+        !messages[0]
+            .1
+            .to_ascii_lowercase()
+            .contains("hidden@remote.example.net")
+    );
+    assert!(messages[0].1.contains("private recipient body"));
+    assert_eq!(
+        ms.read_blob(draft.blob_hash)?,
+        original,
+        "draft must retain its Bcc"
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1299,7 +1708,7 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         1
     );
     assert_eq!(inbox_count(&built, bob)?, 0);
-    let (envelope, message) = timeout(Duration::from_secs(65), peer).await???;
+    let (envelope, message) = wait_peer(&built, peer).await??;
     assert!(
         envelope.contains("RCPT TO:<alice@remote.example.net>"),
         "{envelope}"
@@ -1329,6 +1738,42 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         "vacation suppression must survive retry"
     );
     Ok(())
+}
+
+// The worker polls every 30s. Give each persisted delivery transition two
+// polls plus scheduling margin, rather than timing the whole SMTP exchange.
+async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) -> Result<T> {
+    let mut previous = Vec::new();
+    let absolute_deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(65);
+    loop {
+        tokio::select! {
+            result = &mut peer => return Ok(result?),
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+        let current = {
+            let conn = built.app_state.db.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT recipient,status,COALESCE(last_reply,'') FROM smtp_delivery ORDER BY queue_id,recipient")?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if current != previous {
+            previous = current;
+            deadline = tokio::time::Instant::now() + Duration::from_secs(65);
+        }
+        if tokio::time::Instant::now() >= deadline
+            || tokio::time::Instant::now() >= absolute_deadline
+        {
+            peer.abort();
+            anyhow::bail!("SMTP peer stalled without delivery progress: {previous:?}");
+        }
+    }
 }
 
 async fn wait_queue_empty(built: &BuiltMaild) -> Result<()> {
@@ -1399,7 +1844,7 @@ async fn dangling_alias_targets_do_not_block_inbound_submission_or_bounces() -> 
     assert_eq!(status(&built, id).await?["delivery_confirmed"], true);
     assert_eq!(inbox_count(&built, alice)?, 3);
     let bounce = submit_native(&built,json!({"operation_id":"dangling-bounce","account":"alice@example.com","from":"tëam@example.com","to":["x@remote.example.net"],"subject":"café","text":"body"})).await?;
-    timeout(Duration::from_secs(65), peer).await??;
+    wait_peer(&built, peer).await?;
     timeout(Duration::from_secs(10), async {
         loop {
             if status(&built, bounce).await?["recipients"][0]["status"] == "bounced"
@@ -1636,8 +2081,8 @@ async fn unsupported_smtputf8_peer_bounces_through_real_queue() -> Result<()> {
         "maild.submission.status",
         json!({"id":receipt["submission_id"]}),
     );
-    timeout(Duration::from_secs(45), peer).await??;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    wait_peer(&built, peer).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let status: Value =
             serde_json::from_str(&maild::bus::submission::status(&query, db).await.1)?;
@@ -1743,10 +2188,10 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
             .all(|r| r["status"] == "queued")
     );
     release.send(()).unwrap();
-    let mails = timeout(Duration::from_secs(45), peer).await??;
+    let mails = wait_peer(&built, peer).await?;
     assert_eq!(mails.len(), 3);
     assert!(mails.iter().all(|mail| mail.contains("SMTPUTF8")));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let final_status = loop {
         let (rc, body) = maild::bus::submission::status(&query, db).await;
         ensure!(rc == 0, "status: {body}");

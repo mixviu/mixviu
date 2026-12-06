@@ -29,11 +29,12 @@ use base64::engine::general_purpose::STANDARD as B64;
 use clap::{Parser, Subcommand};
 use datetime::{Duration, SecondsFormat, Utc};
 use ed25519_dalek::{Signer, SigningKey};
+use mesh_trust::admission::{select_bus_tls_pubkeys, select_d2_pubkeys};
 use mesh_trust::inventory::{
     ALG_ED25519, CANONICAL_ENCODING_V1, InvSignature, InventoryPayload, KeyStatus, NodeTrustState,
     SIGNER_OWNED_FIELDS, SignedInventory, TrustedKey, authoring_blake3_for_value,
 };
-use mesh_trust::routing::{RoutingMember, strict_routing_view};
+use mesh_trust::routing::{RoutingMember, parse_endpoints, strict_routing_view};
 use mix::value::Value;
 use rand::rngs::OsRng;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -87,6 +88,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Generate a node-local TLS seed; only public information is emitted.
+    BusTlsGen {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Write alongside the active seed for activation at a future epoch.
+        #[arg(long)]
+        rotate: bool,
+    },
     /// Generate the genesis Ed25519 keypair and store the signing key in
     /// the secrets DB. Refuses to overwrite an existing key unless
     /// --force (rotating genesis invalidates every prior signature).
@@ -146,7 +155,11 @@ enum Cmd {
         /// independent of the global --mesh secrets-DB selector.
         #[arg(long, value_name = "NAME")]
         expected_mesh: Option<String>,
-        /// Emit exactly one versioned JSON object on stdout.
+        /// Emit exactly one versioned JSON object on stdout. The additive
+        /// discovery array reports signed member name/bus/status, d2_keys and
+        /// bus_tls_keys selected at the accepted epoch (inventory base64,
+        /// selector order), and parsed endpoints (signed order; null if absent).
+        /// Missing bus/status are null. The v1 format identifier is unchanged.
         #[arg(long)]
         json: bool,
         /// Include the authenticated payload in --json output so a caller
@@ -196,6 +209,16 @@ pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
     let cli = Cli::parse_from(std::iter::once(std::ffi::OsString::from("mix mesh")).chain(args));
     let db = expand_tilde(&cli.secrets_db);
     match cli.cmd {
+        Cmd::BusTlsGen { path, rotate } => {
+            let path =
+                path.unwrap_or_else(|| config::path(config::Dir::Etc).join("noded/bus-tls.seed"));
+            let generated = mesh::seed::generate_bus_tls_seed(&path, rotate)?;
+            println!(
+                "{}",
+                serde_json::json!({"path": generated.path, "pubkey": B64.encode(generated.public_key), "fingerprint": blake3::hash(&generated.public_key).to_hex().to_string()})
+            );
+            Ok(())
+        }
         Cmd::Genesis { force } => cmd_genesis(&db, &cli.mesh, force),
         Cmd::Sign {
             inventory,
@@ -229,7 +252,7 @@ pub(crate) fn run(args: Vec<std::ffi::OsString>) -> Result<()> {
                 genesis_pub: genesis_pub.as_deref(),
                 genesis_pub_base64: genesis_pub_base64.as_deref(),
                 expected_mesh: expected_mesh.as_deref(),
-                include_payload,
+                include_payload: include_payload || !json,
                 against_authored: against_authored.as_deref(),
             },
         ),
@@ -692,23 +715,14 @@ fn emit_verify(
             if json_output {
                 println!("{}", serde_json::to_string(&report)?);
             } else {
-                println!(
-                    "VERIFIED {}\n  epoch={}  mesh={}  recovery_generation={}  payload_recovery_generation={}  via_recovery={}  verified_by={}",
-                    signed_path.display(),
-                    report["epoch"],
-                    report["mesh"].as_str().unwrap_or(""),
-                    report["recovery_generation"],
-                    report["payload_recovery_generation"],
-                    report["via_recovery"],
-                    report["verified_by"]
-                );
+                println!("{}", serde_json::to_string(&report["payload"])?);
                 if report["payload_recovery_generation"].is_null() {
                     eprintln!(
                         "NOTE: legacy generation-silent payload; this command verified it against a synthetic recovery-generation floor of 0. A node whose cached generation exceeds 0 refuses it with NormalMissingRecoveryGeneration."
                     );
                 }
                 if let Some(against) = report.get("against_authored") {
-                    println!(
+                    eprintln!(
                         "  authored_match={}  authoring_blake3={}",
                         against["matches"],
                         against["signed_authoring_blake3"].as_str().unwrap_or("")
@@ -798,6 +812,30 @@ fn cmd_verify(
             format!("verification FAILED for {}: {e}", signed_path.display()),
         )
     })?;
+    // Parse before strict_routing_view so endpoint failures have the dedicated
+    // error code. That view admits every record in signed order or rejects the
+    // entire inventory; discovery is emitted only after it succeeds.
+    let mut discovery = Vec::new();
+    if let Some(members) = signed.payload.members.as_array() {
+        for member in members {
+            let endpoints = parse_endpoints(member).map_err(|e| {
+                VerifyCommandError::new(
+                    "endpoints_invalid",
+                    format!("member {}: {e}", member["name"]),
+                )
+            })?;
+            discovery.push(json!({
+                "name": member["name"],
+                "bus": member["bus"].as_bool(),
+                "status": member["status"].as_str(),
+                "d2_keys": select_d2_pubkeys(member, accepted.epoch)
+                    .iter().map(|key| B64.encode(key)).collect::<Vec<_>>(),
+                "bus_tls_keys": select_bus_tls_pubkeys(member, accepted.epoch)
+                    .iter().map(|key| B64.encode(key)).collect::<Vec<_>>(),
+                "endpoints": endpoints,
+            }));
+        }
+    }
     let routing_view = strict_routing_view(&signed.payload.members, &signed.payload.subnet)
         .map_err(|e| {
             VerifyCommandError::new(
@@ -876,6 +914,7 @@ fn cmd_verify(
         "canonical_blake3": canonical_blake3,
         "authoring_blake3": signed_authoring_blake3,
         "member_count": member_count,
+        "discovery": discovery,
         "routing_view": {
             "valid": true,
             "members": routing_view.iter().map(RoutingMember::to_json).collect::<Vec<_>>(),

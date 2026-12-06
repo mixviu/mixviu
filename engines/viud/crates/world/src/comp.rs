@@ -28,6 +28,7 @@ pub mod blank;
 pub mod causes;
 pub mod clock;
 pub mod corners;
+pub mod expected;
 pub mod fullscreen;
 pub mod geometry;
 pub mod injection;
@@ -63,6 +64,67 @@ use surfaces::{Registry, SurfaceId, SurfaceRole};
 /// 4). Live code reads [`CompState::current_workspace`].
 pub const CURRENT_WORKSPACE: u32 = 1;
 
+#[cfg(test)]
+mod placement_marker_tests {
+    use super::*;
+
+    #[test]
+    fn placement_and_x11_readmit_do_not_require_usable_area_tracking() {
+        use smithay::xwayland::{X11Surface, xwm::Atoms};
+        use std::sync::{Weak, atomic::AtomicBool};
+
+        // SAFETY: the generated atom table contains only u32 atom fields.
+        let atoms: Atoms = unsafe { std::mem::zeroed() };
+        let x11 = X11Surface::new(
+            None,
+            1,
+            false,
+            Weak::new(),
+            atoms,
+            None,
+            Rectangle::new((0, 0).into(), (100, 100).into()),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let handle = SurfaceHandle::x11(&x11);
+        for readmit in [false, true] {
+            let mut comp = CompState::default();
+            if readmit {
+                comp.readmit(handle.clone(), false, uuid::Uuid::from_u128(1), None);
+            } else {
+                comp.apply(SurfaceEvent::RoleTaken {
+                    handle: handle.clone(),
+                    role: SurfaceRole::X11 {
+                        override_redirect: false,
+                    },
+                    parent: None,
+                });
+                let id = comp.registry.id_for_handle(&handle).unwrap();
+                assert!(!comp.initially_placed(id));
+                comp.apply(SurfaceEvent::Placed(handle.clone()));
+            }
+            let id = comp.registry.id_for_handle(&handle).unwrap();
+            assert!(comp.initially_placed(id));
+            assert!(
+                comp.placed_ids().is_empty(),
+                "floating placement has no usable-area rule"
+            );
+            comp.apply(SurfaceEvent::Buffer {
+                handle: handle.clone(),
+                attached: false,
+            });
+            assert!(
+                comp.initially_placed(id),
+                "a later null buffer does not undo placement"
+            );
+            comp.apply(SurfaceEvent::Dormant(handle.clone()));
+            assert!(
+                !comp.initially_placed(id),
+                "retiring the role clears placement"
+            );
+        }
+    }
+}
+
 /// Deferred lifecycle work must not revive a withdrawn, dead or re-roled window.
 pub fn window_is_live(
     comp: &CompState,
@@ -90,6 +152,25 @@ pub fn window_is_live(
             };
     }
     record.role() == SurfaceRole::Toplevel && window.toplevel().is_some()
+}
+
+/// Fresh Bus/capture resolution must search past retired Windows sharing the
+/// current registry handle, rather than letting the first dead match hide it.
+pub fn window_for_handle<'a>(
+    comp: &CompState,
+    spaces: impl IntoIterator<Item = &'a protocols::space::state::SpaceState>,
+    handle: &SurfaceHandle,
+) -> Option<smithay::desktop::Window> {
+    spaces.into_iter().find_map(|space| {
+        space
+            .state
+            .elements()
+            .find(|window| {
+                SurfaceHandle::of_window(window).as_ref() == Some(handle)
+                    && window_is_live(comp, &space.state, window)
+            })
+            .cloned()
+    })
 }
 
 /// Resolve the owning Space before checking lifecycle or geometry liveness.
@@ -168,6 +249,8 @@ pub struct OutputGeneration {
 
 #[derive(Default)]
 pub struct CompState {
+    pub expected: expected::Pending,
+    expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.
     input_geometry_dirty: bool,
@@ -289,6 +372,7 @@ impl CompState {
                 }
             }
             SurfaceEvent::Dormant(handle) => {
+                self.fullscreen.cancel_handle(&handle);
                 // The chrome's seat state (hover, armed button, double-click).
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
@@ -301,6 +385,7 @@ impl CompState {
                 }
             }
             SurfaceEvent::Destroyed(handle) => {
+                self.fullscreen.cancel_handle(&handle);
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
                     self.forget(id);
@@ -311,6 +396,9 @@ impl CompState {
                 self.layer_explicit.remove(&handle);
             }
             SurfaceEvent::Buffer { handle, attached } => {
+                if !attached {
+                    self.fullscreen.cancel_handle(&handle);
+                }
                 let Some(id) = self.registry.id_for_handle(&handle) else {
                     return;
                 };
@@ -484,6 +572,7 @@ impl CompState {
     }
 
     fn forget(&mut self, id: SurfaceId) {
+        self.expected_workspaces.remove(&id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
         self.fullscreen.forget(id);
@@ -528,6 +617,11 @@ impl CompState {
             self.presentation.mapped(id);
         }
         let current = self.current_workspace();
+        let current = if mapped && !was_mapped {
+            self.expected_workspaces.remove(&id).unwrap_or(current)
+        } else {
+            current
+        };
         policy::workspaces::stamp_workspace_at_map(&mut self.registry, id, was_mapped, current);
         changed
     }
@@ -596,8 +690,7 @@ impl CompState {
         self.workspaces.current(self.default_output.as_ref())
     }
 
-    /// Whether a record is hidden: it carries a workspace and is minimised or
-    /// off the current one (policy `presentable`, less the mapped term).
+    /// Generation-checked visual attributes, including collapsed-group visibility.
     pub fn visual(&self, id: SurfaceId) -> comp_model::request::VisualAttributes {
         self.visuals
             .get(&id)
@@ -610,11 +703,18 @@ impl CompState {
             .unwrap_or_default()
     }
 
+    /// Whether the visual layer permits this window to be shown. Shared by
+    /// pane-scale retention and reveal wakeups; policy hiding is separate.
+    pub fn visually_visible(&self, id: SurfaceId) -> bool {
+        self.visual(id).visible
+    }
+
+    /// Workspace-bearing records hidden by visuals, minimisation or workspace.
     pub fn hidden_id(&self, id: SurfaceId) -> bool {
         let current = self.current_workspace();
         self.registry.get(id).is_some_and(|record| {
             record.role().carries_workspace()
-                && (!self.visual(id).visible
+                && (!self.visually_visible(id)
                     || record.minimized()
                     || !policy::workspaces::on_workspace(record, current))
         })
@@ -712,6 +812,15 @@ impl CompState {
             })
             .or_else(|| self.minimize_lifo.iter().rev().find(live))
             .copied()
+    }
+
+    /// Initial placement completed for the current role. Unlike `mapped`, this
+    /// remains true across a null-buffer unmap until the role is retired.
+    /// `SurfaceEvent::Placed` sets this for every initial geometry path (camera,
+    /// parent, carried, X11), and readmit sets it too. It is independent of the
+    /// usable-area-following `placements` map exposed by `placed_ids`.
+    pub fn initially_placed(&self, id: SurfaceId) -> bool {
+        self.placed.contains(&id)
     }
 
     /// Windows whose placement follows an output's usable area.

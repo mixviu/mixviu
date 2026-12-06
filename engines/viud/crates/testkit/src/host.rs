@@ -31,7 +31,36 @@ use world::window::lifecycle::event::WindowLifecycleEvent;
 /// The fake output's mode.
 pub const OUTPUT_SIZE: (i32, i32) = (1920, 1080);
 
+impl world::comp::fullscreen::FullscreenService for TestHost {
+    fn fullscreen_state(&self) -> &world::comp::fullscreen::FullscreenOutputs {
+        &self.comp.fullscreen
+    }
+    fn apply_pending_fullscreen(&mut self, window: Window) {
+        let hosted = self
+            .space
+            .state
+            .elements()
+            .any(|candidate| candidate == &window);
+        let space = if hosted {
+            &mut self.space.state
+        } else {
+            &mut self.other_space.state
+        };
+        let selected = SurfaceHandle::of_window(&window)
+            .and_then(|handle| self.comp.registry.id_for_handle(&handle))
+            .and_then(|id| self.comp.fullscreen.selected(id));
+        let target = world::comp::fullscreen::output_in_space(space, &window, selected)
+            .and_then(|output| space.output_geometry(&output))
+            .map(|geo| (geo.loc, geo.size));
+        world::window::interface::draw::fullscreen::fullscreen_set_in_space(
+            &self.comp, space, &window, true, target, false,
+        );
+    }
+}
+
 pub struct TestHost {
+    /// Keep retired roles until an explicit Space refresh, as the render loop does.
+    pub defer_dead_window_refresh: bool,
     pub space: SpaceState,
     pub other_space: SpaceState,
     pub active_world: usize,
@@ -79,6 +108,7 @@ impl TestHost {
         let mut other_space = Space::default();
         other_space.map_output(&output, (0, 0));
         Self {
+            defer_dead_window_refresh: false,
             space: SpaceState { state: space },
             other_space: SpaceState { state: other_space },
             active_world: 0,
@@ -144,7 +174,13 @@ impl TestHost {
                     );
                     placed += 1;
                 }
-                WindowLifecycleEvent::Activate(window, _) => {
+                WindowLifecycleEvent::Activate(window, origin) => {
+                    if let Some(surface) = ident::surface(&window) {
+                        ident::allow_fullscreen_cover(
+                            &surface,
+                            origin == ActivationOrigin::Operator,
+                        );
+                    }
                     if world::comp::live_window_space(&self.comp, self.all_world_spaces(), &window)
                         .is_none()
                     {
@@ -315,6 +351,9 @@ impl WireTrait for TestHost {
             }
         }
     }
+    fn prepare_initial_placement(&mut self, window: &Window) {
+        world::comp::expected::prepare(&mut self.comp, &self.space.state, window, None);
+    }
     fn session_restore_size(&self, _surface: &WlSurface) -> Option<Size<i32, Logical>> {
         None
     }
@@ -327,12 +366,22 @@ impl WireTrait for TestHost {
             .all_world_spaces()
             .into_iter()
             .flat_map(|space| space.state.elements())
-            .find(|window| window.toplevel() == Some(&surface))
+            .find(|window| {
+                window
+                    .toplevel()
+                    .is_some_and(|top| top.xdg_toplevel() == surface.xdg_toplevel())
+            })
             .cloned();
         if let Some(window) = gone {
-            self.owning_space_mut(surface.wl_surface())
-                .state
-                .unmap_elem(&window);
+            if !self.defer_dead_window_refresh {
+                // Teardown owns this exact Window even after live surface
+                // lookup stops finding its retired role.
+                if self.other_space.state.element_location(&window).is_some() {
+                    self.other_space.state.unmap_elem(&window);
+                } else {
+                    self.space.state.unmap_elem(&window);
+                }
+            }
             self.enqueue_lifecycle(WindowLifecycleEvent::Destroyed(
                 window.uuid().unwrap(),
                 Vec::new(),
@@ -423,6 +472,11 @@ impl WireTrait for TestHost {
         Point::from((0.0, 0.0))
     }
     fn place_window(&mut self, window: Window, geometry: Rectangle<i32, Logical>) {
+        let geometry = window
+            .user_data()
+            .get::<world::comp::expected::InitialArea>()
+            .and_then(|m| m.0.lock().unwrap().take())
+            .unwrap_or(geometry);
         self.enqueue_lifecycle(WindowLifecycleEvent::InitialMap(window.clone()));
         self.to_place.push((window, geometry));
     }

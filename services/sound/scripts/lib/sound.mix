@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Pure control policy; the caller supplies the existing audio parser.
+fn actions()
+  $out=[]
+  for $id in ["state","devices","streams","set_volume","set_mute","set_default_output","test","set_input_volume","set_input_mute","set_default_input","set_stream_volume","set_stream_mute","step_volume"]
+    $props={};$required=[]
+    if contains(["set_volume","set_input_volume","set_stream_volume"],$id) then $props.volume={type:"number",minimum:0,maximum:150};$required=["volume"] end
+    if contains(["set_mute","set_input_mute","set_stream_mute"],$id) then $props.mute={type:"boolean"};$required=["mute"] end
+    if contains(["set_volume","set_mute","set_default_output","test"],$id) then $props.output={type:"string",minLength:1,maxLength:256} end
+    if $id=="set_default_output" then $required=["output"] end
+    if starts_with($id,"set_input_") or $id=="set_default_input" then $props.input={type:"string",minLength:1,maxLength:256} end
+    if $id=="set_default_input" then $required=["input"] end
+    if starts_with($id,"set_stream_") or $id=="step_volume" then $props.stream={type:"integer",minimum:0,maximum:4294967295} end
+    if starts_with($id,"set_stream_") then push($required,"stream") end
+    if $id=="step_volume" then $props.target={type:"string",enum:["out","in","stream"]};$props.delta={type:"integer",enum:[-5,5]};$required=["target","delta"] end
+    push($out,{id:$id,label:replace($id,"_"," "),enabled:true,class:if contains(["state","devices","streams"],$id) then "query" else "intent" end,
+      schema:{type:"object",additionalProperties:false,properties:$props,required:$required}})
+  end
+  return $out
+end
+fn check_action($id,$p)
+  $rows=filter(actions(),fn($a)=$a.id==$id)
+  if len($rows)!=1 or type($p)!="map" then raise("ARGUMENT","Unknown action or invalid parameters") end
+  $schema=$rows[0].schema
+  for $k in keys($p)
+    if not contains(keys($schema.properties),$k) then raise("ARGUMENT","Unknown parameter "..$k) end
+  end
+  for $k in $schema.required
+    if not contains(keys($p),$k) then raise("ARGUMENT","Missing "..$k) end
+  end
+  if $p.output!=nil and (type($p.output)!="string" or len($p.output)==0 or len($p.output)>256 or starts_with($p.output,"-")) then raise("ARGUMENT","Expected a stable output node name") end
+  if $p.input!=nil and (type($p.input)!="string" or len($p.input)==0 or len($p.input)>256 or starts_with($p.input,"-")) then raise("ARGUMENT","Expected a stable input node name") end
+  if $p.stream!=nil and (type($p.stream)!="number" or floor($p.stream)!=$p.stream or $p.stream<0 or $p.stream>4294967295) then raise("ARGUMENT","Expected a stream index") end
+  if $id=="step_volume" and (not contains(["out","in","stream"],$p.target) or not contains([-5,5],$p.delta) or ($p.target=="stream" and $p.stream==nil)) then raise("ARGUMENT","Expected target and a five percent step") end
+  if contains(["set_volume","set_input_volume","set_stream_volume"],$id) and (type($p.volume)!="number" or $p.volume<0 or $p.volume>150) then raise("ARGUMENT","Volume must be 0..150") end
+  if contains(["set_mute","set_input_mute","set_stream_mute"],$id) and type($p.mute)!="bool" then raise("ARGUMENT","Mute must be boolean") end
+end
+fn command($id,$p,$player,$file)
+  check_action($id,$p)
+  $output=$p.output ?? "@DEFAULT_SINK@"
+  $kind=if starts_with($id,"set_input_") then "source" elif starts_with($id,"set_stream_") then "sink-input" else "sink" end
+  $key=if $kind=="source" then $p.input ?? "@DEFAULT_SOURCE@" elif $kind=="sink-input" then to_string($p.stream) else $output end
+  if contains(["set_volume","set_input_volume","set_stream_volume"],$id) then return ["pactl","set-"..$kind.."-volume",$key,to_string(round($p.volume)).."%"] end
+  if contains(["set_mute","set_input_mute","set_stream_mute"],$id) then return ["pactl","set-"..$kind.."-mute",$key,if $p.mute then "1" else "0" end] end
+  if $id=="set_default_output" then return ["pactl","set-default-sink",$output] end
+  if $id=="set_default_input" then return ["pactl","set-default-source",$p.input] end
+  if $id=="test" then
+    if $player=="pw-play" then return if $p.output==nil then [$player,$file] else [$player,"--target",$p.output,$file] end end
+    return if $p.output==nil then [$player,$file] else [$player,"--device",$p.output,$file] end
+  end
+  return []
+end
+fn step_command($p,$snap)
+  check_action("step_volume",$p)
+  if not ($snap.ok ?? false) then return [] end
+  $list=if $p.target=="in" then $snap.sources elif $p.target=="stream" then $snap.streams else $snap.sinks end
+  $found=filter($list ?? [],fn($d)=if $p.target=="stream" then $d.index==$p.stream else $d.default end)
+  if len($found)!=1 then return [] end
+  $d=$found[0];$level=max(0,min($d.level+$p.delta,min(150,max(100,$d.level))))
+  $id=if $p.target=="in" then "set_input_volume" elif $p.target=="stream" then "set_stream_volume" else "set_volume" end
+  $args={volume:$level}
+  if $p.target=="in" then $args.input=$d.name elif $p.target=="stream" then $args.stream=$d.index else $args.output=$d.name end
+  return command($id,$args,nil,nil)
+end
+fn run_edge($argv,$runtime,$runner)
+  try
+    $r=$runner($argv,{timeout:8,env:{XDG_RUNTIME_DIR:$runtime}})
+    return {ok:$r.ok,message:if $r.ok then "" else trim($r.stderr ?? "") end}
+  catch $m
+    return {ok:false,message:to_string($m)}
+  end
+end
+-- No remembered numeric ids or last-applied flag: the live default confirms
+-- our write, absorbs its echo and notices a returning preferred device.
+fn preferred_command($snapshot,$values)
+  $want=$values["sound.preferred_output"]
+  if not $snapshot.ok or $want==nil or $want==$snapshot.default_sink then return [] end
+  if not any($snapshot.sinks,fn($d)=$d.name==$want) then return [] end
+  return command("set_default_output",{output:$want},nil,nil)
+end
+-- Once present/applied, a preference must not undo a later live device pick.
+-- A changed preference or a returning device arms it again.
+fn preferred_presence($snapshot,$values,$previous)
+  $want=$values["sound.preferred_output"]
+  $present=$snapshot.ok and $want!=nil and any($snapshot.sinks ?? [],fn($d)=$d.name==$want)
+  $next={name:$want,present:$present}
+  $argv=if $present and (($previous ?? {}).name!=$want or not (($previous ?? {}).present ?? false)) then preferred_command($snapshot,$values) else [] end
+  return {next:$next,argv:$argv}
+end
+fn accept($headers,$record,$binding,$seen)
+  if ($headers.broker_service ?? "")!="settingsd" or ($headers.broker_origin ?? "")!="local" then return false end
+  if type($record)!="map" or not deep_eq($record.binding,$binding) or type($record.values)!="map" then return false end
+  $rev=to_number(to_string($record.revision ?? ""))
+  if $rev==nil or $record.incarnation==nil then return false end
+  return $seen==nil or $seen.incarnation!=$record.incarnation or $rev>to_number(to_string($seen.revision))
+end

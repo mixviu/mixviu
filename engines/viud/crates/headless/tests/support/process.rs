@@ -77,6 +77,7 @@ fn diagnostic_excerpt(path: impl AsRef<std::path::Path>) -> String {
 impl Drop for Process {
     fn drop(&mut self) {
         if thread::panicking() {
+            dump_stacks(self.child.id());
             if let Ok(Some(status)) = self.child.try_wait() {
                 eprintln!(
                     "viud child exit before cleanup: pid={} status={status} code={:?} signal={:?} core_dumped={} watchdog_fired={} OOM_plausible={} oom_before={} oom_after={}",
@@ -181,7 +182,7 @@ fn oom_evidence() -> String {
 #[allow(dead_code)] // The timing target uses spawn_measurement instead.
 pub fn spawn(scale: i32, explicit_node: Option<&str>, label: &str, bus: Option<&str>) -> Process {
     spawn_options(Options {
-        scale,
+        scale: scale as f64,
         explicit_node,
         label,
         bus,
@@ -218,7 +219,7 @@ pub fn spawn_measurement() -> Process {
 }
 
 struct Options<'a> {
-    scale: i32,
+    scale: f64,
     explicit_node: Option<&'a str>,
     label: &'a str,
     bus: Option<&'a str>,
@@ -230,12 +231,13 @@ struct Options<'a> {
     size: &'a str,
     preferences: Option<serde_json::Value>,
     osd: bool,
+    native_root: Option<&'a std::path::Path>,
 }
 
 impl Default for Options<'_> {
     fn default() -> Self {
         Self {
-            scale: 1,
+            scale: 1.0,
             explicit_node: None,
             label: "",
             bus: None,
@@ -247,6 +249,7 @@ impl Default for Options<'_> {
             size: "1280x720",
             preferences: None,
             osd: false,
+            native_root: None,
         }
     }
 }
@@ -265,6 +268,7 @@ fn spawn_options(options: Options<'_>) -> Process {
         size,
         preferences,
         osd,
+        native_root,
     } = options;
     assert!(
         !label.is_empty(),
@@ -322,7 +326,7 @@ fn spawn_options(options: Options<'_>) -> Process {
     let log = root.join("viud.log");
     let stderr = fs::File::create(&log).unwrap();
     let mut command = Command::new(binary);
-    if label.starts_with("record-privacy-") {
+    if label.starts_with("record-privacy-") || label.starts_with("fractional-") {
         command.env(paths::env::test::TEST_RECORD_FIXTURE, &root);
     }
     if label == "cold-record" {
@@ -428,7 +432,7 @@ fn spawn_options(options: Options<'_>) -> Process {
     if let Some(node) = explicit_node {
         command.args(["--render-node", node]);
     }
-    if scale != 1 {
+    if scale != 1.0 {
         command.args(["--scale", &scale.to_string()]);
     }
     if let Some(service) = service {
@@ -457,7 +461,24 @@ fn spawn_options(options: Options<'_>) -> Process {
         child_control = Some(child);
     }
     let started = Instant::now();
+    if let Some(root) = native_root {
+        command
+            .env("MIX_RUN", root.join("run"))
+            .env("MIX_ETC", root.join("etc"))
+            .env("MIX_VAR", root.join("var"))
+            .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
+            .env("MIX_SETTINGS_INSTANCE", "headless-test");
+    }
     let oom_before = oom_evidence();
+    // This isolated test child contains no private session data. Let an optional
+    // debugger child inspect it before the harness watchdog kills it.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
+            Ok(())
+        });
+    }
     let child = command.spawn().expect("start viud");
     drop(child_control);
     let pid = child.id();
@@ -467,6 +488,7 @@ fn spawn_options(options: Options<'_>) -> Process {
     let watchdog = thread::spawn(move || {
         if stopped.recv_timeout(Duration::from_secs(45)).is_err() {
             fired.store(true, Ordering::SeqCst);
+            dump_stacks(pid);
             // Break a stuck Wayland roundtrip too; never leave the child behind.
             unsafe {
                 libc::kill(pid as i32, libc::SIGKILL);
@@ -482,6 +504,49 @@ fn spawn_options(options: Options<'_>) -> Process {
         watchdog_fired,
         started,
         oom_before,
+    }
+}
+
+fn dump_stacks(pid: u32) {
+    eprintln!("VIUD_STACKS pid={pid}");
+    if let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) {
+        for task in tasks.flatten() {
+            for name in ["stack", "wchan", "syscall"] {
+                eprintln!(
+                    "{}: {:?}",
+                    task.path().join(name).display(),
+                    fs::read_to_string(task.path().join(name))
+                );
+            }
+        }
+    }
+    // Optional debugger: diagnostics must work on workers without gdb as well.
+    if let Ok(mut debugger) = Command::new("gdb")
+        .args([
+            "-batch",
+            "-ex",
+            "set pagination off",
+            "-ex",
+            "thread apply all bt",
+            "-p",
+            &pid.to_string(),
+        ])
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if debugger.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = debugger.kill();
+                let _ = debugger.wait();
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -538,6 +603,17 @@ pub fn spawn_size(label: &str, bus: &str, size: &str) -> Process {
     })
 }
 
+#[allow(dead_code)]
+pub fn spawn_native_size(label: &str, bus: &str, root: &std::path::Path, size: &str) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        native_root: Some(root),
+        size,
+        ..Options::default()
+    })
+}
+
 #[allow(dead_code)] // Used by window motion's isolated lifecycle fixture.
 pub fn spawn_preferences(label: &str, bus: &str, preferences: serde_json::Value) -> Process {
     spawn_preferences_size(label, bus, "1280x720", preferences)
@@ -554,6 +630,11 @@ pub fn spawn_preferences_size(
         label,
         bus: Some(bus),
         size,
+        scale: if label.starts_with("fractional-") {
+            2.5
+        } else {
+            1.0
+        },
         preferences: Some(preferences),
         ..Options::default()
     })

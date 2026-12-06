@@ -37,11 +37,13 @@ pub mod rule_stats_store;
 pub mod runtime;
 pub mod sieve;
 pub mod smtp;
+pub mod submission_guard;
 pub mod tls;
 pub mod vtoken;
 pub mod vtoken_secret;
 
 mod command;
+pub use command::serve_jmap;
 
 /// Component version reported by the system personality dispatcher.
 pub const COMPONENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -52,7 +54,11 @@ pub fn main() -> std::process::ExitCode {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error:#}");
-            std::process::ExitCode::FAILURE
+            if error.is::<command::BrokerUnavailable>() {
+                std::process::ExitCode::from(69)
+            } else {
+                std::process::ExitCode::FAILURE
+            }
         }
     }
 }

@@ -257,6 +257,7 @@ pub async fn build_runtime_with_sockets(
 
     let mut database = db::Db::connect(&cfg.database_path, &cfg.blob_dir).await?;
     database.sieve_external_domains = Arc::new(cfg.sieve_external_domains.clone());
+    database.inbound_filter = cfg.inbound_filter.clone();
     database.sieve_vacation_external = cfg.sieve_vacation_external;
     database.sieve_hostname = Arc::new(cfg.hostname.clone());
     database.migrate().await?;
@@ -824,6 +825,7 @@ pub async fn build_runtime_with_sockets(
     let app_state = Arc::new(jmap::AppState {
         db: database,
         base_url: cfg.base_url.clone(),
+        jmap_origins: cfg.jmap_origins.clone(),
         classifier: classifier.clone(),
         state_tx,
         mailstore,

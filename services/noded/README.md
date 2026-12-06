@@ -1,5 +1,138 @@
 # noded
 
+`noded.legacy_transport` accepts `"allow"` (the default) or `"refuse"`.
+It is fixed until restart and independent of admission and frame policy.
+With `refuse`, a non-TLS TCP listener on a non-loopback address prevents
+startup, including the legacy single listen bind.
+
+Outbound transport comes from accepted signed inventory endpoints. A node
+with a configured, successfully prepared TLS listener prefers the peer's
+`tls` endpoints in signed order and requires its current signed `bus-tls`
+credential. TLS failures retry TLS only; they never fall back to plain
+WebSockets. Otherwise `allow` permits signed `ws-wg` endpoints. Only an
+absent endpoints field permits an implicit `mesh_ip:noded_port` legacy
+endpoint; an explicit empty list permits none. Unverified startup uses the
+roster address under the same legacy setting. The obsolete roster
+`tls_port` key is ignored.
+
+`noded.discovery_domain` is optional and has no default. For example,
+`discovery_domain: "mesh.example.org"` enables bounded DNS-SD lookups of
+`_mixbus._tcp.mesh.example.org`: PTR instances, SRV locations, TXT metadata,
+then address records. Only TLS locations matching a signed TLS endpoint
+may be selected. TXT keys are diagnostic evidence only, never identity or
+admission authority. Unknown locations are dropped and counted in the
+reconciliation diagnostic. Missing configuration performs no lookup; DNS
+failure preserves inventory endpoints. Discovery and selection run at boot
+and on accepted inventory reloads. A changed address or transport retires
+the old link; losing the last usable endpoint removes it.
+
+The DNS-SD TXT contract is `txtvers=1`, `proto=wss`, `path=/ws`,
+`epoch=<inventory epoch>` and `key=<public key>`. `proto` names the dial
+scheme; `txtvers=1`, `proto=wss` and `path=/ws` are required, with other values
+dropped in one summary per discovery pass. The TXT epoch and key are informational only. Admission and key
+pinning always use the accepted signed inventory.
+
+Discovery never changes signed candidate order or membership; it only marks
+matching endpoint sources as `dns`. Source returns to `inventory` when no
+match remains. Each SRV target contributes at most 16 A/AAAA addresses and
+each instance at most 1024 bytes of TXT data. Excess data is dropped and
+summarised. Resolver errors skip the affected instance; a pass timeout keeps
+the inventory candidates. Empty or invalid discovery domains fail startup;
+one trailing dot is stripped.
+
+`noded.peers` adds `selected_endpoint` to each peer, with `address`,
+`transport` and `source` (`inventory` or `dns`). `noded.info` exposes the
+same entries under `meta.peers`.
+
+## Broker naming reservations
+
+Ordinary registrations cannot claim `noded`, `noded-*`, `log`,
+`log-observe-*`, `anon-*`, `bridge-*` or `mon` (rc 10, `reserved_name`).
+BROKER-017's session-name shape rule also applies. Only tokened in-process
+logger/monitor tasks may claim their names; only an admitted peer may claim
+its own `bridge-<peer>`. Disabled tasks leave their names unavailable.
+See [BUS-HISTORY.md](BUS-HISTORY.md) for identity origins and token handling.
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive
+one from an account, customer, mailbox or domain.
+
+## TLS broker links
+
+An absent `noded.listen` preserves the legacy listener. An explicit list is
+complete, including an empty list; Unix ingress is configured separately.
+Legacy listeners remain available under admission `enforce` during migration.
+The first legacy (`tls: false`) entry supplies the SPEC 13 §9a bind self-check
+and legacy route port, independent of TLS entry order. With no legacy entry,
+`wg_bound` is false and the legacy port is zero: there is no legacy WG trust
+boundary to assert. TLS sessions use verified TLS membership and bound D2
+proofs instead of the legacy WG-bind check.
+
+```mix
+noded: {
+  listen: [{addr: "192.0.2.1:4200", tls: false}, {addr: "192.0.2.1:4201", tls: true}]
+  tls: {key: "mix:etc/noded/bus-tls.seed", handshake_timeout_s: 3, max_handshakes: 64, max_queue: 64, per_source_rate: 10, per_source_burst: 20, max_sessions_per_member: 8}
+}
+```
+
+The TLS values shown are defaults. TLS requires an accepted verified inventory,
+a current own `bus-tls` key and a secure seed. The handshake deadline starts
+when a queued socket enters the active handshake set. Queued sockets hold no
+handshake slot; a full queue refuses new arrivals. Refusals warn once per IP
+address (IPv6 /64) and class, then coalesce for 60 seconds. Expired windows
+report pending counts before removal. At most 4096 windows are retained;
+additional sources share one overflow window and counter. `noded.info` exposes
+`meta.tls_refusals`, the combined total of listener and dialler refusals and
+timeouts (including connect timeouts and suppressed attempts).
+`meta.tls_refusal_overflow` counts attempts assigned to the overflow bucket.
+
+Source buckets start with 20 tokens and refill at 10 tokens per second. IPv4
+addresses, including mapped IPv4, share one bucket; IPv6 uses /64 networks.
+Buckets are shared across TLS listeners and checked before queuing or starting
+TLS work. There are at most 4096 buckets; new sources are refused until a fully
+replenished bucket can be reclaimed. Refusals use class `rate-limited`.
+Each member may hold eight TLS sessions, counted across inbound and outbound
+connections and all listeners. The cap is checked after TLS membership is
+verified, before handing the transport to HTTP; excess sessions use class
+`session-cap`. A lease lasts until the transport drops, including queued
+accepted sockets and failed HTTP upgrades. Rate, burst and cap must be positive.
+These settings do not affect legacy connections when TLS is absent.
+
+Reading `noded.info` flushes expired TLS refusal summaries, including a burst
+followed by silence. The first overflow for each class retains its peer address.
+`tls_refusals` now includes dial connect timeouts; use the separate `outcomes`
+counters below to distinguish refusals from timeouts. Additive `meta` fields are:
+
+- `tls_inbound` and `tls_dial`: separate `classes` maps of lifetime totals,
+  `total`, `overflow`, and `outcomes` (`admitted`, `refused`, `timeout`).
+  Timeout is exclusive of refused. Pre-handshake rate/queue refusals and
+  post-handshake capacity refusals count as refused attempts. Admission here
+  means TLS transport handoff; D2 and frame admission remain separate checks.
+- `tls_sessions_per_member`: current TLS transport leases by signed member.
+- `reload_to_drop_ms`: null before an accepted reload; then elapsed local
+  reload application time, excluding watch debounce. It waits for retired
+  outbound TLS transports to drop and for revoked inbound outboxes to close. It does
+  not measure remote TCP acknowledgement. Rejected reloads retain the last value.
+
+Use top-level `mesh_addr` in `node.conf.mix`. The former `wg_ip` spelling is
+accepted for one release and warns once per process when loaded. Setting both
+names, even to the same value, refuses startup. `noded.peers` emits `mesh_addr`
+for self and each peer, with `wg_ip` retained as a one-release JSON alias;
+`noded.info` also preserves that alias.
+
+TLS dials use selected signed endpoints with a mandatory member pin. Local
+TLS capability comes from a configured TLS listener and successful credential
+preparation. A failed TLS dial retries TLS endpoints only and never falls
+back to a legacy endpoint.
+
+Both D2 proof directions run inside TLS and bind to its RFC 9266 exporter.
+TLS admission always requires both credentials, including when legacy admission
+is off or observe. The D2 node must match the TLS member. An accepted reload
+checks both exact keys; revoking either closes only affected links and records
+which credential failed. Legacy links retain their D2-only check.
+Inbound teardown reasons are `d2-key-revoked` for the exact D2 credential,
+`tls-key-revoked` for the exact TLS credential, and `unproven-link` when the
+link lacks a valid bound proof. Overlapping current credentials remain admitted.
+
 Refusal diagnostics emit the first occurrence, then at most one line per 60
 seconds per peer and frame reason (or per peer for admission challenges).
 `count` is the interval count and `total` is the lifetime count, including
@@ -76,8 +209,8 @@ connection before registration, publication or application writes.
 Observe permits their ordinary traffic but supplies no
 authenticated mesh-service assertion; protected cross-node deliveries can
 therefore fail during a mixed-version upgrade. Keep enforcement disabled until
-both ends support mutual proof. D2 remains plaintext and origin-only; TLS and
-channel-bound authentication are the next PR.
+both ends support mutual proof. Legacy D2 links remain plaintext and origin-only;
+TLS links use the channel-bound authentication described above.
 The D2 signing seed is loaded once at startup for both directions. Restart the
 broker after changing its seed file, before the old credential window closes.
 

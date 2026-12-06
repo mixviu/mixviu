@@ -431,6 +431,7 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
     lint(&SceneDocument {
         name: "test".into(),
         citizen: "c".into(),
+        key_focus: KeyFocus::Host,
         window: None,
         subscribe: None,
         targets: None,
@@ -439,6 +440,25 @@ fn numeric_probe(family: &str, port: &str, value: f64) -> Vec<Diagnostic> {
         source: String::new(),
         preparation: PreparationCache::default(),
     })
+}
+
+#[test]
+fn key_focus_contract() {
+    let base = "---\nscene: 1\nname: focus\ncitizen: focus\nHEADER---\n```mix\nroot: {widget: \"text\", text: \"Focus\"}\n```\n";
+    for (header, expected) in [
+        ("", KeyFocus::Host),
+        ("key_focus: \"host\"\n", KeyFocus::Host),
+        ("key_focus: \"app\"\n", KeyFocus::App),
+    ] {
+        let doc = parse(&base.replace("HEADER", header)).unwrap();
+        assert_eq!(doc.key_focus, expected);
+        assert_eq!(resolve(&doc).unwrap().key_focus, expected);
+        assert_eq!(parse(&to_source(&doc)).unwrap().key_focus, expected);
+    }
+    for value in ["\"other\"", "true", "null", "5"] {
+        let errors = parse(&base.replace("HEADER", &format!("key_focus: {value}\n"))).unwrap_err();
+        assert!(errors.iter().any(|e| e.code == "enum-value" && e.line == 1));
+    }
 }
 
 #[test]
@@ -465,7 +485,10 @@ fn numeric_port_boundaries_are_table_driven() {
                         .iter()
                         .any(|d| d.code == "port-min")
                 );
-            } else if matches!(port.name, "max_rows" | "max_lines" | "weight") {
+            } else if matches!(
+                port.name,
+                "max_rows" | "max_lines" | "weight" | "line_height"
+            ) {
                 assert!(zero.iter().any(|d| d.code == "port-min"));
                 assert!(
                     !numeric_probe(family, port.name, 1.0)
@@ -755,6 +778,13 @@ fn literal_leading_equals_escape() {
     .unwrap();
     assert_eq!(r.nodes["root"].ports["text"], json!("= x"));
     assert_eq!(r.nodes["a"].ports["text"], json!("=x"));
+    let bare = doc("root: {widget: \"text\", text: \"=\"}");
+    assert!(lint(&bare).is_empty());
+    assert_eq!(
+        resolve(&bare).unwrap().nodes["root"].ports["text"],
+        json!("=")
+    );
+    assert!(bindings::compile(&bare).unwrap().bindings.is_empty());
 }
 
 #[test]

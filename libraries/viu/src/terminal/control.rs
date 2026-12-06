@@ -8,6 +8,8 @@ use std::sync::{
 };
 use std::time::Instant;
 
+type Notice = Box<dyn FnOnce(u64) + Send>;
+
 pub struct Permit {
     pub connection: Arc<dyn Fn() -> bool + Send + Sync>,
     pub live: AtomicBool,
@@ -18,7 +20,7 @@ pub struct Permit {
     pub written: AtomicU64,
     /// A bounded, nonblocking notification supplied by the issuer. Gold's
     /// actor queues its typed notice here and wakes its native actor.
-    pub notice: Mutex<Option<Box<dyn FnOnce(u64) + Send>>>,
+    pub notice: Mutex<Option<Notice>>,
 }
 
 impl Permit {

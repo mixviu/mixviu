@@ -8,13 +8,47 @@ $r = require($LIB .. "/runtime.mix")
 $p = require($LIB .. "/data.mix")
 $models = require($LIB .. "/models.mix")
 $h = require($LIB .. "/hostd.mix")
+$menus = require($LIB .. "/popup-menu.mix")
 $ctx = $r.scene_context("topbar")
 $APPS = env("APPS_SERVICE", "apps")
 $ICON_THEME = env("TOPBAR_ICON_THEME", "")
--- The loader-owned popup scenes the top bar's buttons toggle.
-$POPUPS = {launcher: env("TOPBAR_LAUNCHER_SCENE", "launcher"),
-  calendar: env("TOPBAR_CALENDAR_SCENE", "calendar"), notes: env("TOPBAR_NOTES_SCENE", "notes"),
-  network: env("TOPBAR_NETWORK_SCENE", "network")}
+-- Popup table: node, logical key and configured loader scene.
+$BUTTONS = {apps_btn:{key:"launcher", name:env("TOPBAR_LAUNCHER_SCENE","launcher")},
+  clock:{key:"calendar", name:env("TOPBAR_CALENDAR_SCENE","calendar")},
+  st_notes:{key:"notes", name:env("TOPBAR_NOTES_SCENE","notes")},
+  st_net:{key:"network", name:env("TOPBAR_NETWORK_SCENE","network")}}
+$POPUPS = {}
+for $row in values($BUTTONS) $POPUPS[$row.key] = $row.name end
+$VISITS = {}
+fn leave_popup($node)
+  $VISITS[$node] = nil
+  return {ok:true,rc:0,value:{left:true}}
+end
+fn press_popup($key,$args,$call)
+  $target=$POPUPS[$key]
+  if $args.activation!="pointer" then
+    $answer=$call($ctx.loader,"scenes.toggle",{name:$target})
+    if $args.node!=nil then $VISITS[$args.node]=$answer.value.open==true ? "click" : "closed" end
+    return $answer
+  end
+  $node=$args.node
+  -- A pending/completed hover visit always opens idempotently. It must never
+  -- toggle shut, even if the hover RPC completes before this press.
+  if $VISITS[$node]=="hover" then return $call($ctx.loader,"scenes.open",{name:$target}) end
+  $command=$VISITS[$node]=="closed" ? "scenes.open" : "scenes.toggle"
+  $VISITS[$node]="click"
+  return $call($ctx.loader,$command,{name:$target})
+end
+fn hover_popup($node,$call)
+  $row=$BUTTONS[$node]
+  if $row==nil then return $r.failure("popup_button","Unknown popup button") end
+  $VISITS[$node]="hover" -- Record BEFORE inventory or open can yield.
+  $inventory=$call($ctx.loader,"scenes.list",{})
+  if not $inventory.ok then return $inventory end
+  if any($inventory.value.scenes,fn($r)=$r.name==$row.name and $r.open==true) then $VISITS[$node]="click"
+  elif not any($inventory.value.scenes,fn($r)=$r.open==true and contains(values($POPUPS),$r.name)) then $VISITS[$node]="closed" end
+  return $menus.hover($call,$ctx.loader,values($POPUPS),$row.name,$inventory)
+end
 -- Launch buttons: the desktop entry to start and the icon to show.
 $LAUNCH = {term: {app: "mixviu.term", icon: "dev.mixos.term-symbolic", label: "Terminal"},
   files: {app: "dev.mixos.dopus", icon: "dev.mixos.dopus-symbolic", label: "Files"},
@@ -31,18 +65,24 @@ $NOTICE_S = 30
 $state = {ready: false, clock_armed: false, ticking: false, icons: {}, themed: {}, armed: nil, armed_at: 0,
   notice: {}}
 
--- This desk's identity, written into its root by desk_identity.mix: DESK=name,
--- VT=number. Read here, never inferred from the hostname or the foreground VT.
+-- This desk's identity: $MIX_ETC/desk.env, written by the desk installer with
+-- DESK=name and VT=number. Never infer it from hostname or foreground VT.
 fn identity()
   $out = {desk: "unknown", vt: "?"}
+  $path = env("DESK_IDENTITY", mix_path("etc", "desk.env", {tier: "system"}))
+  if not is_file($path) then
+    eprint("topbar identity: not configured (" .. $path .. ")")
+    return $out
+  end
   try
-    for $line in read_lines(env("DESK_IDENTITY", mix_path("etc", "desk.env", {tier: "system"})))
+    for $line in read_lines($path)
       $kv = split_once($line, "=")
       if $kv != nil and $kv[0] == "DESK" then $out.desk = $kv[1] end
       if $kv != nil and $kv[0] == "VT" then $out.vt = $kv[1] end
     end
   catch $message
-    eprint("topbar identity: " .. to_string($message))
+    eprint("topbar identity: unavailable (" .. $path .. ")")
+    return {desk: "unknown", vt: "?"}
   end
   return $out
 end
@@ -131,10 +171,6 @@ fn push_model()
   if not $out.ok then eprint("topbar model refused: " .. json_encode($out.value)) end
 end
 
-fn toggle_popup($key)
-  return $r.call($ctx.loader, "scenes.toggle", {name: $POPUPS[$key]})
-end
-
 fn launch($key)
   return $r.call($APPS, "apps.launch", {id: $LAUNCH[$key].app})
 end
@@ -158,6 +194,9 @@ fn power_live()
 end
 
 fn power($key)
+  if not $models.topbar_power_enabled($IDENTITY.desk) then
+    return $r.failure("identity_unconfigured", "Desk identity isn't configured ($MIX_ETC/desk.env)")
+  end
   $now = monotonic()
   if armed_left($key) == 0 then
     $state.armed = $key
@@ -184,17 +223,25 @@ fn power($key)
   return $r.failure("power_refused", "hostd refused " .. $POWER[$key] .. ": " .. ($out.status ?? "unavailable"))
 end
 
-on apps async
-  $r.respond(toggle_popup("launcher"))
+on apps
+  $r.respond(press_popup("launcher",$r.event_args($event),fn($t,$c,$a)=$r.call($t,$c,$a)))
 end
-on calendar async
-  $r.respond(toggle_popup("calendar"))
+on calendar
+  $r.respond(press_popup("calendar",$r.event_args($event),fn($t,$c,$a)=$r.call($t,$c,$a)))
 end
-on notes async
-  $r.respond(toggle_popup("notes"))
+on notes
+  $r.respond(press_popup("notes",$r.event_args($event),fn($t,$c,$a)=$r.call($t,$c,$a)))
 end
-on network async
-  $r.respond(toggle_popup("network"))
+on network
+  $r.respond(press_popup("network",$r.event_args($event),fn($t,$c,$a)=$r.call($t,$c,$a)))
+end
+
+-- Ordinary handlers serialize visit mutation across RPCs; keyboard still toggles.
+on popup_leave
+  $r.respond(leave_popup($r.event_args($event).node))
+end
+on popup_hover
+  $r.respond(hover_popup($r.event_args($event).node,fn($t,$c,$a)=$r.call($t,$c,$a)))
 end
 
 on term async
@@ -282,7 +329,7 @@ end
 subscribe($APPS .. ".changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
-push_model()
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
+if $state.ready then push_model() end
 start_clock()

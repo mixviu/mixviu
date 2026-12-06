@@ -11,6 +11,53 @@ use viu::{
     runtime::{Completion, Program, Runtime},
     view::SceneView,
 };
+#[path = "deck_layout/check.rs"]
+mod layout;
+#[path = "deck_layout/review.rs"]
+mod layout_review;
+#[path = "deck_layout/timed.rs"]
+mod timed_layout;
+
+#[test]
+fn sting_freezes_every_entrance_and_ordinary_slides_use_current_presets() {
+    for kind in ["sting", "slide"] {
+        for anim in [
+            "fade", "up", "down", "left", "right", "pop", "zoom", "wipe", "drop", "flip", "spin",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("deck.json");
+            std::fs::write(&path,json!({"schema":"deck.v1","slides":[{"id":"one","kind":kind,"steps":1,
+                "scene":{"root":{"widget":"text","text":"Entrance"}},"build":{"root":{"anim":anim}}}]}).to_string()).unwrap();
+            let mut deck = Deck::new();
+            assert_eq!(
+                deck.call("deck.open", json!({"path":path}))
+                    .reply
+                    .unwrap()
+                    .rc,
+                0
+            );
+            deck.call("deck.play", json!({"slides":["one"],"beats":[[0,10]]}));
+            deck.call("viu.presentation", json!({"time":100}));
+            let model = deck
+                .call("viu.presentation", json!({"time":100.3}))
+                .model
+                .unwrap();
+            let preset = if kind == "sting" {
+                format!("legacy-{anim}")
+            } else {
+                anim.into()
+            };
+            assert_eq!(model["build"]["root"]["paint_effect"]["preset"], preset);
+            let expected = motion::scene::paint_preset(&preset).unwrap().sample(0.3);
+            assert!(
+                (model["build"]["root"]["opacity"].as_f64().unwrap()
+                    - expected.get(motion::Property::Opacity))
+                .abs()
+                    < 1e-6
+            );
+        }
+    }
+}
 #[path = "deck_sting/check.rs"]
 mod sting;
 
@@ -74,7 +121,10 @@ fn entrance_uses_the_oracle_beat_plus_delay_without_an_extra_lead() {
         json!({"slides":["before"],"beats":[[0.9,3,5]]}),
     );
     deck.call("viu.presentation", json!({"time":100}));
-    for at in [1.0, 1.05, 1.1, 1.5] {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../motion/oracle/chrome.json")).unwrap();
+    for sample in fixture["title_samples"].as_array().unwrap() {
+        let at = 1.05 + sample["t"].as_f64().unwrap();
         let model = deck
             .call("viu.presentation", json!({"time":100.0+at}))
             .model
@@ -83,6 +133,9 @@ fn entrance_uses_the_oracle_beat_plus_delay_without_an_extra_lead() {
             .playback(0., 0, false)
             .sample(at - 0.9 - 0.15);
         let actual = model["build"]["root.1"]["opacity"].as_f64().unwrap();
+        assert!((actual - sample["opacity"].as_f64().unwrap()).abs() < 1e-6);
+        let offset = model["build"]["root.1"]["offset"][0].as_f64().unwrap();
+        assert!((offset - sample["tx"].as_f64().unwrap()).abs() < 0.001);
         assert!((actual - values.get(motion::Property::Opacity)).abs() < 1e-6);
         println!(
             "ENTRANCE time={at} beat=0.9 delay=0.15 age={} opacity={actual}",
@@ -410,6 +463,19 @@ fn play_samples_delays_and_freezes_the_last_sample() {
 fn invalid_goto_and_actions_have_typed_replies() {
     let mut deck = Deck::new();
     deck.open();
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.json");
+    let refused = deck
+        .call("deck.open", json!({"path":missing}))
+        .reply
+        .unwrap();
+    assert_eq!(refused.rc, 10);
+    assert_eq!(refused.body["error_code"], "DECK_PATH");
+    assert_eq!(refused.body["details"]["path"], missing.to_str().unwrap());
+    assert_eq!(
+        deck.call("deck.state", json!({})).reply.unwrap().body["slide"],
+        "sting"
+    );
     let done = deck.call("deck.goto", json!({"slide":"before","step":99}));
     assert_eq!(done.reply.unwrap().body["error_code"], "DECK_RANGE");
     let done = deck.call("deck.actions", json!({}));
@@ -723,3 +789,6 @@ fn deck_font_identity_and_missing_bundle_control() {
     assert!(error.contains("required font family not bound"));
     println!("FONT_IDENTITY without fonts: FAIL (expected production refusal): {error}");
 }
+
+#[path = "deck_layout/evidence.rs"]
+mod layout_evidence;

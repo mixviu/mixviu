@@ -46,6 +46,11 @@ use crate::protection::TrafficClass;
 #[path = "frame_policy.rs"]
 mod frame_policy;
 
+#[path = "commands.rs"]
+mod commands;
+#[path = "history_projection.rs"]
+pub(crate) mod history_projection;
+
 type FrameRefusalLogs = HashMap<(String, &'static str), mesh::DiagnosticLog>;
 static FRAME_REFUSALS: std::sync::LazyLock<std::sync::Mutex<FrameRefusalLogs>> =
     std::sync::LazyLock::new(Default::default);
@@ -216,12 +221,26 @@ fn warn_drop(last_at_ms: &AtomicU64, dropped: &AtomicU64, mk: impl FnOnce(u64) -
 
 // ── State ──
 
+#[path = "task_identity.rs"]
+pub(crate) mod task_identity;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Client,
+    Logger,
+    Monitor,
+    Session,
+    Bridge,
+}
+
 /// One registered service: its outbound delivery channel plus the build
 /// provenance + binding metadata it supplied at `noded.register`
 /// (SPEC 02 §4.1; `bus::service_info`).
 /// `info.name` mirrors the registry key.
 #[derive(Clone)]
 pub(crate) struct ServiceEntry {
+    pub(crate) origin: Origin,
+    commands: commands::Manifest,
     protected_responses: Arc<AtomicBool>,
     traffic_class: TrafficClass,
     tx: mpsc::Sender<String>,
@@ -237,7 +256,20 @@ impl ServiceEntry {
     }
 }
 
-pub(crate) type Registry = Arc<RwLock<HashMap<String, ServiceEntry>>>;
+pub(crate) type Registry = Arc<history_projection::HistoryRegistry>;
+type FencedRegistryRead<'a> = (
+    std::sync::RwLockReadGuard<'a, ()>,
+    tokio::sync::RwLockReadGuard<'a, HashMap<String, ServiceEntry>>,
+);
+type FencedRegistryWrite<'a> = (
+    std::sync::RwLockReadGuard<'a, ()>,
+    history_projection::Write<'a>,
+);
+type FencedDeliveryRead<'a> = (
+    std::sync::RwLockReadGuard<'a, ()>,
+    tokio::sync::RwLockReadGuard<'a, HashMap<String, ServiceEntry>>,
+    Option<tokio::sync::MutexGuard<'a, session::Sessions>>,
+);
 type PendingResponses = Arc<PendingResponseTable>;
 type TapSubscribers = Arc<RwLock<Vec<mpsc::Sender<String>>>>;
 
@@ -471,8 +503,16 @@ impl PendingResponseTable {
 
 #[derive(Clone)]
 struct AppState {
-    d2_seed: Option<[u8; 32]>,
+    #[cfg(test)]
+    assert_legacy_promotion: bool,
+    task_identities: task_identity::TaskIdentities,
+    tls: Option<Arc<mesh::TlsRuntime>>,
+    tls_peer: Option<crate::tls_ingress::TlsPeer>,
+    tls_refusals: Arc<crate::tls_ingress::Refusals>,
+    reload_to_drop_ms: Arc<std::sync::Mutex<Option<u64>>>,
+    d2_seed: Option<mesh::seed::D2Seed>,
     peer_context: bus::native_session::PeerContext,
+    manifest_channel: Option<String>,
     sessions: Arc<tokio::sync::Mutex<session::Sessions>>,
     protected_responses: Arc<AtomicBool>,
     native_session_endpoint: Option<PathBuf>,
@@ -510,7 +550,7 @@ struct AppState {
     etc_roster: Arc<Vec<PeerConfig>>,
     /// Start-immutable configured local WG address. It is warning-only for a
     /// signed self-address mismatch; §9a `wg_bound` owns bind enforcement.
-    wg_ip: String,
+    mesh_addr: String,
     /// Actual start-immutable broker listener port, read back from the bound
     /// socket. Compared with signed self membership as a warning-only
     /// consistency check.
@@ -536,6 +576,7 @@ struct AppState {
     /// exactly that member's session (the §5.5 membership-recheck teardown).
     /// Populated on successful proof in every posture, before registration.
     /// Unix and unauthenticated sessions need no key revocation tracking.
+    manifest_budgets: Arc<std::sync::Mutex<commands::Budgets>>,
     live_sessions: Arc<RwLock<HashMap<String, GatedSession>>>,
 }
 
@@ -547,11 +588,25 @@ struct PendingMeshObservation {
     peer: String,
 }
 
+impl AppState {
+    #[cfg(test)]
+    fn honours_manifest(&self, name: &str) -> bool {
+        self.registry.allowlist.contains(name)
+    }
+
+    /// PR A's history projection query. Only live, honoured registrations vouch.
+    #[cfg(test)]
+    pub(crate) async fn vouched_command(&self, name: &str) -> bool {
+        self.registry.names.load().vouched_command(name)
+    }
+}
+
 /// SPEC 13 §9a (2-c-2c) — a live enforce-admitted inter-node session, tracked so
 /// a revocation reload can tear it down. `close` is the lever: the read loop
 /// `select!`s on it, so `notify_one()` breaks the loop and drops the socket.
 #[derive(Clone)]
 struct GatedSession {
+    transport: Option<TransportIdentity>,
     identity: bus::native_session::PeerIdentity,
     /// The cryptographically-proven member name established at admission — the
     /// key re-checked against the new inventory snapshot on reload.
@@ -617,6 +672,7 @@ enum AdmitOutcome {
 // ── Entry point ──
 
 pub struct RunConfig {
+    pub network: Option<config::node::NodedConfig>,
     #[cfg(test)]
     pub session_probe: Option<oneshot::Sender<Arc<tokio::sync::Mutex<session::Sessions>>>>,
     /// None disables native ingress for isolated legacy test brokers.
@@ -624,15 +680,27 @@ pub struct RunConfig {
     pub pending_grants_per_parent: usize,
     pub listen: String,
     pub node: String,
-    pub wg_ip: String,
+    pub mesh_addr: String,
     pub mesh_config_path: Option<String>,
     pub spec_dir: Option<PathBuf>,
     pub admission_mode: AdmissionMode,
     pub frame_policy: AdmissionMode,
 }
 
+type ListenerFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = std::io::Result<()>> + Send>>;
+
+#[allow(dead_code)] // Public embedding path; main also supplies task identities.
 pub async fn run(config: RunConfig, ready_tx: oneshot::Sender<()>) -> Result<()> {
-    serve(config, None, ready_tx).await
+    run_with_tasks(config, ready_tx, Default::default()).await
+}
+
+pub(crate) async fn run_with_tasks(
+    config: RunConfig,
+    ready_tx: oneshot::Sender<()>,
+    tasks: task_identity::TaskIdentities,
+) -> Result<()> {
+    serve(config, None, ready_tx, tasks).await
 }
 
 /// [`run`] on a listener the caller already bound; `config.listen` must name
@@ -661,7 +729,7 @@ pub async fn run_on(
         "run_on: config.listen {} does not name the listener's address {bound}",
         config.listen
     );
-    serve(config, Some(listener), ready_tx).await
+    serve(config, Some(listener), ready_tx, Default::default()).await
 }
 
 async fn mesh_incoming_loop(
@@ -765,7 +833,7 @@ async fn mesh_incoming_loop(
         let parsed = BusTarget::parse(&target);
         if matches!(parsed, Some(BusTarget::CrossMesh { .. })) {
             tracing::warn!(
-                target = %target,
+                name_len = target.len(),
                 "Mesh ingress refused: cross-mesh routing not implemented"
             );
             if observing {
@@ -805,7 +873,7 @@ async fn mesh_incoming_loop(
                 // identity for one yet (SPEC 10 territory).
                 if target.contains('.') || target.contains('@') {
                     tracing::warn!(
-                        target = %target,
+                        name_len = target.len(),
                         "Mesh ingress refused: malformed Bus target"
                     );
                     if observing {
@@ -885,7 +953,10 @@ async fn mesh_incoming_loop(
                 }
             }
         } else {
-            tracing::debug!(target = %service, "No local service for incoming mesh message");
+            tracing::debug!(
+                name_len = service.len(),
+                "No local service for incoming mesh message"
+            );
             ObserveOutcome::Rejected
         };
         if observing {
@@ -915,19 +986,151 @@ async fn mesh_incoming_loop(
     }
 }
 
+fn validate_configured_legacy_listeners(
+    legacy: config::node::LegacyTransport,
+    listen: &str,
+    configured: Option<&[config::node::NodedListener]>,
+) -> Result<()> {
+    let addresses = match configured {
+        Some(entries) => entries.iter().map(|e| (e.addr, e.tls)).collect(),
+        // Host names are resolved at bind time and checked again afterwards.
+        None => listen
+            .parse()
+            .ok()
+            .map(|addr| vec![(addr, false)])
+            .unwrap_or_default(),
+    };
+    validate_legacy_listeners(legacy, &addresses)
+}
+
+fn validate_legacy_listeners(
+    legacy: config::node::LegacyTransport,
+    listeners: &[(std::net::SocketAddr, bool)],
+) -> Result<()> {
+    let plain_address = listeners
+        .iter()
+        .find_map(|(addr, encrypted)| (!encrypted && !addr.ip().is_loopback()).then_some(addr));
+    anyhow::ensure!(
+        legacy != config::node::LegacyTransport::Refuse || plain_address.is_none(),
+        "noded.legacy_transport=refuse disallows non-TLS listener {}",
+        plain_address.map(|a| a.to_string()).unwrap_or_default()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod legacy_listener_tests {
+    use super::*;
+    #[test]
+    fn refuse_rejects_only_plain_non_loopback_listeners() {
+        use config::node::LegacyTransport::{Allow, Refuse};
+        let public = "192.0.2.1:4200".parse().unwrap();
+        let error = validate_legacy_listeners(Refuse, &[(public, false)])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("noded.legacy_transport") && error.contains("192.0.2.1:4200"));
+        assert!(validate_legacy_listeners(Refuse, &[(public, true)]).is_ok());
+        assert!(validate_legacy_listeners(Allow, &[(public, false)]).is_ok());
+        assert!(
+            validate_configured_legacy_listeners(Refuse, "192.0.2.1:4200", None)
+                .unwrap_err()
+                .to_string()
+                .contains("noded.legacy_transport")
+        );
+        let entries = [config::node::NodedListener {
+            addr: public,
+            tls: false,
+        }];
+        assert!(
+            validate_configured_legacy_listeners(Refuse, "127.0.0.1:0", Some(&entries)).is_err()
+        );
+        assert!(validate_configured_legacy_listeners(Allow, "127.0.0.1:0", Some(&entries)).is_ok());
+        assert!(
+            validate_legacy_listeners(
+                Refuse,
+                &[
+                    ("127.0.0.1:4200".parse().unwrap(), false),
+                    ("[::1]:4200".parse().unwrap(), false)
+                ]
+            )
+            .is_ok()
+        );
+    }
+}
+
+async fn bind_tcp_listeners(
+    legacy: &str,
+    configured: Option<&[config::node::NodedListener]>,
+    mut bound: Option<tokio::net::TcpListener>,
+) -> Result<Vec<(tokio::net::TcpListener, bool)>> {
+    let entries = match configured {
+        Some(entries) => entries
+            .iter()
+            .map(|entry| (entry.addr.to_string(), entry.tls))
+            .collect(),
+        None => vec![(legacy.to_owned(), false)],
+    };
+    let mut listeners = Vec::new();
+    for (address, encrypted) in entries {
+        let tcp = if bound.as_ref().is_some_and(|tcp| {
+            configured.is_none() || prebound_matches(tcp.local_addr().ok(), address.parse().ok())
+        }) {
+            bound.take().expect("prebound listener")
+        } else {
+            tokio::net::TcpListener::bind(&address).await?
+        };
+        listeners.push((tcp, encrypted));
+    }
+    anyhow::ensure!(
+        bound.is_none(),
+        "prebound listener absent from explicit listen list"
+    );
+    Ok(listeners)
+}
+
+fn prebound_matches(
+    actual: Option<std::net::SocketAddr>,
+    requested: Option<std::net::SocketAddr>,
+) -> bool {
+    matches!((actual, requested), (Some(actual), Some(requested))
+        if actual == requested || (requested.port() == 0 && actual.ip() == requested.ip()))
+}
+
+fn legacy_listener_posture(
+    legacy: &str,
+    explicit: bool,
+    listeners: &[(tokio::net::TcpListener, bool)],
+    mesh_addr: &str,
+) -> Result<(String, u16, bool)> {
+    let address = listeners
+        .iter()
+        .find(|(_, tls)| !tls)
+        .map(|(tcp, _)| tcp.local_addr())
+        .transpose()?;
+    let listen = if explicit {
+        address.map(|a| a.to_string()).unwrap_or_default()
+    } else {
+        legacy.to_owned()
+    };
+    let wg_bound = address.is_some() && bind_is_wg(&listen, mesh_addr);
+    Ok((listen, address.map(|a| a.port()).unwrap_or(0), wg_bound))
+}
+
 async fn serve(
     config: RunConfig,
     bound: Option<tokio::net::TcpListener>,
     ready_tx: oneshot::Sender<()>,
+    task_identities: task_identity::TaskIdentities,
 ) -> Result<()> {
     let RunConfig {
+        network,
         #[cfg(test)]
         session_probe,
         unix_socket,
         pending_grants_per_parent,
         listen,
         node,
-        wg_ip,
+        mesh_addr,
         mesh_config_path,
         spec_dir,
         admission_mode,
@@ -980,11 +1183,53 @@ async fn serve(
         crate::authority::Posture::Verified(a) => (true, a.epoch),
         crate::authority::Posture::Unverified { .. } => (false, 0),
     };
-    // Same point in start-up either way: validation above runs first.
-    let listener = match bound {
-        Some(listener) => listener,
-        None => tokio::net::TcpListener::bind(&listen).await?,
+    let mut network = network.unwrap_or_default();
+    network.discovery_domain = crate::discovery::validate_domain(network.discovery_domain)?;
+    validate_configured_legacy_listeners(
+        network.legacy_transport.unwrap_or_default(),
+        &listen,
+        network.listen.as_deref(),
+    )?;
+    let explicit_listen = network.listen.is_some();
+    let tls_configured = network
+        .listen
+        .as_ref()
+        .is_some_and(|entries| entries.iter().any(|entry| entry.tls));
+    let tls = if tls_configured {
+        Some(Arc::new(crate::tls_ingress::prepare(
+            &initial_posture,
+            &node,
+            &network.tls,
+        )?))
+    } else {
+        None
     };
+    let tls_refusals = Arc::new(crate::tls_ingress::Refusals::default());
+    let listeners = bind_tcp_listeners(&listen, network.listen.as_deref(), bound).await?;
+    let legacy = network.legacy_transport.unwrap_or_default();
+    validate_legacy_listeners(
+        legacy,
+        &listeners
+            .iter()
+            .map(|(tcp, encrypted)| Ok((tcp.local_addr()?, *encrypted)))
+            .collect::<std::io::Result<Vec<_>>>()?,
+    )?;
+    tracing::info!(
+        event = "transport.legacy",
+        legacy_transport = if legacy == config::node::LegacyTransport::Allow {
+            "allow"
+        } else {
+            "refuse"
+        },
+        source = if network.legacy_transport.is_some() {
+            "configured"
+        } else {
+            "default"
+        },
+        tls_capable = tls.is_some()
+    );
+    let (listen, listener_port, wg_bound) =
+        legacy_listener_posture(&listen, explicit_listen, &listeners, &mesh_addr)?;
     let mut unix_listener = match unix_socket.as_deref() {
         Some(path) => match crate::native_ingress::bind(path).await {
             Ok(listener) => Some(listener),
@@ -1009,17 +1254,18 @@ async fn serve(
     } else {
         None
     };
-    let listener_port = listener.local_addr()?.port();
     // SPEC 13 §9a B1 self-check — is the listener bound to our own WG IP?
     // Start-immutable; computed once and shared with the reload watcher.
-    let wg_bound = bind_is_wg(&listen, &wg_ip);
-    let initial_authority = crate::routing::RoutingAuthority::new(
+    let mut initial_authority = crate::routing::RoutingAuthority::new(
         initial_posture,
         &node,
-        &wg_ip,
+        &mesh_addr,
         listener_port,
         etc_roster.as_ref(),
     );
+    initial_authority.select_config(tls.is_some(), &network);
+    initial_authority.discovery_domain = network.discovery_domain.clone();
+    initial_authority.discover().await;
     anyhow::ensure!(
         frame_policy != AdmissionMode::Enforce || admit_verified,
         "frame_policy enforce: no identity source (accepted inventory required)"
@@ -1034,8 +1280,12 @@ async fn serve(
     );
 
     let (mesh_incoming_tx, mesh_incoming_rx) = mpsc::unbounded_channel::<MeshInbound>();
-    let d2_seed = mesh_config.d2_seed;
+    let d2_seed = mesh_config.d2_seed.clone();
     let mesh = Arc::new(MeshPeers::new(mesh_config, mesh_incoming_tx));
+    mesh.set_legacy_transport(legacy);
+    if let Some(tls) = &tls {
+        mesh.set_tls(tls.clone()).await;
+    }
     mesh.set_frame_enforce(frame_policy == AdmissionMode::Enforce)
         .await;
     reconcile_transport_authority(&mesh, &initial_authority).await;
@@ -1055,7 +1305,10 @@ async fn serve(
         false,
     );
 
-    let registry: Registry = Arc::new(RwLock::new(HashMap::new()));
+    let registry: Registry = Arc::new(history_projection::HistoryRegistry::new(
+        HashMap::new(),
+        commands::allowlist(Some(&network))?,
+    ));
     let observe = ObserveManager::new();
     observe.spawn_drainer();
 
@@ -1101,8 +1354,16 @@ async fn serve(
     let change_bus = crate::props::ChangeBus::new(broker.clone());
 
     let state = AppState {
+        #[cfg(test)]
+        assert_legacy_promotion: false,
+        task_identities,
+        tls,
+        tls_peer: None,
+        tls_refusals,
+        reload_to_drop_ms: Default::default(),
         d2_seed,
         peer_context: Default::default(),
+        manifest_channel: None,
         session_admission: SessionAdmission::default(),
         sessions: Arc::new(tokio::sync::Mutex::new(
             session::Sessions::with_grant_limit(pending_grants_per_parent),
@@ -1130,15 +1391,21 @@ async fn serve(
         authority: authority.clone(),
         delivery_fence: Arc::new(std::sync::RwLock::new(())),
         etc_roster,
-        wg_ip,
+        mesh_addr,
         listener_port,
         listener_endpoint_diverged,
         admission_mode,
         frame_policy,
         wg_bound,
         challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
+        manifest_budgets: Default::default(),
         live_sessions: Arc::new(RwLock::new(HashMap::new())),
     };
+    state.observe.set_projector(history_projection::Projector {
+        registry: state.registry.clone(),
+        authority: state.authority.clone(),
+        node: state.node_name.clone(),
+    });
     broker.set_native_sessions(state.sessions.clone());
     let _session_maintenance = session_timer.map(|timer| {
         session::spawn_maintenance(state.registry.clone(), state.sessions.clone(), timer)
@@ -1187,42 +1454,60 @@ async fn serve(
         seed_world_specs(&broker, dir).await;
     }
 
-    let app = Router::new()
-        .route("/ws", axum::routing::get(ws_handler))
-        .with_state(state.clone());
-
-    tracing::info!(node = %node, "Broker listening on ws://{}", listen);
-
-    // Signal that the listener is bound and ready
-    let _ = ready_tx.send(());
-
-    // SPEC 13 §9a (2-c-2a) — serve WITH connect-info so each accepted socket
-    // carries its real address for audit. It grants no identity or local trust.
-    // Nagle off on every accepted socket: a reply or delivery written in two
-    // parts otherwise waits on the peer's delayed ACK (40 ms on Linux).
-    let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
-        if let Err(error) = tcp.set_nodelay(true) {
-            tracing::debug!(%error, "TCP_NODELAY not set on an accepted socket");
+    let mut servers: Vec<ListenerFuture> = Vec::new();
+    for (tcp, encrypted) in listeners {
+        tracing::info!(node = %node, "Broker listening on {}://{}", if encrypted { "wss" } else { "ws" }, tcp.local_addr()?);
+        if encrypted {
+            let tls = state.tls.as_ref().expect("TLS startup validated");
+            let listener = crate::tls_ingress::TlsListener::new(
+                tcp,
+                tls,
+                &network.tls,
+                state.tls_refusals.clone(),
+            )?;
+            let app = Router::new()
+                .route("/ws", axum::routing::get(tls_ws_handler))
+                .with_state(state.clone());
+            servers.push(Box::pin(async move {
+                axum::serve(
+                    listener,
+                    app.into_make_service_with_connect_info::<crate::tls_ingress::TlsPeer>(),
+                )
+                .await
+            }));
+        } else {
+            let tcp = axum::serve::ListenerExt::tap_io(tcp, |tcp| {
+                if let Err(error) = tcp.set_nodelay(true) {
+                    tracing::debug!(%error, "TCP_NODELAY not set on an accepted socket");
+                }
+            });
+            let app = Router::new()
+                .route("/ws", axum::routing::get(ws_handler))
+                .with_state(state.clone());
+            servers.push(Box::pin(async move {
+                axum::serve(
+                    tcp,
+                    app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                )
+                .await
+            }));
         }
-    });
-    let tcp_server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    );
-    if let Some((listener, _socket_guard)) = unix_listener {
-        let unix_app = Router::new()
+    }
+    if let Some((listener, guard)) = unix_listener {
+        let app = Router::new()
             .route("/ws", axum::routing::get(unix_ws_handler))
             .with_state(state);
-        tokio::try_join!(async { tcp_server.await }, async {
+        servers.push(Box::pin(async move {
+            let _guard = guard;
             axum::serve(
                 listener,
-                unix_app.into_make_service_with_connect_info::<crate::native_ingress::UnixPeer>(),
+                app.into_make_service_with_connect_info::<crate::native_ingress::UnixPeer>(),
             )
             .await
-        })?;
-    } else {
-        tcp_server.await?;
+        }));
     }
+    let _ = ready_tx.send(());
+    futures_util::future::try_join_all(servers).await?;
 
     Ok(())
 }
@@ -1364,35 +1649,82 @@ fn d2_seed_path() -> std::path::PathBuf {
 /// silently disabled proving until the observe-flip surfaced it (a root-only
 /// `0600` seed is unreadable by the unprivileged `noded` user). Absent
 /// is silent; unreadable/malformed are LOUD.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum SeedRead {
-    Loaded([u8; 32]),
+    Loaded(mesh::seed::D2Seed),
     /// `NotFound` — the seed has not been provisioned yet (ceremony Part B).
     Absent,
     /// Present but not readable (e.g. `PermissionDenied`). Carries the io
-    /// `ErrorKind` text for the warning.
+    /// error detail for the warning, including descriptor-policy refusals.
     Unreadable(String),
     /// Readable but not a base64 32-byte seed.
     Malformed,
+}
+
+impl std::fmt::Debug for SeedRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Loaded(_) => f.write_str("Loaded(<redacted>)"),
+            Self::Absent => f.write_str("Absent"),
+            Self::Unreadable(kind) => f.debug_tuple("Unreadable").field(kind).finish(),
+            Self::Malformed => f.write_str("Malformed"),
+        }
+    }
 }
 
 /// Pure classifier (testable without root or the filesystem): map a read result
 /// to a [`SeedRead`]. `NotFound` → `Absent` (silent, normal pre-ceremony); any
 /// other IO error (notably `PermissionDenied`) → `Unreadable` (loud); a
 /// readable-but-non-base64-32 body → `Malformed` (loud).
-fn classify_seed_read(raw: std::io::Result<String>) -> SeedRead {
+fn classify_seed_read(raw: std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>>) -> SeedRead {
     match raw {
-        Ok(s) => match base64::engine::general_purpose::STANDARD
-            .decode(s.trim())
-            .ok()
-            .and_then(|b| <[u8; 32]>::try_from(b).ok())
-        {
-            Some(seed) => SeedRead::Loaded(seed),
-            None => SeedRead::Malformed,
-        },
+        Ok(Some(source)) => {
+            let Ok(text) = std::str::from_utf8(&source) else {
+                return SeedRead::Malformed;
+            };
+            // Both successful and partially decoded error bytes belong to this
+            // erasing buffer. base64 never allocates a secret output Vec.
+            let mut decoded = zeroize::Zeroizing::new([0; 33]);
+            match base64::engine::general_purpose::STANDARD
+                .decode_slice(text.trim(), decoded.as_mut())
+            {
+                Ok(32) => {
+                    let mut seed = zeroize::Zeroizing::new([0; 32]);
+                    seed.copy_from_slice(&decoded[..32]);
+                    SeedRead::Loaded(mesh::seed::D2Seed::new(*seed))
+                }
+                _ => SeedRead::Malformed,
+            }
+        }
+        Ok(None) => SeedRead::Malformed,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => SeedRead::Absent,
-        Err(e) => SeedRead::Unreadable(e.kind().to_string()),
+        Err(e) => SeedRead::Unreadable(e.to_string()),
     }
+}
+
+fn read_d2_seed(path: &std::path::Path) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+    read_d2_seed_with(path, |path, mode, owner| {
+        tracing::warn!(
+            path = %path.display(), mode = format_args!("{mode:o}"), owner,
+            "INSECURE d2 seed permissions or owner; expected root:noded 0640; loading during rollout"
+        );
+    })
+}
+
+/// Report descriptor-policy findings independently of tracing's global filters.
+fn read_d2_seed_with(
+    path: &std::path::Path,
+    on_insecure: impl FnOnce(&std::path::Path, u32, u32),
+) -> std::io::Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+    let mut opened = mesh::seed::open_seed(path).map_err(|error| match error {
+        mesh::seed::SeedFileError::Io(error) => error,
+        other => std::io::Error::other(other),
+    })?;
+    // Rollout policy: warn once per load, but continue with this same fd.
+    if !opened.secure {
+        on_insecure(path, opened.mode, opened.owner);
+    }
+    opened.read_bounded(128)
 }
 
 /// Read this node's `kind:"d2"` admission seed (SPEC 13 §9a, slice 2-c-1) —
@@ -1406,8 +1738,8 @@ fn classify_seed_read(raw: std::io::Result<String>) -> SeedRead {
 /// decoupling). **2-c-2a:** a present-but-unreadable seed is now LOUD (a
 /// `tracing::warn!` naming the fix) instead of a silent `None`, closing the
 /// legibility gap that hid the perms bug.
-fn load_d2_seed(path: &std::path::Path) -> Option<[u8; 32]> {
-    match classify_seed_read(std::fs::read_to_string(path)) {
+fn load_d2_seed(path: &std::path::Path) -> Option<mesh::seed::D2Seed> {
+    match classify_seed_read(read_d2_seed(path)) {
         SeedRead::Loaded(seed) => Some(seed),
         // Normal pre-ceremony state — the seed simply isn't provisioned yet.
         SeedRead::Absent => None,
@@ -1430,12 +1762,12 @@ fn load_d2_seed(path: &std::path::Path) -> Option<[u8; 32]> {
 }
 
 /// SPEC 13 §9a fail-closed bind (B1 self-check): the broker's listener must be
-/// bound to this node's **own WG/mesh IP** (`wg_ip`), never `0.0.0.0`/any (which
+/// bound to this node's **own WG/mesh IP** (`mesh_addr`), never `0.0.0.0`/any (which
 /// exposes the boundary to off-mesh hosts) and never some other concrete
 /// public/LAN/loopback address (which is not the WG interface). The listener is
-/// `wg_ip:port` by construction, so this enforces that and guards a `--listen`
-/// override; an unparseable bind or `wg_ip` fails closed.
-fn bind_is_wg(bind: &str, wg_ip: &str) -> bool {
+/// `mesh_addr:port` by construction, so this enforces that and guards a `--listen`
+/// override; an unparseable bind or `mesh_addr` fails closed.
+fn bind_is_wg(bind: &str, mesh_addr: &str) -> bool {
     let bind_ip = match bind.parse::<std::net::SocketAddr>() {
         Ok(addr) => addr.ip(),
         Err(_) => return false,
@@ -1443,7 +1775,7 @@ fn bind_is_wg(bind: &str, wg_ip: &str) -> bool {
     if bind_ip.is_unspecified() {
         return false;
     }
-    match wg_ip.parse::<std::net::IpAddr>() {
+    match mesh_addr.parse::<std::net::IpAddr>() {
         Ok(wg) => bind_ip == wg,
         Err(_) => false,
     }
@@ -1788,25 +2120,37 @@ async fn process_admit_response(
     };
     let body: serde_json::Value =
         serde_json::from_str(&msg.body).unwrap_or(serde_json::Value::Null);
-    let proof =
-        match crate::admission::reconstruct_proof(&challenge, &body, &a.mesh, &state.node_name) {
-            Ok(p) => p,
-            Err(e) => {
-                emit_admission_observed(
-                    state,
-                    "would-refuse",
-                    e.detail(),
-                    "?",
-                    source_ip,
-                    session_id,
-                    a.epoch,
-                    "",
-                );
-                return Some(AdmitOutcome::Refuse(e.detail()));
-            }
-        };
+    let proof = match crate::admission::reconstruct_bound_proof(
+        &challenge,
+        &body,
+        &a.mesh,
+        &state.node_name,
+        state.tls_peer.as_ref().map(|p| &p.binding),
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            emit_admission_observed(
+                state,
+                "would-refuse",
+                e.detail(),
+                "?",
+                source_ip,
+                session_id,
+                a.epoch,
+                "",
+            );
+            return Some(AdmitOutcome::Refuse(e.detail()));
+        }
+    };
     let digest = crate::admission::canon_digest(&proof.transcript);
     let identity = snap.keys.prove(&proof.transcript, &proof.signature);
+    if state
+        .tls_peer
+        .as_ref()
+        .is_some_and(|peer| peer.member.member != proof.claimed_source_node)
+    {
+        return Some(AdmitOutcome::Refuse("tls-d2-member-mismatch"));
+    }
     let (verdict, detail) = match a.members_full.get(&proof.claimed_source_node) {
         None => ("would-refuse", "no-current-d2-credential"),
         Some(member) => {
@@ -1929,7 +2273,8 @@ fn spawn_inventory_reload_watcher(state: AppState) {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             while sig_rx.try_recv().is_ok() {}
 
-            apply_inventory_reload(&state, crate::authority::load_and_verify(&paths)).await;
+            apply_observed_inventory_reload(&state, crate::authority::load_and_verify(&paths))
+                .await;
         }
     });
 }
@@ -1939,20 +2284,91 @@ async fn reconcile_transport_authority(
     mesh: &MeshPeers,
     authority: &crate::routing::RoutingAuthority,
 ) -> ReconcileReport {
-    match &authority.posture {
-        crate::authority::Posture::Verified(a) => {
-            mesh.reconcile_identity(
-                authority.routes.desired_endpoints(),
-                authority.revision(),
-                authority.keys.clone(),
-                a.mesh.clone(),
-            )
+    let keys = match &authority.posture {
+        crate::authority::Posture::Verified(a) => Some((authority.keys.clone(), a.mesh.clone())),
+        _ => None,
+    };
+    mesh.reconcile_selected(
+        authority
+            .routes
+            .peers()
+            .cloned()
+            .map(|p| {
+                let candidates = p.dial_candidates();
+                (p.into_peer(), candidates)
+            })
+            .collect(),
+        authority.revision(),
+        keys,
+        authority.tls_keys.clone(),
+    )
+    .await
+}
+
+const RELOAD_TEARDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Observation only: expiry must never roll back the applied authority.
+async fn observe_reload_teardown(
+    closing: Vec<mpsc::Sender<String>>,
+    outbound: Vec<mesh::peer::TeardownWatch>,
+    deadline: tokio::time::Instant,
+) -> (usize, usize) {
+    let mut inbound_unsettled = 0;
+    let mut outbound_unsettled = 0;
+    for tx in closing {
+        if tokio::time::timeout_at(deadline, tx.closed())
             .await
+            .is_err()
+        {
+            inbound_unsettled += 1;
         }
-        crate::authority::Posture::Unverified { .. } => {
-            mesh.reconcile_endpoints(authority.routes.desired_endpoints(), authority.revision())
-                .await
+    }
+    for transport in outbound {
+        if tokio::time::timeout_at(deadline, transport.wait_if_retired())
+            .await
+            .is_err()
+        {
+            outbound_unsettled += 1;
         }
+    }
+    if inbound_unsettled + outbound_unsettled > 0 {
+        tracing::warn!(
+            inbound_unsettled,
+            outbound_unsettled,
+            "Reload teardown observation timed out; authority remains applied"
+        );
+    }
+    (inbound_unsettled, outbound_unsettled)
+}
+
+/// Measure accepted reload application, excluding debounce and rejected loads.
+/// Keep this wrapper separate from the authority transaction owned by PR 4a.
+async fn apply_observed_inventory_reload(state: &AppState, new: crate::authority::Posture) {
+    let verified = matches!(new, crate::authority::Posture::Verified(_));
+    let previous = state.authority.load_full();
+    let started = Instant::now();
+    let deadline = tokio::time::Instant::now() + RELOAD_TEARDOWN_TIMEOUT;
+    let before = if state.tls.is_some() {
+        state.live_sessions.read().await.clone()
+    } else {
+        Default::default()
+    };
+    let outbound = state.mesh.teardown_watches().await;
+    apply_inventory_reload(state, new).await;
+    if verified && !Arc::ptr_eq(&previous, &state.authority.load_full()) {
+        let after = state.live_sessions.read().await;
+        let closing: Vec<_> = before
+            .into_iter()
+            .filter(|(id, _)| !after.contains_key(id))
+            .map(|(_, s)| s.tx)
+            .collect();
+        drop(after);
+        observe_reload_teardown(closing, outbound, deadline).await;
+        *state
+            .reload_to_drop_ms
+            .lock()
+            .expect("reload metric poisoned") =
+            Some(started.elapsed().as_millis().min(u64::MAX as u128) as u64);
     }
 }
 
@@ -1961,21 +2377,40 @@ async fn reconcile_transport_authority(
 /// completes before the §17 applied events make the new state externally
 /// legible. A kept-last-good load returns before touching transport state.
 async fn apply_inventory_reload(state: &AppState, new: crate::authority::Posture) {
+    // Compare, reconcile and publish against one accepted snapshot: concurrent
+    // reloads must never validate against an authority another reload replaces.
+    static RELOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _reload = RELOAD.lock().await;
     let current = state.authority.load();
+    if let (
+        crate::authority::Posture::Verified(old),
+        crate::authority::Posture::Verified(candidate),
+    ) = (&current.posture, &new)
+        && let Err(reason) = crate::authority::validate_reload_keys(old, candidate)
+    {
+        tracing::warn!(event = "inventory.rejected", %reason, kept_last_good = true, "inventory reload refused");
+        return;
+    }
     let keep = reload_keeps_last_good(&new, &current.posture);
+    let discovery_domain = current.discovery_domain.clone();
     drop(current);
     if keep {
         emit_posture_event(&new, true, true);
         return;
     }
 
-    let next = Arc::new(crate::routing::RoutingAuthority::new(
+    let mut next = crate::routing::RoutingAuthority::new(
         new,
         &state.node_name,
-        &state.wg_ip,
+        &state.mesh_addr,
         state.listener_port,
         state.etc_roster.as_ref(),
-    ));
+    );
+    let (tls_capable, legacy) = state.mesh.selection_policy().await;
+    next.select(tls_capable, legacy);
+    next.discovery_domain = discovery_domain;
+    next.discover().await;
+    let next = Arc::new(next);
     let (verified, epoch) = match &next.posture {
         crate::authority::Posture::Verified(accepted) => (true, accepted.epoch),
         crate::authority::Posture::Unverified { .. } => (false, 0),
@@ -1990,6 +2425,9 @@ async fn apply_inventory_reload(state: &AppState, new: crate::authority::Posture
             .write()
             .expect("delivery fence poisoned");
         state.authority.store(next.clone());
+        if let Some(tls) = &state.tls {
+            *tls.authority.write().expect("TLS authority poisoned") = next.tls_keys.clone();
+        }
     }
     if let crate::authority::Posture::Verified(accepted) = &next.posture {
         reload_revocation_teardown(state, accepted).await;
@@ -2103,12 +2541,17 @@ async fn track_mesh_session(
         .delivery_fence
         .read()
         .expect("delivery fence poisoned");
-    if !state.authority.load().keys.contains(node, key) {
+    let authority = state.authority.load();
+    let _ = key;
+    if mesh_trust::identity::link_refusal(&state.peer_context, &authority.keys, &authority.tls_keys)
+        .is_some()
+    {
         return false;
     }
     live.insert(
         id.to_owned(),
         GatedSession {
+            transport: state.peer_context.transport.clone(),
             identity: state.peer_context.identity.clone(),
             claimed_source_node: node.to_owned(),
             source_ip: address.to_owned(),
@@ -2135,14 +2578,14 @@ async fn reload_revocation_teardown(state: &AppState, a: &crate::authority::Acce
         let live = state.live_sessions.read().await;
         live.iter()
             .filter_map(|(sid, s)| {
-                let keys = &state.authority.load().keys;
-                let current = match &s.identity {
-                    bus::native_session::PeerIdentity::MeshAdmitted { node, key, .. } => {
-                        keys.contains(node, key)
-                    }
-                    _ => false,
+                let authority = state.authority.load();
+                let context = bus::native_session::PeerContext {
+                    identity: s.identity.clone(),
+                    transport: s.transport.clone(),
+                    address: None,
                 };
-                (!current).then(|| (sid.clone(), s.clone(), "exact-key-revoked"))
+                mesh_trust::identity::link_refusal(&context, &authority.keys, &authority.tls_keys)
+                    .map(|reason| (sid.clone(), s.clone(), reason))
             })
             .collect()
     };
@@ -2198,6 +2641,29 @@ async fn ws_handler(
         .max_frame_size(bus::WS_MAX_FRAME_BYTES)
         .on_upgrade(move |socket| {
             handle_socket(socket, state, TransportIdentity::LegacyTcp { source_ip })
+        })
+}
+
+async fn tls_ws_handler(
+    ws: WebSocketUpgrade,
+    ConnectInfo(peer): ConnectInfo<crate::tls_ingress::TlsPeer>,
+    State(mut state): State<AppState>,
+) -> impl IntoResponse {
+    state.peer_context.address = Some(peer.address);
+    state.tls_peer = Some(peer.clone());
+    // TLS always requires both proofs; WG bind policy is not a trust input.
+    state.admission_mode = AdmissionMode::Enforce;
+    state.wg_bound = true;
+    ws.max_message_size(WS_MAX_MESSAGE_BYTES)
+        .max_frame_size(bus::WS_MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| {
+            handle_socket(
+                socket,
+                state,
+                TransportIdentity::LegacyTcp {
+                    source_ip: peer.address.ip(),
+                },
+            )
         })
 }
 
@@ -2302,18 +2768,26 @@ fn reverse_identity_answer(
         return None;
     };
     let (node, key) = state.peer_context.mesh_peer()?;
-    if !authority.keys.contains(node, key) {
+    let _ = key;
+    if mesh_trust::identity::link_refusal(&state.peer_context, &authority.keys, &authority.tls_keys)
+        .is_some()
+    {
         return None;
     }
     // The admitted peer owns the reverse challenge and verifies its epoch.
     // Keep verifier/mesh binding in the shared signer, accepting publish skew.
-    let wire = mesh::build_admit_response(
+    let wire = mesh::build_bound_admit_response(
         message,
         &state.node_name,
         &state.d2_seed,
         node,
         &a.mesh,
         a.epoch,
+        state
+            .tls_peer
+            .as_ref()
+            .map(|p| &p.binding)
+            .unwrap_or(&[0; 32]),
     )?;
     let mut response = bus::parse(&wire).ok()?;
     response.set("command", "noded.identity.response");
@@ -2345,8 +2819,22 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
             }
         }
         TransportIdentity::Mesh { admission, .. } => admission.identity.clone(),
+        TransportIdentity::MeshTls {
+            member,
+            d2_key,
+            epoch,
+            revision,
+            ..
+        } => bus::native_session::PeerIdentity::MeshAdmitted {
+            node: member.clone(),
+            key: *d2_key,
+            fingerprint: blake3::hash(d2_key).to_hex().to_string(),
+            epoch: *epoch,
+            revision: *revision,
+        },
         _ => bus::native_session::PeerIdentity::Unauthenticated,
     };
+    state.peer_context.transport = Some(transport.clone());
     if matches!(&transport, TransportIdentity::LocalUnix { .. }) {
         state.observe = state.observe.for_class(TrafficClass::NativeSession);
     }
@@ -2355,6 +2843,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         TransportIdentity::LegacyTcp { source_ip } | TransportIdentity::Mesh { source_ip, .. } => {
             *source_ip
         }
+        TransportIdentity::MeshTls { source, .. } => source.ip(),
         TransportIdentity::LocalUnix { .. } => std::net::Ipv4Addr::LOCALHOST.into(),
     };
     let (mut ws_sink, mut ws_stream) = socket.split();
@@ -2421,6 +2910,11 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
     // Dies with the connection; not federated.
     let anon_id = subscription::synth_anon_id();
     let broker_connection = next_broker_connection(state.broker_epoch);
+    state.manifest_channel = Some(broker_connection.clone());
+    let _manifest_budget = commands::ConnectionBudget {
+        budgets: state.manifest_budgets.clone(),
+        channel: broker_connection.clone(),
+    };
     let mut service_name: Option<String> = None;
 
     // SPEC 13 §9a (2-c-2b) — the per-session admission record, folded from each
@@ -2694,9 +3188,9 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
         }
 
         if let Some(p) = &state.principal {
-            let mut reg = state.registry.write().await;
+            let mut reg = state.registry.write().await.unchanged();
             let mut sessions = state.sessions.lock().await;
-            let Ok(now) = sessions.maintain_now(&mut reg) else {
+            let Ok(now) = reg.maintain_now(&mut sessions) else {
                 break;
             };
             let Some(principal) = sessions.principal(p.connection_id, now) else {
@@ -2739,11 +3233,54 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 None
             };
             if let Some(outcome) = outcome {
+                if state.tls_peer.is_some() && !matches!(&outcome, AdmitOutcome::Admit(_, _)) {
+                    break;
+                }
                 if let AdmitOutcome::Admit(_, identity) = &outcome {
                     state.peer_context.identity = identity.clone();
+                    if let Some(peer) = &state.tls_peer {
+                        let Some((node, d2_key)) = state.peer_context.mesh_peer() else {
+                            break;
+                        };
+                        if node != peer.member.member {
+                            break;
+                        }
+                        state.peer_context.transport = Some(TransportIdentity::MeshTls {
+                            member: peer.member.member.clone(),
+                            tls_key: peer.member.key,
+                            d2_key: *d2_key,
+                            epoch: peer.member.epoch,
+                            revision: peer.member.revision,
+                            source: peer.address,
+                        });
+                    } else {
+                        // The socket becomes a mesh transport only after its
+                        // own D2 challenge has authenticated this identity.
+                        let bus::native_session::PeerIdentity::MeshAdmitted { node, .. } = identity
+                        else {
+                            break;
+                        };
+                        state.peer_context.transport = Some(TransportIdentity::Mesh {
+                            source_ip,
+                            admission: bus::native_session::MeshAdmission {
+                                identity: identity.clone(),
+                                admitted_node: Some(node.clone()),
+                                response_seen: true,
+                                last_detail: None,
+                            },
+                        });
+                        #[cfg(test)]
+                        if state.assert_legacy_promotion {
+                            assert_eq!(
+                                authenticated_registration_peer(&state, &state.peer_context),
+                                Some(node.clone())
+                            );
+                        }
+                    }
                 } else {
                     state.peer_context.identity =
                         bus::native_session::PeerIdentity::Unauthenticated;
+                    state.peer_context.transport = Some(transport.clone());
                 }
                 state.session_admission.apply(outcome);
                 writer_admitted.store(state.peer_context.mesh_peer().is_some(), Ordering::Release);
@@ -2829,14 +3366,14 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 }
                 tracing::debug!(
                     id = %id,
-                    cmd = bus_msg.command_name().unwrap_or("?"),
-                    from = bus_msg.from_addr().unwrap_or("?"),
+                    command_len = bus_msg.command_name().map(str::len),
+                    from_len = bus_msg.from_addr().map(str::len),
                     "Dropping orphan response (no pending caller)"
                 );
             } else {
                 tracing::debug!(
-                    cmd = bus_msg.command_name().unwrap_or("?"),
-                    from = bus_msg.from_addr().unwrap_or("?"),
+                    command_len = bus_msg.command_name().map(str::len),
+                    from_len = bus_msg.from_addr().map(str::len),
                     "Dropping orphan response (no id)"
                 );
             }
@@ -3131,11 +3668,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                 if !refused {
                     let mesh_connection = bus_msg.get("broker_connection").map(str::to_owned);
                     let admitted_peer = {
-                        let registry = state.registry.read().await;
-                        let _fence = state
-                            .delivery_fence
-                            .read()
-                            .expect("delivery fence poisoned");
+                        let (_fence, registry) = fenced_registry_read(&state).await;
                         admitted_delivery_peer(&state, source_ip).filter(|peer| {
                             service_name
                                 .as_deref()
@@ -3167,7 +3700,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
                         &state,
                         &mut service_name,
                         &anon_id,
-                        source_ip,
+                        &state.peer_context,
                         &mut command_outcome,
                     )
                     .await;
@@ -3590,6 +4123,7 @@ async fn handle_socket(socket: WebSocket, mut state: AppState, transport: Transp
     }
 
     send_task.abort();
+    let _ = send_task.await;
 }
 
 /// SPEC 07 §3 — re-collect the noded props snapshot and let the change bus
@@ -3760,13 +4294,111 @@ fn stamp_mesh_connection(message: &mut BusMessage, peer: &str, connection: Optio
 /// Caller holds delivery_fence through enqueue and the registry read lock
 /// proving that the registered bridge still belongs to this connection.
 fn admitted_delivery_peer(state: &AppState, _source_ip: std::net::IpAddr) -> Option<String> {
-    let (node, key) = state.peer_context.mesh_peer()?;
-    state
-        .authority
-        .load()
-        .keys
-        .contains(node, key)
+    let (node, _) = state.peer_context.mesh_peer()?;
+    let authority = state.authority.load();
+    mesh_trust::identity::link_refusal(&state.peer_context, &authority.keys, &authority.tls_keys)
+        .is_none()
         .then(|| node.to_owned())
+}
+
+fn authenticated_registration_peer(
+    state: &AppState,
+    connection: &bus::native_session::PeerContext,
+) -> Option<String> {
+    let (node, key) = connection.mesh_peer()?;
+    let authenticated = match &connection.transport {
+        Some(TransportIdentity::Mesh { admission, .. }) => {
+            admission.response_seen
+                && admission.last_detail.is_none()
+                && admission.admitted_node.as_deref() == Some(node)
+                && admission.identity == connection.identity
+        }
+        Some(TransportIdentity::MeshTls { member, d2_key, .. }) => member == node && d2_key == key,
+        _ => false,
+    };
+    let authority = state.authority.load();
+    (authenticated
+        && mesh_trust::identity::link_refusal(connection, &authority.keys, &authority.tls_keys)
+            .is_none())
+    .then(|| node.to_owned())
+}
+
+fn reserved_name_refusal(mut response: BusMessage) -> BusMessage {
+    response.set("rc", "10");
+    response.set("error", "reserved_name");
+    response.body = r#"{"error":"reserved_name"}"#.into();
+    response
+}
+
+// Fence writers hold no async registry or session lock, so a fence reader
+// blocking while holding one cannot deadlock with a writer. Never await an
+// async lock while fenced. Registry writers retain their FIFO turn and only
+// TRY the fence while holding it, releasing the registry before waiting so
+// other registry users can progress during a reload.
+async fn fenced_registry_read(state: &AppState) -> FencedRegistryRead<'_> {
+    loop {
+        {
+            let fence = state
+                .delivery_fence
+                .read()
+                .expect("delivery fence poisoned");
+            if let Ok(registry) = state.registry.try_read() {
+                return (fence, registry);
+            }
+        }
+        drop(state.registry.read().await);
+    }
+}
+
+async fn fenced_registry_write(state: &AppState) -> FencedRegistryWrite<'_> {
+    loop {
+        // Retain our FIFO turn. Dropping the awaited guard and retrying
+        // try_write lets two queued writers hand the lock back and forth
+        // forever: each try_write loses to the other queued writer.
+        let registry = state.registry.write().await.unchanged();
+        if let Ok(fence) = state.delivery_fence.try_read() {
+            return (fence, registry);
+        }
+        // Release the registry before waiting so other registry users can
+        // progress while a reload holds the fence.
+        drop(registry);
+        drop(
+            state
+                .delivery_fence
+                .read()
+                .expect("delivery fence poisoned"),
+        );
+    }
+}
+
+async fn fenced_delivery_read<'a>(
+    state: &'a AppState,
+    service: &str,
+    protected: bool,
+) -> FencedDeliveryRead<'a> {
+    loop {
+        {
+            let fence = state
+                .delivery_fence
+                .read()
+                .expect("delivery fence poisoned");
+            if let Ok(registry) = state.registry.try_read() {
+                let needs_sessions = state.principal.is_some()
+                    || protected
+                    || registry
+                        .get(service)
+                        .is_some_and(|e| e.traffic_class.protected());
+                if !needs_sessions {
+                    return (fence, registry, None);
+                }
+                if let Ok(sessions) = state.sessions.try_lock() {
+                    return (fence, registry, Some(sessions));
+                }
+            }
+        }
+        drop(state.registry.read().await);
+        drop(state.sessions.lock().await);
+    }
 }
 
 fn observe_rejected_local_route(
@@ -3973,6 +4605,32 @@ async fn route_local(
     );
     let scoped_observe = state.observe.for_class(traffic_class);
     let observe = &scoped_observe;
+    // Sessions are broker-issued client identities and retain mesh forwarding.
+    // Only infrastructure identities are forbidden as forwarded callers.
+    if admitted_peer.is_some() && mesh_from.is_some_and(is_reserved_infrastructure_name) {
+        drop(reg);
+        let mut reply = reserved_name_refusal(
+            BusMessage::new()
+                .with_header("type", "response")
+                .with_header("from", "noded"),
+        );
+        if let Some(id) = msg.get("id") {
+            reply.set("id", id);
+        }
+        deliver_observed_response(
+            observe,
+            caller_tx,
+            &reply,
+            ObserveDirection::Local,
+            msg.get("id"),
+        );
+        return LocalRouteResult {
+            traffic_class,
+            target_tx: None,
+            forwarded_wire: None,
+            outcome: ObserveOutcome::Rejected,
+        };
+    }
     if let Some(target_tx) = reg.get(service).map(|e| e.tx.clone()) {
         // Pending registration may contend across a lease deadline. Hold no
         // registry/session guard until it completes, then revalidate the route.
@@ -3992,91 +4650,86 @@ async fn route_local(
                 state.principal.is_some(),
             )
             .await;
-        let reg = registry.read().await;
-        // An entry may become protected on the same channel while pending
-        // registration waits. Preserve old protection and include its new class.
-        let traffic_class = traffic_class.merge(
-            reg.get(service)
-                .map(|e| e.traffic_class)
-                .unwrap_or_default(),
-        );
+        let (traffic_class, attempt) = {
+            let (_fence, reg, mut sessions) =
+                fenced_delivery_read(state, service, traffic_class.protected()).await;
+            // An entry may become protected on the same channel while pending
+            // registration waits. Preserve old protection and include its new class.
+            let traffic_class = traffic_class.merge(
+                reg.get(service)
+                    .map(|e| e.traffic_class)
+                    .unwrap_or_default(),
+            );
+            let attempt = (|| {
+                if !reg
+                    .get(service)
+                    .is_some_and(|entry| entry.same_channel(&target_tx))
+                {
+                    return Err(bus::native_session::SessionError {
+                        error_code: bus::native_session::ErrorCode::Unavailable,
+                        message: "recipient changed before delivery".into(),
+                        details: Default::default(),
+                    });
+                }
+                let owns_registration = caller_service
+                    .and_then(|name| reg.get(name))
+                    .is_some_and(|entry| entry.same_channel(caller_tx));
+                let admitted_peer = admitted_delivery_peer(state, source_ip).filter(|peer| {
+                    owns_registration
+                        && (state.admission_mode != AdmissionMode::Enforce
+                            || caller_service == Some(format!("bridge-{peer}").as_str()))
+                });
+                if let Some(peer) = &admitted_peer {
+                    msg.set(crate::subscription::BROKER_PEER_HEADER, peer);
+                    if let Some(connection) =
+                        mesh_connection.filter(|id| valid_connection_stamp(id))
+                    {
+                        msg.set("broker_connection", &format!("{peer}/{connection}"));
+                    }
+                }
+                if owns_registration
+                    && let Some(origin_service) = mesh_from.filter(|name| valid_service_name(name))
+                    && admitted_peer.is_some()
+                {
+                    msg.set(crate::subscription::BROKER_SERVICE_HEADER, origin_service);
+                }
+                // Recompute immediately before serialisation/enqueue, after every
+                // awaited lock and the delivery fence. Revocation shares this lock.
+                if let Some(sessions) = sessions.as_mut() {
+                    sessions.validate_route(service)?;
+                }
+                let fresh_principal = match (&state.principal, sessions.as_mut()) {
+                    (Some(p), Some(sessions)) => sessions.delivery_now(p, &target_tx)?,
+                    _ => None,
+                };
+                let principal = fresh_principal.as_ref().filter(|_| {
+                    reg.get(service)
+                        .is_some_and(|e| e.traffic_class.protected())
+                });
+                stamp_principal(msg, principal).map_err(|_| bus::native_session::SessionError {
+                    error_code: bus::native_session::ErrorCode::Unavailable,
+                    message: "broker principal cannot be encoded".into(),
+                    details: Default::default(),
+                })?;
+                let wire = msg.to_wire();
+                // Mark before enqueue: a fast recipient may respond immediately.
+                // Failed enqueue may conservatively protect this connection too.
+                if traffic_class.protected() {
+                    reg.get(service)
+                        .expect("recipient remains locked")
+                        .protected_responses
+                        .store(true, Ordering::Release);
+                }
+                let delivery = target_tx.try_send(wire.clone());
+                Ok((wire, delivery))
+            })();
+            (traffic_class, attempt)
+        };
         let scoped_observe = state.observe.for_class(traffic_class);
         let observe = &scoped_observe;
-        let mut sessions = if state.principal.is_some() || traffic_class.protected() {
-            Some(state.sessions.lock().await)
-        } else {
-            None
-        };
-        let attempt = (|| {
-            let _fence = state
-                .delivery_fence
-                .read()
-                .expect("delivery fence poisoned");
-            if !reg
-                .get(service)
-                .is_some_and(|entry| entry.same_channel(&target_tx))
-            {
-                return Err(bus::native_session::SessionError {
-                    error_code: bus::native_session::ErrorCode::Unavailable,
-                    message: "recipient changed before delivery".into(),
-                    details: Default::default(),
-                });
-            }
-            let owns_registration = caller_service
-                .and_then(|name| reg.get(name))
-                .is_some_and(|entry| entry.same_channel(caller_tx));
-            let admitted_peer = admitted_delivery_peer(state, source_ip).filter(|peer| {
-                owns_registration
-                    && (state.admission_mode != AdmissionMode::Enforce
-                        || caller_service == Some(format!("bridge-{peer}").as_str()))
-            });
-            if let Some(peer) = &admitted_peer {
-                msg.set(crate::subscription::BROKER_PEER_HEADER, peer);
-                if let Some(connection) = mesh_connection.filter(|id| valid_connection_stamp(id)) {
-                    msg.set("broker_connection", &format!("{peer}/{connection}"));
-                }
-            }
-            if owns_registration
-                && let Some(origin_service) = mesh_from.filter(|name| valid_service_name(name))
-                && admitted_peer.is_some()
-            {
-                msg.set(crate::subscription::BROKER_SERVICE_HEADER, origin_service);
-            }
-            // Recompute immediately before serialisation/enqueue, after every
-            // awaited lock and the delivery fence. Revocation shares this lock.
-            if let Some(sessions) = sessions.as_mut() {
-                sessions.validate_route(service)?;
-            }
-            let fresh_principal = match (&state.principal, sessions.as_mut()) {
-                (Some(p), Some(sessions)) => sessions.delivery_now(p, &target_tx)?,
-                _ => None,
-            };
-            let principal = fresh_principal.as_ref().filter(|_| {
-                reg.get(service)
-                    .is_some_and(|e| e.traffic_class.protected())
-            });
-            stamp_principal(msg, principal).map_err(|_| bus::native_session::SessionError {
-                error_code: bus::native_session::ErrorCode::Unavailable,
-                message: "broker principal cannot be encoded".into(),
-                details: Default::default(),
-            })?;
-            let wire = msg.to_wire();
-            // Mark before enqueue: a fast recipient may respond immediately.
-            // Failed enqueue may conservatively protect this connection too.
-            if traffic_class.protected() {
-                reg.get(service)
-                    .expect("recipient remains locked")
-                    .protected_responses
-                    .store(true, Ordering::Release);
-            }
-            let delivery = target_tx.try_send(wire.clone());
-            Ok((wire, delivery))
-        })();
-        drop(sessions);
         let (wire, delivery) = match attempt {
             Ok(delivery) => delivery,
             Err(error) => {
-                drop(reg);
                 let caller_id = match broker_id {
                     Some(ref bid) => pending_responses.take(bid).await.map(|p| p.caller_id),
                     None => None,
@@ -4124,7 +4777,6 @@ async fn route_local(
                 // `msg`'s `id` is now the broker-local rewrite. If
                 // registration didn't insert anything (id-less message)
                 // there's nothing to take and no reply id to attach.
-                drop(reg);
                 let caller_id = match broker_id {
                     Some(ref bid) => pending_responses.take(bid).await.map(|p| p.caller_id),
                     None => None,
@@ -4164,16 +4816,16 @@ async fn route_local(
                 // alone would silently strip the new owner — reopening the
                 // SPEC 12 §15.5 impersonation window the registration gate
                 // is meant to close.
-                drop(reg);
-                let mut reg_w = registry.write().await;
-                if reg_w
-                    .get(service)
-                    .map(|cur| cur.same_channel(&target_tx))
-                    .unwrap_or(false)
                 {
-                    reg_w.remove(service);
+                    let (_fence, mut reg_w) = fenced_registry_write(state).await;
+                    if reg_w
+                        .get(service)
+                        .map(|cur| cur.same_channel(&target_tx))
+                        .unwrap_or(false)
+                    {
+                        reg_w.remove(service);
+                    }
                 }
-                drop(reg_w);
                 let caller_id = match broker_id {
                     Some(ref bid) => pending_responses.take(bid).await.map(|p| p.caller_id),
                     None => None,
@@ -4255,6 +4907,21 @@ async fn broadcast_tap(
     if taps.is_empty() {
         return;
     }
+    let sanitized = bus::parse(raw)
+        .ok()
+        .filter(|m| m.command_name() == Some("noded.register"))
+        .map(|mut m| {
+            if let Ok(mut body) = serde_json::from_str::<serde_json::Value>(&m.body) {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("broker_task_token");
+                }
+                m.body = body.to_string();
+            } else {
+                m.body.clear();
+            }
+            m.to_wire()
+        });
+    let raw = sanitized.as_deref().unwrap_or(raw);
     let mut disconnected = false;
     for tap_tx in taps.iter() {
         if let Some(ex) = exclude
@@ -4301,20 +4968,23 @@ fn noded_peers_body(
         .map(|p| {
             serde_json::json!({
                 "name": p.name(),
+                "mesh_addr": p.mesh_ip(),
                 "wg_ip": p.mesh_ip(),
                 "port": p.noded_port(),
                 "challenge_epoch": mesh::peer_challenge_epoch(p.name()),
+                "selected_endpoint": p.endpoint_info(),
             })
         })
         .collect();
     let self_addr = bind.parse::<std::net::SocketAddr>().ok();
-    let self_wg_ip = match self_addr {
+    let self_mesh_addr = match self_addr {
         Some(sa) => Some(sa.ip().to_string()),
         None => bind.rsplit_once(':').map(|(h, _)| h.to_string()),
     };
     let mut body = serde_json::json!({
         "node": node_name,
-        "wg_ip": self_wg_ip,
+        "mesh_addr": self_mesh_addr,
+        "wg_ip": self_mesh_addr,
         "port": listener_port,
         "peers": peers,
         "source": authority.routes.source_label(),
@@ -4336,7 +5006,7 @@ async fn handle_noded_command(
     state: &AppState,
     service_name: &mut Option<String>,
     anon_id: &str,
-    source_ip: std::net::IpAddr,
+    connection: &bus::native_session::PeerContext,
     observed_outcome: &mut ObserveOutcome,
 ) {
     struct OutcomeGuard<'a> {
@@ -4425,10 +5095,36 @@ async fn handle_noded_command(
             // and registry mutation on every ingress, even without Unix.
             // The broker's own identity is reserved the same way: consumers
             // trust `from: noded` as the broker, so no client may hold it.
-            if reserved_session_name(&from) || reserved_broker_name(&from) {
-                let mut resp = respond("10");
-                resp.set("error", "reserved_name");
-                resp.body = r#"{"error":"reserved_name"}"#.into();
+            let body: serde_json::Value = serde_json::from_str(&msg.body).unwrap_or_default();
+            let token = &body["broker_task_token"];
+            let origin = if (from == "log" || from.starts_with("log-observe-"))
+                && state
+                    .task_identities
+                    .logger
+                    .as_ref()
+                    .is_some_and(|t| t.matches(token))
+            {
+                Origin::Logger
+            } else if from == "mon"
+                && state
+                    .task_identities
+                    .monitor
+                    .as_ref()
+                    .is_some_and(|t| t.matches(token))
+            {
+                Origin::Monitor
+            } else if from.starts_with("bridge-")
+                && authenticated_registration_peer(state, connection)
+                    .is_some_and(|peer| from == format!("bridge-{peer}"))
+            {
+                Origin::Bridge
+            } else {
+                Origin::Client
+            };
+            if is_reserved_service_name(&from)
+                && !matches!(origin, Origin::Logger | Origin::Monitor | Origin::Bridge)
+            {
+                let resp = reserved_name_refusal(respond("10"));
                 let _ = tx.try_send(resp.to_wire());
                 return;
             }
@@ -4439,12 +5135,20 @@ async fn handle_noded_command(
             let prov: bus::RegisterProvenance = if msg.body.trim().is_empty() {
                 bus::RegisterProvenance::default()
             } else {
-                serde_json::from_str(&msg.body).unwrap_or_else(|e| {
+                let mut provenance = body;
+                if let Some(fields) = provenance.as_object_mut() {
+                    fields.remove("broker_task_token");
+                }
+                serde_json::from_value(provenance).inspect(|_provenance: &bus::RegisterProvenance| {
+                    // Test-only trace after stripping and validating provenance;
+                    // production transport logging remains metadata-only.
+                    #[cfg(test)]
+                    tracing::trace!(registration_body = %serde_json::to_string(_provenance).expect("provenance serializes"), "sanitized registration body");
+                }).unwrap_or_else(|_| {
                     // A new citizen sent a non-empty but malformed body —
                     // register anyway (name-only) but don't lose it silently.
                     tracing::warn!(
                         service = %from,
-                        error = %e,
                         "noded.register: malformed provenance body, registering without it"
                     );
                     bus::RegisterProvenance::default()
@@ -4486,7 +5190,13 @@ async fn handle_noded_command(
                 .as_ref()
                 .is_some_and(|old_name| old_name != &from);
             {
-                let mut reg = state.registry.write().await;
+                let (_fence, mut reg) = fenced_registry_write(state).await;
+                if origin == Origin::Bridge
+                    && authenticated_registration_peer(state, connection).is_none()
+                {
+                    let _ = tx.try_send(reserved_name_refusal(respond("10")).to_wire());
+                    return;
+                }
                 // Reject if some OTHER connection holds the target name.
                 // The same-name-same-connection refresh case is a no-op
                 // (same_channel == true) and permitted; we fall through
@@ -4538,6 +5248,8 @@ async fn handle_noded_command(
                 reg.insert(
                     from.clone(),
                     ServiceEntry {
+                        origin,
+                        commands: Default::default(),
                         protected_responses: state.protected_responses.clone(),
                         traffic_class: if state.principal.is_some() {
                             TrafficClass::NativeSession
@@ -4555,6 +5267,11 @@ async fn handle_noded_command(
                 state.observe.remove_owner(tx);
             }
             *service_name = Some(from.clone());
+            if history_projection::unlisted_identity(&from, origin, &state.registry.allowlist) {
+                tracing::warn!(
+                    "Registered identity is outside history_allowlist; history uses an opaque handle"
+                );
+            }
             tracing::info!("Service '{}' registered", from);
 
             let mut resp = respond("0");
@@ -4562,6 +5279,40 @@ async fn handle_noded_command(
             let _ = tx.try_send(resp.to_wire());
 
             emit_props_change(state, &format!("register:{from}")).await;
+        }
+
+        "noded.commands.set" => {
+            debug_assert!(state.manifest_channel.is_some());
+            let decoded = commands::decode(&msg.body);
+            let mut registry = state.registry.write().await;
+            let entry = service_name
+                .as_deref()
+                .and_then(|name| registry.get_mut(name))
+                .filter(|entry| entry.same_channel(tx));
+            let rc = match (entry, state.manifest_channel.as_deref()) {
+                // Decode outside the lock, but report ownership then budget then decode errors.
+                (Some(entry), Some(channel)) => {
+                    if state
+                        .manifest_budgets
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .admit(channel)
+                    {
+                        entry.commands.replace_decoded(decoded)
+                    } else {
+                        entry.commands.names.clear();
+                        "25"
+                    }
+                }
+                (Some(entry), None) => {
+                    entry.commands.names.clear();
+                    "26"
+                }
+                (None, _) => "26",
+            };
+            let mut response = respond(rc);
+            response.set("command", "noded.commands.set");
+            let _ = tx.try_send(response.to_wire());
         }
 
         "noded.deregister" => {
@@ -4644,9 +5395,9 @@ async fn handle_noded_command(
             // client tolerates an old broker during the client-first
             // rollout (§9).
             let services: Vec<serde_json::Value> = {
-                let mut reg = state.registry.write().await;
+                let mut reg = state.registry.write().await.unchanged();
                 let mut sessions = state.sessions.lock().await;
-                let now = match sessions.maintain_now(&mut reg) {
+                let now = match reg.maintain_now(&mut sessions) {
                     Ok(now) => now,
                     Err(error) => {
                         let reply = session_delivery_error(
@@ -4711,13 +5462,47 @@ async fn handle_noded_command(
             meta.insert("pending_responses".into(), pending.into());
             meta.insert("pending_responder_closed".into(), responder_closed.into());
             meta.insert("refusal_totals".into(), refusal_totals());
-            let info = bus::NodeInfo {
+            meta.insert("tls_inbound".into(), state.tls_refusals.snapshot());
+            meta.insert("tls_dial".into(), mesh::tls::DIAL_REFUSALS.snapshot());
+            meta.insert("peers".into(), serde_json::Value::Array(state.authority.load().routes.peers().map(|peer| serde_json::json!({ "name": peer.name(), "selected_endpoint": peer.endpoint_info() })).collect()));
+            meta.insert(
+                "tls_sessions_per_member".into(),
+                serde_json::json!(
+                    state
+                        .tls
+                        .as_ref()
+                        .map(|tls| tls.sessions.snapshot())
+                        .unwrap_or_default()
+                ),
+            );
+            meta.insert(
+                "reload_to_drop_ms".into(),
+                serde_json::json!(
+                    *state
+                        .reload_to_drop_ms
+                        .lock()
+                        .expect("reload metric poisoned")
+                ),
+            );
+            // Combined refusal and timeout attempts, including dial connect timeouts.
+            meta.insert(
+                "tls_refusals".into(),
+                serde_json::json!(state.tls_refusals.total() + mesh::tls::DIAL_REFUSALS.total()),
+            );
+            meta.insert(
+                "tls_refusal_overflow".into(),
+                serde_json::json!(
+                    state.tls_refusals.overflow_total() + mesh::tls::DIAL_REFUSALS.overflow_total()
+                ),
+            );
+            let mut info = bus::NodeInfo {
+                wg_ip: None,
                 node: state.node_name.clone(),
                 // `bind` is `<host>:<port>`; the host is the WG IP. Parse
                 // as SocketAddr so IPv6 (`[fd00::1]:p`) yields `fd00::1`,
                 // not `[fd00::1]`; fall back to rsplit for any non-addr
                 // bind string.
-                wg_ip: state
+                mesh_addr: state
                     .bind
                     .parse::<std::net::SocketAddr>()
                     .map(|sa| sa.ip().to_string())
@@ -4730,6 +5515,7 @@ async fn handle_noded_command(
                 schema_version: bus::SCHEMA_VERSION,
                 meta,
             };
+            info.wg_ip = info.mesh_addr.clone();
             let body = serde_json::to_string(&info).unwrap_or_else(|_| "{}".to_string());
 
             let mut resp = respond("0");
@@ -4797,8 +5583,33 @@ async fn handle_noded_command(
             let _ = tx.try_send(resp.to_wire());
         }
 
+        "noded.history.identities" => {
+            let allowed = identity_map_readable(connection);
+            let mut resp = respond(if allowed { "0" } else { "10" });
+            resp.set("command", "noded.history.identities");
+            if allowed {
+                resp.body = serde_json::to_string(&state.registry.identity_map())
+                    .expect("identity map serializes");
+            }
+            let _ = tx.try_send(resp.to_wire());
+        }
+
         "noded.observe.start" => {
-            if let Err(error) = state.observe.start(tx, msg_id, &msg.body) {
+            // No wire field grants history status. The token-verified origin
+            // and channel ownership are both broker-stored registration facts.
+            let registry = state.registry.read().await;
+            let history = state.observe.has_projector()
+                && service_name
+                    .as_deref()
+                    .and_then(|name| registry.get(name))
+                    .is_some_and(|entry| entry.origin == Origin::Logger && entry.same_channel(tx));
+            drop(registry);
+            let result = if history {
+                state.observe.start_history(tx, msg_id, &msg.body)
+            } else {
+                state.observe.start(tx, msg_id, &msg.body)
+            };
+            if let Err(error) = result {
                 outcome
                     .rejected
                     .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -4852,7 +5663,7 @@ async fn handle_noded_command(
                 let _ = tx.try_send(resp.to_wire());
                 return;
             }
-            tracing::info!(source_ip = %source_ip, "Tap subscriber added");
+            tracing::info!(peer = ?connection.address, "Tap subscriber added");
 
             let mut resp = respond("0");
             resp.set("command", "noded.tap");
@@ -5423,6 +6234,43 @@ fn reserved_broker_name(name: &str) -> bool {
     name == "noded" || name.starts_with("noded-")
 }
 
+fn reserved_task_name(name: &str) -> bool {
+    name == "log"
+        || name == "mon"
+        || name.starts_with("log-observe-")
+        || name.starts_with("anon-")
+        || name.starts_with("bridge-")
+}
+
+pub(crate) fn is_reserved_service_name(name: &str) -> bool {
+    reserved_broker_name(name)
+        || reserved_task_name(name)
+        || reserved_session_name(name)
+        || reserved_history_handle(name)
+}
+
+fn identity_map_readable(connection: &bus::native_session::PeerContext) -> bool {
+    // PeerContext.transport is the broker-owned listener snapshot: require
+    // Some(LocalUnix), not a missing snapshot or any mesh/TCP/TLS transport.
+    matches!(
+        connection.transport,
+        Some(TransportIdentity::LocalUnix { .. })
+    ) && matches!(connection.identity,
+            bus::native_session::PeerIdentity::UnixPeer { uid, .. }
+                if uid == 0 || uid == unsafe { libc::geteuid() })
+}
+
+fn reserved_history_handle(name: &str) -> bool {
+    name == "svc-overflow"
+        || name
+            .strip_prefix("svc-")
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_reserved_infrastructure_name(name: &str) -> bool {
+    reserved_broker_name(name) || reserved_task_name(name) || reserved_history_handle(name)
+}
+
 fn valid_service_name(name: &str) -> bool {
     (2..=31).contains(&name.len())
         && name
@@ -5483,8 +6331,28 @@ fn escape_json_string(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Broker regression tests, including bounded diagnostic emission.
+    #[tokio::test]
+    async fn reload_observation_bounds_receivers_that_never_drop() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<String>(1);
+        let (settled_tx, settled_rx) = tokio::sync::mpsc::channel::<String>(1);
+        drop(settled_rx);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            super::observe_reload_teardown(vec![tx.clone(), tx, settled_tx], vec![], deadline),
+        )
+        .await
+        .expect("teardown observation wedged");
+        assert_eq!(result, (2, 0));
+        drop(rx);
+        // A later observation can proceed after the first one expires.
+        assert_eq!(
+            super::observe_reload_teardown(vec![], vec![], deadline).await,
+            (0, 0)
+        );
+    }
     // A thread-local subscriber cannot isolate process-wide callsite interest.
     fn log_capture_subprocess(test: &str) -> bool {
         let test = format!("{}::{test}", module_path!().split_once("::").unwrap().1);
@@ -5524,7 +6392,7 @@ mod tests {
             mesh::build_admit_response(
                 &challenge,
                 "local",
-                &Some([9; 32]),
+                &Some(mesh::seed::D2Seed::new([9; 32])),
                 "info-peer",
                 "example.test",
                 1
@@ -5538,8 +6406,8 @@ mod tests {
             &tx,
             &state,
             &mut None,
-            "anon-test",
-            "192.0.2.1".parse().unwrap(),
+            "probe-test",
+            &state.peer_context,
             &mut crate::observe::Outcome::BrokerHandled,
         )
         .await;
@@ -5633,6 +6501,13 @@ mod tests {
 
     include!("frame_policy_tests.rs");
     include!("identity_tests.rs");
+    include!("tls_tests.rs");
+    mod manifest_tests {
+        include!("manifest_tests.rs");
+    }
+    mod projection_tests {
+        include!("projection_tests.rs");
+    }
     use std::collections::HashMap;
     use std::net::{Ipv4Addr, TcpListener};
     use std::sync::Arc;
@@ -5751,8 +6626,33 @@ mod tests {
         use crate::routing::RoutingAuthority;
         use mesh::PeerConfig;
 
+        // Epoch diagnostics are process-wide. Own this peer key and seed it
+        // through the real admission path before taking the peers snapshot.
+        const PEER: &str = "peers-report-epoch-fixture";
+        let mut challenge = bus::wire::BusMessage::new().with_header("id", "peers-report");
+        challenge.body = serde_json::json!({
+            "verifying_broker_node": PEER,
+            "mesh_fqdn": "example.internal",
+            "inventory_epoch": 7,
+            "session_id": "AQEBAQEBAQEBAQEBAQEBAQ==",
+            "server_nonce": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+        })
+        .to_string();
+        assert!(
+            mesh::build_admit_response(
+                &challenge,
+                "alpha",
+                &Some(mesh::seed::D2Seed::new([9; 32])),
+                PEER,
+                "example.internal",
+                7,
+            )
+            .is_some()
+        );
+
         let etc_roster = vec![PeerConfig {
-            name: "beta".into(),
+            transport: None,
+            name: PEER.into(),
             mesh_ip: "192.0.2.99".parse().unwrap(),
             noded_port: 4300,
         }];
@@ -5770,11 +6670,13 @@ mod tests {
                     name: "alpha".into(),
                     mesh_ip: "192.0.2.5".parse().unwrap(),
                     noded_port: 4200,
+                    endpoints: None,
                 },
                 RoutingMember::ActiveBus {
-                    name: "beta".into(),
+                    name: PEER.into(),
                     mesh_ip: "192.0.2.6".parse().unwrap(),
                     noded_port: 4300,
+                    endpoints: None,
                 },
             ],
             members_full: std::collections::BTreeMap::new(),
@@ -5785,15 +6687,14 @@ mod tests {
         let body = noded_peers_body("alpha", "192.0.2.5:0", 4200, &verified);
         // Existing fields and per-peer shape remain byte-semantically compatible.
         assert_eq!(body["node"], "alpha");
-        assert_eq!(body["wg_ip"], "192.0.2.5");
+        assert_eq!(body["mesh_addr"], "192.0.2.5");
+        assert_eq!(body["wg_ip"], body["mesh_addr"]);
         assert_eq!(body["port"], 4200);
-        assert_eq!(body["peers"][0]["name"], "beta");
-        assert_eq!(body["peers"][0]["wg_ip"], "192.0.2.6");
+        assert_eq!(body["peers"][0]["name"], PEER);
+        assert_eq!(body["peers"][0]["mesh_addr"], "192.0.2.6");
+        assert_eq!(body["peers"][0]["wg_ip"], body["peers"][0]["mesh_addr"]);
         assert_eq!(body["peers"][0]["port"], 4300);
-        assert_eq!(
-            body["peers"][0]["challenge_epoch"],
-            serde_json::json!(mesh::peer_challenge_epoch("beta"))
-        );
+        assert_eq!(body["peers"][0]["challenge_epoch"], serde_json::json!(7));
         assert_eq!(body["source"], "signed-inventory");
         assert_eq!(body["authority"]["epoch"], 7);
         assert_eq!(body["authority"]["hash"], "authority-hash");
@@ -5812,9 +6713,10 @@ mod tests {
                 verify_keys: vec![],
                 members: vec![],
                 routing_view: vec![RoutingMember::ActiveBus {
-                    name: "beta".into(),
+                    name: PEER.into(),
                     mesh_ip: "192.0.2.6".parse().unwrap(),
                     noded_port: 4300,
+                    endpoints: None,
                 }],
                 members_full: std::collections::BTreeMap::new(),
             }),
@@ -5838,8 +6740,10 @@ mod tests {
         );
         let fallback = noded_peers_body("alpha", "192.0.2.5:0", 4200, &unverified);
         assert_eq!(fallback["source"], "etc-roster-fallback");
-        assert_eq!(fallback["peers"][0]["wg_ip"], "192.0.2.99");
+        assert_eq!(fallback["peers"][0]["mesh_addr"], "192.0.2.99");
         assert_eq!(fallback["peers"][0]["port"], 4300);
+        assert_eq!(fallback["peers"][0]["name"], PEER);
+        assert_eq!(fallback["peers"][0]["challenge_epoch"], 7);
         assert!(fallback.get("authority").is_none());
     }
 
@@ -5929,10 +6833,10 @@ mod tests {
     /// SPEC 13 §9a B1 self-check (2-c-1a): a `0.0.0.0`/`::`/unparseable bind is
     /// not WG-bound (fails closed); a specific mesh IP is.
     #[test]
-    fn bind_is_wg_requires_own_wg_ip() {
+    fn bind_is_wg_requires_own_mesh_addr() {
         use super::bind_is_wg;
         let wg = "192.0.2.5";
-        assert!(bind_is_wg("192.0.2.5:4200", wg), "bound to own wg_ip");
+        assert!(bind_is_wg("192.0.2.5:4200", wg), "bound to own mesh_addr");
         assert!(!bind_is_wg("0.0.0.0:4200", wg), "0.0.0.0 exposes off-mesh");
         assert!(!bind_is_wg("[::]:4200", wg), ":: exposes off-mesh");
         assert!(
@@ -5946,7 +6850,7 @@ mod tests {
         assert!(!bind_is_wg("not-an-addr", wg), "unparseable fails closed");
         assert!(
             !bind_is_wg("192.0.2.5:4200", "bad-ip"),
-            "bad wg_ip fails closed"
+            "bad mesh_addr fails closed"
         );
     }
 
@@ -5961,7 +6865,10 @@ mod tests {
         let dir = std::env::temp_dir();
         let good = dir.join("mixos_test_d2_good.seed");
         std::fs::write(&good, b64.encode([7u8; 32])).unwrap();
-        assert_eq!(load_d2_seed(&good), Some([7u8; 32]));
+        assert_eq!(
+            load_d2_seed(&good),
+            Some(mesh::seed::D2Seed::new([7u8; 32]))
+        );
         std::fs::remove_file(&good).ok();
         let short = dir.join("mixos_test_d2_short.seed");
         std::fs::write(&short, b64.encode([7u8; 16])).unwrap();
@@ -5997,18 +6904,128 @@ mod tests {
         }
         // Readable + valid base64-32 → Loaded.
         assert_eq!(
-            classify_seed_read(Ok(b64.encode([7u8; 32]))),
-            SeedRead::Loaded([7u8; 32])
+            classify_seed_read(Ok(Some(zeroize::Zeroizing::new(
+                b64.encode([7u8; 32]).into_bytes()
+            )))),
+            SeedRead::Loaded(mesh::seed::D2Seed::new([7u8; 32]))
         );
         // Readable but wrong length / not base64 → Malformed (LOUD).
         assert_eq!(
-            classify_seed_read(Ok(b64.encode([7u8; 16]))),
+            classify_seed_read(Ok(Some(zeroize::Zeroizing::new(
+                b64.encode([7u8; 16]).into_bytes()
+            )))),
             SeedRead::Malformed
         );
         assert_eq!(
-            classify_seed_read(Ok("!!! not base64 !!!".into())),
+            classify_seed_read(Ok(Some(zeroize::Zeroizing::new(
+                b"!!! not base64 !!!".to_vec()
+            )))),
             SeedRead::Malformed
         );
+    }
+
+    #[test]
+    fn d2_seed_debug_and_malformed_buffers() {
+        let read = super::SeedRead::Loaded(mesh::seed::D2Seed::new([173; 32]));
+        let debug = format!("{read:?}");
+        assert_eq!(debug, "Loaded(<redacted>)");
+        assert!(!debug.contains("173"));
+        assert_eq!(format!("{:?}", super::SeedRead::Absent), "Absent");
+        assert_eq!(format!("{:?}", super::SeedRead::Malformed), "Malformed");
+        assert_eq!(
+            format!(
+                "{:?}",
+                super::SeedRead::Unreadable("PermissionDenied".into())
+            ),
+            "Unreadable(\"PermissionDenied\")"
+        );
+        for source in [
+            vec![0xff; 44],
+            b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA!".to_vec(),
+        ] {
+            assert_eq!(
+                super::classify_seed_read(Ok(Some(zeroize::Zeroizing::new(source)))),
+                super::SeedRead::Malformed
+            );
+        }
+    }
+
+    #[test]
+    fn d2_seed_oversize_file_is_malformed_not_a_valid_prefix() {
+        use base64::Engine as _;
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("d2-size-{}", rand::random::<u64>()));
+        let mut source = base64::engine::general_purpose::STANDARD
+            .encode([173; 32])
+            .into_bytes();
+        source.resize(128, b' ');
+        std::fs::write(&path, &source).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(super::load_d2_seed(&path).is_some());
+        source.resize(4096, b' ');
+        std::fs::write(&path, &source).unwrap();
+        assert!(super::read_d2_seed(&path).unwrap().is_none());
+        assert_eq!(
+            super::classify_seed_read(super::read_d2_seed(&path)),
+            super::SeedRead::Malformed
+        );
+        assert!(super::load_d2_seed(&path).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn d2_seed_file_policy_warns_once_and_never_follows_or_blocks() {
+        use base64::Engine as _;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let directory = std::env::temp_dir().join(format!("d2-policy-{}", rand::random::<u64>()));
+        std::fs::create_dir(&directory).unwrap();
+        let target = directory.join("seed");
+        let b64 = base64::engine::general_purpose::STANDARD;
+        std::fs::write(&target, b64.encode([173; 32])).unwrap();
+        // This fixture is owned by the euid, so group read warns even when
+        // the tests run as root. Root-owned 0640 is for a different euid.
+        for mode in [0o600, 0o640, 0o660, 0o644] {
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+            let mut findings = Vec::new();
+            assert_eq!(
+                super::classify_seed_read(super::read_d2_seed_with(
+                    &target,
+                    |path, mode, owner| findings.push((path.to_path_buf(), mode, owner)),
+                )),
+                super::SeedRead::Loaded(mesh::seed::D2Seed::new([173; 32]))
+            );
+            if mode == 0o600 {
+                assert!(findings.is_empty(), "{findings:?}");
+            } else {
+                // SAFETY: geteuid has no preconditions.
+                let owner = unsafe { libc::geteuid() };
+                assert_eq!(findings, vec![(target.clone(), mode, owner)]);
+            }
+        }
+        let link = directory.join("link");
+        symlink(&target, &link).unwrap();
+        assert!(matches!(
+            super::classify_seed_read(super::read_d2_seed_with(&link, |_, _, _| {
+                panic!("symlink must be refused before checking permissions")
+            })),
+            super::SeedRead::Unreadable(_)
+        ));
+        let fifo = directory.join("fifo");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: name is a live NUL-terminated path, and mode is valid.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(super::classify_seed_read(super::read_d2_seed_with(
+                &fifo,
+                |_, _, _| panic!("FIFO must be refused before checking permissions"),
+            )));
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap(),
+            super::SeedRead::Unreadable("seed is not a regular file".into())
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     /// SPEC 13 §9a (2-c-1a): observe never refuses; enforce degrades to
@@ -6269,7 +7286,21 @@ mod tests {
             name: name.into(),
             mesh_ip,
             noded_port,
+            endpoints: None,
         }
+    }
+
+    // Revoke the fixture peer without discarding R1's accepted key history.
+    fn revoked_delivery_posture(state: &AppState) -> crate::authority::Posture {
+        let mut posture = state.authority.load().posture.clone();
+        if let crate::authority::Posture::Verified(a) = &mut posture {
+            a.epoch += 1;
+            a.routing_view.clear();
+            for member in a.members_full.values_mut() {
+                member["status"] = serde_json::json!("tombstoned");
+            }
+        }
+        posture
     }
 
     async fn reload_test_state(
@@ -6301,15 +7332,25 @@ mod tests {
         let broker = Arc::new(SubscriptionBroker::new());
         let started = Instant::now();
         AppState {
+            assert_legacy_promotion: false,
+            task_identities: Default::default(),
+            tls: None,
+            tls_peer: None,
+            tls_refusals: Default::default(),
+            reload_to_drop_ms: Default::default(),
             d2_seed: None,
             peer_context: Default::default(),
+            manifest_channel: Some(super::next_broker_connection(super::HexBytes([1; 16]))),
             session_admission: SessionAdmission::default(),
             sessions: Default::default(),
             protected_responses: Default::default(),
             broker_epoch: super::HexBytes([1; 16]),
             principal: None,
             native_session_endpoint: None,
-            registry: Arc::new(RwLock::new(HashMap::new())),
+            registry: Arc::new(super::history_projection::HistoryRegistry::new(
+                HashMap::new(),
+                super::commands::allowlist(None).unwrap(),
+            )),
             pending_responses: Arc::new(PendingResponseTable::new()),
             tap_subscribers: Arc::new(RwLock::new(Vec::new())),
             observe: ObserveManager::new(),
@@ -6326,13 +7367,14 @@ mod tests {
             authority: Arc::new(ArcSwap::from_pointee(authority_value)),
             delivery_fence: Arc::new(std::sync::RwLock::new(())),
             etc_roster: Arc::new(etc_roster),
-            wg_ip: "127.0.0.1".into(),
+            mesh_addr: "127.0.0.1".into(),
             listener_port,
             listener_endpoint_diverged: Arc::new(AtomicBool::new(false)),
             admission_mode: AdmissionMode::Off,
             frame_policy: config::node::AdmissionMode::Observe,
             wg_bound: true,
             challenge_table: Arc::new(crate::admission::ChallengeTable::new()),
+            manifest_budgets: Default::default(),
             live_sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
@@ -6365,7 +7407,7 @@ mod tests {
                 &state,
                 &mut service,
                 "anon",
-                ip,
+                &state.peer_context,
                 &mut outcome,
             )
             .await;
@@ -6441,6 +7483,7 @@ mod tests {
         });
         let self_ip: std::net::IpAddr = "127.0.0.1".parse().unwrap();
         let beta = PeerConfig {
+            transport: None,
             name: "beta".into(),
             mesh_ip: endpoint.ip(),
             noded_port: endpoint.port(),
@@ -6629,12 +7672,13 @@ mod tests {
         let bound = listener.local_addr().unwrap();
         let other = if bound.port() == 1 { 2 } else { 1 };
         let config = |listen: String| super::RunConfig {
+            network: None,
             session_probe: None,
             unix_socket: None,
             pending_grants_per_parent: 32,
             listen,
             node: "test-node".into(),
-            wg_ip: "127.0.0.1".into(),
+            mesh_addr: "127.0.0.1".into(),
             mesh_config_path: None,
             spec_dir: None,
             admission_mode: config::node::AdmissionMode::Off,
@@ -6678,12 +7722,13 @@ mod tests {
         tokio::spawn(async move {
             let _ = super::run_on(
                 super::RunConfig {
+                    network: None,
                     session_probe: None,
                     unix_socket: None,
                     pending_grants_per_parent: 32,
                     listen: listen_for_run,
                     node: "test-node".into(),
-                    wg_ip: "127.0.0.1".into(),
+                    mesh_addr: "127.0.0.1".into(),
                     mesh_config_path: None,
                     spec_dir: None,
                     admission_mode: config::node::AdmissionMode::Off,
@@ -6767,12 +7812,13 @@ mod tests {
         tokio::spawn(async move {
             let _ = super::run_on(
                 super::RunConfig {
+                    network: None,
                     session_probe: None,
                     unix_socket: None,
                     pending_grants_per_parent: 32,
                     listen: listen_for_run,
                     node: "test-node".into(),
-                    wg_ip: "127.0.0.1".into(),
+                    mesh_addr: "127.0.0.1".into(),
                     mesh_config_path: None,
                     spec_dir: None,
                     admission_mode: config::node::AdmissionMode::Observe,
@@ -6918,25 +7964,33 @@ mod tests {
 
     /// Spawn the broker on a free loopback port and return the ws URL.
     async fn spawn_broker() -> Option<String> {
+        spawn_task_broker(Default::default()).await
+    }
+
+    pub(crate) async fn spawn_task_broker(
+        tasks: super::task_identity::TaskIdentities,
+    ) -> Option<String> {
         let (listener, listen) = pick_listener()?;
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let listen_for_run = listen.clone();
         tokio::spawn(async move {
-            let _ = super::run_on(
+            let _ = super::serve(
                 super::RunConfig {
+                    network: None,
                     session_probe: None,
                     unix_socket: None,
                     pending_grants_per_parent: 32,
                     listen: listen_for_run,
                     node: "test-node".into(),
-                    wg_ip: "127.0.0.1".into(),
+                    mesh_addr: "127.0.0.1".into(),
                     mesh_config_path: None,
                     spec_dir: None,
                     admission_mode: config::node::AdmissionMode::Off,
                     frame_policy: config::node::AdmissionMode::Observe,
                 },
-                listener,
+                Some(listener),
                 ready_tx,
+                tasks,
             )
             .await;
         });
@@ -6947,7 +8001,6 @@ mod tests {
     #[tokio::test]
     async fn tap_and_observe_accept_anonymous_mesh_connections() {
         let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
-        let source = "192.0.2.99".parse().unwrap();
         for command in ["noded.tap", "noded.observe.start"] {
             let request = BusMessage::new()
                 .with_header("command", command)
@@ -6961,8 +8014,8 @@ mod tests {
                 &tx,
                 &state,
                 &mut service,
-                "anon-remote",
-                source,
+                "remote-probe",
+                &state.peer_context,
                 &mut outcome,
             )
             .await;
@@ -7016,10 +8069,10 @@ mod tests {
             .expect("every caller may observe");
         assert!(started["subscription_id"].is_string());
 
-        let tower = bus::native_client::NodedClient::connect("tower-bevy-7", &url)
+        let logger = bus::native_client::NodedClient::connect("tower-bevy-7", &url)
             .await
             .expect("tower register");
-        let started = tower
+        let started = logger
             .call(
                 "noded",
                 "noded.observe.start",
@@ -7035,7 +8088,7 @@ mod tests {
             .as_str()
             .expect("subscription id")
             .to_string();
-        let mut incoming = tower.incoming_async().await.expect("observer incoming");
+        let mut incoming = logger.incoming_async().await.expect("observer incoming");
 
         let sender = bus::native_client::NodedClient::connect("sender", &url)
             .await
@@ -7062,7 +8115,7 @@ mod tests {
         assert_eq!(body["command"], "noded.list");
         assert_eq!(body["outcome"], "broker_handled");
 
-        let stopped = tower
+        let stopped = logger
             .call(
                 "noded",
                 "noded.observe.stop",
@@ -7074,8 +8127,91 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn observe_covers_rejected_broker_response_and_route_outcomes_truthfully() {
+    async fn unknown_noded_verb_returns_rc_and_keeps_registered_connection() {
         let Some(url) = spawn_broker().await else {
+            panic!("broker did not start");
+        };
+        let (mut sink, mut stream) = raw_connect(&url).await;
+        raw_register(&mut sink, &mut stream, "example").await;
+        for (id, command, rc) in [
+            ("unknown-1", "noded.no_such_command", "10"),
+            ("ping-1", "noded.ping", "0"),
+            ("unknown-2", "noded.future_verb", "10"),
+            ("ping-2", "noded.ping", "0"),
+        ] {
+            let request = BusMessage::new()
+                .with_header("command", command)
+                .with_header("from", "example")
+                .with_header("to", "noded")
+                .with_header("type", "request")
+                .with_header("id", id);
+            assert_eq!(
+                raw_call(&mut sink, &mut stream, request, id)
+                    .await
+                    .get("rc"),
+                Some(rc)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn manifests_follow_honoured_registration_lifetime() {
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        for (identity, honoured) in [("maild", true), ("example", false)] {
+            let (tx, mut rx) = mpsc::channel(32);
+            let mut service = None;
+            for (command, body, expected_rc) in [
+                ("noded.register", "", "0"),
+                ("noded.commands.set", r#"["example.read"]"#, "0"),
+                ("noded.commands.set", r#"["example.write"]"#, "0"),
+                ("noded.commands.set", r#"["bad@name"]"#, "24"),
+                ("noded.commands.set", r#"["example.read"]"#, "0"),
+                ("noded.deregister", "", "0"),
+                ("noded.register", "", "0"),
+                ("noded.commands.set", r#"["example.read"]"#, "0"),
+            ] {
+                let request = BusMessage::new()
+                    .with_header("command", command)
+                    .with_header("from", identity)
+                    .with_body(body);
+                super::handle_noded_command(
+                    &request,
+                    &tx,
+                    &state,
+                    &mut service,
+                    "anon-example",
+                    &state.peer_context,
+                    &mut super::ObserveOutcome::BrokerHandled,
+                )
+                .await;
+                let response = bus::parse(&rx.recv().await.unwrap()).unwrap();
+                assert_eq!(response.get("rc"), Some(expected_rc));
+                let read = honoured
+                    && command == "noded.commands.set"
+                    && expected_rc == "0"
+                    && body.contains("example.read");
+                let write = honoured
+                    && command == "noded.commands.set"
+                    && expected_rc == "0"
+                    && body.contains("example.write");
+                assert_eq!(state.vouched_command("example.read").await, read);
+                assert_eq!(state.vouched_command("example.write").await, write);
+            }
+            drop(rx);
+            assert!(!state.vouched_command("example.read").await);
+            state.registry.write().await.remove(identity);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn observe_covers_rejected_broker_response_and_route_outcomes_truthfully() {
+        let token = super::task_identity::Token::new();
+        let Some(url) = spawn_task_broker(super::task_identity::TaskIdentities {
+            logger: Some(token.clone()),
+            monitor: None,
+        })
+        .await
+        else {
             return;
         };
 
@@ -7085,10 +8221,11 @@ mod tests {
         let (mut alice_sink, mut alice_stream) = raw_connect(&url).await;
         raw_register(&mut alice_sink, &mut alice_stream, "alice").await;
 
-        let tower = bus::native_client::NodedClient::connect("tower-bevy-coverage", &url)
+        let logger = token
+            .connect("log-observe-123", &url)
             .await
-            .expect("tower register");
-        tower
+            .expect("logger register");
+        logger
             .call(
                 "noded",
                 "noded.observe.start",
@@ -7096,7 +8233,7 @@ mod tests {
             )
             .await
             .expect("observe start");
-        let mut incoming = tower.incoming_async().await.expect("observer incoming");
+        let mut incoming = logger.incoming_async().await.expect("observer incoming");
 
         // Collision: the request's claimed `from:bob` must never become its
         // observed identity; this socket is canonically `alice`.
@@ -7208,13 +8345,20 @@ mod tests {
             collision_canonical |= command_name == Some("noded.register")
                 && correlation == Some("collision-1")
                 && body["outcome"] == "rejected"
-                && body["from"] == "alice";
-            failed_command_rejected |=
-                command_name == Some("noded.no_such_command") && body["outcome"] == "rejected";
-            orphan_rejected |= command_name == Some("citizen.orphan")
+                // Bob registered first; Alice owns the second boot handle.
+                && body["from"] == "svc-2"
+                && body["class"] == "unlisted-identity";
+            failed_command_rejected |= correlation == Some("unknown-command-1")
+                && command_name == Some("unknown")
+                && body["reason"] == "unknown-verb"
+                && body["name_len"] == "noded.no_such_command".len()
+                && body["outcome"] == "rejected";
+            orphan_rejected |= correlation == Some("orphan-1")
+                && command_name == Some("unknown")
                 && body["message_type"] == "response"
                 && body["outcome"] == "rejected";
-            admit_rejected |= command_name == Some("noded.admit.response")
+            admit_rejected |= correlation == Some("admit-orphan-1")
+                && command_name == Some("noded.admit.response")
                 && body["message_type"] == "response"
                 && body["outcome"] == "rejected";
             route_request_rejected |= correlation == Some("missing-route-1")
@@ -7758,6 +8902,7 @@ mod tests {
         ] {
             for address in ["127.0.0.1:4200", "[::1]:4200", "192.0.2.5:4200"] {
                 let remote = PeerContext {
+                    transport: None,
                     identity: PeerIdentity::Unauthenticated,
                     address: Some(address.parse().unwrap()),
                 };
@@ -7767,6 +8912,7 @@ mod tests {
                     super::BrokerOrigin::Mesh
                 );
                 let local = PeerContext {
+                    transport: None,
                     identity: PeerIdentity::UnixPeer { uid: 1000, pid: 1 },
                     address: None,
                 };
@@ -7858,6 +9004,154 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn contending_fenced_registry_writers_keep_their_fifo_turn() {
+        let state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
+        let reader = state.registry.read().await;
+        let first = super::fenced_registry_write(&state);
+        let second = super::fenced_registry_write(&state);
+        tokio::pin!(first, second);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(reader);
+        // Both writers are queued before the read lock is released. Drive
+        // their actual futures in FIFO order, without a scheduling lottery.
+        // The old acquire/drop/retry loop leaves BOTH pending indefinitely.
+        let mut first_done = false;
+        let mut second_done = false;
+        for _ in 0..32 {
+            if !first_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut first) {
+                drop(guards);
+                first_done = true;
+            }
+            if !second_done && let std::task::Poll::Ready(guards) = futures_util::poll!(&mut second)
+            {
+                drop(guards);
+                second_done = true;
+            }
+            if first_done && second_done {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            first_done && second_done,
+            "queued writers must finish, not exchange FIFO turns forever"
+        );
+    }
+
+    #[test]
+    fn registration_retries_after_delivery_fence_contention() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = runtime.block_on(reload_test_state(reload_posture(1, vec![]), vec![]));
+        let limit = std::time::Duration::from_secs(5);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let delivery_fence = state.delivery_fence.clone();
+        let reloader = std::thread::spawn(move || {
+            let fence = delivery_fence.write().unwrap();
+            held_tx.send(()).unwrap();
+            // Disconnect also releases the fence if the controller panics.
+            let released = release_rx.recv_timeout(std::time::Duration::from_secs(30));
+            drop(fence);
+            assert!(!matches!(
+                released,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+        });
+        held_rx
+            .recv_timeout(limit)
+            .expect("reload did not take fence");
+        let initial_reader = runtime.block_on(state.registry.read());
+        let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (tx, mut replies) = mpsc::channel(8);
+        let expected_tx = tx.clone();
+        let worker_state = state.clone();
+        let worker = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let request = BusMessage::new()
+                    .with_header("command", "noded.register")
+                    .with_header("from", "fence-test")
+                    .with_header("id", "fence-registration");
+                let mut name = None;
+                let connection = Default::default();
+                let mut outcome = super::ObserveOutcome::BrokerHandled;
+                {
+                    let registration = super::handle_noded_command(
+                        &request,
+                        &tx,
+                        &worker_state,
+                        &mut name,
+                        "anon-fence",
+                        &connection,
+                        &mut outcome,
+                    );
+                    tokio::pin!(registration);
+                    assert!(futures_util::poll!(&mut registration).is_pending());
+                    queued_tx.send(()).unwrap();
+                    registration.await;
+                }
+                done_tx.send(name).unwrap();
+            });
+        });
+        // Queue a reader AFTER the registration's writer, before releasing
+        // the initial reader. Tokio's FIFO ordering makes its acquisition
+        // prove the registration acquired and then dropped the write guard.
+        let queued = queued_rx.recv_timeout(limit);
+        let progress = runtime.block_on(async {
+            let reader = state.registry.read();
+            tokio::pin!(reader);
+            assert!(futures_util::poll!(&mut reader).is_pending());
+            drop(initial_reader);
+            tokio::time::timeout(limit, reader).await.map(|registry| {
+                assert!(
+                    registry.is_empty(),
+                    "registration wrote before fence release"
+                );
+            })
+        });
+        let waiting = matches!(
+            done_rx.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+        let no_reply = matches!(replies.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+        // Release even on a failed progress check, so a blocked worker can
+        // unwind. Completion is bounded before joining the OS thread.
+        drop(release_tx);
+        let completed = done_rx.recv_timeout(limit);
+        reloader.join().unwrap();
+        assert!(queued.is_ok(), "registration did not queue");
+        assert!(
+            progress.is_ok(),
+            "waiting registration blocked registry readers"
+        );
+        assert!(waiting && no_reply, "registration completed while fenced");
+        assert_eq!(completed.unwrap().as_deref(), Some("fence-test"));
+        worker.join().unwrap();
+        let reply = bus_mod::parse(&replies.try_recv().unwrap()).unwrap();
+        assert_eq!(reply.get("id"), Some("fence-registration"));
+        assert_eq!(reply.get("rc"), Some("0"));
+        assert!(
+            replies.try_recv().is_err(),
+            "registration replied more than once"
+        );
+        runtime.block_on(async {
+            let registry = tokio::time::timeout(limit, state.registry.read())
+                .await
+                .unwrap();
+            assert_eq!(registry.len(), 1);
+            assert!(registry["fence-test"].same_channel(&expected_tx));
+        });
+    }
+
+    #[tokio::test]
     async fn oversized_principal_refuses_without_poisoning_delivery_fence() {
         let mut state = reload_test_state(reload_posture(1, vec![]), vec![]).await;
         let (mut sessions, _, mut principal, _) =
@@ -7871,6 +9165,8 @@ mod tests {
         state.registry.write().await.insert(
             "recipient".into(),
             super::ServiceEntry {
+                origin: super::Origin::Client,
+                commands: Default::default(),
                 tx: target,
                 traffic_class: super::TrafficClass::NativeSession,
                 protected_responses: Default::default(),
@@ -7977,6 +9273,8 @@ mod tests {
         state.registry.write().await.insert(
             "recipient".into(),
             super::ServiceEntry {
+                origin: super::Origin::Client,
+                commands: Default::default(),
                 protected_responses: Default::default(),
                 traffic_class: super::TrafficClass::NativeSession,
                 tx: target,
@@ -8052,6 +9350,15 @@ mod tests {
             response_seen: true,
             last_detail: None,
         };
+        state.peer_context.transport = Some(super::TransportIdentity::Mesh {
+            source_ip: "192.0.2.2".parse().unwrap(),
+            admission: bus::native_session::MeshAdmission {
+                identity: state.peer_context.identity.clone(),
+                admitted_node: Some("beta".into()),
+                response_seen: true,
+                last_detail: None,
+            },
+        });
         state
     }
 
@@ -8256,6 +9563,8 @@ mod tests {
         state.registry.write().await.insert(
             "responder".into(),
             super::ServiceEntry {
+                origin: super::Origin::Client,
+                commands: Default::default(),
                 protected_responses: sticky.clone(),
                 traffic_class: super::TrafficClass::Legacy,
                 tx: target.clone(),
@@ -8356,7 +9665,7 @@ mod tests {
                     state.peer_context.identity =
                         bus::native_session::PeerIdentity::UnixPeer { uid: 1000, pid: 1 }
                 }
-                "revoked" => apply_inventory_reload(&state, reload_posture(2, vec![])).await,
+                "revoked" => apply_inventory_reload(&state, revoked_delivery_posture(&state)).await,
                 _ => {}
             }
             {
@@ -8364,6 +9673,8 @@ mod tests {
                 registry.insert(
                     "bridge-beta".into(),
                     super::ServiceEntry {
+                        origin: super::Origin::Client,
+                        commands: Default::default(),
                         protected_responses: Default::default(),
                         traffic_class: super::TrafficClass::Legacy,
                         tx: if case == "wrong-owner" {
@@ -8377,6 +9688,8 @@ mod tests {
                 registry.insert(
                     "desktop".into(),
                     super::ServiceEntry {
+                        origin: super::Origin::Client,
+                        commands: Default::default(),
                         protected_responses: Default::default(),
                         traffic_class: super::TrafficClass::Legacy,
                         tx: target,
@@ -8464,6 +9777,8 @@ mod tests {
                     registry.insert(
                         name.into(),
                         super::ServiceEntry {
+                            origin: super::Origin::Client,
+                            commands: Default::default(),
                             tx,
                             protected_responses: Default::default(),
                             traffic_class: super::TrafficClass::Legacy,
@@ -8513,6 +9828,8 @@ mod tests {
             registry.insert(
                 "bridge-beta".into(),
                 super::ServiceEntry {
+                    origin: super::Origin::Client,
+                    commands: Default::default(),
                     protected_responses: Default::default(),
                     traffic_class: super::TrafficClass::Legacy,
                     tx: caller.clone(),
@@ -8522,6 +9839,8 @@ mod tests {
             registry.insert(
                 "desktop".into(),
                 super::ServiceEntry {
+                    origin: super::Origin::Client,
+                    commands: Default::default(),
                     protected_responses: Default::default(),
                     traffic_class: super::TrafficClass::Legacy,
                     tx: target,
@@ -8563,7 +9882,7 @@ mod tests {
         assert!(target_rx.try_recv().is_err());
         tokio::time::timeout(
             Duration::from_secs(3),
-            apply_inventory_reload(&state, reload_posture(2, vec![])),
+            apply_inventory_reload(&state, revoked_delivery_posture(&state)),
         )
         .await
         .unwrap();
@@ -8943,7 +10262,18 @@ mod tests {
             (&mut s_anon, &mut r_anon, "anon"),
             (&mut s_held, &mut r_held, "held"),
         ] {
-            for name in ["noded", "noded-7", "noded-anything"] {
+            for name in [
+                "noded",
+                "noded-7",
+                "noded-anything",
+                "log",
+                "log-observe-123",
+                "anon-x",
+                "bridge-example",
+                "mon",
+                "svc-1",
+                "svc-overflow",
+            ] {
                 let id = format!("reserved-{who}-{name}");
                 let request = BusMessage::new()
                     .with_header("command", "noded.register")
@@ -8963,6 +10293,8 @@ mod tests {
         let (mut s_near, mut r_near) = raw_connect(&url).await;
         raw_register(&mut s_near, &mut r_near, "noded2").await;
         raw_register(&mut s_near, &mut r_near, "my-noded").await;
+        raw_register(&mut s_near, &mut r_near, "t0-x").await;
+        raw_register(&mut s_near, &mut r_near, "c0-x").await;
 
         for (sink, expected, tag) in [
             (&mut s_anon, None, "anon"),
@@ -9011,6 +10343,325 @@ mod tests {
         for name in ["noded2", "nodedx", "my-noded", "mix-noded-1", "node"] {
             assert!(!super::reserved_broker_name(name), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn task_registration_origins_and_mesh_reservations() {
+        use super::{
+            Origin,
+            task_identity::{TaskIdentities, Token},
+        };
+        #[derive(Clone)]
+        struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let capture = Capture(Arc::new(std::sync::Mutex::new(Vec::new())));
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let mut state = mesh_delivery_test_state().await;
+        let logger = Token::new();
+        let monitor = Token::new();
+        state.task_identities = TaskIdentities {
+            logger: Some(logger.clone()),
+            monitor: Some(monitor.clone()),
+        };
+        for (name, token, expected) in [
+            ("log", Some(&logger), Some(Origin::Logger)),
+            ("log-observe-123", Some(&logger), Some(Origin::Logger)),
+            ("mon", Some(&monitor), Some(Origin::Monitor)),
+            ("log", Some(&monitor), None),
+            ("mon", Some(&logger), None),
+            ("log", None, None),
+            ("mon", None, None),
+            ("anon-x", Some(&logger), None),
+            ("bridge-example", Some(&logger), None),
+            ("bridge-beta", None, Some(Origin::Bridge)),
+            ("t0-x", None, Some(Origin::Client)),
+            ("c0-x", None, Some(Origin::Client)),
+        ] {
+            state.registry.write().await.clear();
+            let (tx, mut rx) = mpsc::channel(8);
+            let body = token
+                .map(|t| t.registration_body())
+                .unwrap_or_else(|| "{}".into());
+            // A provenance type error must not quote the capability in logs.
+            let mut body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            body["pid"] = body["broker_task_token"].clone();
+            let body = body.to_string();
+            let request = BusMessage::new()
+                .with_header("command", "noded.register")
+                .with_header("from", name)
+                .with_body(&body);
+            super::handle_noded_command(
+                &request,
+                &tx,
+                &state,
+                &mut None,
+                "probe-test",
+                &state.peer_context,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            let response = bus_mod::parse(&rx.recv().await.unwrap()).unwrap();
+            assert_eq!(
+                response.get("rc"),
+                Some(if expected.is_some() { "0" } else { "10" }),
+                "{name}"
+            );
+            assert_eq!(
+                state.registry.read().await.get(name).map(|e| e.origin),
+                expected
+            );
+            let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+            if let Some(token) = token {
+                let secret: serde_json::Value =
+                    serde_json::from_str(&token.registration_body()).unwrap();
+                assert!(!logs.contains(secret["broker_task_token"].as_str().unwrap()));
+            }
+        }
+        state.task_identities = Default::default();
+        for name in [
+            "log",
+            "log-observe-123",
+            "mon",
+            "anon-x",
+            "bridge-example",
+            "noded",
+            "noded-7",
+        ] {
+            let (tx, mut rx) = mpsc::channel(8);
+            let request = BusMessage::new()
+                .with_header("command", "noded.register")
+                .with_header("from", name)
+                .with_body(&logger.registration_body());
+            super::handle_noded_command(
+                &request,
+                &tx,
+                &state,
+                &mut None,
+                "probe-test",
+                &state.peer_context,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            assert_eq!(
+                bus_mod::parse(&rx.recv().await.unwrap())
+                    .unwrap()
+                    .get("error"),
+                Some("reserved_name")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn admitted_bridge_cannot_forward_reserved_service_identity() {
+        let state = mesh_delivery_test_state().await;
+        let (caller, mut replies) = mpsc::channel(8);
+        let (target, mut delivered) = mpsc::channel(8);
+        for (name, tx, origin) in [
+            ("bridge-beta", caller.clone(), super::Origin::Bridge),
+            ("recipient", target, super::Origin::Client),
+        ] {
+            state.registry.write().await.insert(
+                name.into(),
+                super::ServiceEntry {
+                    origin,
+                    commands: Default::default(),
+                    protected_responses: Default::default(),
+                    traffic_class: super::TrafficClass::Legacy,
+                    tx,
+                    info: Default::default(),
+                },
+            );
+        }
+        for name in [
+            "noded",
+            "noded-example",
+            "log",
+            "log-observe-123",
+            "mon",
+            "anon-x",
+            "bridge-example",
+        ] {
+            let mut request = BusMessage::new()
+                .with_header("id", "request")
+                .with_header("command", "probe");
+            let result = super::route_local(
+                &state,
+                "recipient",
+                &mut request,
+                &caller,
+                Some("bridge-beta"),
+                "192.0.2.2".parse().unwrap(),
+                Some(name),
+                None,
+                false,
+            )
+            .await;
+            assert_eq!(result.outcome, super::ObserveOutcome::Rejected);
+            assert_eq!(
+                bus_mod::parse(&replies.recv().await.unwrap())
+                    .unwrap()
+                    .get("error"),
+                Some("reserved_name")
+            );
+            assert!(delivered.try_recv().is_err());
+        }
+        // A child session keeps its asserted service name across the admitted
+        // bridge, without becoming a local trusted principal.
+        let name = "c1000-aaaaaaaaaaaaaaaaaaaaaa";
+        let mut request = BusMessage::new().with_header("command", "probe");
+        let result = super::route_local(
+            &state,
+            "recipient",
+            &mut request,
+            &caller,
+            Some("bridge-beta"),
+            "192.0.2.2".parse().unwrap(),
+            Some(name),
+            None,
+            false,
+        )
+        .await;
+        assert_eq!(result.outcome, super::ObserveOutcome::Delivered);
+        let wire = delivered.recv().await.unwrap();
+        let message = bus_mod::parse(&wire).unwrap();
+        assert_eq!(message.get("broker_service"), Some(name));
+        assert_eq!(message.get("broker_peer"), Some("beta"));
+        assert_eq!(message.get("principal"), None);
+        assert!(replies.try_recv().is_err());
+    }
+
+    #[test]
+    fn forwarded_session_shapes_are_not_infrastructure_names() {
+        for name in [
+            "t1000-aaaaaaaaaaaaaaaaaaaaaa",
+            "c1000-aaaaaaaaaaaaaaaaaaaaaa",
+        ] {
+            assert!(super::reserved_session_name(name), "{name}");
+            assert!(super::is_reserved_service_name(name), "{name}");
+            assert!(!super::is_reserved_infrastructure_name(name), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn register_capabilities_never_reach_taps() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let taps = Arc::new(RwLock::new(vec![tx]));
+        for (body, valid) in [
+            (
+                r#"{"broker_task_token":"private-capability","binary":"example","version":"1"}"#,
+                true,
+            ),
+            (r#"{"binary":"example","version":"1"}"#, true),
+            (r#"{"broker_task_token":"private-capability" broken"#, false),
+        ] {
+            let request = BusMessage::new()
+                .with_header("command", "noded.register")
+                .with_body(body);
+            super::broadcast_tap(&taps, &request.to_wire(), None, super::TrafficClass::Legacy)
+                .await;
+            let wire = rx.recv().await.unwrap();
+            assert!(!wire.contains("private-capability"));
+            let body = bus_mod::parse(&wire).unwrap().body;
+            if valid {
+                let value: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(value["binary"], "example");
+                assert_eq!(value["version"], "1");
+                assert!(value.get("broker_task_token").is_none());
+            } else {
+                assert!(body.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_registration_requires_authenticated_current_mesh_transport() {
+        use bus::native_session::{PeerContext, TransportIdentity};
+        let state = mesh_delivery_test_state().await;
+        let admitted = state.peer_context.clone();
+        let mut cases = vec![(admitted.clone(), true)];
+        for address in ["192.0.2.2", "192.0.2.99"] {
+            cases.push((
+                PeerContext {
+                    address: Some(format!("{address}:1234").parse().unwrap()),
+                    transport: Some(TransportIdentity::LegacyTcp {
+                        source_ip: address.parse().unwrap(),
+                    }),
+                    ..Default::default()
+                },
+                false,
+            ));
+        }
+        for transport in [
+            None,
+            Some(TransportIdentity::LocalUnix {
+                uid: 0,
+                gid: 0,
+                peer_pid: 1,
+            }),
+            Some(TransportIdentity::LegacyTcp {
+                source_ip: "192.0.2.2".parse().unwrap(),
+            }),
+        ] {
+            let mut connection = admitted.clone();
+            connection.transport = transport;
+            cases.push((connection, false));
+        }
+        let mut mismatch = admitted.clone();
+        if let Some(TransportIdentity::Mesh { admission, .. }) = &mut mismatch.transport {
+            admission.admitted_node = Some("gamma".into());
+        }
+        cases.push((mismatch, false));
+        for (connection, accepted) in cases {
+            state.registry.write().await.clear();
+            let (tx, mut rx) = mpsc::channel(8);
+            let request = BusMessage::new()
+                .with_header("command", "noded.register")
+                .with_header("from", "bridge-beta");
+            super::handle_noded_command(
+                &request,
+                &tx,
+                &state,
+                &mut None,
+                "probe",
+                &connection,
+                &mut super::ObserveOutcome::BrokerHandled,
+            )
+            .await;
+            let response = bus_mod::parse(&rx.recv().await.unwrap()).unwrap();
+            assert_eq!(response.get("rc"), Some(if accepted { "0" } else { "10" }));
+            if accepted {
+                assert_eq!(
+                    state.registry.read().await["bridge-beta"].origin,
+                    super::Origin::Bridge
+                );
+            } else {
+                assert_eq!(response.body, r#"{"error":"reserved_name"}"#);
+                assert!(state.registry.read().await.is_empty());
+            }
+        }
+        state
+            .authority
+            .store(Arc::new(crate::routing::RoutingAuthority::new(
+                reload_posture(2, vec![]),
+                "alpha",
+                "127.0.0.1",
+                DEFAULT_NODED_PORT,
+                &[],
+            )));
+        assert!(super::authenticated_registration_peer(&state, &admitted).is_none());
     }
 
     /// Anonymous connections must NOT be able to set ANY `from`

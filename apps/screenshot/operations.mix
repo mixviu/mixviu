@@ -361,7 +361,7 @@ fn dispatch($s,$command,$a)
         $s=work($s,{op:"open",path:$path},true);$deferred=true
       elif $command=="screenshot.export" or $command=="screenshot.save" then
         $path=nil
-        if $command=="screenshot.export" then $state.check_fields($a,["path"]);$path=$state.path($a.path) end
+        if $command=="screenshot.export" then $state.check_fields($a,["path"]);$path=$state.export_path($a.path) end
         $s=save($s,$path,true);$deferred=true
         if $command=="screenshot.save" then $s=$journal.record_action($s,"file.save",nil,nil) end
       elif $command=="screenshot.select" then $s=select_ui($s,$a);$body={ui:$s.ui}

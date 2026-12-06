@@ -155,7 +155,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
     ];
-    static ROW: [Port; 12] = [
+    static ROW: [Port; 15] = [
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
         pnd("gap", "0", None),
@@ -174,10 +174,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("background", "string", false, None),
         p("hover", "string", false, None),
         p("on_click", "string", false, None),
+        p("activate_on_press", "bool", false, Some("false")),
+        p("on_hover", "string", false, None),
+        p("on_leave", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
     ];
-    static TEXT: [Port; 12] = [
+    static TEXT: [Port; 13] = [
+        pn("height", false, Some(0.0)),
         p("text", "string", true, None),
         pnd("size", "13", Some(0.0)),
         p("bold", "bool", false, Some("false")),
@@ -199,8 +203,11 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 5] = [
+    static BUTTON: [Port; 8] = [
+        pn("height", false, Some(0.0)),
         p("label", "string", true, None),
+        p("icon", "string", false, None),
+        pn("icon_size", false, Some(0.0)),
         Port {
             name: "tone",
             ty: "string",
@@ -306,14 +313,28 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         ports.push(p("primitives", "list", true, None));
         ports.push(pn("sample_time", false, None));
         ports.push(p("shadow", "object", false, None));
+        let mut profile = p("motion_profile", "string", false, None);
+        profile.enum_values = &["current", "legacy-sting"];
+        ports.push(profile);
     }
     if f == "text" {
         ports.push(pn("letter_spacing", false, Some(-100.0)));
+        ports.push(pn("line_height", false, Some(0.1)));
         ports.push(p("font", "string", false, None));
         ports.push(p("mono_font", "string", false, None));
         ports.push(pn("weight", false, Some(1.0)));
         ports.push(p("spans", "list", false, None));
         ports.push(p("number", "object", false, None));
+    }
+    if f == "grid" {
+        ports.push(p("content_columns", "bool", false, None));
+        ports.push(p("row_rule", "string", false, None));
+    }
+    if matches!(f, "grid" | "row") {
+        ports.push(p("equal_height", "bool", false, None));
+    }
+    if f == "column" {
+        ports.push(p("stretch_last", "bool", false, None));
     }
     if f == "row" {
         ports.extend([
@@ -330,7 +351,18 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             p("flex", "string", false, None),
         ]);
     }
+    if f == "row" {
+        let mut cross = p("cross_align", "string", false, None);
+        cross.enum_values = &["start", "center", "end"];
+        ports.push(cross);
+        ports
+            .iter_mut()
+            .find(|p| p.name == "align")
+            .unwrap()
+            .enum_values = &["start", "center", "end", "stretch", "baseline"];
+    }
     if f == "list" {
+        ports.push(p("scroll", "bool", false, None));
         ports
             .iter_mut()
             .find(|p| p.name == "flow")
@@ -389,6 +421,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         ports.push(p("tooltip", "object", false, None));
     }
     if matches!(f, "row" | "column") {
+        ports.push(p("background_inset", "list", false, None));
         ports.push(p("background_radials", "list", false, None));
         ports.push(p("outline", "string", false, None));
         ports.push(pn("outline_width", false, None));
@@ -463,10 +496,10 @@ pub(crate) fn check_port_value(
             "sample_time must be finite within +/-3600 seconds",
         ));
     }
-    if k == "shadow" {
-        if let Err(message) = crate::drawing::validate_shadow(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "shadow"
+        && let Err(message) = crate::drawing::validate_shadow(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "paint_effect" {
         let valid = v.as_object().is_some_and(|o| o.len() == 2)
@@ -491,10 +524,10 @@ pub(crate) fn check_port_value(
             "letter spacing must be within +/-100",
         ));
     }
-    if k == "primitives" {
-        if let Err(message) = crate::drawing::validate(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "primitives"
+        && let Err(message) = crate::drawing::validate(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "background_radials" {
         let valid = v.as_array().is_some_and(|a| {
@@ -629,6 +662,37 @@ pub(crate) fn check_port_value(
             "motion-value",
             line,
             format!("{k} on {id}: {message}"),
+        ));
+    }
+    if k == "background_inset"
+        && !v.as_array().is_some_and(|a| {
+            a.len() == 4
+                && a.iter().all(|n| {
+                    n.as_f64()
+                        .is_some_and(|n| n.is_finite() && (0.0..=1e6).contains(&n))
+                })
+        })
+    {
+        out.push(Diagnostic::error(
+            "port-type",
+            line,
+            format!("background_inset on {id} requires four finite nonnegative lengths"),
+        ));
+    }
+    let ceiling = match k {
+        "line_height" | "letter_spacing" => Some(4096.),
+        "padding_top" | "padding_right" | "padding_bottom" | "padding_left" | "padding_x"
+        | "padding_y" | "outline_width" | "size" | "padding" | "radius" | "w" | "h" | "basis"
+        | "width" | "min_width" | "max_width" | "column_gap" | "min_column_width" | "height"
+        | "row_gap" | "gap" => Some(1e6),
+        "grow" | "shrink" => Some(1000.),
+        _ => None,
+    };
+    if ceiling.is_some_and(|limit| v.as_f64().is_some_and(|n| !n.is_finite() || n > limit)) {
+        out.push(Diagnostic::error(
+            "port-max",
+            line,
+            format!("port {k} on {id} exceeds its finite layout ceiling"),
         ));
     }
     if ["ratio", "minimum", "maximum"].contains(&k) && v.as_f64().is_some_and(|n| n > 1.0) {

@@ -1,0 +1,31 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$sound=require("sound.mix")
+$view=require("../../share/scenes/lib/volume-view.mix")
+$models=require("../../share/scenes/lib/models.mix")
+$snap=require("../../services/sound/tests/fixture.mix")
+fn check($ok,$why)
+  if not $ok then raise("SOUND_TEST",$why) end
+end
+$s={connected:true,revision:"1",uncertain:false,quitting:false,queue_changes:{},values:{"sound.test_enabled":true,"sound.alerts_enabled":false,"sound.preferred_output":"headphones"},catalog:[],sound:$snap}
+$sections=$sound.sections($s);$fragment=$sections[0].rows[0]
+check($fragment.source==$view.scene_source(),"one scene source")
+check(read_file(path_join(dirname(script_path()),"../../share/scenes/volume/scene.mix"))==$view.scene_source(),"generated panel stays in sync")
+check(deep_eq($fragment.model,$models.volume($snap)),"same model as the panel")
+check($fragment.model.has_in and $fragment.model.has_outputs and len($fragment.model.streams)==2,"output/input/app cards present")
+check($sections[1].title=="Preferences" and $sections[1].rows[0].value=="headphones","preferred output remains separate from live output")
+for $key in $sound.setting_keys()
+  $s.queue_changes[$key]=if $key=="sound.preferred_output" then "speakers" elif $key=="sound.test_sound" then "two-tone" else true end
+  check($sound.setting_value($s,$key)==$s.queue_changes[$key],"queued preference "..$key)
+end
+check($sound.fragment_request($s,"vol_out_up",{}).params.delta==5,"output step")
+check($sound.fragment_request($s,"vol_in_mute",{}).params.mute==false,"input mute")
+check($sound.fragment_request($s,"vol_output_pick",{item:{id:"sink_2"}}).params.output=="headphones","output pick is live only")
+check($sound.fragment_request($s,"vol_input_pick",{item:{id:"source_4"}}).params.input=="usb_mic","input pick")
+$s.sound_selected=$sound.fragment_request($s,"vol_stream_pick",{item:{id:"si_13"}}).selected
+check($sound.volume_model($s).stream.name=="Player","selected stream model")
+check($sound.fragment_request($s,"vol_stream_set",{item:{pct:30}}).params.stream==13,"bar targets selected stream")
+check($sound.request("sound.test",nil).id=="test","test sound action")
+$s.sound_task=2
+check($sound.completed($s,{tag:{owner:1},body:{state:{ok:false}}}).sound.ok,"stale jobs fenced")
+print("PASS shared volume view/model, input/output/stream intents and preference records")

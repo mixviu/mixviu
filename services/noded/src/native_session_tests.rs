@@ -54,10 +54,11 @@ impl Broker {
         let (probe_tx, probe_rx) = oneshot::channel();
         let task = tokio::spawn(run_on(
             RunConfig {
+                network: None,
                 session_probe: Some(probe_tx),
                 listen: listen.clone(),
                 node,
-                wg_ip: "127.0.0.1".into(),
+                mesh_addr: "127.0.0.1".into(),
                 mesh_config_path: None,
                 spec_dir: None,
                 admission_mode: AdmissionMode::Off,
@@ -1089,6 +1090,8 @@ async fn assert_preclaim_refused<S: AsyncRead + AsyncWrite + Unpin>(
         "c1-234567aaaaaaaaaaaaaaaa",
         "t00-aaaaaaaaaaaaaaaaaaaaaa",
         "czzzzzzz-aaaaaaaaaaaaaaaaaaaaaa",
+        "svc-1",
+        "svc-overflow",
     ] {
         send(
             caller,

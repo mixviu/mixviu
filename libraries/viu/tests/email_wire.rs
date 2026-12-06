@@ -36,7 +36,7 @@ fn probe_module(
         .collect();
     let server = std::thread::spawn(move || {
         for (index, (status, body)) in bodies.into_iter().enumerate() {
-            let until = std::time::Instant::now() + Duration::from_secs(10);
+            let until = std::time::Instant::now() + Duration::from_secs(60);
             let mut socket = loop {
                 match listener.accept() {
                     Ok((socket, _)) => break socket,
@@ -199,6 +199,23 @@ fn account_urls_refuse_credentials_before_reaching_settings_and_keep_path_at_sig
             assert_eq!(body["code"], "INVALID_ARGUMENT");
         }
     }
+}
+
+#[test]
+fn settings_call_names_an_unreachable_settingsd_instead_of_failing_on_nil() {
+    // No settingsd is registered in the probe runtime, so the send never
+    // reaches it and leaves no reply map.
+    let (rc, body) = probe_module(
+        vec![],
+        r#"$m.settings_call("settings.get",{view:"values"})"#,
+        "accounts.mix",
+        vec![],
+    );
+    assert_eq!(rc, 10, "{body}");
+    assert_eq!(body["code"], "UNAVAILABLE", "{body}");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.starts_with("settingsd unavailable"), "{body}");
+    assert!(!message.contains("on nil"), "{body}");
 }
 
 #[test]

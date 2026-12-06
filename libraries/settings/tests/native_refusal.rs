@@ -20,6 +20,7 @@ async fn real_refusal_reaches_native_consumer_and_apply_refresh_detector() {
     let values = settings::registry::Values::new();
     let snapshot = settings::Snapshot {
         schema: settings::SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
         binding: advertised.clone(),
         incarnation: "authority".into(),
         revision: settings::Revision(1),

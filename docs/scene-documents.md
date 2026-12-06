@@ -6,8 +6,8 @@ Design source admission and runtime context errors follow
 Baseline: `881e405162dc42a20361cce53a68ffe1f7225c39` (2026-11-09).
 This describes the parser, loader and generic `viu --host` separately: accepting
 a port does not prove that every renderer implements it. The schema is in
-`libraries/scene/src/schema.rs:89`; the current host dispatch is in
-`engines/viu/src/runtime.rs:925`. Later parity phases must update this baseline.
+`libraries/scene/src/schema.rs`, function `schema`; the current host dispatch is in
+`engines/viu/src/runtime.rs`, function `dispatch_inner`. Later parity phases must update this baseline.
 
 ## Directory and lifecycle
 
@@ -141,7 +141,24 @@ root: {widget: text, text: '= $model.label'}
 Source begins with literal `---\n`; headers are unindented `key: value`
 lines ending at `\n---\n`. A header starting with `[` or `{` must be JSON,
 not Mix map syntax. Required headers are `scene: 1`, `name`, `citizen`;
-`window`, `subscribe`, `targets`, `model` are JSON-valued optional headers.
+`window`, `subscribe`, `targets`, `model`, `key_focus` are JSON-valued optional headers.
+
+`key_focus: "host"` is the default and keeps native widget focus traversal
+and activation. `key_focus: "app"` gives the Mix app its content focus:
+Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
+host traversal, widget activation or a host focus ring in the content.
+The declaration enables reserved key delivery without requiring `keyboard_events` in
+the model. Real keyboard input and drive `ui.key` use the same input route.
+Other keys, pointer input and opt-in `viu.text` retain their existing behaviour.
+CSD controls and Alt+Space's native window menu retain their own behaviour
+while a native menu is open. A parked header focus cannot steal app keys.
+Ownership is fixed when each input batch enters the host; a scene change
+accepted during that batch applies to the next batch.
+A reserved press in a batch whose frame never reaches app dispatch (for example,
+while an error surface is up) reaches neither the app nor a widget and is not replayed.
+Values other than `"host"` and `"app"` are scene errors (`enum-value`).
+App mode with host text fields and app focus exposure through drive or
+accessibility are outside this contract.
 Exactly one `mix` fence supplies a map of node IDs to node maps. Each node
 needs a string `widget`; every other key is a port. `@` is reserved for
 generated instance IDs. (`libraries/scene/src/envelope.rs:28`,
@@ -198,28 +215,27 @@ field, toggle, image and spacer. Window is metadata and draws nothing; other
 families fall through without an element. Thus section/content/panes/sides/
 control/grid/dock/band/split are grammar entries, not working shell-host
 widgets today. The ordinary app renderer has a separate implementation.
-(`engines/viu/src/runtime.rs:5`, `engines/viu/src/view/flex.rs:515`,
-`libraries/viu/src/view.rs:521`.)
+(`engines/viu/src/view.rs`, `engines/viu/src/view/flex.rs`, function `element`;
+`libraries/viu/src/view.rs`, method `SceneUi::node_surface`.)
 
 | Family | Ports | Evidence |
 |---|---|---|
 | window | kind:s! (edge/dialog/toast), edge:s=right, title:s?, w:n?, h:n?, chrome:b=true; header-only `panel:s?` on edge windows (see above) | `libraries/scene/src/schema.rs:94`, `libraries/scene/src/lib.rs:300` |
 | column | children:l!, gap:n=0, padding:n=0, fill:b=false, align:s=stretch, height:n?, radius:n?, background:s?, scroll:b=false | `libraries/scene/src/schema.rs:109` |
-| row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
+| row | children:l!, wrap:b=false, gap:n=0, padding:n=0, fill:b=false, align:s=start, height:n?, radius:n?, background:s?, hover:s?, on_click:s?, activate_on_press:b=false, on_hover:s?, on_leave:s?, on_context:s? | `libraries/scene/src/schema.rs:158` |
 | section | children:l!, titles:l!, frame:s=plain (plain/dock), on_change:s?, actions:l?, on_action:s?, focused:b? | `libraries/scene/src/schema.rs:122` |
 | content | children:l!, settings:o={}, scroll:b=true, surface:s=panel (panel/editor), keyboard_scroll:o? | `libraries/scene/src/schema.rs:131` |
 | panes | children:l!, left_fraction:n=0.18, right_fraction:n=0.42, right_visible:b=true, clip:b=true, focus:s=center (left/center/right), on_change:s?, compact_below:n?, narrow_below:n?, narrow_left_range:l?, narrow_right_range:l?, keyboard:b=false, focus_targets:o?, pane_labels:o? | `libraries/scene/src/schema.rs:138` |
 | sides | children:l!, wrap:b=false | `libraries/scene/src/schema.rs:154` |
-| text | text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:180` |
+| text | line_height:n? (0.1..4096), letter_spacing:n? (-100..4096), spans:l?, number:o?, text:s!, size:n=13, bold:b=false, mono:b=false, font:s?, mono_font:s?, weight:n?, color:s?, elide:b=false, wrap:b=false, max_lines:n=3 (integer 1..1024), width:n?, fill:b=false, hidden:b=false, align:s=left (left/center/right) | `libraries/scene/src/schema.rs:180` |
 | field | value:s!, placeholder:s?, width:n?, password:b=false, on_change:s?, on_submit:s? | `libraries/scene/src/schema.rs:194` |
 | button | label:s!, tone:s=normal (normal/danger/primary), width:n?, on_click:s?, on_context:s? | `libraries/scene/src/schema.rs:202` |
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
 | list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
-
 | spacer | size:n? | `libraries/scene/src/schema.rs:243` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |
-| grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0 | `libraries/scene/src/schema.rs:248` |
+| grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:248` |
 | dock | children:l!, placements:o!, clip:b?, on_change:s?, outline:s?, outline_width:n?, passthrough_single:b=false, focus_target:s? | `libraries/scene/src/schema.rs:256` |
 | band | children:l!, groups:o! | `libraries/scene/src/schema.rs:266` |
 | split | children:l!, ratio:n=0.5, axis:s=horizontal (horizontal/vertical), divider:n=6 (>=1), minimum:n=0.1, maximum:n=0.9, on_change:s?; ratio/minimum/maximum <=1 | `libraries/scene/src/schema.rs:270`, `libraries/scene/src/schema.rs:431` |
@@ -247,11 +263,51 @@ Additional ports (no defaults unless shown):
 | Applies to | Ports | Evidence |
 |---|---|---|
 | Every non-window | window_slot:s, slot_only:s, hidden:b (text already defaults false), clip:b, enabled:b, clip_below:n, align_self:s (auto/start/center/end/stretch), grow:n, shrink:n, basis:n, min_width:n, max_width:n, min_height:n, max_height:n, reserve_height:n | `libraries/scene/src/schema.rs:332` |
-| row | packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:302` |
+| row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:302` |
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:360` |
-| row/column | scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:366` |
+| row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:366` |
 
-Row/column align and list align are start/center/end/stretch. `length` accepts
+SceneView rows with visible descendants outside the measurable families (text,
+image, drawing, spacer, field, button, control, row, column and grid) use native
+layout fallback: the row's `cross_align` and its children's `shrink` and `basis`
+are ignored.
+
+`equal_height: true` on a SceneView row or grid opts into natural row-height
+stretch. Each grid row is independent; row children are top aligned. Put
+`stretch_last: true` on a column cell to grow its last visible child into the
+remaining height, preserving the authored gaps and earlier cards. Without it,
+the cell itself stretches. These boolean ports have no defaults. Assigned
+lengths are clamped to 0..1e6 and natural measurements use the bounded
+node-keyed cache. Remove fixed column heights when using natural equal rows.
+See `apps/deck/examples/equal-rows.scene.mix`.
+
+Children with an authored `height` keep that height, including padding, and
+contribute to the natural row maximum. `height` on a column is its inner
+content height; it takes priority over a parent assignment. Parent stretch
+assignments are outer heights, so both `justify` and `stretch_last` subtract
+the column's padding before calculating spare content space. When combined,
+`stretch_last` wins over column `justify`. Row `equal_height` wins over
+`justify: "between"` and `wrap: true` packing on measurable rows: an
+`equal_height` row is a single, unwrapped row. Height caches include the
+node/instance route, descendant content and visibility revision, width,
+display scale, font state and palette. Revision hashes are prepared when the
+scene/model changes; no descendant walk is added to settled frames. The
+revision uses iterative descendant hashing with a visiting set: each node
+is finalised once and each edge is visited once, and unrelated card keys
+stay warm. There is no hash depth cutoff or call-stack recursion, even for
+malformed cyclic graphs. Scene validation
+rejects child cycles; the SceneView painter stops below depth 128 (nodes
+called with depth greater than 128 emit no content). The revision still
+includes nodes beyond that paint limit.
+
+The `legacy-*` paint preset namespace and drawing `motion_profile:
+"legacy-sting"` are internal host protocols for frozen sting playback. Scene
+hosts may resolve them; deck documents cannot author them. The deck loader
+selects them only for `kind: "sting"`, including every entrance and its
+drawing effects. Ordinary drawings default to current presets. Drawing
+`motion_profile: "current"` is the other supported internal selector.
+
+Row align also accepts baseline (direct text children in SceneView). Column and list align accept start/center/end/stretch. cross_align never changes main-axis alignment or child order; when absent, each painter retains its existing path's cross placement. Column justify distributes only with an authored height or a stretch assignment; between/around/evenly retain main packing when any visible child is not direct text. Padding and outline lengths have a finite 1e6 ceiling in validation and paint. `length` accepts
 nonnegative finite numbers or `design.bar_inset`, `design.bar_padding_y`,
 `design.tool_margin`. The schema appends duplicate scroll/clip declarations;
 do not interpret duplicates as separate ports. `describe` returns path, type,
@@ -275,8 +331,10 @@ string id and string-list cells (additional fields can be read through item).
 
 A string port beginning with `=` followed by whitespace is compiled as one
 expression; `=` alone is an empty expression error. `=foo` and a leading
-space before `=` are literals. `== text` escapes the literal `= text`.
-(`libraries/scene/src/bindings.rs:151`.)
+space before `=` are literals. A bare `=` is also a literal (for an equals
+key label); `= ` still refuses as an empty expression.
+`== text` escapes the literal `= text`.
+(`libraries/scene/src/bindings.rs`.)
 `children`, `row`, `widget` cannot bind. Only `$model` and template-only
 `$item` roots are allowed. There is no `$src`, `$instance`, sources declaration
 or structural `repeat`. The nineteen-family schema has no repeater.
@@ -446,17 +504,84 @@ On-screen diagnostic paths are shortened to the basename.
 
 Each page has one output seat; loader loads do not specify an output and
 host dispatch selects one. There is no per-output instancing. The host polls
-compositor outputs at one-second ticks. (`engines/viu/src/runtime.rs:878`,
-`engines/viu/src/runtime.rs:1048`, `engines/viu/src/runtime.rs:750`.)
+compositor outputs at one-second ticks. (`engines/viu/src/runtime.rs`,
+functions `worker_connected` and `topic`.)
 
 Current host limits matter to consumers: scene.layout returns
-SCENE_NOT_RENDERED; dialog, menu and panel.order paths fall through to
-NOT_IMPLEMENTED; props.get ignores path and returns panels as an array.
-The loader popup code requires a panels map, a live contract mismatch.
+SCENE_NOT_RENDERED; dialog and menu paths fall through to
+NOT_IMPLEMENTED.
 Registration does not imply those operations work.
-(`engines/viu/src/runtime.rs:933`, `engines/viu/src/runtime.rs:1000`,
-`engines/viu/src/runtime.rs:1062`,
-`engines/viud/scripts/lib/scenes.mix:2204`.)
+(`engines/viu/src/runtime.rs`, `dispatch_inner`;
+`engines/viud/scripts/lib/scenes.mix`, `request`.)
+
+The common scene dispatch (`dispatch_inner`) rejects a present non-string
+`edge` or `output` with `BAD_ARGUMENT`, including commands that otherwise do
+not use those selectors. `shell.ui.stats` has separate validation: a non-string
+`output` returns `ARGUMENT`, and `edge` is ignored.
+
+## Shell panel snapshots
+
+Page order is stored in `shell.panels.<panel>.pages` in settingsd. Each list
+contains at most 32 scene page identifiers (ASCII letters, digits, `.`, `_`,
+`-`, 1-256 bytes). A page can be declared on only one panel. Unknown
+identifiers remain stored but do not render; newly installed pages become
+available without rewriting the declaration. The default `[]` preserves the
+host's current admission order: declared live pages first, then unlisted live
+pages in admission order. Arrange saves the fenced order for managed endpoints
+before moving the scene. With one managed edge it writes only that owner's
+page key; with neither managed it moves without an order write. If the move
+fails after saving order, the destination skips the absent page and the source
+shows it as unlisted; retry Arrange to finish. Repeating `scenes.move` to the
+same edge is harmless: it writes only a changed document, then reconciles it
+(`engines/viud/scripts/lib/scenes.mix:2714`).
+
+`shell.panel.order {edges:{bottom:["scene-panel"]}}` resolves each named
+edge's `settings_owner` and writes exactly those records' page keys in one
+`settings.apply`. An unmanaged edge returns `PANEL_NOT_MANAGED`. The fence is
+on the destination record, not caller identity. Existing broker locality
+checks remain in force. Top's new `pages` key is active; its retired control
+keys stay retired. Order is global; per-output routing remains separate.
+
+The reply contains the applied settings `revision`. Each panel snapshot also
+offers `settings_revision` (a decimal string, null before settings bootstrap).
+Arrange submits this as optional `expected_revision`; other callers default
+to the host's current settings snapshot. A stale write returns rc 10 with
+`status` and `error_code` both `conflict`; refresh and retry explicitly.
+The legacy editor and standalone editor adapter share this Arrange path; the
+standalone editor UI is absent from this tree. Changes publish
+`shell.panel.changed`, and settingsd restores the order after a host restart.
+
+The field and semantic reference is
+[`share/scenes/panel-snapshot.mix`](../share/scenes/panel-snapshot.mix).
+The host embeds that data file; the loader reads its installed copy from the
+scene share. Both validate required field types, selected-page membership,
+output identity and integer revisions.
+
+`shell.props.get` and `shell.panel.state` describe one resolved output, with
+panels keyed by edge. An explicit `output` accepts a compositor stable id or
+Wayland name. Without it, the compositor's default output wins; if none is
+marked default, the smallest stable id wins. Ties among marked defaults also
+use the smallest stable id. A stale explicit id refuses.
+The response carries the stable id and the loader pins it through open and
+restore. `props.get` accepts a dot-separated `path` into this scoped snapshot;
+an absent path returns the whole snapshot, a missing field returns null.
+
+`generation` is a random token for one host incarnation. `revision` is one
+global counter across outputs and edges in that incarnation, assigned at
+discrete state changes. Never compare unrelated generations numerically.
+The revisioned `shell.panel.changed` event is an
+invalidation hint: reread authoritative state, never apply its payload. The
+loader adopts the version actually read, including command-following
+`shell.panel.state` reads. Same-generation notices at or below that watermark
+are ignored; a different generation always causes a read.
+
+Animation fractions are passive readback and do not publish each frame.
+Mapping changes, including final unmapping when an animation finishes, do
+publish. Coalescing retains the final revision. Read failures have a bounded
+retry; pending popup work also has a cancellable bounded retry timer so a lost
+final hint cannot strand it. `scenes.list.panel_retry_reads` counts actual
+timer-driven reads; the normal native acceptance path requires zero.
+
 # Inline text runs (deck port specimen)
 
 A `text` node may supply `spans`, an array of inline runs. `text` remains
@@ -490,7 +615,7 @@ The application host caches a bounded, bilinearly sampled texture per node,
 logical size and resolved colour inputs. Translation reuses the texture;
 resize or changed base/field colours rebuild it. Hidden/removed entries are
 released. Static fields do not regenerate their pixels during frame loops.
-Growing rows with `align: "center"` measure cell heights and centre boxes
+Growing rows with `cross_align: "center"` measure cell heights and centre boxes
 and text on the tallest cell, including arrow text. Layout changes may need
 a settling pass; unchanged rows request no further repaint.
 Fixed/minimum, fill and allocated grow widths also constrain the painted
@@ -509,3 +634,34 @@ library with the deck's cubic count-up easing. The track begins when the
 node is first shown, restarts when its specification changes, and is removed
 when the node leaves. Disabled/reduced motion snaps to the target. Finished
 tracks request no further repaint. The compound stat and caption stay in Mix.
+
+Rows accept `activate_on_press: true` to activate `on_click` on pointer press;
+keyboard activation still uses the click route. Optional `on_leave` emits on pointer exit; `on_hover` emits a
+command on pointer entry, suppressed during a drag; release after drag-over
+requires leaving and re-entering. Columns do not accept these three ports.
+A root `enter: "menu"` or `enter: {preset:"menu"}` opts list-row entrances
+and exits into the shared menu token. Set root `exit: "menu"` for the root
+exit too. The token uses 80 ms EaseOut entrance and 80 ms EaseIn exit; reduced
+motion is instant. See [scene motion](scene-motion.md).
+
+Rows may also declare `on_leave`, emitted when the pointer leaves. Pointer
+activation of a press-enabled row carries `activation: "pointer"`; keyboard
+clicks omit it. Topbar Mix behaviour records each button visit before hover
+RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
+repeated presses and keyboard activation toggle. Ordinary handlers serialize
+visit updates across RPCs; guarded hover-open cannot close a pressed popup.
+# Output context
+
+The furniture host stamps each panel, popup and toast event with the surface's
+stable output key. Furniture commands accept an optional `output`; unavailable
+outputs are refused with `OUTPUT_NOT_READY`. Content remains on the default
+output: second-output panels and popups arrive with theatre-owned stages (P3),
+as decided on 2026-11-09. This context plumbing does not change scene mounting,
+the compositor's workspace policy or popup recovery keys.
+
+The topbar reads desk identity from `$MIX_ETC/desk.env`, written by
+the CT desk installer (`DESK=<name>` and `VT=<number>`).
+`DESK_IDENTITY` can override the path. Without a configured identity,
+the power buttons are disabled and send no hostd request. A hostd
+`in_container` refusal displays that power actions are not available on
+this desk yet for 30 seconds.

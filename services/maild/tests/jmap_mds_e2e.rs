@@ -44,6 +44,446 @@ use tokio::net::TcpStream;
 const ACCOUNT_EMAIL: &str = "e2e@e2e.test";
 const ACCOUNT_PASSWORD: &str = "e2epw1234";
 
+#[tokio::test]
+async fn https_reload_changes_certificate_without_rebinding() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let mut cfg = make_config(tmp.path());
+    let cert_path = tmp.path().join("cert.pem");
+    let key_path = tmp.path().join("key.pem");
+    cfg.tls_cert = Some(cert_path.display().to_string());
+    cfg.tls_key = Some(key_path.display().to_string());
+    let mut roots = rustls::RootCertStore::empty();
+    let mut certs = Vec::new();
+    for _ in 0..2 {
+        let cert = rcgen::generate_simple_self_signed(vec!["mail.example.com".into()])?;
+        roots.add(cert.cert.der().clone())?;
+        certs.push(cert);
+    }
+    std::fs::write(&cert_path, certs[0].cert.pem())?;
+    std::fs::write(&key_path, certs[0].key_pair.serialize_pem())?;
+    let built = build_runtime(
+        &cfg,
+        RuntimeOpts {
+            enable_bus: false,
+            disable_outbound_delivery: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let task = tokio::spawn(maild::serve_jmap(
+        listener,
+        built.router.clone(),
+        built.tls_state().clone(),
+    ));
+    let mut client_config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(client_config));
+    for index in 0..3 {
+        let cert = &certs[index.min(1)];
+        if index > 0 {
+            std::fs::write(
+                &cert_path,
+                if index == 2 {
+                    "invalid PEM".into()
+                } else {
+                    cert.cert.pem()
+                },
+            )?;
+            std::fs::write(&key_path, cert.key_pair.serialize_pem())?;
+            let cmd = bus::native_client::IncomingCommand {
+                generation: 0,
+                from: String::new(),
+                command: "maild.tls.reload".into(),
+                id: None,
+                args: Value::Null,
+                body: String::new(),
+                headers: BTreeMap::new(),
+            };
+            let (rc, body) = maild::bus::tls::dispatch("reload", &cmd, built.tls_state()).await;
+            if index == 2 {
+                assert_ne!(rc, 0, "invalid reload must report failure: {body}");
+            } else {
+                assert_eq!(rc, 0, "{body}");
+            }
+        }
+        let tcp = TcpStream::connect(addr).await?;
+        let handshake = tokio::time::timeout(
+            Duration::from_secs(10),
+            connector.connect("mail.example.com".try_into()?, tcp),
+        )
+        .await?;
+        assert!(
+            handshake.is_ok(),
+            "HTTPS handshake must retain certificate after failed reload"
+        );
+        let mut stream = handshake?;
+        assert_eq!(
+            stream.get_ref().1.peer_certificates().unwrap()[0],
+            *cert.cert.der(),
+            "HTTPS must present the current certificate after reload"
+        );
+        // The shared SMTP/IMAP TLS config advertises no ALPN; HTTP/1.1
+        // must still work when offered by an HTTPS client.
+        assert_eq!(stream.get_ref().1.alpn_protocol(), None);
+        stream.write_all(b"GET /.well-known/jmap HTTP/1.1\r\nHost: mail.example.com\r\nConnection: close\r\n\r\n").await?;
+        let mut response = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            BufReader::new(stream).read_line(&mut response),
+        )
+        .await??;
+        assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+    }
+    task.abort();
+    let tls = built.tls_state().clone();
+    tls.tls_slot.store(Arc::new(None));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let refused = tokio::time::timeout(
+        Duration::from_secs(2),
+        maild::serve_jmap(listener, built.router.clone(), tls),
+    )
+    .await;
+    assert!(
+        refused.is_ok(),
+        "configured HTTPS must not start without a certificate"
+    );
+    let refused = refused.unwrap();
+    assert!(
+        refused.is_err(),
+        "configured HTTPS must not start without a certificate"
+    );
+    let error = refused.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "JMAP TLS configured but no certificate available"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_startup_pem_fails_runtime() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let mut cfg = make_config(tmp.path());
+    let cert = tmp.path().join("invalid.cert.pem");
+    let key = tmp.path().join("invalid.key.pem");
+    std::fs::write(&cert, "invalid PEM")?;
+    std::fs::write(&key, "invalid PEM")?;
+    cfg.tls_cert = Some(cert.display().to_string());
+    cfg.tls_key = Some(key.display().to_string());
+    let result = build_runtime(
+        &cfg,
+        RuntimeOpts {
+            enable_bus: false,
+            disable_outbound_delivery: true,
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(result.is_err(), "invalid startup PEM must fail runtime");
+    let error = result.err().unwrap();
+    let cause = format!("{error:#}");
+    assert!(
+        cause.contains("parsing cert") && cause.contains("reading PEM block from cert"),
+        "wrong startup failure: {cause}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_boundary_and_body_value_creation() -> Result<()> {
+    let tmp = TempDir::new()?;
+    let cfg = make_config(tmp.path());
+    let built = build_runtime(
+        &cfg,
+        RuntimeOpts {
+            enable_bus: false,
+            disable_outbound_delivery: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    create_account(&built, "alice@example.com", ACCOUNT_PASSWORD).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let router = built.router.clone();
+    let task = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::new();
+    let session: Value = client
+        .get(format!("{base}/.well-known/jmap"))
+        .basic_auth("alice@example.com", Some(ACCOUNT_PASSWORD))
+        .send()
+        .await?
+        .json()
+        .await?;
+    let account = session["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        .as_str()
+        .unwrap();
+    for method in [
+        "Email/get",
+        "Mailbox/get",
+        "Email/set",
+        "EmailSubmission/set",
+        "Identity/get",
+        "Thread/get",
+    ] {
+        let response:Value = client.post(format!("{base}/jmap")).basic_auth("alice@example.com",Some(ACCOUNT_PASSWORD))
+            .json(&json!({"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[[method,{"accountId":"foreign"},"a"]]})).send().await?.json().await?;
+        assert_eq!(
+            response["methodResponses"][0][1]["type"], "accountNotFound",
+            "{method}: {response}"
+        );
+    }
+    let boxes = jmap_call(
+        &client,
+        &base,
+        "alice@example.com",
+        ACCOUNT_PASSWORD,
+        "Mailbox/get",
+        json!({"accountId":account}),
+    )
+    .await?;
+    let mailbox = boxes["list"][0]["id"].as_str().unwrap();
+    let created = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/set",json!({"accountId":account,"create":{"draft":{
+        "mailboxIds":{mailbox:true},"keywords":{"$draft":true},"receivedAt":"2026-12-01T02:03:04Z","from":[{"email":"alice@example.com"}],"subject":"body values",
+        "inReplyTo":["<parent@example.com>"],"references":["<root@example.com>","<parent@example.com>"],
+        "textBody":[{"partId":"text","type":"text/plain"}],"bodyValues":{"text":{"value":"hello body values"}}
+    }}})).await?;
+    let id = created["created"]["draft"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow!("{created}"))?;
+    let got = jmap_call(
+        &client,
+        &base,
+        "alice@example.com",
+        ACCOUNT_PASSWORD,
+        "Email/get",
+        json!({"accountId":account,"ids":[id],"fetchTextBodyValues":true}),
+    )
+    .await?;
+    assert_eq!(got["list"][0]["from"][0]["email"], "alice@example.com");
+    assert_eq!(got["list"][0]["keywords"]["$draft"], true);
+    assert_eq!(got["list"][0]["mailboxIds"][mailbox], true);
+    assert_eq!(got["list"][0]["receivedAt"], "2026-12-01T02:03:04.000Z");
+    assert_eq!(
+        got["list"][0]["inReplyTo"],
+        json!(["<parent@example.com>"]),
+        "reply headers must round trip"
+    );
+    assert_eq!(
+        got["list"][0]["references"],
+        json!(["<root@example.com>", "<parent@example.com>"]),
+        "reply headers must round trip"
+    );
+    let headers_only = jmap_call(
+        &client,
+        &base,
+        "alice@example.com",
+        ACCOUNT_PASSWORD,
+        "Email/get",
+        json!({"accountId":account,"ids":[id],"properties":["inReplyTo","references"]}),
+    )
+    .await?;
+    assert_eq!(
+        headers_only["list"][0]["references"],
+        got["list"][0]["references"]
+    );
+    let invalid_reply = jmap_call(&client,&base,"alice@example.com",ACCOUNT_PASSWORD,"Email/set",json!({"accountId":account,"create":{"bad":{
+        "mailboxIds":{mailbox:true},"references":["not-an-id"],"textBody":[{"partId":"p","type":"text/plain"}],"bodyValues":{"p":{"value":"body"}}
+    }}})).await?;
+    assert_eq!(
+        invalid_reply["notCreated"]["bad"]["type"],
+        "invalidProperties"
+    );
+    assert_eq!(
+        invalid_reply["notCreated"]["bad"]["properties"],
+        json!(["references"])
+    );
+    let part = got["list"][0]["textBody"][0]["partId"].as_str().unwrap();
+    assert!(
+        got["list"][0]["bodyValues"][part]["value"]
+            .as_str()
+            .unwrap()
+            .contains("hello body values")
+    );
+    let conflict = jmap_call(&client, &base, "alice@example.com", ACCOUNT_PASSWORD, "Email/set", json!({"accountId":account,"create":{"bad":{
+        "mailboxIds":{mailbox:true},"blobId":got["list"][0]["blobId"],"bodyValues":{"p":{"value":"replacement"}}
+    }}})).await?;
+    assert_eq!(
+        conflict["notCreated"]["bad"]["type"], "invalidProperties",
+        "{conflict}"
+    );
+    assert_eq!(
+        conflict["notCreated"]["bad"]["properties"],
+        json!(["bodyValues"])
+    );
+    // Exercise both body-value composition and blob import. Every refused
+    // property must survive to the wire, independently of the error wording.
+    let body_entry = json!({"mailboxIds":{mailbox:true},"textBody":[{"partId":"p","type":"text/plain"}],"bodyValues":{"p":{"value":"body"}}});
+    let blob_entry = json!({"mailboxIds":{mailbox:true},"blobId":got["list"][0]["blobId"]});
+    for template in [&body_entry, &blob_entry] {
+        for (property, value) in [
+            ("mailboxIds", json!(null)),
+            ("mailboxIds", json!({})),
+            ("mailboxIds", json!({"not-an-id":true})),
+            ("mailboxIds", json!({uuid::Uuid::nil().to_string():true})),
+            ("mailboxIds", json!({mailbox:false})),
+            ("keywords", json!([])),
+            ("keywords", json!({"$seen":false})),
+            ("keywords", json!({"invalid keyword":true})),
+            ("receivedAt", json!(42)),
+            ("receivedAt", json!("not-a-dateZ")),
+            ("receivedAt", json!("2026-12-01T00:00:00+10:00")),
+        ] {
+            let mut entry = template.clone();
+            entry[property] = value;
+            let response = jmap_call(
+                &client,
+                &base,
+                "alice@example.com",
+                ACCOUNT_PASSWORD,
+                "Email/set",
+                json!({"accountId":account,"create":{"bad":entry}}),
+            )
+            .await?;
+            assert_eq!(
+                response["notCreated"]["bad"]["type"], "invalidProperties",
+                "{response}"
+            );
+            assert_eq!(
+                response["notCreated"]["bad"]["properties"],
+                json!([property]),
+                "{response}"
+            );
+        }
+    }
+    for property in [
+        "textBody",
+        "htmlBody",
+        "bodyStructure",
+        "bodyValues",
+        "subject",
+        "inReplyTo",
+        "references",
+        "from",
+        "to",
+        "cc",
+        "bcc",
+        "replyTo",
+        "sentAt",
+        "messageId",
+        "unknown",
+    ] {
+        for method in ["Email/set", "Email/import"] {
+            let mut entry = blob_entry.clone();
+            entry[property] = if property == "bodyValues" {
+                json!({})
+            } else {
+                json!([])
+            };
+            let args = if method == "Email/set" {
+                json!({"accountId":account,"create":{"bad":entry}})
+            } else {
+                json!({"accountId":account,"emails":{"bad":entry}})
+            };
+            let response = jmap_call(
+                &client,
+                &base,
+                "alice@example.com",
+                ACCOUNT_PASSWORD,
+                method,
+                args,
+            )
+            .await?;
+            assert_eq!(
+                response["notCreated"]["bad"]["type"], "invalidProperties",
+                "{response}"
+            );
+            assert_eq!(
+                response["notCreated"]["bad"]["properties"],
+                json!([property]),
+                "{response}"
+            );
+        }
+    }
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_urls_follow_only_allowed_forwarded_hosts() -> Result<()> {
+    for origins in [
+        vec![
+            "https://mail.example.com".into(),
+            "https://mail.example.com:8443".into(),
+        ],
+        vec![],
+    ] {
+        let tmp = TempDir::new()?;
+        let mut cfg = make_config(tmp.path());
+        cfg.jmap_origins = origins;
+        let built = build_runtime(
+            &cfg,
+            RuntimeOpts {
+                enable_bus: false,
+                disable_outbound_delivery: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        create_account(&built, ACCOUNT_EMAIL, ACCOUNT_PASSWORD).await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/.well-known/jmap", listener.local_addr()?);
+        let router = built.router.clone();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        for host in [
+            None,
+            Some("MAIL.EXAMPLE.COM"),
+            Some("mail.example.com:443"),
+            Some("mail.example.com:8443"),
+            Some("other.example.com"),
+            Some("mail.example.com/path"),
+        ] {
+            let mut req = client
+                .get(&url)
+                .basic_auth(ACCOUNT_EMAIL, Some(ACCOUNT_PASSWORD))
+                .header("host", "mail.example.com")
+                .header("x-forwarded-proto", "http")
+                .header("forwarded", "host=mail.example.com");
+            if let Some(host) = host {
+                req = req.header("x-forwarded-host", host);
+            }
+            let session: Value = req.send().await?.error_for_status()?.json().await?;
+            let base = if cfg.jmap_origins.is_empty() {
+                cfg.base_url.as_str()
+            } else {
+                match host {
+                    Some("MAIL.EXAMPLE.COM" | "mail.example.com:443") => "https://mail.example.com",
+                    Some("mail.example.com:8443") => "https://mail.example.com:8443",
+                    _ => &cfg.base_url,
+                }
+            };
+            for (key, suffix) in [
+                ("apiUrl", "/jmap"),
+                ("downloadUrl", "/jmap/blob/{blobId}"),
+                ("uploadUrl", "/jmap/upload/{accountId}"),
+                ("eventSourceUrl", "/jmap/eventsource"),
+            ] {
+                assert_eq!(session[key], format!("{base}{suffix}"), "{host:?} {key}");
+            }
+        }
+        task.abort();
+        drop(built);
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn jmap_mds_e2e_smoke() -> Result<()> {
     let tmp = TempDir::new()?;
@@ -643,6 +1083,7 @@ fn make_config(root: &std::path::Path) -> Config {
     Config {
         listen: "127.0.0.1:0".into(),
         base_url: "http://127.0.0.1".into(),
+        jmap_origins: Vec::new(),
         database_path,
         blob_dir,
         mds_dir,

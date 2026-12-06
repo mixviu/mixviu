@@ -12,7 +12,9 @@ fn show_deck()
   $build=$core.build_state($state.s)
   for $id in keys($build)
     if $build[$id].age!=nil then
-      send "viu-local" "motion.seek" body={preset:$build[$id].anim,time:$build[$id].age}
+      $anim=$build[$id].anim
+      if $state.s.deck.slides[$state.s.slide].kind=="sting" then $anim="legacy-"..$anim end
+      send "viu-local" "motion.seek" body={preset:$anim,time:$build[$id].age}
       if $rc!=0 then raise("DECK_MOTION","native motion sampling failed") end
       $build[$id].opacity=$reply.opacity;$build[$id].offset=$reply.offset
       $build[$id].paint_effect=$reply.paint_effect
@@ -42,6 +44,7 @@ fn perform($id,$a)
   if $id=="deck.open" then
     $core.check_fields($a,["path"],"open")
     if type($a.path)!="string" or not starts_with($a.path,"/") then raise("DECK_PATH","open.path: absolute path required") end
+    if not is_file($a.path) then raise("DECK_PATH","open.path: file not found: "..$a.path,{field:"open.path",path:$a.path}) end
     $deck=if ends_with($a.path,".json") then json_parse(read_file($a.path)) else load_data($a.path) end
     $candidate=$core.opened($state.s,$deck,$a.path)
     $scope=viu_raster("begin","")
@@ -58,14 +61,14 @@ fn perform($id,$a)
       end
       for $slide in $candidate.deck.slides
         $build={}
-        for $id in keys($slide.build) $build[$id]={hidden:false,opacity:1,offset:[0,0],paint_effect:{preset:"fade",time:10}} end
+        for $node_id in keys($slide.build) $build[$node_id]={hidden:false,opacity:1,offset:[0,0],paint_effect:{preset:"fade",time:10}} end
         try send "viu-local" "scene.validate" body={source:$core.scene_source($slide),model:{build:$build,scene_time:10}}
         catch $message raise("DECK_SCENE","slides("..$slide.id..").scene: "..$message,{slide:$slide.id,field:"scene"}) end
         if $rc!=0 then raise("DECK_SCENE","slides("..$slide.id..").scene: "..to_string($reply)) end
       end
     catch $message,$error
       viu_raster("close",$scope)
-      raise($error.code ?? "DECK_SCENE",$message)
+      raise($error.code ?? "DECK_SCENE",$message,$error.details)
     end
     if $state.scope!=nil then viu_raster("close",$state.scope) end
     $state.scope=$scope
@@ -92,13 +95,13 @@ on deck.play answer("deck.play",$event.args) end
 on deck.state answer("deck.state",$event.args) end
 on deck.actions
   try $core.check_fields($event.args,[],"actions");reply(0,json_encode({actions:actions()}))
-  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message,details:$error.details})) end
 end
 on deck.execute
   try
     $core.check_fields($event.args,["id","params"],"execute")
     answer($event.args.id,$event.args.params ?? {})
-  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message,details:$error.details})) end
 end
 on viu.presentation
   if $state.finish_serial!=nil and $event.args.serial==$state.finish_serial then

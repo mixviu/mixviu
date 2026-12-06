@@ -15,7 +15,9 @@
 //! retains only the explicit-URL primitives `NodedClient::connect()`
 //! and `NodedClient::connect_anonymous()`.
 
-use std::collections::{BTreeMap, HashMap};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
@@ -312,6 +314,7 @@ impl Drop for PendingGuard {
 
 /// Bus WebSocket client for communicating with noded.
 pub struct NodedClient {
+    manifest: Option<ManifestPublisher>,
     service_name: Arc<RwLock<String>>,
     commands: Arc<RwLock<Option<String>>>,
     sink: Arc<Mutex<WsSink>>,
@@ -473,7 +476,210 @@ fn classify_registration_rejection(body: &str) -> RegistrationRejectionKind {
     }
 }
 
+#[derive(Default)]
+struct ManifestState {
+    dirty: bool,
+    names: Vec<String>,
+    identity: Option<String>,
+    generation: u64,
+}
+
+struct ManifestPublisher {
+    state: Arc<StdMutex<ManifestState>>,
+    tx: mpsc::UnboundedSender<(u64, String, String)>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Drop for ManifestPublisher {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl ManifestPublisher {
+    async fn exchange(
+        sink: &Arc<Mutex<WsSink>>,
+        pending: &Arc<StdMutex<PendingMap>>,
+        mut request: BusMessage,
+        id: String,
+        state: &Arc<StdMutex<ManifestState>>,
+        generation: u64,
+    ) -> Option<BusMessage> {
+        let mut sink = sink.lock().await;
+        // Also fence a deregister/re-register that happened while waiting.
+        // The check is not held across the socket write; a concurrent newer publication follows a stale one immediately, so staleness does not persist.
+        if state.lock().expect("manifest lock poisoned").generation != generation {
+            return None;
+        }
+        request.set("id", &id);
+        let (tx, rx) = oneshot::channel();
+        pending
+            .lock()
+            .expect("pending mutex poisoned")
+            .insert(id.clone(), tx);
+        let _guard = PendingGuard::arm(pending.clone(), id);
+        sink.send(Message::Text(request.to_wire().into()))
+            .await
+            .ok()?;
+        drop(sink);
+        tokio::time::timeout(RESPONSE_TIMEOUT, rx).await.ok()?.ok()
+    }
+
+    fn new(
+        sink: Arc<Mutex<WsSink>>,
+        descriptors: &RwLock<Option<String>>,
+        pending: Arc<StdMutex<PendingMap>>,
+    ) -> Self {
+        let mut names: Vec<String> = descriptors
+            .read()
+            .expect("commands lock poisoned")
+            .as_deref()
+            .and_then(|body| serde_json::from_str::<Vec<crate::CommandDescriptor>>(body).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|command| command.name)
+            .collect();
+        names.sort();
+        names.dedup();
+        let state = Arc::new(StdMutex::new(ManifestState {
+            names,
+            ..Default::default()
+        }));
+        let reader_state = state.clone();
+        let (tx, mut rx) = mpsc::unbounded_channel::<(u64, String, String)>();
+        let task = tokio::spawn(async move {
+            let mut warned = std::collections::HashSet::new();
+            let mut serial = 0u64;
+            let mut retry_at = None;
+            loop {
+                let (generation, identity, body) = tokio::select! {
+                    biased;
+                    update = rx.recv() => {
+                        // An explicit publication supersedes the pending retry.
+                        retry_at = None;
+                        let Some(update) = update else { break; };
+                        update
+                    }
+                    _ = async { tokio::time::sleep_until(retry_at.expect("armed retry")).await }, if retry_at.is_some() => {
+                        retry_at = None;
+                        let state = reader_state.lock().expect("manifest lock poisoned");
+                        let Some(identity) = state.identity.clone().filter(|_| state.dirty) else { continue; };
+                        (state.generation, identity, serde_json::to_string(&state.names).expect("names serialize"))
+                    }
+                };
+                // Drop stale updates before contending for the socket.
+                if reader_state
+                    .lock()
+                    .expect("manifest lock poisoned")
+                    .generation
+                    != generation
+                {
+                    continue;
+                }
+                {
+                    // Avoid contending for the sink for an already-stale set.
+                    if reader_state
+                        .lock()
+                        .expect("manifest lock poisoned")
+                        .generation
+                        != generation
+                    {
+                        continue;
+                    }
+                    serial += 1;
+                    let request = BusMessage::new()
+                        .with_header("command", "noded.commands.set")
+                        .with_header("from", &identity)
+                        .with_header("to", "noded")
+                        .with_header("type", "request")
+                        .with_body(&body);
+                    let Some(reply) = Self::exchange(
+                        &sink,
+                        &pending,
+                        request,
+                        format!("manifest-set-{serial}"),
+                        &reader_state,
+                        generation,
+                    )
+                    .await
+                    else {
+                        let mut state = reader_state.lock().expect("manifest lock poisoned");
+                        if state.generation == generation {
+                            state.dirty = true;
+                        }
+                        continue;
+                    };
+                    let rc = reply.get("rc").unwrap_or("invalid");
+                    if rc == "10" {
+                        if warned.insert(rc.to_owned()) {
+                            tracing::debug!("broker does not support noded.commands.set");
+                        }
+                    } else if rc != "0" && warned.insert(rc.to_owned()) {
+                        tracing::warn!(rc, "broker refused command manifest");
+                    }
+                    if rc != "25" {
+                        let mut state = reader_state.lock().expect("manifest lock poisoned");
+                        if state.generation == generation {
+                            state.dirty = false;
+                        }
+                        continue;
+                    }
+                    let mut state = reader_state.lock().expect("manifest lock poisoned");
+                    if state.generation != generation {
+                        continue;
+                    }
+                    state.dirty = true;
+                    // One deadline in this publisher, no spawned retry tasks. A
+                    // further refusal can only retry after another full window.
+                    retry_at = Some(tokio::time::Instant::now() + crate::MANIFEST_SET_WINDOW);
+                }
+            }
+        });
+        Self {
+            state,
+            tx,
+            task: task.abort_handle(),
+        }
+    }
+
+    fn enqueue(&self, state: &ManifestState) {
+        if let Some(identity) = &state.identity {
+            let _ = self.tx.send((
+                state.generation,
+                identity.clone(),
+                serde_json::to_string(&state.names).expect("names serialize"),
+            ));
+        }
+    }
+
+    fn registered(&self, identity: Option<String>) {
+        let mut state = self.state.lock().expect("manifest lock poisoned");
+        state.generation += 1;
+        state.identity = identity;
+        state.dirty = false;
+        self.enqueue(&state);
+    }
+
+    fn set_names(&self, mut names: Vec<String>) {
+        names.sort();
+        names.dedup();
+        let mut state = self.state.lock().expect("manifest lock poisoned");
+        if state.names != names || state.dirty {
+            state.names = names;
+            state.generation += 1;
+            self.enqueue(&state);
+        }
+    }
+}
+
 impl NodedClient {
+    /// Publish names without installing or changing native HELP handling.
+    pub fn set_command_names(&self, names: Vec<String>) {
+        if let Some(manifest) = &self.manifest {
+            manifest.set_names(names);
+        }
+    }
+
     /// Opt into central HELP handling. Install before publishing the service
     /// where possible. HELP is consumed by the reader, never the application.
     pub fn with_commands(self, command_names: Vec<crate::CommandDescriptor>) -> Self {
@@ -483,8 +689,29 @@ impl NodedClient {
 
     /// Replace the manifest on a live client, including verified Unix clients.
     pub fn set_commands(&self, command_names: Vec<crate::CommandDescriptor>) {
-        *self.commands.write().expect("commands lock poisoned") =
+        let mut commands = self.commands.write().expect("commands lock poisoned");
+        let mut names: Vec<_> = command_names.iter().map(|c| c.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        let body =
             Some(serde_json::to_string(&command_names).expect("command descriptors serialize"));
+        if *commands == body
+            && !self.manifest.as_ref().is_some_and(|m| {
+                let state = m.state.lock().expect("manifest lock poisoned");
+                state.dirty || state.names != names
+            })
+        {
+            return;
+        }
+        *commands = body;
+        // Serialize concurrent descriptor updates with publication of their names.
+        self.set_command_names(
+            command_names
+                .into_iter()
+                .map(|command| command.name)
+                .collect(),
+        );
+        drop(commands);
     }
 
     #[cfg(unix)]
@@ -541,6 +768,11 @@ impl NodedClient {
         ));
         let mut guard = AbortOnDrop::new(reader.abort_handle());
         let client = Self {
+            manifest: Some(ManifestPublisher::new(
+                sink.clone(),
+                &command_names,
+                pending.clone(),
+            )),
             service_name,
             commands: command_names,
             sink,
@@ -596,6 +828,7 @@ impl NodedClient {
             provenance,
             None,
             None,
+            None,
             false,
         )
         .await
@@ -609,6 +842,7 @@ impl NodedClient {
         provenance: Option<crate::RegisterProvenance>,
         bounded_capacity: Option<usize>,
         manifest: Option<Vec<crate::CommandDescriptor>>,
+        names: Option<Vec<String>>,
         refuse_rpc: bool,
     ) -> Result<Self> {
         let (sink, stream) = connect_socket(noded_url).await?;
@@ -641,6 +875,11 @@ impl NodedClient {
         let mut reader_guard = AbortOnDrop::new(reader_handle.abort_handle());
 
         let client = Self {
+            manifest: Some(ManifestPublisher::new(
+                sink.clone(),
+                &command_names,
+                pending.clone(),
+            )),
             service_name,
             commands: command_names,
             sink,
@@ -652,6 +891,9 @@ impl NodedClient {
             provenance,
         };
 
+        if let Some(names) = names {
+            client.set_command_names(names);
+        }
         // Register with the broker. On failure the detached reader
         // task already owns the socket, so a bare `?` early-return
         // would leak a live (broker-side) connection plus its reader
@@ -696,6 +938,11 @@ impl NodedClient {
         ));
 
         Ok(Self {
+            manifest: Some(ManifestPublisher::new(
+                sink.clone(),
+                &command_names,
+                pending.clone(),
+            )),
             service_name,
             commands: command_names,
             sink,
@@ -722,6 +969,16 @@ impl NodedClient {
     pub async fn register_as(&self, name: &str) -> Result<()> {
         *self.service_name.write().unwrap() = name.to_string();
         self.register().await
+    }
+
+    /// Register with a private capability body supplied by an in-process broker task.
+    /// The body is used once and is never retained as service provenance.
+    /// NodedClient does not reconnect; a new task connection must supply the
+    /// capability again. A body-less re-registration fails closed at the broker.
+    pub async fn register_as_with_body(&self, name: &str, body: &str) -> Result<()> {
+        self.register_body(name, body).await?;
+        *self.service_name.write().unwrap() = name.to_string();
+        Ok(())
     }
 
     /// Send a command to another service and wait for the response.
@@ -980,6 +1237,25 @@ impl NodedClient {
         body: &str,
         limit: std::time::Duration,
     ) -> Result<(u8, String, Option<String>)> {
+        let mut msg = BusMessage::new();
+        for (k, v) in headers {
+            msg = msg.with_header(k, v);
+        }
+        // Framing headers override caller entries.
+        msg = msg
+            .with_header("command", command)
+            .with_header("from", &self.name())
+            .with_header("to", to)
+            .with_header("type", "request")
+            .with_body(body);
+        self.request_message(msg, limit).await
+    }
+
+    async fn request_message(
+        &self,
+        mut msg: BusMessage,
+        limit: std::time::Duration,
+    ) -> Result<(u8, String, Option<String>)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
 
         let (tx, rx) = oneshot::channel();
@@ -998,28 +1274,18 @@ impl NodedClient {
         }
         let mut guard = PendingGuard::arm(self.pending.clone(), id.clone());
 
-        let mut msg = BusMessage::new();
-        for (k, v) in headers {
-            msg = msg.with_header(k, v);
-        }
-        // Apply framing headers LAST — overrides any caller entry that
-        // attempted to spoof routing/identity. See doc above.
-        msg = msg
-            .with_header("command", command)
-            .with_header("from", &self.name())
-            .with_header("to", to)
-            .with_header("type", "request")
-            .with_header("id", &id);
-        if !body.is_empty() {
-            msg.body = body.to_string();
-        }
-
+        msg.set("id", &id);
         self.send_raw(&msg).await?;
 
         let response = match tokio::time::timeout(limit, rx).await {
             Ok(Ok(resp)) => resp,
             Ok(Err(_)) => return Err(crate::ClientError::Closed.into()),
-            Err(_) => return Err(crate::ClientError::Timeout { to: to.to_owned() }.into()),
+            Err(_) => {
+                return Err(crate::ClientError::Timeout {
+                    to: msg.to_addr().unwrap_or("").to_owned(),
+                }
+                .into());
+            }
         };
         guard.disarm();
 
@@ -1252,6 +1518,9 @@ impl NodedClient {
     // ── Internal ──
 
     async fn register(&self) -> Result<()> {
+        if let Some(manifest) = &self.manifest {
+            manifest.registered(None);
+        }
         // Send build provenance in the register body when present, so it
         // surfaces in noded.list/noded.info; re-sent on every register so
         // a reconnect re-publishes it. Absent → empty body (old citizen).
@@ -1259,14 +1528,26 @@ impl NodedClient {
             Some(p) => serde_json::to_string(p).unwrap_or_default(),
             None => String::new(),
         };
+        self.register_body(&self.name(), &request_body).await
+    }
+
+    async fn register_body(&self, name: &str, request_body: &str) -> Result<()> {
         // `call_with_headers_raw` returns the reply body even on `rc >= 10`,
         // so the structured rejection body survives for classification
         // (`call_typed` folds it into a message string). Success semantics
         // are unchanged: any `rc < 10` is a successful register.
-        let (rc, reply_body, error_header) = self
-            .call_with_headers_raw("noded", "noded.register", &BTreeMap::new(), &request_body)
-            .await?;
+        let message = BusMessage::new()
+            .with_header("from", name)
+            .with_header("to", "noded")
+            .with_header("type", "request")
+            .with_header("command", "noded.register")
+            .with_body(request_body);
+        let (rc, reply_body, error_header) =
+            self.request_message(message, RESPONSE_TIMEOUT).await?;
         if rc < crate::RC_ERROR {
+            if let Some(manifest) = &self.manifest {
+                manifest.registered(Some(name.to_owned()));
+            }
             return Ok(());
         }
         // Classify from the BOUNDED structured body only — never by matching
@@ -1293,6 +1574,9 @@ impl NodedClient {
     /// deregister-before-exit sequencing lives in the serve-mode
     /// shutdown path (SPEC 18 §3.5, WS5).
     pub async fn deregister(&self) -> Result<()> {
+        if let Some(manifest) = &self.manifest {
+            manifest.registered(None);
+        }
         self.call("noded", "noded.deregister", serde_json::Value::Null)
             .await?;
         self.service_name.write().unwrap().clear();
@@ -1319,6 +1603,10 @@ impl NodedClient {
     /// Idempotent and best-effort: every step tolerates an
     /// already-dead socket and a second call.
     pub async fn close(&self) {
+        if let Some(manifest) = &self.manifest {
+            manifest.registered(None);
+            manifest.task.abort();
+        }
         // Reflect the teardown in `is_connected()` before any await so
         // a concurrent observer never reads a closing connection as
         // live.
@@ -2244,6 +2532,7 @@ mod native_ingress_regression_tests {
                 },
             ));
             let client = NodedClient {
+                manifest: None,
                 service_name: Arc::new(RwLock::new("close-test".to_string())),
                 commands: Arc::new(RwLock::new(None)),
                 sink: Arc::new(Mutex::new(sink)),
@@ -2275,6 +2564,379 @@ mod native_ingress_regression_tests {
 
     /// A client over a sink that accepts every write, so only the pending
     /// fence decides whether a call can register and wait.
+    #[tokio::test]
+    async fn identical_descriptors_republish_when_manifest_dirty() {
+        let mut client = drained_client();
+        let descriptors = vec![crate::CommandDescriptor::new(
+            "example.read",
+            &[],
+            "Example",
+            true,
+        )];
+        *client.commands.write().unwrap() = Some(serde_json::to_string(&descriptors).unwrap());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        client.manifest = Some(ManifestPublisher {
+            state: Arc::new(StdMutex::new(ManifestState {
+                dirty: true,
+                names: vec!["example.read".into()],
+                identity: Some("example".into()),
+                generation: 1,
+            })),
+            tx,
+            task: tokio::spawn(async {}).abort_handle(),
+        });
+        client.set_commands(descriptors);
+        assert_eq!(rx.try_recv().unwrap().2, r#"["example.read"]"#);
+        client
+            .manifest
+            .as_ref()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap()
+            .dirty = false;
+        client.set_command_names(vec!["example.override".into()]);
+        rx.try_recv().unwrap();
+        client.set_commands(vec![crate::CommandDescriptor::new(
+            "example.read",
+            &[],
+            "Example",
+            true,
+        )]);
+        assert_eq!(rx.try_recv().unwrap().2, r#"["example.read"]"#);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn manifest_retry_is_single_cancellable_and_window_bounded() {
+        let client = drained_client();
+        let (sent, mut received) = mpsc::unbounded_channel();
+        let sink: WsSink = Box::pin(futures_util::sink::unfold(
+            sent,
+            |sent, message| async move {
+                sent.send(message).unwrap();
+                Ok::<_, tokio_tungstenite::tungstenite::Error>(sent)
+            },
+        ));
+        let publisher = ManifestPublisher::new(
+            Arc::new(Mutex::new(sink)),
+            &client.commands,
+            client.pending.clone(),
+        );
+        async fn answer(
+            client: &NodedClient,
+            received: &mut mpsc::UnboundedReceiver<Message>,
+            rc: &str,
+        ) -> String {
+            let Message::Text(wire) = received.recv().await.unwrap() else {
+                panic!("text request");
+            };
+            let request = crate::parse(&wire).unwrap();
+            assert_eq!(request.command_name(), Some("noded.commands.set"));
+            client
+                .pending
+                .lock()
+                .unwrap()
+                .remove(request.get("id").unwrap())
+                .unwrap()
+                .send(BusMessage::new().with_header("rc", rc))
+                .unwrap();
+            // Let the publisher consume the reply and arm/clear its deadline.
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            request.body
+        }
+        publisher.registered(Some("example".into()));
+        assert_eq!(answer(&client, &mut received, "25").await, "[]");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        publisher.set_names(vec!["example.newest".into()]);
+        assert_eq!(
+            answer(&client, &mut received, "0").await,
+            r#"["example.newest"]"#
+        );
+        tokio::time::advance(crate::MANIFEST_SET_WINDOW).await;
+        tokio::task::yield_now().await;
+        assert!(
+            received.try_recv().is_err(),
+            "explicit set cancelled the retry"
+        );
+
+        publisher.set_names(vec!["example.static".into()]);
+        answer(&client, &mut received, "25").await;
+        for rc in ["25", "0"] {
+            tokio::time::advance(crate::MANIFEST_SET_WINDOW - Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                received.try_recv().is_err(),
+                "no immediate or duplicate retry"
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(
+                answer(&client, &mut received, rc).await,
+                r#"["example.static"]"#
+            );
+        }
+        tokio::time::advance(crate::MANIFEST_SET_WINDOW).await;
+        tokio::task::yield_now().await;
+        assert!(
+            received.try_recv().is_err(),
+            "successful retry disarmed the timer"
+        );
+        assert!(!publisher.state.lock().unwrap().dirty);
+    }
+
+    #[tokio::test]
+    async fn failed_send_marks_dirty_and_identical_names_retry() {
+        let mut client = drained_client();
+        let sink: WsSink = Box::pin(futures_util::sink::unfold((), |(), _: Message| async {
+            Err::<(), _>(tokio_tungstenite::tungstenite::Error::ConnectionClosed)
+        }));
+        client.manifest = Some(ManifestPublisher::new(
+            Arc::new(Mutex::new(sink)),
+            &client.commands,
+            client.pending.clone(),
+        ));
+        client
+            .manifest
+            .as_ref()
+            .unwrap()
+            .registered(Some("example".into()));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !client
+                .manifest
+                .as_ref()
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .dirty
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let before = client
+            .manifest
+            .as_ref()
+            .unwrap()
+            .state
+            .lock()
+            .unwrap()
+            .generation;
+        client.set_commands(vec![]);
+        assert!(
+            client
+                .manifest
+                .as_ref()
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .generation
+                > before
+        );
+    }
+
+    #[tokio::test]
+    async fn final_replies_clear_dirty_and_identical_calls_stop() {
+        for rc in ["0", "10", "20", "21", "22", "23", "24", "26"] {
+            let mut client = drained_client();
+            let (sent, mut received) = mpsc::unbounded_channel();
+            struct ProbeSink {
+                fail: bool,
+                sent: mpsc::UnboundedSender<Message>,
+            }
+            impl futures_util::Sink<Message> for ProbeSink {
+                type Error = tokio_tungstenite::tungstenite::Error;
+                fn poll_ready(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Result<(), Self::Error>> {
+                    std::task::Poll::Ready(Ok(()))
+                }
+                fn start_send(
+                    mut self: std::pin::Pin<&mut Self>,
+                    message: Message,
+                ) -> Result<(), Self::Error> {
+                    if self.fail {
+                        self.fail = false;
+                        return Err(Self::Error::ConnectionClosed);
+                    }
+                    self.sent.send(message).unwrap();
+                    Ok(())
+                }
+                fn poll_flush(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Result<(), Self::Error>> {
+                    std::task::Poll::Ready(Ok(()))
+                }
+                fn poll_close(
+                    self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Result<(), Self::Error>> {
+                    std::task::Poll::Ready(Ok(()))
+                }
+            }
+            let sink: WsSink = Box::pin(ProbeSink { fail: true, sent });
+            client.manifest = Some(ManifestPublisher::new(
+                Arc::new(Mutex::new(sink)),
+                &client.commands,
+                client.pending.clone(),
+            ));
+            let descriptors = vec![crate::CommandDescriptor::new(
+                "example.read",
+                &[],
+                "Example",
+                true,
+            )];
+            client.set_commands(descriptors.clone());
+            client
+                .manifest
+                .as_ref()
+                .unwrap()
+                .registered(Some("example".into()));
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while !client
+                    .manifest
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .lock()
+                    .unwrap()
+                    .dirty
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            client.set_commands(descriptors.clone());
+            {
+                let message = received.recv().await.unwrap();
+                let Message::Text(wire) = message else {
+                    panic!("text request")
+                };
+                let request = crate::parse(&wire).unwrap();
+                assert_eq!(request.command_name(), Some("noded.commands.set"));
+                {
+                    // Independently prove the final-reply transition.
+                    client
+                        .manifest
+                        .as_ref()
+                        .unwrap()
+                        .state
+                        .lock()
+                        .unwrap()
+                        .dirty = true;
+                }
+                let response = BusMessage::new().with_header("rc", rc);
+                client
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .remove(request.get("id").unwrap())
+                    .unwrap()
+                    .send(response)
+                    .unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(1), async {
+                while client
+                    .manifest
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .lock()
+                    .unwrap()
+                    .dirty
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let generation = client
+                .manifest
+                .as_ref()
+                .unwrap()
+                .state
+                .lock()
+                .unwrap()
+                .generation;
+            client.set_commands(descriptors);
+            assert_eq!(
+                client
+                    .manifest
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .lock()
+                    .unwrap()
+                    .generation,
+                generation
+            );
+            assert!(received.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn names_normalise_and_threads_serialize_descriptors() {
+        let mut client = drained_client();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        client.manifest = Some(ManifestPublisher {
+            state: Arc::new(StdMutex::new(ManifestState {
+                identity: Some("example".into()),
+                ..Default::default()
+            })),
+            tx,
+            task: tokio::spawn(async {}).abort_handle(),
+        });
+        client.set_command_names(vec![
+            "example.b".into(),
+            "example.a".into(),
+            "example.a".into(),
+        ]);
+        assert_eq!(rx.try_recv().unwrap().2, r#"["example.a","example.b"]"#);
+        client.set_command_names(vec!["example.a".into(), "example.b".into()]);
+        assert!(rx.try_recv().is_err());
+        client.set_commands(vec![
+            crate::CommandDescriptor::new("example.b", &[], "Example", true),
+            crate::CommandDescriptor::new("example.a", &[], "Example", true),
+            crate::CommandDescriptor::new("example.a", &[], "Example", true),
+        ]);
+        assert!(rx.try_recv().is_err());
+        let client = Arc::new(client);
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let first_client = client.clone();
+            scope.spawn(move || {
+                first_client.set_commands(vec![crate::CommandDescriptor::new(
+                    "example.first",
+                    &[],
+                    "First",
+                    true,
+                )]);
+                done.send(()).unwrap();
+            });
+            let client = &client;
+            scope.spawn(move || {
+                wait.recv().unwrap();
+                client.set_commands(vec![crate::CommandDescriptor::new(
+                    "example.last",
+                    &[],
+                    "Last",
+                    true,
+                )]);
+            });
+        });
+        let state = client.manifest.as_ref().unwrap().state.lock().unwrap();
+        assert_eq!(state.names, ["example.last"]);
+        let descriptors: Vec<crate::CommandDescriptor> =
+            serde_json::from_str(client.commands.read().unwrap().as_ref().unwrap()).unwrap();
+        assert_eq!(descriptors[0].name, "example.last");
+    }
+
     fn drained_client() -> NodedClient {
         let sink: WsSink = Box::pin(futures_util::sink::drain::<Message>().sink_map_err(
             |never: std::convert::Infallible| -> tokio_tungstenite::tungstenite::Error {
@@ -2282,6 +2944,7 @@ mod native_ingress_regression_tests {
             },
         ));
         NodedClient {
+            manifest: None,
             service_name: Arc::new(RwLock::new("post-close-test".to_string())),
             commands: Arc::new(RwLock::new(None)),
             sink: Arc::new(Mutex::new(sink)),
