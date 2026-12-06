@@ -545,20 +545,24 @@ try
   check(len(call("comp", "fake.expected", "{}").result) == $before + 1, "invalid and plain launch do not register hints")
   -- Drive the production start handler, including launch's delegation to it.
   -- Remembered primary places must reach comp before the child is spawned.
+  -- Use a separate recorder so earlier asynchronous launches cannot write it.
+  fixture("bin/restore-recorder", read_file($tmp .. "/bin/recorder"))
+  chmod($tmp .. "/bin/restore-recorder", 0o755)
+  fixture("data/applications/restore.desktop", "[Desktop Entry]\nType=Application\nName=Restore\nExec=" .. $tmp .. "/bin/restore-recorder restore-arg\n")
+  check(call("apps", "apps.reload", "{}").rc == 0, "reload restore fixture")
   $restore_place = {workspace: 2, placement: "floating", output: "example-output", geometry: {x: -20, y: 30, w: 800, h: 600}, ordinal: 1}
   for $verb in ["apps.start", "apps.launch"]
     $before_restore = len(call("comp", "fake.expected", "{}").result)
-    remove($tmp .. "/launched-recorder")
-    $r = call("apps", $verb, json_encode({id: "plain", place: $restore_place}))
+    $r = call("apps", $verb, json_encode({id: "restore", place: $restore_place}))
     check($r.rc == 0 and $r.result.place.status == "pending", $verb .. " accepts remembered place")
     $expected = call("comp", "fake.expected", "{}").result
-    check(len($expected) == $before_restore + 1 and deep_eq($expected[$before_restore], merge($restore_place, {app_id: "plain"})), $verb .. " forwards geometry and ordinal unchanged")
-    check(wait_file($tmp .. "/launched-recorder") == "plain-arg\n", $verb .. " spawns after restore expect")
-    remove($tmp .. "/launched-recorder")
-    $r = call("apps", $verb, json_encode({id: "plain", place: merge($restore_place, {unknown: true})}))
+    check(len($expected) == $before_restore + 1 and deep_eq($expected[$before_restore], merge($restore_place, {app_id: "restore"})), $verb .. " forwards geometry and ordinal unchanged")
+    check(wait_file($tmp .. "/launched-restore-recorder") == "restore-arg\n", $verb .. " spawns after restore expect")
+    remove($tmp .. "/launched-restore-recorder")
+    $r = call("apps", $verb, json_encode({id: "restore", place: merge($restore_place, {unknown: true})}))
     check($r.rc == 10 and contains(to_string($r.result), "invalid_request"), $verb .. " rejects unknown place key")
     check(len(call("comp", "fake.expected", "{}").result) == $before_restore + 1, $verb .. " refuses unknown key before expect")
-    check(not is_file($tmp .. "/launched-recorder"), $verb .. " refuses unknown key before spawn")
+    check(not is_file($tmp .. "/launched-restore-recorder"), $verb .. " refuses unknown key before spawn")
   end
   -- the handle on toggle. Explicit stop must TERM immediately, not at 40%.
   $r = call("apps", "apps.start", json_encode({id: "hold"}))
