@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Run the real execute body with only its host boundaries replaced. Each case
+-- gets a fresh interpreter; no Bus, graphics, or built test binaries required.
+$root=dirname(script_path())
+$source=read_file(path_join($root,"gallery.mix"))
+$body=split(split($source,"on gallery.execute\n")[1],"\nend\npublish_gallery($ctx,$state)")[0]
+$body=replace($body,"reply(","test_reply(")
+$fixture='
+$choice={mode:nil}
+$published={mode:"unpublished"}
+$state={values:{},serial:0,activations:0}
+$ctx={}
+$actions=[]
+$catalogue=[{id:"field",actions:["set"]}]
+$app_mode=require(MODE_MODULE)
+fn viu_widget_admit($widget,$model,$action,$value)
+  raise("ARGUMENT","invalid widget value")
+end
+fn publish_gallery($ctx,$model,$selected=nil)
+  if PUBLISH_FAULT then raise("MODEL_PUBLISH","injected publish fault") end
+  $published.mode=$selected.mode
+end
+fn test_reply($rc,$body)
+  print(json_encode({rc:$rc,body:json_parse($body),mode:$choice.mode,published:$published.mode}))
+end
+fn test_execute()
+BODY
+end
+$event={args:INPUT}
+test_execute()
+'
+$fixture=replace($fixture,"MODE_MODULE",json_encode(path_join($root,"../../libraries/viu/mix/app-mode.mix")))
+$fixture=replace($fixture,"BODY",$body)
+$cases=[
+  {args:[],code:"ARGUMENT",message:"arguments must be an object",mode:nil,log:""},
+  {args:{id:"missing",action:"set"},code:"UNKNOWN_WIDGET",message:"Unknown gallery widget",mode:nil,log:""},
+  {args:{id:"field",action:"missing"},code:"UNKNOWN_ACTION",message:"Unsupported widget action",mode:nil,log:""},
+  {args:{id:"field",action:"set",value:[]},code:"ARGUMENT",message:"invalid widget value",mode:nil,log:""},
+  {args:{id:"view.mode.invalid"},code:"UNKNOWN_ACTION",message:"Unknown gallery action",mode:nil,log:""},
+  {args:{id:"view.mode.dark"},code:"MODEL_PUBLISH",message:"injected publish fault",mode:nil,log:"gallery.execute: MODEL_PUBLISH: injected publish fault\n"},
+  {args:{id:"view.mode.light"},rc:0,mode:"light",log:""},
+  {args:{id:"view.mode.dark"},rc:0,mode:"dark",log:""},
+  {args:{id:"view.mode.session"},rc:0,mode:nil,log:""}
+]
+$started=monotonic()
+for $case in $cases
+  $program=replace($fixture,"INPUT",json_encode($case.args))
+  $program=replace($program,"PUBLISH_FAULT",to_string($case.rc!=0))
+  $r=run_argv(["mix","-"],{stdin:$program,timeout:2})
+  if not $r.ok then raise("TEST_FAILED",$r.stderr) end
+  $reply=json_parse($r.stdout)
+  if $reply.rc!=($case.rc ?? 10) or $reply.body.error_code!=$case.code or $reply.body.message!=$case.message or $reply.mode!=$case.mode or $r.stderr!=$case.log then
+    raise("TEST_FAILED",json_encode({case:$case,reply:$reply,stderr:$r.stderr}))
+  end
+  if $case.rc==0 and ($reply.published!=$case.mode or $reply.body.executed!=$case.args.id) then
+    raise("TEST_FAILED","mode publication and committed choice differ")
+  end
+end
+print("gallery action errors: "..len($cases).." passed in "..to_string(monotonic()-$started).." s")
