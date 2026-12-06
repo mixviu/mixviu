@@ -183,18 +183,17 @@ fn ced_wgpu_agent_typing_and_idle_ssim() {
     let before = root.join("before.png");
     let reference_frame = root.join("reference.png");
     let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../testkit/scripts/app_reference.mix");
-    let output = Command::new(
-        std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-    )
-    .arg(helper)
-    .arg(&reference_frame)
-    .args(["--comp", COMP, "--output", "headless-0", "--keep", "--app"])
-    .arg(binary("examples/ced-headless-probe"))
-    .env("MIX_NODED_URL", &bus.url)
-    .env("XDG_RUNTIME_DIR", root)
-    .env("WAYLAND_DISPLAY", "wayland-headless-test")
-    .output()
-    .unwrap();
+    let output =
+        Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+            .arg(helper)
+            .arg(&reference_frame)
+            .args(["--comp", COMP, "--output", "headless-0", "--keep", "--app"])
+            .arg(binary("examples/ced-headless-probe"))
+            .env("MIX_NODED_URL", &bus.url)
+            .env("XDG_RUNTIME_DIR", root)
+            .env("WAYLAND_DISPLAY", "wayland-headless-test")
+            .output()
+            .unwrap();
     assert!(
         output.status.success(),
         "reference helper: {} {}",
@@ -289,3 +288,5 @@ fn ced_wgpu_agent_typing_and_idle_ssim() {
     fs::write(artifacts.join("reference.json"), record.to_string()).unwrap();
     println!("APP_ARTIFACTS {}", artifacts.display());
 }
+
+use bus::test_binaries;

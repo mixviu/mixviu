@@ -7,7 +7,8 @@ use super::*;
 fn colours(chrome: &Chrome) -> Chrome {
     let mut chrome = *chrome;
     chrome.palette.menu_highlight = chrome.palette.hover;
-    chrome.palette.menu_highlight_text = chrome.palette.text;
+    chrome.palette.menu_highlight_text =
+        crate::style::readable_on(chrome.palette.hover, chrome.palette.text);
     chrome
 }
 
@@ -127,6 +128,15 @@ pub(super) fn key(nav: &mut Nav, key: NavKey, menus: &[Menu], accordion: bool) -
     }
 }
 
+fn back_label<'a>(nav: &Nav, menus: &'a [Menu]) -> &'a str {
+    let parent = nav.levels() - 2;
+    nav.level(menus, parent)
+        .and_then(|e| e.get(nav.highlight[parent]?))
+        .and_then(Entry::row)
+        .map(|r| r.label.as_str())
+        .unwrap_or("")
+}
+
 pub(super) fn show(
     ui: &Ui,
     chrome: &Chrome,
@@ -144,12 +154,7 @@ pub(super) fn show(
     let mut entries: Vec<_> = visible.iter().map(|(_, _, e)| e.clone()).collect();
     let back = !accordion && nav.levels() > 1;
     if back {
-        let parent = nav.levels() - 2;
-        let label = nav
-            .level(menus, parent)
-            .and_then(|e| e[nav.highlight[parent]?].row())
-            .map(|r| r.label.as_str())
-            .unwrap_or("");
+        let label = back_label(nav, menus);
         entries.insert(
             0,
             Entry::Row(Row::command("", format!("‹ {label}"), None, true)),
@@ -177,7 +182,8 @@ pub(super) fn show(
         .fade_in(false)
         .default_size(vec2(width + margin.x, bounds.height()))
         .show(ctx, |ui| {
-            Frame::menu(ui.style()).show(ui, |ui| {
+            let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
+            frame.show(ui, |ui| {
                 ui.set_min_width(width);
                 if let Some((search, query)) = header {
                     search_header(ui, chrome, search, query, width, entries.is_empty());
@@ -238,8 +244,10 @@ pub(super) fn show(
                                 }
                             });
                             if let Some((level, index, _)) = model {
-                                let original =
-                                    nav.level(menus, *level).and_then(|e| e[*index].row());
+                                let original = nav
+                                    .level(menus, *level)
+                                    .and_then(|e| e.get(*index))
+                                    .and_then(Entry::row);
                                 if original.is_some_and(|r| nav.submenu(r, *level)) {
                                     ctx.accesskit_node_builder(response.id, |node| {
                                         node.set_role(egui::accesskit::Role::MenuItem);
@@ -519,6 +527,35 @@ mod tests {
                 .skip(i + 1)
                 .all(|b| !a.intersects(*b)))
         );
+    }
+
+    #[test]
+    fn back_label_survives_a_shrinking_menu() {
+        let mut menus = calc();
+        menus[0].entries.push(Entry::Row(Row::submenu(
+            "More",
+            vec![Entry::Row(Row::command("more", "More command", None, true))],
+        )));
+        let mut nav = Nav::default();
+        nav.open(0);
+        nav.hover(0, 5, &menus);
+        assert_eq!(nav.levels(), 2);
+        assert_eq!(back_label(&nav, &menus), "More");
+        menus = calc();
+        assert_eq!(back_label(&nav, &menus), "");
+    }
+
+    #[test]
+    fn narrow_cascade_child_does_not_cover_parent_row() {
+        let mut h = harness(380.0, "cascade");
+        open(&mut h, &["Edit"]);
+        let parent = h.get_by_label("Edit").rect();
+        let st = h
+            .ctx
+            .data(|d| d.get_temp::<State>(state_id(&h.ctx)))
+            .unwrap();
+        assert_eq!(st.frames.len(), 2);
+        assert!(!st.frames[1].intersects(parent));
     }
 
     #[test]

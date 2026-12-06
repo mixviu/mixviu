@@ -11075,6 +11075,7 @@ dependencies = [
  "decor",
  "design",
  "edges",
+ "editor",
  "eframe",
  "egui",
  "egui_kittest",

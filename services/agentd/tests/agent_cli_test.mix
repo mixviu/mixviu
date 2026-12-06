@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- agent_cli_test: the `mix agent` command line (scripts/agent_cli.mix)
@@ -15,7 +16,7 @@ $cli = realpath($here .. "/../scripts/agent_cli.mix")
 $notifyd = realpath($here .. "/../../notifyd/scripts/notifyd.mix")
 $fake = realpath($here .. "/fixtures/fake_acp_agent.mix")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
-$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$noded = $test_bins.binary("noded")
 $tmp = env("TMPDIR", "/tmp") .. "/agent-cli-test." .. uuid()
 $results = []
 $pids = []
