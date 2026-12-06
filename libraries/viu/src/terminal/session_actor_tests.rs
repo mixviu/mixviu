@@ -217,6 +217,7 @@
             let handle = test_handle(&actor);
             handle.reserve(1, now);
             handle.reserve(2, now);
+            let mut launches = Vec::new();
             for id in 1..=2 {
                 let count = actor.grant_creates;
                 actor.provision_at(now, clock_ms().unwrap()).await;
@@ -226,6 +227,7 @@
                 let launch = handle.prepare(id).unwrap();
                 assert!(keys.insert(descriptor(&launch.1).grant.public_key));
                 assert!(handle.prepare(id).is_none(), "one-time consumption");
+                launches.push(launch);
             }
             assert_eq!(actor.grant_creates, 3);
             assert!(handle.launched(1) && handle.launched(2));
