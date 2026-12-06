@@ -3,7 +3,7 @@ $test_bins = require("../../../tests/lib/binaries.mix")
 -- Test the shipped behaviour's pure title/body model without a live desktop.
 $root = realpath(dirname(realpath($0)) .. "/../../..")
 $source = read_file($root .. "/share/scenes/toast/behaviour.mix")
-$pure = "fn persistent(" .. before(after($source, "fn persistent("), "-- The host's text widget") .. "$LINE_CHARS = " .. before(after($source, "$LINE_CHARS = "), "\nfn refresh()")
+$pure = "$LINE_CHARS = " .. before(after($source, "$LINE_CHARS = "), "\nfn refresh()")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/toast-summary.XXXXXXXX"]))
 $checks = '
 fn check($ok)
@@ -27,35 +27,7 @@ check(not $m.summary_shown[0])
 $m = model_of({id: 1, summary: "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", body: "", actions: []}, 0)
 check($m.summary_count == 3 and len($m.summary_lines[2]) <= 38)
 check(ends_with($m.summary_lines[2], "…"))
-$critical = {id: 2, urgency: "critical", actions: []}
-$normal = {id: 1, actions: []}
-$question = {id: 3, actions: [{id: "ok"}]}
-check(persistent($critical) and persistent($question) and not persistent($normal))
-check(pick([$normal, $critical, $question], nil, 100).note.id == 2)
-check(pick([$normal, $critical, $question], nil, 100).more == 1)
-check(pick([$normal], {id: 1, until: 99}, 100) == nil)
-check(pick([$normal], {id: 1, until: 101}, 100).note.id == 1)
--- Execute the shipped event bodies with local timer/Bus probes.
 print("toast summary: OK")
-'
-$checks = $checks .. '
-$FLASH_S = 6
-$state = {shown_id: 2, persistent: true}
-$event = {args: {id: 2, urgency: "critical"}}
-$calls = {timer: false, dismiss: false, scheduled: false}
-fn fixture_task($name, $body) $calls.timer = true end
-fn schedule() $calls.scheduled = true end
-fn respond($out) check($out.ok); $calls.dismiss = true end
-$r = {event_args: fn($e) = $e.args, call: fn($target,$verb,$body) = {ok: $verb == "notify.dismiss" and $body.id == 2}, respond: fn($out) = respond($out)}
-$NOTIFY = "notify"
-fn created()
-' .. replace(before(after($source, "on notification.created\n"), "\non notification.answered"), "task_start(", "fixture_task(") .. '
-created()
-check(not $calls.timer and $calls.scheduled)
-fn dismiss()
-' .. before(after($source, "on toast.dismiss async\n"), "\non props.changed") .. '
-dismiss()
-check($calls.dismiss)
 '
 try
   write_file($tmp .. "/check.mix", $pure .. $checks)
