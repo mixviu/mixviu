@@ -157,8 +157,10 @@
             let now = Instant::now();
             actor.provision_at(now, clock_ms().unwrap()).await;
             expire(&mut actor, 1, now + GRANT_LIFETIME).await;
-            let handle = test_handle(&actor);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let handle = NativeSession(tx, actor.shared.clone(), actor.activity.clone());
             handle.reserve(1, now);
+            assert!(matches!(rx.try_recv(), Ok(Request::Provision)));
             let old = actor.children[&1].pane.clone();
             let floor = actor.children[&1].retry.mint_after;
             let generation = old.generation.load(Ordering::Acquire);
@@ -171,9 +173,10 @@
             assert!(!actor.children[&1].on_demand);
             assert_eq!(actor.grant_creates, 1);
             assert!(actor.shared.lock().unwrap().unavailable[&1].contains("injected keygen"));
-            assert_eq!(actor.provisioned, Some(1));
-            // The request/renew paths re-enter provision regardless of this latch.
+            assert_eq!(actor.provisioned, None);
             let retry = now + Duration::from_millis(100);
+            assert!(handle.poll_launch(1, retry).is_none());
+            assert!(matches!(rx.try_recv(), Ok(Request::Provision)));
             actor.provision_at(retry, clock_ms().unwrap()).await;
             assert!(handle.poll_launch(1, retry).unwrap().is_ok());
             let launch = handle.prepare(1).unwrap();

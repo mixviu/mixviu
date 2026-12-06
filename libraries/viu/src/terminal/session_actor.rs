@@ -97,6 +97,7 @@ pub struct NativeSession(
 struct Shared {
     waiting: std::collections::VecDeque<(u64, Instant)>,
     unavailable: HashMap<u64, String>,
+    keygen_retry: Option<u64>,
     connected: bool,
     connecting: bool,
     child_capabilities: Vec<Capability>,
@@ -114,6 +115,7 @@ impl Default for Shared {
         Self {
             waiting: Default::default(),
             unavailable: Default::default(),
+            keygen_retry: None,
             connected: false,
             connecting: true,
             child_capabilities: capabilities(),
@@ -260,7 +262,7 @@ impl NativeSession {
     /// None means still pending. An error is a final unbound decision, made
     /// before spawn; no descriptor may be delivered to the running shell.
     pub(crate) fn poll_launch(&self, id: u64, now: Instant) -> Option<Result<(), String>> {
-        let shared = self.1.lock().unwrap();
+        let mut shared = self.1.lock().unwrap();
         let deadline = shared.waiting.iter().find(|(pane, _)| *pane == id)?.1;
         let reason = if now >= deadline {
             Some("3 s launch deadline elapsed".to_owned())
@@ -278,6 +280,13 @@ impl NativeSession {
                 return None;
             }
         } else {
+            if shared.keygen_retry == Some(id) {
+                shared.keygen_retry = None;
+                shared.unavailable.remove(&id);
+                drop(shared);
+                let _ = self.0.send(Request::Provision);
+                return None;
+            }
             shared.unavailable.get(&id).cloned()
         };
         if let Some(reason) = reason {
@@ -304,6 +313,9 @@ impl NativeSession {
     }
 
     fn advance(shared: &mut Shared, id: u64) {
+        if shared.keygen_retry == Some(id) {
+            shared.keygen_retry = None;
+        }
         shared.waiting.retain(|(pane, _)| *pane != id);
         shared.unavailable.remove(&id);
         shared.next_id = shared
@@ -953,7 +965,7 @@ impl Actor {
         // floor or rotate again after an uncertain on-demand create.
         let on_demand = self.children.get(&id).is_some_and(|child| {
             !child.on_demand
-                && self.provisioned == Some(id)
+                && self.pool_key.as_ref().is_some_and(|(pane, _)| *pane == id)
                 && child.retry.mint_after.is_some_and(|after| now < after)
                 && child.pending.as_ref().is_none_or(|p| {
                     p.expires_ms.is_none()
@@ -992,10 +1004,10 @@ impl Actor {
             match self.launch_key() {
                 Ok(key) => Some(key),
                 Err(error) => {
-                    self.shared
-                        .lock()
-                        .unwrap()
-                        .unavailable
+                    self.provisioned = None;
+                    let mut shared = self.shared.lock().unwrap();
+                    shared.keygen_retry = Some(id);
+                    shared.unavailable
                         .insert(id, format!("launch key unavailable: {error}"));
                     return;
                 }
@@ -1041,11 +1053,11 @@ impl Actor {
                 Ok(key) => key,
                 Err(error) => {
                     self.provisioned = None;
-                    self.shared
-                        .lock()
-                        .unwrap()
-                        .unavailable
+                    let mut shared = self.shared.lock().unwrap();
+                    shared.keygen_retry = Some(id);
+                    shared.unavailable
                         .insert(id, format!("launch key unavailable: {error}"));
+                    drop(shared);
                     self.diagnostic(None, format!("launch key unavailable: {error}"));
                     return;
                 }
@@ -1165,6 +1177,7 @@ impl Actor {
                     });
                     shared.diagnostic = "next pane launch grant ready".into();
                     shared.unavailable.remove(&id);
+                    shared.keygen_retry = None;
                     shared.available();
                     if let Some(startup) = self.startup.take() {
                         let _ = startup.send(());
