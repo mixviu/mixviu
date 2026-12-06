@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Chapter, Error, Result};
 use std::io::{Seek, SeekFrom, Write};
 
 fn size(n: u64) -> Result<[u8; 8]> {
@@ -51,6 +51,7 @@ pub struct Writer<W> {
     seek: u64,
     info: u64,
     tracks: u64,
+    chapters: Option<u64>,
     duration: u64,
     cluster: Option<(u64, u64, u64)>,
     cues: Vec<(u64, u64)>,
@@ -178,6 +179,7 @@ impl<W: Write + Seek> Writer<W> {
             seek,
             info,
             tracks,
+            chapters: None,
             duration,
             cluster: None,
             cues: Vec::new(),
@@ -189,6 +191,35 @@ impl<W: Write + Seek> Writer<W> {
             duration_ms: None,
             failed: false,
         })
+    }
+    /// Write optional chapters once, after Tracks and before the first packet.
+    /// An empty slice writes nothing. Starts must increase and titles be nonblank.
+    pub fn set_chapters(&mut self, chapters: &[Chapter]) -> Result<()> {
+        if self.failed || self.cluster.is_some() || self.chapters.is_some() {
+            return Err(Error::Invalid("chapters must precede packets and be set once"));
+        }
+        if chapters.iter().any(|c| c.title.trim().is_empty())
+            || chapters.windows(2).any(|c| c[0].start_ns >= c[1].start_ns)
+        {
+            return Err(Error::Invalid("invalid chapters: starts must increase and titles be nonblank"));
+        }
+        if chapters.is_empty() {
+            return Ok(());
+        }
+        let atoms: Vec<_> = chapters.iter().enumerate().map(|(i, c)| {
+            master(0xb6, &[
+                u(0x73c4, i as u64 + 1),
+                u(0x91, c.start_ns),
+                master(0x80, &[elem(0x85, c.title.as_bytes()), elem(0x437c, b"eng")]),
+            ])
+        }).collect();
+        let at = self.out.stream_position()?;
+        if let Err(e) = self.out.write_all(&master(0x1043a770, &[master(0x45b9, &atoms)])) {
+            self.failed = true;
+            return Err(e.into());
+        }
+        self.chapters = Some(at);
+        Ok(())
     }
     /// Audio packet with terminal padding in 48 kHz samples per channel.
     pub fn opus_packet(
@@ -320,12 +351,15 @@ impl<W: Write + Seek> Writer<W> {
         self.out.seek(SeekFrom::Start(self.duration))?;
         self.out
             .write_all(&self.duration_ms.unwrap_or(self.end as f64).to_be_bytes())?;
-        let entries = [
+        let mut positions = vec![
             (0x1549a966, self.info),
             (0x1654ae6b, self.tracks),
             (0x1c53bb6b, cues),
-        ]
-        .map(|(id, pos)| {
+        ];
+        if let Some(at) = self.chapters {
+            positions.push((0x1043a770, at));
+        }
+        let entries: Vec<_> = positions.into_iter().map(|(id, pos)| {
             master(
                 0x4dbb,
                 &[
@@ -333,7 +367,7 @@ impl<W: Write + Seek> Writer<W> {
                     u(0x53ac, pos - self.segment),
                 ],
             )
-        });
+        }).collect();
         let head = master(0x114d9b74, &entries);
         self.out.seek(SeekFrom::Start(self.seek))?;
         self.out.write_all(&head)?;
