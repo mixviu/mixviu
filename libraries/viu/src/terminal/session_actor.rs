@@ -740,7 +740,7 @@ struct Actor {
 #[derive(Default)]
 struct TestFaults {
     keygen: bool,
-    withdraws: Vec<u64>,
+    withdraws: Vec<(u64, HexBytes<32>)>,
     memfd: bool,
     create_ack: bool,
     fetch: bool,
@@ -1613,7 +1613,7 @@ impl Actor {
                 );
                 child.record = Some(found.record.clone());
                 #[cfg(test)]
-                self.faults.withdraws.push(id);
+                self.faults.withdraws.push((id, child.pane.public_key));
                 if bounded(connection.session_revoke(found.record.reference()))
                     .await
                     .is_ok()

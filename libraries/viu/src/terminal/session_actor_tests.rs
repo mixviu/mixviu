@@ -161,6 +161,9 @@
             let handle = NativeSession(tx, actor.shared.clone(), actor.activity.clone());
             handle.reserve(1, now);
             assert!(matches!(rx.try_recv(), Ok(Request::Provision)));
+            // Invalidate the published descriptor before observing the retained
+            // slot: withdraw_ready replaces its latch without closing the key.
+            actor.withdraw_ready();
             let old = actor.children[&1].pane.clone();
             let floor = actor.children[&1].retry.mint_after;
             let generation = old.generation.load(Ordering::Acquire);
@@ -251,6 +254,7 @@
             actor.connect().await;
             let now = Instant::now();
             actor.provision_at(now, clock_ms().unwrap()).await;
+            let old_key = actor.children[&1].pane.public_key;
             expire(&mut actor, 1, now + GRANT_LIFETIME).await;
             let handle = test_handle(&actor);
             handle.reserve(1, now);
@@ -272,7 +276,10 @@
             assert!(handle.1.lock().unwrap().ready.is_none());
             assert!(!actor.children.contains_key(&1));
             assert_eq!(actor.grant_creates, 2);
-            assert_eq!(actor.faults.withdraws, vec![1]);
+            // Rotation also withdraws the old look-ahead for this pane. The
+            // late replacement must have exactly one withdrawal of its own.
+            assert_eq!(actor.faults.withdraws.len(), 2);
+            assert_eq!(actor.faults.withdraws.iter().filter(|(id, key)| *id == 1 && *key != old_key).count(), 1);
             actor.shutdown().await;
         });
     }
@@ -305,7 +312,8 @@
             assert!(handle.1.lock().unwrap().ready.is_none());
             assert!(!actor.children.contains_key(&1));
             assert_eq!(actor.grant_creates, 1);
-            assert_eq!(actor.faults.withdraws, vec![1]);
+            assert_eq!(actor.faults.withdraws.len(), 1);
+            assert_eq!(actor.faults.withdraws[0].0, 1);
             actor.shutdown().await;
         });
     }
