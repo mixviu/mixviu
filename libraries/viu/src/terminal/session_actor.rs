@@ -934,6 +934,15 @@ impl Actor {
                     .front()
                     .is_some_and(|(pane, deadline)| *pane == id && now < *deadline)
         });
+        let generation = if on_demand {
+            let Some(generation) = self.children[&id].pane.generation.load(Ordering::Acquire).checked_add(1) else {
+                self.shared.lock().unwrap().unavailable.insert(id, "pane generation exhausted".into());
+                return;
+            };
+            generation
+        } else {
+            1
+        };
         if on_demand {
             self.close_child(id).await;
             let mut shared = self.shared.lock().unwrap();
@@ -979,7 +988,7 @@ impl Actor {
             };
             let pane = Arc::new(PaneState {
                 id,
-                generation: AtomicU64::new(1),
+                generation: AtomicU64::new(generation),
                 live: AtomicBool::new(true),
                 launched: AtomicBool::new(false),
                 control_ready: AtomicBool::new(false),
