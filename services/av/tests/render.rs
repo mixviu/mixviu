@@ -72,6 +72,16 @@ fn black_vfl_still_black_decoded_frame_hashes() {
         Some("a8e1a7067438aef5fbd4b2e10a23aa653ba924f3ac61e5e8ac3f7a930f610381")
     );
     assert_eq!(receipt["frames_out"], 120);
+    let probe = Command::new(env!("CARGO_BIN_EXE_av"))
+        .arg("probe")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&probe.stdout).unwrap()["chapters"],
+        json!([])
+    );
     assert_eq!(receipt["stages"]["video"]["codec_passes_per_chunk"], 1);
     assert_eq!(
         receipt["stages"]["video"]["codec_attempts"],
@@ -183,9 +193,17 @@ fn repeats_chunks_scaled_fade_and_gap() {
         media_audio::WavFormat::Float32,
     )
     .unwrap();
-    let t = json!({"version":1,"duration_s":4,"video":{"width":32,"height":32,"fps":30,"segments":[{"path":"a.vfl","from_slot":0,"to_slot":60,"at_s":0},{"path":"b.vfl","from_slot":0,"to_slot":30,"at_s":1.5}],"crossfades":[{"at_s":1.5,"duration_s":0.5}]},"audio":{"sample_rate":48000,"channels":2,"sources":[{"path":"tone.wav","at_s":0}],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},"encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":2,"keyint_s":1}});
+    let mut t = json!({"version":1,"duration_s":4,"video":{"width":32,"height":32,"fps":30,"segments":[{"path":"a.vfl","from_slot":0,"to_slot":60,"at_s":0},{"path":"b.vfl","from_slot":0,"to_slot":30,"at_s":1.5}],"crossfades":[{"at_s":1.5,"duration_s":0.5}]},"audio":{"sample_rate":48000,"channels":2,"sources":[{"path":"tone.wav","at_s":0}],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},"encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":2,"keyint_s":1}});
+    t["chapters"] =
+        json!([{"t":0.0,"title":"Intro"},{"t":1.5,"title":"Proxmox — HA"},{"t":3.0,"title":"End"}]);
     for (pointer, value, name) in [
         ("/version", json!(2), "version"),
+        ("/chapters/0/t", json!(0.1), "first t must be 0"),
+        ("/chapters/1/t", json!(0.0), "strictly ascending"),
+        ("/chapters/2/t", json!(1.0), "strictly ascending"),
+        ("/chapters/2/t", json!(4.0), "less than duration_s"),
+        ("/chapters/2/t", json!(5.0), "less than duration_s"),
+        ("/chapters/1/title", json!(" \t "), "non-empty after trim"),
         ("/duration_s", json!(0), "duration_s"),
         ("/video/fps", json!(25), "fps"),
         ("/video/width", json!(0), "dimensions"),
@@ -281,6 +299,7 @@ fn repeats_chunks_scaled_fade_and_gap() {
     let probe: Value = serde_json::from_slice(&probe.stdout).unwrap();
     assert_eq!(probe["frames"], 120);
     assert_eq!(probe["duration"], 4.0);
+    assert_eq!(probe["chapters"], t["chapters"]);
     let decoded = Command::new(env!("CARGO_BIN_EXE_av"))
         .arg("decode")
         .arg(root.join("out.webm"))

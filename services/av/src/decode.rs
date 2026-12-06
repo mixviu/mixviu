@@ -115,6 +115,7 @@ pub fn run(probe: bool, mut args: impl Iterator<Item = OsString>) -> Result<u8> 
                 .reduce(f64::max)
         });
         let receipt = json!({"duration":duration, "tracks":tracks,
+            "chapters":d.chapters.iter().map(|c| json!({"t":c.start_ns as f64 / 1e9,"title":c.title})).collect::<Vec<_>>(),
             "frames":frames, "packets":d.packets().len(),
             "keyframes":d.packets().iter().filter(|p| p.key_frame && d.tracks.iter().any(|t| t.number == p.track && t.kind == 1)).count(), "cues":d.cues.len()});
         match receipt_line(&serde_json::to_string(&receipt)?) {
@@ -303,6 +304,7 @@ fn probe_wav(path: &Path) -> Result<serde_json::Value> {
     let spec = hound::WavReader::new(io::BufReader::new(file))?.spec();
     Ok(json!({
         "format": "RIFF WAV",
+        "chapters": [],
         "duration": audio.frames() as f64 / f64::from(audio.rate()),
         "frames": audio.frames(),
         "tracks": [{"number": 1, "codec": if spec.sample_format == hound::SampleFormat::Float {
