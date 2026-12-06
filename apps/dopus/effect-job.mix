@@ -9,6 +9,11 @@ on job.run
   try
     $effect=$event.args
     if $effect.kind=="open" then
+      if $edge.dopus_image($effect.path) then
+        send "files" "files.view" body={path:$effect.path} timeout=10
+        if $rc!=0 then raise("VIEW_UNAVAILABLE","Dopus image provider is not running: "..to_string($result)) end
+        reply(0,json_encode({message:"Opened image in Dopus",viewport:$reply.viewport}));return
+      end
       -- Opening a user-selected application intentionally outlives this job.
       -- Native detached spawn double-forks/reaps; no shell or copied engine.
       $child=spawn($edge.dopus_open_argv($effect.path),{detach:true})
