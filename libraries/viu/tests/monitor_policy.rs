@@ -168,7 +168,7 @@ end
             model["end_button"]["properties"]["tooltip"]
                 .as_str()
                 .unwrap()
-                .contains("desk.restart")
+                .contains("hostd")
         );
         for (name, args) in [
             ("monitor.signal", json!({"pid":45,"signal":"SIGTERM"})),
@@ -193,7 +193,7 @@ end
                 reply.body["recovery"]
                     .as_str()
                     .unwrap()
-                    .contains("desk.restart")
+                    .contains("hostd")
             );
         }
     }

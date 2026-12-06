@@ -5,9 +5,7 @@ if $scene["source-body"].hidden!='= $model.preview_mode == "preview"' then raise
 if $scene.preview.hidden!='= $model.preview_mode == "source"' then raise("SCENE_TEST","Source mode must hide preview") end
 if $scene.body.widget!="split" or not deep_eq($scene.body.children,["source-body","preview"]) then raise("SCENE_TEST","Body must retain the two panes") end
 if $scene.body.minimum!=0 or $scene.body.maximum!=1 then raise("SCENE_TEST","Single-pane modes must allow the full width") end
-for $case in [{mode:"source",ratio:1,divider:0},{mode:"preview",ratio:0,divider:0},{mode:"split",ratio:0.5,divider:1}]
-  $source='$model={preview_mode:'..json_encode($case.mode)..'}; print(json_encode({ratio:('..slice($scene.body.ratio,2)..'),divider:('..slice($scene.body.divider,2)..')}))'
-  $r=run_argv([realpath("/proc/self/exe"),"-c",$source],{timeout:1})
-  if not $r.ok or not deep_eq(json_parse($r.stdout),{ratio:$case.ratio,divider:$case.divider}) then raise("SCENE_TEST","Wrong geometry for "..$case.mode..": "..$r.stderr) end
-end
+-- Exact expressions: under app_mix /proc/self/exe is the Rust test host, not mix, so no `-c` subprocess.
+if $scene.body.ratio!='= if $model.preview_mode == "preview" then 0 elif $model.preview_mode == "source" then 1 else 0.5 end' then raise("SCENE_TEST","Ratio must be 1 for source, 0 for preview, 0.5 for split") end
+if $scene.body.divider!='= if $model.preview_mode == "split" then 1 else 0 end' then raise("SCENE_TEST","Divider must show only in split mode") end
 print("Ced source, full-width preview and split scene contracts PASS")
