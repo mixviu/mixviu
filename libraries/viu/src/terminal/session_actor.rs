@@ -824,7 +824,10 @@ fn session_diagnostic(failure: &SessionFailure) -> String {
         SessionFailure::Refused { error, .. } => format!(
             "broker refused session request: error_code={} details.reason={}",
             serde_json::to_value(error.error_code).unwrap(),
-            error.details.get("reason").unwrap_or(&serde_json::Value::Null)
+            error
+                .details
+                .get("reason")
+                .unwrap_or(&serde_json::Value::Null)
         ),
         error => error.to_string(),
     }
@@ -1051,11 +1054,25 @@ impl Actor {
                     .front()
                     .is_some_and(|(pane, deadline)| *pane == id && now < *deadline)
         });
-        let previous_generation = self.shared.lock().unwrap().mint_generations
-            .get(&id).copied().unwrap_or(0)
-            .max(self.children.get(&id).map_or(0, |child| child.pane.generation.load(Ordering::Acquire)));
+        let previous_generation = self
+            .shared
+            .lock()
+            .unwrap()
+            .mint_generations
+            .get(&id)
+            .copied()
+            .unwrap_or(0)
+            .max(
+                self.children
+                    .get(&id)
+                    .map_or(0, |child| child.pane.generation.load(Ordering::Acquire)),
+            );
         let Some(generation) = previous_generation.checked_add(1) else {
-            self.shared.lock().unwrap().unavailable.insert(id, "pane generation exhausted".into());
+            self.shared
+                .lock()
+                .unwrap()
+                .unavailable
+                .insert(id, "pane generation exhausted".into());
             return;
         };
         // Local entropy failure must leave the old slot and its generation /
@@ -1270,7 +1287,9 @@ impl Actor {
                         } else {
                             "resource quota"
                         };
-                        format!("broker {kind} exhausted; delivery will retry under presence; {detail}")
+                        format!(
+                            "broker {kind} exhausted; delivery will retry under presence; {detail}"
+                        )
                     }
                     SessionFailure::LeaseExpired => {
                         "launch pool deliberately waiting for grant expiry / the 60s mint floor"
@@ -1327,7 +1346,10 @@ impl Actor {
         let hello = match bounded(connection.session_hello()).await {
             Ok(hello) => hello,
             Err(error) => {
-                self.diagnostic(None, format!("session hello unavailable: {}", session_diagnostic(&error)));
+                self.diagnostic(
+                    None,
+                    format!("session hello unavailable: {}", session_diagnostic(&error)),
+                );
                 if let Some(startup) = self.startup.take() {
                     let _ = startup.send(());
                 }
@@ -1405,7 +1427,13 @@ impl Actor {
                 self.renew_parent().await;
             }
             Err(error) => {
-                self.diagnostic(None, format!("identity recovery unavailable: {}", session_diagnostic(&error)));
+                self.diagnostic(
+                    None,
+                    format!(
+                        "identity recovery unavailable: {}",
+                        session_diagnostic(&error)
+                    ),
+                );
                 if let Some(startup) = self.startup.take() {
                     let _ = startup.send(());
                 }
@@ -1587,7 +1615,11 @@ impl Actor {
         // Record before the request: a lost ACK may still advance the broker.
         // Gaps after definitive refusal are harmless; reusing a generation is
         // not. The same retained Child/key still obeys its original mint floor.
-        self.shared.lock().unwrap().mint_generations.entry(id)
+        self.shared
+            .lock()
+            .unwrap()
+            .mint_generations
+            .entry(id)
             .and_modify(|generation| *generation = (*generation).max(args.pane_generation.0))
             .or_insert(args.pane_generation.0);
         #[cfg(test)]
@@ -1665,7 +1697,11 @@ impl Actor {
     async fn close_retired(&mut self, retired: &Arc<PaneState>) {
         // Rebind reuses the pane ID. A queued close owns the old latch, never
         // whatever replacement happens to occupy that ID when it is handled.
-        if self.children.get(&retired.id).is_some_and(|child| Arc::ptr_eq(&child.pane, retired)) {
+        if self
+            .children
+            .get(&retired.id)
+            .is_some_and(|child| Arc::ptr_eq(&child.pane, retired))
+        {
             self.close_child(retired.id).await;
         }
     }
