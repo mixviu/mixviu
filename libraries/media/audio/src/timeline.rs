@@ -494,6 +494,12 @@ fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
         packets.push(p);
     }
     let mut decoder = OpusDecoder::new(Channels::Stereo)?;
+    if diagnostic {
+        let mut w = media_webm::Writer::audio(std::fs::File::create("diagnostic-packets.webm")?, media_webm::Opus { channels: 2, pre_skip: head.pre_skip, input_sample_rate: 48000 })?;
+        for (k, p) in packets.iter().enumerate() { w.opus_packet(k as u64 * 20, &p.data, p.discard_padding)?; }
+        w.set_duration_samples(count as u64);
+        w.finish()?;
+    }
     let mut decoded = Vec::new();
     decoded
         .try_reserve_exact((count + 1920) * 2)
