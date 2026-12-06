@@ -141,7 +141,7 @@ pub fn read_only(command: &str) -> bool {
         )
 }
 
-/// The 27 commands the port answers directly (not a window or input
+/// The 28 commands the port answers directly (not a window or input
 /// family member).
 pub const DIRECT_COMMANDS: &[&str] = &[
     "comp.actions",
@@ -276,7 +276,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 18),
-                ("window", 27),
+                ("window", 28),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
