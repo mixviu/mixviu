@@ -254,7 +254,7 @@ try
   check(len(changed($kept)) == 0, "pre-existing files changed: " .. join(changed($kept), ", "))
 
   -- Every desktop entry shipped by apps_bundle must resolve in the installed catalogue.
-  $shipped = require("shipped_entries.mix")
+  $shipped = require("lib/shipped_entries.mix")
   $desktop_files = $shipped.verify($repo, $tmp, $apps)
   for $f in $desktop_files
     $entry = ini_parse(read_file($repo .. "/" .. $f))["Desktop Entry"]

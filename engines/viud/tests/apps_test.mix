@@ -271,7 +271,7 @@ try
 
   -- Check the inventory and real launcher output from apps_bundle.
   $root = realpath(dirname(realpath($0)) .. "/../../..")
-  $shipped = require("shipped_entries.mix")
+  $shipped = require("lib/shipped_entries.mix")
   $shipped_files = $shipped.verify($root, $tmp, $a)
 
   print("PASS apps scan filters, locale precedence, subdir ids, dir precedence, queries, Exec quoting and field codes, icon exact/closest/scaled/inherit/hicolor/pixmap/absolute resolution, theme cache, XWayland launch DISPLAY, watch placement, shipped entries=" .. to_string(len($shipped_files)))
