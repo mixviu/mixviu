@@ -90,6 +90,9 @@ design = { workspace = true, features = ["test-design"] }
 # profile_compat reuses settingsd's consumer cache fixtures.
 settings = { workspace = true, features = ["cache"] }
 tokio = { workspace = true, features = ["test-util"] }
+# profile_compat.rs includes settingsd sources that use settings::cache; a
+# `-p toolkit` build does not get it from settingsd by feature unification.
+settings = { workspace = true, features = ["cache"] }
 test-broker = { path = "../test-broker" }
 anyhow.workspace = true
 libc.workspace = true
