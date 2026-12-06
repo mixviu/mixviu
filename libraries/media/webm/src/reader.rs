@@ -44,6 +44,9 @@ pub struct Demuxer<'a> {
 }
 impl<'a> Demuxer<'a> {
     pub fn new(input: &'a [u8]) -> Result<Self> {
+        Self::parse(input, true)
+    }
+    pub(crate) fn parse(input: &'a [u8], validate_cues: bool) -> Result<Self> {
         // Zero-copy input plus capped indexes: at most 256 MiB of input and
         // at most 128 MiB of indexes. Parsing has bounded depth (<= 8),
         // never recursively traverses unknown masters.
@@ -268,8 +271,10 @@ impl<'a> Demuxer<'a> {
         }
         // Validate cue targets now; seek never trusts an arbitrary byte offset.
         d.cues.retain(|cue| {
-            d.keyframes
-                .contains_key(&(cue.cluster_position, cue.track, cue.timestamp))
+            !validate_cues || {
+                d.keyframes
+                    .contains_key(&(cue.cluster_position, cue.track, cue.timestamp))
+            }
         });
         Ok(d)
     }
@@ -355,7 +360,7 @@ fn float(b: &[u8]) -> Result<f64> {
     }
     Ok(v)
 }
-fn signed(b: &[u8]) -> Result<i64> {
+pub(crate) fn signed(b: &[u8]) -> Result<i64> {
     if b.is_empty() || b.len() > 8 {
         return Err(Error::Invalid("signed integer size"));
     }
