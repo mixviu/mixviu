@@ -79,6 +79,29 @@
     }
 
     #[test]
+    fn a_pane_the_actor_expired_between_polls_reports_its_final_status() {
+        let broker = Broker::start();
+        let paused = broker.pause();
+        let supervisor = Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+        let handle = &supervisor.handle;
+        let now = Instant::now();
+        handle.reserve(1, now);
+        assert!(handle.poll_launch(1, now).is_none());
+        {
+            // What provision_at and grant_at do when the deadline passes first.
+            let mut shared = handle.1.lock().unwrap();
+            NativeSession::advance(&mut shared, 1);
+            shared
+                .status
+                .insert(1, "no Bus session: 3 s launch deadline elapsed".into());
+        }
+        let result = handle.poll_launch(1, now + Duration::from_millis(3001));
+        assert!(result.unwrap().unwrap_err().contains("deadline"));
+        assert!(handle.poll_launch(2, now).is_none(), "an unknown pane stays pending");
+        drop(paused);
+    }
+
+    #[test]
     fn constructing_the_owner_and_reserving_a_pane_is_not_presence() {
         let broker = Broker::start();
         let paused = broker.pause();

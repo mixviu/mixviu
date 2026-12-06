@@ -263,7 +263,16 @@ impl NativeSession {
     /// before spawn; no descriptor may be delivered to the running shell.
     pub(crate) fn poll_launch(&self, id: u64, now: Instant) -> Option<Result<(), String>> {
         let mut shared = self.1.lock().unwrap();
-        let deadline = shared.waiting.iter().find(|(pane, _)| *pane == id)?.1;
+        let Some(deadline) = shared.waiting.iter().find(|(pane, _)| *pane == id).map(|(_, deadline)| *deadline)
+        else {
+            // The actor can expire a pane between two worker polls
+            // (provision_at, grant_at); its status is then the final answer.
+            return shared
+                .status
+                .get(&id)
+                .and_then(|status| status.strip_prefix("no Bus session: "))
+                .map(|reason| Err(reason.to_owned()));
+        };
         let reason = if now >= deadline {
             Some("3 s launch deadline elapsed".to_owned())
         } else if !shared.connected && !shared.connecting {
