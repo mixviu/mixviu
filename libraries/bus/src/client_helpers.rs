@@ -233,7 +233,10 @@ impl BrokerConfiguration {
     /// Resolve an explicitly named broker account, never the system default.
     /// Use when trusting another uid requires an operator's account selection.
     pub fn into_explicit_account_options(self) -> anyhow::Result<UnixConnectOptions> {
-        anyhow::ensure!(self.account_source != "default", "broker account is not configured");
+        anyhow::ensure!(
+            self.account_source != "default",
+            "broker account is not configured"
+        );
         self.into_options()
     }
 }
@@ -1029,7 +1032,10 @@ pub(crate) mod tests {
             account_error: None,
         };
         assert_eq!(
-            configuration.into_explicit_account_options().unwrap_err().to_string(),
+            configuration
+                .into_explicit_account_options()
+                .unwrap_err()
+                .to_string(),
             "broker account is not configured"
         );
     }
