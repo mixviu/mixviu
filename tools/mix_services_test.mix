@@ -9,6 +9,13 @@ if $g.opts.service != nil and not contains(["agentd", "peersd", "releasesd", "da
 end
 $mix = realpath($g.opts.mix)
 $bin = realpath($g.opts.bin)
+$lifetime = run_argv([$mix, "tests/private_bus_parent_death_test.mix"], {timeout:15,
+  env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"},
+  stdout:"inherit"})
+if not $lifetime.ok then
+  raise("BROKER_LIFETIME", "private broker parent-death regression failed: rc=" ..
+    to_string($lifetime.exit_code) .. " signal=" .. to_string($lifetime.signal) .. "; stderr: " .. $lifetime.stderr)
+end
 $bundle = run_argv([$mix, "tests/mix_services_bundle_test.mix"], {timeout: 30, stdout: "inherit", stderr: "inherit"})
 if not $bundle.ok then raise("BUNDLE", "installed template closure failed") end
 for $case in ["services/udev-forwarder/tests/layout.mix", "services/udev-forwarder/tests/install.mix"]
