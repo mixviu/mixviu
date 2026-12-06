@@ -189,12 +189,7 @@ end
             let reply = done(&runtime, &rx).reply.unwrap();
             assert_eq!(reply.rc, 10);
             assert_eq!(reply.body["error_code"], "PROTECTED");
-            assert!(
-                reply.body["recovery"]
-                    .as_str()
-                    .unwrap()
-                    .contains("hostd")
-            );
+            assert!(reply.body["recovery"].as_str().unwrap().contains("hostd"));
         }
     }
 }
