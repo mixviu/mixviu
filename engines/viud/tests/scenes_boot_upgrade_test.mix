@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Real loader + adapter on an owned private Bus. Host arrival is ordered by
 -- observing the loader's failure, never by a guessed startup sleep. Deadlines
@@ -6,7 +7,7 @@
 -- service integration test: re-enter the native interpreter with explicit
 -- argv, retaining the same real private Bus and service-process assertions.
 if $0 == nil then
-  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $native = $test_bins.binary("mix")
   $check = run_argv(concat([$native, script_path()], args()), {timeout:20})
   print($check.stdout)
   if not $check.ok then raise("SCENES_BOOT_TEST", $check.stderr) end
@@ -16,7 +17,7 @@ $here = dirname(script_path())
 $repo = realpath($here .. "/../../..")
 $pb = require("../../../tests/lib/private_bus.mix")
 $mix = env("MIX_TEST_MIX_EXE", "/proc/" .. to_string(pid()) .. "/exe")
-$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$noded = $test_bins.binary("noded")
 $tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scenes-boot-upgrade.XXXXXXXX"]))
 $bus = nil
 $children = {loader:nil, host:nil}
@@ -31,7 +32,7 @@ fn check($ok, $message)
 end
 
 fn start($name, $script)
-  return spawn([$mix, "--serve", $script, "--name", $name], {detach:true, clear_env:true, env:$vars,
+  return spawn([$mix, "--serve", $script, "--name", $name], {die_with_parent:true, clear_env:true, env:$vars,
     stdout:{file:$tmp .. "/" .. $name .. ".log"}, stderr:"stdout"})
 end
 

@@ -393,7 +393,11 @@ fn store_generated_key(
     force: bool,
 ) -> Result<Option<(String, String, bool)>> {
     ensure_secrets_schema(conn)?;
-    let sk = SigningKey::generate(&mut OsRng);
+    let sk = {
+        let mut seed = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+        SigningKey::from_bytes(&seed)
+    };
     let seed_b64 = B64.encode(sk.to_bytes());
     let pub_b64 = B64.encode(sk.verifying_key().to_bytes());
     if force {

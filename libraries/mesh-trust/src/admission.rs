@@ -356,7 +356,11 @@ mod tests {
     use serde_json::json;
 
     fn keypair() -> (SigningKey, String) {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         (sk.clone(), B64.encode(sk.verifying_key().to_bytes()))
     }
 
@@ -623,7 +627,11 @@ mod tests {
         // 2-b prover + 2-a gate end-to-end: the node signs with its d2 PRIVATE
         // key via sign_admission_transcript; the broker admits via admit(). No
         // manual sk.sign — proves the two helpers cover identical bytes.
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let d2_pub = B64.encode(sk.verifying_key().to_bytes());
         let seed = sk.to_bytes(); // 32-byte d2 private key the node holds
         let t = transcript("delta");
@@ -636,7 +644,11 @@ mod tests {
     fn prover_signature_is_session_bound() {
         // A signature the prover made for one session must NOT admit another
         // (different session_id) — the transcript binds the proof to a session.
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let d2_pub = B64.encode(sk.verifying_key().to_bytes());
         let seed = sk.to_bytes();
         let signed = transcript("delta");

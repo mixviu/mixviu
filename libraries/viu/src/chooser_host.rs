@@ -224,7 +224,7 @@ impl Window {
             ui.painter().rect_filled(
                 ui.max_rect(),
                 0.0,
-                crate::appearance::colour(&ctx, "dock").unwrap_or(ui.visuals().panel_fill),
+                crate::appearance::root_surface(&ctx, ui.visuals()),
             );
         }
         if framed {
@@ -445,6 +445,7 @@ enum Pending {
     Internal,
 }
 struct Shell {
+    clear_context: egui::Context,
     app_dir: PathBuf,
     profile: PathBuf,
     topic: String,
@@ -455,6 +456,8 @@ struct Shell {
     pending: BTreeMap<u64, Pending>,
     delivery: BTreeMap<String, Arc<AtomicU8>>,
     windows: Windows,
+    viewers: BTreeMap<String, Arc<Mutex<crate::app_host::ProviderWindow>>>,
+    next_viewer: u64,
     quitting: Option<Reply>,
     error: String,
     session: crate::session::Session,
@@ -484,10 +487,88 @@ impl Shell {
     fn request(&mut self, request: Request, ctx: &egui::Context) {
         let command = request.command.clone();
         match command.as_str() {
+            "files.view" => {
+                if self.viewers.len() >= 8 || !request.args.is_object() {
+                    let _ = request
+                        .reply
+                        .send((10, json!({"error_code":"BUSY_OR_INVALID_ARGUMENT"})));
+                    return;
+                }
+                self.next_viewer += 1;
+                let id = format!("view-{}", self.next_viewer);
+                match crate::bundle::Bundle::load(
+                    &self.app_dir.join("viewer"),
+                    &[request.args.to_string()],
+                ) {
+                    Ok(bundle) => {
+                        let window =
+                            crate::app_host::ProviderWindow::new(bundle, ctx, viewport(&id));
+                        self.viewers
+                            .insert(id.clone(), Arc::new(Mutex::new(window)));
+                        let _ = request
+                            .reply
+                            .send((0, json!({"viewport":id,"accepted":true})));
+                        ctx.request_repaint();
+                    }
+                    Err(message) => {
+                        let _ = request
+                            .reply
+                            .send((10, json!({"error_code":"VIEW_FAILED","message":message})));
+                    }
+                }
+            }
+            command if command.starts_with("files.view.") => {
+                let id = request.args["viewport"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        (self.viewers.len() == 1)
+                            .then(|| self.viewers.keys().next().unwrap().clone())
+                    });
+                if let Some((id, window)) = id.and_then(|id| self.viewers.get(&id).map(|w| (id, w)))
+                {
+                    let mut window = window.lock().unwrap();
+                    if command == "files.view.state" {
+                        let mut state = window.state();
+                        state["viewport"] = json!(id);
+                        let _ = request.reply.send((0, state));
+                    } else if command == "files.view.close" && window.state()["ready"] != true {
+                        window.closed = true;
+                        let _ = request.reply.send((0, json!({"ok":true})));
+                        ctx.request_repaint();
+                    } else {
+                        let mut request = request;
+                        request.command = match command.strip_prefix("files.view.").unwrap() {
+                            "actions" => "viewer.actions".into(),
+                            "execute" => "viewer.execute".into(),
+                            "close" => "viewer.close".into(),
+                            "capture" => "viu.capture".into(),
+                            suffix if suffix.starts_with("ui.") => format!("viu.{suffix}"),
+                            _ => {
+                                let _ = request
+                                    .reply
+                                    .send((10, json!({"error_code":"UNKNOWN_COMMAND"})));
+                                return;
+                            }
+                        };
+                        window.request(request);
+                        ctx.request_repaint_of(viewport(&id));
+                    }
+                } else {
+                    let _ = request
+                        .reply
+                        .send((10, json!({"error_code":"INVALID_VIEWPORT"})));
+                }
+            }
             "HELP" | "app.describe" => {
-                let _=request.reply.send((0,json!({"commands":commands(),"contract":"files.choose","topic":self.topic,"view":"shared Viu widgets / Mix behaviour"})));
+                let _=request.reply.send((0,json!({"commands":commands(),"contract":"files.choose / files.view","topic":self.topic,"view":"shared Viu widgets / Mix behaviour"})));
             }
             "files.quit" => {
+                for (id, window) in &self.viewers {
+                    window.lock().unwrap().closed = true;
+                    ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
+                }
+                self.viewers.clear();
                 if self.quitting.is_some() {
                     let _ = request.reply.send((10, json!({"error_code":"CLOSING"})));
                     return;
@@ -570,7 +651,20 @@ fn caller_key(request: &Request) -> String {
     }
 }
 impl eframe::App for Shell {
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        crate::appearance::clear_color(
+            crate::appearance::root_surface(&self.clear_context, visuals),
+            true,
+        )
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        for (id, window) in &self.viewers {
+            if viewport(id) == input.viewport_id {
+                window.lock().unwrap().raw_input(ctx, input);
+                return;
+            }
+        }
         for (id, window) in self.windows.lock().unwrap().iter() {
             // The Context still names the preceding pass here. RawInput is
             // authoritative before egui enters the addressed child viewport.
@@ -581,6 +675,14 @@ impl eframe::App for Shell {
         }
     }
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.viewers.retain(|id, window| {
+            if window.lock().unwrap().closed {
+                ctx.send_viewport_cmd_to(viewport(id), egui::ViewportCommand::Close);
+                false
+            } else {
+                true
+            }
+        });
         while let Ok(notice) = self.bus.notices.try_recv() {
             self.session.hint(&notice.command, &notice.args);
         }
@@ -773,6 +875,16 @@ impl eframe::App for Shell {
         }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        for (id, window) in &self.viewers {
+            let window = window.clone();
+            let snapshot = self.session.snapshot.clone();
+            ui.ctx().show_viewport_deferred(
+                viewport(id),
+                toolkit::titlebar::viewport("dev.mixos.dopus.viewer", "Image — Dopus")
+                    .with_inner_size([1040., 720.]),
+                move |ui, _| window.lock().unwrap().show(ui, &snapshot),
+            );
+        }
         let windows: Vec<_> = self
             .windows
             .lock()
@@ -822,6 +934,16 @@ fn commands() -> Vec<String> {
         "app.describe",
         "files.quit",
         "files.choose",
+        "files.view",
+        "files.view.state",
+        "files.view.actions",
+        "files.view.execute",
+        "files.view.close",
+        "files.view.capture",
+        "files.view.ui.key",
+        "files.view.ui.scroll",
+        "files.view.ui.drag",
+        "files.view.ui.click",
         "files.choose.result",
         "files.choose.cancel",
         "files.choose.list",
@@ -877,10 +999,12 @@ pub fn run(
                         bus::CommandDescriptor::new(
                             &name,
                             &[],
-                            "Native files.choose contract / shared Viu chooser",
+                            "Native files chooser and image provider / shared Viu widgets",
                             name.ends_with("result")
                                 || name.ends_with("list")
-                                || name.ends_with("tree"),
+                                || name.ends_with("tree")
+                                || name.ends_with("state")
+                                || name.ends_with("actions"),
                         )
                     })
                     .collect(),
@@ -934,6 +1058,7 @@ pub fn run(
                 })
                 .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
             Ok(Box::new(Shell {
+                clear_context: cc.egui_ctx.clone(),
                 app_dir,
                 profile,
                 topic,
@@ -944,6 +1069,8 @@ pub fn run(
                 pending: BTreeMap::new(),
                 delivery: BTreeMap::new(),
                 windows: Arc::default(),
+                viewers: BTreeMap::new(),
+                next_viewer: 0,
                 quitting: None,
                 error: String::new(),
                 session,

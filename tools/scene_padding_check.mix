@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focused worker-only checks; formatting is returned for local application.
+try
+  print(run_argv_must(["cargo", "fmt", "-p", "lib-viu", "-p", "scene"]))
+  print("PADDING_FMT_BEGIN")
+  print(run_argv_must(["git", "diff"]))
+  print("PADDING_FMT_END")
+finally
+  run_argv_must(["git", "checkout", "-q", "--", "."])
+end
+-- Engine tests execute Mix helpers; use this source revision, as CI does.
+print(run_argv_must(["cargo", "build", "--locked", "-p", "mix", "--bin", "mix"], {timeout:1800}))
+$meta = json_parse(run_argv_must(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
+$exe = $meta.target_directory .. "/debug/mix"
+for $argv in [["cargo", "test", "--locked", "-p", "viu", "-p", "lib-viu", "-p", "scene", "--all-targets"], ["cargo", "clippy", "--locked", "-p", "viu", "-p", "lib-viu", "-p", "scene", "--all-targets"]]
+  $r = run_argv($argv, {env:{MIX_TEST_MIX_EXE:$exe, MIX_TEST_E2E_EXE:$exe}, timeout:3600, max_output:16000000, stderr:"stdout"})
+  print($r.stdout)
+  print("PADDING_CHILD_RC=" .. $r.exit_code .. " argv=" .. json_encode($argv))
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end

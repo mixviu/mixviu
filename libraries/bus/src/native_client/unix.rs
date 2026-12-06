@@ -105,6 +105,12 @@ pub enum ConnectError {
     EndpointOwnership,
     EndpointChanged,
     PeerCredentials,
+    /// Diagnostic context only; endpoint_cause preserves the refusal category.
+    PeerIdentity {
+        selected: BrokerAccount,
+        presented: ServerPeerCredentials,
+        error: Box<ConnectError>,
+    },
     ServerPidMismatch,
     UnsupportedVersion,
     Io(std::io::Error),
@@ -114,6 +120,17 @@ pub enum ConnectError {
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PeerIdentity {
+                selected,
+                presented,
+                error,
+            } => {
+                return write!(
+                    f,
+                    "{error}: selected uid={} gid={}, SO_PEERCRED presented uid={} gid={}; noded.account or MIX_BROKER_ACCOUNT must name the broker's account; socket ownership must match that account (a socket owned by viud's euid selects viud's identity)",
+                    selected.uid, selected.gid, presented.uid, presented.gid
+                );
+            }
             Self::Endpoint { path, error } => {
                 return write!(f, "Unix endpoint {}: {error}", path.display());
             }
@@ -133,7 +150,9 @@ impl std::fmt::Display for ConnectError {
             _ => {}
         }
         f.write_str(match self {
-            Self::Endpoint { .. } | Self::CandidatesMissing(_) => unreachable!(),
+            Self::Endpoint { .. } | Self::PeerIdentity { .. } | Self::CandidatesMissing(_) => {
+                unreachable!()
+            }
             Self::InvalidEndpoint => {
                 "Unix endpoint must be absolute without symlinks or dot components"
             }
@@ -152,7 +171,7 @@ impl std::fmt::Display for ConnectError {
 impl std::error::Error for ConnectError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Endpoint { error, .. } => Some(error.as_ref()),
+            Self::Endpoint { error, .. } | Self::PeerIdentity { error, .. } => Some(error.as_ref()),
             Self::Io(error) => Some(error),
             Self::Protocol(error) => Some(error.as_ref()),
             _ => None,
@@ -164,7 +183,9 @@ impl ConnectError {
     /// The failure beneath its endpoint diagnostic, for existing policy checks.
     pub fn endpoint_cause(&self) -> &Self {
         match self {
-            Self::Endpoint { error, .. } => error.endpoint_cause(),
+            Self::Endpoint { error, .. } | Self::PeerIdentity { error, .. } => {
+                error.endpoint_cause()
+            }
             error => error,
         }
     }
@@ -384,7 +405,15 @@ async fn connect_verified(
     // SO_PEERCRED describes the server at connect time, not later setuid.
     let peer = socket.peer_cred().map_err(ConnectError::Io)?;
     if peer.uid() != options.broker_account.uid || peer.gid() != options.broker_account.gid {
-        return Err(ConnectError::PeerCredentials);
+        return Err(ConnectError::PeerIdentity {
+            selected: options.broker_account,
+            presented: ServerPeerCredentials {
+                pid: peer.pid().and_then(|pid| u32::try_from(pid).ok()),
+                uid: peer.uid(),
+                gid: peer.gid(),
+            },
+            error: Box::new(ConnectError::PeerCredentials),
+        });
     }
     let pid = verified_server_pid(peer.pid(), options.expected_server_pid)?;
     if verify_path(path, options.broker_account)? != before {
@@ -457,6 +486,8 @@ fn verify_path(path: &Path, account: BrokerAccount) -> Result<PathSnapshot, Conn
                 return Err(ConnectError::EndpointOwnership);
             }
         } else {
+            // Deliberate /tmp policy: root-owned sticky ancestors protect a
+            // private child from other uids; the immediate parent stays strict.
             let sticky_ancestor = current != parent && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
             if !meta.is_dir()
                 || (meta.uid() != 0 && meta.uid() != account.uid)
