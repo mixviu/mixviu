@@ -812,6 +812,17 @@ fn forbidden(error: &SessionFailure) -> bool {
     matches!(error, SessionFailure::Refused { error, .. } if error.error_code == ErrorCode::Forbidden)
 }
 
+fn session_diagnostic(failure: &SessionFailure) -> String {
+    match failure {
+        SessionFailure::Refused { error, .. } => format!(
+            "broker refused session request: error_code={} details.reason={}",
+            serde_json::to_value(error.error_code).unwrap(),
+            error.details.get("reason").unwrap_or(&serde_json::Value::Null)
+        ),
+        error => error.to_string(),
+    }
+}
+
 impl Actor {
     fn launch_key(&mut self) -> std::io::Result<SigningKey> {
         #[cfg(test)]
@@ -1251,7 +1262,7 @@ impl Actor {
                 if self.children[&id].retry.mint_after == previous_mint {
                     self.provisioned = None;
                 }
-                let message = match error {
+                let message = match &error {
                     SessionFailure::Refused { error, .. }
                         if error.error_code == ErrorCode::ResourceLimit =>
                     {
@@ -1262,13 +1273,13 @@ impl Actor {
                         } else {
                             "resource quota"
                         };
-                        format!("broker {kind} exhausted; delivery will retry under presence")
+                        format!("broker {kind} exhausted; delivery will retry under presence; {}", session_diagnostic(&error))
                     }
                     SessionFailure::LeaseExpired => {
                         "launch pool deliberately waiting for grant expiry / the 60s mint floor"
                             .into()
                     }
-                    error => format!("launch grant unavailable: {error}"),
+                    error => format!("launch grant unavailable: {}", session_diagnostic(error)),
                 };
                 self.shared
                     .lock()

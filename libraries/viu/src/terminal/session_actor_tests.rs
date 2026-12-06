@@ -47,6 +47,44 @@
     }
 
     #[test]
+    fn rebind_then_split_reissues_the_retired_lookahead_generation() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let handle = test_handle(&actor);
+            let start = Instant::now();
+            handle.reserve(1, start);
+            actor.provision_at(start, clock_ms().unwrap()).await;
+            assert_eq!(actor.grant_creates, 0);
+            assert_eq!(handle.poll_launch(1, start + Duration::from_secs(3)).unwrap().unwrap_err(), "no user presence at launch");
+            handle.activity(); // first physical key, while the old shell reaps
+            let now = Instant::now();
+            let clock = clock_ms().unwrap();
+            // Retirement's queued Provision may run before the rebind reserve.
+            actor.provision_at(now, clock).await;
+            assert_eq!(actor.shared.lock().unwrap().ready.as_ref().unwrap().pane.id, 2);
+            let old_key = actor.children[&2].pane.public_key;
+            handle.reserve_from(1, now, LaunchSource::User);
+            actor.provision_at(now, clock).await;
+            let (_pane1, _fd1) = handle.prepare(1).unwrap();
+            assert!(handle.launched(1));
+            actor.provision_at(now, clock).await;
+            handle.reserve_from(2, now, LaunchSource::User);
+            let split = handle.poll_launch(2, now);
+            eprintln!("rebind then split: {split:?}; {}", handle.status());
+            assert!(matches!(split, Some(Ok(()))), "pane 2 must bind: {split:?}");
+            let (_pane2, fd2) = handle.prepare(2).unwrap();
+            let grant = descriptor(&fd2);
+            assert_ne!(grant.grant.public_key, old_key);
+            assert_eq!(grant.record.pane_generation, Some(DecimalU64(2)));
+            assert!(handle.launched(2));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn three_pane_launches_receive_bundles_within_one_mint_cycle() {
         let broker = Broker::start();
         runtime().block_on(async {
