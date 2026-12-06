@@ -452,11 +452,6 @@ pub(crate) fn render_prepared(
 
 /// Decode only packets produced by our own encoder, never untrusted input.
 fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
-    let diagnostic = std::env::var_os("AV_AUDIO_DIAGNOSTIC").is_some();
-    if diagnostic {
-        eprintln!("PCM {:?}", audio.measure()?);
-        audio.write_wav(std::fs::File::create("diagnostic-input.wav")?, WavFormat::Float32)?;
-    }
     let mut enc = OpusEncoder::new(Channels::Stereo, 128000)?;
     let head = enc.head().clone();
     let count = audio.frames();
@@ -494,23 +489,13 @@ fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
         packets.push(p);
     }
     let mut decoder = OpusDecoder::new(Channels::Stereo)?;
-    if diagnostic {
-        let mut w = media_webm::Writer::audio(std::fs::File::create("diagnostic-packets.webm")?, media_webm::Opus { channels: 2, pre_skip: head.pre_skip, input_sample_rate: 48000 })?;
-        for (k, p) in packets.iter().enumerate() { w.opus_packet(k as u64 * 20, &p.data, p.discard_padding)?; }
-        w.set_duration_samples(count as u64);
-        w.finish()?;
-    }
     let mut decoded = Vec::new();
     decoded
         .try_reserve_exact((count + 1920) * 2)
         .map_err(|_| crate::Error::SizeOverflow)?;
     let mut skip = usize::from(head.pre_skip) * 2;
-    for (index, p) in packets.iter().enumerate() {
+    for p in &packets {
         let frame = decoder.decode(Some(&p.data))?;
-        if diagnostic {
-            let peak = frame.pcm.iter().fold(0.0_f32, |a, b| a.max(b.abs()));
-            if peak > 1.0 { eprintln!("packet {index} toc={} peak={peak}", p.data[0]); }
-        }
         let start = skip.min(frame.pcm.len());
         skip -= start;
         let end = frame.pcm.len() - usize::from(p.discard_padding) * 2;
@@ -522,12 +507,7 @@ fn encode_checked(audio: &Audio) -> Result<(OpusHead, Vec<Packet>, Loudness)> {
     if decoded.len() != count * 2 {
         return Err(refusal("Opus: decoded sample count"));
     }
-    let decoded = Audio::new(48000, 2, decoded)?;
-    if diagnostic {
-        decoded.write_wav(std::fs::File::create("diagnostic-decoded.wav")?, WavFormat::Float32)?;
-    }
-    let measured = decoded.measure()?;
-    if diagnostic { eprintln!("DECODED {measured:?}"); }
+    let measured = Audio::new(48000, 2, decoded)?.measure()?;
     Ok((head, packets, measured))
 }
 

@@ -1,6 +1,31 @@
 use media_opus::{Channels, Decoder, Encoder, FRAME_SAMPLES, OpusDecoder, OpusEncoder};
 
 #[test]
+fn low_pitch_prefilter_stays_in_bitstream_range() {
+    // Generated sawtooth near CELT's longest encodable pitch period. The
+    // half-rate pitch search can refine 1022 to 1023; that would require an
+    // illegal seventh octave and desynchronise the whole packet's range coder.
+    for period in [1022, 1023, 1024, 1025, 1026] {
+        let mut encoder = OpusEncoder::new(Channels::Stereo, 128_000).unwrap();
+        let mut decoder = OpusDecoder::new(Channels::Stereo).unwrap();
+        for k in 0..100 {
+            let pcm: Vec<f32> = (k * FRAME_SAMPLES..(k + 1) * FRAME_SAMPLES)
+                .flat_map(|n| {
+                    let s = (0.05 * std::f64::consts::FRAC_1_SQRT_2
+                        * (2.0 * (n % period) as f64 / period as f64 - 1.0)) as f32;
+                    [s, s]
+                })
+                .collect();
+            let packet = encoder.encode(&pcm).unwrap();
+            let decoded = decoder.decode(Some(&packet.data)).unwrap();
+            assert_eq!(encoder.final_range(), decoder.final_range(), "period={period} frame={k}");
+            let peak = decoded.pcm.iter().fold(0.0_f32, |a, s| a.max(s.abs()));
+            assert!(peak < 0.1, "period={period} frame={k} peak={peak}");
+        }
+    }
+}
+
+#[test]
 fn header_flush_and_explicit_loss() {
     for channels in [Channels::Mono, Channels::Stereo] {
         let mut encoder = OpusEncoder::new(channels, 96_000).unwrap();

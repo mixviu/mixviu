@@ -1410,6 +1410,10 @@ fn run_prefilter(
         prefilter_period,
         prefilter_gain,
     );
+    // Half-rate refinement may add one to the search's upper bound (1022).
+    // CELT signals pitch + 1 in six octaves, so 1023 is not representable.
+    // Clamp before filtering as well as signalling: both sides need one period.
+    pitch_index = pitch_index.min(max_period - 2);
     let mut gain1 = gain1_raw * 0.7;
 
     // Loss-rate ladder (matches celt_encoder.c: halve >2%, halve again >4%,
@@ -2358,14 +2362,12 @@ impl CeltEncoder {
                 let qg = (gain1 / 0.09375 - 1.0 + 0.5).floor() as i32;
                 let qg = qg.clamp(0, 7);
                 let pi = (pitch_index + 1) as u32;
-                assert!(pi < 1024, "pitch_index={pitch_index} pi={pi} gain={gain1}");
                 // octave = EC_ILOG(pi) - 5 (EC_ILOG = 32 - clz, the BIT COUNT of
                 // pi, not floor(log2)). The old `31 - clz` was one octave low for
                 // every pi >= 32, overflowing the 4+octave residual field -> the
                 // decoder reconstructed a garbage period (the prefilter's AM/PM
                 // sideband bug). pi >= MINPERIOD+1 = 16 keeps this >= 0.
                 let octave = 32 - pi.leading_zeros() - 5;
-                if std::env::var_os("AV_PITCH_TRACE").is_some() { eprintln!("ENC pitch={pitch_index} octave={octave} gain={qg} rng={}", rc.rng); }
                 rc.enc_uint(octave, 6);
                 rc.enc_bits(pi - (16 << octave), 4 + octave);
                 rc.enc_bits(qg as u32, 3);
