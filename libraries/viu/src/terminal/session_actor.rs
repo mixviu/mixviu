@@ -98,6 +98,9 @@ struct Shared {
     waiting: std::collections::VecDeque<(u64, Instant)>,
     sources: std::collections::BTreeMap<u64, LaunchSource>,
     minted: std::collections::BTreeSet<u64>,
+    // The broker retains this high-water mark after revoke. A retired
+    // look-ahead's Child/key may disappear, but its generation cannot reset.
+    mint_generations: HashMap<u64, u64>,
     #[cfg(test)]
     creates: std::collections::BTreeMap<u64, usize>,
     unavailable: HashMap<u64, String>,
@@ -120,6 +123,7 @@ impl Default for Shared {
             waiting: Default::default(),
             sources: Default::default(),
             minted: Default::default(),
+            mint_generations: Default::default(),
             #[cfg(test)]
             creates: Default::default(),
             unavailable: Default::default(),
@@ -1044,23 +1048,12 @@ impl Actor {
                     .front()
                     .is_some_and(|(pane, deadline)| *pane == id && now < *deadline)
         });
-        let generation = if on_demand {
-            let Some(generation) = self.children[&id]
-                .pane
-                .generation
-                .load(Ordering::Acquire)
-                .checked_add(1)
-            else {
-                self.shared
-                    .lock()
-                    .unwrap()
-                    .unavailable
-                    .insert(id, "pane generation exhausted".into());
-                return;
-            };
-            generation
-        } else {
-            1
+        let previous_generation = self.shared.lock().unwrap().mint_generations
+            .get(&id).copied().unwrap_or(0)
+            .max(self.children.get(&id).map_or(0, |child| child.pane.generation.load(Ordering::Acquire)));
+        let Some(generation) = previous_generation.checked_add(1) else {
+            self.shared.lock().unwrap().unavailable.insert(id, "pane generation exhausted".into());
+            return;
         };
         // Local entropy failure must leave the old slot and its generation /
         // floor intact. No broker mutation occurs until after Child insertion.
@@ -1383,6 +1376,9 @@ impl Actor {
                 self.shared.lock().unwrap().connected = true;
                 self.shared.lock().unwrap().connecting = false;
                 if replacement {
+                    // Only a new parent instance / broker epoch resets the
+                    // broker's pane-generation namespace; resume retains it.
+                    self.shared.lock().unwrap().mint_generations.clear();
                     if self.pool_key.as_ref().is_some_and(|(id, _)| {
                         self.children
                             .get(id)
@@ -1585,6 +1581,12 @@ impl Actor {
         let previous_mint = child.retry.mint_after;
         child.retry.mint_after = Some(retry_now.max(Instant::now()) + MINT_FLOOR);
         self.shared.lock().unwrap().minted.insert(id);
+        // Record before the request: a lost ACK may still advance the broker.
+        // Gaps after definitive refusal are harmless; reusing a generation is
+        // not. The same retained Child/key still obeys its original mint floor.
+        self.shared.lock().unwrap().mint_generations.entry(id)
+            .and_modify(|generation| *generation = (*generation).max(args.pane_generation.0))
+            .or_insert(args.pane_generation.0);
         #[cfg(test)]
         {
             *self.shared.lock().unwrap().creates.entry(id).or_default() += 1;
@@ -1726,7 +1728,8 @@ impl Actor {
                     self.diagnostic(
                         Some(id),
                         format!(
-                            "bounded child re-grant failed: {error}; {}",
+                            "bounded child re-grant failed: {}; {}",
+                            session_diagnostic(&error),
                             if held {
                                 "held until reconnect/gap (attempt cap reached)"
                             } else {
