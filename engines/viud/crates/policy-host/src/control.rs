@@ -2371,7 +2371,7 @@ fn kill_wayland_client(lp: &Loop, window: &Window) -> Result<Killed, &'static st
 /// (or `prefer` names a shown one), focus `prefer`, else the topmost shown
 /// managed window on the current workspace, else nothing.
 fn settle(lp: &mut Loop, prefer: Option<SurfaceId>) {
-    settle_with_origin(lp, prefer, ActivationOrigin::Foreign);
+    settle_with_origin(lp, prefer, ActivationOrigin::Operator);
 }
 
 fn settle_with_origin(lp: &mut Loop, prefer: Option<SurfaceId>, origin: ActivationOrigin) {
