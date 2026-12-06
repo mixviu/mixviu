@@ -694,6 +694,10 @@ pub enum ScrollRequest {
     Bottom,
 }
 
+/// Default foreground, background and, when the scheme has its own terminal
+/// palette, the sixteen ANSI colours.
+type ThemeColours = ([u8; 3], [u8; 3], Option<[[u8; 3]; 16]>);
+
 pub struct Terminal {
     #[cfg(test)]
     pub before_pty_cleanup: Option<Box<dyn FnMut() + Send>>,
@@ -703,8 +707,8 @@ pub struct Terminal {
     grid: Grid,
     /// Updated only by consuming captures, under the grid lock.
     captured_offset: Mutex<usize>,
-    default_colours: Mutex<Option<([u8; 3], [u8; 3])>>,
-    captured_colours: Mutex<Option<([u8; 3], [u8; 3])>>,
+    default_colours: Mutex<Option<ThemeColours>>,
+    captured_colours: Mutex<Option<ThemeColours>>,
     damage: Mutex<Receiver<()>>,
     captured_cursor: Mutex<Option<((usize, usize), bool)>>,
     captured_selection: Mutex<Option<SelectionRange>>,
@@ -1158,8 +1162,20 @@ impl Terminal {
         self.damage.lock().unwrap().try_recv().is_ok()
     }
     /// Render defaults follow the embedding widget; SGR/OSC colours retain precedence.
+    #[cfg(test)]
     pub(crate) fn set_default_colours(&self, foreground: [u8; 3], background: [u8; 3]) {
-        *self.default_colours.lock().unwrap() = Some((foreground, background));
+        self.set_theme_colours(foreground, background, None);
+    }
+    /// As [`Self::set_default_colours`], plus the scheme's sixteen ANSI
+    /// colours when it has its own terminal palette. Programs that set a
+    /// palette entry (OSC 4) still win.
+    pub(crate) fn set_theme_colours(
+        &self,
+        foreground: [u8; 3],
+        background: [u8; 3],
+        ansi: Option<[[u8; 3]; 16]>,
+    ) {
+        *self.default_colours.lock().unwrap() = Some((foreground, background, ansi));
     }
     pub fn screen(&self, consume: bool) -> Screen {
         self.capture(consume, None)
@@ -1326,7 +1342,7 @@ impl Terminal {
             .zip(search_colors);
         let defaults = *self.default_colours.lock().unwrap();
         let mut palette = List::from(&Colors::default());
-        if let Some((foreground, background)) = defaults {
+        if let Some((foreground, background, ansi)) = defaults {
             use rio_vt::config::colors::NamedColor;
             let rgba = |rgb: [u8; 3]| {
                 [
@@ -1354,6 +1370,10 @@ impl Terminal {
                 1.0,
             ];
             palette[NamedColor::Background] = rgba(background);
+            // Indices 0..16 are the ANSI colours (Named Black..BrightWhite).
+            for (index, rgb) in ansi.iter().flatten().enumerate() {
+                palette[index] = rgba(*rgb);
+            }
         }
         let colour = |c: AnsiColor| -> [u8; 3] {
             let index = match c {
@@ -2070,6 +2090,25 @@ mod tests {
 
     fn all(rows: &[bool]) -> bool {
         rows.iter().all(|row| *row)
+    }
+
+    #[test]
+    fn scheme_ansi_palette_recolours_named_colours_and_marks_rows_dirty() {
+        let terminal = Terminal::from_test_vt(8, 2, b"\x1b[31mR\x1b[94mB\x1b[0mD");
+        terminal.set_default_colours([230, 230, 230], [16, 16, 16]);
+        let rio = terminal.grid_snapshot();
+        let mut ansi = [[0; 3]; 16];
+        for (index, slot) in ansi.iter_mut().enumerate() {
+            *slot = [index as u8 * 10, 7, 9];
+        }
+        terminal.set_theme_colours([230, 230, 230], [29, 29, 32], Some(ansi));
+        let themed = terminal.grid_snapshot();
+        assert!(themed.dirty_rows.iter().all(|dirty| *dirty));
+        assert_eq!(themed.screen.cells[0].fg, [10, 7, 9]);
+        assert_eq!(themed.screen.cells[1].fg, [120, 7, 9]);
+        assert_eq!(themed.screen.cells[2].fg, [230, 230, 230]);
+        assert_eq!(themed.screen.cells[2].bg, [29, 29, 32]);
+        assert_ne!(rio.screen.cells[0].fg, themed.screen.cells[0].fg);
     }
 
     #[test]
