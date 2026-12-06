@@ -47,6 +47,29 @@
     }
 
     #[test]
+    fn refused_launch_keeps_broker_code_and_reason_in_diagnostic_and_fallback() {
+        let broker = Broker::with_grant_limit(1);
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let (_pane, _fd) = handle.prepare(1).unwrap();
+            // The child has not enrolled: its Pending grant occupies quota.
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let reason = actor.shared.lock().unwrap().unavailable[&2].clone();
+            assert!(reason.contains("error_code=\"RESOURCE_LIMIT\""), "{reason}");
+            assert!(reason.contains("details.reason=\"grant_limit\""), "{reason}");
+            assert_eq!(handle.status()["diagnostic"], reason);
+            handle.reserve_from(2, now, LaunchSource::User);
+            assert_eq!(handle.poll_launch(2, now).unwrap().unwrap_err(), reason);
+            assert_eq!(handle.status()["panes"]["2"], format!("no Bus session: {reason}"));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn rebind_then_split_reissues_the_retired_lookahead_generation() {
         let broker = Broker::start();
         runtime().block_on(async {
