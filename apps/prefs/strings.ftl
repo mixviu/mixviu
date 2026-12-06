@@ -109,7 +109,7 @@ section-terminal = Term
 nav-terminal = Term
 terminal-family = Font family
 terminal-family-system = Same as Monospace ({ $family })
-terminal-size = Font size
+terminal-size = Monospace text size (Term and Ced)
 terminal-weight = Font weight
 terminal-weight-light = 300 (Light)
 terminal-weight-regular = 400 (Regular)
@@ -1082,3 +1082,5 @@ settings-appearance-accent-yellow = Yellow
 settings-appearance-accent-green = Green
 settings-appearance-accent-warm-grey = Warm grey
 settings-appearance-accent-auto = Automatic
+
+settings-appearance-mono-size = Monospace text size (Term and Ced)

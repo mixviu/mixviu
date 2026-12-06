@@ -47,7 +47,7 @@ print("term frame model: 21 checks passed")
 
 -- Oracle: MixOS 8779f33 libs/settings/src/terminal.rs defaults_round_trip.
 $defaults={font_family:nil,font_size:14.667,text_scale:1,font_weight:400,padding:8,border_width:1,focus_ring:"accent",focus_strength:0.25,cursor_blink:false,cursor:"underline",scroll_speed:40,copy_on_select:false}
-$explicit={"terminal.font.family":"Example Mono","terminal.font.size":18,"terminal.font.weight":700,"terminal.padding":16,"terminal.border.width":3,"terminal.focus.ring":"neutral","terminal.focus.strength":0,"terminal.cursor.blink":true,"terminal.cursor.shape":"bar","terminal.scroll.speed":80,"terminal.mouse.copy_on_select":true}
+$explicit={"terminal.font.family":"Example Mono","appearance.mono_size":18,"terminal.font.weight":700,"terminal.padding":16,"terminal.border.width":3,"terminal.focus.ring":"neutral","terminal.focus.strength":0,"terminal.cursor.blink":true,"terminal.cursor.shape":"bar","terminal.scroll.speed":80,"terminal.mouse.copy_on_select":true}
 $expected={font_family:"Example Mono",font_size:18,text_scale:1,font_weight:700,padding:16,border_width:3,focus_ring:"neutral",focus_strength:0,cursor_blink:true,cursor:"bar",scroll_speed:80,copy_on_select:true}
 fn appearance_is($s,$expected)
   $v=$core.framed($s)
@@ -61,7 +61,7 @@ $s={look:{appearance:{},values:{}},choice:{},bindings:{},effective:{},closed:fal
 appearance_is($s,$defaults)
 $s.look.values={"appearance.mono_family":"Session Mono"}
 assert($core.framed($s).terminal.properties.font_family=="Session Mono","absent family follows session mono family")
-$recovered=merge($explicit,{"terminal.font.size":20,"terminal.padding":12,"terminal.cursor.shape":"block"})
+$recovered=merge($explicit,{"appearance.mono_size":20,"terminal.padding":12,"terminal.cursor.shape":"block"})
 $recovered_expected=merge($expected,{font_size:20,padding:12,cursor:"block"})
 $session=require("../../libraries/viu/mix/session.mix")
 $follow=$session.session_new("test");$s.look.values={}

@@ -50,6 +50,15 @@ for $side in ["left","right"]
   end
 end
 $captured.catalog=filter($catalog,fn($k)=not contains($k.path,"<"))
+-- Both app pages expose the shared setting and admit the same fractional size.
+$w=$captured;$w.connected=true;$w.role="authority";$w.stale=false;$w.incarnation="mono-size";$w.revision="1"
+for $page in ["term","ced"]
+  $rows=[]
+  for $section in $custom.sections($w,$page) $rows=concat($rows,$section.rows) end
+  $sizes=filter($rows,fn($r)=$r.key=="appearance.mono_size")
+  if len($sizes)!=1 or not contains($sizes[0].title,"Term and Ced") or $sizes[0].blocked!=nil then raise("MONO_SIZE","Shared size control missing or blocked on "..$page) end
+  if $core.admitted($w,$sizes[0].key,16.67).changes["appearance.mono_size"]!=16.67 then raise("MONO_SIZE","Shared fractional size was not admitted") end
+end
 for $key in ["shell.panels.bottom.edge","shell.panels.bottom.enabled","shell.panels.bottom.thickness","shell.panels.top.thickness","appearance.mode"]
   $expected=viu_settings("default",$key)
   $meta=$registry.definition($captured,$key)

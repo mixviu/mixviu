@@ -35,7 +35,7 @@ fn grid_geometry(
     padding: f32,
 ) -> ((u16, u16), Rect, f32) {
     let border = (border * scale).round().max(1.0) / scale;
-    let inset = ((padding * scale).round() / scale).max(border);
+    let inset = design::text_pane::snap(padding, scale);
     let fit = |logical: f32, cell: u32, minimum: u32, maximum: u32| {
         ((((logical - 2.0 * inset).max(0.0) * scale + 0.01) / cell.max(1) as f32) as u32)
             .clamp(minimum, maximum.min(4096 / cell.max(1)).max(minimum)) as u16
@@ -45,7 +45,10 @@ fn grid_geometry(
         fit(area.height(), cell.1, 1, 100),
     );
     let grid = Rect::from_min_size(
-        area.min + egui::vec2(inset, inset),
+        egui::pos2(
+            design::text_pane::snap(area.min.x + inset, scale),
+            design::text_pane::snap(area.min.y + inset, scale),
+        ),
         egui::vec2(
             size.0 as f32 * cell.0 as f32 / scale,
             size.1 as f32 * cell.1 as f32 / scale,
@@ -577,7 +580,7 @@ mod tests {
                         padding as f32,
                     );
                     assert!((rect.min.x * scale).fract().abs() < 0.001);
-                    assert!(rect.min.x >= border);
+                    assert_eq!(rect.min.x, design::text_pane::snap(padding as f32, scale));
                     assert!(border * scale >= 1.0);
                 }
             }
@@ -1363,7 +1366,9 @@ impl Views {
         let terminal = owner.lock().unwrap();
         let p = &widget.properties;
         let scale = ui.ctx().pixels_per_point();
-        let font_px = p["font_size"].as_f64().unwrap_or(14.667) as f32;
+        let font_px = p["font_size"]
+            .as_f64()
+            .unwrap_or(design::text_pane::profile().size) as f32;
         let text_scale = p["text_scale"]
             .as_f64()
             .filter(|n| n.is_finite())
