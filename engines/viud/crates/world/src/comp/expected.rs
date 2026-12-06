@@ -168,7 +168,7 @@ mod tests {
         for ordinal in [1, 2, 3] {
             let mut hint = spec();
             hint.ordinal = Some(ordinal);
-            hint.workspace = Some(ordinal);
+            hint.workspace = Some(ordinal.into());
             pending.admit(hint);
         }
         for workspace in [1, 2, 3] {
