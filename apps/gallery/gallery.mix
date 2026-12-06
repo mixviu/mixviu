@@ -63,9 +63,10 @@ $state = {widgets:$widgets,datasets:{examples:$rows},values:{},expanded:{tree:tr
 for $widget in $widgets
   $state.values[$widget.id] = $widget.initial
 end
-fn publish_gallery($ctx, $model)
-  $model=$app_mode.project($model,"gallery",$choice)
-  $model=$frame.apply($model,{icon:"layout-grid",title:"Viu Widget Gallery",menus:[{id:"View",label:"View",enabled:true,children:$app_mode.actions($choice.mode)}],toolbar:[],status:nil})
+fn publish_gallery($ctx, $model, $selected=nil)
+  $selected=$selected ?? $choice
+  $model=$app_mode.project($model,"gallery",$selected)
+  $model=$frame.apply($model,{icon:"layout-grid",title:"Viu Widget Gallery",menus:[{id:"View",label:"View",enabled:true,children:$app_mode.actions($selected.mode)}],toolbar:[],status:nil})
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
   if $rc != 0 then raise("MODEL_PUBLISH",to_string($result)) end
 end
@@ -87,7 +88,10 @@ on gallery.execute
     end
     if starts_with($a.id ?? "","view.mode.") then
       if not contains(["view.mode.light","view.mode.dark","view.mode.session"],$a.id) then raise("UNKNOWN_ACTION","Unknown gallery action") end
-      $choice.mode=$app_mode.choose($a.id);publish_gallery($ctx,$state);reply(0,json_encode({executed:$a.id}));return
+      $selected={mode:$app_mode.choose($a.id)}
+      publish_gallery($ctx,$state,$selected)
+      $choice.mode=$selected.mode
+      reply(0,json_encode({executed:$a.id}));return
     end
     if $a.action==nil then
       $commands=filter($actions,fn($c)=$c.id==$a.id)
