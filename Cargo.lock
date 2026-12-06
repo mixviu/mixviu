@@ -1604,6 +1604,7 @@ dependencies = [
  "comp-model",
  "crossbeam-channel",
  "decor",
+ "libc",
  "logging",
  "serde_json",
  "settings",
@@ -3932,6 +3933,7 @@ dependencies = [
 name = "headless"
 version = "0.1.2"
 dependencies = [
+ "bus",
  "comp-model",
  "crc32fast",
  "decor",
@@ -3962,6 +3964,7 @@ dependencies = [
  "smithay",
  "tempfile",
  "testkit",
+ "tokio",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",

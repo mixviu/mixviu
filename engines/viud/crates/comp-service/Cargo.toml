@@ -18,6 +18,7 @@ contract = "none"
 decor.workspace = true
 settings = { workspace = true, features = ["native"] }
 logging.workspace = true
+libc.workspace = true
 comp-model.workspace = true
 surfaces.workspace = true
 bus = { workspace = true, features = ["client"] }
