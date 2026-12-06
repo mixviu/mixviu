@@ -460,7 +460,7 @@ impl<'a> Builder<'a> {
             top: length(top),
             bottom: length(bottom),
         };
-        style.align_items = Some(
+        style.align_items =
             match if node.family == "row" && node.ports.contains_key("cross_align") {
                 port_text(node, "cross_align")
             } else {
@@ -471,16 +471,15 @@ impl<'a> Builder<'a> {
                 "end" => AlignItems::FLEX_END,
                 "stretch" => AlignItems::STRETCH,
                 _ => AlignItems::FLEX_START,
-            },
-        );
-        style.justify_content = Some(match port_text(node, "justify") {
+            };
+        style.justify_content = match port_text(node, "justify") {
             "center" => JustifyContent::CENTER,
             "end" => JustifyContent::FLEX_END,
             "between" | "space_between" => JustifyContent::SPACE_BETWEEN,
             "around" | "space_around" => JustifyContent::SPACE_AROUND,
             "evenly" | "space_evenly" => JustifyContent::SPACE_EVENLY,
             _ => JustifyContent::FLEX_START,
-        });
+        };
         style
     }
 
@@ -668,7 +667,7 @@ impl<'a> Builder<'a> {
                 } else {
                     FlexDirection::Column
                 },
-                align_items: Some(AlignItems::STRETCH),
+                align_items: AlignItems::STRETCH,
                 flex_shrink: 0.0,
                 ..Style::default()
             };
@@ -711,7 +710,7 @@ impl<'a> Builder<'a> {
                 width: length(gap),
                 height: zero(),
             };
-            style.align_items = Some(
+            style.align_items =
                 match if node.family == "row" && node.ports.contains_key("cross_align") {
                     port_text(node, "cross_align")
                 } else {
@@ -721,8 +720,7 @@ impl<'a> Builder<'a> {
                     "center" => AlignItems::CENTER,
                     "end" => AlignItems::FLEX_END,
                     _ => AlignItems::FLEX_START,
-                },
-            );
+                };
             if !node.ports.contains_key("min_width") {
                 let gaps = gap * cells.len().saturating_sub(1) as f32;
                 style.min_size.width = lpa(floors + gaps);
@@ -733,7 +731,7 @@ impl<'a> Builder<'a> {
                 width: zero(),
                 height: length(gap),
             };
-            style.align_items = Some(AlignItems::STRETCH);
+            style.align_items = AlignItems::STRETCH;
             style.overflow = taffy::Point {
                 x: Overflow::Visible,
                 y: Overflow::Scroll,
@@ -975,7 +973,7 @@ pub(crate) fn layout(
     let page_style = Style {
         display: Display::Flex,
         flex_direction: FlexDirection::Column,
-        align_items: Some(AlignItems::STRETCH),
+        align_items: AlignItems::STRETCH,
         size: Size {
             width: len(body.width()),
             height: len(body.height()),
