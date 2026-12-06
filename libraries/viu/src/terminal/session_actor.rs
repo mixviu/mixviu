@@ -97,6 +97,7 @@ pub struct NativeSession(
 struct Shared {
     waiting: std::collections::VecDeque<(u64, Instant)>,
     unavailable: HashMap<u64, String>,
+    keygen_retry: Option<u64>,
     connected: bool,
     connecting: bool,
     child_capabilities: Vec<Capability>,
@@ -114,6 +115,7 @@ impl Default for Shared {
         Self {
             waiting: Default::default(),
             unavailable: Default::default(),
+            keygen_retry: None,
             connected: false,
             connecting: true,
             child_capabilities: capabilities(),
@@ -260,7 +262,7 @@ impl NativeSession {
     /// None means still pending. An error is a final unbound decision, made
     /// before spawn; no descriptor may be delivered to the running shell.
     pub(crate) fn poll_launch(&self, id: u64, now: Instant) -> Option<Result<(), String>> {
-        let shared = self.1.lock().unwrap();
+        let mut shared = self.1.lock().unwrap();
         let deadline = shared.waiting.iter().find(|(pane, _)| *pane == id)?.1;
         let reason = if now >= deadline {
             Some("3 s launch deadline elapsed".to_owned())
@@ -278,6 +280,13 @@ impl NativeSession {
                 return None;
             }
         } else {
+            if shared.keygen_retry == Some(id) {
+                shared.keygen_retry = None;
+                shared.unavailable.remove(&id);
+                drop(shared);
+                let _ = self.0.send(Request::Provision);
+                return None;
+            }
             shared.unavailable.get(&id).cloned()
         };
         if let Some(reason) = reason {
@@ -304,6 +313,9 @@ impl NativeSession {
     }
 
     fn advance(shared: &mut Shared, id: u64) {
+        if shared.keygen_retry == Some(id) {
+            shared.keygen_retry = None;
+        }
         shared.waiting.retain(|(pane, _)| *pane != id);
         shared.unavailable.remove(&id);
         shared.next_id = shared
@@ -727,6 +739,8 @@ struct Actor {
 #[cfg(test)]
 #[derive(Default)]
 struct TestFaults {
+    keygen: bool,
+    withdraws: Vec<(u64, HexBytes<32>)>,
     memfd: bool,
     create_ack: bool,
     fetch: bool,
@@ -746,6 +760,14 @@ fn forbidden(error: &SessionFailure) -> bool {
 }
 
 impl Actor {
+    fn launch_key(&mut self) -> std::io::Result<SigningKey> {
+        #[cfg(test)]
+        if std::mem::take(&mut self.faults.keygen) {
+            return Err(std::io::Error::other("injected keygen failure"));
+        }
+        fresh_key()
+    }
+
     fn control(&self) -> Option<Arc<dyn ControlLane>> {
         self.shared
             .lock()
@@ -943,7 +965,7 @@ impl Actor {
         // floor or rotate again after an uncertain on-demand create.
         let on_demand = self.children.get(&id).is_some_and(|child| {
             !child.on_demand
-                && self.provisioned == Some(id)
+                && self.pool_key.as_ref().is_some_and(|(pane, _)| *pane == id)
                 && child.retry.mint_after.is_some_and(|after| now < after)
                 && child.pending.as_ref().is_none_or(|p| {
                     p.expires_ms.is_none()
@@ -979,12 +1001,13 @@ impl Actor {
         // Local entropy failure must leave the old slot and its generation /
         // floor intact. No broker mutation occurs until after Child insertion.
         let replacement_key = if on_demand {
-            match fresh_key() {
+            match self.launch_key() {
                 Ok(key) => Some(key),
                 Err(error) => {
-                    self.shared
-                        .lock()
-                        .unwrap()
+                    self.provisioned = None;
+                    let mut shared = self.shared.lock().unwrap();
+                    shared.keygen_retry = Some(id);
+                    shared
                         .unavailable
                         .insert(id, format!("launch key unavailable: {error}"));
                     return;
@@ -1027,15 +1050,16 @@ impl Actor {
             }
             // MAX_TABS coincides with the default pending quota (32); this
             // look-ahead slot also spends quota, and operators may lower it.
-            let key = match replacement_key.map_or_else(fresh_key, Ok) {
+            let key = match replacement_key.map_or_else(|| self.launch_key(), Ok) {
                 Ok(key) => key,
                 Err(error) => {
                     self.provisioned = None;
-                    self.shared
-                        .lock()
-                        .unwrap()
+                    let mut shared = self.shared.lock().unwrap();
+                    shared.keygen_retry = Some(id);
+                    shared
                         .unavailable
                         .insert(id, format!("launch key unavailable: {error}"));
+                    drop(shared);
                     self.diagnostic(None, format!("launch key unavailable: {error}"));
                     return;
                 }
@@ -1108,23 +1132,11 @@ impl Actor {
         self.children.get_mut(&id).unwrap().retry.rearm();
         self.provisioned = Some(id);
         let result = self.grant_at(id, now, false).await;
+        if self
+            .children
+            .get(&id)
+            .is_none_or(|child| !child.pane.live.load(Ordering::Acquire))
         {
-            let mut shared = self.shared.lock().unwrap();
-            if shared
-                .waiting
-                .iter()
-                .any(|(pane, deadline)| *pane == id && now.max(Instant::now()) >= *deadline)
-            {
-                // Enforce expiry even when the GUI has not polled. Keep the
-                // Child/key for close_child to reconcile an uncertain ACK.
-                self.children[&id].pane.live.store(false, Ordering::Release);
-                NativeSession::advance(&mut shared, id);
-                shared
-                    .status
-                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
-            }
-        }
-        if !self.children[&id].pane.live.load(Ordering::Acquire) {
             // Cancellation/timeout may win while the RPC is in flight. This
             // includes a reply rejected by the scope checker after withdrawal.
             self.pool_key = None;
@@ -1171,6 +1183,7 @@ impl Actor {
                     });
                     shared.diagnostic = "next pane launch grant ready".into();
                     shared.unavailable.remove(&id);
+                    shared.keygen_retry = None;
                     shared.available();
                     if let Some(startup) = self.startup.take() {
                         let _ = startup.send(());
@@ -1342,6 +1355,40 @@ impl Actor {
     }
 
     async fn grant_at(
+        &mut self,
+        id: u64,
+        retry_now: Instant,
+        prepaid: bool,
+    ) -> ResultSession<GrantResult> {
+        let result = self.grant_inner(id, retry_now, prepaid).await;
+        let expired = {
+            let mut shared = self.shared.lock().unwrap();
+            let expired = shared
+                .waiting
+                .iter()
+                .any(|(pane, deadline)| *pane == id && retry_now.max(Instant::now()) >= *deadline);
+            if expired {
+                if let Some(child) = self.children.get(&id) {
+                    child.pane.live.store(false, Ordering::Release);
+                }
+                NativeSession::advance(&mut shared, id);
+                shared
+                    .status
+                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+            }
+            expired
+        };
+        if expired {
+            // Every grant caller enforces expiry, including replies without a
+            // GUI poll and uncertain ACKs that close_child must reconcile.
+            self.withdraw_ready();
+            self.close_child(id).await;
+            return Err(SessionFailure::ScopeMismatch);
+        }
+        result
+    }
+
+    async fn grant_inner(
         &mut self,
         id: u64,
         retry_now: Instant,
@@ -1565,6 +1612,8 @@ impl Actor {
                     Ordering::Release,
                 );
                 child.record = Some(found.record.clone());
+                #[cfg(test)]
+                self.faults.withdraws.push((id, child.pane.public_key));
                 if bounded(connection.session_revoke(found.record.reference()))
                     .await
                     .is_ok()
@@ -1599,6 +1648,9 @@ impl Actor {
             match self.grant_at(id, now, true).await {
                 Ok(_) => {}
                 Err(error) => {
+                    if !self.children.contains_key(&id) {
+                        continue;
+                    }
                     self.children.get_mut(&id).unwrap().retry.expired(now);
                     let held = self.children[&id].retry.due.is_none();
                     self.diagnostic(
