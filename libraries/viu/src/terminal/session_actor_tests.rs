@@ -89,7 +89,7 @@
         handle.reserve(1, now);
         assert!(handle.poll_launch(1, now).is_none());
         assert!(handle.poll_launch(1, now + Duration::from_millis(2999)).is_none());
-        assert!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err().contains("deadline"));
+        assert_eq!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err(), "no user presence at launch");
         assert_eq!(handle.2.load(Ordering::Acquire), 0);
         assert!(!handle.launched(1));
         drop(paused);
@@ -329,7 +329,7 @@
             expire(&mut actor, 1, now + GRANT_LIFETIME).await;
             actor.activity.store(0, Ordering::Release);
             let handle = test_handle(&actor);
-            handle.reserve(1, now);
+            handle.reserve_from(1, now, LaunchSource::Bus);
             actor.provision_at(now, clock_ms().unwrap()).await;
             assert!(handle.poll_launch(1, now).unwrap().unwrap_err().contains("presence"));
             assert_eq!(actor.grant_creates, 1);
@@ -445,11 +445,33 @@
             actor.activity.store(0, Ordering::Release);
             let handle = test_handle(&actor);
             let now = Instant::now();
-            handle.reserve(41, now);
+            handle.reserve_from(41, now, LaunchSource::Bus);
             assert_eq!(handle.2.load(Ordering::Acquire), 0);
-            assert!(handle.poll_launch(41, now).is_none());
+            assert_eq!(handle.poll_launch(41, now).unwrap().unwrap_err(), "no user presence at launch");
             assert_eq!(actor.grant_creates, 0);
             actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn bus_without_presence_falls_back_immediately_with_or_without_slot() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            for slot in [false, true] {
+                let mut actor = test_actor(&broker);
+                actor.connect().await;
+                let now = Instant::now();
+                if slot { actor.provision_at(now, clock_ms().unwrap()).await; }
+                let before = actor.grant_creates;
+                actor.activity.store(0, Ordering::Release);
+                let handle = test_handle(&actor);
+                handle.reserve_from(1, now, LaunchSource::Bus);
+                assert_eq!(handle.poll_launch(1, now).unwrap().unwrap_err(), "no user presence at launch");
+                assert_eq!(actor.grant_creates, before);
+                assert_eq!(handle.2.load(Ordering::Acquire), 0);
+                assert!(!handle.launched(1));
+                actor.shutdown().await;
+            }
         });
     }
 

@@ -1066,7 +1066,7 @@ impl Views {
         let Ok(owner) = sessions.get(handle) else {
             return;
         };
-        let terminal = owner.lock().unwrap();
+        let mut terminal = owner.lock().unwrap();
         let p = &widget.properties;
         let Some(surface) = self.surfaces.get_mut(handle) else {
             return;
@@ -1085,6 +1085,7 @@ impl Views {
                     | egui::Event::Ime(egui::ImeEvent::Commit(_))
             ) {
                 sessions.activity();
+                terminal.physical_launch_input();
             }
             if let egui::Event::ModifiersChanged(modifiers) = &event {
                 self.modifiers = *modifiers;
