@@ -149,6 +149,95 @@
     }
 
     #[test]
+    fn pending_floor_failed_on_demand_retains_key_and_floor() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            for uncertain_ack in [false, true] {
+                let mut actor = test_actor(&broker);
+                actor.connect().await;
+                let now = Instant::now();
+                actor.provision_at(now, clock_ms().unwrap()).await;
+                expire(&mut actor, 1, now + GRANT_LIFETIME).await;
+                let handle = test_handle(&actor);
+                handle.reserve(1, now);
+                actor.faults.create_ack = uncertain_ack;
+                actor.faults.fetch = !uncertain_ack;
+                actor.provision_at(now, clock_ms().unwrap()).await;
+                let key = actor.children[&1].pane.public_key;
+                let generation = actor.children[&1].pane.generation.load(Ordering::Acquire);
+                let floor = actor.children[&1].retry.mint_after;
+                assert!(actor.children[&1].on_demand);
+                if uncertain_ack { assert!(floor.is_some()); }
+                let creates = actor.grant_creates;
+                actor.provision_at(now, clock_ms().unwrap()).await;
+                assert_eq!(actor.children[&1].pane.public_key, key);
+                assert_eq!(actor.children[&1].pane.generation.load(Ordering::Acquire), generation);
+                if uncertain_ack {
+                    assert_eq!(actor.children[&1].retry.mint_after, floor);
+                    assert_eq!(actor.grant_creates, creates);
+                } else {
+                    assert_eq!(actor.grant_creates, creates + 1, "pre-create failure retries the same key");
+                }
+                actor.shutdown().await;
+            }
+        });
+    }
+
+    #[test]
+    fn pending_floor_second_staleness_never_rotates_again() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            expire(&mut actor, 1, now + GRANT_LIFETIME).await;
+            let handle = test_handle(&actor);
+            handle.reserve(1, now);
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let key = actor.children[&1].pane.public_key;
+            expire(&mut actor, 1, now + GRANT_LIFETIME).await;
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            assert_eq!(actor.grant_creates, 2);
+            assert_eq!(actor.children[&1].pane.public_key, key);
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn pending_floor_deadline_during_rpc_without_poll_withdraws() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            expire(&mut actor, 1, now + GRANT_LIFETIME).await;
+            let handle = test_handle(&actor);
+            handle.reserve(1, now);
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            actor.faults.grant_ack_gate = Some((arrived.clone(), release.clone()));
+            {
+                let provisioning = actor.provision_at(now, clock_ms().unwrap());
+                tokio::pin!(provisioning);
+                tokio::select! {
+                    _ = &mut provisioning => panic!("mint must await ACK"),
+                    _ = arrived.notified() => {},
+                }
+                // Inject expiry without polling: the actor must enforce it too.
+                handle.1.lock().unwrap().waiting.front_mut().unwrap().1 = Instant::now();
+                release.notify_one();
+                provisioning.await;
+            }
+            assert!(handle.1.lock().unwrap().ready.is_none());
+            assert!(!actor.children.contains_key(&1));
+            assert_eq!(actor.grant_creates, 2);
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn pending_floor_without_presence_falls_back_immediately() {
         let broker = Broker::start();
         runtime().block_on(async {

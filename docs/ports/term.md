@@ -3161,7 +3161,7 @@ on-demand ACK cannot trigger another fresh-key mint for that pane.
 The three-second deadline still starts at create. Timeout launches the
 unbound shell with the existing visible no Bus session mark and deadline
 reason; late grants are withdrawn and their children closed, never consumed.
-A stale slot without user presence falls back immediately without minting.
+A slot without user presence falls back immediately without minting.
 The sealed descriptor, one-time consumption, presence duration, grant lifetime
 and launch margin are unchanged. Startup without a look-ahead slot still
 allows physical input to establish presence inside its pending window.
