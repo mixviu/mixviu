@@ -21,3 +21,7 @@ mod thumbnails;
 pub(crate) mod tooltip;
 
 pub(crate) mod preferences;
+
+#[cfg(test)]
+#[path = "../../../tests/lib/binaries.rs"]
+mod test_binaries;

@@ -3,9 +3,9 @@ $p = require("data.mix")
 $t = require("taskbar.mix")
 $hd = require("hostd.mix")
 $C = {
-  fg: "#fcfcfc", dim: "#a1a9b1", faint: "#6e7680", panel_faint: "#929ba5", hover: "#ffffff1a",
-  accent: "#3daee9", accent_bg: "#3daee940", task_bg: "#ffffff0f", card: "#2a2e32",
-  today_fg: "#ffffff", weekend: "#c9cfd6", ok: "#27ae60"
+  fg: "panel.foreground", dim: "panel.muted", faint: "panel.muted", panel_faint: "panel.muted", hover: "panel.hover",
+  accent: "panel.selected", accent_bg: "panel.accent-soft", task_bg: "panel.raised", card: "panel.raised",
+  today_fg: "panel.selected-foreground", weekend: "panel.muted", ok: "panel.success"
 }
 $MAX_TASKS = 50
 
@@ -39,7 +39,7 @@ fn launcher($apps, $query, $category, $icons)
   for each $cat, $label in $p.CATEGORY_LABELS
     $id = "cat_" .. ($cat == "" ? "all" : lower($cat))
     $on = $cat == $category
-    $chips[$id] = {background: $on ? $C.accent : $C.task_bg, bold: $on, color: $on ? "#0b1f2b" : $C.fg}
+    $chips[$id] = {background: $on ? $C.accent : $C.task_bg, bold: $on, color: $on ? "panel.selected-foreground" : $C.fg}
   end
   return {query: $query, category: $category, count: to_string(length($apps)) .. (length($apps) == 1 ? " application" : " applications"), rows: $rows, chips: $chips}
 end
@@ -126,14 +126,15 @@ end
 fn topbar_power($p)
   $what = $p.label .. " " .. $p.desk .. " (VT" .. $p.vt .. ")"
   $m = {label: $p.label, icon: $p.icon, has_icon: $p.icon != "", show_label: $p.icon == "",
-    background: nil, enabled: topbar_power_enabled($p.desk), tip: {title: $what}}
+    background: nil, color: "panel.foreground", enabled: topbar_power_enabled($p.desk), tip: {title: $what}}
   if not $m.enabled then
     $m.tip = {title: "Desk identity isn't configured ($MIX_ETC/desk.env)"}
-    $m.background = "#ffffff0f"
+    $m.background = "panel.raised"
   elif $p.left > 0 then
     $m.label = "Click again to " .. lower($p.label) .. " (" .. to_string($p.left) .. ")"
     $m.show_label = true
-    $m.background = "#c0392b"
+    $m.background = "panel.accent-soft"
+    $m.color = "panel.danger"
     $m.tip = {title: $what, subtitle: "Click again within " .. to_string($p.left) .. " s to confirm"}
   elif $p.sent then
     $m.label = $p.label == "Restart" ? "Restarting…" : "Shutting down…"
@@ -142,7 +143,8 @@ fn topbar_power($p)
   elif ($p.notice ?? "") != "" then
     $m.label = $p.notice == "in_container" ? "Power actions aren't available on this desk yet" : $p.label .. " failed: " .. $p.notice
     $m.show_label = true
-    $m.background = "#9a6700"
+    $m.background = "panel.accent-soft"
+    $m.color = "panel.warning"
     $m.tip = {title: $what, subtitle: $p.notice == "in_container" ? $m.label : "hostd refused: " .. $p.notice}
   end
   return $m
@@ -578,7 +580,7 @@ end
 
 -- A toggle-style button's colours.
 fn chip($on)
-  return {bg: $on ? $C.accent : $C.task_bg, color: $on ? "#0b1f2b" : $C.fg}
+  return {bg: $on ? $C.accent : $C.task_bg, color: $on ? "panel.selected-foreground" : $C.fg}
 end
 
 -- The editor's model; every key is always present so the scene's default
@@ -862,7 +864,7 @@ fn settings($snap)
   $schemes = {}
   for each $s in $snap.schemes
     $on = $s.name == $snap.scheme
-    $schemes[$s.name] = {accent: $s.accent, background: $on ? "#2a2e32" : "#00000000", mark: $on ? "●" : "○"}
+    $schemes[$s.name] = {accent: "panel.accent." .. $s.name, background: $on ? "panel.raised" : "#00000000", mark: $on ? "●" : "○"}
   end
   $sizes = {}
   for each $edge in ["top", "bottom", "left", "right"]

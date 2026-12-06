@@ -46,10 +46,9 @@ use egui::{
 /// Whether egui's dark base palette underlies `theme` (§1.5): for pair
 /// widgets the theme's mode; for chrome widgets the palette's own, read from
 /// its `chrome` role, so a palette's lightness and not its style decides
-/// (the shipped Pro is dark in both modes, its light mode being medium grey;
-/// Studio follows the mode; Classic is light).
+/// after applying the shared scheme surface.
 pub fn dark_base(theme: &Theme) -> bool {
-    let chrome = Chrome::base_for_theme(theme);
+    let chrome = Chrome::for_theme(theme);
     chrome.is_dark(theme.mode())
 }
 
@@ -456,6 +455,21 @@ impl Chrome {
     pub fn for_theme(theme: &Theme) -> Self {
         let mut chrome = Self::base_for_theme(theme);
         chrome.palette = chrome.palette.with_roles(&theme.overlay().chrome);
+        let (_, bg, fg) = design::surface::shared(&theme.dictionary().colours, theme.mode());
+        let bg = crate::style::colour(bg);
+        chrome.palette.chrome = bg;
+        chrome.palette.canvas = bg;
+        chrome.palette.card = bg;
+        chrome.palette.dock = bg;
+        chrome.palette.tab_strip = bg;
+        chrome.palette.field = bg;
+        chrome.palette.text = crate::style::colour(fg);
+        chrome.palette.text_dim =
+            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_dim);
+        chrome.palette.text_faint =
+            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.text_faint);
+        chrome.palette.icon =
+            crate::style::legible_on(bg, chrome.palette.text, chrome.palette.icon);
         chrome
     }
 
@@ -561,7 +575,7 @@ pub fn install(ctx: &Context, chrome: &Chrome) {
 
 /// The complete egui style of chrome widgets (§1.5, §2).
 pub fn style(theme: &Theme) -> Style {
-    let chrome = Chrome::base_for_theme(theme);
+    let chrome = Chrome::for_theme(theme);
     let m = chrome.metrics;
     let tokens = chrome.style;
     let mut style = Style {
@@ -733,9 +747,22 @@ mod tests {
             let roles = t.dictionary().chrome.clone().expect("chrome family");
             let palette = Chrome::for_theme(&t).palette;
             for (role, value) in roles.iter() {
+                let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
+                let expected = match role {
+                    "chrome" | "canvas" | "card" | "field" | "dock" | "tab_strip" => {
+                        crate::style::colour(bg)
+                    }
+                    "text" => crate::style::colour(fg),
+                    "text_dim" | "text_faint" | "icon" => crate::style::legible_on(
+                        crate::style::colour(bg),
+                        crate::style::colour(fg),
+                        colour(value),
+                    ),
+                    _ => colour(value),
+                };
                 assert_eq!(
                     palette.get(role),
-                    Some(colour(value)),
+                    Some(expected),
                     "{scheme:?}/{mode:?} {role}"
                 );
             }
@@ -764,7 +791,7 @@ mod tests {
             (
                 Scheme::Pro,
                 Mode::Light,
-                true,
+                false,
                 "#535353",
                 "#535353",
                 "#454545",
@@ -814,14 +841,30 @@ mod tests {
                 "#404040",
             ),
         ];
-        for (scheme, mode, dark, panel, window, field, hover, pressed, text, selection, stroke) in
-            expected
+        for (
+            scheme,
+            mode,
+            dark,
+            _panel,
+            _window,
+            _field,
+            hover,
+            pressed,
+            _text,
+            selection,
+            stroke,
+        ) in expected
         {
             let t = theme(scheme, mode);
             let radius_sm = t.style().radius_sm;
             let v = style(&t).visuals;
             let rgb = |c: Color32| hex(c)[..7].to_owned();
             let at = format!("{scheme:?}/{mode:?}");
+            let (_, bg, fg) = design::surface::shared(&t.dictionary().colours, mode);
+            let panel = hex(crate::style::colour(bg))[..7].to_owned();
+            let window = panel.clone();
+            let field = panel.clone();
+            let text = hex(crate::style::colour(fg))[..7].to_owned();
             assert_eq!(v.dark_mode, dark, "{at}");
             assert_eq!(rgb(v.panel_fill), panel, "{at}");
             assert_eq!(rgb(v.window_fill), window, "{at}");
@@ -832,7 +875,7 @@ mod tests {
             assert_eq!(rgb(v.widgets.active.bg_fill), pressed, "{at}");
             assert_eq!(
                 v.override_text_color.map(rgb).as_deref(),
-                Some(text),
+                Some(text.as_str()),
                 "{at}"
             );
             assert_eq!(rgb(v.widgets.inactive.bg_stroke.color), stroke, "{at}");

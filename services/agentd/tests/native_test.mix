@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- native_test: agentd's native drivers (claude stream-JSON, codex
 -- app-server) over a real Bus, against fake native peers
@@ -18,7 +19,7 @@ $listener = realpath($here .. "/fixtures/agent_listener.mix")
 $fake_claude = realpath($here .. "/fixtures/fake_claude_agent.mix")
 $fake_codex = realpath($here .. "/fixtures/fake_codex_agent.mix")
 $mix = env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe"))
-$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix") .. "/bin/noded")
+$noded = $test_bins.binary("noded")
 $tmp = env("TMPDIR", "/tmp") .. "/agentd-native-test." .. uuid()
 $results = []
 $pids = []

@@ -33,6 +33,7 @@ paths = { path = "../../libraries/paths" }
 edges.workspace = true
 
 [dev-dependencies]
+editor.workspace = true
 furniture = { package = "viu", path = ".", features = ["test-support"] }
 model.workspace = true
 libc.workspace = true
