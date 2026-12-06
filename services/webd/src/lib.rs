@@ -20,6 +20,7 @@ mod public_response_cache;
 mod session;
 mod shared_assets;
 mod shares;
+mod shutdown;
 mod static_site;
 mod stats;
 mod tls_status;
@@ -693,11 +694,32 @@ mod dev_session_gate_tests {
 struct WebdConnHandler {
     app: Router,
     http2: bool,
+    shutdown: shutdown::Shutdown,
 }
 
 #[async_trait::async_trait]
 impl ConnHandler for WebdConnHandler {
     async fn handle(&self, stream: AcceptedStream, ctx: ConnCtx) {
+        let _active = self.shutdown.tasks.token();
+        // Hyper stops keep-alive/intake at the first edge, then finishes
+        // active responses. The second edge cuts stalled streams.
+        macro_rules! serve {
+            ($connection:expr) => {{
+                let connection = $connection;
+                tokio::pin!(connection);
+                tokio::select! {
+                    biased;
+                    _ = self.shutdown.stop.cancelled() => {
+                        connection.as_mut().graceful_shutdown();
+                        tokio::select! {
+                            _ = self.shutdown.cancel.cancelled() => {},
+                            _ = &mut connection => {},
+                        }
+                    }
+                    _ = &mut connection => {},
+                }
+            }};
+        }
         let peer = shares::Peer {
             ip: ctx.peer_addr.ip(),
             tls: matches!(&stream, AcceptedStream::Tls(_)),
@@ -719,10 +741,8 @@ impl ConnHandler for WebdConnHandler {
         match stream {
             AcceptedStream::Tcp(s) => {
                 let io = hyper_util::rt::TokioIo::new(s);
-                let _ = hyper::server::conn::http1::Builder::new()
-                    .serve_connection(io, svc)
-                    .with_upgrades()
-                    .await;
+                let builder = hyper::server::conn::http1::Builder::new();
+                serve!(builder.serve_connection(io, svc).with_upgrades());
             }
             AcceptedStream::Tls(s) => {
                 // auto::serve_connection_with_upgrades ignores http1_only().
@@ -731,12 +751,11 @@ impl ConnHandler for WebdConnHandler {
                 let negotiated_h2 = self.http2 && s.get_ref().1.alpn_protocol() == Some(b"h2");
                 let io = hyper_util::rt::TokioIo::new(*s);
                 if negotiated_h2 {
-                    let _ = builder.http2_only().serve_connection(io, svc).await;
+                    let builder = builder.http2_only();
+                    serve!(builder.serve_connection(io, svc));
                 } else {
-                    let _ = hyper::server::conn::http1::Builder::new()
-                        .serve_connection(io, svc)
-                        .with_upgrades()
-                        .await;
+                    let builder = hyper::server::conn::http1::Builder::new();
+                    serve!(builder.serve_connection(io, svc).with_upgrades());
                 }
             }
             // `AcceptedStream` is `#[non_exhaustive]`; webd only ever
@@ -6522,10 +6541,47 @@ async fn redirect_to_https(req: axum::extract::Request) -> Response {
 
 /// Serve `app` over plain HTTP on `listen` until the listener errors.
 /// `kind` is a short label for the startup log line.
-async fn serve_plain(listen: &str, app: Router, kind: &str) -> Result<()> {
+async fn serve_plain(
+    listen: &str,
+    app: Router,
+    kind: &str,
+    shutdown: shutdown::Shutdown,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(listen).await?;
     info!("webd listening on {listen} ({kind})");
-    axum::serve(listener, app).await?;
+    serve_listener_until(listener, app, shutdown).await?;
+    Ok(())
+}
+
+async fn serve_listener_until(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    shutdown: shutdown::Shutdown,
+) -> Result<()> {
+    let handler = Arc::new(WebdConnHandler {
+        app,
+        http2: false,
+        shutdown: shutdown.clone(),
+    });
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown.stop.cancelled() => break,
+            accepted = listener.accept() => {
+                let (stream, peer_addr) = accepted?;
+                let ctx = ConnCtx {
+                    listener_id: "plain".into(),
+                    local_addr: listener.local_addr()?,
+                    peer_addr,
+                    external: false,
+                    sni: None,
+                    tls: None,
+                };
+                let handler = handler.clone();
+                shutdown.tasks.spawn(async move { handler.handle(AcceptedStream::Tcp(stream), ctx).await; });
+            }
+        }
+    }
     Ok(())
 }
 
@@ -6554,6 +6610,7 @@ async fn run_static_dev_server(
     cli_listen: Option<String>,
     assets_dir: Option<PathBuf>,
     assets_cross_origin: bool,
+    shutdown: shutdown::Shutdown,
 ) -> Result<()> {
     let www_dir = static_dir.canonicalize().with_context(|| {
         format!("--static-dir {static_dir:?} does not exist or is not readable")
@@ -6672,6 +6729,7 @@ async fn run_static_dev_server(
         &listen,
         build_router(node).layer(Extension(Arc::new(assets))),
         "static-dev",
+        shutdown,
     )
     .await
 }
@@ -7185,14 +7243,37 @@ fn run() -> Result<()> {
     // --version/-V first, before the tokio runtime exists: a thread- or
     // fd-starved host must still get an answer, not a runtime-build panic.
     buildinfo::exit_on_version!();
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("build the tokio runtime")
-        .block_on(async_main())
+        .expect("build the tokio runtime");
+    let result = runtime.block_on(async {
+        let signal = shutdown::signal()?;
+        run_until(signal).await
+    });
+    runtime.shutdown_timeout(shutdown::CLOSE_TIMEOUT);
+    result
 }
 
-async fn async_main() -> Result<()> {
+async fn run_until(signal: impl std::future::Future<Output = ()>) -> Result<()> {
+    let shutdown = shutdown::Shutdown::default();
+    let serving = async_main(shutdown.clone());
+    tokio::pin!(serving);
+    tokio::select! {
+        result = &mut serving => return result,
+        _ = signal => {},
+    }
+    tracing::info!("shutting down");
+    let finish = shutdown.finish();
+    tokio::pin!(finish);
+    tokio::select! {
+        _ = &mut finish => {},
+        _ = &mut serving => { finish.await; },
+    }
+    Ok(())
+}
+
+async fn async_main(shutdown: shutdown::Shutdown) -> Result<()> {
     // Held for the whole of `main` — must outlive the process (drop
     // flushes). Renamed from `_log` because the Serve branch reads it
     // to attach the live `webd.log` watcher.
@@ -7270,6 +7351,7 @@ async fn async_main() -> Result<()> {
                     cli_listen,
                     cli_assets_dir,
                     cli_assets_cross_origin,
+                    shutdown.clone(),
                 )
                 .await;
             }
@@ -7594,8 +7676,9 @@ async fn async_main() -> Result<()> {
                             )
                         })?;
                     info!("webd listening on {http_listen} (HTTP redirect (pre-ACME))");
+                    let shutdown = shutdown.clone();
                     Some(tokio::spawn(async move {
-                        axum::serve(listener, redirect).await?;
+                        serve_listener_until(listener, redirect, shutdown).await?;
                         Ok(())
                     }))
                 } else {
@@ -8371,7 +8454,9 @@ async fn async_main() -> Result<()> {
             // unavailability never blocks request serving or ACME
             // renewal, which run as sibling futures via `try_join!`
             // below.
-            tokio::spawn(bus::run(node.clone()));
+            shutdown
+                .tasks
+                .spawn(bus::run_until(node.clone(), shutdown.stop.clone()));
 
             // Live `webd.log` watcher — swaps the EnvFilter on every
             // `props.set webd.log {...}`. Spawns a task on the live
@@ -8422,6 +8507,7 @@ async fn async_main() -> Result<()> {
                     app.clone()
                 };
                 let handler = Arc::new(WebdConnHandler {
+                    shutdown: shutdown.clone(),
                     app: app_for_listener,
                     http2: node_cfg.as_ref().is_some_and(|c| {
                         c.webd
@@ -8467,6 +8553,11 @@ async fn async_main() -> Result<()> {
                 listener_builder.add(spec, handler, tls);
             }
             let listener_set = listener_builder.build();
+            shutdown
+                .listeners
+                .lock()
+                .unwrap()
+                .push(listener_set.control());
             listener_set
                 .start_all()
                 .await
@@ -8539,11 +8630,19 @@ async fn async_main() -> Result<()> {
             // changes to the live set, and writes back observed state.
             // Not joined into `try_join!` — a writeback error must never
             // tear down serving (same posture as the Bus citizen task).
-            tokio::spawn(listeners_reaction::run(
+            let reaction = listeners_reaction::run(
                 listener_set.control(),
                 listeners_runtime.clone(),
                 listeners_events_rx,
-            ));
+            );
+            let stop = shutdown.stop.clone();
+            let _reaction = shutdown::AbortTask(tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => {},
+                    _ = reaction => {},
+                }
+            }));
 
             // Renewal task wrapper that flattens
             // `Result<Result<(), anyhow::Error>, JoinError>` into
@@ -8598,7 +8697,7 @@ async fn async_main() -> Result<()> {
                 // on the never-ending :80 serve, keeping `listener_set`
                 // (and its accept loops) alive for the daemon lifetime.
                 tokio::try_join!(
-                    serve_plain(&http_listen, redirect, "HTTP redirect"),
+                    serve_plain(&http_listen, redirect, "HTTP redirect", shutdown.clone()),
                     renewal_fut,
                 )?;
             } else {

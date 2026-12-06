@@ -4,11 +4,15 @@
 //! are live, hostd's and the audio service's), and `time.*`, `region.*`.
 use super::{Reader, View};
 
-/// `sound.*`'s two settings.
+/// Sound preferences; live devices and levels remain PipeWire's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sound {
     pub output_amplify: bool,
     pub input_amplify: bool,
+    pub preferred_output: Option<String>,
+    pub test_enabled: bool,
+    pub alerts_enabled: bool,
+    pub test_sound: String,
 }
 
 impl View for Sound {
@@ -16,6 +20,10 @@ impl View for Sound {
         Self {
             output_amplify: r.bool("sound.output.amplify"),
             input_amplify: r.bool("sound.input.amplify"),
+            preferred_output: r.opt_text("sound.preferred_output"),
+            test_enabled: r.bool("sound.test_enabled"),
+            alerts_enabled: r.bool("sound.alerts_enabled"),
+            test_sound: r.text("sound.test_sound"),
         }
     }
 }

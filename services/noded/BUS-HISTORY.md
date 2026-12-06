@@ -1,9 +1,236 @@
 # Bus history
 
+## Identity handles
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive one from an account, customer, mailbox or domain.
+
+An allowlisted service's declared command names are printed verbatim, so they
+must not embed account, customer or domain names either.
+
+History prints the broker-fixed `noded`, tokened logger and monitor, broker-issued
+sessions and authenticated admitted bridges verbatim, using stored registration
+origin rather than a name pattern. Other local registered identities stay verbatim
+only when in `noded.history_allowlist` (the existing node configuration key).
+Its shipped defaults are `maild webd dnsd blobd toolsd filesd provisiond sshm mon`;
+an explicit list replaces them. Unlisted client registration warns but succeeds.
+The `svc-<digits>` handle shape and `svc-overflow` are reserved: ordinary
+client registration and history allowlist parsing refuse them.
+
+Every other registered local identity becomes `svc-<n>`, allocated from a per-boot
+counter, in both source and target slots, including replies. Rows carry
+`class: "unlisted-identity"`; any command or address diagnostic still carries its
+fixed `reason` and capped length. This class takes precedence over `unrecognised`
+when both apply. Live observers remain raw; routing and delivery use real names.
+For example, a handle row with an unrecognised command carries only
+`class: "unlisted-identity"`, with `command: "unknown"` and its fixed
+`reason` and capped `name_len`; it does not carry a second class.
+
+`noded.history.identities` returns a JSON object mapping handles to real names.
+It requires a kernel-authenticated Unix connection with the broker's effective
+UID or UID 0; TCP, TLS, mesh and other UIDs receive rc 10. The query itself
+enters history, but its response body never does. The map stays in memory until
+broker exit, including disconnected identities, so reconnecting a name keeps its handle.
+The map holds at most 65,536 entries per boot. Once full, new unlisted identities
+project to the fixed `svc-overflow` label with `class: "unlisted-identity"`,
+without entering the map. Existing handles stay stable, including on reconnect;
+disconnecting does not free capacity. Restart reclaims the map.
+Past the cap, overflowed identities cannot be told apart or looked up. A node
+that reaches it has a client cycling names: find and fix that client.
+A new broker starts again at `svc-1`; interpret handles within the existing
+`logger_start` gap epoch, never across boots.
+
+On a desk where noded runs as the desk user, UID equality means every process
+of that user, agents included, can read the handle map. That is the ruled local
+operator test. The map is memory-only and every query is audited in history.
+A stricter split needs a dedicated broker user, a later design question.
+
+A still-registered bridge that loses signed membership projects to
+`unknown-target` with the fixed reason `unverified-peer`, in sources and targets.
+
+Authenticated peers can still assert session-shaped names paired with their
+authenticated node. Such assertions are not local principals. A service reachable
+only by a session identity cannot vouch commands: manifest honouring requires an
+exact allowlisted identity. Both limitations remain tracked for follow-up.
+
+## History projection
+
+Only broker-vouched names appear verbatim in history. Before a metadata row
+is built, a command is checked against the broker control verbs and the union
+of live, honoured local manifests. Other commands become `unknown`, including
+rejected verbs, event inner commands and response echoes. Mesh commands use
+the local set only; remote manifests are not relayed. Delivery uses the real
+names and is unchanged.
+
+Local sources are vouched independently of routing: `noded` is fixed, and
+other identities require a live registration with its broker-recorded origin.
+Unregistered local sources become `unknown-target` with reason
+`unregistered-source`. Sources and local destinations share the identity
+projection function that PR B will extend.
+
+Addresses are rebuilt through one component projection function. A registered
+local service is bare (`maild`), a remote service is `maild.example.bus`, and a
+broker is `example.bus`. Local qualified spellings collapse to the bare service.
+Only this node and nodes in the current signed inventory may appear. Mesh-in
+sources use the authenticated bridge's node, overriding the header. Remote
+services must be exact entries in this node's history allowlist; an unlisted
+remote service reads as `unknown-service.example.bus` until the operator
+allowlists it. Exact reserved session shapes from a peer are paired with the
+authenticated bridge node. Replies use the same address builder. PR B extends
+this projection point to replace unlisted registered identities with handles.
+
+Opaque sub-labels are always removed. For example, `user.maild.example.bus`
+becomes `maild.example.bus` with `to_sub_len: 4` and no classification solely
+for the removed sub-label. No raw sub-label or hash is retained.
+
+Malformed or cross-mesh addresses become `invalid-target`; unresolved local
+services or unknown nodes become `unknown-target`. Classified rows add
+`class: "unrecognised"`, `reason` and `name_len` (bytes of the replaced
+component, or the full malformed/refused address). Reasons are fixed:
+`unknown-verb`, `no-manifest`, `unlisted-service`, `remote-unvouched`,
+`malformed-target`, `refused-cross-mesh`, `no-such-service`, `no-such-node`,
+`oversize-name`, and `unregistered-source`. `name_len` saturates at 256 bytes;
+anything longer reports 256, rather than its exact caller-chosen length.
+The command-size check precedes both control-verb and manifest lookups.
+Address diagnostics take precedence over command
+diagnostics when both project; destination diagnostics take precedence over
+source diagnostics. Both strings are still replaced.
+
+Case variants and trailing dots are malformed in the routing grammar, so
+history records `invalid-target`/`malformed-target` for them; it does not
+lowercase or trim refused addresses. `correlation_id` and `peer` are
+connection-chosen and recorded verbatim by design.
+
+Projection never drops a row or changes its sequence, direction, outcome, rc,
+size, correlation ID or peer. The logger persists the projection fields without
+retaining raw names or hashes. Only subscriptions started by a connection with
+the token-verified Logger origin receive history projection. Live `noded.observe`
+taps receive raw metadata with their existing payload policy; their start and
+stop calls are audited in history. `noded.tap` is the raw wire diagnosis path.
+Generated `noded.observe.event` frames
+remain suppressed to prevent observation feedback.
+
+## Command manifests and authority
+
+`noded.commands.set` accepts a JSON array of names in the body, for example
+`["example.read", "example.write"]`, replacing the connection's registration's
+previous set. The register body is unchanged. Native clients send after a
+successful named register and when their command names change; anonymous clients
+never publish. `mix --serve` publishes declared handlers and runtime commands
+automatically, alongside its existing HELP implementation. Reconnect registers
+again and republishes. An old broker's unknown-verb rc 10 is logged once at debug
+per connection; registration and serving continue.
+Other non-zero manifest return codes warn once per rc per connection. On rc 25,
+the publisher marks its names dirty and schedules one republish of the newest
+names 60 seconds after the refusal, conservatively allowing the window to expire.
+An earlier `set_commands` or `set_command_names` publication cancels that timer.
+There is at most one pending retry per connection. If a retry receives rc 25,
+it schedules one more after another full 60 seconds; there is no immediate loop.
+It never re-registers for a manifest refusal. Refusals 20–24 and 26 are not retried.
+
+Clients from before this change still re-register on rc 25, costing a false
+restart per recovery attempt. Upgrade those clients: a gold ships client and
+broker together and restarts services. This only affects a surviving old process
+already sending more than 64 sets per minute. Register incarnation semantics
+(`noded.registration_id` and register props changes) remain unchanged.
+
+Every refusal clears the previous manifest:
+
+| rc | Meaning |
+| --- | --- |
+| 0 | Accepted, including a set ignored for history |
+| 20 | Body is not a JSON array of strings |
+| 21 | More than 512 names (duplicates count), or body exceeds 198145 bytes |
+| 22 | A name exceeds 64 bytes |
+| 23 | A name exceeds six dot-separated segments |
+| 24 | Empty segment or character outside `[A-Za-z0-9_]`, including `@` |
+| 25 | More than 64 admitted attempts in the last 60 seconds for this connection |
+| 26 | No current registration owned by this connection |
+
+Decoding happens outside the registry lock. The byte cap is
+`512 * (64 * 6 + 3) + 1 = 198145`: six-byte JSON escapes for each ASCII name
+byte, quotes, commas and brackets. Whitespace consumes the same wire budget.
+The decoder stops at element 513 without allocating that name. Return-code
+precedence remains ownership, set budget, then decoding and name limits.
+The sliding window admits at most 64 attempts per 60 seconds, including malformed
+sets; over-budget refusals do not extend the window. This gives reload coalescing
+(typically at most three sets per burst) ample headroom while bounding loops.
+Budgets use a map keyed only by the broker-generated transport connection ID,
+independently of the registry entry: re-register, deregister, rename churn and
+alias round-trips cannot reset them. Expired timestamps are pruned on that
+channel's next set; teardown removes its bucket even without another set.
+There is at most one bucket per live channel. Accepted trade-off: a real
+reconnect uses a new channel and gets a fresh budget, allowing legitimate
+supervised restarts to publish immediately. Reconnect churn is not rate-limited
+by this manifest budget.
+Deregister, connection loss and replacement of a registration remove its set.
+There is no manifest relay across bridges.
+
+The node-local `noded.history_allowlist` key in `node.conf.mix` is an array of
+service identities. Omission ships these defaults:
+
+```mix
+noded: {
+  history_allowlist: ["maild", "webd", "dnsd", "blobd", "toolsd", "filesd", "provisiond", "sshm", "mon"]
+}
+```
+
+An explicit array replaces the defaults; `[]` honours no service manifests.
+A malformed value or reserved identity refuses broker startup. The same broker
+reservation helpers reject session shapes, `bridge-*`, `anon-*`, `log`,
+`log-observe-*`, `noded` and `noded-*`; tokened `mon` remains allowed.
+Operators extend this list per node.
+The history allowlist is restart-only. The registry owns its single immutable
+copy, and both the cached-name index and projector read that copy; config
+changes require restarting noded. Signed inventory reload remains independent.
+Sets are honoured by exact allowlisted name only, never by pattern, prefix or
+registration origin. Anonymous callers, observers, sessions and bridges do not
+vouch for commands. `log` is not allowlisted: `log.props.get`, `log.props.list`
+and `log.props.describe` are static broker control verbs. BROKER-024 reserves
+the logger, observer, anonymous, bridge and monitor namespaces; in-process task
+tokens and registration origin remain broker-controlled. A valid set
+from another registered identity receives rc 0 but cannot vouch for names.
+The internal `vouched_command` query checks the union of honoured sets of
+currently registered services.
+
+The history projection consumes this query through a cached index of honoured
+names. Registry mutation publishes a fresh index before unlocking; closed
+channels stop vouching immediately, even before registry cleanup.
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive
+one from an account, customer, mailbox or domain.
+
 The logger subscribes to `noded.observe` with body mode `none` and capacity
 1024 on its own connection. The separate `log.props.*` service connection,
 bounded observer queue and broker drop accounting are unchanged from the
 2026-04-28 starvation design. There is no payload logging or redacted-body opt-in.
+
+## Reserved broker identities
+
+Ordinary registrations refuse `noded`, `noded-*`, `log`, `log-observe-*`,
+`anon-*`, `bridge-*` and `mon` with rc 10 (`reserved_name`). BROKER-017's
+session-name shape rule is unchanged; `t0-x` and `c0-x` remain client names.
+Only the in-process logger and monitor receive their separate per-boot,
+256-bit OS-random registration tokens. Comparison is constant time. Disabled
+tasks have no token. Tokens never enter provenance or logs. Tap output removes
+only the capability from valid JSON provenance and clears malformed bodies;
+observe continues to omit register payloads under its authentication policy.
+
+An admitted mesh link may register its own `bridge-<peer>` name. Forwarded
+reserved task service assertions are refused. Each ServiceEntry records its
+creation origin: `client`, `logger`, `monitor`, `session` or `bridge`. Names
+cannot confer origin; history projection does not consume origin yet.
+
+A service, instance, peer or `bus-svc` name is infrastructure. Never derive
+one from an account, customer, mailbox or domain. Examples use names such as
+`bridge-example`.
+
+The logger and monitor run functions are crate-private: only noded startup
+may hand them a capability. Repository-wide caller search found only noded
+startup uses. Embedded run/run_on brokers have no task tokens by default.
+NodedClient never reconnects internally; each new task connection must send
+the capability again. A body-less re-registration is refused (fail closed).
+
+## History storage
 
 History is operator-private. The active file is
 `default_log_dir("noded")/<node>/bus.jsonl` (normally

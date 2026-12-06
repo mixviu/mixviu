@@ -9,6 +9,7 @@
 -- (SCENES_FIRST_RUN=0 disables it) and the unreadable-state write guard.
 $loader = require("lib/scenes.mix")
 $io = require("lib/scenes_io.mix")
+$io.panel_contract_spec = $io.panel_contract()
 $ROOT = env("SCENES_DIR", env("XDG_CONFIG_HOME", env("HOME") .. "/.config") .. "/mix/scenes")
 $TEMPLATES = $io.templates($0)
 export SCENES_LIB = env("SCENES_LIB", $TEMPLATES .. "/lib")
@@ -29,10 +30,48 @@ $state.handover_armed = false
 $state.upgrade_armed = false
 $state.upgrade_delay = 1
 $state.upgrade_seq = 0
+$state.upgrade_boot = true
+$upgrade_flight = {active:false, rerun:false, generation:0}
 $state.upgrade_delays = $loader.upgrade_delays(env("MIX_VIUD_SCENES_UPGRADE_DELAYS", "[1,2,4,8,16,32,64]"))
 $state.editor_diagnostics_armed = false
 $state.editor_activation_armed = false
 $state.editor_activation_seq = 0
+$state = $loader.panel_retry_reset($state)
+
+fn panel_progress($s)
+  if not $loader.panel_pending($s) then
+    $s = $loader.panel_retry_quiet($s)
+    if $s.panel_retry_timer != nil then cancel_timer($s.panel_retry_timer) end
+    $s.panel_retry_timer = nil
+    $s.panel_retry_armed = false
+  elif $s.panel_retry_armed != true and ($s.panel_retry_count ?? 0) < 3 then
+    $s.panel_retry_armed = true
+    $s.panel_retry_timer = timer_once(0.25, "panel-read")
+  elif ($s.panel_retry_count ?? 0) >= 3 then
+    $s = $loader.panel_retry_exhaust($s)
+  end
+  return $loader.changed($s)
+end
+
+on timer.tick
+  if $event.args.tag != "panel-read" or $event.args.id != $state.panel_retry_timer then return end
+  $state.panel_retry_timer = nil
+  $state.panel_retry_armed = false
+  if not $loader.panel_pending($state) then $state = panel_progress($state); return end
+  $state.panel_retry_count = ($state.panel_retry_count ?? 0) + 1
+  $state.panel_retry_reads = ($state.panel_retry_reads ?? 0) + 1
+  try
+    if $state.sync_needed then
+      $state = refresh_services($state, true)
+    else
+      $state = $loader.panel_snapshot($state)
+    end
+  catch $message, $error
+    $state.panel_retry_needed = $loader.panel_transient($error)
+    $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
+  end
+  $state = panel_progress($state)
+end
 
 fn schedule_editor_activation($s)
   if $s.editor_first_run_pending != true or $s.editor_activation_armed then return $s end
@@ -54,7 +93,7 @@ on scenes.editor.activation
   $state.editor_activation_armed = false
   if $state.editor_first_run_pending != true then return end
   $state = $state.editor_frontend.activation_failed($state, "Scene Editor did not confirm activation within its startup deadline; open it again to retry")
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 fn schedule_editor_diagnostics($s)
@@ -97,21 +136,62 @@ end
 
 fn refresh_services($s, $reconnect)
   $r = $s.io.rpc("noded", "noded.props.get", {})
+  $returning = contains((($r ?? {}).services ?? {}).registered ?? [], $s.host) and (not $s.host_live or $reconnect)
   $s = schedule_handover($loader.services($s, (($r ?? {}).services ?? {}).registered, $reconnect))
+  if $returning then
+    $s = wake_upgrade($s)
+  end
   return schedule_editor_activation($s)
+end
+
+fn wake_upgrade($s)
+  -- Separate from the state copy returned by upgrade(). Plain handlers hold
+  -- Mix's writer permit across RPCs; retain this guard if a caller requests
+  -- another pass from inside an upgrade hook as well.
+  $upgrade_flight.generation = $upgrade_flight.generation + 1
+  if $upgrade_flight.active then
+    $upgrade_flight.rerun = true
+    return $s
+  end
+  $s.upgrade_seq = $s.upgrade_seq + 1
+  $s.upgrade_armed = false
+  $s.upgrade_delay = 1
+  for $name in $loader.upgrade_pending($s) $s.upgrades[$name].exhausted = false end
+  return schedule_upgrade($s, true)
 end
 
 -- Local one-shot tasks release the writer while waiting. Retry only the
 -- failed availability requests, at 1, 2, 4 .. 64 seconds, then retain a flag.
 -- No idle task remains once the work succeeds or the budget is exhausted.
-fn schedule_upgrade($s)
+fn boot_waiting($s)
+  if not $s.upgrade_boot then return false end
+  for $name in keys($s.scenes)
+    $e = $s.scenes[$name]
+    if $e.pid != nil and $e.converged != true then return true end
+  end
+  return false
+end
+
+fn schedule_upgrade($s, $immediate = false)
+  -- Boot staging runs interpreter check/lint and host validation too. Its
+  -- task completion holds the serial writer. Let newly launched children
+  -- confirm their handshakes first; the final confirmation/model re-arms it.
+  if boot_waiting($s) then return $s end
   $s = $loader.prune_upgrades($s)
   $pending = $loader.upgrade_pending($s)
-  if len($pending) == 0 or $s.upgrade_armed then return $s end
+  if (len($pending) == 0 and not $s.upgrade_boot) or $s.upgrade_armed then return $s end
+  -- An absent host owes a registration event, not a timed poll. Boot gets
+  -- one deferred pass to discover work without blocking service startup.
+  if not $s.upgrade_boot and not $s.host_live then return $s end
+  -- upgrade_pending already admits only host availability failures. A live
+  -- registry snapshot may race a disconnect/not-found reply; retry all of
+  -- those, until a departure snapshot switches us to registration waiting.
   if $s.upgrade_delay > 64 then
     for $name in $pending
-      $s.upgrades[$name].retryable = false
-      eprint("scenes upgrade exhausted: " .. json_encode({scene:$name, error_code:$s.upgrades[$name].error_code, rc:$s.upgrades[$name].context.rc}))
+      if $s.upgrades[$name].exhausted != true then
+        eprint("scenes upgrade exhausted: " .. json_encode({scene:$name, error_code:$s.upgrades[$name].error_code, rc:$s.upgrades[$name].context.rc}))
+      end
+      $s.upgrades[$name].exhausted = true
     end
     return $s
   end
@@ -126,8 +206,8 @@ fn schedule_upgrade($s)
   end
   $s.upgrade_armed = true
   $s.upgrade_seq = $s.upgrade_seq + 1
-  task_start("scenes.upgrade.retry", json_encode({delay:$s.upgrade_delays[$rung], seq:$s.upgrade_seq}))
-  $s.upgrade_delay = $s.upgrade_delay * 2
+  task_start("scenes.upgrade.retry", json_encode({delay:($immediate or $s.upgrade_boot) ? 0 : $s.upgrade_delays[$rung], seq:$s.upgrade_seq}))
+  if not $immediate and not $s.upgrade_boot then $s.upgrade_delay = $s.upgrade_delay * 2 end
   return $s
 end
 
@@ -137,10 +217,28 @@ on scenes.upgrade.retry async
 end
 
 on scenes.upgrade.retry
-  if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq then return end
+  if len(keys($event.headers)) != 0 or $event.args.seq != $state.upgrade_seq or not $state.upgrade_armed then return end
+  if $upgrade_flight.active then $upgrade_flight.rerun = true; return end
   $state.upgrade_armed = false
+  -- A backoff restart can launch a child after this task was armed.
+  -- Recheck at completion; confirmation/model/exit will re-arm the work.
+  if boot_waiting($state) then return end
+  if not $state.upgrade_boot and not $state.host_live then return end
+  $upgrade_flight.active = true
+  $seq = $state.upgrade_seq
+  $flight_generation = $upgrade_flight.generation
   try
-    $state = $loader.upgrade($state, true)
+    $boot = $state.upgrade_boot
+    $state.upgrade_boot = false
+    $next = $loader.upgrade($state, not $boot)
+    -- Never commit a result whose initiating generation has been retired.
+    if $state.upgrade_seq == $seq and $upgrade_flight.generation == $flight_generation then
+      $state = $next
+    elif $boot then
+      -- A retired full pass has not committed its discovered pending set.
+      -- Preserve the full-pass obligation for the coalesced rerun.
+      $state.upgrade_boot = true
+    end
   catch $message, $error
     -- Commit the read guard on the surviving state: the failed call's copy
     -- was discarded. A later command must not persist stale desired state
@@ -156,8 +254,14 @@ on scenes.upgrade.retry
       $state.upgrades[$name].retryable = false
     end
   end
-  $state = schedule_upgrade($state)
-  $state = $loader.changed($state)
+  $upgrade_flight.active = false
+  if $upgrade_flight.rerun then
+    $upgrade_flight.rerun = false
+    $state = wake_upgrade($state)
+  else
+    $state = schedule_upgrade($state)
+  end
+  $state = panel_progress($state)
 end
 
 fn schedule_library_retry($s)
@@ -187,7 +291,7 @@ on fs.changed
     catch $message, $error
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
-    $state = $loader.changed($state)
+    $state = panel_progress($state)
     $state = schedule_library_retry($state)
     $state = schedule_editor_diagnostics($state)
   end
@@ -200,14 +304,16 @@ on bus.connected
     $state.connection = $event.args.generation
     $state.published = ""
     try
+      -- Explicit initial snapshot: do not depend on our own registration
+      -- notice being delivered. Upgrade validation remains deferred below.
       $state = refresh_services($state, $reconnect)
     catch $message, $error
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
     -- Arm boot work from the event pump, after evaluator globals have been
-    -- promoted for local tasks. Top-level evaluation only records failures.
+    -- promoted for local tasks. Never validate at top level.
     $state = schedule_upgrade($state)
-    $state = $loader.changed($state)
+    $state = panel_progress($state)
   end
 end
 
@@ -220,9 +326,10 @@ on props.changed
         $state = refresh_services($state, false)
       end
     catch $message, $error
+      $state.panel_retry_needed = $loader.panel_transient($error)
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
-    $state = $loader.changed($state)
+    $state = panel_progress($state)
     $state = schedule_editor_diagnostics($state)
   end
 end
@@ -236,9 +343,10 @@ on "shell.panel.changed"
         $state = schedule_handover($loader.panel_changed($state, $event.args))
       end
     catch $message, $error
+      $state.panel_retry_needed = $loader.panel_transient($error)
       $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
-    $state = $loader.changed($state)
+    $state = panel_progress($state)
   end
 end
 
@@ -256,7 +364,7 @@ on "shell.scene.changed"
     $state.scenes[$notice.scene].diagnostics = $notice.diagnostics ?? []
   end
   $state = $loader.scene_notice($state, $notice)
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on proc.exited
@@ -268,15 +376,30 @@ on proc.exited
     $state = $loader.exited($state, $exit)
   catch $message, $error
     $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
-    $state = $loader.changed($state)
+    $state = panel_progress($state)
     return
   end
   $name = ($exit.tag ?? {}).name
   $e = $state.scenes[$name]
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
   if $e != nil and $e.enabled and contains(["backoff", "handover"], $e.status) then
     task_start("scenes.restart", json_encode({name:$name, generation:$e.generation}))
   end
+end
+
+-- One local deadline per launch, with PID + generation fences. Ready,
+-- disabled, retired and replaced children make an old deadline a no-op.
+on scenes.ready.deadline async
+  if len(keys($event.headers)) != 0 then return end
+  sleep(max(0, $event.args.at - monotonic()))
+end
+
+on scenes.ready.deadline
+  if len(keys($event.headers)) != 0 then return end
+  $a = $event.args
+  $state = $loader.ready_timeout($state, $a.name, $a.generation, $a.pid)
+  $state = panel_progress($state)
 end
 
 -- The runtime's post-swap handover (SPEC 18 hot-reload). Native-only: the
@@ -297,12 +420,15 @@ on lifecycle.commit
     -- service reconciliation: mount accepted content, start each enabled
     -- behaviour exactly once (fresh generations, no retiring tombstones).
     $state = $loader.rescan($state, true)
+    $state.upgrade_boot = false
     $state = schedule_upgrade($loader.upgrade($state))
+    -- A registered host wakes one immediate retry-only pass for any pending
+    -- failures after this full pass; successful work is not upgraded twice.
     $state = refresh_services($state, true)
   catch $message, $error
     $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
   end
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 -- One local task: the async phase only waits, then the synchronous phase
@@ -328,7 +454,8 @@ on scenes.restart
       $state.scenes[$name].diagnostic = {error_code:$error.code, message:$message, context:$error.details}
     end
   end
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
 end
 
 on scenes.handover async
@@ -345,57 +472,57 @@ on scenes.handover
     $state.diagnostic = {error_code:$error.code, message:$message, context:$error.details}
   end
   $state = schedule_handover($state)
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 -- Registration precedes enumeration/snapshots, closing startup observation gaps.
 on scenes.list desc "Installed/enabled/mounted state, revisions, diagnostics and needs_setup"
   $state = $loader.request($state, "list", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.install desc "Stage and validate shipped template {template,name?,enable?}; disabled by default"
   $state = $loader.request($state, "install", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.remove desc "Stop/unload managed installation {name}; retain recovery copy"
   $state = $loader.request($state, "remove", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.enable desc "Persist enablement and reconcile {name}"
   $state = $loader.request($state, "enable", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.disable desc "Persist disablement, invalidate behaviour and unload {name}"
   $state = $loader.request($state, "disable", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.reload desc "Retry files and behaviour {name}; preserve accepted runtime model"
   $state = $loader.request($state, "reload", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on quoin.reload desc "Reload {scope:scene|lib|all,name?}; preflight the group before applying"
   $state = $loader.request($state, "quoin.reload", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
   $state = schedule_library_retry($state)
 end
 
 on scenes.reset desc "Restore recorded template defaults {name}; retain recovery copy"
   $state = $loader.request($state, "reset", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.upgrade desc "Refresh unedited template copies; flag edited copies for review"
@@ -404,37 +531,46 @@ on scenes.upgrade desc "Refresh unedited template copies; flag edited copies for
   $state = $loader.request($state, "upgrade", $event.args ?? {})
   $state = schedule_upgrade($state)
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.open desc "Request mutually exclusive popup {name}; completion via scenes.changed"
   $state = $loader.request($state, "open", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.close desc "Release popup and restore saved panel mode {name}"
   $state = $loader.request($state, "close", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.toggle desc "Toggle popup {name}"
   $state = $loader.request($state, "toggle", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.ready desc "Behaviour ready {name,generation}; reply requests complete model publication"
   $state = $loader.request($state, "ready", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
+  $state = panel_progress($state)
+end
+
+on scenes.confirm desc "Child received a successful ready reply {name,generation}; also valid for idle model-less scenes"
+  $state = $loader.request($state, "confirm", $event.args ?? {})
+  reply($state.rc, json_encode($state.response))
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
+  $state = panel_progress($state)
 end
 
 on scenes.model desc "Publish complete runtime model {name,generation,value}; reject stale generations"
   $state = $loader.request($state, "model", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  if $state.upgrade_boot then $state = schedule_upgrade($state) end
+  $state = panel_progress($state)
 end
 
 on scenes.templates desc "Shipped templates with gallery metadata and installed_as; hidden templates omitted"
@@ -445,14 +581,14 @@ end
 on scenes.editor.open desc "Open Scene Editor {safe?,view?,scene?,first_run?}; SCENES_EDITOR_APP=0 selects the legacy scene frontend"
   $state = $loader.request($state, "editor.open", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
   $state = schedule_editor_activation($state)
 end
 
 on scenes.editor.close desc "Close Scene Editor {unload?}; the legacy frontend hides or unloads its scene"
   $state = $loader.request($state, "editor.close", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.editor.snapshot desc "Native Scene Editor snapshot {selection?}; schema scene-editor.snapshot.v1"
@@ -464,26 +600,26 @@ end
 on scenes.editor.action desc "Native Scene Editor action {action,state_token,selection?,confirmed?,edge?,mode?,direction?}"
   $state = $state.editor_frontend.request($state, "action", $event.args ?? {}, $loader)
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
   $state = schedule_editor_diagnostics($state)
 end
 
 on scenes.fork desc "Copy an installation into a sandbox scene {name,as?,enable?=true}"
   $state = $loader.request($state, "fork", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.promote desc "Validate a sandbox and swap it over its original {from}; the old copy goes to .recovery"
   $state = $loader.request($state, "promote", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 on scenes.move desc "Move a scene to another edge {name,edge}; rewrites only its window header"
   $state = $loader.request($state, "move", $event.args ?? {})
   reply($state.rc, json_encode($state.response))
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end
 
 
@@ -513,7 +649,5 @@ if is_reload_candidate() then
   $state = $loader.prepare_reload($state)
 else
   $state = $loader.rescan($state, false)
-  if $state.state_ok then $state = $loader.upgrade($state) end
-  $state = refresh_services($state, false)
-  $state = $loader.changed($state)
+  $state = panel_progress($state)
 end

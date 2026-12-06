@@ -43,6 +43,19 @@ pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
     if !dialog {
         palette.base = palette.secondary;
     }
+    let (_, background, foreground) =
+        design::surface::shared(&theme.dictionary().colours, theme.mode());
+    let srgba = |c: design::LinearRgba| {
+        let [r, g, b, a] = c.to_srgba8();
+        decor::Srgba::new(
+            r as f32 / 255.0,
+            g as f32 / 255.0,
+            b as f32 / 255.0,
+            a as f32 / 255.0,
+        )
+    };
+    palette.base.surface = srgba(background);
+    palette.base.foreground = srgba(foreground);
     palette
 }
 pub(crate) fn install(ctx: &egui::Context, theme: &Theme, text_scale: f32, dialog: bool) {
@@ -78,6 +91,7 @@ pub(crate) fn snapshot_of(desktop: settings::Desktop) -> Snapshot {
         settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
     Snapshot {
         schema: settings::SCHEMA,
+        interpretation_revision: settings::interpretation_revision(),
         binding: settings::Binding {
             instance: "desktop".into(),
             profile: "test".into(),
@@ -89,5 +103,41 @@ pub(crate) fn snapshot_of(desktop: settings::Desktop) -> Snapshot {
         desktop: settings::migrate::reverse(&values).desktop,
         effective,
         values,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_accent_reaches_scene_host_and_returns_to_design_default() {
+        let mut snapshot = snapshot_of(settings::Desktop::default());
+        let default = build(&snapshot).unwrap();
+        assert_eq!(default.theme.accent(), Theme::embedded().accent());
+        let design_accent = default.theme.accent().map(|a| a.to_hex());
+        for accent in ["#e04080", "#40b080", "auto"] {
+            if accent == "auto" {
+                snapshot.values.remove("appearance.accent");
+            } else {
+                snapshot
+                    .values
+                    .insert("appearance.accent".into(), accent.into());
+            }
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let look = build(&snapshot).unwrap();
+            assert_eq!(
+                look.theme.accent().map(|a| a.to_hex()),
+                if accent == "auto" {
+                    design_accent.clone()
+                } else {
+                    Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
+                }
+            );
+        }
     }
 }

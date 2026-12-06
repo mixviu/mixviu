@@ -10,6 +10,47 @@ use std::time::{Duration, Instant};
 
 type Reply<'a> = Pin<Box<dyn Future<Output = MixResult<Value>> + 'a>>;
 
+/// Explicit redirect policy shared by buffered and asynchronous requests.
+/// Returns whether the body must be discarded. Legacy traversal stays below.
+pub(super) fn redirect_hop(
+    status: u16,
+    location: Option<&str>,
+    url: &str,
+    method: &mut String,
+    headers: &mut Vec<(String, String)>,
+) -> Result<Option<(String, bool)>, String> {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Ok(None);
+    }
+    let Some(location) = location else {
+        return Ok(None);
+    };
+    let current = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+    let mut next = current.join(location).map_err(|e| e.to_string())?;
+    if !matches!(next.scheme(), "http" | "https") {
+        return Err(format!("unsupported redirect scheme: {}", next.scheme()));
+    }
+    if current.origin() != next.origin() {
+        headers.retain(|(key, _)| {
+            !["authorization", "cookie", "proxy-authorization"]
+                .contains(&key.to_ascii_lowercase().as_str())
+        });
+        let _ = next.set_username("");
+        let _ = next.set_password(None);
+    }
+    headers.retain(|(key, _)| !key.eq_ignore_ascii_case("host"));
+    let discard = matches!(status, 301..=303);
+    if discard {
+        if !["GET", "HEAD"].contains(&method.as_str()) {
+            *method = "GET".into();
+        }
+        headers.retain(|(key, _)| {
+            !["content-length", "transfer-encoding"].contains(&key.to_ascii_lowercase().as_str())
+        });
+    }
+    Ok(Some((next.to_string(), discard)))
+}
+
 pub(crate) fn get(eval: &mut Evaluator, args: Vec<Value>) -> Reply<'_> {
     Box::pin(buffered(eval, "http_get", args))
 }
@@ -185,6 +226,7 @@ async fn perform(
     }
     let mut bytes = Vec::new();
     let mut received = 0usize;
+    let mut attempted = url.to_string();
     let mut pending = Vec::new();
     let flag = eval.interrupt_flag();
     let result = async {
@@ -241,6 +283,7 @@ async fn perform(
         let mut current_headers = headers.to_vec();
         let mut redirects = 0;
         let mut response = loop {
+            attempted = current_url.to_string();
             // ureq encodes URL userinfo literally, without percent-decoding,
             // and an explicit Authorization header takes precedence. Prevent
             // reqwest from applying its different automatic userinfo handling.
@@ -293,6 +336,7 @@ async fn perform(
                     return Ok(());
                 }
                 Ok(Err(e)) => {
+                    http_os_errno_into_map(&mut map, &e);
                     let code = if e.is_timeout() {
                         "HTTP_IDLE_TIMEOUT"
                     } else if source_is_tls(&e) {
@@ -307,6 +351,40 @@ async fn perform(
                 }
             };
             let status = response.status().as_u16();
+            if let Some(limit) = opts.max_redirects {
+                if limit == 0 {
+                    break response;
+                }
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok());
+                match redirect_hop(
+                    status,
+                    location,
+                    current_url.as_str(),
+                    &mut current_method,
+                    &mut current_headers,
+                ) {
+                    Ok(Some((next, discard))) => {
+                        if redirects == limit {
+                            http_redirect_limit(&mut map, location.unwrap_or_default());
+                            return Ok(());
+                        }
+                        if discard {
+                            current_body = None;
+                        }
+                        current_url = reqwest::Url::parse(&next).expect("resolved URL");
+                        redirects += 1;
+                        continue;
+                    }
+                    Ok(None) => break response,
+                    Err(error) => {
+                        failure(&mut map, "HTTP_PROTOCOL", error);
+                        return Ok(());
+                    }
+                }
+            }
             if !(300..399).contains(&status) {
                 break response;
             }
@@ -350,7 +428,14 @@ async fn perform(
         };
         let status = response.status().as_u16();
         map.insert("status".into(), Value::Number(status as f64));
-        map.insert("final_url".into(), Value::String(current_url.to_string()));
+        map.insert(
+            "final_url".into(),
+            Value::String(if opts.max_redirects == Some(0) {
+                url.into()
+            } else {
+                current_url.to_string()
+            }),
+        );
         let mut response_headers = indexmap::IndexMap::new();
         for key in response.headers().keys() {
             response_headers.insert(
@@ -377,6 +462,7 @@ async fn perform(
                     return Ok(());
                 }
                 Ok(Err(e)) => {
+                    http_os_errno_into_map(&mut map, &e);
                     let code = if e.is_timeout() {
                         "HTTP_IDLE_TIMEOUT"
                     } else {
@@ -462,6 +548,9 @@ async fn perform(
     http_body_into_map(status, bytes, &mut map);
     if callback.is_some() || status == 0 {
         map.insert("bytes_received".into(), Value::Number(received as f64));
+    }
+    if opts.max_redirects.is_some() {
+        http_explicit_outcome(&mut map, &attempted);
     }
     map.insert(
         "duration_ms".into(),

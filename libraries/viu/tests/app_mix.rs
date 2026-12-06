@@ -68,6 +68,8 @@ fn run_script(path: &std::path::Path) {
                 .to_string_lossy()
                 .into_owned(),
         ]
+    } else if path.ends_with("scenes_upgrade_negative_test.mix") {
+        vec!["--negative-no-rearm".to_owned()]
     } else {
         Vec::new()
     };

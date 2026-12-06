@@ -212,7 +212,37 @@ const HEALTHY_SESSION_THRESHOLD: Duration = Duration::from_secs(30);
 /// [`HEALTHY_SESSION_THRESHOLD`] — a broker that accepts registration
 /// and immediately drops us therefore keeps growing the delay rather
 /// than driving a tight reconnect/log loop.
-pub async fn run(node: Arc<NodeState>) {
+pub async fn run_until(node: Arc<NodeState>, stop: tokio_util::sync::CancellationToken) {
+    run_until_at(
+        node,
+        stop.cancelled_owned(),
+        &::bus::client_helpers::resolve_noded_url(),
+    )
+    .await;
+}
+
+async fn run_until_at(
+    node: Arc<NodeState>,
+    stop: impl std::future::Future<Output = ()>,
+    url: &str,
+) {
+    {
+        let serving = run(node.clone(), url);
+        tokio::pin!(serving);
+        tokio::select! {
+            biased;
+            _ = stop => {},
+            _ = &mut serving => {},
+        }
+    }
+    let client = node.broker_handle.load_full();
+    node.props_subscribe_granter.clear_client();
+    if let Some(client) = client {
+        let _ = tokio::time::timeout(crate::shutdown::CLOSE_TIMEOUT, client.close()).await;
+    }
+}
+
+async fn run(node: Arc<NodeState>, url: &str) {
     // One pool across reconnects: old slow sinks cannot multiply capacity.
     let busy_replies = BusyReplies::default();
     // Built ONCE so started_at is the true process start and survives the
@@ -250,7 +280,7 @@ pub async fn run(node: Arc<NodeState>) {
     // the refreshed client without re-spawning.
     let mut dispatchers_spawned = false;
     loop {
-        let client = connect_with_backoff(&mut delay, &prov).await;
+        let client = connect_with_backoff(&mut delay, &prov, url).await;
         let client_arc = Arc::new(client);
         // Refresh the shared broker handle — the granter and the
         // publisher both load from this cell, so a single store
@@ -558,14 +588,10 @@ fn command_manifest() -> Vec<::bus::CommandDescriptor> {
 async fn connect_with_backoff(
     delay: &mut Duration,
     prov: &::bus::RegisterProvenance,
+    url: &str,
 ) -> NodedClient {
     loop {
-        match ::bus::client_helpers::connect_default_with_provenance(
-            BUS_SERVICE,
-            Some(prov.clone()),
-        )
-        .await
-        {
+        match NodedClient::connect_with_provenance(BUS_SERVICE, url, Some(prov.clone())).await {
             Ok(c) => {
                 tracing::info!(service = BUS_SERVICE, "registered as Bus service");
                 return c.with_commands(command_manifest());
@@ -864,7 +890,90 @@ mod tests {
     /// [`crate::tls_status::TlsStatusSnapshot`] (no manual identities,
     /// no ACME) — `webd.tls.status` then returns a valid JSON object
     /// describing "this node has no TLS surface."
+    #[tokio::test]
+    async fn shutdown_while_connected_closes_bus() {
+        use ::bus::bus::BusMessage;
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        let broker = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
+            let request = ::bus::parse(&wire).unwrap();
+            assert_eq!(request.get("command"), Some("noded.register"));
+            let reply = BusMessage::new()
+                .with_header("type", "response")
+                .with_header("id", request.get("id").unwrap())
+                .with_header("rc", "0");
+            socket
+                .send(Message::Text(reply.to_wire().into()))
+                .await
+                .unwrap();
+            let probe = BusMessage::new()
+                .with_header("type", "request")
+                .with_header("command", "webd.stats")
+                .with_header("from", "tester")
+                .with_header("to", BUS_SERVICE)
+                .with_header("id", "ready");
+            socket
+                .send(Message::Text(probe.to_wire().into()))
+                .await
+                .unwrap();
+            loop {
+                let wire = socket.next().await.unwrap().unwrap().into_text().unwrap();
+                let response = ::bus::parse(&wire).unwrap();
+                if response.get("id") == Some("ready") {
+                    break;
+                }
+                let reply = BusMessage::new()
+                    .with_header("type", "response")
+                    .with_header("id", response.get("id").unwrap())
+                    .with_header("rc", "0");
+                socket
+                    .send(Message::Text(reply.to_wire().into()))
+                    .await
+                    .unwrap();
+            }
+            ready_tx.send(()).unwrap();
+            while let Some(message) = socket.next().await {
+                if matches!(message.unwrap(), Message::Close(_)) {
+                    return;
+                }
+            }
+            panic!("expected clean Bus close");
+        });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let service = tokio::spawn(async move {
+            run_until_at(
+                empty_node(),
+                async {
+                    let _ = rx.await;
+                },
+                &url,
+            )
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), ready_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!service.is_finished());
+        tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), service)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), broker)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     fn empty_node() -> Arc<NodeState> {
+        let broker_handle = crate::bus::subscribe_granter::new_broker_handle();
         let (_tx, rx) =
             tokio::sync::watch::channel(crate::tls_status::TlsStatusSnapshot::default());
         Arc::new(NodeState {
@@ -899,11 +1008,9 @@ mod tests {
             // `Arc<NodeState>` field is non-`Option`).
             props_router: Arc::new(props::PropsRouter::new("webd")),
             props_subscribe_granter: Arc::new(
-                crate::bus::subscribe_granter::NodedSubscribeGranter::new(
-                    crate::bus::subscribe_granter::new_broker_handle(),
-                ),
+                crate::bus::subscribe_granter::NodedSubscribeGranter::new(broker_handle.clone()),
             ),
-            broker_handle: crate::bus::subscribe_granter::new_broker_handle(),
+            broker_handle,
             // These command-dispatch unit tests cover only the sync
             // `dispatch` function (`webd.routes.list` / `.stats` /
             // `.tls.status` / `.autoconfig.served_domains`), never

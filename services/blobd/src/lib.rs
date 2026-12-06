@@ -21,6 +21,7 @@ pub mod props;
 pub mod refusal;
 
 mod daemon;
+mod shutdown;
 pub use daemon::main;
 
 /// Component version, listed by the mixd engine's `--personalities`.

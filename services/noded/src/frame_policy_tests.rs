@@ -210,7 +210,7 @@ async fn policy_mesh_state(
     endpoint: std::net::SocketAddr,
 ) -> (AppState, mpsc::UnboundedReceiver<MeshInbound>, PeerConfig) {
     let peer = PeerConfig {
-    tls_port: None,
+    transport: None,
         name: "beta".into(),
         mesh_ip: endpoint.ip(),
         noded_port: endpoint.port(),
@@ -290,6 +290,8 @@ async fn serve_mesh_receiver_policy_delivers_observe_and_drops_enforce() {
             state.registry.write().await.insert(
                 "recipient".into(),
                 super::ServiceEntry {
+                    origin: super::Origin::Client,
+                    commands: Default::default(),
                     tx: target,
                     info: Default::default(),
                     traffic_class: Default::default(),

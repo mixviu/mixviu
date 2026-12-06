@@ -594,8 +594,8 @@ impl Widget {
                         return Err(format!("editor {key} requires bool"));
                     }
                 }
-                if let Some(command) = self.properties.get("command") {
-                    if !command.is_object()
+                if let Some(command) = self.properties.get("command")
+                    && (!command.is_object()
                         || whole(&command["serial"]).is_none()
                         || !command["name"].as_str().is_some_and(|v| {
                             [
@@ -615,10 +615,9 @@ impl Widget {
                                 "outdent",
                             ]
                             .contains(&v)
-                        })
-                    {
-                        return Err("invalid editor command".into());
-                    }
+                        }))
+                {
+                    return Err("invalid editor command".into());
                 }
                 (handle
                     || value.as_str().is_some_and(|v| {
@@ -1703,12 +1702,12 @@ impl Widgets {
                     .and_then(|(_, pending)| pending.back())
                     .cloned()
                     .unwrap_or_else(|| owner.clone());
-                if self.focus.as_deref() == Some(id) {
-                    if let Some(range) = &mut self.focus_selection {
-                        let len = text.chars().count();
-                        range[0] = range[0].min(len);
-                        range[1] = range[1].min(len);
-                    }
+                if self.focus.as_deref() == Some(id)
+                    && let Some(range) = &mut self.focus_selection
+                {
+                    let len = text.chars().count();
+                    range[0] = range[0].min(len);
+                    range[1] = range[1].min(len);
                 }
                 let rows = whole(&widget.properties["rows"]).unwrap_or(24) as usize;
                 let r = if widget.kind == "field" && widget.properties["search"] == true {
@@ -1854,18 +1853,18 @@ impl Widgets {
                         }
                     })
                     .response;
-                if widget.kind == "tabs" && widget.properties["pages"].is_object() {
-                    if let Some(page) = widget.properties["pages"][value.as_str().unwrap_or("")]
+                if widget.kind == "tabs"
+                    && widget.properties["pages"].is_object()
+                    && let Some(page) = widget.properties["pages"][value.as_str().unwrap_or("")]
                         .as_str()
                         .filter(|s| !s.is_empty())
-                    {
-                        toolkit::scene_motion::content(
-                            ui,
-                            egui::Id::unique((id, "tab-motion")),
-                            value.as_str().unwrap_or(""),
-                            |ui| ui.small(page),
-                        );
-                    }
+                {
+                    toolkit::scene_motion::content(
+                        ui,
+                        egui::Id::unique((id, "tab-motion")),
+                        value.as_str().unwrap_or(""),
+                        |ui| ui.small(page),
+                    );
                 }
                 response
             }
@@ -1880,11 +1879,11 @@ impl Widgets {
                 } else if widget.kind == "split" {
                     let (rect, r) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::drag());
-                    if r.dragged() {
-                        if let Some(pos) = r.interact_pointer_pos() {
-                            number = ((pos.x - rect.left()) / rect.width() * 100.0)
-                                .clamp(0.0, 100.0) as f64;
-                        }
+                    if r.dragged()
+                        && let Some(pos) = r.interact_pointer_pos()
+                    {
+                        number =
+                            ((pos.x - rect.left()) / rect.width() * 100.0).clamp(0.0, 100.0) as f64;
                     }
                     let x = rect.left() + rect.width() * number as f32 / 100.0;
                     ui.painter()

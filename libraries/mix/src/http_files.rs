@@ -255,17 +255,22 @@ fn drain_response(
     })();
     match result {
         Ok(()) => http_body_into_map(status, bytes, map),
-        Err(e) => failure(
-            map,
-            if over_cap {
-                "HTTP_BODY_LIMIT"
-            } else if source_is_timeout(&e) {
-                "HTTP_TIMEOUT"
-            } else {
-                "HTTP_BODY"
-            },
-            e,
-        ),
+        Err(e) => {
+            if !over_cap {
+                http_os_errno_into_map(map, &e);
+            }
+            failure(
+                map,
+                if over_cap {
+                    "HTTP_BODY_LIMIT"
+                } else if source_is_timeout(&e) {
+                    "HTTP_TIMEOUT"
+                } else {
+                    "HTTP_BODY"
+                },
+                e,
+            );
+        }
     }
 }
 
@@ -366,7 +371,10 @@ pub(super) fn put(args: Vec<Value>) -> MixResult<Option<Value>> {
                 drain_response(resp, &mut map, opts.deadline);
             }
         }
-        Err(e) => failure(&mut map, http_transport_error_code(&e), e),
+        Err(e) => {
+            http_os_errno_into_map(&mut map, &e);
+            failure(&mut map, http_transport_error_code(&e), e);
+        }
     }
     if matches!(map.get("error"), Some(Value::Nil)) {
         map.insert(
@@ -588,6 +596,7 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         let response = match req.call() {
             Ok(r) | Err(ureq::Error::Status(_, r)) => r,
             Err(e) => {
+                http_os_errno_into_map(&mut map, &e);
                 code = http_transport_error_code(&e);
                 return Err(io::Error::other(e));
             }
@@ -655,7 +664,9 @@ pub(super) fn get(args: Vec<Value>) -> MixResult<Option<Value>> {
         loop {
             code = "HTTP_BODY";
             check_deadline(opts.deadline)?;
-            let n = reader.read(&mut buf)?;
+            let n = reader.read(&mut buf).inspect_err(|e| {
+                http_os_errno_into_map(&mut map, e);
+            })?;
             check_deadline(opts.deadline)?;
             if n == 0 {
                 break;

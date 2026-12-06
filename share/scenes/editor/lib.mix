@@ -109,7 +109,7 @@ fn strings($v)
   return $out
 end
 
--- Arrange shows declared (conf.mix) order first, then live pages not
+-- Arrange shows declared (settingsd) order first, then live pages not
 -- declared (plan §6).
 fn edge_pages($props, $edge)
   $panel = panel_of($props, $edge)
@@ -118,6 +118,13 @@ fn edge_pages($props, $edge)
   for each $page in strings($panel.pages)
     if not contains($out, $page) then push($out, $page) end
   end
+  return $out
+end
+
+fn order_args($props, $edge, $order)
+  $out = {edges: $order}
+  $revision = (panel_of($props, $edge) ?? {}).settings_revision
+  if $revision != nil then $out.expected_revision = $revision end
   return $out
 end
 
@@ -568,32 +575,36 @@ fn plan_edit($node, $r, $ui, $data)
   return $p
 end
 
--- scenes.move, then one shell.panel.order naming both edges: the page leaves
+-- Fence the order before scenes.move: the page leaves
 -- the old edge's declared list and joins the new one's (plan §4.6).
 fn plan_move($node, $r, $ui, $data)
   $parts = node_parts($node)
   $edge = length($parts) == 2 ? $parts[1] : ""
   if $parts[0] != "move" or not contains($EDGES, $edge) then return plan($ui, "ui", [], "Unknown edge " .. $node) end
   if $r.kind == "dialog" then return plan($ui, "ui", [], $r.name .. " is a dialog; it has no edge") end
-  if $r.edge == $edge then return plan($ui, "ui", [], $r.name .. " is already on the " .. $edge .. " edge") end
-  $steps = [bus_step($data.svc.loader, "scenes.move", {name: $r.name, edge: $edge}, "Move " .. $r.name .. " to the " .. $edge .. " edge")]
-  -- Without both edges in the snapshot the order write is skipped rather
-  -- than guessed: an empty list would wipe that edge's declared order.
-  if type($r.page) == "string" and contains($EDGES, $r.edge ?? "") and panel_of($data.props, $r.edge) != nil and panel_of($data.props, $edge) != nil then
-    $old = []
-    for each $page in edge_pages($data.props, $r.edge)
-      if $page != $r.page then push($old, $page) end
-    end
-    $new = []
-    for each $page in edge_pages($data.props, $edge)
-      if $page != $r.page then push($new, $page) end
-    end
-    push($new, $r.page)
-    $order = {}
-    $order[$r.edge] = $old
-    $order[$edge] = $new
-    push($steps, bus_step($data.svc.host, "shell.panel.order", {edges: $order}, "Save the page order"))
+  -- Prefer the live edge reported by the host.
+  for $current in $EDGES
+    if contains(strings((panel_of($data.props, $current) ?? {}).pages), $r.page) then $r.edge = $current; break end
   end
+  if $r.edge == $edge then return plan($ui, "ui", [], $r.name .. " is already on the " .. $edge .. " edge") end
+  $steps = []
+  -- Persist only managed endpoints; unmanaged edges still allow scene moves.
+  if type($r.page) == "string" and contains($EDGES, $r.edge ?? "") then
+    $order = {}
+    $fence_edge = nil
+    for $endpoint in [$r.edge, $edge]
+      if (panel_of($data.props, $endpoint) ?? {}).settings_owner == nil then continue end
+      $pages = []
+      for each $page in edge_pages($data.props, $endpoint)
+        if $page != $r.page then push($pages, $page) end
+      end
+      if $endpoint == $edge then push($pages, $r.page) end
+      $order[$endpoint] = $pages
+      $fence_edge = $endpoint
+    end
+    if $fence_edge != nil then push($steps, bus_step($data.svc.host, "shell.panel.order", order_args($data.props, $fence_edge, $order), "Save the page order")) end
+  end
+  push($steps, bus_step($data.svc.loader, "scenes.move", {name: $r.name, edge: $edge}, "Move " .. $r.name .. " to the " .. $edge .. " edge"))
   $p = plan($ui, "move", $steps, "")
   $p.subject = {name: $r.name, edge: $edge}
   return $p
@@ -636,7 +647,7 @@ fn plan_size($node, $ui, $data)
 end
 
 -- Swap the selected page with its neighbour in declared ∪ live order. An
--- empty declared slot moved past the end is dropped from conf.mix.
+-- empty declared slot moved past the end is dropped from the declaration.
 fn plan_order($node, $ui, $data)
   $parts = node_parts($node)
   if length($parts) != 3 or $parts[0] != "order" or not contains($EDGES, $parts[1]) or not contains(["up", "down"], $parts[2]) then
@@ -665,7 +676,7 @@ fn plan_order($node, $ui, $data)
   end
   $order = {}
   $order[$edge] = $out
-  $p = plan($ui, "order", [bus_step($data.svc.host, "shell.panel.order", {edges: $order}, edge_label($edge) .. " edge order")], "")
+  $p = plan($ui, "order", [bus_step($data.svc.host, "shell.panel.order", order_args($data.props, $edge, $order), edge_label($edge) .. " edge order")], "")
   $p.subject = {edge: $edge}
   return $p
 end
@@ -691,7 +702,8 @@ fn advance($p, $out)
     if $s.soft then
       $p.warnings = concat($p.warnings, [$s.label .. ": " .. $why.message])
     else
-      $p.failed = {label: $s.label, code: $why.code, message: $why.message, index: $p.i}
+      $retry = $p.kind == "move" and $s.command == "scenes.move" and $p.i > 0 ? "; page order saved; retry Arrange to finish the move" : ""
+      $p.failed = {label: $s.label, code: $why.code, message: $why.message .. $retry, index: $p.i}
       $p.done = true
       return $p
     end

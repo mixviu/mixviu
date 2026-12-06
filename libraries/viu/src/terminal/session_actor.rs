@@ -189,16 +189,6 @@ pub struct PaneSession {
 }
 
 impl PaneSession {
-    pub(crate) fn reject_launch(self, message: &str) {
-        let id = self.state.id;
-        let handle = self.handle.clone();
-        drop(self);
-        let reason = format!("unbound (graphics-only): {message}");
-        let mut shared = handle.1.lock().unwrap();
-        shared.status.insert(id, reason.clone());
-        shared.log_diagnostic(Some(id), &reason);
-    }
-
     /// Called under the pane model's mutation lock, before cleanup is queued.
     pub fn revoke(&self) {
         self.state.live.store(false, Ordering::Release);

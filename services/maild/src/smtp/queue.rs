@@ -364,7 +364,6 @@ pub(crate) async fn deliver_local(
     from: &str,
     to: &str,
 ) -> Result<()> {
-    use crate::mailstore::{MailStore, MailboxRole};
     use mds::{Mds, Tags};
     let account = crate::db::account::get_by_id(&db.conn, account_id)
         .await?
@@ -372,9 +371,8 @@ pub(crate) async fn deliver_local(
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
     let data = crate::sieve::delivery::stamp_spam(&data, "UNKNOWN", 0.0);
-    let inbox = store
-        .mailbox_by_role(account_id, MailboxRole::Inbox)?
-        .ok_or_else(|| anyhow::anyhow!("recipient {account_id} has no Inbox"))?;
+    let target =
+        super::inbound::local_filter_target(db, store, account_id, from, to, &data).await?;
     crate::sieve::delivery::deliver(
         db,
         store,
@@ -383,7 +381,7 @@ pub(crate) async fn deliver_local(
             from,
             to,
             data: &data,
-            default_mailbox: inbox,
+            default_mailbox: target,
             default_tags: Tags::new(),
             external_domains: &db.sieve_external_domains,
             sender_verified: true,

@@ -110,6 +110,66 @@ pub fn show<T: AsRef<str>>(
         });
     }
     let text = options.get(*selected).map_or("", AsRef::as_ref);
+    if !crate::titlebar::sense(ui, egui::Sense::click()).is_focusable() {
+        use egui::{AtomExt as _, class::HasClasses as _};
+        // Keep the native combo's atom layout and vector icon. Only its
+        // interaction sense differs in the CSD header.
+        let open = ComboBox::is_open(ui.ctx(), button);
+        let mut classes = egui::class::Classes::default().with_class(ComboBox::CLASS);
+        classes.add_class_if(ComboBox::CLASS_OPEN, open);
+        let style: egui::widget_style::ButtonStyle = ui.widget_style(button, &classes);
+        let size = egui::vec2(width.unwrap_or(ui.spacing().combo_width), 0.0)
+            .max(style.atom_layout.min_size);
+        let visuals = if open {
+            ui.visuals().widgets.open
+        } else {
+            ui.ctx()
+                .read_response(button)
+                .map_or(ui.visuals().widgets.inactive, |r| *ui.style().interact(&r))
+        };
+        let icon = egui::Atom::paint(
+            egui::Vec2::splat(ui.spacing().icon_width),
+            move |ui, args| {
+                chevron(ui, args.rect.expand(visuals.expansion), &visuals, open);
+            },
+        )
+        .atom_grow(true)
+        .atom_align(egui::Align2::RIGHT_CENTER);
+        let mut response = style
+            .atom_layout
+            .apply(
+                egui::WidgetAtom::new((text, icon))
+                    .id(button)
+                    .sense(egui::Sense::CLICK)
+                    .fallback_font(egui::TextStyle::Button)
+                    .wrap_mode(egui::TextWrapMode::Truncate),
+            )
+            .min_size(size)
+            .show(ui)
+            .response;
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), text));
+        egui::Popup::menu(&response).show(|ui| {
+            for (index, option) in options.iter().enumerate() {
+                if ui
+                    .add(
+                        egui::Button::new(option.as_ref())
+                            .selected(index == *selected)
+                            .sense(egui::Sense::CLICK),
+                    )
+                    .clicked()
+                {
+                    changed |= index != *selected;
+                    *selected = index;
+                    ui.close();
+                }
+            }
+        });
+        if changed {
+            response.mark_changed();
+        }
+        return response;
+    }
     let mut combo = ComboBox::from_id_salt(id_salt)
         .selected_text(WidgetText::from(text))
         .height(crate::chrome::Chrome::of(ui.ctx()).style.combo_list_height as f32)

@@ -31,9 +31,23 @@ $s=feed($s,{kind:"timer"},400,[])
 $s=feed($s,{kind:"now"},600,[{kind:"write",size:18}])
 $s=feed($s,{kind:"write-settled",reply:"saved"},601,[{kind:"read"}])
 $s=feed($s,$good,602,[]);check($s.pending==nil,"saved zoom clears pending")
--- No authority: retain zoom and wait for a real event, with no retry timer.
-$s=feed($font.initial(),{kind:"zoom",size:16},0,[{kind:"debounce"}])
-$s=feed($s,{kind:"timer"},400,[{kind:"read"}])
+-- Startup zooms have no stored base; the first usable read drops them.
+for $failed in [false,true]
+  $s=feed($font.initial(),{kind:"zoom",size:16},0,[{kind:"debounce"}])
+  $s=feed($s,{kind:"timer"},400,[{kind:"read"}])
+  if $failed then
+    $s=feed($s,$bad,401,[])
+    check($s.pending==16 and $s.unsaved,"failed first read keeps the warning until recovery")
+    $s=feed($s,{kind:"read-requested"},402,[{kind:"read"}])
+  end
+  $s=feed($s,$good,403,[])
+  check($s.has_read and $s.pending==nil and not $s.unsaved and $s.debounce_at==nil,"first usable read drops unbound zoom and warning")
+  $s=feed($s,{kind:"timer"},800,[])
+end
+-- A stored base survives an outage: retain zoom without a retry timer.
+$s=feed(ready(),{kind:"zoom",size:16},0,[{kind:"debounce"}])
+$s=feed($s,{kind:"read-requested"},100,[{kind:"read"}])
+$s=feed($s,{kind:"timer"},400,[])
 $s=feed($s,$bad,401,[])
 $s=feed($s,{kind:"now"},60401,[])
 check($s.pending==16 and $s.unsaved and $s.debounce_at==nil,"failed read retains unsaved zoom without polling")
@@ -76,5 +90,46 @@ $s=feed($s,$bad,403,[])
 $s=feed($font.initial(),{kind:"zoom",size:16},0,[{kind:"debounce"}])
 $s=feed($s,{kind:"timer"},400,[{kind:"read"}])
 $s=feed($s,{kind:"read-answered",usable:false,following:false,continued:true},401,[{kind:"read"}])
-$s=feed($s,$good,402,[{kind:"write",size:16}])
-print("term font persistence: debounce, fences, failures, reset, hints and retargeting passed")
+$s=feed($s,$good,402,[])
+check($s.pending==nil and not $s.unsaved,"retargeted first usable read also drops unbound zoom")
+-- Execute the app's real adapters without a window, Bus or settings authority.
+-- Keep a read in flight so the session handler only queues its refresh.
+$root=dirname(script_path())
+$tmp=trim(run_argv_must(["mktemp","-d","-t","term-font-test.XXXXXX"]))
+try
+  $source=read_file($root.."/app.mix")
+  $adapters="fn font_event("..split(split($source,"fn font_event(")[1],"fn command(")[0]
+  $handler=split(split($source,"on viu.session\n")[1],"\non bus.connected")[0]
+  $handler=split($handler,"\nend")[0]
+  $module='$font=require('..json_encode($root.."/font-persistence.mix")..")\n"
+  $module=$module..'$core=require('..json_encode($root.."/core.mix")..")\n"
+  $module=$module..'$settings=require('..json_encode($root.."/../../libraries/viu/mix/session.mix")..")\n"
+  $module=$module..'$native=fn($op,$handle,$args)={}'.."\nfn publish_term($s) return $s end\n"
+  write_file($tmp.."/adapters.mix",$module..$adapters.."\nfn session_received($state,$event)\n"..$handler.."\nreturn $state\nend\n")
+  $app=require($tmp.."/adapters.mix")
+  fn unbound()
+    $s={closed:false,startup:{font_px:14.667},font_profile:14.667,font_current:16,font_base:14.667,zoom_steps:1,zoom:1.333,look:{values:{},appearance:{}},font_fence:{binding:nil,incarnation:nil,revision:nil}}
+    $s.font=feed($font.initial(),{kind:"zoom",size:16},0,[{kind:"debounce"}])
+    $s.font=feed($s.font,{kind:"timer"},400,[{kind:"read"}])
+    $s.font.unsaved=true
+    return $s
+  end
+  fn rebased($s)
+    check($s.font_current==19.33 and $s.font_base==19.33 and $s.zoom_steps==0 and $s.zoom==0,"app rebases displayed size and zoom origin after policy drops pending")
+    check($s.font.has_read and $s.font.pending==nil and not $s.font.unsaved,"app clears unbound zoom and notice")
+  end
+  $binding={profile:"default"}
+  $body={values:{"terminal.font.size":19.33},incarnation:"authority",revision:"82",binding:$binding}
+  $s=$app.font_received(unbound(),{rc:0,body:{rc:0,body:$body},tag:{owner:{operation:"read"}}})
+  rebased($s)
+  for $missing in ["incarnation","revision",nil]
+    $look=merge($body,{lost:false,error:nil})
+    if $missing!=nil then $look=delete($look,$missing) end
+    $s=$app.session_received(unbound(),{args:{appearance:{},state:$look}})
+    if $missing==nil then rebased($s)
+    else check(not $s.font.has_read and $s.font.pending==16 and $s.font.unsaved and $s.font_current==16,"incomplete look fence cannot bind or discard an unbound zoom") end
+  end
+finally
+  print(run_argv_must(["rm","-r",$tmp]))
+end
+print("term font persistence: debounce, fences, failures, reset, hints, retargeting and app rebasing passed")
