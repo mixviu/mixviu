@@ -72,9 +72,16 @@ fn black_vfl_still_black_decoded_frame_hashes() {
         Some("a8e1a7067438aef5fbd4b2e10a23aa653ba924f3ac61e5e8ac3f7a930f610381")
     );
     assert_eq!(receipt["frames_out"], 120);
-    let probe = Command::new(env!("CARGO_BIN_EXE_av")).arg("probe").arg(&out).output().unwrap();
+    let probe = Command::new(env!("CARGO_BIN_EXE_av"))
+        .arg("probe")
+        .arg(&out)
+        .output()
+        .unwrap();
     assert!(probe.status.success());
-    assert_eq!(serde_json::from_slice::<Value>(&probe.stdout).unwrap()["chapters"], json!([]));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&probe.stdout).unwrap()["chapters"],
+        json!([])
+    );
     assert_eq!(receipt["stages"]["video"]["codec_passes_per_chunk"], 1);
     assert_eq!(
         receipt["stages"]["video"]["codec_attempts"],
@@ -187,7 +194,8 @@ fn repeats_chunks_scaled_fade_and_gap() {
     )
     .unwrap();
     let mut t = json!({"version":1,"duration_s":4,"video":{"width":32,"height":32,"fps":30,"segments":[{"path":"a.vfl","from_slot":0,"to_slot":60,"at_s":0},{"path":"b.vfl","from_slot":0,"to_slot":30,"at_s":1.5}],"crossfades":[{"at_s":1.5,"duration_s":0.5}]},"audio":{"sample_rate":48000,"channels":2,"sources":[{"path":"tone.wav","at_s":0}],"master":{"integrated_lufs":-14,"true_peak_dbtp":-1}},"encode":{"speed":10,"qp":100,"tile_cols":1,"tile_rows":1,"threads":1,"chunks":2,"keyint_s":1}});
-    t["chapters"] = json!([{"t":0.0,"title":"Intro"},{"t":1.5,"title":"Proxmox — HA"},{"t":3.0,"title":"End"}]);
+    t["chapters"] =
+        json!([{"t":0.0,"title":"Intro"},{"t":1.5,"title":"Proxmox — HA"},{"t":3.0,"title":"End"}]);
     for (pointer, value, name) in [
         ("/version", json!(2), "version"),
         ("/chapters/0/t", json!(0.1), "first t must be 0"),

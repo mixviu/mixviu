@@ -294,8 +294,7 @@ fn validate_chapters(chapters: &[Chapter], duration: f64) -> Result<()> {
         if !c.t.is_finite() || c.t < 0.0 || c.t >= duration {
             return refuse("chapters: each t must be finite, nonnegative and less than duration_s");
         }
-        if i > 0 && (c.t <= chapters[i - 1].t
-            || chapter_ns(c.t) <= chapter_ns(chapters[i - 1].t)) {
+        if i > 0 && (c.t <= chapters[i - 1].t || chapter_ns(c.t) <= chapter_ns(chapters[i - 1].t)) {
             return refuse("chapters: t must be strictly ascending at nanosecond precision");
         }
         if c.title.trim().is_empty() {
@@ -1306,9 +1305,13 @@ fn run_inner(args: Vec<OsString>, progress: &media_audio::progress::Progress) ->
         }),
     )?);
     writer.as_mut().ok_or("missing_muxer")?.set_chapters(
-        &t.chapters.iter().map(|c| media_webm::Chapter {
-            start_ns: chapter_ns(c.t), title: c.title.clone(),
-        }).collect::<Vec<_>>()
+        &t.chapters
+            .iter()
+            .map(|c| media_webm::Chapter {
+                start_ns: chapter_ns(c.t),
+                title: c.title.clone(),
+            })
+            .collect::<Vec<_>>(),
     )?;
     for _ in 0..video.packets {
         let mut header = [0u8; 17];

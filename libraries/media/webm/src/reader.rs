@@ -177,10 +177,14 @@ impl<'a> Demuxer<'a> {
                 0x1043a770 => {
                     for edition in children(e.data) {
                         let edition = edition?;
-                        if edition.id != 0x45b9 { continue; }
+                        if edition.id != 0x45b9 {
+                            continue;
+                        }
                         for atom in children(edition.data) {
                             let atom = atom?;
-                            if atom.id != 0xb6 { continue; }
+                            if atom.id != 0xb6 {
+                                continue;
+                            }
                             let mut start = None;
                             let mut title = None;
                             for field in children(atom.data) {
@@ -191,8 +195,13 @@ impl<'a> Demuxer<'a> {
                                         for display in children(field.data) {
                                             let display = display?;
                                             if display.id == 0x85 && title.is_none() {
-                                                title = Some(std::str::from_utf8(display.data)
-                                                    .map_err(|_| Error::Invalid("chapter UTF-8"))?.to_owned());
+                                                title = Some(
+                                                    std::str::from_utf8(display.data)
+                                                        .map_err(|_| {
+                                                            Error::Invalid("chapter UTF-8")
+                                                        })?
+                                                        .to_owned(),
+                                                );
                                             }
                                         }
                                     }

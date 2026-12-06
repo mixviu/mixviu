@@ -196,25 +196,42 @@ impl<W: Write + Seek> Writer<W> {
     /// An empty slice writes nothing. Starts must increase and titles be nonblank.
     pub fn set_chapters(&mut self, chapters: &[Chapter]) -> Result<()> {
         if self.failed || self.cluster.is_some() || self.chapters.is_some() {
-            return Err(Error::Invalid("chapters must precede packets and be set once"));
+            return Err(Error::Invalid(
+                "chapters must precede packets and be set once",
+            ));
         }
         if chapters.iter().any(|c| c.title.trim().is_empty())
             || chapters.windows(2).any(|c| c[0].start_ns >= c[1].start_ns)
         {
-            return Err(Error::Invalid("invalid chapters: starts must increase and titles be nonblank"));
+            return Err(Error::Invalid(
+                "invalid chapters: starts must increase and titles be nonblank",
+            ));
         }
         if chapters.is_empty() {
             return Ok(());
         }
-        let atoms: Vec<_> = chapters.iter().enumerate().map(|(i, c)| {
-            master(0xb6, &[
-                u(0x73c4, i as u64 + 1),
-                u(0x91, c.start_ns),
-                master(0x80, &[elem(0x85, c.title.as_bytes()), elem(0x437c, b"eng")]),
-            ])
-        }).collect();
+        let atoms: Vec<_> = chapters
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                master(
+                    0xb6,
+                    &[
+                        u(0x73c4, i as u64 + 1),
+                        u(0x91, c.start_ns),
+                        master(
+                            0x80,
+                            &[elem(0x85, c.title.as_bytes()), elem(0x437c, b"eng")],
+                        ),
+                    ],
+                )
+            })
+            .collect();
         let at = self.out.stream_position()?;
-        if let Err(e) = self.out.write_all(&master(0x1043a770, &[master(0x45b9, &atoms)])) {
+        if let Err(e) = self
+            .out
+            .write_all(&master(0x1043a770, &[master(0x45b9, &atoms)]))
+        {
             self.failed = true;
             return Err(e.into());
         }
@@ -359,15 +376,18 @@ impl<W: Write + Seek> Writer<W> {
         if let Some(at) = self.chapters {
             positions.push((0x1043a770, at));
         }
-        let entries: Vec<_> = positions.into_iter().map(|(id, pos)| {
-            master(
-                0x4dbb,
-                &[
-                    elem(0x53ab, &(id as u32).to_be_bytes()),
-                    u(0x53ac, pos - self.segment),
-                ],
-            )
-        }).collect();
+        let entries: Vec<_> = positions
+            .into_iter()
+            .map(|(id, pos)| {
+                master(
+                    0x4dbb,
+                    &[
+                        elem(0x53ab, &(id as u32).to_be_bytes()),
+                        u(0x53ac, pos - self.segment),
+                    ],
+                )
+            })
+            .collect();
         let head = master(0x114d9b74, &entries);
         self.out.seek(SeekFrom::Start(self.seek))?;
         self.out.write_all(&head)?;
