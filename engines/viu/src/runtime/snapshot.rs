@@ -267,7 +267,13 @@ mod tests {
             idle_bus::native(&broker, "settingsd").await;
         let (client, _incoming, forward) = idle_bus::native(&broker, "shell").await;
         let mut shared = state();
-        shared.settings_snapshot = Some(idle_bus::snapshot(1, "first"));
+        let mut snapshot = idle_bus::snapshot(1, "first");
+        // Match the authored hidden mode below so Docked is a real change,
+        // rather than an unchanged write that main correctly coalesces away.
+        snapshot
+            .values
+            .insert("shell.panels.left.autohide".into(), json!(true));
+        shared.settings_snapshot = Some(snapshot);
         shared.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
             ("shell.panels.left.enabled", json!(true)),
             ("shell.panels.left.autohide", json!(true)),
@@ -339,6 +345,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(request.command, "settings.apply");
+        assert_eq!(request.args["changes"]["shell.panels.left.autohide"], false);
         assert!(requests.try_recv().is_err());
         task.abort();
         forward.abort();
