@@ -100,6 +100,8 @@ impl OpusEncoder {
         )
         .map_err(|e| Error(e.to_string()))?;
         inner.bitrate_bps = bitrate as i32;
+        if let Ok(c) = std::env::var("AV_PROBE_COMPLEXITY") { inner.complexity = c.parse().unwrap(); }
+        if std::env::var_os("AV_PROBE_CBR").is_some() { inner.rate_control = codec::RateControl::Cbr; }
         let pre_skip = u16::try_from(inner.lookahead())
             .map_err(|_| Error("encoder lookahead exceeds OpusHead".into()))?;
         if usize::from(pre_skip) > FRAME_SAMPLES {
