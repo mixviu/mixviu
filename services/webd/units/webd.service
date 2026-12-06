@@ -27,6 +27,8 @@ ReadWritePaths=/srv
 ExecStart=@{prefix}/bin/webd serve --db-path @{var}/webd/web.db
 Restart=on-failure
 RestartSec=5s
+# Five-second HTTP drain, bounded Bus close and teardown margin.
+TimeoutStopSec=10s
 Environment=RUST_LOG=webd=info
 Environment=HOME=@{var}/webd
 # Node config is pinned so that listen address, TLS paths, the JMAP upstream

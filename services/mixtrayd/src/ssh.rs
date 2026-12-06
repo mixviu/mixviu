@@ -98,6 +98,7 @@ pub struct Ssh {
     fingerprints: Mutex<FingerprintCache>,
     workers: Arc<Semaphore>,
     watcher: Mutex<Option<RecommendedWatcher>>,
+    stopped: std::sync::atomic::AtomicBool,
 }
 
 impl Ssh {
@@ -117,6 +118,7 @@ impl Ssh {
             fingerprints: Mutex::new(HashMap::new()),
             workers: Arc::new(Semaphore::new(PROBE_WORKERS)),
             watcher: Mutex::new(None),
+            stopped: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -137,6 +139,9 @@ impl Ssh {
     /// change on every login, so they are ignored. A directory created later
     /// is picked up the next time the watch is started, after an action.
     pub fn watch(self: &Arc<Self>) {
+        if self.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
         let weak = Arc::downgrade(self);
         let root = self.root.clone();
         let handler = move |event: notify::Result<notify::Event>| {
@@ -164,7 +169,16 @@ impl Ssh {
                 eprintln!("mixtrayd: cannot watch {}: {error}", dir.display());
             }
         }
-        *lock(&self.watcher) = Some(watcher);
+        let mut slot = lock(&self.watcher);
+        if !self.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            *slot = Some(watcher);
+        }
+    }
+
+    pub fn stop_watch(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
+        lock(&self.watcher).take();
     }
 
     /// The SSH tab for one snapshot. Runs `ssh-keygen` for keys it has not

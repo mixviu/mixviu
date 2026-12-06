@@ -20,7 +20,7 @@ fn schedule()
   end
 end
 fn snapshot()
-  $out = $r.call($NOTIFY, "notify.list", {})
+  $out = $r.call($NOTIFY, "notify.list", {all: true, settled_limit: 50})
   if not $out.ok then return $out end
   if type($out.value) != "list" then return $r.failure("notify_invalid_reply", "notify.list must return a list") end
   return {ok: true, rc: 0, value: $out.value}
@@ -50,9 +50,23 @@ on note_close async
   if $out.ok then schedule() end
   $r.respond($out)
 end
+on note_forget async
+  $id = $r.item_id($event)
+  if $id == nil or not re_match($id, "^[0-9]+$") then
+    $r.respond($r.failure("invalid_args", "item.id must be a notification ID")); return
+  end
+  $out = $r.call($NOTIFY, "notify.forget", {ids: [to_number($id)]})
+  if $out.ok then schedule() end
+  $r.respond($out)
+end
 -- Clear all closes the notes without buttons; questions stay until answered.
 on notes_clear async
   $out = $r.call($NOTIFY, "notify.close_all", {})
+  schedule()
+  $r.respond($out)
+end
+on notes_clear_history async
+  $out = $r.call($NOTIFY, "notify.forget", {})
   schedule()
   $r.respond($out)
 end
@@ -86,6 +100,9 @@ end
 on notification.answered
   schedule()
 end
+on notification.forgotten
+  schedule()
+end
 on bus.connected
   $state.ready = false
   $ready = $r.ready($ctx)
@@ -96,6 +113,6 @@ subscribe($NOTIFY .. ".changed")
 subscribe($NOTIFY .. ".props.changed")
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
-schedule()
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
+if $state.ready then schedule() end

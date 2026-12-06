@@ -592,7 +592,7 @@ impl Accepted {
 pub struct Store {
     root: PathBuf,
     directory: File,
-    _lock: File,
+    writer_lock: File,
     pub recovering: bool,
     pub restored: bool,
     /// This open migrated an older record to the current format.
@@ -606,7 +606,9 @@ impl Drop for Store {
         // can leave the writer held by an unrelated child paused before exec.
         // Unlock synchronously while we still own the descriptor.
         unsafe {
-            libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN);
+            // Explicit unlock is essential while a forked child holds the fd.
+            // Discard the result: Drop cannot act on failure and must not panic.
+            libc::flock(self.writer_lock.as_raw_fd(), libc::LOCK_UN);
         }
     }
 }
@@ -673,7 +675,7 @@ impl Store {
         Ok(Self {
             root: root.into(),
             directory,
-            _lock: lock,
+            writer_lock: lock,
             recovering: false,
             restored: false,
             migrated: false,
@@ -1218,7 +1220,7 @@ impl Store {
             "profile directory replaced or detached; restart required"
         );
         let lock = open_in(&self.directory, LOCK, libc::O_RDONLY)?.metadata()?;
-        let held_lock = self._lock.metadata()?;
+        let held_lock = self.writer_lock.metadata()?;
         anyhow::ensure!(
             lock.dev() == held_lock.dev() && lock.ino() == held_lock.ino(),
             "profile writer lock replaced; restart required"

@@ -285,24 +285,27 @@ pub(crate) fn service_windows(
     mut capture: impl FnMut(
         CaptureWindow,
         bool,
+        bool,
     ) -> Result<(Readback, std::sync::Arc<Vec<u8>>), ControlReply>,
 ) {
     for request in take(|request| request.output == output.name() && request.spec.window.is_some())
     {
         let target = request.spec.window.expect("window request");
         let started = std::time::Instant::now();
-        let result = capture(target, request.raw).and_then(|(readback, pixels)| {
-            complete_timed(
-                &request.spec,
-                readback,
-                &pixels,
-                output,
-                CaptureSource::Offscreen,
-                started.elapsed().as_micros() as u64,
-                request.raw,
-            )
-            .map_err(capture_failed)
-        });
+        let result = capture(target, request.raw, request.spec.max.is_some()).and_then(
+            |(readback, pixels)| {
+                complete_timed(
+                    &request.spec,
+                    readback,
+                    &pixels,
+                    output,
+                    CaptureSource::Offscreen,
+                    started.elapsed().as_micros() as u64,
+                    request.raw,
+                )
+                .map_err(capture_failed)
+            },
+        );
         (request.answer)(result);
     }
 }
@@ -798,6 +801,15 @@ fn complete_timed(
         pixels,
         output.current_scale().fractional_scale(),
     )?;
+    let scale = output.current_scale().fractional_scale();
+    // max is logical; readback and encoded image dimensions are physical.
+    let physical_max = spec.max.map(|(w, h)| {
+        (
+            (f64::from(w) * scale).floor() as u32,
+            (f64::from(h) * scale).floor() as u32,
+        )
+    });
+    let (width, height, cropped) = thumbnail_pixels(physical_max, width, height, cropped)?;
     let answer = if raw {
         PIXEL_ANSWERS.with_borrow_mut(|answers| answers.remove(&spec.path))
     } else {
@@ -825,11 +837,55 @@ fn complete_timed(
         &spec.path,
         width,
         height,
-        output.current_scale().fractional_scale(),
+        scale,
         &output.name(),
         spec.window,
         kind,
     ))
+}
+
+fn thumbnail_pixels(
+    max: Option<(u32, u32)>,
+    width: u32,
+    height: u32,
+    pixels: std::borrow::Cow<'_, [u8]>,
+) -> Result<(u32, u32, std::borrow::Cow<'_, [u8]>), String> {
+    let Some((mw, mh)) = max else {
+        return Ok((width, height, pixels));
+    };
+    if width == 0 || height == 0 {
+        return Err("zero-sized thumbnail source".into());
+    }
+    if mw == 0 || mh == 0 {
+        return Err("thumbnail box below one physical pixel".into());
+    }
+    let (w, h) = if width <= mw && height <= mh {
+        (width, height)
+    } else if u64::from(mw) * u64::from(height) <= u64::from(mh) * u64::from(width) {
+        (
+            mw,
+            (u64::from(height) * u64::from(mw) / u64::from(width)).max(1) as u32,
+        )
+    } else {
+        (
+            (u64::from(width) * u64::from(mh) / u64::from(height)).max(1) as u32,
+            mh,
+        )
+    };
+    if (w, h) == (width, height) {
+        return Ok((width, height, pixels));
+    }
+    // Nearest neighbour at pixel centres: deterministic for PNG and PPM alike.
+    let mut scaled = Vec::with_capacity((w * h * 3) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = ((2 * x as u64 + 1) * width as u64 / (2 * w as u64)) as usize;
+            let sy = ((2 * y as u64 + 1) * height as u64 / (2 * h as u64)) as usize;
+            let at = (sy * width as usize + sx) * 3;
+            scaled.extend_from_slice(&pixels[at..at + 3]);
+        }
+    }
+    Ok((w, h, std::borrow::Cow::Owned(scaled)))
 }
 
 pub fn output_signature(output: &Output) -> comp_model::capture::OutputSignature {
@@ -1020,6 +1076,43 @@ fn write(spec: &CaptureFrameSpec, width: u32, height: u32, pixels: &[u8]) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn zero_sized_thumbnails_are_structured_refusals() {
+        for (w, h) in [(0, 0), (0, 5), (5, 0)] {
+            let error =
+                super::thumbnail_pixels(Some((64, 64)), w, h, std::borrow::Cow::Borrowed(&[]))
+                    .unwrap_err();
+            let reply = super::capture_failed(error).wire_json();
+            assert_eq!(reply["error"], "capture_failed");
+            assert_eq!(reply["message"], "zero-sized thumbnail source");
+        }
+        let pixels = vec![7; 49 * 49 * 3];
+        let (w, h, _) =
+            super::thumbnail_pixels(Some((7, 7)), 49, 49, std::borrow::Cow::Borrowed(&pixels))
+                .unwrap();
+        assert_eq!((w, h), (7, 7), "exact integer fit");
+    }
+    #[test]
+    fn thumbnail_sampling_boxes_and_passthrough() {
+        use std::borrow::Cow;
+        let pixels: Vec<u8> = (0..8 * 4 * 3).collect();
+        let (w, h, p) = super::thumbnail_pixels(None, 8, 4, Cow::Borrowed(&pixels)).unwrap();
+        assert_eq!((w, h), (8, 4));
+        assert!(
+            matches!(p, Cow::Borrowed(_)),
+            "no-max bytes must pass through"
+        );
+        for (max, expected) in [((4, 4), (4, 2)), ((8, 1), (2, 1)), ((512, 512), (8, 4))] {
+            let (w, h, p) =
+                super::thumbnail_pixels(Some(max), 8, 4, Cow::Borrowed(&pixels)).unwrap();
+            assert_eq!((w, h), expected);
+            assert_eq!(p.len(), (w * h * 3) as usize);
+        }
+        let (_, _, p) =
+            super::thumbnail_pixels(Some((4, 2)), 8, 4, Cow::Borrowed(&pixels)).unwrap();
+        assert_eq!(&p[..3], &pixels[27..30], "sample centre of first 2x2 block");
+        assert_eq!(&p[p.len() - 3..], &pixels[93..96]);
+    }
     use super::*;
     #[test]
     fn fence_budget_counts_serviced_time_and_caps_unpolled_gaps() {
@@ -1248,7 +1341,7 @@ mod tests {
         let spec =
             comp_model::capture::parse(&serde_json::json!({"path": "/tmp/output.png"})).unwrap();
         let output_id = enqueue(&output, spec, move |answer| got.borrow_mut().push(answer));
-        service_windows(&output, |target, _| {
+        service_windows(&output, |target, _, _| {
             assert_eq!(
                 target,
                 CaptureWindow {

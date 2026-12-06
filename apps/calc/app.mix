@@ -7,8 +7,23 @@ $state={calc:$core.fresh(),appearance:{scheme:"studio",mode:"dark"},mode:nil,pre
 fn publish_calc()
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$view.render($state)}
 end
+fn clipboard($op,$text)
+  if $op=="set" then return clip_set($text) end
+  return clip_get()
+end
+fn invoke($args)
+  global $state
+  $state=$actions.invoke($state,$args,fn($op,$text)=clipboard($op,$text));$state.notice=if $args.id=="calc.shortcuts" then $state.notice else nil end
+  publish_calc()
+end
+fn intent($id)
+  if $id=="calc.entry" then $state.focus="clear" end
+  try invoke({id:$id})
+  catch $message,$error $state.notice=$error.code..": "..$message;publish_calc() end
+end
 fn tap($id,$key)
-  $state.calc=$core.press($state.calc,$key);$state.pressed=$id;$state.focus=$id
+  $state.calc=$core.press($state.calc,$key);$state.pressed=$id
+  if $id!=nil then $state.focus=$id end
   -- Re-arming a named timer replaces its deadline and payload atomically.
   viu_timer("key-release",120,{})
   publish_calc()
@@ -20,7 +35,7 @@ on calc.actions
 end
 on calc.execute
   try
-    $state.calc=$actions.execute($state.calc,$event.args ?? {});publish_calc()
+    invoke($event.args ?? {})
     reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
@@ -37,39 +52,47 @@ on calc.press
   catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
 end
 on calc.key
+  if not $state.help_open then
   $id=substr($event.args.node,4);$key=$core.key_value($id)
-  if $id=="clear" then $key=$view.render($state).clear_label end
+  if $id=="clear" then $key=$view.clear_label($state.calc) end
   tap($id,$key)
+  end
 end
 on viu.key
   $a=$event.args
-  if $a.key=="Tab" then
+  $command=$actions.shortcut($a)
+  if $state.help_open then
+    if contains(["Escape","Enter","Space"],$a.key) and not ($a.ctrl or $a.alt or $a.shift) then $state.help_open=false end
+    publish_calc()
+  elif $command!=nil then intent($command)
+  elif $a.key=="Tab" then
     $state.focus=$view.next_focus($state.focus,$a.shift ?? false);publish_calc()
-  elif $a.key=="Space" and $state.focus!=nil then
+  elif $a.key=="Space" and not ($a.ctrl or $a.alt or $a.shift) and $state.focus!=nil then
     $key=$core.key_value($state.focus)
-    if $state.focus=="clear" then $key=$view.render($state).clear_label end
+    if $state.focus=="clear" then $key=$view.clear_label($state.calc) end
     tap($state.focus,$key)
   else
     $key=$core.keyboard($a)
     if $key!=nil then
-      $id=filter($core.key_ids,fn($v)=$core.key_value($v)==$key)[0]
+      $id=$core.key_scene_ids[$key]
       tap($id,$key)
     end
   end
 end
 on viu.text
+  if not $state.help_open then
   $key=$core.text_key($event.args)
   if $key!=nil then tap("multiply",$key) end
+  end
 end
 on viu.timer
   if $event.args.timer=="key-release" then $state.pressed=nil;publish_calc() end
 end
 on viu.frame.intent
-  if $event.args.value.command=="backspace" then tap(nil,"Backspace")
-  elif $event.args.value.command=="mode" then
-    $state.mode=if $state.appearance.mode=="dark" then "light" else "dark" end
-    $state.appearance.mode=$state.mode;publish_calc()
-  end
+  $id=$event.args.value.command
+  -- Depends on the backspace/mode toolbar ids in model.mix (also edited by #437).
+  if $id=="backspace" then $id="calc.backspace" elif $id=="mode" then $id="calc.mode" end
+  intent($id)
 end
 on viu.frame.close $state.closed=true;publish_calc() end
 on viu.session
@@ -82,3 +105,34 @@ on viu.theme.changed
   if $state.mode!=nil then $state.appearance.mode=$state.mode end
   publish_calc()
 end
+
+on calc.expression
+  try $a=$event.args ?? {};$actions.check_fields($a,["expression"]);invoke({id:"calc.expression",params:$a});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.copy
+  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.copy"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.paste
+  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.paste"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.backspace
+  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.backspace"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.entry
+  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.entry"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.mode
+  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.mode"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+on calc.shortcuts
+  try $actions.check_fields($event.args ?? {},[]);invoke({id:"calc.shortcuts"});reply(0,json_encode({display:$state.calc.display,error:$state.calc.error}))
+  catch $message,$error reply(10,json_encode({error_code:$error.code,message:$message})) end
+end
+
+on calc.help.close $state.help_open=false;publish_calc() end

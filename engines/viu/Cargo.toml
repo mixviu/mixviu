@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+test-support = []
+
 [dependencies]
 viu = { path = "../../libraries/viu", package = "lib-viu", default-features = false, features = ["shell-profile"] }
 eframe.workspace = true
@@ -30,6 +33,8 @@ paths = { path = "../../libraries/paths" }
 edges.workspace = true
 
 [dev-dependencies]
+editor.workspace = true
+furniture = { package = "viu", path = ".", features = ["test-support"] }
 model.workspace = true
 libc.workspace = true
 wayland-client = "=0.31.15"

@@ -44,6 +44,7 @@ pub(crate) fn validate_overlays(model: &Value) -> Result<(), String> {
 #[path = "app_host_publication_audit.rs"]
 mod publication_audit;
 struct Host {
+    clear_context: Option<egui::Context>,
     #[cfg(feature = "test-support")]
     publication_audit: Option<publication_audit::Audit>,
     initial_fullscreen: bool,
@@ -268,6 +269,7 @@ impl Host {
                     "theme_refresh_key",
                     "settings_reload",
                     "keyboard_events",
+                    "keyboard_capture",
                     "text_events",
                     "on_shortcut",
                 ]
@@ -475,10 +477,12 @@ impl Host {
         mut headers: BTreeMap<String, String>,
         reply: Option<Reply>,
     ) {
-        if reply.is_none() && !headers.contains_key("viu-call") && body.is_object() {
-            if let Some(key) = self.model["__viu_root_key"].as_str() {
-                body["window"] = json!(key);
-            }
+        if reply.is_none()
+            && !headers.contains_key("viu-call")
+            && body.is_object()
+            && let Some(key) = self.model["__viu_root_key"].as_str()
+        {
+            body["window"] = json!(key);
         }
         // Only the host supplies this receipt. A Bus caller cannot forge it.
         let token = if let Some(reply) = reply {
@@ -574,25 +578,27 @@ impl Host {
         r.headers.insert("from".into(), r.from.clone());
         let mut close_reply = None;
 
-        if self.native_drive && self.commands.contains(&format!("{}.quit", self.app)) {
-            if r.command == format!("{}.window", self.app) && r.args["action"] == "close" {
-                close_reply =
-                    toolkit::drive::request(ctx, 0, "window.state", &json!({})).map(|answer| {
-                        let mut body = answer.body;
-                        body["requested"] = json!("close");
-                        body
-                    });
-                r.command = format!("{}.quit", self.app);
-            }
+        if self.native_drive
+            && self.commands.contains(&format!("{}.quit", self.app))
+            && r.command == format!("{}.window", self.app)
+            && r.args["action"] == "close"
+        {
+            close_reply =
+                toolkit::drive::request(ctx, 0, "window.state", &json!({})).map(|answer| {
+                    let mut body = answer.body;
+                    body["requested"] = json!("close");
+                    body
+                });
+            r.command = format!("{}.quit", self.app);
         }
-        if r.command.starts_with("viu.") {
-            if let Some(key) = r.args["window"].as_str().map(str::to_owned) {
-                if self.model["__viu_root_key"] == key {
-                    r.args.as_object_mut().unwrap().remove("window");
-                } else {
-                    self.windows.request(&key, r, ctx);
-                    return;
-                }
+        if r.command.starts_with("viu.")
+            && let Some(key) = r.args["window"].as_str().map(str::to_owned)
+        {
+            if self.model["__viu_root_key"] == key {
+                r.args.as_object_mut().unwrap().remove("window");
+            } else {
+                self.windows.request(&key, r, ctx);
+                return;
             }
         }
         let success_body = if self.native_drive {
@@ -768,6 +774,17 @@ impl Host {
     }
 }
 impl eframe::App for Host {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        let surface = self
+            .clear_context
+            .as_ref()
+            .filter(|_| self.framed)
+            .map_or(visuals.panel_fill, |ctx| {
+                crate::appearance::root_surface(ctx, visuals)
+            });
+        crate::appearance::clear_color(surface, self.framed)
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         // Request after the surface exists: restored geometry can override the
         // initial viewport builder on Wayland.
@@ -785,10 +802,11 @@ impl eframe::App for Host {
             self.dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
         }
     }
-    fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.windows.raw_input(raw) {
             return;
         }
+        crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.view.app_key_focus());
         raw.dropped_files.append(&mut self.input.dropped);
         if !raw.dropped_files.is_empty() {
             let paths = raw
@@ -815,15 +833,14 @@ impl eframe::App for Host {
         }
         if self.paste_deadline.is_some() {
             raw.events.retain(|event| {
-                if let egui::Event::Paste(text) = event {
-                    if self.paste_deadline.is_some()
-                        && let Some(id) = self.paste_waits.pop_front()
-                    {
-                        self.paste_deadline = None;
-                        self.platform_results
-                            .push_back(json!({"id":id,"text":text}));
-                        return false;
-                    }
+                if let egui::Event::Paste(text) = event
+                    && self.paste_deadline.is_some()
+                    && let Some(id) = self.paste_waits.pop_front()
+                {
+                    self.paste_deadline = None;
+                    self.platform_results
+                        .push_back(json!({"id":id,"text":text}));
+                    return false;
                 }
                 true
             });
@@ -1126,9 +1143,8 @@ impl Host {
                         error_code = error.code();
                         error.to_string()
                     })?;
-                    crate::appearance::install_theme(ctx, &theme).map_err(|message| {
+                    crate::appearance::install_theme(ctx, &theme).inspect_err(|message| {
                         error_code = crate::native_theme::Failure::Adapter(message.clone()).code();
-                        message
                     })?;
                     self.native_choice = request.args.clone();
                     Ok(crate::native_theme::describe(&theme))
@@ -1334,67 +1350,65 @@ impl Host {
             {
                 self.publication_result(done.generation, revision, Err(self.error.clone()));
             }
-            if self.error.is_empty() {
-                if let Some(model) = done.model {
-                    let revision_error = done
-                        .model_revision
-                        .and_then(|revision| {
-                            self.model_revision_floor.filter(|(generation, old)| {
-                                *generation == done.generation && revision <= *old
-                            })
+            if self.error.is_empty()
+                && let Some(model) = done.model
+            {
+                let revision_error = done
+                    .model_revision
+                    .and_then(|revision| {
+                        self.model_revision_floor.filter(|(generation, old)| {
+                            *generation == done.generation && revision <= *old
                         })
-                        .is_some();
-                    if revision_error {
-                        self.publication_result(
-                            done.generation,
-                            done.model_revision.unwrap(),
-                            Err("full publication revision must advance".into()),
-                        );
-                    } else {
-                        if self.no_window {
-                            self.ready = true;
-                            self.model = model;
-                            self.model_bytes = if done.model_revision.is_some() {
-                                crate::model_patch::model_bytes(&self.model)
-                            } else {
-                                0
-                            };
-                            if let Some(revision) = done.model_revision {
-                                self.publication_result(done.generation, revision, Ok(()));
-                            } else {
-                                self.model_revision = None;
-                                self.model_refused = None;
-                            }
+                    })
+                    .is_some();
+                if revision_error {
+                    self.publication_result(
+                        done.generation,
+                        done.model_revision.unwrap(),
+                        Err("full publication revision must advance".into()),
+                    );
+                } else {
+                    if self.no_window {
+                        self.ready = true;
+                        self.model = model;
+                        self.model_bytes = if done.model_revision.is_some() {
+                            crate::model_patch::model_bytes(&self.model)
                         } else {
-                            self.session_dirty |=
-                                self.model["theme_choice"] != model["theme_choice"];
-                            let projected = self.projection(&model, ctx);
-                            let source = model["presentation"]["scene"]
-                                .as_str()
-                                .or_else(|| model["native_root"]["scene"].as_str())
-                                .unwrap_or(&self.scene_source)
-                                .to_owned();
-                            let appearance = if self.framed
-                                && self.session_appearance.is_none()
-                                && (!self.loaded || self.model["appearance"] != model["appearance"])
-                            {
-                                crate::appearance::resolve(&model["appearance"]).map(Some)
-                            } else {
-                                Ok(None)
-                            };
-                            let mut refused_design = false;
-                            let result = appearance.as_ref().map_err(Clone::clone).and_then(|_| {
-                                crate::appearance::theme_choice(&model["theme_choice"])?;
-                                if self.model["theme_choice"] != model["theme_choice"] {
-                                    let empty = json!({});
-                                    let choice = if model["theme_choice"].is_null() {
-                                        &empty
-                                    } else {
-                                        &model["theme_choice"]
-                                    };
-                                    self.checked_theme_choice(&crate::native_theme::choice(
-                                        choice,
-                                    )?)
+                            0
+                        };
+                        if let Some(revision) = done.model_revision {
+                            self.publication_result(done.generation, revision, Ok(()));
+                        } else {
+                            self.model_revision = None;
+                            self.model_refused = None;
+                        }
+                    } else {
+                        self.session_dirty |= self.model["theme_choice"] != model["theme_choice"];
+                        let projected = self.projection(&model, ctx);
+                        let source = model["presentation"]["scene"]
+                            .as_str()
+                            .or_else(|| model["native_root"]["scene"].as_str())
+                            .unwrap_or(&self.scene_source)
+                            .to_owned();
+                        let appearance = if self.framed
+                            && self.session_appearance.is_none()
+                            && (!self.loaded || self.model["appearance"] != model["appearance"])
+                        {
+                            crate::appearance::resolve(&model["appearance"]).map(Some)
+                        } else {
+                            Ok(None)
+                        };
+                        let mut refused_design = false;
+                        let result = appearance.as_ref().map_err(Clone::clone).and_then(|_| {
+                            crate::appearance::theme_choice(&model["theme_choice"])?;
+                            if self.model["theme_choice"] != model["theme_choice"] {
+                                let empty = json!({});
+                                let choice = if model["theme_choice"].is_null() {
+                                    &empty
+                                } else {
+                                    &model["theme_choice"]
+                                };
+                                self.checked_theme_choice(&crate::native_theme::choice(choice)?)
                                     .map_err(|error| {
                                         refused_design = matches!(
                                             error,
@@ -1402,133 +1416,132 @@ impl Host {
                                         );
                                         error.to_string()
                                     })?;
+                            }
+                            validate_overlays(&projected)?;
+                            if model["native_root"].is_object() {
+                                self.windows.validate(
+                                    &json!({"native_windows":[model["native_root"].clone()]}),
+                                )?;
+                            }
+                            self.windows.validate(&model)?;
+                            if self.loaded && self.active_scene == source {
+                                #[cfg(feature = "test-support")]
+                                let _apply_probe = self.discovery_probe.as_ref().map(|_| {
+                                    test_support::PhaseProbe::new(format!(
+                                        "scene.apply {}",
+                                        done.command
+                                    ))
+                                });
+                                #[cfg(feature = "test-support")]
+                                if self
+                                    .discovery_probe
+                                    .as_ref()
+                                    .is_some_and(|p| p.profile_scene)
+                                    && done.command == "viu.tick"
+                                {
+                                    eprintln!("WORKSHOP_DOCUMENT bytes={}", source.len());
+                                    crate::view::profile_apply(true);
                                 }
-                                validate_overlays(&projected)?;
-                                if model["native_root"].is_object() {
-                                    self.windows.validate(
-                                        &json!({"native_windows":[model["native_root"].clone()]}),
-                                    )?;
-                                }
-                                self.windows.validate(&model)?;
-                                if self.loaded && self.active_scene == source {
-                                    #[cfg(feature = "test-support")]
-                                    let _apply_probe = self.discovery_probe.as_ref().map(|_| {
-                                        test_support::PhaseProbe::new(format!(
-                                            "scene.apply {}",
-                                            done.command
-                                        ))
-                                    });
-                                    #[cfg(feature = "test-support")]
-                                    if self
-                                        .discovery_probe
-                                        .as_ref()
-                                        .is_some_and(|p| p.profile_scene)
-                                        && done.command == "viu.tick"
-                                    {
-                                        eprintln!("WORKSHOP_DOCUMENT bytes={}", source.len());
-                                        crate::view::profile_apply(true);
-                                    }
-                                    let result = self.view.apply_model(projected);
-                                    #[cfg(feature = "test-support")]
-                                    crate::view::profile_apply(false);
-                                    result
+                                let result = self.view.apply_model(projected);
+                                #[cfg(feature = "test-support")]
+                                crate::view::profile_apply(false);
+                                result
+                            } else {
+                                (if self.framed {
+                                    crate::gold_frame::mount(&source, projected)
                                 } else {
-                                    (if self.framed {
-                                        crate::gold_frame::mount(&source, projected)
-                                    } else {
-                                        SceneView::with_model(&source, projected)
-                                    })
-                                    .and_then(|mut view| {
-                                        view.bind_fonts(ctx)?;
-                                        self.view = view;
-                                        self.view.set_documents(self.documents.clone());
-                                        self.view.set_rasters(self.rasters.clone());
-                                        self.view.set_terminals(self.terminals.clone());
-                                        self.view.set_native_menus(self.native_drive);
-                                        self.loaded = true;
-                                        self.active_scene = source;
-                                        Ok(())
-                                    })
+                                    SceneView::with_model(&source, projected)
+                                })
+                                .and_then(|mut view| {
+                                    view.bind_fonts(ctx)?;
+                                    self.view = view;
+                                    self.view.set_documents(self.documents.clone());
+                                    self.view.set_rasters(self.rasters.clone());
+                                    self.view.set_terminals(self.terminals.clone());
+                                    self.view.set_native_menus(self.native_drive);
+                                    self.loaded = true;
+                                    self.active_scene = source;
+                                    Ok(())
+                                })
+                            }
+                        });
+                        match result {
+                            Ok(()) => {
+                                if self.model["theme_choice"] != model["theme_choice"] {
+                                    self.session_dirty = true;
                                 }
-                            });
-                            match result {
-                                Ok(()) => {
-                                    if self.model["theme_choice"] != model["theme_choice"] {
-                                        self.session_dirty = true;
-                                    }
-                                    if let Some(style) = appearance.expect("validated appearance") {
-                                        crate::appearance::install_style(
-                                            ctx,
-                                            &model["appearance"],
-                                            style,
-                                        );
-                                    }
-                                    self.ready = true;
-                                    self.windows.sync(
+                                if let Some(style) = appearance.expect("validated appearance") {
+                                    crate::appearance::install_style(
                                         ctx,
-                                        &self.app,
-                                        &model,
-                                        &self.documents,
-                                        self.native_drive,
+                                        &model["appearance"],
+                                        style,
                                     );
-                                    if let Some(root) =
-                                        model.get("native_root").filter(|v| v.is_object())
-                                    {
-                                        let key = root["key"].as_str().unwrap();
-                                        toolkit::drive::register_viewport(
-                                            ctx,
-                                            egui::ViewportId::ROOT,
-                                            key,
-                                            egui::ViewportId::ROOT,
-                                        );
-                                        let title = root["title"].as_str().unwrap();
-                                        if self.title != title {
-                                            self.title = title.into();
-                                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
-                                                title.into(),
-                                            ));
-                                            ctx.send_viewport_cmd(
-                                                egui::ViewportCommand::InnerSize(egui::vec2(
-                                                    root["size"][0].as_f64().unwrap() as f32,
-                                                    root["size"][1].as_f64().unwrap() as f32,
-                                                )),
-                                            );
-                                        }
-                                        self.model = self.projection(&model, ctx);
-                                    } else {
-                                        self.model = model;
-                                    }
-                                    self.model_bytes = if done.model_revision.is_some() {
-                                        crate::model_patch::model_bytes(&self.model)
-                                    } else {
-                                        0
-                                    };
-                                    if let Some(revision) = done.model_revision {
-                                        self.publication_result(done.generation, revision, Ok(()));
-                                    } else {
-                                        self.model_revision = None;
-                                        self.model_refused = None;
-                                    }
-                                    ctx.request_repaint();
-                                    if let Some(saved) = &mut self.saved {
-                                        if saved.announced {
-                                            saved.apply(&self.model);
-                                        }
-                                    }
                                 }
-                                Err(e) => {
-                                    if let Some(revision) = done.model_revision {
-                                        self.publication_result(
-                                            done.generation,
-                                            revision,
-                                            Err(e.clone()),
-                                        );
-                                        if refused_design {
-                                            self.error = e;
-                                        }
-                                    } else {
+                                self.ready = true;
+                                self.windows.sync(
+                                    ctx,
+                                    &self.app,
+                                    &model,
+                                    &self.documents,
+                                    self.native_drive,
+                                );
+                                if let Some(root) =
+                                    model.get("native_root").filter(|v| v.is_object())
+                                {
+                                    let key = root["key"].as_str().unwrap();
+                                    toolkit::drive::register_viewport(
+                                        ctx,
+                                        egui::ViewportId::ROOT,
+                                        key,
+                                        egui::ViewportId::ROOT,
+                                    );
+                                    let title = root["title"].as_str().unwrap();
+                                    if self.title != title {
+                                        self.title = title.into();
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                                            title.into(),
+                                        ));
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                                            egui::vec2(
+                                                root["size"][0].as_f64().unwrap() as f32,
+                                                root["size"][1].as_f64().unwrap() as f32,
+                                            ),
+                                        ));
+                                    }
+                                    self.model = self.projection(&model, ctx);
+                                } else {
+                                    self.model = model;
+                                }
+                                self.model_bytes = if done.model_revision.is_some() {
+                                    crate::model_patch::model_bytes(&self.model)
+                                } else {
+                                    0
+                                };
+                                if let Some(revision) = done.model_revision {
+                                    self.publication_result(done.generation, revision, Ok(()));
+                                } else {
+                                    self.model_revision = None;
+                                    self.model_refused = None;
+                                }
+                                ctx.request_repaint();
+                                if let Some(saved) = &mut self.saved
+                                    && saved.announced
+                                {
+                                    saved.apply(&self.model);
+                                }
+                            }
+                            Err(e) => {
+                                if let Some(revision) = done.model_revision {
+                                    self.publication_result(
+                                        done.generation,
+                                        revision,
+                                        Err(e.clone()),
+                                    );
+                                    if refused_design {
                                         self.error = e;
                                     }
+                                } else {
+                                    self.error = e;
                                 }
                             }
                         }
@@ -1559,11 +1572,11 @@ impl Host {
                 continue;
             }
             self.retained.remove(&done.sequence);
-            if !self.error.is_empty() {
-                if let Some(token) = self.deferred.remove(&done.sequence) {
-                    self.calls
-                        .finish(&token, 10, json!({"error":self.error}), false);
-                }
+            if !self.error.is_empty()
+                && let Some(token) = self.deferred.remove(&done.sequence)
+            {
+                self.calls
+                    .finish(&token, 10, json!({"error":self.error}), false);
             }
 
             if let Some(reply) = self.pending.remove(&done.sequence) {
@@ -1754,120 +1767,117 @@ impl Host {
                     }
                     Err(e) => self.error = e,
                 }
-            } else if self.loaded && self.view.model() != projected {
-                if let Err(e) = self.view.apply_model(projected.clone()) {
-                    self.error = e;
-                }
+            } else if self.loaded
+                && self.view.model() != projected
+                && let Err(e) = self.view.apply_model(projected.clone())
+            {
+                self.error = e;
             }
         }
-        if self.ready {
-            if let Some(session) = &mut self.session {
-                let refresh_key = self.model.get("theme_refresh_key");
-                let key_changed = refresh_key.is_some_and(|key| key != &self.session_key);
-                if let Some(snapshot) = session.poll().or_else(|| {
-                    (self.session_dirty || key_changed).then(|| session.snapshot.clone())
-                }) {
-                    let appearance = snapshot["appearance"].clone();
-                    let mut authored = snapshot.clone();
-                    if self.model["theme_values"].is_object() {
-                        authored["state"]["values"] = self.model["theme_values"].clone();
-                        authored["state"]["lost"] = Value::Bool(false);
-                    }
-                    let installed = if refresh_key.is_none() || key_changed {
-                        crate::appearance::checked_session_choice(
-                            ctx,
-                            &authored,
-                            &self.app,
-                            &self.file_theme,
-                            &self.last_ui,
-                            &self.model["theme_choice"],
-                        )
-                    } else {
-                        Ok(self.last_ui.clone())
-                    };
-                    match installed {
-                        Ok(common_ui) => {
-                            self.session_key = refresh_key.cloned().unwrap_or(Value::Null);
-                            use settings::view::View;
-                            if snapshot["state"]["lost"] != true {
-                                if let Ok(values) =
-                                    serde_json::from_value::<settings::registry::Values>(
-                                        snapshot["state"]["values"].clone(),
-                                    )
-                                {
-                                    let keymap =
-                                        settings::view::Keymaps::of(&values).app(&self.app);
-                                    let _ = self
-                                        .runtime
-                                        .notify("viu.keymap.changed".into(), json!(keymap));
-                                }
-                            }
-                            self.last_ui = common_ui;
-                            self.session_update =
-                                Some(crate::appearance::session_update(ctx, &snapshot));
-                            self.session_notice = Some(snapshot.clone());
-                            self.session_dirty = false;
-                            self.session_appearance = Some(appearance);
-                            let mut window = if snapshot["state"]["lost"] == true
-                                && self.retain_window_on_loss
-                            {
+        if self.ready
+            && let Some(session) = &mut self.session
+        {
+            let refresh_key = self.model.get("theme_refresh_key");
+            let key_changed = refresh_key.is_some_and(|key| key != &self.session_key);
+            let polled = session.poll();
+            let session_changed = polled.is_some();
+            if let Some(snapshot) = polled
+                .or_else(|| (self.session_dirty || key_changed).then(|| session.snapshot.clone()))
+            {
+                let appearance = snapshot["appearance"].clone();
+                let mut authored = snapshot.clone();
+                if self.model["theme_values"].is_object() {
+                    authored["state"]["values"] = self.model["theme_values"].clone();
+                    authored["state"]["lost"] = Value::Bool(false);
+                }
+                let installed = if refresh_key.is_none() || key_changed || session_changed {
+                    crate::appearance::checked_session_choice(
+                        ctx,
+                        &authored,
+                        &self.app,
+                        &self.file_theme,
+                        &self.last_ui,
+                        &self.model["theme_choice"],
+                    )
+                } else {
+                    Ok(self.last_ui.clone())
+                };
+                match installed {
+                    Ok(common_ui) => {
+                        self.session_key = refresh_key.cloned().unwrap_or(Value::Null);
+                        use settings::view::View;
+                        if snapshot["state"]["lost"] != true
+                            && let Ok(values) = serde_json::from_value::<settings::registry::Values>(
+                                snapshot["state"]["values"].clone(),
+                            )
+                        {
+                            let keymap = settings::view::Keymaps::of(&values).app(&self.app);
+                            let _ = self
+                                .runtime
+                                .notify("viu.keymap.changed".into(), json!(keymap));
+                        }
+                        self.last_ui = common_ui;
+                        self.session_update =
+                            Some(crate::appearance::session_update(ctx, &snapshot));
+                        self.session_notice = Some(snapshot.clone());
+                        self.session_dirty = false;
+                        self.session_appearance = Some(appearance);
+                        let mut window =
+                            if snapshot["state"]["lost"] == true && self.retain_window_on_loss {
                                 self.session_window
                                     .clone()
                                     .unwrap_or_else(|| self.model["window_settings"].clone())
                             } else {
                                 snapshot["state"]["values"].clone()
                             };
-                            for (axis, key) in [
-                                ("decorations", "window.decorations"),
-                                ("caption_side", "window.caption_side"),
-                            ] {
-                                if self.model["theme_choice"][axis].is_string() {
-                                    window[key] = self.model["theme_choice"][axis].clone();
-                                }
-                            }
-                            self.session_window = Some(window);
-                            if (refresh_key.is_none() || key_changed)
-                                && !self.model["theme_choice"].is_object()
-                                && self
-                                    .native_choice
-                                    .as_object()
-                                    .is_some_and(|c| !c.is_empty())
-                                && let Ok(choice) = crate::native_theme::choice(&self.native_choice)
-                            {
-                                if let Ok((base, _)) = crate::appearance::session_base(
-                                    &snapshot,
-                                    &self.app,
-                                    &self.file_theme,
-                                    &self.last_ui,
-                                ) {
-                                    if let Ok(theme) = base.with_choice(&choice) {
-                                        let _ = crate::appearance::install_theme(ctx, &theme);
-                                    }
-                                }
-                            }
-                            if refresh_key.is_none() || key_changed {
-                                // Followers need the effective theme even when
-                                // no local override is selected (for example,
-                                // to switch the light/dark toolbar glyph).
-                                let _ = self.runtime.notify(
-                                    "viu.theme.changed".into(),
-                                    crate::native_theme::describe(
-                                        &crate::appearance::session_theme(ctx),
-                                    ),
-                                );
+                        for (axis, key) in [
+                            ("decorations", "window.decorations"),
+                            ("caption_side", "window.caption_side"),
+                        ] {
+                            if self.model["theme_choice"][axis].is_string() {
+                                window[key] = self.model["theme_choice"][axis].clone();
                             }
                         }
-                        Err(error) => match &error {
-                            crate::native_theme::Failure::Design { digest, message } => {
-                                self.design_validation.refused(digest, message)
-                            }
-                            _ => self.error = error.to_string(),
-                        },
+                        self.session_window = Some(window);
+                        if (refresh_key.is_none() || key_changed)
+                            && !self.model["theme_choice"].is_object()
+                            && self
+                                .native_choice
+                                .as_object()
+                                .is_some_and(|c| !c.is_empty())
+                            && let Ok(choice) = crate::native_theme::choice(&self.native_choice)
+                            && let Ok((base, _)) = crate::appearance::session_base(
+                                &snapshot,
+                                &self.app,
+                                &self.file_theme,
+                                &self.last_ui,
+                            )
+                            && let Ok(theme) = base.with_choice(&choice)
+                        {
+                            let _ = crate::appearance::install_theme(ctx, &theme);
+                        }
+                        if refresh_key.is_none() || key_changed {
+                            // Followers need the effective theme even when
+                            // no local override is selected (for example,
+                            // to switch the light/dark toolbar glyph).
+                            let _ = self.runtime.notify(
+                                "viu.theme.changed".into(),
+                                crate::native_theme::describe(&crate::appearance::session_theme(
+                                    ctx,
+                                )),
+                            );
+                        }
                     }
+                    Err(error) => match &error {
+                        crate::native_theme::Failure::Design { digest, message } => {
+                            self.design_validation.refused(digest, message)
+                        }
+                        _ => self.error = error.to_string(),
+                    },
                 }
-                if let Some(at) = session.deadline() {
-                    ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
-                }
+            }
+            if let Some(at) = session.deadline() {
+                ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
             }
         }
         if let Some(snapshot) = &self.session_notice {
@@ -1925,13 +1935,13 @@ impl Host {
         } else if !self.input.now.is_empty() || !self.input.later.is_empty() {
             ctx.request_repaint();
         }
-        if let Some((_, result)) = self.capture.poll(ctx) {
-            if let Some(reply) = self.capture_reply.take() {
-                let _ = reply.send(match result {
-                    Ok(v) => (0, v),
-                    Err(e) => (10, json!({"error":e})),
-                });
-            }
+        if let Some((_, result)) = self.capture.poll(ctx)
+            && let Some(reply) = self.capture_reply.take()
+        {
+            let _ = reply.send(match result {
+                Ok(v) => (0, v),
+                Err(e) => (10, json!({"error":e})),
+            });
         }
         if let Some(tick) = self.tick {
             if self.ready && Instant::now() >= self.next_tick && self.inflight.is_empty() {
@@ -1943,6 +1953,14 @@ impl Host {
         }
     }
     fn frame(&mut self, ui: &mut egui::Ui) {
+        // An app-owned modal may claim keys before native widgets consume them.
+        // Keep normal editor/widget-first delivery when capture is disabled.
+        let captured = (self.model["keyboard_capture"] == true).then(|| {
+            let keyboard = self.model["keyboard_events"] == true;
+            let text = self.model["text_events"] == true;
+            let typing = self.view.text_input_active();
+            crate::input::capture_scene_events(ui.ctx(), keyboard, text, typing)
+        });
         let rect = ui.ctx().content_rect();
         let viewport = [rect.width(), rect.height(), ui.ctx().pixels_per_point()];
         if self.last_viewport != Some(viewport)
@@ -1957,6 +1975,21 @@ impl Host {
             self.last_viewport = Some(viewport);
         }
         if self.ready {
+            // Window choices overlay the session for framed apps regardless
+            // of whether they expose the native drive API.
+            if self.framed || self.native_drive {
+                if self.model["local_theme"].is_object() {
+                    if let Err(error) =
+                        crate::appearance::local_choice(ui.ctx(), &self.model["local_theme"])
+                    {
+                        self.error = error;
+                    }
+                } else if let Some(mode) = self.model["local_mode"].as_str()
+                    && let Err(error) = crate::appearance::local_mode(ui.ctx(), mode)
+                {
+                    self.error = error;
+                }
+            }
             if self.facilities.macros.is_none() {
                 self.macro_ui.open = self.model["macros_open"] == true;
                 let was_open = self.macro_ui.open;
@@ -1970,7 +2003,7 @@ impl Host {
                 ui.painter().rect_filled(
                     ui.max_rect(),
                     0.0,
-                    crate::appearance::colour(ui.ctx(), "dock").unwrap_or(ui.visuals().panel_fill),
+                    crate::appearance::root_surface(ui.ctx(), ui.visuals()),
                 );
                 let settings = self.window_settings(&self.model);
                 if let Some(title) = self.model["window_title"].as_str() {
@@ -2098,11 +2131,13 @@ impl Host {
                 }
             }
             self.view.geometry.extend(self.overlays.geometry.clone());
-            if self.model["keyboard_events"] == true || self.model["text_events"] == true {
-                let events = ui.input(|i| {
-                    crate::input::owner_events(
-                        &i.events,
-                        i.modifiers,
+            if crate::input::frame_app_focus(ui.ctx())
+                || self.model["keyboard_events"] == true
+                || self.model["text_events"] == true
+            {
+                let events = captured.unwrap_or_else(|| {
+                    crate::input::scene_events(
+                        ui.ctx(),
                         self.model["keyboard_events"] == true,
                         self.model["text_events"] == true,
                         self.view.text_input_active(),
@@ -2137,17 +2172,6 @@ impl Host {
                 ui.ctx().request_repaint();
             }
             if self.native_drive {
-                if self.model["local_theme"].is_object() {
-                    if let Err(error) =
-                        crate::appearance::local_choice(ui.ctx(), &self.model["local_theme"])
-                    {
-                        self.error = error;
-                    }
-                } else if let Some(mode) = self.model["local_mode"].as_str() {
-                    if let Err(error) = crate::appearance::local_mode(ui.ctx(), mode) {
-                        self.error = error;
-                    }
-                }
                 let reload = self.model["settings_reload"].as_u64().unwrap_or(0);
                 if reload != self.settings_reload {
                     self.settings_reload = reload;
@@ -2189,15 +2213,9 @@ impl Host {
                             binding["chord"].as_str(),
                             binding["id"].as_str(),
                             self.model["on_shortcut"].as_str(),
-                        ) {
-                            if crate::input::consume_chord(ui.ctx(), chord) {
-                                self.dispatch(
-                                    command.into(),
-                                    json!({"id":id}),
-                                    BTreeMap::new(),
-                                    None,
-                                );
-                            }
+                        ) && crate::input::consume_chord(ui.ctx(), chord)
+                        {
+                            self.dispatch(command.into(), json!({"id":id}), BTreeMap::new(), None);
                         }
                     }
                 }
@@ -2556,6 +2574,7 @@ fn create_with_theme(
     let mut design_validation = crate::design_validation::Validation::default();
     design_validation.observe(&file_theme);
     Host {
+        clear_context: None,
         initial_fullscreen: bundle.manifest.fullscreen,
         widget_command: format!("{}.widgets", bundle.manifest.app()),
         widget_requests: Vec::new(),
@@ -2714,11 +2733,11 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
         );
         return Ok(());
     }
-    if args.first().map(String::as_str) != Some("run") {
-        if let Err(error) = crate::debug::init("warn", &mut args) {
-            eprintln!("viu: {error}");
-            std::process::exit(2);
-        }
+    if args.first().map(String::as_str) != Some("run")
+        && let Err(error) = crate::debug::init("warn", &mut args)
+    {
+        eprintln!("viu: {error}");
+        std::process::exit(2);
     }
     if args.first().is_some_and(|arg| arg == "--macro") {
         let Some(path) = args.get(1) else {
@@ -3029,6 +3048,9 @@ pub fn run(mut args: Vec<String>) -> eframe::Result {
             }
             let wake = owner_wake(cc.egui_ctx.clone());
             let mut host = create(bundle, wake.clone());
+            host.clear_context = Some(cc.egui_ctx.clone());
+            crate::appearance::install_theme(&cc.egui_ctx, &host.file_theme)
+                .map_err(std::io::Error::other)?;
             host.bus.stats_surface(String::new(), cc.egui_ctx.clone());
             use raw_window_handle::HasDisplayHandle;
             // SAFETY: eframe keeps its display alive until after Host drops,
@@ -3251,21 +3273,43 @@ pub mod test_support {
                 "commands_us":p.by_command.iter().map(|(k,v)|(k.clone(),distribution(v))).collect::<BTreeMap<_,_>>()})
         }
         pub fn draw(&mut self) {
+            self.draw_input(Vec::new());
+        }
+        /// Feed the platform RawInput path, including all installed input hooks.
+        pub fn draw_input(&mut self, events: Vec<egui::Event>) {
+            let mut raw = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 760.),
+                )),
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.host, &self.ctx, &mut raw);
             self.ctx
-                .run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1100., 760.),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| self.host.frame(ui),
-                )
+                .run_ui(raw, |ui| self.host.frame(ui))
                 .drop_without_applying_deltas();
         }
         pub fn active_context(&self) -> Value {
             crate::native_theme::describe(&crate::appearance::session_theme(&self.ctx))
+        }
+        /// Install an accepted settingsd snapshot at the session boundary,
+        /// without a live settings service replacing the fixture during pump.
+        pub fn session_snapshot(&mut self, snapshot: Value) {
+            self.host.session = None;
+            self.host.last_ui = crate::appearance::install_session(
+                &self.ctx,
+                &snapshot,
+                &self.host.app,
+                &self.host.file_theme,
+                &self.host.last_ui,
+            )
+            .unwrap();
+            self.host.session_appearance = Some(snapshot["appearance"].clone());
+            self.owner_event("viu.session", snapshot);
+        }
+        pub fn dark_visuals(&self) -> bool {
+            self.ctx.global_style().visuals.dark_mode
         }
         pub fn design_info(&self) -> Value {
             self.host.design_info()
@@ -3553,39 +3597,39 @@ impl crate::layer::LayerProgram for LayerHost {
         host.output = Some(output);
         // Layer hosts use the same owner loop; eframe's Frame is not needed.
         host.pump(ui.ctx());
-        if host.model["layer"]["observe_input"] == true {
-            if let Some(pos) = ui.input(|i| {
+        if host.model["layer"]["observe_input"] == true
+            && let Some(pos) = ui.input(|i| {
                 i.pointer
                     .button_pressed(egui::PointerButton::Primary)
                     .then(|| i.pointer.interact_pos())
                     .flatten()
-            }) {
-                let _ = host.runtime.notify(
-                    "viu.layer.input".into(),
-                    json!({"output":host.output,"x":pos.x,"y":pos.y}),
-                );
-            }
+            })
+        {
+            let _ = host.runtime.notify(
+                "viu.layer.input".into(),
+                json!({"output":host.output,"x":pos.x,"y":pos.y}),
+            );
         }
-        if let Some(session) = &host.session {
-            if session.snapshot["state"].is_object() {
-                let stamp = json!([
-                    session.snapshot["state"]["incarnation"],
-                    session.snapshot["state"]["revision"],
-                    session.snapshot["state"]["lost"]
-                ]);
-                let key = egui::Id::unique("viu-layer-look-revision");
-                if ui.ctx().data(|d| d.get_temp::<Value>(key)).as_ref() != Some(&stamp) {
-                    if let Ok(common) = crate::appearance::install_session(
-                        ui.ctx(),
-                        &session.snapshot,
-                        &host.app,
-                        &host.file_theme,
-                        &host.last_ui,
-                    ) {
-                        host.last_ui = common;
-                        ui.ctx().data_mut(|d| d.insert_temp(key, stamp));
-                    }
-                }
+        if let Some(session) = &host.session
+            && session.snapshot["state"].is_object()
+        {
+            let stamp = json!([
+                session.snapshot["state"]["incarnation"],
+                session.snapshot["state"]["revision"],
+                session.snapshot["state"]["lost"]
+            ]);
+            let key = egui::Id::unique("viu-layer-look-revision");
+            if ui.ctx().data(|d| d.get_temp::<Value>(key)).as_ref() != Some(&stamp)
+                && let Ok(common) = crate::appearance::install_session(
+                    ui.ctx(),
+                    &session.snapshot,
+                    &host.app,
+                    &host.file_theme,
+                    &host.last_ui,
+                )
+            {
+                host.last_ui = common;
+                ui.ctx().data_mut(|d| d.insert_temp(key, stamp));
             }
         }
         host.frame(ui);
@@ -3663,6 +3707,44 @@ fn contexts_wake(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_input_hook_refreshes_scene_focus_before_the_next_batch() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
+        let bundle = super::Bundle::load(&root, &[]).unwrap();
+        let mut host = super::create(bundle, std::sync::Arc::new(|| {}));
+        let ctx = egui::Context::default();
+        for app in [true, false] {
+            let mode = if app { "app" } else { "host" };
+            host.view = crate::view::SceneView::new(&format!(
+                "---\nscene: 1\nname: focus\ncitizen: focus\nkey_focus: \"{mode}\"\n---\n```mix\n{{root:{{widget:\"text\",text:\"Focus\"}}}}\n```\n"
+            )).unwrap();
+            // Simulate a scene accepted after the previous pass. No view is
+            // drawn before this batch, and the cached policy is deliberately stale.
+            crate::input::key_focus(&ctx, !app);
+            let mut raw = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut host, &ctx, &mut raw);
+            ctx.run_ui(raw, |ui| {
+                assert_eq!(crate::input::frame_app_focus(ui.ctx()), app);
+                assert_eq!(ui.input(|i| i.key_pressed(egui::Key::Tab)), !app);
+                let events = crate::input::scene_events(ui.ctx(), false, false, false);
+                assert_eq!(events.len(), usize::from(app));
+                if app {
+                    assert_eq!(events[0].1["key"], "Tab");
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
     // Verified against egui 0.37.0 context.rs: request_repaint_of calls
     // ContextImpl::request_repaint under Context::write, which invokes the
     // repaint callback synchronously. The start/completion handshake below

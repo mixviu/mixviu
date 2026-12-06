@@ -21,6 +21,20 @@ worker; parser nesting tests require the workspace's patched mail-parser.
 
 ## JMAP front doors
 
+Email/set composition from bodyValues supports plain ASCII dot-atom
+`local@domain` addresses, including plus-addressing. Quoted local parts,
+domain literals such as `user@[192.0.2.1]`, and SMTPUTF8/EAI addresses are
+unsupported for composition. They return `invalidProperties`, the address
+property path, and the reason `unsupported address form`. SMTPUTF8 delivery
+is independent of this composition restriction.
+
+Composition limits are 64 octets for a local part, 255 for a domain and 200
+UTF-8 octets each for display names and subject. These bounds keep encoded
+physical header lines below 998 octets. Blob creation/import accepts only
+`blobId`, `mailboxIds`, `keywords` and `receivedAt`; extra properties are
+refused by name. Oversized reply-id headers project as null with a warning;
+bodies and attachments remain available.
+
 In the node's Mix config, `maild.jmap_origins` optionally lists HTTPS origins
 that may appear in session URLs:
 

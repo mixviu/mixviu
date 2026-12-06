@@ -4,47 +4,6 @@ use crate::widgets::Intent;
 use egui::{Id, Ui};
 use serde_json::{Value, json};
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn command_search_refuses_disabled_forged_and_closed_commands() {
-        let open = json!({"open":true,"items":[{"id":"copy","label":"Copy","enabled":true},{"id":"close","label":"Close","enabled":false}]});
-        assert!(validate("command-search", &open).is_ok());
-        assert!(
-            admit(
-                "command-search",
-                &open,
-                "command",
-                &json!({"command":"copy"})
-            )
-            .is_ok()
-        );
-        for command in ["close", "forged"] {
-            assert!(
-                admit(
-                    "command-search",
-                    &open,
-                    "command",
-                    &json!({"command":command})
-                )
-                .is_err()
-            );
-        }
-        let mut closed = open;
-        closed["open"] = json!(false);
-        assert!(
-            admit(
-                "command-search",
-                &closed,
-                "command",
-                &json!({"command":"copy"})
-            )
-            .is_err()
-        );
-    }
-}
-
 pub fn validate(kind: &str, v: &Value) -> Result<(), String> {
     let valid = match kind {
         "command-search" => {
@@ -661,5 +620,46 @@ pub fn draw(
             .response
     } else {
         toolkit::bars::options(ui, add).response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn command_search_refuses_disabled_forged_and_closed_commands() {
+        let open = json!({"open":true,"items":[{"id":"copy","label":"Copy","enabled":true},{"id":"close","label":"Close","enabled":false}]});
+        assert!(validate("command-search", &open).is_ok());
+        assert!(
+            admit(
+                "command-search",
+                &open,
+                "command",
+                &json!({"command":"copy"})
+            )
+            .is_ok()
+        );
+        for command in ["close", "forged"] {
+            assert!(
+                admit(
+                    "command-search",
+                    &open,
+                    "command",
+                    &json!({"command":command})
+                )
+                .is_err()
+            );
+        }
+        let mut closed = open;
+        closed["open"] = json!(false);
+        assert!(
+            admit(
+                "command-search",
+                &closed,
+                "command",
+                &json!({"command":"copy"})
+            )
+            .is_err()
+        );
     }
 }

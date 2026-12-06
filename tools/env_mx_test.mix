@@ -2,7 +2,7 @@
 -- Generator refusals and optional reader round-trip (pass a built mix on CBC).
 $generator = require("env_mx.mix")
 $sha = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
-$dir = realpath(".") .. "/target-env-mx-test-" .. to_string(pid())
+$dir = realpath(".") .. "/target/env-mx-test-" .. to_string(pid())
 mkdir($dir, {parents: true})
 
 -- Synthetic names are built here: they are schema fixtures, not environment reads.
@@ -51,7 +51,7 @@ try
     mkdir($dir .. "/bin", {parents: true})
     copy(args()[0], $dir .. "/bin/mix")
     chmod($dir .. "/bin/mix", 0o755)
-    for $value in ["\~", "\~/directory", "\${literal} 'quote' \"double\" \\slash\t\u{0000}é\u{feff}"]
+    for $value in ["\~", "\~/directory", "\${literal} 'quote' \"double\" \\slash\t\u{0000}é\u{feff}", "control\u{7f}\u{85}", "trailing\\"]
       write_file($dir .. "/registry.conf.mix", data_encode({vars: [{name: fixture_name("ROUNDTRIP"), scope: "runtime", default: $value}]}))
       $generator.write($dir .. "/env.mx", $dir .. "/registry.conf.mix", $sha)
       $r = run_argv([$dir .. "/bin/mix", "layout", "setting", fixture_name("ROUNDTRIP")], {clear_env: true})

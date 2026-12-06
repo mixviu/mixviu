@@ -295,8 +295,8 @@ impl Bundle {
         {
             return Err("invalid host size, service, commands or timer budget".into());
         }
-        if let Some(surface) = &manifest.bus_surface {
-            if !surface.is_object()
+        if let Some(surface) = &manifest.bus_surface
+            && (!surface.is_object()
                 || surface["commands"].as_array().is_none_or(|a| {
                     a.len() > 128
                         || a.iter().any(|c| {
@@ -306,10 +306,9 @@ impl Bundle {
                                 || !c["description"].is_string()
                                 || !c["read_only"].is_boolean()
                         })
-                })
-            {
-                return Err("invalid app Bus surface".into());
-            }
+                }))
+        {
+            return Err("invalid app Bus surface".into());
         }
         let relative = Path::new(&manifest.behaviour);
         if relative
