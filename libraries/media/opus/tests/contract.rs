@@ -11,8 +11,10 @@ fn low_pitch_prefilter_stays_in_bitstream_range() {
         for k in 0..100 {
             let pcm: Vec<f32> = (k * FRAME_SAMPLES..(k + 1) * FRAME_SAMPLES)
                 .flat_map(|n| {
-                    let s = (0.05 * std::f64::consts::FRAC_1_SQRT_2
-                        * (2.0 * (n % period) as f64 / period as f64 - 1.0)) as f32;
+                    let s = (0.05
+                        * std::f64::consts::FRAC_1_SQRT_2
+                        * (2.0 * (n % period) as f64 / period as f64 - 1.0))
+                        as f32;
                     [s, s]
                 })
                 .collect();
