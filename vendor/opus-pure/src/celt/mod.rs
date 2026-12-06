@@ -2358,6 +2358,7 @@ impl CeltEncoder {
                 let qg = (gain1 / 0.09375 - 1.0 + 0.5).floor() as i32;
                 let qg = qg.clamp(0, 7);
                 let pi = (pitch_index + 1) as u32;
+                assert!(pi < 1024, "pitch_index={pitch_index} pi={pi} gain={gain1}");
                 // octave = EC_ILOG(pi) - 5 (EC_ILOG = 32 - clz, the BIT COUNT of
                 // pi, not floor(log2)). The old `31 - clz` was one octave low for
                 // every pi >= 32, overflowing the 4+octave residual field -> the
@@ -2914,9 +2915,7 @@ impl CeltEncoder {
             }
         }
 
-        // RangeCoder::done fills the unused gap; padding raw bits here can
-        // move pending raw bits into the forward entropy stream.
-
+        rc.pad_to_bits(total_bits);
 
         if pf_on {
             self.prefilter_period = pitch_index;
