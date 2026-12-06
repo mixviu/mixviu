@@ -2066,6 +2066,38 @@ mod tests {
         terminal.physical_launch_input();
         assert!(!terminal.rebind_requested);
     }
+
+    #[test]
+    fn rebind_refuses_a_pane_id_that_ever_minted() {
+        let (mut terminal, supervisor) = unbound_shell();
+        supervisor.handle.mark_minted_for_test(1);
+        let pid = terminal.pid;
+        terminal.physical_launch_input();
+        assert_eq!(terminal.pid, pid);
+        assert!(!terminal.rebind_requested);
+    }
+
+    #[test]
+    fn rebind_refuses_foreground_child_even_with_zero_byte_counter() {
+        let (mut terminal, supervisor) = unbound_shell();
+        terminal.listener.bus_text("sleep 2\n").unwrap();
+        let start = Instant::now();
+        loop {
+            let writes = terminal.listener.writes.lock().unwrap();
+            let group = unsafe { libc::tcgetpgrp(writes.pty.as_ref().unwrap().as_raw_fd()) };
+            if group > 0 && group != terminal.pid { break; }
+            assert!(start.elapsed() < Duration::from_secs(1));
+            drop(writes);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Isolate the foreground guard from the independently tested counter.
+        terminal.stats.lock().unwrap().bytes_written = 0;
+        let pid = terminal.pid;
+        terminal.physical_launch_input();
+        assert_eq!(terminal.pid, pid);
+        assert!(!terminal.rebind_requested);
+        assert!(supervisor.handle.never_minted(1));
+    }
     use rio_vt::corcovado;
     use rio_vt::crosswords::{Mode, grid::Scroll};
     use std::os::{fd::AsRawFd, unix::net::UnixStream};

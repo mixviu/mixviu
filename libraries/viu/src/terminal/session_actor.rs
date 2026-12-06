@@ -266,6 +266,10 @@ impl NativeSession {
     pub(crate) fn never_minted(&self, id: u64) -> bool {
         !self.1.lock().unwrap().minted.contains(&id)
     }
+    #[cfg(test)]
+    pub(crate) fn mark_minted_for_test(&self, id: u64) {
+        self.1.lock().unwrap().minted.insert(id);
+    }
     pub(crate) fn rebind_status(&self, id: u64, status: &str) {
         self.1.lock().unwrap().status.insert(id, status.into());
     }

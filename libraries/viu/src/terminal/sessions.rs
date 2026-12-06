@@ -912,6 +912,59 @@ impl Sessions {
 mod tests {
     use super::*;
     #[test]
+    fn stalled_rebind_deadline_is_final_and_close_shutdown_join() {
+        for mode in ["deadline", "close", "shutdown"] {
+            let broker = test_broker::Broker::start();
+            let supervisor = super::super::session_actor::Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+            let mut sessions = Sessions::with_native(Arc::new(|| {}));
+            sessions.native.lock().unwrap().supervisor = Some(supervisor);
+            let offset = Arc::new(AtomicUsize::new(0));
+            let advance = offset.clone();
+            sessions.clock = Arc::new(move || std::time::Instant::now() + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64));
+            let created = sessions.call("create", "", json!({"pane_id":1})).unwrap();
+            assert_eq!(created["binding"], "graphics-only");
+            let handle = created["handle"].as_str().unwrap();
+            let pane = sessions.get(handle).unwrap();
+            let paused = broker.pause();
+            sessions.activity();
+            {
+                let mut terminal = pane.lock().unwrap();
+                terminal.physical_launch_input();
+                assert!(terminal.rebind_requested);
+                terminal.listener.key(super::super::Key::Char('x'), std::time::Instant::now()).unwrap();
+            }
+            let start = std::time::Instant::now();
+            loop {
+                let terminal = pane.lock().unwrap();
+                if terminal.rebind_attempted && !terminal.rebind_requested { break; }
+                assert!(start.elapsed() < std::time::Duration::from_secs(2));
+                drop(terminal);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if mode == "deadline" {
+                offset.store(3000, Ordering::Release);
+                loop {
+                    let mut terminal = pane.lock().unwrap();
+                    if !terminal.launching() {
+                        assert!(terminal.launch_notice.is_some());
+                        let pid = terminal.pid;
+                        terminal.physical_launch_input();
+                        assert!(!terminal.rebind_requested);
+                        assert_eq!(terminal.pid, pid);
+                        break;
+                    }
+                    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+                    drop(terminal);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            } else if mode == "close" {
+                sessions.call("close", handle, json!({})).unwrap();
+            }
+            drop(paused);
+            sessions.shutdown();
+        }
+    }
+    #[test]
     fn removed_cwd_reports_failed_launch_without_a_pending_pid() {
         let broker = test_broker::Broker::start();
         let paused = broker.pause();
