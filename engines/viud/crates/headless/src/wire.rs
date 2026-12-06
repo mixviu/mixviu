@@ -241,32 +241,7 @@ pub fn install(
             .x = 1920.0;
     }
     state.inner.comp.injection.backend = world::comp::injection::BackendInput::Headless;
-    // The loop pins the camera to identity before input or drawing. Put the
-    // agent at the logical output centre, as centre_pointer_once does for
-    // the human pointer. main's apply_pointer only seeds the human accumulator.
-    let centre = smithay::utils::Point::from((
-        f64::from(mode.size.w) / options.scale / 2.0,
-        f64::from(mode.size.h) / options.scale / 2.0,
-    ));
-    state.inner.comp.injection.agent_pointer = Some((centre.x, centre.y));
-    if let Some(pointer) = state
-        .state
-        .seat
-        .agent
-        .as_ref()
-        .and_then(|seat| seat.get_pointer())
-    {
-        pointer.motion(
-            &mut state.state,
-            None,
-            &smithay::input::pointer::MotionEvent {
-                location: centre,
-                serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                time: 0,
-            },
-        );
-        pointer.frame(&mut state.state);
-    }
+    // Both backends start with the agent pointer off, without surface focus.
     let formats = state
         .inner
         .kernel

@@ -28,6 +28,7 @@ pub mod blank;
 pub mod causes;
 pub mod clock;
 pub mod corners;
+pub mod expected;
 pub mod fullscreen;
 pub mod geometry;
 pub mod injection;
@@ -248,6 +249,8 @@ pub struct OutputGeneration {
 
 #[derive(Default)]
 pub struct CompState {
+    pub expected: expected::Pending,
+    expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.
     input_geometry_dirty: bool,
@@ -569,6 +572,7 @@ impl CompState {
     }
 
     fn forget(&mut self, id: SurfaceId) {
+        self.expected_workspaces.remove(&id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
         self.fullscreen.forget(id);
@@ -613,6 +617,11 @@ impl CompState {
             self.presentation.mapped(id);
         }
         let current = self.current_workspace();
+        let current = if mapped && !was_mapped {
+            self.expected_workspaces.remove(&id).unwrap_or(current)
+        } else {
+            current
+        };
         policy::workspaces::stamp_workspace_at_map(&mut self.registry, id, was_mapped, current);
         changed
     }

@@ -7,7 +7,7 @@
 -- one (Mix maps are values), so the Bus surface owns the only copy.
 --
 -- State: {schema: 1, seq, records: [record, ...]} oldest first.
--- Record: {id, summary, body, app, source, actions: [{id, label}], thread,
+-- Record: {id, summary, body, app, source, actions: [{id, label, confirm?}], thread,
 --   request_id, urgency, presented, created_at, created_t, deadline_t, outcome}
 -- Outcome: nil while open, else {kind, action, at}; kind is one of
 --   action (a button; action is its id), dismissed (the human closed it
@@ -57,7 +57,12 @@ fn _actions($args)
     if $a.label == "" or len($a.label) > 32 then _usage("action label must be 1 to 32 characters") end
     if $seen[$a.id] != nil then _usage("duplicate action id " .. $a.id) end
     $seen[$a.id] = true
-    push($out, {id: $a.id, label: $a.label})
+    $action = {id: $a.id, label: $a.label}
+    if has_key($a, "confirm") then
+      if type($a.confirm) != "bool" then _usage("action confirm must be a bool") end
+      $action.confirm = $a.confirm
+    end
+    push($out, $action)
   end
   return $out
 end
@@ -204,10 +209,59 @@ fn present($state, $args)
   return {state: $state, record: $found}
 end
 
+-- notify.forget {ids?}: drop settled records only; unknown/open ids are skipped.
+-- Returns {state, forgotten}; omitted ids means all settled records.
+fn forget($state, $args)
+  $ids = $args.ids
+  if $ids != nil then
+    if type($ids) != "list" then _usage("ids must be a list of whole numbers") end
+    for $id in $ids
+      if type($id) != "number" or floor($id) != $id then _usage("ids must be a list of whole numbers") end
+    end
+  end
+  $kept = []
+  $forgotten = []
+  for $r in $state.records
+    if not is_open($r) and ($ids == nil or contains($ids, $r.id)) then
+      push($forgotten, $r.id)
+    else
+      push($kept, $r)
+    end
+  end
+  $state.records = $kept
+  return {state: $state, forgotten: $forgotten}
+end
+
 -- notify.list: open records (or every record with all: true), oldest first.
+-- settled_limit?: 0..200; with all:true, keep only the newest N settled
+-- records, while returning every open record. Default is all retained history.
 fn list($state, $args)
   $all = type($args) == "map" and $args.all == true
   $rows = if $all then $state.records else filter($state.records, fn($r) = is_open($r)) end
+  $limit = $args.settled_limit
+  if $limit != nil then
+    if type($limit) != "number" or floor($limit) != $limit or $limit < 0 or $limit > $RECORDS_MAX then
+      _usage("settled_limit must be a whole number from 0 to 200")
+    end
+    -- Group by settlement time, preserving creation order for timestamp ties.
+    $times = {}
+    $open = []
+    for $r in $rows
+      if is_open($r) then
+        push($open, $r)
+      else
+        $at = $r.outcome.at ?? $r.created_at ?? ""
+        $bucket = $times[$at] ?? []
+        push($bucket, $r)
+        $times[$at] = $bucket
+      end
+    end
+    $history = []
+    for $at in sort(keys($times))
+      $history = concat($history, $times[$at])
+    end
+    $rows = concat($open, slice($history, max(0, len($history) - $limit)))
+  end
   return map($rows, fn($r) = view($r))
 end
 
@@ -235,6 +289,9 @@ fn restore($text)
       raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed outcome")
     end
     for each $a in $r.actions
+      if has_key($a, "confirm") and type($a.confirm) != "bool" then
+        raise("STATE_INVALID", "record has a malformed action confirm")
+      end
       if type($a) != "map" or type($a.id) != "string" or type($a.label) != "string" then
         raise("STATE_INVALID", "record " .. to_string($r.id) .. " has a malformed action")
       end

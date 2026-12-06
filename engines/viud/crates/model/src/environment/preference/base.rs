@@ -488,7 +488,7 @@ impl LayoutSwitch {
             LayoutSwitch::None => "None",
             LayoutSwitch::AltShift => "Alt + Shift",
             LayoutSwitch::CtrlShift => "Ctrl + Shift",
-            LayoutSwitch::AltSpace => "Alt + Space",
+            LayoutSwitch::AltSpace => "Alt + Space (takes Alt+Space from the window menu)",
             LayoutSwitch::CtrlSpace => "Ctrl + Space",
             LayoutSwitch::SuperSpace => "Super + Space",
             LayoutSwitch::CapsToggle => "Caps Lock",

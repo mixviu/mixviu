@@ -109,6 +109,7 @@ impl WindowFrame {
         target: &wgpu::TextureView,
         size: [u32; 2],
         request: (f32, f32, [f32; 4]),
+        self_mask: bool,
     ) {
         let [w, h] = size;
         if w == 0 || h == 0 {
@@ -154,7 +155,7 @@ impl WindowFrame {
                 }
             }
         }
-        if radius > 0.0 {
+        if self_mask && radius > 0.0 {
             pass.set_pipeline(&self.mask);
             let c = (radius.ceil() as u32).max(1).min(w).min(h);
             // Only the four corner squares touch destination pixels. The
