@@ -92,10 +92,6 @@ pub(super) fn disarm_select(_loop: &mut Loop) {
 }
 
 pub fn tip<I: InputBackend>(event: &I::TabletToolTipEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(
-        &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke,
-    );
     let tool = event.tool();
     let time = event.time_msec();
     let (screen, world) = coords::world::<I, _>(event, _loop);

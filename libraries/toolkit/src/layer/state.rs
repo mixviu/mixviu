@@ -60,7 +60,6 @@ type Repaint = (u64, Duration);
 const REPEAT: (Duration, Duration) = (Duration::from_millis(600), Duration::from_millis(40));
 
 struct Surface {
-    keyboard_request: Option<bool>,
     input_passthrough: bool,
     input_regions: Option<Vec<(i32, i32, i32, i32)>>,
     margin: (i32, i32, i32, i32),
@@ -261,12 +260,6 @@ impl<P: LayerProgram + 'static> State<P> {
                 scale: surface.scale,
             };
             let desired = self.program.presentation(&surface.ctx, &info);
-            if desired.keyboard_request != surface.keyboard_request {
-                if let Some(acquire) = desired.keyboard_request {
-                    self.program.keyboard_request(&info, acquire);
-                }
-                surface.keyboard_request = desired.keyboard_request;
-            }
             let input_changed = desired.input_passthrough != surface.input_passthrough
                 || desired.input_regions != surface.input_regions;
             if input_changed {
@@ -409,7 +402,6 @@ impl<P: LayerProgram + 'static> State<P> {
         self.surfaces.push(Surface {
             input_passthrough: false,
             input_regions: None,
-            keyboard_request: None,
             margin: (0, 0, 0, 0),
             visible: true,
             has_buffer: false,

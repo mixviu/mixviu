@@ -77,14 +77,6 @@ pub fn input_received<I: InputBackend>(
 
     pointer.axis(&mut _loop.state, frame);
     pointer.frame(&mut _loop.state);
-    if let Some(surface) = pointer.current_focus() {
-        let serial = world::comp::panels::input::serial();
-        if world::comp::panels::input::kind() == Some(world::comp::panels::input::Kind::Operator) {
-            world::comp::panels::note_input(&mut _loop.inner.comp, &surface, serial);
-        } else {
-            world::comp::panels::note_delivery(&mut _loop.inner.comp, &surface, serial);
-        }
-    }
 
     if let Some(registry) = _loop.inner.surface_mut().registry.as_mut() {
         // ── UI axis ─────────────────────────────────────────────────

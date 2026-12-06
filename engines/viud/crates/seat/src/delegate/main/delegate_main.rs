@@ -6,7 +6,6 @@ use world::state::Loop;
 
 /// Delegation of input events from the compositor seat loop
 pub fn process_input_event<I: InputBackend>(_loop: &mut Loop, event: &InputEvent<I>) {
-    let _input = world::comp::panels::input::Scope::device(&mut _loop.inner.comp, event);
     // Track the active input modality. Touch emulation drives the pointer handlers
     // directly and never routes back through here, so these are genuine device events.
     // Mirrored into world storage because the camera / canvas systems read storage,

@@ -228,9 +228,7 @@ impl<H: Clone + Eq + Hash> Registry<H> {
     /// generation never repeats across surfaces either).
     fn next_role_generation(&mut self) -> u64 {
         let generation = self.next_role_generation;
-        self.next_role_generation = generation
-            .checked_add(1)
-            .expect("surface role generation space exhausted");
+        self.next_role_generation = generation.saturating_add(1);
         generation
     }
 
@@ -280,10 +278,7 @@ impl<H: Clone + Eq + Hash> Registry<H> {
             return Ok((id, generation));
         }
         let id = SurfaceId(self.next_surface_id);
-        self.next_surface_id = self
-            .next_surface_id
-            .checked_add(1)
-            .expect("surface identity space exhausted");
+        self.next_surface_id = self.next_surface_id.saturating_add(1);
         self.by_handle.insert(handle.clone(), id);
         self.records.insert(
             id,
@@ -314,10 +309,7 @@ impl<H: Clone + Eq + Hash> Registry<H> {
     /// handle is ever given it.
     pub fn reserve_id(&mut self) -> SurfaceId {
         let id = SurfaceId(self.next_surface_id);
-        self.next_surface_id = self
-            .next_surface_id
-            .checked_add(1)
-            .expect("surface identity space exhausted");
+        self.next_surface_id = self.next_surface_id.saturating_add(1);
         id
     }
 

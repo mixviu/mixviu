@@ -2,7 +2,7 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 use crate::pointer::input::native_motion::dispatch;
 use smithay::backend::input::{Event, InputBackend};
-use smithay::utils::{Logical, Point};
+use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use world::state::Loop;
 
 pub fn input_received_normalized<I: InputBackend>(
@@ -13,13 +13,13 @@ pub fn input_received_normalized<I: InputBackend>(
     delta: (Point<f64, Logical>, Point<f64, Logical>),
     was_constrain_locked: bool,
 ) {
-    let serial = world::comp::panels::input::serial();
+    let serial = SERIAL_COUNTER.next_serial();
     let pointer = _loop.state.seat.seat.get_pointer().unwrap();
 
     dispatch::dispatch(
         _loop,
         event.time_msec(),
-        Some(serial),
+        serial,
         pointer,
         position_normalized,
         Some(delta),

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Complete dispatcher tablet revocations through normal seat emulation.
 pub fn flush(lp: &mut world::state::Loop, time: u32) {
-    let _cleanup = world::comp::panels::input::Scope::repair();
     for button in lp.state.tablet.take_revoked_buttons() {
         if button == 0x110 {
             crate::pointer::input::touch::emulate::release(lp, time);
