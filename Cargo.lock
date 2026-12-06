@@ -1608,6 +1608,7 @@ dependencies = [
  "comp-model",
  "crossbeam-channel",
  "decor",
+ "futures-util",
  "libc",
  "logging",
  "serde_json",
@@ -1615,6 +1616,7 @@ dependencies = [
  "surfaces",
  "test-broker",
  "tokio",
+ "tokio-tungstenite 0.26.2",
  "tracing",
 ]
 
