@@ -149,6 +149,42 @@
     }
 
     #[test]
+    fn pending_floor_keygen_failure_retains_slot_and_retries_before_deadline() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            expire(&mut actor, 1, now + GRANT_LIFETIME).await;
+            let handle = test_handle(&actor);
+            handle.reserve(1, now);
+            let old = actor.children[&1].pane.clone();
+            let floor = actor.children[&1].retry.mint_after;
+            let generation = old.generation.load(Ordering::Acquire);
+            actor.faults.keygen = true;
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            assert!(Arc::ptr_eq(&actor.children[&1].pane, &old));
+            assert!(old.live.load(Ordering::Acquire), "keygen must precede close_child");
+            assert_eq!(old.generation.load(Ordering::Acquire), generation);
+            assert_eq!(actor.children[&1].retry.mint_after, floor);
+            assert!(!actor.children[&1].on_demand);
+            assert_eq!(actor.grant_creates, 1);
+            assert!(actor.shared.lock().unwrap().unavailable[&1].contains("injected keygen"));
+            assert_eq!(actor.provisioned, Some(1));
+            // The request/renew paths re-enter provision regardless of this latch.
+            let retry = now + Duration::from_millis(100);
+            actor.provision_at(retry, clock_ms().unwrap()).await;
+            assert!(handle.poll_launch(1, retry).unwrap().is_ok());
+            let launch = handle.prepare(1).unwrap();
+            assert_ne!(descriptor(&launch.1).grant.public_key, old.public_key);
+            assert_eq!(actor.grant_creates, 2);
+            assert!(now.elapsed() < Duration::from_secs(3));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn pending_floor_failed_on_demand_retains_key_and_floor() {
         let broker = Broker::start();
         runtime().block_on(async {
@@ -233,6 +269,40 @@
             assert!(handle.1.lock().unwrap().ready.is_none());
             assert!(!actor.children.contains_key(&1));
             assert_eq!(actor.grant_creates, 2);
+            assert_eq!(actor.faults.withdraws, vec![1]);
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn pending_deadline_during_direct_grant_without_poll_withdraws() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let now = Instant::now();
+            let handle = test_handle(&actor);
+            handle.reserve(1, now);
+            actor.faults.fetch = true;
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            actor.faults.grant_ack_gate = Some((arrived.clone(), release.clone()));
+            {
+                let granting = actor.grant(1);
+                tokio::pin!(granting);
+                tokio::select! {
+                    _ = &mut granting => panic!("grant must await ACK"),
+                    _ = arrived.notified() => {},
+                }
+                handle.1.lock().unwrap().waiting.front_mut().unwrap().1 = Instant::now();
+                release.notify_one();
+                assert!(matches!(granting.await, Err(SessionFailure::ScopeMismatch)));
+            }
+            assert!(handle.1.lock().unwrap().ready.is_none());
+            assert!(!actor.children.contains_key(&1));
+            assert_eq!(actor.grant_creates, 1);
+            assert_eq!(actor.faults.withdraws, vec![1]);
             actor.shutdown().await;
         });
     }
