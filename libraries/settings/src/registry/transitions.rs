@@ -67,6 +67,43 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 4,
+            defaults: [
+                ("shell.panels.left.enabled", serde_json::json!(false)),
+                ("shell.panels.left.edge", serde_json::json!("left")),
+                ("shell.panels.left.mode", serde_json::json!("dock")),
+                ("shell.panels.left.autohide", serde_json::json!(false)),
+                ("shell.panels.left.output", serde_json::json!("all")),
+                ("shell.panels.left.gap", serde_json::json!(false)),
+                ("shell.panels.left.extend", serde_json::json!(true)),
+                ("shell.panels.left.appearance", serde_json::json!("match")),
+                ("shell.panels.left.opacity", serde_json::json!(1.0)),
+                ("shell.panels.left.pages", serde_json::json!([])),
+                ("shell.panels.left.width_pct", serde_json::json!(23)),
+                ("shell.panels.right.enabled", serde_json::json!(false)),
+                ("shell.panels.right.edge", serde_json::json!("right")),
+                ("shell.panels.right.mode", serde_json::json!("dock")),
+                ("shell.panels.right.autohide", serde_json::json!(false)),
+                ("shell.panels.right.output", serde_json::json!("all")),
+                ("shell.panels.right.gap", serde_json::json!(false)),
+                ("shell.panels.right.extend", serde_json::json!(true)),
+                ("shell.panels.right.appearance", serde_json::json!("match")),
+                ("shell.panels.right.opacity", serde_json::json!(1.0)),
+                ("shell.panels.right.pages", serde_json::json!([])),
+                ("shell.panels.right.width_pct", serde_json::json!(23)),
+            ]
+            .into_iter()
+            .map(|(key, new)| DefaultChange {
+                key,
+                old: Value::Null,
+                new,
+                policy: Policy::Adopt,
+            })
+            .collect(),
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.

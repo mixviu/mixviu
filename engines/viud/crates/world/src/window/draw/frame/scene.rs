@@ -271,6 +271,29 @@ where
     }))
 }
 
+/// Shared clip decision for undecorated/CSD content; SSD supplies its outer
+/// frame through the same `decor::clip::Clipped` element below.
+fn content_clip(
+    rect: Rectangle<i32, Physical>,
+    radius: f32,
+    enabled: bool,
+    constrained: bool,
+) -> Option<decor::clip::Clip> {
+    decor::window::content_rounds(radius, enabled, constrained)
+        .then_some(decor::clip::Clip { rect, radius })
+}
+
+#[test]
+fn floating_csd_content_rounds_but_constrained_and_square_do_not() {
+    let rect = Rectangle::new((20, 30).into(), (640, 480).into());
+    let clip = content_clip(rect, 16.0, true, false).unwrap();
+    assert_eq!(clip.rect, rect);
+    assert_eq!(clip.radius, 16.0);
+    assert!(content_clip(rect, 16.0, true, true).is_none());
+    assert!(content_clip(rect, 0.0, true, false).is_none());
+    assert!(content_clip(rect, 16.0, false, false).is_none());
+}
+
 pub fn scene<R>(
     state: &mut Loop,
     renderer: &mut R,
@@ -737,10 +760,24 @@ where
         opacity,
         Kind::Unspecified,
     );
-    // With server-side chrome the content (toplevel and subsurfaces, not popups)
-    // is cut to the frame's rounded rectangle as it draws (decor `clip`):
-    // no extra pass, no extra frame. Without a texture program it draws square.
-    let clip = chrome.clip;
+    // The existing texture clip also covers CSD clients (including foreign
+    // clients). Use the full projected slot, before the pane crop, so crossing
+    // a pane boundary cannot create a new rounded corner inside the window.
+    let clip = chrome.clip.or_else(|| {
+        let theme = decor::window::installed()?;
+        content_clip(
+            project_rect(
+                ctx,
+                elem_loc.x as f64,
+                elem_loc.y as f64,
+                slot_size.w as f64,
+                slot_size.h as f64,
+            ),
+            theme.deco.metrics.corner_radius * zoom as f32 * ctx.scale as f32,
+            theme.clip_floating,
+            decor::window::constrained(window) || window.is_fullscreen(),
+        )
+    });
     let clip_program = clip.and_then(|_| decor::clip::program(renderer));
     for inner in native {
         if let Some(e) = fit_wrap(
@@ -834,6 +871,10 @@ where
     // bars are still painted, they simply stop culling.
     let mut opaque = if bundle_owned { Vec::new() } else { bars };
     if !bundle_owned
+        // The shader removes corner pixels even from an opaque client.
+        // Let the element's rounded opaque regions handle these windows;
+        // depositing the square slot here can cull content behind a corner.
+        && clip.is_none()
         && surface_opaque(&root_surface)
         && let Some(opaque_content) = content.intersection(crop_slot)
     {
@@ -850,21 +891,70 @@ pub fn capture_window(
     id: u64,
     generation: u64,
 ) -> Result<Window, surfaces::WindowTargetError> {
-    use dispatcher::wire::trait_::surface_event::SurfaceHandle;
     use dispatcher::wire::trait_::wire_trait::WireTrait;
     let record = state
         .inner
         .comp
         .registry
         .resolve_window_target(id, Some(generation))?;
-    state
+    crate::comp::window_for_handle(
+        &state.inner.comp,
+        state.inner.all_world_spaces(),
+        record.handle(),
+    )
+    .ok_or(surfaces::WindowTargetError::NotMapped)
+}
+
+/// Require a current, non-empty window permitted by visual policy, in any space.
+pub fn thumbnail_window(
+    state: &Loop,
+    target: comp_model::capture::CaptureWindow,
+) -> Result<Window, comp_model::reply::ControlReply> {
+    let window = capture_window(state, target.id, target.generation).map_err(|error| {
+        comp_model::reply::ControlReply::WindowTarget {
+            id: target.id,
+            error,
+        }
+    })?;
+    thumbnail_size(window.geometry().size)?;
+    if let Some(size) = slot_size_of(&window) {
+        thumbnail_size(size)?;
+    }
+    // DrawWindow::visible also includes minimisation and workspace membership.
+    // A preview retains the explicit visual-policy gate, independent of those.
+    if !state
         .inner
-        .all_world_spaces()
-        .iter()
-        .flat_map(|space| space.state.elements())
-        .find(|window| SurfaceHandle::of_window(window).as_ref() == Some(record.handle()))
-        .cloned()
-        .ok_or(surfaces::WindowTargetError::NotMapped)
+        .comp
+        .visually_visible(surfaces::SurfaceId(target.id))
+    {
+        return Err(comp_model::reply::ControlReply::refused(
+            "not_visible",
+            serde_json::json!({"window":{"id":target.id,"generation":target.generation}}),
+        ));
+    }
+    crate::window::draw::thumbnail::captured(&window);
+    Ok(window)
+}
+
+fn thumbnail_size(size: Size<i32, Logical>) -> Result<(), comp_model::reply::ControlReply> {
+    if size.w <= 0 || size.h <= 0 {
+        return Err(comp_model::reply::ControlReply::refused(
+            "capture_failed",
+            serde_json::json!({"message":"zero-sized thumbnail source"}),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn thumbnail_admission_refuses_empty_dimensions() {
+    // wl_shm rejects zero-sized buffers, so test the admission guard directly.
+    for size in [(0, 0), (0, 5), (5, 0)] {
+        let reply = thumbnail_size(size.into()).unwrap_err().wire_json();
+        assert_eq!(reply["error"], "capture_failed");
+        assert_eq!(reply["message"], "zero-sized thumbnail source");
+    }
+    assert!(thumbnail_size((1, 1).into()).is_ok());
 }
 
 /// A single window at output scale, independent of its viewport and occlusion.

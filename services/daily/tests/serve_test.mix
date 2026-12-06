@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Run from the checkout root: mix services/daily/tests/serve_test.mix
@@ -7,10 +8,8 @@
 -- names a fresh noded (default <prefix>/bin/noded).
 $pb = require("../../../tests/lib/private_bus.mix")
 $here = dirname(realpath($0))
-$mix = env("MIX_TEST_MIX_EXE", "")
-if $mix == "" then $mix = mix_path("prefix") .. "/bin/mix" end
-$noded = env("MIX_TEST_NODED_EXE", "")
-if $noded == "" then $noded = mix_path("prefix") .. "/bin/noded" end
+$mix = $test_bins.binary("mix")
+$noded = $test_bins.binary("noded")
 $script = realpath($here .. "/../scripts/daily.mix")
 $cli = realpath($here .. "/../scripts/daily-cli.mix")
 $media = realpath($here .. "/../../../media")

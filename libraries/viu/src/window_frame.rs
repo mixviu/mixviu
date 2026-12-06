@@ -173,11 +173,12 @@ pub fn client_of(ctx: &egui::Context) -> bool {
         .unwrap_or(true)
 }
 pub fn request_menu(ctx: &egui::Context, position: Option<egui::Pos2>) {
-    if client_of(ctx) && design::decorations::is_wayland() {
-        if let Some(position) = position {
-            let vp = ctx.viewport_id();
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
-        }
+    if client_of(ctx)
+        && design::decorations::is_wayland()
+        && let Some(position) = position
+    {
+        let vp = ctx.viewport_id();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
     }
 }
 
@@ -517,11 +518,11 @@ impl WindowFrame {
     /// for the shared layout solver while keeping native controls on top.
     pub fn finish_captions(&mut self, ui: &mut Ui, reserved: Option<Rect>) {
         if let Some(mut area) = self.geometry.get("window.captions").copied() {
-            if self.caption_alignment == design::title_band::Alignment::Center {
-                if let Some(rect) = reserved {
-                    area.min.x = rect.min.x;
-                    area.max.x = rect.max.x;
-                }
+            if self.caption_alignment == design::title_band::Alignment::Center
+                && let Some(rect) = reserved
+            {
+                area.min.x = rect.min.x;
+                area.max.x = rect.max.x;
             }
             self.geometry.insert("window.captions".into(), area);
             let (close, geometry) = caption_controls(
@@ -680,7 +681,10 @@ pub fn caption_controls(
             rect.center(),
             vec2(metrics.caption_glyph, metrics.caption_glyph),
         );
-        let line = egui::Stroke::new(chrome.style.hairline_width as f32, glyph);
+        let line = egui::Stroke::new(
+            toolkit::icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32),
+            glyph,
+        );
         match name {
             "minimize" => {
                 painter.line_segment([b.left_center(), b.right_center()], line);
@@ -747,4 +751,82 @@ pub fn apply_control(ctx: &egui::Context, action: &str) -> Result<bool, String> 
         _ => return Err("unknown native window control".into()),
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod caption_stroke_tests {
+    #[test]
+    fn settings_repaint_caption_pixels_in_every_style() {
+        use egui_kittest::Harness;
+        for style in std::iter::once(None)
+            .chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned())))
+        {
+            for maximized in [false, true] {
+                let appearance = settings::model::Appearance {
+                    scheme: "breeze".into(),
+                    style: style.clone(),
+                    ..Default::default()
+                };
+                let initial = toolkit::session_look::theme(&appearance).unwrap();
+                let mut h = Harness::builder()
+                    .with_context_setup(move |ctx| toolkit::install(ctx, &initial))
+                    .with_size(egui::vec2(180.0, 40.0))
+                    .with_pixels_per_point(2.5)
+                    .wgpu()
+                    .build_ui_state(
+                        move |ui, appearance| {
+                            let theme = toolkit::session_look::theme(appearance).unwrap();
+                            if toolkit::icons::stroke_of(ui.ctx())
+                                != toolkit::icons::stroke_width(&theme)
+                            {
+                                toolkit::install(ui.ctx(), &theme);
+                            }
+                            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                            if appearance.icon_stroke.is_none() {
+                                assert_eq!(
+                                    toolkit::icons::caption_stroke(
+                                        ui.ctx(),
+                                        chrome.style.hairline_width as f32
+                                    ),
+                                    chrome.style.hairline_width as f32
+                                );
+                            }
+                            super::caption_controls(
+                                ui,
+                                egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(180.0, 40.0),
+                                ),
+                                false,
+                                "test",
+                            );
+                        },
+                        appearance,
+                    );
+                h.input_mut()
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .maximized = Some(maximized);
+                h.run();
+                let baseline = h.render().unwrap();
+                h.state_mut().icon_stroke = Some(1.5);
+                h.run();
+                assert_eq!(baseline, h.render().unwrap(), "{style:?}");
+                h.state_mut().icon_stroke = Some(2.5);
+                h.run();
+                let heavy = h.render().unwrap();
+                for i in 0..3 {
+                    assert_ne!(
+                        image::imageops::crop_imm(&baseline, i * 150, 0, 150, 100).to_image(),
+                        image::imageops::crop_imm(&heavy, i * 150, 0, 150, 100).to_image(),
+                        "{style:?} caption {i}"
+                    );
+                }
+                h.state_mut().icon_stroke = None;
+                h.run();
+                assert_eq!(baseline, h.render().unwrap());
+            }
+        }
+    }
 }

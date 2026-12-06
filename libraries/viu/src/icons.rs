@@ -10,7 +10,12 @@ pub fn install(ctx: &egui::Context) {
 }
 
 pub fn source(icon: Icon) -> String {
-    icon.svg().replace("currentColor", "#ffffff")
+    icons::render(icon, 2.0, icons::Paint::Mask)
+}
+
+/// White-mask Lucide source at the session's resolved stroke width.
+pub fn source_at(icon: Icon, stroke: f32) -> String {
+    icons::render(icon, stroke, icons::Paint::Mask)
 }
 
 /// Cache key depends only on asset identity. Size/DPI are handled by the SVG
@@ -25,6 +30,10 @@ pub fn image(icon: Icon, size: f32, colour: Color32) -> Image<'static> {
 }
 
 pub fn install_style(ctx: &egui::Context, stroke: f32, mask: [u8; 4]) {
+    let old = ctx.data(|d| d.get_temp::<(f32, [u8; 4])>(egui::Id::unique("viu-icon-style")));
+    if old != Some((stroke, mask)) {
+        toolkit::icons::forget_uris(ctx, "viu.icon-uris");
+    }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("viu-icon-style"), (stroke, mask)));
 }
 /// Theme-aware native icon adapter. Contexts without an installed design keep
@@ -39,19 +48,16 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         "{:02x}{:02x}{:02x}{:02x}",
         mask[0], mask[1], mask[2], mask[3]
     );
-    let bytes = icon
-        .svg()
-        .replace("currentColor", &format!("#{mask_key}"))
-        .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""));
+    let bytes = icons::render(icon, stroke, icons::Paint::Mask);
+    let [r, g, b, a] = icons::tint(colour.to_array(), mask);
+    let uri = format!("bytes://viu-lucide/{}@{stroke}@{mask_key}.svg", icon.name());
+    toolkit::icons::track_uri(ctx, "viu.icon-uris", &uri);
     Image::new(ImageSource::Bytes {
-        uri: Cow::Owned(format!(
-            "bytes://viu-lucide/{}@{stroke}@{mask_key}.svg",
-            icon.name()
-        )),
+        uri: Cow::Owned(uri),
         bytes: bytes.into_bytes().into(),
     })
     .fit_to_exact_size(Vec2::splat(size.clamp(8.0, 64.0)))
-    .tint(colour)
+    .tint(Color32::from_rgba_premultiplied(r, g, b, a))
 }
 
 pub fn button(
@@ -80,6 +86,39 @@ pub fn button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn golden_consumer_sources_share_stroke_and_default_bytes() {
+        for icon in [Icon::Bell, Icon::Volume2, Icon::Globe, Icon::X] {
+            for stroke in [1.5, 2.5] {
+                let expected = icons::render(icon, stroke, icons::Paint::Mask);
+                assert_eq!(source_at(icon, stroke), expected);
+                assert_eq!(toolkit::icons::source(icon, stroke), expected);
+                assert!(expected.contains(&format!("stroke-width=\"{stroke}\"")));
+            }
+            let old = icon
+                .svg()
+                .replace("stroke=\"currentColor\"", "stroke=\"#ffffffff\"")
+                .replace("stroke-width=\"2\"", "stroke-width=\"1.5\"");
+            assert_eq!(source_at(icon, 1.5), old);
+        }
+    }
+    #[test]
+    fn ten_stroke_changes_release_loader_textures() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut counts = Vec::new();
+        for step in 0..10 {
+            install_style(&ctx, 1.0 + step as f32 * 0.2, [255; 4]);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let image = image_of(ui.ctx(), Icon::Bell, 20.0, Color32::WHITE);
+                assert!(image.load_for_size(ui.ctx(), Vec2::splat(20.0)).is_ok());
+            });
+            output.textures_delta.clear();
+            counts.push(ctx.tex_manager().read().num_allocated());
+        }
+        assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+    }
+
     #[test]
     fn themed_icon_uri_is_accepted_by_the_real_image_loader() {
         let ctx = egui::Context::default();

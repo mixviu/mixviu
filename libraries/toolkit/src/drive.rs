@@ -55,7 +55,9 @@ pub const COMMANDS: [&str; 17] = [
 
 /// Passive host snapshot, also usable by layer hosts without a drive plugin.
 pub fn frame_stats(ctx: &Context, viewport: egui::ViewportId) -> Value {
-    crate::drive_stats::read(ctx, viewport)
+    let mut stats = crate::drive_stats::read(ctx, viewport);
+    stats["textures"] = json!(ctx.tex_manager().read().num_allocated());
+    stats
 }
 
 /// Queued input requests beyond this are refused (the Bus holds at most 32

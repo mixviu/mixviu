@@ -12,6 +12,7 @@ $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") ..
 $r = require($LIB .. "/runtime.mix")
 $m = require($LIB .. "/models.mix")
 $a = require($LIB .. "/audio.mix")
+$view = require($LIB .. "/volume-view.mix")
 $n = require($LIB .. "/network.mix")
 $ctx = $r.scene_context("volume")
 -- PipeWire lives in the login session's runtime dir, not the desktop's.
@@ -19,14 +20,14 @@ $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
 -- Streams come and go with every app that plays a sound, so they are
 -- watched as well as devices.
 $FACILITIES = ["sink", "source", "sink-input", "server", "card"]
-$state = {ready: false, queued: false, sequence: 0, model: $m.volume(nil), snap: nil,
+$state = {ready: false, queued: false, sequence: 0, model: $view.model(nil), snap: nil,
   selected: nil, note: "", open: false,
   watch: nil, started: 0, retry: 5, retrying: false, unavailable: false}
 
 fn republish()
   $state.ready = $r.ensure_ready($ctx, $state.ready)
   if not $state.ready then return $r.failure("scene_not_ready", "Waiting for loader readiness") end
-  $state.model = $m.volume($state.snap, {selected: $state.selected, note: $state.note})
+  $state.model = $view.model($state.snap, {selected: $state.selected, note: $state.note})
   return $r.publish_model($ctx, $state.model)
 end
 
@@ -318,7 +319,7 @@ end
 subscribe(env("MIX_NODED_SERVICE", "noded") .. ".props.changed")
 subscribe("scenes.changed")
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
 start_watch()
-schedule()
+if $state.ready then schedule() end

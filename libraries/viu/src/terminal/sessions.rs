@@ -288,31 +288,30 @@ impl Sessions {
             }
         }
         let handle = native.supervisor.as_ref().map(|s| s.handle.clone());
-        if native.control.is_none() {
-            if let Some(handle) = &handle {
-                let state = Arc::downgrade(&self.state);
-                let pane = Arc::new(move |id| {
-                    let state = state.upgrade()?;
-                    let state = state.lock().ok()?;
-                    let (key, _) = state
-                        .pane_ids
-                        .iter()
-                        .find(|(_, existing)| **existing == id)?;
-                    state.sessions.get(key).cloned()
-                });
-                let state = Arc::downgrade(&self.state);
-                let metadata =
-                    Arc::new(move || Some(state.upgrade()?.lock().ok()?.metadata.clone()));
-                let control: Arc<dyn super::session_actor::ControlLane> =
-                    Arc::new(super::recipient::Recipient::new(
-                        handle.clone(),
-                        pane,
-                        metadata,
-                        self.layout.clone(),
-                    ));
-                handle.install_control(&control);
-                native.control = Some(control);
-            }
+        if native.control.is_none()
+            && let Some(handle) = &handle
+        {
+            let state = Arc::downgrade(&self.state);
+            let pane = Arc::new(move |id| {
+                let state = state.upgrade()?;
+                let state = state.lock().ok()?;
+                let (key, _) = state
+                    .pane_ids
+                    .iter()
+                    .find(|(_, existing)| **existing == id)?;
+                state.sessions.get(key).cloned()
+            });
+            let state = Arc::downgrade(&self.state);
+            let metadata = Arc::new(move || Some(state.upgrade()?.lock().ok()?.metadata.clone()));
+            let control: Arc<dyn super::session_actor::ControlLane> =
+                Arc::new(super::recipient::Recipient::new(
+                    handle.clone(),
+                    pane,
+                    metadata,
+                    self.layout.clone(),
+                ));
+            handle.install_control(&control);
+            native.control = Some(control);
         }
         handle
     }
@@ -849,8 +848,9 @@ mod tests {
                 .unwrap();
             let prefix = home.path().join("prefix");
             std::fs::create_dir_all(prefix.join("bin")).unwrap();
-            let mix =
-                std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "/opt/mix/bin/mix".into());
+            let mix = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"))
+                .to_string_lossy()
+                .into_owned();
             std::os::unix::fs::symlink(&mix, prefix.join("bin/mix")).unwrap();
             let mixd = std::path::Path::new(&mix).parent().unwrap().join("mixd");
             std::os::unix::fs::symlink(mixd, prefix.join("bin/mixd")).unwrap();
@@ -1338,7 +1338,7 @@ end
                     loop {
                         let (rc,state)=invoke("term.session",json!({"target":target})).await;
                         assert_eq!(rc,0,"{state}");
-                        if let Some(pane)=state["panes"].as_array().unwrap().iter().find(|pane|pane["target"]["pane_id"]==id.to_string()) {
+                        if let Some(pane)=state["panes"].as_array().unwrap().iter().find(|pane|pane["target"]["pane_id"].as_str().and_then(|s|s.parse::<u64>().ok())==Some(id)) {
                             return pane["target"].clone();
                         }
                         tokio::time::sleep(std::time::Duration::from_millis(10)).await;

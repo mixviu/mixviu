@@ -16594,12 +16594,12 @@ impl Evaluator {
                     })
             });
         }
-        if name == "has_builtin" && args.len() == 1 {
-            if let Value::String(target) = &args[0] {
-                if self.check_capability(target).is_err() {
-                    return Ok(Some(Value::Bool(false)));
-                }
-            }
+        if name == "has_builtin"
+            && args.len() == 1
+            && let Value::String(target) = &args[0]
+            && self.check_capability(target).is_err()
+        {
+            return Ok(Some(Value::Bool(false)));
         }
         builtins::call_builtin(name, args)
     }
