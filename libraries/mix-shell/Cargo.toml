@@ -50,7 +50,9 @@ logging.workspace = true
 # (`src/mix_paths.rs`, `src/main.rs`, `src/node_config.rs`)
 # rather than depending on cos-side `config` /
 # `daemon` — mix has no cos dependency.
-rustyline = "15"
+# Preserve unread typeahead when each readline's raw reader is dropped.
+# Rustyline disables buffer-redux's defaults: pure Rust + existing memchr only.
+rustyline = { version = "15", features = ["buffer-redux"] }
 unicode-segmentation = "1"
 unicode-width = "0.2"
 dirs = "6"
