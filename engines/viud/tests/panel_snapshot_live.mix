@@ -52,6 +52,7 @@ if $config.case == "output-context" then
   $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
 end
 chmod($root, 0o700)
+if contains(["side-percent","mode","mode-echo"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
 $_deadline = timer_once(90, "deadline")
 
@@ -382,33 +383,33 @@ fn restart_rpc($target, $command, $args)
 end
 fn native_restart()
   global $restart_control
-  rpc("shell", "shell.scene.load", {source:"---\nscene: 1\nname: restart-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Restart probe'}\n```\n"})
+  rpc("shell", "shell.scene.load", {source:"---\nscene: 1\nname: restart-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"top\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Restart probe'}\n```\n"})
   -- Put the old incarnation well above the fresh host's initial watermark.
   for $i = 1 to 12
-    rpc("shell", "shell.panel.resize", {edge:"left",thickness_px:440})
-    rpc("shell", "shell.panel.resize", {edge:"left",thickness_px:460})
+    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:56})
+    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:80})
   end
   mkdir($root .. "/restart-loader")
   $s = $loader.initial($root .. "/restart-loader", $repo .. "/share/scenes", "shell", "panel-snapshot-gate",
     {rpc:fn($a,$b,$c) = restart_rpc($a,$b,$c),panel_contract_spec:$repo .. "/share/scenes/panel-snapshot.mix"})
   $s = $loader.panel_snapshot($s)
-  $old = {generation:$s.panel_generation,revision:$s.panel_revision,page:$s.panels.left.page}
+  $old = {generation:$s.panel_generation,revision:$s.panel_revision,page:$s.panels.top.page}
   check($old.page == "scene-restart-probe", "native restart setup did not select its resident page")
   $s.sync_needed = false
   $restart_control.armed = true
-  $s = $loader.panel_command($s, "left", "shell.panel.mode", {edge:"left",mode:"pinned"})
-  check($s.panel_generation != $old.generation and $old.revision == 25 and $s.panel_revision == 1, "native restart did not accept a lower revision in a new generation")
-  check($s.panels.left.mode == "hidden" and $s.sync_needed, "native restart retained stale pinned state or skipped reconciliation")
-  check($s.panels.left.page == nil and len($s.panels.left.pages) == 0, "native restart retained stale page selection")
+  $s = $loader.panel_command($s, "top", "shell.panel.mode", {edge:"top",mode:"pinned"})
+  check($s.panel_generation != $old.generation and $old.revision >= 25 and $s.panel_revision == 1, "native restart did not accept a lower revision in a new generation")
+  check($s.panels.top.mode == "hidden" and $s.sync_needed, "native restart retained stale pinned state or skipped reconciliation")
+  check($s.panels.top.page == nil and len($s.panels.top.pages) == 0, "native restart retained stale page selection")
   $generation = $s.panel_generation
   $old_reads = $restart_control.reads
-  $s = $loader.panel_changed($s, {generation:$old.generation,revision:$old.revision+50,panels:{left:{mode:"pinned"}}})
+  $s = $loader.panel_changed($s, {generation:$old.generation,revision:$old.revision+50,panels:{top:{mode:"pinned"}}})
   check($restart_control.reads > $old_reads, "old-generation native notice did not reread the current host")
-  check($s.panel_generation == $generation and $s.panels.left.mode == "hidden", "old-generation notice revived stale native state")
+  check($s.panel_generation == $generation and $s.panels.top.mode == "hidden", "old-generation notice revived stale native state")
   $reads = $restart_control.reads
   $s = $loader.panel_changed($s, {generation:$generation,revision:0,panels:{}})
   check($reads == $restart_control.reads, "older native notice triggered a redundant read")
-  print("NATIVE_RESTART_RECOVERED " .. json_encode({before:$old,after:{generation:$s.panel_generation,revision:$s.panel_revision},mode:$s.panels.left.mode}))
+  print("NATIVE_RESTART_RECOVERED " .. json_encode({before:$old,after:{generation:$s.panel_generation,revision:$s.panel_revision},mode:$s.panels.top.mode}))
 end
 fn order_refused($body, $code)
   send shell shell.panel.order body=json_encode($body) timeout=3
@@ -434,6 +435,229 @@ fn execute_move($h, $p, $fail_move=false)
   end
   return $p
 end
+fn side_settings($changes,$operation)
+  $binding={instance:"side-percent",profile:"default"}
+  $status=rpc("settingsd","settings.status",{binding:$binding})
+  return rpc("settingsd","settings.apply",{binding:$binding,expected_incarnation:$status.incarnation,expected_revision:$status.revision,operation_id:$operation,changes:$changes})
+end
+fn mode_wait($edge, $mode, $revision=nil)
+  $until=monotonic()+10
+  while true
+    $p=rpc("shell","shell.props.get").panels[$edge]
+    if $p.mode==$mode and ($revision==nil or to_number($p.settings_revision)==to_number($revision)) then return $p end
+    check(monotonic()<$until,"mode adoption deadline "..$edge.." "..$mode.." "..json_encode($p))
+    sleep(0.025)
+  end
+end
+fn mode_restart()
+  global $restart_control
+  $restart_control.expected_exit=$children.host
+  check(kill($children.host,9),"stop host for mode restart")
+  $until=monotonic()+5
+  while process_alive($children.host) and monotonic()<$until sleep(0.01) end
+  check(not process_alive($children.host),"old mode host still alive")
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+end
+fn mode_echo($binding)
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  $ack=rpc("settingsd","settings.status",{binding:$binding}).revision
+  send shell shell.panel.mode body=json_encode({edge:"bottom",mode:"docked"}) timeout=5
+  check($rc==0,"before-echo second intent refused")
+  check(rpc("shell","shell.props.get").panels.bottom.mode=="docked","before-echo second intent lost")
+  check(rpc("settingsd","settings.status",{binding:$binding}).revision==$ack,"before-echo second intent submitted ack="..to_string($ack).." status="..json_encode(rpc("settingsd","settings.status",{binding:$binding})))
+  write_file($root.."/panel-mode-history","")
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  mode_wait("bottom","docked")
+  $until=monotonic()+5
+  while rpc("settingsd","settings.status",{binding:$binding}).revision==$ack
+    check(monotonic()<$until,"coalesced write not submitted")
+    rpc("shell","shell.props.get")
+    sleep(0.025)
+  end
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","docked",$revision)
+  $history=read_file($root.."/panel-mode-history")
+  check(not contains($history,"bottom:hidden") and not contains($history,"bottom:pinned"),"first echo overwrote newest intent at comp: "..$history)
+  write_file($root.."/panel-mode-history","")
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  write_file($root.."/panel-mode-batch",json_encode([["bottom","hidden"],["left","docked"]]))
+  mode_wait("bottom","hidden")
+  mode_wait("left","docked")
+  write_file($root.."/panel-mode-history","")
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  sleep(0.3)
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","hidden",$revision)
+  mode_wait("left","docked",$revision)
+  $history=read_file($root.."/panel-mode-history")
+  check(not contains($history,"bottom:docked") and not contains($history,"bottom:pinned") and not contains($history,"left:hidden"),"stale intermediate mode sent to comp: "..$history)
+  check(not contains(read_file($root.."/host.log"),"persistence refused"),"self-conflict surfaced")
+  -- A real writer advances settings behind the held echo. Never rebase/retry.
+  write_file($root.."/panel-mode-hold","hold")
+  side_settings({"shell.panels.left.mode":"overlay","shell.panels.left.autohide":true},"foreign-mode")
+  send shell shell.panel.mode body=json_encode({edge:"left",mode:"pinned"}) timeout=5
+  check($rc!=0,"foreign conflict silently retried")
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("left","hidden",$revision)
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"docked"})
+  sleep(2.2)
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  sleep(0.3)
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","docked",$revision)
+  check(contains(read_file($root.."/host.log"),"panel mode echo timeout"),"in-flight timeout did not refresh")
+end
+fn mode_case()
+  global $vars, $restart_control
+  $binding={instance:"side-percent",profile:"default"}
+  $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
+  start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+  ready("settingsd","HELP")
+  if $config.case!="mode-owner" then side_settings({"shell.panels.left.enabled":true,"shell.panels.right.enabled":true,"shell.panels.bottom.autohide":true,"shell.panels.left.autohide":true,"shell.panels.right.autohide":true},"mode-seed") end
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+  start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes","scenes.list")
+  if $config.case=="mode-owner" then
+    $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+    mode_wait("left","docked",$revision)
+    send shell shell.panel.mode body=json_encode({edge:"left",mode:"pinned"}) timeout=5
+    $refusal=type($result)=="string" ? json_parse($result) : $result
+    check($rc!=0 and any($refusal.diagnostics,fn($d)=$d.code=="retired_key"),"retired top owner refusal lost: "..json_encode($refusal))
+    mode_wait("left","docked",$revision)
+    rpc("shell","shell.panel.mode",{edge:"right",mode:"pinned"})
+    $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
+    check($stored["shell.panels.left.mode"]=="overlay" and $stored["shell.panels.right.mode"]=="dock","mode wrote edge name instead of owning record id")
+    -- An unmanaged edge is Quoin's own: the pin applies live, nothing persists.
+    $before=rpc("settingsd","settings.status",{binding:$binding}).revision
+    send shell shell.panel.pin body=json_encode({edge:"bottom"}) timeout=5
+    $live=type($result)=="string" ? json_parse($result) : $result
+    check($rc==0 and $live.mode=="pinned" and $live.persisted==false and $live.reason=="PANEL_NOT_MANAGED","unmanaged pin not applied live: rc "..to_string($rc).." "..json_encode($live))
+    check(rpc("settingsd","settings.status",{binding:$binding}).revision==$before,"unmanaged pin wrote settings")
+    check(contains(read_file($root.."/host.log"),"bottom mode is not persisted"),"unmanaged diagnostic missing")
+    return
+  end
+  for $name in ["launcher","calendar"]
+    rpc("scenes","scenes.install",{template:$name,enable:true})
+    wait_scene_ready($name)
+  end
+  $seed=rpc("settingsd","settings.status",{binding:$binding}).revision
+  for $edge in ["bottom","left","right"]
+    mode_wait($edge,"hidden",$seed)
+  end
+  if $config.case=="mode-echo" then
+    mode_echo($binding)
+    return
+  end
+  for $edge in ["bottom","left","right"]
+    write_file($root.."/panel-corner-click",$edge)
+    mode_wait($edge,"pinned")
+    -- Wait for the confirming settings snapshot, then check the echo did not
+    -- toggle again. Restart is deliberately the first persistence oracle:
+    -- skipping the write must fail here, not at a preceding readback check.
+    $until=monotonic()+5
+    while is_file($root.."/panel-corner-click")
+      check(monotonic()<$until,"corner fixture not consumed")
+      sleep(0.025)
+    end
+    sleep(0.3)
+    $echo=rpc("settingsd","settings.status",{binding:$binding}).revision
+    mode_wait($edge,"pinned",$echo)
+  end
+  mode_restart()
+  for $edge in ["bottom","left","right"]
+    $p=mode_wait($edge,"pinned")
+    $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
+    check($stored["shell.panels."..$edge..".mode"]=="overlay" and $stored["shell.panels."..$edge..".autohide"]==false,"pinned settings pair differs")
+  end
+  rpc("shell","shell.panel.mode",{edge:"right",mode:"docked"})
+  $until=monotonic()+10
+  while rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values["shell.panels.right.mode"]!="dock"
+    check(monotonic()<$until,"Bus dock not stored")
+    sleep(0.025)
+  end
+  mode_restart()
+  mode_wait("right","docked")
+  $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
+  check($stored["shell.panels.right.mode"]=="dock" and $stored["shell.panels.right.autohide"]==false,"docked settings pair differs")
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  -- The old seed revision is now stale. Local intent must be rolled back.
+  send shell shell.panel.mode body=json_encode({edge:"right",mode:"hidden",expected_revision:$seed}) timeout=3
+  $refusal=type($result)=="string" ? json_parse($result) : $result
+  check($rc!=0 and $refusal.error_code=="conflict","stale mode write not refused")
+  mode_wait("right","docked",$revision)
+  rpc("shell","shell.panel.mode",{edge:"left",mode:"hidden"})
+  $until=monotonic()+10
+  while true
+    $stored=load_data($root.."/profile/desktop.conf.mix")
+    if $stored.values["shell.panels.left.autohide"]==true then break end
+    check(monotonic()<$until,"hidden mode not stored")
+    sleep(0.025)
+  end
+  check($stored.values["shell.panels.left.mode"]=="overlay","hide lost stored dock/overlay choice")
+  mode_wait("left","hidden",$stored.revision)
+  $before=read_file($root.."/profile/desktop.conf.mix")
+  rpc("shell","shell.panel.show",{edge:"left"})
+  for $command in ["shell.panel.mode","shell.panel.pin","shell.panel.dock","shell.panel.hide"]
+    $local=rpc("shell",$command,{edge:"top",mode:"docked"})
+    check($local.persisted==false and $local.reason=="TOP_MODE_NOT_PERSISTED","top mode silently claimed persistence")
+  end
+  sleep(0.3)
+  check(read_file($root.."/profile/desktop.conf.mix")==$before,"transient reveal or top mode wrote settings")
+  check(contains(read_file($root.."/host.log"),"top mode is not persisted"),"top diagnostic missing")
+  print("PANEL_MODES_PERSISTED_AND_REFUSAL_REVERTED")
+end
+fn side_percent_case()
+  global $vars
+  $vars.MIX_SETTINGS_INSTANCE="side-percent"
+  start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+  ready("settingsd","HELP")
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+  -- Native settings writes, never a host-local width cache.
+  side_settings({"shell.panels.left.enabled":true,"shell.panels.left.width_pct":40},"side-enabled")
+  start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes","scenes.list")
+  rpc("scenes","scenes.install",{template:"launcher",enable:true})
+  wait_scene_ready("launcher")
+  $until=monotonic()+10
+  while true
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.settings_owner=="left" and $props.panels.left.presented_px==768 then break end
+    check(monotonic()<$until,"side percentage did not present at 40% of 1920")
+    sleep(0.05)
+  end
+  check($props.panels.left.requested_px==768,"side requested width differs")
+  rpc("shell","shell.panel.order",{edges:{left:["scene-launcher","scene-uninstalled"]}})
+  check(deep_eq(rpc("shell","shell.props.get").panels.left.declared,["scene-launcher","scene-uninstalled"]),"side order was not adopted")
+  $before=read_file($root.."/profile/desktop.conf.mix")
+  write_file($root.."/panel-output-width","2400")
+  $until=monotonic()+10
+  while true
+    rpc("comp-headless","comp.capture.frame",{output:"headless-0",path:$root.."/width.ppm",format:"ppm"})
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.presented_px==960 then break end
+    check(monotonic()<$until,"side width stayed fixed after output width changed")
+    sleep(0.05)
+  end
+  check($props.panels.left.requested_px==960,"resized output request is not a percentage")
+  check(read_file($root.."/profile/desktop.conf.mix")==$before,"output resize wrote settings")
+  side_settings({"shell.panels.left.width_pct":5},"side-minimum")
+  $until=monotonic()+10
+  while true
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.requested_px==120 and $props.panels.left.presented_px==440 then break end
+    check(monotonic()<$until,"active page minimum did not widen the 5% request")
+    sleep(0.05)
+  end
+end
+
 fn page_order_case()
   global $vars, $restart_control
   $vars["MIX_SETTINGS_INSTANCE"] = "page-order"
@@ -553,19 +777,35 @@ on timer.tick
   end
 end
 on snapshot.run async
-  global $outcome
+  global $outcome, $vars
   try
     if $config.case == "lost-final" then
       lost_final()
       $outcome.value = {ok:true}
       return
     end
-    start_child("compositor", [$viud,"--headless","--size","1280x720","--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
+    $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
+    start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
     ready("comp-headless", "comp.ping")
+    if contains(["mode","mode-owner","mode-echo"],$config.case) then
+      mode_case()
+      $outcome.value={ok:true}
+      return
+    end
+    if $config.case == "side-percent" then
+      side_percent_case()
+      $outcome.value={ok:true}
+      return
+    end
     if $config.case == "order" then
       page_order_case()
       $outcome.value = {ok:true}
       return
+    end
+    if contains(["normal","publication","output-context"],$config.case) then
+      $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
+      start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+      ready("settingsd","HELP")
     end
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")

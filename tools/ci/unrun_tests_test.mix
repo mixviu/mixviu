@@ -182,6 +182,21 @@ $unicode = 'print("é😀"); ' .. $rules[0].expression
 verify(deep_eq($u.glob_calls($unicode),[$rules[0].expression]) and $u.call_present($unicode,$rules[0].expression), "Unicode before a real call preserves extraction offsets")
 verify(len($u.source_pair($unicode).clean) == len($u.source_pair($unicode).code), "Unicode masks preserve character length")
 verify(rejected_pattern(fn() = $u.checked_pair("é😀","@")), "offset mismatch trips UNRUN_PATTERN")
+-- Whole-literal fixtures provide an independent oracle: every position,
+-- including delimiters, escapes and newlines, must be @, not merely equal length.
+for $case in [
+  {source:"\"é😀\n\r\n\t\\\"x\"",rust:false},
+  {source:"'é😀\n\r\n\t'",rust:false},
+  {source:"\"é😀\n\r\n\t\\\"x\"",rust:true},
+  {source:"r##\"é😀\n\r\n\t\"##",rust:true},
+  {source:'br#"bytes"#',rust:true},
+  {source:'cr##"text"##',rust:true},
+  {source:"'\\n'",rust:true},
+  {source:"\"unterminated\n\t",rust:true}
+]
+  $pair = $u.source_pair($case.source,$case.rust)
+  verify(len($pair.code) == len($case.source) and re_match($pair.code,'^@+$'), "every literal character is masked: " .. json_encode($case.source))
+end
 $real_services = read_file("tools/mix_services_test.mix")
 $service_decoy = "print('for $svc in [\"fake\"]')\n"
 verify(deep_eq($u.service_names($service_decoy .. $real_services),["agentd","streamd","peersd","releasesd","daylight","toolsd"]), "quoted service loop cannot widen real service selection")
@@ -209,6 +224,31 @@ for $space in ["\n", "\r\n", "\t"]
 end
 verify(not $u.rust_test_source('foobar"a\"#[test]"'), "identifier suffix r is not a raw prefix")
 verify(contains($u.source_pair('foobar"x.mix"',true).code,"foobar"), "ordinary identifier before quote remains code")
+for $lifetime in ["'r", "'br", "'cr"]
+  $source = $lifetime .. '"foo\"bar_test.mix"; "spec/tests/one_test.mix"'
+  verify(deep_eq($u.source_pair($source,true).strings,['foo\"bar_test.mix',"spec/tests/one_test.mix"]), "lifetime does not make following string raw: " .. $lifetime)
+  verify(starts_with($u.source_pair($source,true).code,$lifetime), "lifetime remains code: " .. $lifetime)
+  verify(deep_eq($u.references("spec/tests/check.rs",$source,$files),[$path]), "reference after lifetime string remains visible: " .. $lifetime)
+end
+for $case in [
+  {source:"'a r\"x\"",strings:["x"]},
+  {source:"'a r#\"a\"b\"#",strings:['a"b']},
+  {source:"'a\tr\"x\"",strings:["x"]},
+  {source:"'a'r\"x\"",strings:["x"]},
+  {source:"b'a'r#\"y\"#",strings:["y"]},
+  {source:"'a'r\"x\\\"y\"",strings:["x\\"]},
+  {source:"b'a'r#\"y\\\"z\"#",strings:['y\"z']},
+  {source:"'r\"x\"",strings:["x"]}
+]
+  verify(deep_eq($u.source_pair($case.source,true).strings,$case.strings), "char closing quote and lifetime opener differ: " .. $case.source)
+  if not starts_with($case.source,"'r") then
+    verify(not contains($u.source_pair($case.source,true).code,"r"), "raw prefix after char closing quote is masked: " .. $case.source)
+  end
+end
+for $prefix in ["'a r\"x\"", "'a r#\"a\"b\"#", "'a\tr\"x\""]
+  $source = $prefix .. '; "spec/tests/one_test.mix"'
+  verify(deep_eq($u.references("spec/tests/check.rs",$source,$files),[$path]), "raw string after separated lifetime preserves later reference: " .. $prefix)
+end
 for $raw in ['r"x"','br#"x"#','(r"x")','cr##"x"##']
   verify(not contains($u.source_pair($raw,true).code,"x"), "valid token-boundary raw prefix stays masked: " .. $raw)
 end
@@ -218,6 +258,26 @@ end
 verify($u.rust_test_source('mod tests { #[test] fn real() {} }'), "real test inside a module still seeds")
 verify(deep_eq($u.references("spec/tests/check.rs",'"{}/tests/one_test.mix"',concat($files,["tests/one_test.mix","spec/tests/tests/one_test.mix"])),[$path]), "manifest prefix resolves only against package root")
 verify(len($u.references("spec/tests/check.rs",'"{}/tests/ghost_test.mix"',["spec/Cargo.toml","tests/ghost_test.mix"])) == 0, "manifest prefix cannot bind a stale path elsewhere")
+for $literal in ["{}/../outside_test.mix","{}/tests/../../outside_test.mix","{}/../other/x_test.mix","{}/../spec-other/x_test.mix"]
+  verify(len($u.references("spec/tests/check.rs",'"' .. $literal .. '"',concat($files,["outside_test.mix","other/x_test.mix","spec-other/x_test.mix"]))) == 0, "escaping manifest path never covers: " .. $literal)
+end
+for $literal in ["{}/tests/../tests/one_test.mix","{}/./tests/one_test.mix","{}/../spec/tests/one_test.mix"]
+  verify(deep_eq($u.references("spec/tests/check.rs",'"' .. $literal .. '"',$files),[$path]), "normalised manifest path inside package covers: " .. $literal)
+end
+$escape_source = '"{}/../other/x_test.mix"'
+$escape_note = "NOT_REFERENCED spec/tests/check.rs: manifest path escapes package: {}/../other/x_test.mix"
+verify(deep_eq($u.reference_scan("spec/tests/check.rs",$escape_source,$files).skipped,[$escape_note]), "escape diagnostic includes source and rejected literal")
+verify(deep_eq($u.closure(["spec/tests/check.rs"],{"spec/tests/check.rs":$escape_source},$files,[]).skipped,[$escape_note]), "closure retains escape diagnostic for verbose report")
+verify(deep_eq($u.references("runner.rs",'"{}/tests/../one_test.mix"',["Cargo.toml","one_test.mix"]),["one_test.mix"]), "repository-root package normalises manifest paths")
+for $literal in ["{}/../outside_test.mix","{}/tests/../../outside_test.mix"]
+  $scan = $u.reference_scan("runner.rs",'"' .. $literal .. '"',["Cargo.toml","outside_test.mix"])
+  verify(len($scan.found) == 0 and deep_eq($scan.skipped,["NOT_REFERENCED runner.rs: manifest path escapes package: " .. $literal]), "root-package escape is reported: " .. $literal)
+end
+$directory_scan = $u.reference_scan("spec.mix/runner.rs",'"{}/../spec.mix"',["spec.mix/Cargo.toml"])
+verify(len($directory_scan.found) == 0 and deep_eq($directory_scan.skipped,["NOT_REFERENCED spec.mix/runner.rs: manifest path does not name a file in the package: {}/../spec.mix"]), "package directory has a distinct non-file diagnostic")
+verify(rejected_pattern(fn() = $u.rust_modules("spec/tests/real.rs",'#[path = "helper.rs"] #[doc = "text"] mod helper;',["spec/tests/helper.rs"])), "documented path plus string-attribute limit fails closed")
+verify(rejected_pattern(fn() = $u.rust_modules("spec/tests/real.rs",'#[cfg_attr(test, path = "helper.rs")] mod helper;',["spec/tests/helper.rs"])), "unsupported path before any valid attribute fails closed")
+verify(rejected_pattern(fn() = $u.rust_modules("spec/tests/real.rs",'#[path = "helper.rs"] mod helper; #[cfg_attr(test, path = "other.rs")] mod other;',["spec/tests/helper.rs","spec/tests/other.rs"])), "unsupported path after a valid attribute fails closed")
 verify(deep_eq($u.references("spec/tests/check.rs",'run_test_script("{}/plain.mix")',["spec/Cargo.toml","spec/plain.mix","spec/tests/scripts/plain.mix"]),["spec/plain.mix"]), "manifest root cannot be rebound by named harness")
 $modes = $u.tracked_inventory("160000 abc 0\tvendor\0" .. "100664 abc 0\tunusual.mix\0" .. "160000 abc 0\thidden_test.mix\0")
 verify(len($modes.skipped) == 3 and len($modes.files) == 0 and len($modes.errors) == 1, "gitlinks and unusual modes are reported; test-shaped modes fail")

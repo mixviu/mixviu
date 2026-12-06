@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! `shell.panels.<panel>.*`: Quoin's two panels, `top` (COSMIC's Panel) and
-//! `bottom` (its Dock, Quoin's panel today).
+//! Four panel records. Side widths are percentages; bars retain pixel steps.
 use super::{Reader, View};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panels {
     pub top: Panel,
     pub bottom: Panel,
+    pub left: Panel,
+    pub right: Panel,
 }
 
 impl Panels {
-    /// The panel by id, `top` or `bottom`.
+    /// The panel by its record id.
     pub fn get(&self, id: &str) -> Option<&Panel> {
         match id {
             "top" => Some(&self.top),
             "bottom" => Some(&self.bottom),
+            "left" => Some(&self.left),
+            "right" => Some(&self.right),
             _ => None,
         }
     }
@@ -36,8 +39,10 @@ pub struct Panel {
     pub extend: bool,
     /// `match`, `light` or `dark`.
     pub appearance: String,
-    /// One of 32, 40, 56, 64, 80 pixels.
+    /// Bars: one of 32, 40, 56, 64, 80 pixels. Sides: 0, with width_pct set.
     pub thickness: u32,
+    /// Side records request integer percentages of output logical width.
+    pub width_pct: Option<u32>,
     pub opacity: f64,
     pub applets: Applets,
 }
@@ -67,7 +72,12 @@ fn panel(r: &Reader, id: &str) -> Panel {
         gap: r.bool(&key("gap")),
         extend: r.bool(&key("extend")),
         appearance: r.text(&key("appearance")),
-        thickness: r.uint(&key("thickness")),
+        thickness: if matches!(id, "left" | "right") {
+            0
+        } else {
+            r.uint(&key("thickness"))
+        },
+        width_pct: matches!(id, "left" | "right").then(|| r.uint(&key("width_pct"))),
         opacity: r.number(&key("opacity")),
         applets: Applets {
             start: applets("start"),
@@ -82,6 +92,8 @@ impl View for Panels {
         Self {
             top: panel(r, "top"),
             bottom: panel(r, "bottom"),
+            left: panel(r, "left"),
+            right: panel(r, "right"),
         }
     }
 }

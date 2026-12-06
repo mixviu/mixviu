@@ -88,7 +88,7 @@ impl Broker {
             .open(root.join("noded.log"))
             .unwrap();
         self.process = Process(Some(
-            Command::new(std::env::var("MIX_TEST_NODED_EXE").expect("MIX_TEST_NODED_EXE"))
+            Command::new(test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR")))
                 .args(["serve", "--no-monitor", "--no-log"])
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
@@ -906,3 +906,7 @@ fn a_mirror_on_a_second_broker_republishes_forwards_serves_stale_and_catches_up(
         b.client.close().await;
     });
 }
+
+#[cfg(test)]
+#[path = "../../../tests/lib/binaries.rs"]
+mod test_binaries;

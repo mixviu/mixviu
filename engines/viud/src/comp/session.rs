@@ -118,10 +118,15 @@ mod tests {
                         } else {
                             None
                         },
-                        vt_watcher_running: if cfg!(feature = "backend-native") {
-                            Some(crate::background::watcher_running())
-                        } else {
-                            None
+                        vt_watcher_running: {
+                            #[cfg(feature = "backend-native")]
+                            {
+                                Some(crate::background::watcher_running())
+                            }
+                            #[cfg(not(feature = "backend-native"))]
+                            {
+                                None
+                            }
                         },
                         ..SessionSnapshot::default()
                     }

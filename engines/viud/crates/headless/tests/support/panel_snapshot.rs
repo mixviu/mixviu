@@ -87,7 +87,7 @@ fn bounded(mut command: Command, seconds: u64) -> std::io::Result<std::process::
 
 #[test]
 fn loader_panel_snapshot_read_fence_survives_restart_and_failed_reads() {
-    let mix = std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix");
+    let mix = test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string();
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/panel_snapshot_test.mix");
     let mut command = Command::new(mix);
@@ -184,6 +184,26 @@ fn page_order_persists_and_fences_managed_records() {
 }
 
 #[test]
+fn panel_modes_persist_through_settings_and_host_restart() {
+    run_case("mode");
+}
+
+#[test]
+fn panel_mode_echo_coalesces_and_recovers() {
+    run_case("mode-echo");
+}
+
+#[test]
+fn panel_mode_uses_record_id_and_surfaces_retired_top_owner() {
+    run_case("mode-owner");
+}
+
+#[test]
+fn side_percent_follows_output_width_without_settings_writes() {
+    run_case("side-percent");
+}
+
+#[test]
 fn host_publishes_panel_changes_independently_of_loader_retries() {
     run_case("publication");
 }
@@ -205,24 +225,57 @@ fn forced_timeout_reaps_managed_harness_and_native_descendants() {
 
 fn run_case(case: &str) {
     let root = tempfile::tempdir().unwrap();
-    if case == "order" {
-        // Historical top ownership is readable although its old control keys
-        // are retired. Only the new pages key is writable on that record.
+    {
+        // Seed and release the private profile before starting any daemon.
         let binding = settings::Binding {
-            instance: "page-order".into(),
+            instance: if case == "order" {
+                "page-order"
+            } else {
+                "side-percent"
+            }
+            .into(),
             profile: "default".into(),
         };
         let _seed = settingsd::store::Store::create(
             &root.path().join("profile"),
             binding,
-            settings::registry::Values::from([(
-                "shell.panels.top.enabled".into(),
-                serde_json::json!(true),
-            )]),
+            if case == "order" {
+                settings::registry::Values::from([(
+                    "shell.panels.top.enabled".into(),
+                    serde_json::json!(true),
+                )])
+            } else if case == "mode-owner" {
+                settings::registry::Values::from([
+                    ("shell.panels.top.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.top.edge".into(), serde_json::json!("left")),
+                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.left.edge".into(), serde_json::json!("right")),
+                    (
+                        "shell.panels.bottom.enabled".into(),
+                        serde_json::json!(false),
+                    ),
+                ])
+            } else if matches!(case, "normal" | "publication") {
+                settings::registry::Values::from([
+                    ("shell.panels.left.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.right.enabled".into(), serde_json::json!(true)),
+                    ("shell.panels.left.autohide".into(), serde_json::json!(true)),
+                    (
+                        "shell.panels.right.autohide".into(),
+                        serde_json::json!(true),
+                    ),
+                ])
+            } else {
+                Default::default()
+            },
         )
         .unwrap();
     }
-    let mix = PathBuf::from(std::env::var_os("MIX_TEST_MIX_EXE").expect("CI supplies built Mix"));
+    // Use the freshly built multi-call service host, never a stale standalone.
+    let settingsd = root.path().join("settingsd");
+    std::os::unix::fs::symlink(super::binary("mixd"), &settingsd).unwrap();
+    let mix =
+        PathBuf::from(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     let viud =
         PathBuf::from(std::env::var_os("MIX_TEST_VIUD_EXE").expect("CI supplies native viud"));
     let viu = PathBuf::from(std::env::var_os("MIX_TEST_VIU_EXE").expect("CI supplies built viu"));
@@ -240,7 +293,7 @@ fn run_case(case: &str) {
     let file = fs::File::create(&log).unwrap();
     let child = Command::new(&mix).process_group(0).arg(&script)
         .env("QUOIN_SNAPSHOT_TEST", serde_json::json!({"root":root.path(),"mix":mix,
-            "viud":viud,"viu":viu,"noded":noded,"settingsd":super::binary("settingsd"),"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
+            "viud":viud,"viu":viu,"noded":noded,"settingsd":settingsd,"settings":settings,"node":super::process::render_node(),"case":case}).to_string())
         .stdout(file.try_clone().unwrap()).stderr(file).spawn().unwrap();
     let stop_window = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let window_thread = (case == "output-context").then(|| {
@@ -370,3 +423,5 @@ fn run_case(case: &str) {
     }
     assert!(output.contains("LIVE_RESULT {\"ok\":true}"));
 }
+
+use super::test_binaries;

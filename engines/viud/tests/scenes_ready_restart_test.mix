@@ -1,0 +1,248 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Real Bus, shipped child and loader; no desktop, retry timers or supervisor.
+$repo = realpath(dirname(script_path()) .. "/../../..")
+$pb = require("../../../tests/lib/private_bus.mix")
+$mix = $test_bins.binary("mix")
+$noded = $test_bins.binary("noded")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/scenes-ready.XXXXXXXX"]))
+$bus = nil
+$pids = {host:nil, loader:nil, child:nil, notice:nil}
+$vars = {}
+
+fn check($ok, $message)
+  if not $ok then raise("SCENES_READY_TEST", $message .. "; evidence: " .. $tmp) end
+end
+fn start($name, $script)
+  return spawn([$mix, "--serve", $script, "--name", $name], {detach:true, clear_env:true, env:$vars,
+    stdout:{file:$tmp .. "/" .. $name .. ".log"}, stderr:"stdout"})
+end
+fn stop($child)
+  if $child == nil or not process_alive($child) then return end
+  $_ = kill($child, 15)
+  $until = monotonic() + 5
+  while process_alive($child) and monotonic() < $until sleep(0.05) end
+  if process_alive($child) then $_ = kill($child, 9) end
+end
+fn call($target, $command, $body = {})
+  $r = run_argv([$mix, $tmp .. "/client.mix", $target, $command, json_encode($body)],
+    {clear_env:true, env:$vars, timeout:30})
+  check($r.ok, "client: " .. $r.stderr)
+  return json_parse($r.stdout)
+end
+fn wait_file($path)
+  $until = monotonic() + 20
+  while monotonic() < $until
+    if is_file($path) then return end
+    sleep(0.05)
+  end
+  check(false, "missing " .. $path)
+end
+fn wait_service($name)
+  $until = monotonic() + 30
+  while monotonic() < $until
+    if call($name, "INFO").rc == 0 then return end
+    sleep(0.05)
+  end
+  check(false, "missing service " .. $name)
+end
+fn ready_children()
+  $until = monotonic() + 30
+  while monotonic() < $until
+    $r = call("scenes", "fixture.children")
+    if $r.rc == 0 and len($r.value) == 4 then
+      $all = true
+      for $row in $r.value
+        if not $row.ready or not $row.converged or not process_alive($row.pid) or $row.crashes != 0 then $all = false end
+      end
+      if $all then return $r.value end
+    end
+    sleep(0.05)
+  end
+  check(false, "all four original children must become ready without a crash/restart")
+end
+
+try
+  write_file($tmp .. "/client.mix", 'send $1 $2 body=$3 timeout=25
+print(json_encode({rc:$rc, value:$result}))
+')
+  $bus = $pb.start({dir:$tmp .. "/bus", name:"scenes-ready-test", noded:$noded})
+  $vars = merge($pb.client_env($bus), {PATH:env("PATH"), HOME:$tmp .. "/home", MIX_STATS:"off",
+    FIXTURE_DIR:$tmp, SCENE_HOST:"fakeshell", SCENES_SERVICE:"scenes", SCENE_NAME:"calendar",
+    SCENE_GENERATION:"1", SCENES_LIB:$repo .. "/share/scenes/lib", SCENES_FIRST_RUN:"0",
+    SCENES_EDITOR_APP:"0", SCENES_DIR:$tmp .. "/scenes", SCENES_TEMPLATES:$tmp .. "/templates"})
+  $host = read_file($repo .. "/engines/viud/tests/fixtures/scene-editor/fake_shell.mix")
+  $host = replace($host, 'require("../../../scripts/lib/scenes.mix")', 'require("' .. $repo .. '/engines/viud/scripts/lib/scenes.mix")')
+  $host = $host .. '
+on shell.scene.describe
+  reply(0, [{path:"flow", enum:["horizontal"]}, {path:"hidden", type:"bool"}])
+end
+'
+  write_file($tmp .. "/host.mix", $host)
+  $pids.host = start("fakeshell", $tmp .. "/host.mix")
+  wait_service("fakeshell")
+  -- The first handshake really exceeds runtime.mix's five-second send bound.
+  -- Later attempts refuse until a fresh registration is deliberately emitted.
+  write_file($tmp .. "/slow.mix", '$first = true
+on scenes.ready
+  if $first then
+    $first = false
+    write_file(env("FIXTURE_DIR") .. "/entered", "yes")
+    sleep(6)
+    write_file(env("FIXTURE_DIR") .. "/timed-out", "yes")
+  end
+  if not is_file(env("FIXTURE_DIR") .. "/accept") then reply(10, "not yet"); return end
+  write_file(env("FIXTURE_DIR") .. "/accepted", "yes")
+  reply(0, {})
+end
+on scenes.model
+  write_file(env("FIXTURE_DIR") .. "/recovered-model", json_encode($event.args.value))
+  reply(0, {})
+end
+')
+  $pids.loader = start("scenes", $tmp .. "/slow.mix")
+  wait_service("scenes")
+  $pids.child = start("scene-calendar", $repo .. "/share/scenes/calendar/behaviour.mix")
+  wait_file($tmp .. "/timed-out")
+  wait_service("scene-calendar")
+  check(process_alive($pids.child), "startup timeout killed the shipped calendar")
+  write_file($tmp .. "/accept", "yes")
+  write_file($tmp .. "/notice.mix", 'on ping
+  reply(0, {})
+end
+')
+  $pids.notice = start("registration-notice", $tmp .. "/notice.mix")
+  wait_file($tmp .. "/accepted")
+  wait_file($tmp .. "/recovered-model")
+  check(type(json_parse(read_file($tmp .. "/recovered-model"))) == "map", "late handshake must publish a complete calendar model")
+  check(process_alive($pids.child), "registration must recover the same child PID")
+  print("PASS first scenes.ready exceeded 5s; shipped child survived and registration recovered it")
+  stop($pids.child)
+  $pids.child = nil
+  stop($pids.loader)
+  $pids.loader = nil
+
+  mkdir($tmp .. "/templates")
+  for $name in ["alpha", "beta", "gamma", "omega"]
+    mkdir($tmp .. "/templates/" .. $name)
+    write_file($tmp .. "/templates/" .. $name .. "/scene.mix", "---\nscene: 1\nname: " .. $name .. "\ncitizen: scene-" .. $name .. "\nwindow: {\"kind\":\"edge\",\"edge\":\"right\"}\n---\n```mix\nroot: {widget: text, text: 'Ready'}\n```\n")
+    write_file($tmp .. "/templates/" .. $name .. "/template.conf.mix", "{title:'Test'}\n")
+    $behaviour = read_file($repo .. "/share/scenes/calendar/behaviour.mix")
+    $behaviour = replace($behaviour,
+      "-- A failed startup handshake waits for the next registration/connection event.\n$state.ready = $ready.ok",
+      "-- A failed startup handshake waits for the next registration/connection event.\n$state.ready = $ready.ok\n" ..
+      'if not $ready.ok then append_file(env("FIXTURE_DIR") .. "/handshake-failed", json_encode($ready) .. "\n") end')
+    write_file($tmp .. "/templates/" .. $name .. "/behaviour.mix", $behaviour)
+  end
+  $script = $repo .. "/engines/viud/scripts/scenes.mix"
+  $loader = replace(read_file($script), 'require("lib/', 'require("' .. dirname($script) .. '/lib/')
+  if env("SCENES_READY_LOADER_LIB", "") != "" then
+    $loader = replace($loader, dirname($script) .. "/lib/scenes.mix", env("SCENES_READY_LOADER_LIB"))
+  end
+  -- Deliberately slow the last validation only during restart. This is longer
+  -- than a child's handshake deadline, so early spawns fail deterministically.
+  $loader = replace($loader, '$io.panel_contract_spec =', '$native_check = $io.check
+$io.check = fn($path, $opts)
+  if is_file(env("FIXTURE_DIR") .. "/slow-check") and contains($path, "/omega/") then sleep(6) end
+  -- Record installed-scene reconciliation checks, not later boot staging.
+  if starts_with($path, env("SCENES_DIR") .. "/") and not contains($path, "/.stage-") then append_file(env("FIXTURE_DIR") .. "/order", "check\n") end
+  return $native_check($path, $opts)
+end
+$native_launch = $io.launch
+$io.launch = fn($a,$b,$c,$d,$e)
+  append_file(env("FIXTURE_DIR") .. "/order", "launch\n")
+  return $native_launch($a,$b,$c,$d,$e)
+end
+$io.panel_contract_spec =')
+  $loader = $loader .. '
+on fixture.children
+  $rows = []
+  for $name in ["alpha", "beta", "gamma", "omega"]
+    $e = $state.scenes[$name]
+    if $e != nil and $e.enabled then push($rows, {name:$name,pid:$e.pid,ready:$e.ready,converged:$e.converged,crashes:$e.crashes,generation:$e.generation}) end
+  end
+  reply(0, $rows)
+end
+on fixture.stubborn
+  reply(0, {child:$state.scenes.stubborn, boot:$state.upgrade_boot, armed:$state.upgrade_armed})
+end
+on fixture.boot
+  $state.upgrade_boot = true
+  $state = schedule_upgrade($state)
+  reply(0, {boot:$state.upgrade_boot, armed:$state.upgrade_armed})
+end
+'
+  write_file($tmp .. "/loader.mix", $loader)
+  $pids.loader = start("scenes", $tmp .. "/loader.mix")
+  wait_service("scenes")
+  for $name in ["alpha", "beta", "gamma", "omega"]
+    check(call("scenes", "scenes.install", {template:$name, enable:true}).rc == 0, "install " .. $name)
+  end
+  $before = ready_children()
+  stop($pids.loader)
+  -- Loader-owned processes retire with their parent by design. Each new
+  -- generation must then stay alive, with no supervisor recovery needed.
+  write_file($tmp .. "/order", "")
+  if is_file($tmp .. "/handshake-failed") then remove($tmp .. "/handshake-failed") end
+  write_file($tmp .. "/slow-check", "yes")
+  $pids.loader = start("scenes", $tmp .. "/loader.mix")
+  wait_service("scenes")
+  $after = ready_children()
+  check(not is_file($tmp .. "/handshake-failed"), "first handshake failed: " .. (is_file($tmp .. "/handshake-failed") ? read_file($tmp .. "/handshake-failed") : ""))
+  $order = read_lines($tmp .. "/order")
+  $launched = false
+  $validated = 0
+  for $step in $order
+    if $step == "launch" then $launched = true end
+    if $step == "check" then
+      check(not $launched, "every reconciliation check must precede first launch: " .. json_encode($order))
+      $validated = $validated + 1
+    end
+  end
+  check($launched and $validated == 4, "all four validations and launches observed")
+  sleep(6)
+  $stable = ready_children()
+  check(deep_eq($after, $stable), "a restarted child needed supervisor recovery")
+  for $old in $before
+    for $new in $after
+      if $old.name == $new.name then check($new.generation > $old.generation, "restart generation fence") end
+    end
+  end
+  print("PASS real loader restart: four children ready, unchanged PIDs/generations after startup, zero crashes; checks precede launches")
+  remove($tmp .. "/slow-check")
+  -- A live citizen that never handshakes must be replaced by native exit
+  -- supervision, without any child-side timer or an external registration.
+  mkdir($tmp .. "/templates/stubborn")
+  write_file($tmp .. "/templates/stubborn/scene.mix", replace(read_file($tmp .. "/templates/alpha/scene.mix"), "alpha", "stubborn"))
+  write_file($tmp .. "/templates/stubborn/template.conf.mix", "{title:'Never ready'}\n")
+  write_file($tmp .. "/templates/stubborn/behaviour.mix", "on ping\n  reply(0, {})\nend\n")
+  check(call("scenes", "scenes.install", {template:"stubborn", enable:true}).rc == 0, "install never-ready child")
+  $stuck = call("scenes", "fixture.stubborn").value.child
+  check(process_alive($stuck.pid) and not $stuck.ready, "stubborn is alive and starting")
+  $held = call("scenes", "fixture.boot").value
+  check($held.boot and not $held.armed, "boot staging waits for starting child")
+  -- Direct request dispatch does not call schedule_upgrade's boot guard.
+  check(call("scenes", "scenes.upgrade").rc == 0, "explicit upgrade available while child is starting")
+  $until = monotonic() + 35
+  $replaced = false
+  while monotonic() < $until
+    $now = call("scenes", "fixture.stubborn").value
+    if $now.child.generation > $stuck.generation then
+      check($now.child.crashes == 1 and not $now.boot, "exit counts crash and re-arms owed boot staging")
+      check(not process_alive($stuck.pid), "old never-ready PID stopped")
+      $replaced = true
+      break
+    end
+    sleep(0.1)
+  end
+  check($replaced, "20-second loader readiness deadline must restart never-ready child")
+  check(deep_eq($stable, ready_children()), "ready children survive expired startup deadlines unchanged")
+  print("PASS loader readiness deadline: never-ready child replaced with crash accounting; ready children untouched; boot re-armed; explicit upgrade available")
+catch $message, $error
+  for $path in glob($tmp .. "/*.log") eprint($path .. "\n" .. read_file($path)) end
+  raise($error.code, $message, $error.details)
+finally
+  for $child in values($pids) stop($child) end
+  if $bus != nil then $pb.stop($bus) end
+  if env("SCENES_READY_KEEP", "0") != "1" then remove_dir($tmp) end
+end

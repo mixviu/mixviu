@@ -50,11 +50,16 @@ for $svc in ["agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
 end
 if len($failed) > 0 then raise("SERVICE_TEST", join($failed, ", ")) end
 
+if $g.opts.service == nil then
+  $r = run_argv([$mix, "engines/viud/tests/startup_test.mix"], {timeout:5, stdout:"inherit", stderr:"inherit", env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"}})
+  if not $r.ok then raise("STARTUP_TEST", "startup runner regression failed") end
+end
+
 -- The scene loader is a headless Mix citizen too. Exercise its real startup
 -- ordering without bringing up a compositor or touching a desktop Bus.
 if $g.opts.service != nil and $g.opts.service != "scenes" then exit(0) end
-for $case in ["share/scenes/lib/popup-menu-test.mix", "engines/viud/tests/scenes_boot_upgrade_test.mix", "engines/viud/tests/scenes_upgrade_retry_test.mix"]
-  $r = run_argv([$mix, $case], {timeout:25, stdout:"inherit", stderr:"inherit",
+for $case in ["share/scenes/lib/popup-menu-test.mix", "share/scenes/notes/tests/history_test.mix", "share/scenes/panel/popup-test.mix", "engines/viud/tests/scenes_boot_upgrade_test.mix", "engines/viud/tests/scenes_upgrade_retry_test.mix", "engines/viud/tests/scenes_ready_restart_test.mix", "engines/viud/tests/scenes_ready_late_test.mix"]
+  $r = run_argv([$mix, $case], {timeout:contains($case, "/scenes_ready_") ? 120 : 25, stdout:"inherit", stderr:"inherit",
     env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_STATS:"off"}})
   print("SERVICE_TEST " .. json_encode({service:"scenes", case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
   if not $r.ok then raise("SCENES_TEST", "scene loader upgrade regression failed: " .. $case) end

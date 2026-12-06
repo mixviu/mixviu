@@ -257,10 +257,9 @@ impl Images {
             if response.dragged_by(egui::PointerButton::Primary)
                 && !points.is_empty()
                 && points.len() < document_point_limit()
+                && let Some(p) = response.interact_pointer_pos()
             {
-                if let Some(p) = response.interact_pointer_pos() {
-                    points.push(point(p));
-                }
+                points.push(point(p));
             }
             if response.drag_stopped_by(egui::PointerButton::Primary) && !points.is_empty() {
                 if let Some(p) = response.interact_pointer_pos() {
@@ -272,16 +271,15 @@ impl Images {
                 );
                 points.clear();
             }
-            if response.clicked_by(egui::PointerButton::Primary) {
-                if let Some(p) = response
+            if response.clicked_by(egui::PointerButton::Primary)
+                && let Some(p) = response
                     .interact_pointer_pos()
                     .filter(|p| image_rect.contains(*p))
-                {
-                    emit(
-                        "pick",
-                        serde_json::json!({"point":point(p),"scale":view.scale}),
-                    );
-                }
+            {
+                emit(
+                    "pick",
+                    serde_json::json!({"point":point(p),"scale":view.scale}),
+                );
             }
         }
         if points.len() > 1 {

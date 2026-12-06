@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- Scene Editor e2e (plan §7 Stages L and T, §8.2): a private noded, the real
 -- loader (scenes.mix as `scenes`), fixtures/scene-editor/fake_shell.mix as the
 -- scene host `fakeshell` (SCENE_HOST; it cannot be named `shell`), the
@@ -18,10 +19,8 @@
 $here = dirname(realpath($0))
 $repo = realpath($here .. "/../../..")
 $scripts = $repo .. "/engines/viud/scripts"
-$mix = env("MIX_TEST_MIX_EXE", "")
-if $mix == "" then $mix = (mix_path("prefix") .. "/bin/mix") end
-$noded = env("MIX_TEST_NODED_EXE", "")
-if $noded == "" then $noded = (mix_path("prefix") .. "/bin/noded") end
+$mix = $test_bins.binary("mix")
+$noded = $test_bins.binary("noded")
 for each $bin in [$mix, $noded]
   if not exists($bin) then raise("TEST_CONFIG", "missing binary " .. $bin) end
 end

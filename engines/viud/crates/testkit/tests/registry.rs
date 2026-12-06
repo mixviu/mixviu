@@ -191,7 +191,7 @@ fn layer_surface() {
         "a layer surface carries no workspace"
     );
 
-    layer.destroy();
+    h.client.destroy_layer(&layer);
     h.roundtrip();
     assert_eq!(h.record(&handle).unwrap().role(), SurfaceRole::Dormant);
 
