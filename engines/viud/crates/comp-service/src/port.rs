@@ -788,7 +788,7 @@ impl PortStarter {
                         let service = connect_service.clone();
                         let url = connect_url.clone();
                         async move {
-                            let options = crate::capture_admission::broker_options().await;
+                            let options = crate::capture_admission::broker_options(&url).await;
                             let mut connect = SupervisedClient::connect_options(&service, &url);
                             match options {
                                 Ok(mut options) => {

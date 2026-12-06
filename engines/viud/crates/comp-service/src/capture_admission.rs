@@ -7,13 +7,19 @@ use comp_model::catalogue::CommandClass;
 /// A session may own its broker instead of using the system noded account.
 /// Socket ownership only selects the account to verify: the native client
 /// still checks every path component and SO_PEERCRED before trusting headers.
-pub async fn broker_options() -> Result<bus::native_client::UnixConnectOptions, String> {
+pub async fn broker_options(url: &str) -> Result<bus::native_client::UnixConnectOptions, String> {
     use std::os::unix::fs::MetadataExt;
 
     let configuration = bus::client_helpers::BrokerEnvironment::capture()
         .configuration()
         .map_err(|error| error.to_string())?;
-    if let Ok(endpoint) = configuration.resolve_endpoint().await {
+    // A literal Unix URL is also a local endpoint selection (scene hosts and
+    // capture tools use it without MIX_BUS_SOCKET or a node configuration).
+    let endpoint = match url.strip_prefix("unix://") {
+        Some(path) => Ok(std::path::PathBuf::from(path)),
+        None => configuration.resolve_endpoint().await,
+    };
+    if let Ok(endpoint) = endpoint {
         let metadata = std::fs::symlink_metadata(&endpoint).map_err(|error| error.to_string())?;
         // SAFETY: credential getters have no preconditions.
         let account = unsafe {
@@ -28,8 +34,15 @@ pub async fn broker_options() -> Result<bus::native_client::UnixConnectOptions, 
             options.endpoint = Some(endpoint);
             return Ok(options);
         }
+        let mut options = configuration
+            .into_options()
+            .map_err(|error| error.to_string())?;
+        options.endpoint = Some(endpoint);
+        return Ok(options);
     }
-    configuration.into_options().map_err(|error| error.to_string())
+    configuration
+        .into_options()
+        .map_err(|error| error.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
