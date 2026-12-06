@@ -3,6 +3,74 @@
 //! supplies its chosen mode, accent and metrics; this module owns egui wiring.
 use egui::{Color32, FontFamily, FontId, TextStyle};
 use serde_json::Value;
+
+/// Match the root page surface, including before scene content is ready.
+/// Transparent windows retain the surface's alpha; ordinary windows are opaque.
+pub fn clear_color(surface: Color32, transparent: bool) -> [f32; 4] {
+    let surface = if transparent {
+        surface
+    } else {
+        let [r, g, b, _] = surface.to_srgba_unmultiplied();
+        Color32::from_rgb(r, g, b)
+    };
+    surface.to_normalized_gamma_f32()
+}
+
+/// Framed hosts paint the dock role behind their scene and window furniture.
+pub fn root_surface(ctx: &egui::Context, visuals: &egui::Visuals) -> Color32 {
+    colour(ctx, "dock").unwrap_or(visuals.panel_fill)
+}
+
+#[cfg(test)]
+mod clear_tests {
+    use super::*;
+
+    #[test]
+    fn clear_matches_installed_page_surface_in_both_modes() {
+        let ctx = egui::Context::default();
+        let mut surfaces = Vec::new();
+        for mode in [design::Mode::Light, design::Mode::Dark] {
+            let theme = toolkit::Theme::embedded()
+                .with_choice(&toolkit::theme::Choice {
+                    mode: Some(mode),
+                    ..Default::default()
+                })
+                .unwrap();
+            install_theme(&ctx, &theme).unwrap();
+            // No egui pass has run: this also checks the initial window style.
+            let visuals = &ctx.global_style().visuals;
+            let page = root_surface(&ctx, visuals);
+            assert_eq!(page, colour(&ctx, "dock").unwrap());
+            let expected = page.to_normalized_gamma_f32();
+            assert_eq!(clear_color(page, false), expected);
+            assert_eq!(clear_color(page, true), expected);
+            assert_eq!(
+                clear_color(visuals.panel_fill, false),
+                visuals.panel_fill.to_normalized_gamma_f32()
+            );
+            assert_eq!(expected[3], 1.0);
+            assert_ne!(
+                expected,
+                Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+            );
+            surfaces.push(expected);
+        }
+        assert_ne!(surfaces[0], surfaces[1]);
+    }
+
+    #[test]
+    fn only_transparent_windows_retain_surface_alpha() {
+        let visuals = egui::Visuals {
+            panel_fill: Color32::from_rgba_unmultiplied(120, 160, 200, 180),
+            ..egui::Visuals::light()
+        };
+        assert_eq!(
+            clear_color(visuals.panel_fill, true),
+            visuals.panel_fill.to_normalized_gamma_f32()
+        );
+        assert_eq!(clear_color(visuals.panel_fill, false)[3], 1.0);
+    }
+}
 // Keep the choice latch keyed identically across install and overlay calls.
 #[allow(deprecated)]
 fn local_choice_key() -> egui::Id {
@@ -40,6 +108,24 @@ pub fn colour(ctx: &egui::Context, name: &str) -> Option<Color32> {
     })?
     .get(name)
     .copied()
+}
+fn accent_button_colours(
+    colours: &mut std::collections::BTreeMap<String, Color32>,
+    theme: &toolkit::Theme,
+) {
+    let mut seeds = design::seeds::seeds_of(theme.dictionary())
+        .unwrap_or_else(|| design::seeds::seeds_for(theme.context()));
+    seeds.accent = theme.accent();
+    let button =
+        design::derive::derive(&seeds, theme.mode(), theme.contrast(), &Default::default())
+            .accent_button;
+    for (role, value) in [
+        ("accent_button", button.base),
+        ("accent_button_text", button.on),
+    ] {
+        let [r, g, b, a] = value.to_srgba8();
+        colours.insert(role.into(), Color32::from_rgba_unmultiplied(r, g, b, a));
+    }
 }
 pub fn install(ctx: &egui::Context) {
     crate::fonts::install(ctx, 400, 600);
@@ -147,6 +233,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
             colours.insert(role.clone(), colour);
         }
     }
+    accent_button_colours(&mut colours, theme);
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -219,6 +306,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .keys()
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
+    accent_button_colours(&mut colours, &theme);
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),

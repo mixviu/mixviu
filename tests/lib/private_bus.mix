@@ -46,6 +46,8 @@
 -- stop() is TERM, wait, KILL, wait, and raises BROKER_STOP if the broker
 -- survives. client_env($bus) is the map to pass to children explicitly.
 
+$test_bins = require("binaries.mix")
+
 $_CLIENT_VARS = ["MIX_NODED_URL", "MIX_NODE_CONFIG", "MIX_RUN", "MIX_ETC", "MIX_VAR"]
 
 -- Kernel start time (clock ticks since boot; /proc/<pid>/stat field 22), or nil.
@@ -184,7 +186,7 @@ fn start($opts)
   $dir = $opts.dir ?? ""
   if $dir == "" then raise("BROKER", "private_bus.start needs {dir}") end
   $name = $opts.name ?? "private-bus"
-  $noded = $opts.noded ?? (mix_path("prefix") .. "/bin/noded")
+  $noded = $opts.noded ?? $test_bins.binary("noded")
   if not is_file($noded) then raise("BROKER", "no noded at " .. $noded) end
   for each $child in ["etc", "var", "run/noded", "home"]
     mkdir($dir .. "/" .. $child, {parents: true})

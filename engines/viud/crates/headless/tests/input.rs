@@ -4,6 +4,9 @@
 //! noded and testkit-input-probe before running the ignored render-node tests.
 #[path = "support/bus.rs"]
 mod bus;
+#[path = "support/pattern.rs"]
+#[allow(dead_code)]
+mod pattern;
 #[path = "support/process.rs"]
 mod process;
 #[path = "support/seats.rs"]
@@ -129,6 +132,297 @@ fn target(row: &Value) -> Value {
 }
 
 #[test]
+#[ignore = "needs a GPU render node and built viud and mixd"]
+fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
+    let bus = Bus::start("pointer-off-popup");
+    let mut process = process::spawn(1, None, "pointer-off-popup", Some(&bus.url));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let stream = loop {
+        if let Ok(stream) =
+            std::os::unix::net::UnixStream::connect(process.root.join("wayland-headless-test"))
+        {
+            break stream;
+        }
+        process.assert_running();
+        assert!(Instant::now() < deadline, "Wayland socket timeout");
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut app = pattern::Pattern::named(stream, "pointer-off-popup", false);
+    app.wait_callback(0);
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "pointer-off-popup");
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"window":target(&row),"key":"a","action":"press"}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"window":target(&row),"x":40,"y":50}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.state.pointer_buttons == 0 {
+        app.pump();
+        assert!(Instant::now() < deadline, "press not delivered");
+        thread::sleep(Duration::from_millis(5));
+    }
+    let (surface, popup) = app.popup(true);
+    let seats = || bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    let before = seats();
+    assert!(!before["agent"]["keyboard_focus"].is_null(), "{before}");
+    assert_ne!(
+        before["agent"]["keyboard_focus"]["id"], row["id"],
+        "popup must hold keyboard grab"
+    );
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.state.popup_done == 0 || app.state.keyboard_focus.as_ref() != Some(&app.surface) {
+        app.pump();
+        assert!(
+            Instant::now() < deadline,
+            "popup_done or parent keyboard enter missing"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    let after = seats();
+    assert!(after["agent"]["pointer"].is_null(), "{after}");
+    assert!(after["agent"]["pointer_focus"].is_null(), "{after}");
+    assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"], "{after}");
+    // Untargeted typing must reach the parent, without a focus-repair command.
+    let keys = app.state.keys;
+    bus.call(SERVICE, "comp.input.key", json!({"key":"b"}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.state.keys < keys + 2 {
+        app.pump();
+        assert!(Instant::now() < deadline, "parent keyboard stranded");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(app.state.keyboard_focus.as_ref(), Some(&app.surface));
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"key":"a","action":"release"}),
+    );
+    popup.destroy();
+    surface.destroy();
+    app.pump();
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn agent_sequence_keeps_pointer_through_idle_gap_and_off_replies_are_numbered() {
+    let bus = Bus::start("pointer-sequence-idle");
+    let mut process = process::spawn(1, None, "pointer-sequence-idle", Some(&bus.url));
+    let mut probe = Probe::start(&mut process, "headless-pointer-sequence-idle");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-pointer-sequence-idle");
+    let refused = bus.request(SERVICE, "comp.input.sequence", json!({"seat":"human","steps":[
+        {"command":"comp.input.pointer.move","args":{"seat":"agent","window":target(&row),"x":40,"y":50}},
+        {"command":"comp.input.pointer.off"}
+    ]}));
+    assert_ne!(refused["rc"], 0, "{refused}");
+    assert_ne!(
+        refused["body"]["error"], "step_failed",
+        "must refuse before execution: {refused}"
+    );
+    let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert!(
+        seats["agent"]["pointer"].is_null(),
+        "earlier step ran: {seats}"
+    );
+    assert!(!probe.text().contains("PROBE seat \"agent\" enter"));
+    let reply = bus.call(SERVICE, "comp.input.sequence", json!({"seat":"agent","steps":[
+        {"command":"comp.input.pointer.move","args":{"window":target(&row),"x":40,"y":50}},
+        {"command":"comp.input.pointer.button","delay_ms":11000,"args":{"button":"left","action":"click"}},
+        {"command":"comp.input.pointer.off"},
+        {"command":"comp.input.pointer.off","args":{"seat":"agent"}},
+        {"command":"comp.input.pointer.move","args":{"window":target(&row),"x":40,"y":50}}
+    ]}));
+    probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
+    probe.wait_for("PROBE seat \"agent\" leave");
+    let text = probe.text();
+    let click = text
+        .find("PROBE seat \"agent\" button 272 1 40 50")
+        .unwrap();
+    let leave = text.find("PROBE seat \"agent\" leave").unwrap();
+    assert!(
+        click < leave,
+        "idle must not leave before the delayed click: {text}"
+    );
+    let steps = reply["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5, "{reply}");
+    let mut previous = 0;
+    for step in steps {
+        let seq = step["input_seq"].as_u64().unwrap();
+        assert!(seq > previous, "{reply}");
+        previous = seq;
+        assert!(step["injected_at_us"].is_u64(), "{step}");
+        for field in ["pointer", "target", "targeted", "completed_events", "seat"] {
+            assert!(step.get(field).is_some(), "missing {field}: {step}");
+        }
+    }
+    for step in &steps[2..4] {
+        assert!(step["pointer"].is_null());
+        assert!(step["target"].is_null());
+        assert_eq!(step["completed_events"], 0);
+    }
+    // Finishing the sequence must restore ordinary idle expiry.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+        if seats["agent"]["pointer"].is_null() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "idle did not rearm after sequence end"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn agent_pointer_off_leaves_preserves_keys_and_expires_only_when_idle() {
+    let bus = Bus::start("pointer-off");
+    let mut process = process::spawn(1, None, "pointer-off", Some(&bus.url));
+    let mut probe = Probe::start(&mut process, "headless-pointer-off");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-pointer-off");
+    let seats = || bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert!(seats()["agent"]["pointer"].is_null());
+    assert!(seats()["agent"]["pointer_focus"].is_null());
+    let move_args = json!({"window":target(&row),"x":40,"y":50});
+    bus.call(SERVICE, "comp.input.pointer.move", move_args.clone());
+    probe.wait_for("PROBE seat \"agent\" enter 40 50");
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"window":target(&row),"key":"a","action":"press"}),
+    );
+    probe.wait_for("PROBE seat \"agent\" key 30 1");
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
+    probe.wait_for("PROBE seat \"agent\" leave");
+    let off = seats();
+    assert!(off["agent"]["pointer"].is_null());
+    assert!(off["agent"]["pointer_focus"].is_null());
+    assert!(!off["agent"]["keyboard_focus"].is_null());
+    assert!(!probe.text().contains("PROBE seat \"agent\" key 30 0"));
+    bus.call(SERVICE, "comp.input.pointer.off", json!({}));
+    assert_eq!(seats()["agent"], off["agent"]);
+    assert_ne!(
+        bus.request(SERVICE, "comp.input.pointer.off", json!({"x":1}))["rc"],
+        0
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"key":"a","action":"release"}),
+    );
+    bus.call(SERVICE, "comp.input.pointer.move", move_args.clone());
+    assert!(!seats()["agent"]["pointer"].is_null());
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
+    thread::sleep(Duration::from_secs(11));
+    assert!(
+        !seats()["agent"]["pointer"].is_null(),
+        "held click grab must survive"
+    );
+    // A hold prevents idle-off, so even a release after ten seconds is safe.
+    let releases = probe.text().matches("button 272 0").count();
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"release"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.text().matches("button 272 0").count() == releases {
+        assert!(
+            Instant::now() < deadline,
+            "held button release must deliver"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
+    let leaves = probe.text().matches("PROBE seat \"agent\" leave").count();
+    bus.call(SERVICE, "comp.input.release_all", json!({}));
+    assert!(
+        !seats()["agent"]["pointer"].is_null(),
+        "release_all owes a fresh idle window"
+    );
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !seats()["agent"]["pointer"].is_null() {
+        assert!(Instant::now() < deadline, "idle pointer stayed on");
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(seats()["agent"]["pointer_focus"].is_null());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.text().matches("PROBE seat \"agent\" leave").count() == leaves {
+        assert!(Instant::now() < deadline, "idle-off leave must arrive");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let before = probe.text();
+    for (command, args) in [
+        ("comp.input.pointer.button", json!({"button":"left"})),
+        (
+            "comp.input.pointer.button",
+            json!({"button":"left","action":"release"}),
+        ),
+        ("comp.input.pointer.scroll", json!({"dy":12})),
+    ] {
+        let refused = bus.request(SERVICE, command, args);
+        assert_ne!(refused["rc"], 0, "{refused}");
+        assert_eq!(refused["body"]["error"], "no_pointer_target");
+        assert!(
+            refused["body"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("move")
+        );
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(probe.text(), before, "off input must deliver nothing");
+    bus.call(SERVICE, "comp.input.pointer.move", move_args);
+    assert!(!seats()["agent"]["pointer"].is_null());
+    let before = probe.text().matches("button 272 1").count();
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left"}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while probe.text().matches("button 272 1").count() == before {
+        assert!(
+            Instant::now() < deadline,
+            "fresh move must restore button delivery"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    bus.call(SERVICE, "comp.input.pointer.scroll", json!({"dy":12}));
+    probe.wait_for("PROBE seat \"agent\" axis Value(VerticalScroll) 12");
+}
+
+#[test]
 #[ignore = "needs a GPU render node and built viud, noded and testkit-input-probe"]
 fn unapproved_client_sees_one_seat_and_agent_input_is_refused() {
     let bus = Bus::start("seat-denied");
@@ -206,9 +500,8 @@ fn agent_sequence_types_into_a_probe_window() {
     // Read the initial pointer before moving it (the camera is pinned).
     let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
     println!("initial seats: {seats}");
-    assert_eq!(seats["agent"]["pointer"]["output"], "headless-0");
-    assert_eq!(seats["agent"]["pointer"]["x"], 640.0);
-    assert_eq!(seats["agent"]["pointer"]["y"], 360.0);
+    assert!(seats["agent"]["pointer"].is_null());
+    assert!(seats["agent"]["pointer_focus"].is_null());
     let output_x = row["window_x"].as_f64().unwrap() + 40.0;
     let output_y = row["window_y"].as_f64().unwrap() + 50.0;
     let reply = bus.call(SERVICE, "comp.input.sequence", json!({"seat":"agent","steps":[
@@ -388,15 +681,15 @@ fn lock_clears_agent_input() {
 
 #[test]
 #[ignore = "needs a GPU render node and built viud, noded and testkit-input-probe"]
-fn scale_two_centres_clamps_and_delivers_logical_coordinates() {
+fn scale_two_starts_off_clamps_and_delivers_logical_coordinates() {
     let bus = Bus::start("scale-two");
     let mut process = process::spawn(2, None, "scale-two", Some(&bus.url));
     let mut probe = Probe::start(&mut process, "headless-scale-two");
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "headless-scale-two");
     let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
-    assert_eq!(seats["agent"]["pointer"]["x"], 320.0, "{seats}");
-    assert_eq!(seats["agent"]["pointer"]["y"], 180.0, "{seats}");
+    assert!(seats["agent"]["pointer"].is_null(), "{seats}");
+    assert!(seats["agent"]["pointer_focus"].is_null(), "{seats}");
     let clamped = bus.call(
         SERVICE,
         "comp.input.pointer.move",

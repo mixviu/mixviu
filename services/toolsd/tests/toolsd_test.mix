@@ -1,8 +1,9 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Execute the port's source with only process/network/Bus edges replaced.
 -- No host units are started and no public claim endpoint is contacted.
 $repo = dirname(dirname(dirname(dirname(script_path()))))
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $tmp = "/tmp/toolsd-test-" .. uuid()
 fn check($ok, $label)
   if not $ok then raise("TEST", $label) end

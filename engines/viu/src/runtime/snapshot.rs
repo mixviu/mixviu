@@ -540,18 +540,19 @@ mod tests {
             "a passive read must not revise state"
         );
         // The Bus oracle is independent of a loader or its retry timer.
+        // Top is deliberately local: this publication oracle needs no settings write.
         revision = again["revision"].as_u64().unwrap();
         state
             .lock()
             .unwrap()
-            .input("a", "left", PanelInput::SetMode(PanelMode::Pinned));
+            .input("a", "top", PanelInput::SetMode(PanelMode::Pinned));
         let pinned = notice(&mut hints, revision).await;
         let at = state.lock().unwrap().started.elapsed() + Duration::from_secs(2);
         {
             let mut state = state.lock().unwrap();
-            state.panel("a", "left").tick(at).unwrap();
+            state.panel("a", "top").tick(at).unwrap();
             state
-                .panel("a", "left")
+                .panel("a", "top")
                 .apply(at, PanelInput::SetMode(PanelMode::Hidden))
                 .unwrap();
             state.observe_panels();
@@ -560,7 +561,7 @@ mod tests {
         {
             let mut state = state.lock().unwrap();
             state
-                .panel("a", "left")
+                .panel("a", "top")
                 .tick(at + Duration::from_secs(1))
                 .unwrap();
             state.observe_panels();
@@ -568,7 +569,7 @@ mod tests {
         let unmapped = notice(&mut hints, hiding["revision"].as_u64().unwrap()).await;
         assert_eq!(unmapped["generation"], initial["generation"]);
         assert!(
-            !state.lock().unwrap().panel_snapshot("o_a")["panels"]["left"]["mapped"]
+            !state.lock().unwrap().panel_snapshot("o_a")["panels"]["top"]["mapped"]
                 .as_bool()
                 .unwrap()
         );
