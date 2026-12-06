@@ -334,8 +334,9 @@ same uid as viud. Missing principals and TCP recipients return
 connection disables all capture and logs an error; non-Unix URLs never use
 discovered Unix endpoints. Unix URLs must be absolute and their failures
 never fall back to an unprotected connection. Foreign-owned sockets require
-an explicitly configured broker account; no account means `caller_unverified`
-before connect. A broker owned by viud's effective uid is verified against that
+an explicitly configured broker account; no account means
+`broker_account_unconfigured` in viud's retry log before connect. A broker
+owned by viud's effective uid is verified against that
 uid and effective gid, using the same native path and kernel peer checks as
 the configured system broker. This supports private and session brokers
 without requiring a system `noded` account. Socket ownership alone never

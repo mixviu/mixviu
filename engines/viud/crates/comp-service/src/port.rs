@@ -787,24 +787,7 @@ impl PortStarter {
                     move || {
                         let service = connect_service.clone();
                         let url = connect_url.clone();
-                        async move {
-                            let options = crate::capture_admission::broker_options(&url)
-                                .await
-                                .map_err(ConnectAttemptError::Retry)?;
-                            let mut connect = SupervisedClient::connect_options(&service, &url);
-                            if let Some(options) = options {
-                                connect = connect.verified_unix(options);
-                            }
-                            let client = connect
-                                .fatal_on_registration_rejection(true)
-                                .connect()
-                                .await
-                                .map_err(|error| classify_connect_error(&service, error))?;
-                            if !client.protected_recipient().await {
-                                tracing::error!("COMP CAPTURE DISABLED: TCP recipient is unprotected; all capture calls will be refused");
-                            }
-                            Ok(client)
-                        }
+                        async move { connect_broker(&service, &url).await }
                     },
                 ));
             })
@@ -868,13 +851,44 @@ impl Drop for QueueSlot {
 }
 
 #[derive(Debug)]
-enum ConnectAttemptError {
+pub(crate) enum ConnectAttemptError {
     Retry(String),
     RegistrationRejected {
         service: String,
         rc: u8,
         message: String,
     },
+}
+
+/// The PortStarter connector. Selection errors must return before creating a
+/// compatibility connector; in particular Retry is never an unprotected retry.
+pub(crate) async fn connect_broker(
+    service: &str,
+    url: &str,
+) -> Result<SupervisedClient, ConnectAttemptError> {
+    let selection = crate::capture_admission::broker_options(url).await;
+    connect_selected_broker(service, url, selection).await
+}
+
+pub(crate) async fn connect_selected_broker(
+    service: &str,
+    url: &str,
+    selection: Result<Option<bus::native_client::UnixConnectOptions>, String>,
+) -> Result<SupervisedClient, ConnectAttemptError> {
+    let options = selection.map_err(ConnectAttemptError::Retry)?;
+    let mut connect = SupervisedClient::connect_options(service, url);
+    if let Some(options) = options {
+        connect = connect.verified_unix(options);
+    }
+    let client = connect
+        .fatal_on_registration_rejection(true)
+        .connect()
+        .await
+        .map_err(|error| classify_connect_error(service, error))?;
+    if !client.protected_recipient().await {
+        tracing::error!("COMP CAPTURE DISABLED: TCP recipient is unprotected; all capture calls will be refused");
+    }
+    Ok(client)
 }
 
 enum ConnectOutcome<C> {

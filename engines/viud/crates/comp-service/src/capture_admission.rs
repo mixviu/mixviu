@@ -50,7 +50,13 @@ async fn broker_options_for(
             .configuration()
             .and_then(|configuration| configuration.into_explicit_account_options())
     };
-    let mut options = options.map_err(|_| Refusal::CallerUnverified.as_str().to_owned())?;
+    let mut options = options.map_err(|error| {
+        if error.is::<bus::client_helpers::BrokerAccountUnconfigured>() {
+            error.to_string()
+        } else {
+            Refusal::CallerUnverified.as_str().to_owned()
+        }
+    })?;
     options.endpoint = Some(endpoint);
     options.endpoint_only = true;
     options.discover_by_ping = false;

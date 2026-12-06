@@ -457,6 +457,8 @@ fn verify_path(path: &Path, account: BrokerAccount) -> Result<PathSnapshot, Conn
                 return Err(ConnectError::EndpointOwnership);
             }
         } else {
+            // Deliberate /tmp policy: root-owned sticky ancestors protect a
+            // private child from other uids; the immediate parent stays strict.
             let sticky_ancestor = current != parent && meta.uid() == 0 && meta.mode() & 0o1000 != 0;
             if !meta.is_dir()
                 || (meta.uid() != 0 && meta.uid() != account.uid)
