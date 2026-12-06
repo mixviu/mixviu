@@ -69,10 +69,7 @@ fn explicit_smtp_listener_is_not_reported_as_defaulted() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.conf.mix");
     for (text, expected) in [
-        (
-            "{smtp_inbound: \"127.0.0.1:2525\"}",
-            vec!["127.0.0.1:2525"],
-        ),
+        ("{smtp_inbound: \"127.0.0.1:2525\"}", vec!["127.0.0.1:2525"]),
         (
             "{smtp_inbound: [\"192.0.2.1:25\", \"[::1]:25\"]}",
             vec!["192.0.2.1:25", "[::1]:25"],
