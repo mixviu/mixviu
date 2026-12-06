@@ -414,7 +414,13 @@ impl VerifiedDecode {
                             structured_zstd::decoding::ContentChecksum::Verify,
                         );
                         frame
-                    }),
+                    })
+                    .map_err(|e| {
+                        MixError::structured(
+                            STREAM_CORRUPT,
+                            format!("{caller}: zstd init '{}': {e}", path.display()),
+                        )
+                    })?,
                 ),
             },
             Codec::Gzip => VerifiedDecode::Gzip {
