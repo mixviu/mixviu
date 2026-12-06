@@ -332,7 +332,11 @@ recipient and a broker-verified LocalUnix or SessionBound principal with the
 same uid as viud. Missing principals and TCP recipients return
 `caller_unverified`; other uids (including root) return `caller_uid`. A TCP
 fallback disables all capture and logs an error. Connection options remain
-unchanged. `comp.record.status` and `comp.callers` remain Read.
+unchanged. A broker owned by viud's effective uid is verified against that
+uid and effective gid, using the same native path and kernel peer checks as
+the configured system broker. This supports private and session brokers
+without requiring a system `noded` account. Socket ownership alone never
+authenticates a delivery. `comp.record.status` and `comp.callers` remain Read.
 
 Only `LocalUnix` and `SessionBound` assurances qualify. The bus enum currently
 contains just those two; foreign wire assurances are rejected by decoding,

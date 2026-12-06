@@ -4,6 +4,34 @@
 use bus::native_session::{Assurance, BrokerPrincipal};
 use comp_model::catalogue::CommandClass;
 
+/// A session may own its broker instead of using the system noded account.
+/// Socket ownership only selects the account to verify: the native client
+/// still checks every path component and SO_PEERCRED before trusting headers.
+pub async fn broker_options() -> Result<bus::native_client::UnixConnectOptions, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let configuration = bus::client_helpers::BrokerEnvironment::capture()
+        .configuration()
+        .map_err(|error| error.to_string())?;
+    if let Ok(endpoint) = configuration.resolve_endpoint().await {
+        let metadata = std::fs::symlink_metadata(&endpoint).map_err(|error| error.to_string())?;
+        // SAFETY: credential getters have no preconditions.
+        let account = unsafe {
+            bus::native_client::BrokerAccount {
+                uid: libc::geteuid(),
+                gid: libc::getegid(),
+            }
+        };
+        if metadata.uid() == account.uid {
+            let mut options = bus::client_helpers::unix_connect_options(account)
+                .map_err(|error| error.to_string())?;
+            options.endpoint = Some(endpoint);
+            return Ok(options);
+        }
+    }
+    configuration.into_options().map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     CallerUnverified,
