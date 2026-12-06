@@ -270,6 +270,10 @@ impl NativeSession {
     pub(crate) fn mark_minted_for_test(&self, id: u64) {
         self.1.lock().unwrap().minted.insert(id);
     }
+    #[cfg(test)]
+    pub(crate) fn presence_for_test(&self) -> u64 {
+        self.2.load(Ordering::Acquire)
+    }
     pub(crate) fn rebind_status(&self, id: u64, status: &str) {
         self.1.lock().unwrap().status.insert(id, status.into());
     }

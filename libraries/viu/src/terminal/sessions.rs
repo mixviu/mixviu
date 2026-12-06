@@ -193,6 +193,12 @@ impl Default for Sessions {
 
 impl Sessions {
     #[cfg(test)]
+    pub(crate) fn install_test_supervisor(&self, supervisor: super::session_actor::Supervisor) {
+        let mut native = self.native.lock().unwrap();
+        native.supervisor = Some(supervisor);
+        native.attempted = true;
+    }
+    #[cfg(test)]
     pub(super) fn fixture() -> Self {
         let sessions = Self::default();
         sessions.state.lock().unwrap().sessions.insert(
