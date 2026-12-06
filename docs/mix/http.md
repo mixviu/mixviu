@@ -1,5 +1,31 @@
 # http — HTTP client builtins
 
+## Redirect limits and failed hops
+
+`http_get`, `http_post`, `http_request` and `http_post_multipart` accept
+`max_redirects: N` (integer in 0..=100). Zero returns the first response,
+including 3xx status, `headers.location` and the requested `final_url`.
+Positive values allow that many followed hops. Exhaustion returns status 0,
+`HTTP_TOO_MANY_REDIRECTS` and `error_details.location`. Omitting the option
+preserves each path's existing response-counted limit of five responses.
+Explicit 301/302/303 hops discard bodies and convert methods other than
+GET/HEAD to GET; 307/308 keep method and body. Relative locations resolve
+against the current URL. Cross-origin hops strip credentials and auth/cookie
+headers. Timeouts cover the whole chain. `http_stream` accepts the option too.
+
+`failed_url` names the current attempted hop on every explicit-path failure
+and is absent on success or when `max_redirects` is omitted. `os_errno` is included on both paths when the source OS error
+provides it. The existing error text stays unchanged. `http_get_file` and
+`http_put_file` keep redirects disabled and do not accept `max_redirects`.
+
+Explicit traversal rejects redirect schemes other than HTTP/HTTPS with
+`HTTP_PROTOCOL`. Failure maps set `final_url` to the current hop, include
+`bytes_received`, and clear response headers; a rejected Location is diagnosed
+at the hop that supplied it, without attempting the rejected target.
+
+Buffered successes omit `bytes_received` on both sync and async paths;
+stream results and failure diagnostics retain it.
+
 ## Response streams and idle timeouts
 
 `http_get`, `http_post` and `http_request` accept `idle_timeout`: positive

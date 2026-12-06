@@ -177,6 +177,8 @@ pub struct SerialisedReply {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InfoSnapshot {
+    /// Server process identity for matching the client’s Wayland SO_PEERCRED.
+    pub wayland_server_pid: u32,
     pub service: Arc<str>,
     pub version: Arc<str>,
     pub backend: &'static str,
@@ -253,6 +255,9 @@ pub struct SurfaceSnapshot {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WindowExtras {
+    pub wayland_surface_id: u32,
+    pub content_clipped: bool,
+    pub fullscreen_pending: bool,
     pub window_x: f32,
     pub window_y: f32,
     pub window_width: f32,
@@ -299,6 +304,9 @@ pub struct LayerSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WindowSnapshot {
+    pub wayland_surface_id: u32,
+    pub content_clipped: bool,
+    pub fullscreen_pending: bool,
     pub agent_seat: bool,
     pub opacity: f64,
     pub z: i32,
@@ -775,6 +783,7 @@ macro_rules! flat_snapshot {
 
 flat_snapshot!(
     InfoSnapshot,
+    wayland_server_pid,
     service,
     version,
     backend,
@@ -854,6 +863,8 @@ macro_rules! window_snapshot {
 }
 
 window_snapshot!(
+    wayland_surface_id,
+    content_clipped,
     agent_seat,
     opacity,
     z,
@@ -870,6 +881,7 @@ window_snapshot!(
     focused,
     maximized,
     fullscreen,
+    fullscreen_pending,
     minimized,
     output,
     band,
@@ -1089,6 +1101,9 @@ pub fn project_window_row(surface: &SurfaceSnapshot) -> WindowSnapshot {
         focused: surface.focused,
         maximized: surface.maximized,
         fullscreen: surface.fullscreen,
+        wayland_surface_id: surface.window.wayland_surface_id,
+        content_clipped: surface.window.content_clipped,
+        fullscreen_pending: surface.window.fullscreen_pending,
         minimized: surface.minimized,
         output: surface.output.clone(),
         band: surface.band,
@@ -1333,6 +1348,11 @@ macro_rules! volatile {
 use PatternSegment::{Literal as L, OutputKey as O, SeatKey as K, SourceKey as C, SurfaceKey as S};
 
 pub static DESCRIPTORS: &[DescribeEntry] = &[
+    descriptor!(
+        &[L("info"), L("wayland_server_pid")],
+        Number,
+        "viud process id; clients match their Wayland peer credentials before using window clip ownership"
+    ),
     descriptor!(
         &[L("display"), L("inhibited")],
         Bool,
@@ -1815,6 +1835,11 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         mutable
     ),
     descriptor!(
+        &[L("windows"), S, L("fullscreen_pending")],
+        Bool,
+        "Fullscreen request deferred until output geometry is available"
+    ),
+    descriptor!(
         &[L("windows"), S, L("output")],
         String,
         "Output key or null"
@@ -1854,6 +1879,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         Number,
         "Window-geometry height, excluding CSD shadow when the client sets geometry (width/height are the buffer extent, shadow included); without explicit geometry, uses committed surface-tree bounds like window_x/window_y, or the root buffer if no geometry is cached",
         format = "logical_px"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("content_clipped")],
+        Bool,
+        "viud owns the floating content corner clip; clients may omit their matching mask"
+    ),
+    descriptor!(
+        &[L("windows"), S, L("wayland_surface_id")],
+        Number,
+        "Client-local wl_surface protocol id, paired with pid; zero for non-Wayland windows"
     ),
     descriptor!(
         &[L("windows"), S, L("visible")],
@@ -2682,6 +2717,7 @@ pub fn dispatch_read_with_limit(
                         "version": snapshot.info.version,
                         "backend": snapshot.info.backend,
                         "engine": snapshot.info.engine,
+                        "capture_window_max": {"width":crate::capture::WINDOW_THUMB_MAX,"height":crate::capture::WINDOW_THUMB_MAX,"interval_ms":crate::capture::WINDOW_THUMB_INTERVAL_MS,"in_flight":crate::capture::WINDOW_THUMB_IN_FLIGHT},
                         "output_count": snapshot.outputs.len(),
                         "surface_count": snapshot.surfaces.len(),
                         "event_seq": snapshot.port.event_seq,

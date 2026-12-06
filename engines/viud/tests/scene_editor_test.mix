@@ -256,6 +256,8 @@ $SVC = {loader: "scenes", host: "shell", ced: "ced", apps: "apps"}
 $list = load("scenes-list.json")
 $templates = load("loader-commands.json")["scenes.templates"].reply
 $props = load("props-snapshots.json").props_get
+-- The legacy fixture predates owner metadata; model managed endpoints here.
+for $edge in ["top", "bottom", "left", "right"] $props.panels[$edge].settings_owner = $edge end
 $want_shape = shape(load("model-empty.json"), "", [])
 
 fn data($l, $t, $p, $services)
@@ -525,20 +527,40 @@ check(click("editor.scene.fork", cargs("btn_fork", nil), $sb).kind == "ui", "a s
 $x = run_plan(click("editor.scene.promote", cargs("btn_promote", nil), $sb), [ok({name: "launcher", recovery: [], removed: "launcher-sandbox"})])
 check(deep_eq($x.calls, [["scenes", "scenes.promote", {from: "launcher-sandbox"}]]) and $x.ui.scene == "launcher", "promote selects the original")
 
--- move: scenes.move, then exactly one shell.panel.order for both edges.
+-- move: fenced order first, then the retryable scene move.
 $mv = $sel
 $mv.scene = "notes"
 $x = run_plan(click("editor.scene.move", cargs("move_left", nil), $mv), [])
-check(length($x.calls) == 2 and deep_eq($x.calls[0], ["scenes", "scenes.move", {name: "notes", edge: "left"}]), "move first")
-check(deep_eq($x.calls[1], ["shell", "shell.panel.order", {edges: {right: ["settings.appearance", "scene-calendar"], left: ["scene-launcher", "scene-notes"]}}]), "one order write for both edges: " .. json_encode($x.calls[1]))
-$x = run_plan(click("editor.scene.move", cargs("move_top", nil), $mv), [refused("SCENES_MOUNT", "no window header")])
-check(length($x.calls) == 1, "a refused move writes no order")
+check(length($x.calls) == 2 and deep_eq($x.calls[1], ["scenes", "scenes.move", {name: "notes", edge: "left"}]), "move after order")
+check(deep_eq($x.calls[0], ["shell", "shell.panel.order", {edges: {right: ["settings.appearance", "scene-calendar"], left: ["scene-launcher", "scene-notes"]}}]), "one order write for both edges: " .. json_encode($x.calls[1]))
+for $owners in [["right"], ["left"], []]
+  $partial = $props
+  for $edge in ["right", "left"]
+    $partial.panels[$edge].settings_owner = contains($owners, $edge) ? $edge : nil
+    $partial.panels[$edge].settings_revision = "42"
+  end
+  $p = $e.plan_click("editor.scene.move", cargs("move_left", nil), $mv, data($list, $templates, $partial, []))
+  check(length($p.steps) == (length($owners) == 0 ? 1 : 2) and $p.steps[length($p.steps)-1].command == "scenes.move", "move follows only managed order steps")
+  if length($owners) > 0 then
+    check(deep_eq(keys($p.steps[0].args.edges), $owners) and $p.steps[0].args.expected_revision == "42", "only the managed endpoint is fenced")
+    check(deep_eq($p.steps[0].args.edges[$owners[0]], $owners[0] == "right" ? ["settings.appearance", "scene-calendar"] : ["scene-launcher", "scene-notes"]), "managed endpoint keeps its intended order")
+  else
+    $x = run_plan($p, [refused("INJECTED", "move unavailable")])
+    check(not contains($x.message, "page order saved"), "move-only refusal never claims saved order")
+  end
+end
+$x = run_plan(click("editor.scene.move", cargs("move_top", nil), $mv), [refused("conflict", "Settings changed")])
+check(length($x.calls) == 1, "a refused order never moves the scene")
+check($x.plan.failed.code == "conflict" and $x.plan.failed.index == 0, "conflict is the order step")
+$x = run_plan(click("editor.scene.move", cargs("move_top", nil), $mv), [ok({}), refused("INJECTED", "move unavailable")])
+check(contains($x.message, "retry Arrange to finish") and contains($x.plan.failed.message, "page order saved"), "reply and editor explain retry after move failure")
+check(deep_eq($e.order_args({panels:{}}, "left", {}), {edges:{}}), "missing edge row has no revision")
 check(click("editor.scene.move", cargs("move_right", nil), $mv).kind == "ui", "moving to the current edge is a no-op")
 $np = $e.plan_click("editor.scene.move", cargs("move_left", nil), $mv, data($list, $templates, {lifecycle: {}}, []))
 check($np.kind == "move" and length($np.steps) == 1, "no panel snapshot: move without guessing an order")
 for each $edge in ["left", "top", "bottom", "right"]
   $pm = click("editor.scene.move", cargs("move_" .. $edge, nil), $sel)
-  check($edge == "bottom" ? $pm.kind == "ui" : ($pm.kind == "move" and $pm.steps[0].args.edge == $edge), "move_" .. $edge)
+  check($edge == "bottom" ? $pm.kind == "ui" : ($pm.kind == "move" and $pm.steps[length($pm.steps)-1].args.edge == $edge), "move_" .. $edge)
 end
 
 -- mode

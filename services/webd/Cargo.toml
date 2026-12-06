@@ -51,6 +51,7 @@ http-body = "1"
 # lock graph via url/reqwest — no new build).
 form_urlencoded = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal"] }
+tokio-util = { version = "0.7", features = ["rt"] }
 # `tower::ServiceExt::oneshot` powers the per-vhost static-file
 # dispatch: the per-vhost router cannot bake `www_dir` into a
 # `fallback_service(ServeDir::new(...))` at build time (each vhost

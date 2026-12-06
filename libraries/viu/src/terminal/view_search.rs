@@ -11,9 +11,16 @@ use serde_json::{Value, json};
 pub(super) fn colors(ctx: &egui::Context) -> SearchColors {
     let palette = toolkit::chrome::Chrome::of(ctx).palette;
     let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()];
+    // Terminal cells store opaque RGB, including for schemes whose menu
+    // highlight is translucent. Measure exactly the bytes the grid paints.
+    let opaque = |c: egui::Color32| egui::Color32::from_rgb(c.r(), c.g(), c.b());
+    let background = opaque(palette.menu_highlight);
     SearchColors {
-        foreground: rgb(palette.menu_highlight_text),
-        background: rgb(palette.menu_highlight),
+        foreground: rgb(toolkit::style::readable_on(
+            background,
+            opaque(palette.menu_highlight_text),
+        )),
+        background: rgb(background),
     }
 }
 

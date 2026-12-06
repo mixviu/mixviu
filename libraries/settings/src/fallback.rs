@@ -135,13 +135,18 @@ impl Request {
                 .map_err(|errors| errors.into_iter().next().unwrap())?;
             let snapshot = Snapshot {
                 schema: SCHEMA,
+                interpretation_revision: crate::interpretation_revision(),
                 binding: self.binding.clone(),
                 incarnation: "embedded-presentation".into(),
                 revision: Revision(0),
                 design_revision: Revision(0),
                 source_digest: source_digest(EMBEDDED_DEFAULT_SOURCE),
                 desktop: migrate::reverse(&values).desktop,
-                effective,
+                effective: {
+                    #[cfg(test)]
+                    let effective = crate::revision_tests::project_local(effective);
+                    effective
+                },
                 values,
             };
             resources(&snapshot, &self.context, self.shell)?;
@@ -177,6 +182,7 @@ pub(crate) fn validate_inline(
     binding: &Binding,
     context: &str,
 ) -> Result<(), Diagnostic> {
+    snapshot.check_interpretation()?;
     binding.validate()?;
     if snapshot.binding != *binding {
         return Err(Diagnostic::new(
@@ -230,6 +236,8 @@ pub(crate) fn validate_inline(
     }
     let effective = resolve::values::resolve(&snapshot.values, EMBEDDED_DEFAULT_SOURCE)
         .map_err(|errors| errors.into_iter().next().unwrap())?;
+    #[cfg(test)]
+    let effective = crate::revision_tests::project_local(effective);
     if effective != snapshot.effective || !effective.contains_key(context) {
         return Err(Diagnostic::new(
             "unsupported_interpretation",

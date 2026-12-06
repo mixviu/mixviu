@@ -1,20 +1,99 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- Deterministic extraction gate. --record refreshes the public captures.
--- Set the process timezone before any date conversion or module loading.
-export TZ = "UTC"
+-- Date checks run in this process. Re-enter natively with UTC before loading
+-- modules; embedded app_mix workers refuse export and do not provide $0.
+if $0 == nil or env("TZ") != "UTC" then
+  $native = $test_bins.binary("mix")
+  $check = run_argv(concat([$native, script_path()], args()), {env:{TZ:"UTC"}, timeout:5})
+  print($check.stdout)
+  if not $check.ok then raise("SCENE_TEMPLATE_TEST", $check.stderr) end
+  return
+end
 $root = dirname(dirname(dirname(dirname(realpath($0)))))
 $fixtures = dirname(realpath($0)) .. "/fixtures/scenes"
 $old = require("fixtures/scenes/old_builders.mix")
 $models = require($root .. "/share/scenes/lib/models.mix")
 $runtime = require($root .. "/share/scenes/lib/runtime.mix")
 $record = contains(args(), "--record")
+-- Execute the toast's real height policy, rather than a copied estimate.
+$toast_source = read_file($root .. "/share/scenes/toast/behaviour.mix")
+$toast_height = "fn height_of($m)" .. before(after($toast_source, "fn height_of($m)"), "\nfn refresh()")
+$toast_probe = trim(run_argv_must(["mktemp", "/tmp/toast-height.XXXXXXXX.mix"]))
+try
+  write_file($toast_probe, $toast_height .. '
+for $lines in [1,3,6]
+  $h = height_of({summary_count:1,has_body:true,line_count:$lines,shown:[true]})
+  if $h != 112 + 20 * $lines then raise("TOAST_HEIGHT",to_string($h)) end
+end
+')
+  print(run_argv_must([mix_path("prefix") .. "/bin/mix", $toast_probe]))
+finally
+  run_argv_must(["rm", "--", $toast_probe])
+end
 fn check($ok, $message)
   if not $ok then raise("SCENE_TEMPLATE_TEST", $message) end
 end
+-- Real identity reader and power handler, with the hostd boundary recorded.
+$tmp_power = trim(run_argv_must(["mktemp", "-d", "/tmp/topbar-power.XXXXXXXX"]))
+try
+  $source = read_file($root .. "/share/scenes/topbar/behaviour.mix")
+  $identity = "fn identity()" .. before(after($source, "fn identity()"), "-- Misses are cached")
+  $handler = "fn power($key)" .. before(after($source, "fn power($key)"), "on apps\n")
+  $guard = before(after($handler, "fn power($key)\n"), "  $now = monotonic()")
+  check(contains($guard, "identity_unconfigured"), "guard fixture matches")
+  $prefix = "$models=require(" .. json_encode($root .. "/share/scenes/lib/models.mix") .. ")\n"
+  $prefix = $prefix .. "$r=require(" .. json_encode($root .. "/share/scenes/lib/runtime.mix") .. ")\n"
+  $prefix = $prefix .. '$calls={rows:[]}
+fn fake_hostd($command,$args,$timeout)
+  $calls.rows=concat($calls.rows,[{command:$command,args:$args}])
+  return {ok:false,status:"in_container",body:{status:"in_container"}}
+end
+$h={call:fn($c,$a,$t)=fake_hostd($c,$a,$t)}
+$POWER={restart:"desk.restart",poweroff:"desk.stop"}
+$state={armed:nil,notice:{}}
+fn armed_left($key) = 1
+fn push_model() end
+fn start_tick() end
+'
+  $cases = '
+for $key in ["restart","poweroff"]
+  $answer=power($key)
+end
+if env("POWER_CASE")=="missing" then
+  if length($calls.rows)!=0 then raise("POWER_TEST","unknown identity sent a Bus call") end
+  if not deep_eq($IDENTITY,{desk:"unknown",vt:"?"}) then raise("POWER_TEST","missing identity") end
+else
+  if length($calls.rows)!=2 or $calls.rows[0].args.desk!="deskx" or not deep_eq($IDENTITY,{desk:"deskx",vt:"3"}) then raise("POWER_TEST","configured identity") end
+  if $state.notice.restart.text!="in_container" or $state.notice.restart.sent or monotonic()-$state.notice.restart.at>1 then raise("POWER_TEST","refusal notice not recorded") end
+end
+$m=$models.topbar_power({label:"Restart",icon:"",desk:$IDENTITY.desk,vt:$IDENTITY.vt,left:0,sent:false,notice:($state.notice.restart ?? {}).text ?? ""})
+if $m.enabled!=(env("POWER_CASE")!="missing") then raise("POWER_TEST","power model enabled") end
+if not $m.enabled and not contains($m.tip.title,"$MIX_ETC/desk.env") then raise("POWER_TEST","identity tooltip") end
+if $m.enabled and $m.label!="Power actions aren\'t available on this desk yet" then raise("POWER_TEST","container notice") end
+print("PASS topbar identity and power: "..env("POWER_CASE"))
+'
+  write_file($tmp_power .. "/desk.env", "DESK=deskx\nVT=3\n")
+  for $case in ["configured", "missing", "negative"]
+    $body = $case == "negative" ? replace($handler, $guard, "") : $handler
+    write_file($tmp_power .. "/probe.mix", $prefix .. $identity .. $body .. $cases)
+    $out = run_argv([$test_bins.binary("mix"), $tmp_power .. "/probe.mix"], {timeout:4,
+      env:{DESK_IDENTITY:$tmp_power .. ($case == "configured" ? "/desk.env" : "/absent"), POWER_CASE:$case == "configured" ? "configured" : "missing"}})
+    print($out.stdout .. $out.stderr)
+    if $case == "negative" then
+      print("TOPBAR_NEGATIVE_CHILD_RC=" .. to_string($out.exit_code))
+      check(not $out.ok and contains($out.stderr,"unknown identity sent a Bus call"), "guard removal must fail no-call assertion")
+    else
+      check($out.ok, "topbar power child: " .. $case)
+    end
+  end
+finally
+  remove_dir($tmp_power)
+end
 check(date_format(0, "%z") == "+0000", "UTC timezone was not applied")
-for each $name in ["launcher", "calendar", "notes", "network", "volume"]
+for each $name in ["launcher", "calendar", "notes", "network", "volume", "settings"]
   $directory = $root .. "/share/scenes/" .. $name
   $metadata = data_parse(read_file($directory .. "/template.conf.mix"))
-  check($metadata.name == $name and $metadata.behaviour == "behaviour.mix", "strict metadata: " .. $name)
+  check($metadata.name == ($name == "settings" ? "quoin-settings" : $name) and $metadata.behaviour == "behaviour.mix", "strict metadata: " .. $name)
   $source = read_file($directory .. "/scene.mix")
   $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
   check($nodes.root.widget == "column", "strict static document: " .. $name)
@@ -396,7 +475,7 @@ $rest = $models.topbar_power($pw)
 check($rest.has_icon and not $rest.show_label and $rest.background == nil and $rest.tip.title == "Restart desk32 (VT3)", "power button at rest is its icon")
 $pw.left = 4
 $armed = $models.topbar_power($pw)
-check($armed.show_label and $armed.label == "Click again to restart (4)" and $armed.background == "#c0392b", "armed power button counts down on the bar")
+check($armed.show_label and $armed.label == "Click again to restart (4)" and $armed.background == "panel.accent-soft", "armed power button counts down on the bar")
 $pw.left = 0
 $pw.notice = "unavailable"
 $failed = $models.topbar_power($pw)
@@ -630,7 +709,7 @@ for each $id, $node in fence($panel_source)
     $tipped = $tipped + 1
   end
 end
-check($tipped == 8, "launcher, pager, tasks, tray, notes, volume, network and clock have tips (" .. to_string($tipped) .. ")")
+check($tipped == 9, "launcher, pager, tasks, tray, notes, volume, network, settings and clock have tips (" .. to_string($tipped) .. ")")
 
 -- ── the network popup: read-only links, addresses, route and DNS ─────────
 $net_lib = require($root .. "/share/scenes/lib/network.mix")
@@ -691,9 +770,9 @@ $net = $models.network($net_snap)
 check($net.summary == "Connected via wlan0 (Wireless)" and $net.count == "3 interfaces", "summary: the default-route link and the non-loopback count")
 check(deep_eq(map($net.rows, function ($row) = $row.name), ["wlan0", "eth0", "wg0"]), "default route first, then up, then down; loopback left out")
 check(deep_eq($net.rows[0], {id: "if_wlan0", cells: [], name: "wlan0", sub: "Wireless · up · Example Net",
-  addresses: "192.0.2.10/24\n2001:db8::10/64", address_height: 32, detail: "default route · networkd: configured · DNS 192.0.2.1", has_detail: true, dot: "#27ae60",
-  action: "", editable: false, cta: "", background: "#2a2e32"}), "a full row: kind, SSID, link-local dropped, networkd and DNS, one line per address")
-check($net.rows[2].sub == "WireGuard · down" and $net.rows[2].addresses == "No addresses" and $net.rows[2].dot == "#6e7680", "a down link")
+  addresses: "192.0.2.10/24\n2001:db8::10/64", address_height: 32, detail: "default route · networkd: configured · DNS 192.0.2.1", has_detail: true, dot: "panel.success",
+  action: "", editable: false, cta: "", background: "panel.raised"}), "a full row: kind, SSID, link-local dropped, networkd and DNS, one line per address")
+check($net.rows[2].sub == "WireGuard · down" and $net.rows[2].addresses == "No addresses" and $net.rows[2].dot == "panel.muted", "a down link")
 check($net.gateway == "192.0.2.254 on wlan0" and $net.dns == "192.0.2.1" and not $net.has_note, "route and the default link's DNS")
 check($net.rows[2].addresses == "No addresses" and $net.rows[2].address_height == 16, "a link with no address: one line of text")
 check($net.row_height == 100, "shared card height: wlan0 has two address lines, so 84 plus 16")
@@ -911,7 +990,12 @@ check(fence($panel_source).st_vol.on_click == "volume", "the panel's volume butt
 check($models.panel({open: {volume: true}}, {}, 0).volume.background != nil and $models.panel({}, {}, 0).volume.background == nil, "the volume button tints while its popup is open")
 $panel_behaviour = read_file($root .. "/share/scenes/panel/behaviour.mix")
 check(not contains($panel_behaviour, "on vol_mute") and not contains($panel_behaviour, "wpctl\", \"set-mute"), "the panel's mute-only handler is gone: the popup owns mute")
-check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\")"), "the panel toggles the volume popup through the loader")
+check(contains($panel_behaviour, "volume: env(\"PANEL_VOLUME_SCENE\", \"volume\")") and contains($panel_behaviour, "toggle_popup(\"volume\", $event)"), "the panel toggles the volume popup through the loader")
+check(fence($panel_source).st_settings.on_click == "settings", "Settings button dispatches settings")
+check(fence($panel_source).status.children[3] == "st_settings", "Settings is the last status applet")
+check($models.panel({open:{settings:true}}, {}, 0).settings.background == "panel.selected" and $models.panel({}, {}, 0).settings.background == nil, "Settings tints only while open")
+check($models.panel({}, {}, 0).settings.icon == "icon:settings" and $models.panel({}, {}, 0).settings.tip.title == "Settings", "Settings has an embedded icon and tooltip")
+check(contains($panel_behaviour, "toggle_popup(\"settings\", $event)"), "Settings handler uses the loader")
 
 -- pactl -f json, trimmed: two sinks (one muted above 100 %), a monitor and
 -- two inputs, two streams (one named only by node.name).
@@ -928,16 +1012,16 @@ check($audio.percent(104, 100) == "100%" and $audio.percent(-5, 100) == "0%" and
 $vm = $models.volume($vs)
 check($vm.status == "Example Interface Pro" and $vm.has_out and $vm.has_in and $vm.has_streams and not $vm.has_note, "a full snapshot: the default sink names the popup")
 check($vm.out.name == "Example Interface Pro" and $vm.out.level_text == "70%" and $vm.out.mute_label == "Mute", "the output card is the default sink")
-check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "#3daee9" and $vm.out.bar[14].background == "#ffffff0f" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
+check(length($vm.out.bar) == 20 and $vm.out.bar[13].id == "v70" and $vm.out.bar[13].background == "panel.selected" and $vm.out.bar[14].background == "panel.raised" and $vm.out.bar[0].w == 15, "the output bar: 5 % segments to 100 %, filled to the level")
 check(deep_eq(map($vm.outputs, function ($r) = [$r.id, $r.mark, $r.sub]), [["sink_56", "●", "Default"], ["sink_58", "○", ""]]) and $vm.has_outputs, "the output list marks the default device")
 check($vm.inp.name == "Example Interface Pro" and $vm.inp.level_text == "100%" and $vm.inputs[0].id == "source_59" and $vm.has_inputs, "the input card is the default source")
-check($vm.stream.name == "Example Browser" and $vm.streams[0].background == "#3daee940" and $vm.streams[1].background == "#2a2e32", "with no stream chosen, the first gets the controls")
+check($vm.stream.name == "Example Browser" and $vm.streams[0].background == "panel.accent-soft" and $vm.streams[1].background == "panel.raised", "with no stream chosen, the first gets the controls")
 $vm2 = $models.volume($vs, {selected: 4600, note: "Change failed: example"})
-check($vm2.stream.name == "example-player" and $vm2.stream.level_text == "Muted" and $vm2.stream.mute_label == "Unmute" and $vm2.stream.bar[9].background == "#6e7680", "the chosen stream: muted, a dimmed bar")
+check($vm2.stream.name == "example-player" and $vm2.stream.level_text == "Muted" and $vm2.stream.mute_label == "Unmute" and $vm2.stream.bar[9].background == "panel.muted", "the chosen stream: muted, a dimmed bar")
 check($vm2.has_note and $vm2.note == "Change failed: example", "a failed write shows one plain line")
 check($models.volume($vs, {selected: 999}).stream.name == "Example Browser", "a chosen stream that stopped falls back to the first")
 $loud = $models.vol_control($vs.sinks[1], "x")
-check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "#6e7680" and $loud.bar[25].background == "#ffffff0f", "above 100 %: the bar runs to 150 %")
+check(length($loud.bar) == 30 and $loud.bar[29].id == "v150" and $loud.bar[0].w == 9 and $loud.bar[24].background == "panel.muted" and $loud.bar[25].background == "panel.raised", "above 100 %: the bar runs to 150 %")
 -- No default in the read: no device stands in. The cards are hidden and
 -- the status says so.
 $vs_nodef = $audio.from_pactl({}, $pj.sinks, $pj.sources, [])

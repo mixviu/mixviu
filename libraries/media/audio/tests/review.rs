@@ -1,4 +1,12 @@
 use media_audio::{Audio, Error, MAX_RESAMPLED_FRAMES, WavFormat};
+
+#[test]
+fn sample_limit_display_names_samples() {
+    assert_eq!(
+        Error::InputTooManySamples { max_samples: 42 }.to_string(),
+        "WAV exceeds 42 sample input limit"
+    );
+}
 use std::io::{Cursor, Read};
 
 fn riff(chunks: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {

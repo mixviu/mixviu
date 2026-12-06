@@ -1,6 +1,8 @@
+-- host: viu
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $e=require("email.mix")
 $s={values:{},ui:{email_account:nil,dialog:nil},email:$e.initial(),look:{settings:"ready"},revision:"1",connected:true,busy:false,quitting:false}
+$s.catalog=viu_settings("describe").keys
 $errors=$e.field_errors({name:"",url:"http://invalid",email:"invalid",ca_path:"relative",signature:""})
 if len(keys($errors))!=4 or $errors.name!="email-name-refused" or $errors.url!="email-url-refused" or $errors.email!="email-address-refused" or $errors.ca_path!="email-ca-refused" then raise("TEST","Native field refusals lost") end
 $identities=$e.normal_identities([{id:"default",name:"Example",address:"user@example.test",reply_to:nil,signature:""}])

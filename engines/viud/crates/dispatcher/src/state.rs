@@ -866,7 +866,23 @@ impl SeatHandler for Dispatch {
         if *seat != self.seat.seat {
             return;
         }
-        // The comp registry's focus edge (primary seat only).
+        // Every focusing path (including any future xdg-activation) must
+        // carry ActivationOrigin and deny cover without valid input authority.
+        // Popup keyboard grabs belong to their toplevel, not new cover owners.
+        if let Some(old) = self.seat.fullscreen_focus_root.take() {
+            protocols::window::ident::set_keyboard_focused(&old, false);
+        }
+        let root = focused.map(|surface| {
+            self.popup
+                .state
+                .find_popup(surface)
+                .and_then(|popup| smithay::desktop::find_popup_root_surface(&popup).ok())
+                .unwrap_or_else(|| surface.clone())
+        });
+        if let Some(surface) = &root {
+            protocols::window::ident::set_keyboard_focused(surface, true);
+        }
+        self.seat.fullscreen_focus_root = root;
         self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Focus(
             focused.map(crate::wire::trait_::surface_event::SurfaceHandle::resolve),
         ));
@@ -938,8 +954,9 @@ impl SeatHandler for Dispatch {
             // pointer unlocked, so the pointer-over check + constraint activate are safe there.
             self.pending_constraint_activation = focused.cloned();
             self.arm_drain();
-            self.seat.previous_focus = focused.cloned();
         }
+        // Keyboard-only seats must retire the old cover authority too.
+        self.seat.previous_focus = focused.cloned();
 
         // Follow keyboard focus with tablet-pad focus: `leave` the old client's pad,
         // `enter` the new one, so pad button/ring/strip/dial/mode events are gated to
@@ -1831,9 +1848,9 @@ mod handler_impls {
             if self.seat.constraints_suspended {
                 return;
             }
-            // A constraint created while a hot corner is engaged stays pending
-            // until the cursor leaves every corner (comp::corners re-activates it).
-            if self.seat.corner_engaged {
+            // A constraint created at a hot corner or fullscreen panel edge
+            // stays pending until departure (comp::corners re-activates it).
+            if self.seat.corner_engaged || self.seat.fullscreen_edge {
                 self.seat.constraint_deferred = true;
                 return;
             }
@@ -2807,20 +2824,20 @@ mod handler_impls {
         ) {
             if namespace == "viu-osd" {
                 use smithay::reexports::wayland_server::Resource;
-                let trusted = surface.wl_surface().client().is_some_and(|client| {
-                    protocols::layershell::osd::authorized(&client, &self.output.display_handle)
-                });
-                if !trusted {
+                let Some(client) = surface.wl_surface().client() else {
+                    surface.send_close();
+                    return;
+                };
+                if !protocols::layershell::osd::authorized(&client, &self.output.display_handle) {
                     surface.send_close();
                     return;
                 }
+                let Some(mark) = protocols::layershell::osd::Mark::for_client(&client) else {
+                    surface.send_close();
+                    return;
+                };
                 smithay::wayland::compositor::with_states(surface.wl_surface(), |state| {
-                    state.data_map.insert_if_missing(|| {
-                        protocols::layershell::osd::Mark::for_client(
-                            &surface.wl_surface().client().unwrap(),
-                        )
-                        .unwrap()
-                    });
+                    state.data_map.insert_if_missing(|| mark);
                 });
             }
             self.push_surface_event(

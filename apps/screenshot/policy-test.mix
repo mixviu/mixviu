@@ -17,6 +17,14 @@ try
     if not $refused then raise("LAUNCH","invalid CLI accepted") end
   end
   $s=$states.initial("comp",path_join($tmp,"saved"),path_join($tmp,"raw"))
+  $missing=path_join($tmp,"missing/export.png")
+  $refused=false
+  try $states.export_path($missing)
+  catch $message,$error
+    $refused=$error.code=="PARENT_MISSING" and contains($message,dirname($missing)) and $error.details.path==$missing
+  end
+  if not $refused then raise("EXPORT","Missing export directory must name its path") end
+  if $states.export_path(path_join($tmp,"ok.png"))!=path_join($tmp,"ok.png") then raise("EXPORT","Existing parent refused") end
   $event_state=$s
   for $i=1 to 258 $event_state=$journal.record_action($event_state,"example.action",nil,nil) end
   if len($event_state.action_queue)!=256 or $event_state.action_lost!=2 or $event_state.action_queue[0].seq!=3 then raise("JOURNAL","bounded action journal lost sequence or drop accounting") end
