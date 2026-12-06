@@ -47,7 +47,8 @@ fn set_owner(path: &std::path::Path, uid: u32) {
 struct BrokerProcess(std::process::Child);
 impl Drop for BrokerProcess {
     fn drop(&mut self) {
-        let _ = self.0.kill();
+        // EOF lets the broker fixture drop its socket and scratch directory.
+        drop(self.0.stdin.take());
         let _ = self.0.wait();
     }
 }
@@ -59,9 +60,8 @@ fn configured_foreign_broker_connects() {
     // AND matching SO_PEERCRED without changing this test runner's credentials.
     let actual_uid = unsafe { libc::geteuid() };
     let broker_uid = if actual_uid == 0 { 65534 } else { actual_uid };
-    let root = Directory(PathBuf::from("/tmp").join(format!(
-        "capture-configured-{}", std::process::id()
-    )));
+    let root =
+        Directory(PathBuf::from("/tmp").join(format!("capture-configured-{}", std::process::id())));
     std::fs::create_dir(&root.0).unwrap();
     std::fs::set_permissions(&root.0, std::fs::Permissions::from_mode(0o755)).unwrap();
     if actual_uid == 0 {
@@ -69,9 +69,13 @@ fn configured_foreign_broker_connects() {
     }
     let ready = root.0.join("ready");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command.args([
-        "--exact", "capture_admission::broker_tests::isolated_broker_child", "--nocapture",
-    ]).env("CAPTURE_BROKER_READY", &ready)
+    command
+        .args([
+            "--exact",
+            "capture_admission::broker_tests::isolated_broker_child",
+            "--nocapture",
+        ])
+        .env("CAPTURE_BROKER_READY", &ready)
         .stdin(std::process::Stdio::piped());
     if actual_uid == 0 {
         command.uid(broker_uid).gid(65534);
@@ -79,8 +83,14 @@ fn configured_foreign_broker_connects() {
     let mut broker = BrokerProcess(command.spawn().unwrap());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while !ready.exists() {
-        assert!(broker.0.try_wait().unwrap().is_none(), "broker exited before readiness");
-        assert!(std::time::Instant::now() < deadline, "broker readiness deadline");
+        assert!(
+            broker.0.try_wait().unwrap().is_none(),
+            "broker exited before readiness"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "broker readiness deadline"
+        );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let endpoint = PathBuf::from(std::fs::read_to_string(&ready).unwrap());
@@ -97,9 +107,13 @@ fn configured_foreign_broker_connects() {
         }
         std::fs::write(&config, settings.to_string()).unwrap();
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-        command.args([
-            "--exact", "capture_admission::broker_tests::isolated_selection_child", "--nocapture",
-        ]).env("CAPTURE_SELECTION_CASE", scenario)
+        command
+            .args([
+                "--exact",
+                "capture_admission::broker_tests::isolated_selection_child",
+                "--nocapture",
+            ])
+            .env("CAPTURE_SELECTION_CASE", scenario)
             .env("CAPTURE_SELECTION_ROOT", &root.0)
             .env("CAPTURE_SELECTION_ENDPOINT", &endpoint)
             .env("MIX_NODE_CONFIG", &config)
@@ -113,14 +127,20 @@ fn configured_foreign_broker_connects() {
             command.env("MIX_BROKER_ACCOUNT", name);
         }
         let output = command.output().unwrap();
-        assert!(output.status.success(), "{scenario}: {} {}",
-            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{scenario}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
 #[test]
 fn isolated_broker_child() {
-    let Some(ready) = std::env::var_os("CAPTURE_BROKER_READY") else { return; };
+    let Some(ready) = std::env::var_os("CAPTURE_BROKER_READY") else {
+        return;
+    };
     let broker = test_broker::Broker::start();
     std::fs::write(ready, broker.endpoint.to_str().unwrap()).unwrap();
     // Parent owns stdin and the process guard; EOF also shuts down cleanly.
@@ -173,11 +193,7 @@ fn selection_and_connect_refuse_untrusted_endpoints() {
         let config = root.0.join("node.conf.mix");
         // No noded.account, even on hosts where the default noded user exists.
         let mut settings = serde_json::json!({"noded":{"unix_socket":endpoint}});
-        // SAFETY: geteuid has no preconditions.
-        let name = account_name(unsafe { libc::geteuid() });
-        if scenario == "positive" {
-            settings["noded"]["account"] = serde_json::json!(name);
-        } else if scenario == "empty_file" {
+        if scenario == "empty_file" {
             settings["noded"]["account"] = serde_json::json!("");
         }
         std::fs::write(&config, settings.to_string()).unwrap();
@@ -200,8 +216,6 @@ fn selection_and_connect_refuse_untrusted_endpoints() {
             .env_remove("MIX_SESSION_FD");
         if scenario == "empty_env" {
             command.env("MIX_BROKER_ACCOUNT", "");
-        } else if scenario == "positive_env" {
-            command.env("MIX_BROKER_ACCOUNT", name);
         }
         let output = command.output().unwrap();
         assert!(
@@ -252,7 +266,10 @@ async fn isolated_selection_child() {
         return;
     }
     if matches!(scenario.as_str(), "positive" | "positive_env") {
-        url = format!("unix://{}", std::env::var("CAPTURE_SELECTION_ENDPOINT").unwrap());
+        url = format!(
+            "unix://{}",
+            std::env::var("CAPTURE_SELECTION_ENDPOINT").unwrap()
+        );
     }
     match scenario.as_str() {
         // Inject the compositor identity instead of requiring root/chown:
@@ -272,8 +289,14 @@ async fn isolated_selection_child() {
         _ => {}
     }
     let selected = broker_options_for(&url, own).await;
-    if matches!(scenario.as_str(), "foreign" | "connector_foreign" | "empty_env" | "empty_file") {
-        assert_eq!(selected.as_ref().unwrap_err(), "broker_account_unconfigured");
+    if matches!(
+        scenario.as_str(),
+        "foreign" | "connector_foreign" | "empty_env" | "empty_file"
+    ) {
+        assert_eq!(
+            selected.as_ref().unwrap_err(),
+            "broker_account_unconfigured"
+        );
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             if actual.uid == 0 {
                 // Exercise the actual PortStarter connector with real foreign
@@ -307,12 +330,20 @@ async fn isolated_selection_child() {
                 crate::port::connect_broker("capture-configured-broker", &url).await
             } else {
                 crate::port::connect_selected_broker(
-                    "capture-configured-broker", &url, Ok(Some(options)),
-                ).await
+                    "capture-configured-broker",
+                    &url,
+                    Ok(Some(options)),
+                )
+                .await
             }
-        }).await.expect("configured broker connect deadline")
-            .unwrap_or_else(|_| panic!("explicit foreign broker must connect"));
-        assert!(client.protected_recipient().await, "must complete verified native registration");
+        })
+        .await
+        .expect("configured broker connect deadline")
+        .unwrap_or_else(|_| panic!("explicit foreign broker must connect"));
+        assert!(
+            client.protected_recipient().await,
+            "must complete verified native registration"
+        );
         client.close().await;
         return;
     }
