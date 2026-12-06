@@ -3710,7 +3710,11 @@ mod tests {
     #[test]
     fn map_focus_restore_and_remap_focus_notifications_are_not_presence() {
         let broker = test_broker::Broker::start();
-        let supervisor = crate::terminal::session_actor::Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+        let supervisor = crate::terminal::session_actor::Supervisor::with_options(
+            broker.options(),
+            broker.url.clone(),
+        )
+        .unwrap();
         let native = supervisor.handle.clone();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/calc");
         let bundle = super::Bundle::load(&root, &[]).unwrap();
@@ -3720,7 +3724,10 @@ mod tests {
         // Initial map, comp.window.focus, restore and remap all arrive at
         // this boundary as WindowFocused(true); none carries human provenance.
         for cause in ["map", "comp.window.focus", "comp.window.restore", "remap"] {
-            let mut raw = egui::RawInput { events: vec![egui::Event::WindowFocused(true)], ..Default::default() };
+            let mut raw = egui::RawInput {
+                events: vec![egui::Event::WindowFocused(true)],
+                ..Default::default()
+            };
             eframe::App::raw_input_hook(&mut host, &ctx, &mut raw);
             assert_eq!(native.presence_for_test(), 0, "{cause}");
             assert!(native.never_minted(1), "{cause}");

@@ -1080,7 +1080,9 @@ impl Terminal {
         writes.launching = true;
         self.rebind_attempted = true;
         self.rebind_requested = true;
-        if let Some(worker) = &self.rebind_wake { worker.unpark(); }
+        if let Some(worker) = &self.rebind_wake {
+            worker.unpark();
+        }
         self.listener.wake();
     }
 
@@ -1907,7 +1909,9 @@ impl Terminal {
     /// Invalidate borrowed input owners before a removed pane leaves the
     /// behaviour lane. Remote acknowledgement and PTY reaping happen later.
     pub(crate) fn retire(&self) {
-        if let Some(worker) = &self.rebind_wake { worker.unpark(); }
+        if let Some(worker) = &self.rebind_wake {
+            worker.unpark();
+        }
         if let Some((native, id)) = &self.pending_owner {
             native.revoke_pane(*id);
         }

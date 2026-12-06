@@ -598,7 +598,11 @@ impl Sessions {
                         pane_id,
                         cwd.clone(),
                     ) {
-                        self.state.lock().unwrap().pane_ids.remove(&format!("vt-{id}"));
+                        self.state
+                            .lock()
+                            .unwrap()
+                            .pane_ids
+                            .remove(&format!("vt-{id}"));
                         return Err(error);
                     }
                 }

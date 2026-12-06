@@ -280,7 +280,13 @@ impl NativeSession {
     }
     #[cfg(test)]
     pub(crate) fn creates_for_test(&self, id: u64) -> usize {
-        self.1.lock().unwrap().creates.get(&id).copied().unwrap_or(0)
+        self.1
+            .lock()
+            .unwrap()
+            .creates
+            .get(&id)
+            .copied()
+            .unwrap_or(0)
     }
     pub(crate) fn rebind_status(&self, id: u64, status: &str) {
         self.1.lock().unwrap().status.insert(id, status.into());
@@ -1568,7 +1574,9 @@ impl Actor {
         child.retry.mint_after = Some(retry_now.max(Instant::now()) + MINT_FLOOR);
         self.shared.lock().unwrap().minted.insert(id);
         #[cfg(test)]
-        { *self.shared.lock().unwrap().creates.entry(id).or_default() += 1; }
+        {
+            *self.shared.lock().unwrap().creates.entry(id).or_default() += 1;
+        }
         let result = match bounded(connection.session_grant_create(&args)).await {
             Ok(result) => result,
             Err(error @ SessionFailure::Refused { .. }) => {
