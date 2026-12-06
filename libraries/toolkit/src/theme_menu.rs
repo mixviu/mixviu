@@ -370,7 +370,7 @@ mod tests {
                 "Session theme",
                 "Session mode",
                 "Session style",
-                "Automatic title bar",
+                "App title bar (CSD)",
                 "Style default captions"
             ]
         );

@@ -56,6 +56,18 @@ the same way. A disabled action says why, so an agent can explain it to you.
 MCP is offered only as an edge adapter ([`mix-mcp`](services/mix-mcp)). It
 exposes a few generic tools and never bypasses the Bus.
 
+### The Bus is the beating heart
+
+> **Monitored Bus activity is the very beating heart of a live system.**
+> Watcher, caretaker and doctor agents read it, heal a broken system and
+> improve it with more efficient Bus paths.
+
+Because every click, shortcut, script and agent request crosses the same Bus,
+the Bus shows how the whole system is behaving: what failed, what is wasted,
+and what is slow. A MixViu system is meant to watch that traffic, diagnose
+what goes wrong, repair it and tune itself. This is a core part of the design,
+not an add-on. Self-disclosure (below) is its first piece.
+
 ## Where it is today
 
 MixViu is young and moves fast, with several merges a day. It runs daily, but
@@ -80,6 +92,43 @@ it is not a finished product. There is no packaged release yet.
 - **Next.** Agent-generated UI: an agent composes a scene from the existing
   widget catalogue, binds it only to declared actions, and viu shows it as a
   clearly marked agent surface.
+
+## Where it runs
+
+MixViu's recommended foundation is [Proxmox VE](https://www.proxmox.com/), a
+Debian-based virtualisation platform, with
+[Proxmox Backup Server](https://www.proxmox.com/en/products/proxmox-backup-server/overview)
+alongside it. It sounds odd to put a hypervisor under a desktop. But on the
+maintainer's machines every MixViu desktop is a Proxmox LXC container (a
+system container that shares the host kernel, not a virtual machine), with
+its own screen on its own virtual terminal. The servers are Proxmox
+containers too. In daily use that combination is hard to give up:
+
+- **Snapshot before every upgrade.** A bad build costs a rollback, not a
+  reinstall. Every desktop is snapshotted before each new build lands on it.
+- **Whole-desktop backups.** Backup Server keeps incremental, deduplicated
+  backups of entire desktops.
+- **A desktop is a container.** You can clone it, move it to another host,
+  restore it anywhere, or run several on one machine.
+- **Less to build.** Proxmox already provides networking (SDN), a firewall,
+  certificates and notifications, so MixViu is standardising on those rather
+  than maintaining its own. MixViu keeps its own layers: Bus identity and
+  authorisation, the desktops and the Mix services.
+
+Proxmox is not a hard requirement: the engines do not depend on it. Today,
+though, the desktop is only exercised in Proxmox containers, and the
+alternatives below are what will change that. Several pieces are still in
+progress:
+
+- **Devices inside a container.** Keyboard and mouse events reach a desktop
+  container through `inputd` and the
+  [udev forwarder](services/udev-forwarder). The GPU and other device nodes
+  are passed through by Proxmox. The details are still being worked out.
+- **Networking.** Links between machines are moving from the original custom
+  WireGuard mesh to Proxmox SDN.
+- **Other installs.** Bare-metal installs, and `spawnd`, a planned
+  lightweight container runtime managed by MixViu itself, will be the
+  alternatives to Proxmox.
 
 ## Install from source
 
@@ -135,6 +184,7 @@ The systemd unit templates land in `/opt/mix/share/mixviu/units/`. Start with
 **5. Try it.** `mix` opens the Mix shell (a REPL, not the desktop),
 `mix man overview` explains the model, and `mix builtins` lists all ~400
 built-in functions.
+For a user-only build and a real Bus call, follow the [headless quickstart](docs/quickstart.md).
 
 **The desktop** runs one session per virtual terminal, as systemd units:
 `viud@N` (the compositor on VT N, which needs `seatd`) plus `apps@N`,

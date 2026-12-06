@@ -1,0 +1,140 @@
+-- Real entry lifecycle and native timers, on the same owned Bus used by CI.
+$pb = require("../../../tests/lib/private_bus.mix")
+$here = dirname(script_path())
+$repo = realpath($here .. "/../../..")
+$mix = env("MIX_TEST_MIX_EXE")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/panel-reload.XXXXXXXX"]))
+$bus = nil
+$children = []
+fn check($ok, $why)
+  if not $ok then raise("PANEL_RELOAD", $why) end
+end
+fn call($command)
+  send scenes $command body="{}" timeout=3
+  check($rc == 0, "loader refused " .. $command .. ": " .. to_string($result))
+  return type($result) == "string" ? json_parse($result) : $result
+end
+try
+  mkdir($tmp .. "/scenes")
+  mkdir($tmp .. "/templates")
+  $bus = $pb.start({dir:$tmp .. "/bus",name:"panel-reload",noded:env("MIX_TEST_NODED_EXE")})
+  $vars = merge($pb.client_env($bus), {SCENES_DIR:$tmp .. "/scenes",SCENES_TEMPLATES:$tmp .. "/templates",SCENE_HOST:"retry-host",SCENES_EDITOR_APP:"0",SCENES_FIRST_RUN:"0"})
+  $host = spawn([$mix,"--serve",$here .. "/fixtures/scene-editor/fake_shell.mix","--name","retry-host"], {env:$vars,die_with_parent:true})
+  push($children, $host)
+  $entry = read_file($repo .. "/engines/viud/scripts/scenes.mix")
+  $entry = replace($entry, 'require("lib/', 'require("' .. $repo .. '/engines/viud/scripts/lib/')
+  $entry = replace($entry, "$io.panel_contract_spec = $io.panel_contract()", '$io.panel_contract_spec = $io.panel_contract()
+$probe = {epoch:uuid()}
+$real_rpc = $io.rpc
+fn probe_rpc($target, $command, $args)
+  global $probe
+  if $probe.schema == true and contains(["shell.props.get","shell.panel.state"], $command) then raise("SCENES_SNAPSHOT", "controlled retry schema failure") end
+  -- Service notices can cause extra reads during handover. Keep the fault
+  -- active until this evaluator actually enters its native retry timer.
+  if is_file($ROOT .. "/.timer-reload") and contains(["shell.props.get","shell.panel.state"], $command) and ($state.panel_retry_reads ?? 0) == 0 then
+    raise("SCENES_TRANSPORT", "controlled reload read failure")
+  end
+  $value = $real_rpc($target, $command, $args)
+  if contains(["shell.props.get","shell.panel.state"], $command) and $probe.generation != nil then
+    $value.generation = $probe.generation
+    $value.revision = 1
+  end
+  return $value
+end
+$io.rpc = fn($a,$b,$c) = probe_rpc($a,$b,$c)')
+  $entry = replace($entry, "$state = $loader.initial($ROOT, $TEMPLATES, $HOST, $ME, $io)", '$state = $loader.initial($ROOT, $TEMPLATES, $HOST, $ME, $io)
+-- Seed precisely the stale bookkeeping a candidate must refuse to inherit.
+if is_file($ROOT .. "/.timer-reload") then
+  $state.panel_retry_needed = true
+  $state.panel_retry_armed = true
+  $state.panel_retry_timer = -1
+  $state.panel_retry_count = 3
+end')
+  $entry = $entry .. '
+-- Capture after all entry preparation, before the evaluator pumps any event.
+$probe.initial_reads = $state.panel_retry_reads ?? 0
+on fixture.arm
+  write_file($ROOT .. "/.timer-reload", "armed")
+  $state.panel_retry_needed = true
+  $state = panel_progress($state)
+  reply(0, {armed:$state.panel_retry_armed,epoch:$probe.epoch})
+end
+on fixture.snapshot
+  reply(0, {epoch:$probe.epoch,initial_reads:$probe.initial_reads,reads:$state.panel_retry_reads ?? 0,sync:$state.sync_needed,pending:$loader.panel_pending($state),armed:$state.panel_retry_armed,diagnostic:$state.diagnostic})
+end
+on fixture.schema
+  global $probe
+  $probe.schema = true
+  $state.sync_needed = false
+  $state.panel_retry_needed = true
+  $state = panel_progress($state)
+  reply(0, {reads:$state.panel_retry_reads ?? 0})
+end
+on fixture.generation
+  global $probe
+  $probe.generation = uuid()
+  $state = $loader.panel_changed($state, {generation:$probe.generation,revision:1,panels:{}})
+  $state = panel_progress($state)
+  reply(0, {sync:$state.sync_needed,pending:$loader.panel_pending($state),reads:$state.panel_retry_reads,
+    idle:$state.open == nil and not $state.panel_retry_needed and len(keys($state.desired.recovery)) == 0})
+end
+'
+  write_file($tmp .. "/entry.mix", $entry)
+  push($children, spawn([$mix,"--serve",$tmp .. "/entry.mix","--name","scenes"], {env:$vars,die_with_parent:true,stdout:{file:$tmp .. "/loader.log"},stderr:"stdout"}))
+  $until = monotonic() + 10
+  $ready = false
+  while monotonic() < $until
+    try
+      $old = call("fixture.snapshot")
+      $ready = true
+      break
+    catch $ignored
+    end
+    sleep(0.025)
+  end
+  check($ready, "loader readiness")
+  check(call("fixture.arm").armed, "real pending timer did not arm")
+  $_ = call("RELOAD")
+  $start = call("fixture.snapshot")
+  check($start.epoch != $old.epoch and $start.initial_reads == 0, "new evaluator must start with zero retry reads")
+  $until = monotonic() + 10
+  $advanced = false
+  while monotonic() < $until
+    $now = call("fixture.snapshot")
+    if $now.epoch != $old.epoch and $now.reads > 0 and not $now.sync then $advanced = true; break end
+    sleep(0.025)
+  end
+  check($advanced, "new evaluator failed to tick after pending reload: " .. json_encode($now) .. read_file($tmp .. "/loader.log"))
+  $idle = call("fixture.generation")
+  check($idle.idle and $idle.sync and $idle.pending, "generation change alone must schedule progress on an idle loader")
+  $until = monotonic() + 10
+  $resynced = false
+  while monotonic() < $until
+    $now = call("fixture.snapshot")
+    if $now.reads > $idle.reads and not $now.sync then $resynced = true; break end
+    sleep(0.025)
+  end
+  check($resynced, "idle generation change did not resync services on its timer")
+  $schema = call("fixture.schema")
+  $until = monotonic() + 10
+  while monotonic() < $until
+    $now = call("fixture.snapshot")
+    if $now.reads > $schema.reads then break end
+    sleep(0.025)
+  end
+  check($now.reads > $schema.reads and not $now.pending and not $now.armed and ($now.diagnostic ?? {}).error_code == "SCENES_SNAPSHOT", "schema retry must stop after its first tick and retain its diagnostic")
+  $schema_reads = $now.reads
+  $until = monotonic() + 0.6
+  while monotonic() < $until
+    $now = call("fixture.snapshot")
+    check($now.reads == $schema_reads and ($now.diagnostic ?? {}).error_code == "SCENES_SNAPSHOT", "schema retry must not tick again or overwrite its diagnostic")
+    sleep(0.025)
+  end
+  print("PASS real pending timer fires after reload")
+  print("PASS idle host incarnation change resyncs services")
+  print("PASS schema failure ends real timer retries")
+finally
+  for $child in $children if process_alive($child) then kill($child, 9) end end
+  $pb.stop($bus)
+  remove_dir($tmp)
+end

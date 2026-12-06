@@ -81,8 +81,10 @@ pub(crate) fn rasterise(svg: &Svg, width: u32, height: u32) -> Option<egui::Colo
 
 pub(crate) type Prepared = BTreeMap<(String, String, String), Asset>;
 type FileStamp = (Option<SystemTime>, u64);
-type AssetCache =
-    crate::cache::Cache<(String, u32, Option<String>), (Asset, Option<(PathBuf, FileStamp)>)>;
+type AssetCache = crate::cache::Cache<
+    (String, u32, Option<String>, Option<u32>),
+    (Asset, Option<(PathBuf, FileStamp)>),
+>;
 
 fn file_stamp(path: &Path) -> Option<FileStamp> {
     // Accepted limitation: coarse mtimes can hide same-size in-place writes.
@@ -157,6 +159,7 @@ pub(crate) fn fallback_reference(tree: &scene::ResolvedScene, id: &str) -> Optio
 pub(crate) fn prepare(
     tree: &scene::ResolvedScene,
     lists: &crate::templates::PreparedLists,
+    stroke: f32,
 ) -> Prepared {
     // Embedded catalogue sources do not depend on XDG or the filesystem.
     // Keep the shell's fixed glyphs off the search-path validation path too.
@@ -190,6 +193,7 @@ pub(crate) fn prepare(
             tree,
             lists,
             EMBEDDED.get_or_init(Mutex::default),
+            stroke,
             |_, _, _| None,
         );
     }
@@ -203,7 +207,7 @@ pub(crate) fn prepare(
             cache.1.clear();
         }
         let assets = Mutex::new(std::mem::take(&mut cache.1));
-        let prepared = prepare_with(tree, lists, &assets, |source, size, app| {
+        let prepared = prepare_with(tree, lists, &assets, stroke, |source, size, app| {
             if source.starts_with("mix:") {
                 return paths::resolve(source).ok().filter(|path| path.is_file());
             }
@@ -214,13 +218,50 @@ pub(crate) fn prepare(
     })
 }
 
+// The installed manifest is the ownership boundary, including its context.
+// Third-party same-named icons and the four caption originals stay untouched.
+fn owned_icon(path: &Path) -> Option<viu::icons::Icon> {
+    let context = path.parent()?;
+    if context.parent()?.file_name()? != "scalable"
+        || context.parent()?.parent()?.file_name()? != "mixos"
+        || context.parent()?.parent()?.parent()?.file_name()? != "icons"
+    {
+        return None;
+    }
+    static ALIASES: OnceLock<serde_json::Value> = OnceLock::new();
+    let manifest = ALIASES.get_or_init(|| {
+        let source = include_str!("../../../share/icons/manifest.conf.mix")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        serde_json::from_str(&source).expect("icon manifest")
+    });
+    let name = path.file_stem()?.to_str()?;
+    manifest["icons"].as_array()?.iter().find_map(|alias| {
+        (alias["name"].as_str() == Some(name)
+            && alias["context"].as_str() == context.file_name()?.to_str())
+        .then(|| {
+            alias["source"]
+                .as_str()
+                .and_then(viu::icons::Icon::from_name)
+        })
+        .flatten()
+    })
+}
+
 fn prepare_with(
     tree: &scene::ResolvedScene,
     lists: &crate::templates::PreparedLists,
     cache: &Mutex<AssetCache>,
+    stroke: f32,
     resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
 ) -> Prepared {
     let mut prepared = Prepared::new();
+    cache
+        .lock()
+        .unwrap()
+        .retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
     let mut insert = |key, id: &str, node: &scene::Node, app: Option<&str>| {
         if node.family != "image" || crate::view::flag(node, "hidden") {
             return;
@@ -243,7 +284,32 @@ fn prepare_with(
                 .unwrap_or(16.0)
         });
         let size = size[0].max(size[1]).ceil() as u32;
-        let cache_key = (source.to_owned(), size, app.map(str::to_owned));
+        if !Path::new(source).is_absolute()
+            && !source.starts_with("icon:")
+            && let Some(asset) = cache
+                .lock()
+                .unwrap()
+                .get(&(source.to_owned(), size, app.map(str::to_owned), None))
+                .filter(|(_, file)| {
+                    file.as_ref()
+                        .is_none_or(|(path, stamp)| file_stamp(path) == Some(*stamp))
+                })
+                .map(|(asset, _)| asset.clone())
+        {
+            prepared.insert(key, asset);
+            return;
+        }
+        // Resolve theme precedence before recognising one of our installed aliases.
+        let path = (!source.starts_with("icon:") && source != "brand:cyclops")
+            .then(|| resolve(source, size, app))
+            .flatten();
+        let owned = path.as_deref().and_then(owned_icon);
+        let cache_key = (
+            source.to_owned(),
+            size,
+            app.map(str::to_owned),
+            (source.starts_with("icon:") || owned.is_some()).then(|| stroke.to_bits()),
+        );
         if !Path::new(source).is_absolute()
             && let Some(asset) = cache.lock().ok().and_then(|mut cache| {
                 cache
@@ -261,10 +327,18 @@ fn prepare_with(
         let embedded: Option<(Arc<[u8]>, bool)> = if source == "brand:cyclops" {
             Some((BRAND.into(), false))
         } else {
-            source
-                .strip_prefix("icon:")
-                .and_then(viu::icons::Icon::from_name)
-                .map(|icon| (viu::icons::source(icon).into_bytes().into(), true))
+            owned
+                .or_else(|| {
+                    source
+                        .strip_prefix("icon:")
+                        .and_then(viu::icons::Icon::from_name)
+                })
+                .map(|icon| {
+                    (
+                        viu::icons::source_at(icon, stroke).into_bytes().into(),
+                        true,
+                    )
+                })
         };
         if let Some((bytes, symbolic)) = embedded {
             let asset = Asset::Svg(Svg {
@@ -275,7 +349,7 @@ fn prepare_with(
             let mut cache = cache.lock().unwrap();
             cache.insert(cache_key, (asset.clone(), None));
             prepared.insert(key, asset);
-        } else if let Some(path) = resolve(source, size, app) {
+        } else if let Some(path) = path {
             // Explicit sources must be resolved each preparation: a new file
             // must replace a cached fallback. Still reuse unchanged decoded
             // bytes once the resolver has confirmed which path now wins.
@@ -429,6 +503,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn golden_embedded_sources_match_other_consumers() {
+        for name in ["bell", "volume-2", "globe", "x"] {
+            let icon = viu::icons::Icon::from_name(name).unwrap();
+            let document = format!(
+                "---\nscene: 1\nname: golden\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: \"icon:{name}\", w: 24, h: 24}}\n```\n"
+            );
+            let tree = scene::resolve(&scene::parse(&document).unwrap()).unwrap();
+            let lists = crate::templates::validate_templates(&tree).unwrap();
+            for stroke in [1.5, 2.5] {
+                let images = prepare_with(
+                    &tree,
+                    &lists,
+                    &Mutex::new(AssetCache::new()),
+                    stroke,
+                    |_, _, _| panic!("embedded"),
+                );
+                let Some(Asset::Svg(svg)) = images.get(&key("root", None)) else {
+                    panic!("SVG")
+                };
+                assert_eq!(
+                    svg.bytes.as_ref(),
+                    toolkit::icons::source(icon, stroke).as_bytes()
+                );
+                assert_eq!(
+                    svg.bytes.as_ref(),
+                    viu::icons::source_at(icon, stroke).as_bytes()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn embedded_icons_use_session_stroke_and_cache_each_weight() {
+        let tree = scene::resolve(&scene::parse(
+            "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+        ).unwrap()).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let cache = Mutex::new(AssetCache::new());
+        let prepare = |stroke| {
+            let images = prepare_with(&tree, &lists, &cache, stroke, |_, _, _| {
+                panic!("embedded icons never search the filesystem")
+            });
+            let Some(Asset::Svg(svg)) = images.get(&key("root", None)) else {
+                panic!("embedded SVG");
+            };
+            assert!(
+                std::str::from_utf8(&svg.bytes)
+                    .unwrap()
+                    .contains(&format!("stroke-width=\"{stroke}\""))
+            );
+            svg.id
+        };
+        let light = prepare(1.5);
+        assert_ne!(light, prepare(2.0));
+        assert_ne!(light, prepare(1.5));
+        assert_eq!(cache.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_owned_manifest_aliases_take_stroke() {
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/mixos/scalable/status/notifications-symbolic.svg"
+            )),
+            Some(viu::icons::Icon::Bell)
+        );
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/breeze/scalable/status/notifications-symbolic.svg"
+            )),
+            None
+        );
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/mixos/scalable/actions/window-close-symbolic.svg"
+            )),
+            None
+        );
+    }
+
+    #[test]
     fn panel_catalogue_names_all_exist() {
         use sha2::{Digest, Sha256};
         let mut names = BTreeSet::new();
@@ -507,7 +662,7 @@ mod tests {
             let lists = crate::templates::validate_templates(&tree).unwrap();
             let cache = Mutex::new(AssetCache::new());
             let prepare = || {
-                prepare_with(&tree, &lists, &cache, |source, size, app| {
+                prepare_with(&tree, &lists, &cache, 1.5, |source, size, app| {
                     resolver.resolve_in_generation(source, size, 1, app)
                 })
             };
@@ -562,12 +717,12 @@ shown: {widget: "image", src: "visible", w: 20, h: 20}
         let lists = crate::templates::validate_templates(&tree).unwrap();
         let cache = Mutex::new(AssetCache::new());
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/embedded-icon.svg");
-        let first = prepare_with(&tree, &lists, &cache, |source, _, _| {
+        let first = prepare_with(&tree, &lists, &cache, 1.5, |source, _, _| {
             assert_eq!(source, "visible");
             Some(path.clone())
         });
         assert_eq!(first.len(), 1);
-        let second = prepare_with(&tree, &lists, &cache, |_, _, _| {
+        let second = prepare_with(&tree, &lists, &cache, 1.5, |_, _, _| {
             panic!("unchanged inputs must reuse the asset")
         });
         let Some(Asset::Svg(a)) = first.get(&key("shown", None)) else {
@@ -607,7 +762,7 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/icon.png");
         let seen = std::cell::RefCell::new(Vec::new());
         let cache = Mutex::new(AssetCache::new());
-        let images = prepare_with(&tree, &lists, &cache, |source, _, app| {
+        let images = prepare_with(&tree, &lists, &cache, 1.5, |source, _, app| {
             assert!(source.is_empty());
             seen.borrow_mut().push(
                 app.expect("launcher image must retain its desktop ID")
@@ -639,9 +794,13 @@ icon: {widget: "image", src: "", w: 31, h: 31}
             "---\nscene: 1\nname: panel\ncitizen: test\n---\n```mix\nroot: {widget: \"row\", children: [\"launcher_icon\"]}\nlauncher_icon: {widget: \"image\", src: \"\", w: 28, h: 28}\n```\n",
         ).unwrap()).unwrap();
         let lists = crate::templates::validate_templates(&tree).unwrap();
-        let images = prepare_with(&tree, &lists, &Mutex::new(AssetCache::new()), |_, _, _| {
-            panic!("catalogue icons never search the filesystem")
-        });
+        let images = prepare_with(
+            &tree,
+            &lists,
+            &Mutex::new(AssetCache::new()),
+            1.5,
+            |_, _, _| panic!("catalogue icons never search the filesystem"),
+        );
         assert!(
             matches!(
                 images.get(&key("launcher_icon", None)),
@@ -672,16 +831,16 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         let raster_cache = Mutex::new(AssetCache::new());
         let svg_cache = Mutex::new(AssetCache::new());
         let root = key("root", None);
-        let rasters = prepare_with(&tree, &lists, &raster_cache, |_, _, _| {
+        let rasters = prepare_with(&tree, &lists, &raster_cache, 1.5, |_, _, _| {
             Some(fixtures.join("icon.png"))
         });
-        let svgs = prepare_with(&tree, &lists, &svg_cache, |_, _, _| {
+        let svgs = prepare_with(&tree, &lists, &svg_cache, 1.5, |_, _, _| {
             Some(fixtures.join("embedded-icon.svg"))
         });
         assert!(matches!(rasters.get(&root), Some(Asset::Raster(_))));
         assert!(matches!(svgs.get(&root), Some(Asset::Svg(_))));
         // Reusing a cache bypasses resolution and keeps the same decoded handle.
-        let cached = prepare_with(&tree, &lists, &raster_cache, |_, _, _| {
+        let cached = prepare_with(&tree, &lists, &raster_cache, 1.5, |_, _, _| {
             panic!("cached asset must bypass lookup")
         });
         let (Some(Asset::Raster(first)), Some(Asset::Raster(second))) =

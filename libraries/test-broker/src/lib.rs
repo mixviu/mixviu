@@ -19,6 +19,8 @@ pub mod session_fd;
 mod admission;
 #[path = "../../../services/noded/src/authority.rs"]
 mod authority;
+#[path = "../../../services/noded/src/discovery.rs"]
+mod discovery;
 #[path = "../../../services/noded/src/native_ingress.rs"]
 mod native_ingress;
 #[path = "../../../services/noded/src/noded.rs"]

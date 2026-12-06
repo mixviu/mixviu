@@ -65,6 +65,12 @@ fn templates($script)
   raise("SCENES_TEMPLATES", "set SCENES_TEMPLATES or MIX_ROOT for this installation", {})
 end
 
+-- require resolves from this module, even when a caller generates its entry
+-- elsewhere. The source and installed lib directories have the same depth.
+fn panel_contract()
+  return require("../../../../share/scenes/panel-snapshot.mix").contract
+end
+
 -- check($path, {lint:"deny"|"report"}) -> {ok, problems}. mix --check is a
 -- hard gate in both modes. deny: any lint error or warning refuses; report
 -- (only the shipped Scene Editor): lint findings come back as problems.
@@ -102,6 +108,10 @@ fn launch($dir, $name, $generation, $host, $me)
     cwd:$dir, stdout:"inherit", stderr:"inherit",
     env:{SCENE_NAME:$name, SCENE_HOST:$host, SCENES_SERVICE:$me,
       SCENE_GENERATION:to_string($generation), SCENE_DIR:$dir}})
+end
+
+fn ready_deadline($name, $generation, $pid, $at)
+  task_start("scenes.ready.deadline", json_encode({name:$name, generation:$generation, pid:$pid, at:$at}))
 end
 
 fn stop($pid, $tag)

@@ -28,6 +28,7 @@ pub mod blank;
 pub mod causes;
 pub mod clock;
 pub mod corners;
+pub mod expected;
 pub mod fullscreen;
 pub mod geometry;
 pub mod injection;
@@ -153,6 +154,25 @@ pub fn window_is_live(
     record.role() == SurfaceRole::Toplevel && window.toplevel().is_some()
 }
 
+/// Fresh Bus/capture resolution must search past retired Windows sharing the
+/// current registry handle, rather than letting the first dead match hide it.
+pub fn window_for_handle<'a>(
+    comp: &CompState,
+    spaces: impl IntoIterator<Item = &'a protocols::space::state::SpaceState>,
+    handle: &SurfaceHandle,
+) -> Option<smithay::desktop::Window> {
+    spaces.into_iter().find_map(|space| {
+        space
+            .state
+            .elements()
+            .find(|window| {
+                SurfaceHandle::of_window(window).as_ref() == Some(handle)
+                    && window_is_live(comp, &space.state, window)
+            })
+            .cloned()
+    })
+}
+
 /// Resolve the owning Space before checking lifecycle or geometry liveness.
 /// Membership in the current spawn-target Space is never a liveness test.
 pub fn live_window_space<'a>(
@@ -229,6 +249,8 @@ pub struct OutputGeneration {
 
 #[derive(Default)]
 pub struct CompState {
+    pub expected: expected::Pending,
+    expected_workspaces: HashMap<SurfaceId, u32>,
     /// Scene or committed client input shape changed. Retained through grabs,
     /// output loss and parked frames; drained by the owning seat path.
     input_geometry_dirty: bool,
@@ -350,6 +372,7 @@ impl CompState {
                 }
             }
             SurfaceEvent::Dormant(handle) => {
+                self.fullscreen.cancel_handle(&handle);
                 // The chrome's seat state (hover, armed button, double-click).
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
@@ -362,6 +385,7 @@ impl CompState {
                 }
             }
             SurfaceEvent::Destroyed(handle) => {
+                self.fullscreen.cancel_handle(&handle);
                 decor::seat::forget_handle(&handle);
                 if let Some(id) = self.registry.id_for_handle(&handle) {
                     self.forget(id);
@@ -372,6 +396,9 @@ impl CompState {
                 self.layer_explicit.remove(&handle);
             }
             SurfaceEvent::Buffer { handle, attached } => {
+                if !attached {
+                    self.fullscreen.cancel_handle(&handle);
+                }
                 let Some(id) = self.registry.id_for_handle(&handle) else {
                     return;
                 };
@@ -547,6 +574,7 @@ impl CompState {
     }
 
     fn forget(&mut self, id: SurfaceId) {
+        self.expected_workspaces.remove(&id);
         self.visuals.remove(&id);
         self.placed.remove(&id);
         self.fullscreen.forget(id);
@@ -591,6 +619,11 @@ impl CompState {
             self.presentation.mapped(id);
         }
         let current = self.current_workspace();
+        let current = if mapped && !was_mapped {
+            self.expected_workspaces.remove(&id).unwrap_or(current)
+        } else {
+            current
+        };
         policy::workspaces::stamp_workspace_at_map(&mut self.registry, id, was_mapped, current);
         changed
     }
@@ -659,8 +692,7 @@ impl CompState {
         self.workspaces.current(self.default_output.as_ref())
     }
 
-    /// Whether a record is hidden: it carries a workspace and is minimised or
-    /// off the current one (policy `presentable`, less the mapped term).
+    /// Generation-checked visual attributes, including collapsed-group visibility.
     pub fn visual(&self, id: SurfaceId) -> comp_model::request::VisualAttributes {
         self.visuals
             .get(&id)
@@ -673,11 +705,18 @@ impl CompState {
             .unwrap_or_default()
     }
 
+    /// Whether the visual layer permits this window to be shown. Shared by
+    /// pane-scale retention and reveal wakeups; policy hiding is separate.
+    pub fn visually_visible(&self, id: SurfaceId) -> bool {
+        self.visual(id).visible
+    }
+
+    /// Workspace-bearing records hidden by visuals, minimisation or workspace.
     pub fn hidden_id(&self, id: SurfaceId) -> bool {
         let current = self.current_workspace();
         self.registry.get(id).is_some_and(|record| {
             record.role().carries_workspace()
-                && (!self.visual(id).visible
+                && (!self.visually_visible(id)
                     || record.minimized()
                     || !policy::workspaces::on_workspace(record, current))
         })

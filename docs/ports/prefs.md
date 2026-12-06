@@ -1,5 +1,26 @@
 # Preferences gold parity inventory and acceptance
 
+Prefs reads defaults and enum/known-value options from `settings.describe`,
+cached for the current binding and settingsd incarnation. A missing service
+keeps the existing unavailable state; there is no private default catalogue.
+Option translations use the described key's `label` id plus the value name
+in `strings.ftl`; values without a translation show their raw name.
+The shared catalogue lookup matches concrete paths to described templates and
+selects `default_by` using the first capture, just as the registry does.
+Queued and in-flight null resets use that same default. Live top-panel scene
+aliases still read the scene inventory; legacy top-key defaults remain registry data.
+The scheme's own style remains a null choice. Actual decoration mode, reason,
+backend, desktop, protocol and action placement arrive in
+`viu.decorations.changed`, from the window frame's shared resolver result.
+Automatic mode lives in the registry-driven previews row; the duplicate auto
+toggle is removed. Dark and light have authored preview colours; other modes
+use a neutral swatch. Accent words come from describe's colour_or.words.
+Named per-window light/dark choices remain available offline through the
+shared app-mode validator. Other named choices report that the catalogue is
+unavailable until settings.describe succeeds; null can still clear a local
+override to follow the session. Each command description builds
+fresh argument metadata, so an empty catalogue cannot retain old options.
+
 **ACCEPTED — 2026-11-07.** All gold features are ported. The final release
 passes 42/42 baseline pages, the 40/40 functional/refusal matrix, the complete
 55-command Bus catalogue, native menus and callbacks, daemon-backed workflows
@@ -603,12 +624,16 @@ tools/prefs_panel_check.mix. Desktop visual acceptance remains separate.
 
 ### Panel authority and accessibility policy (review follow-up)
 
-Direct settingsd writes to every shell.panels.top.* key are retired and
+Direct settingsd writes to the legacy shell.panels.top.* control keys are retired and
 refused with retired_key, including null changes. The catalogue marks the
 top capture inactive and names the scene commands. Historical values remain
 readable for migration/downgrade; targeted resets and null changes are also
 refused, so they cannot be mistaken for panel commands. Preferences keeps two action
 aliases, enabled and edge: these operate through scenes, never settingsd.
+
+The later `shell.panels.top.pages` key is an explicit exception: Arrange
+persists page order through `shell.panel.order` and settingsd. Prefs does not
+offer page ordering. Existing top control aliases still use scenes.
 They share core.admitted state, class and type/enum checks with stored
 settings. Their scene schema replaces settingsd mutation validation and CAS,
 because settingsd cannot admit or fence a scene mutation. Busy scene writes

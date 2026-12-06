@@ -262,11 +262,9 @@ pub const SCENE_EDITOR_CHORDS: [SideModifiers; 2] = [
     },
 ];
 
-/// The shipped keymap. It binds **no user key**: every bare F-key and every
-/// right-hand arrow is unbound, so the classifier swallows it until the
-/// person binds it. The only rows are the system-reserved scene-editor
-/// recovery chord, `scenes.editor.open {"safe":true}` sent to the loader,
-/// which treats a safe open over a visible editor as a close.
+/// Shipped recovery bindings: scene editor (Ctrl+Alt+P) and fullscreen exit
+/// (Super+Escape). Bare F-keys and Right-modifier arrows remain unbound user
+/// keys. A held recovery chord fires once and never reaches the client.
 pub fn default_keymap() -> InputKeymap {
     InputKeymap {
         version: inputd_schema::KEYMAP_SCHEMA_VERSION,
@@ -285,6 +283,33 @@ pub fn default_keymap() -> InputKeymap {
                 repeat: RepeatPolicy::Ignore,
                 passthrough: false,
             })
+            .chain(
+                [
+                    SideModifiers {
+                        left_super: true,
+                        ..SideModifiers::NONE
+                    },
+                    SideModifiers {
+                        right_super: true,
+                        ..SideModifiers::NONE
+                    },
+                    SideModifiers {
+                        left_super: true,
+                        right_super: true,
+                        ..SideModifiers::NONE
+                    },
+                ]
+                .into_iter()
+                .map(|modifiers| PhysicalBinding {
+                    stroke: PhysicalStroke { code: 1, modifiers },
+                    action: ActionId::from_static("comp.window.exit_fullscreen"),
+                    args: None,
+                    service: Some("comp".into()),
+                    scope: BindingScope::default(),
+                    repeat: RepeatPolicy::Ignore,
+                    passthrough: false,
+                }),
+            )
             .collect(),
     }
 }

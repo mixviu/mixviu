@@ -350,7 +350,7 @@ impl Runtime {
                             Some((active, eval, local, ..)) if *active == generation => {
                                 local.is_request.set(is_request);
                                 let caller=headers.get("viu-request-caller").or_else(||headers.get("from")).cloned().unwrap_or_else(||"viu-client".into());
-                                *local.active.borrow_mut()=is_request.then(||(sequence,caller));
+                                *local.active.borrow_mut()=is_request.then_some((sequence,caller));
                                 headers.insert("type".into(),if is_request{"request"}else{"event"}.into());
                                 headers.insert("id".into(),sequence.to_string());
                                 let event = IncomingEvent { generation, command, headers, body };
@@ -367,9 +367,8 @@ impl Runtime {
                         (generation, sequence, outcome)
                     }
                     Request::Forget(generation,sequence) => {
-                        if let Some((active,_,local,..))=&current {
-                            if *active==generation { local.requests.borrow_mut().retain(|_,request| request.0!=sequence); }
-                        }
+                        if let Some((active,_,local,..))=&current
+                            && *active==generation { local.requests.borrow_mut().retain(|_,request| request.0!=sequence); }
                         continue;
                     }
                 };
@@ -385,9 +384,8 @@ impl Runtime {
                 if result.is_err() { model = None; model_patch=None; reply=None; }
                 #[cfg(feature = "test-support")]
                 let publications=current.as_ref().map(|(_,_,local,..)|local.publications.borrow_mut().drain(..).collect()).unwrap_or_default();
-                if (sequence == 0 && result.is_err()) || matches!(&result, Err(RunFailure::Deadline)) {
-                    if let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
-                }
+                if ((sequence == 0 && result.is_err()) || matches!(&result, Err(RunFailure::Deadline)))
+                    && let Some((_, mut old, ..)) = current.take() { old.close_native_events(); }
                 let (mut deferred,mut answers)=current.as_ref().map(|(_,_,local,..)| {
                     *local.active.borrow_mut()=None;
                     (local.deferred.replace(false),std::mem::take(&mut *local.answers.borrow_mut()))

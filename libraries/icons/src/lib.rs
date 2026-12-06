@@ -1,6 +1,38 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Lucide 1.54.0 SVGs (ISC and MIT; see NOTICE). No renderer dependency.
 
+/// Paint independently of the icon's stroke geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint {
+    /// Opaque white, for tinting at draw time.
+    Mask,
+    Solid([u8; 4]),
+}
+
+/// Render an embedded Lucide icon. Artwork and third-party SVGs are excluded.
+pub fn render(icon: Icon, stroke: f32, paint: Paint) -> String {
+    let [r, g, b, a] = match paint {
+        Paint::Mask => [255; 4],
+        Paint::Solid(rgba) => rgba,
+    };
+    icon.svg()
+        .replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+        .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""))
+}
+
+/// Multiply a premultiplied draw tint by the former mask colour, keeping
+/// mask alpha/colour policy out of SVG textures.
+pub fn tint(tint: [u8; 4], mask: [u8; 4]) -> [u8; 4] {
+    let channel =
+        |i: usize| (u32::from(tint[i]) * u32::from(mask[i]) * u32::from(mask[3]) / 65025) as u8;
+    [
+        channel(0),
+        channel(1),
+        channel(2),
+        (u16::from(tint[3]) * u16::from(mask[3]) / 255) as u8,
+    ]
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BarItem {

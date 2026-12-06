@@ -2,24 +2,32 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Appearance draft/fence/receipt state, adapted from gold appearance.rs.
+$registry=require("catalog.mix")
 $paths={scheme:"appearance.scheme",style:"appearance.style",mode:"appearance.mode",contrast:"appearance.contrast",decorations:"window.decorations",caption_side:"window.caption_side",window_style:"window.style",menu_style:"window.menu_style",menu_side:"window.menu_side",actions_place:"window.actions_place",actions_align:"window.actions_align",title_align:"window.title_align",font_family:"appearance.font_family",mono_family:"appearance.mono_family",text_scale:"accessibility.text_scale",density:"appearance.density",reduced_motion:"accessibility.reduced_motion"}
-$defaults={scheme:"mixos",style:nil,mode:"dark",contrast:"normal",decorations:"auto",caption_side:"auto",window_style:"mac",menu_style:"bar",menu_side:"left",actions_place:"row",actions_align:"right",title_align:"auto",font_family:nil,mono_family:nil,text_scale:1,density:1,reduced_motion:false}
+fn definition($catalog,$axis)
+  return $registry.definition({catalog:$catalog},$paths[$axis])
+end
+fn options($catalog,$axis)
+  $meta=definition($catalog,$axis)
+  $values=$meta.variants ?? $meta.known_values ?? []
+  return if $axis=="style" then concat(["own"],$values) else $values end
+end
 fn initial()
-  return {current:nil,base:nil,edited:{},conflicts:[],sent:nil,uncertain:nil,confirm:false,accepted:false,hold:false,syncing:false,incarnation:nil,revision:nil,job:nil,serial:0,read:false,settings:"unknown",custom_source:false,problem:nil,problem_source:nil,tries:0}
+  return {catalog:[],current:nil,base:nil,edited:{},conflicts:[],sent:nil,uncertain:nil,confirm:false,accepted:false,hold:false,syncing:false,incarnation:nil,revision:nil,job:nil,serial:0,read:false,settings:"unknown",custom_source:false,problem:nil,problem_source:nil,tries:0}
 end
 fn drop_axes($value,$skip)
   $out={}
   for $key in keys($value) if not contains($skip,$key) then $out[$key]=$value[$key] end end
   return $out
 end
-fn current_of($values)
-  $out=$defaults
+fn current_of($values,$catalog)
+  $out={}
+  for $axis in keys($paths) $out[$axis]=definition($catalog,$axis).default end
   for $axis in keys($paths)
     if contains(keys($values),$paths[$axis]) then $out[$axis]=$values[$paths[$axis]] end
   end
   $d=$out.density
   if type($d)=="string" then $out.density=if $d=="compact" then 0.85 elif $d=="spacious" then 1.2 else 1 end end
-  if $out.mode=="auto" then $out.mode=$values["state.appearance.mode_override"] ?? if $values["state.appearance.daylight"]==true then "light" else "dark" end end
   return $out
 end
 fn expected($l)
@@ -46,14 +54,14 @@ end
 fn plain_name($v,$limit)
   return type($v)=="string" and len($v)>0 and len($v)<=$limit and trim($v)==$v and not re_match($v,"[\\x00-\\x1f\\x7f]")
 end
-fn checked_axes($args)
+fn checked_axes($args,$catalog)
   $out={}
-  $enums={scheme:["mixos","ocean","crimson","stone","forest","sunset","mono","pro","studio","classic","breeze","adwaita"],style:["own","plain","pro","studio","classic","breeze","adwaita"],mode:["light","dark"],contrast:["normal","high"],decorations:["auto","csd","ssd"]}
   for $axis in keys($paths)
     if not contains(keys($args),$axis) then continue end
     $v=$args[$axis]
-    if contains(keys($enums),$axis) then
-      if not contains($enums[$axis],$v) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($v)) end
+    $meta=definition($catalog,$axis)
+    if ($meta.kind=="enum" and $axis!="density") or $axis=="scheme" or $axis=="style" then
+      if not contains(options($catalog,$axis),$v) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($v)) end
       if $axis=="style" and $v=="own" then $v=nil end
     elif contains(["font_family","mono_family"],$axis) then
       if $v!=nil and not plain_name($v,128) then raise("ARGUMENT",$axis.." must be a family name or null") end
@@ -68,7 +76,7 @@ fn checked_axes($args)
 end
 fn edit($l,$args)
   if $l.current==nil then raise("NOT_READY","The session appearance has not been read yet") end
-  $axes=checked_axes($args)
+  $axes=checked_axes($args,$l.catalog)
   $e=expected($l)
   if $l.base==nil then $l.base=$e end
   for $axis in keys($axes)
@@ -87,7 +95,7 @@ fn unsend($l)
   return $l
 end
 fn observe($l,$reply)
-  $c=current_of($reply.values)
+  $c=current_of($reply.values,$l.catalog)
   $l.settings="available";$l.custom_source=$reply.values["appearance.source"]!=nil
   $l.incarnation=$reply.incarnation;$l.revision=$reply.revision
   if $l.confirm and $l.sent!=nil then
@@ -146,11 +154,7 @@ fn decide($l,$action)
   elif $action=="recheck" then $l.read=true end
   return $l
 end
-fn effective($look)
-  if $look==nil then return nil end
-  return {scheme:$look.scheme,style:$look.style ?? $look.scheme,mode:$look.mode,contrast:$look.contrast,decorations:if $look.decorations=="auto" then "csd" else $look.decorations end,decorations_reason:if $look.decorations=="auto" then "no_server_protocol" else "choice" end,caption_side:$look.caption_side,window_style:$look.window_style,menu_style:$look.menu_style,menu_side:$look.menu_side,title_align:$look.title_align,actions_align:$look.actions_align,actions_place:$look.actions_place}
-end
 fn view($s)
   $l=$s.look
-  return {section:$s.ui.section,category:if contains(["appearance","text_and_fonts","wallpaper"],$s.ui.section) then "appearance" elif $s.ui.section=="windows" then "desktop" elif starts_with($s.ui.section,"apps_") then "apps" else "system" end,settings:$l.settings,binding:$s.binding,revision:$l.revision,current:$l.current,draft:if len(keys($l.edited))>0 then shown($l) else nil end,edits:keys($l.edited),conflicts:$l.conflicts,shown:shown($l),effective:effective(shown($l)),expected:expected($l),sent:if $l.sent==nil then nil else keys($l.sent.axes) end,hold:$l.hold,problem:$l.problem,problem_source:$l.problem_source,custom_source:$l.custom_source,uncertain:$l.uncertain,working:($l.job ?? {}).command,can_apply:len(keys($l.edited))>0 and $l.job==nil and not $l.syncing and len($l.conflicts)==0,can_revert:len(keys($l.edited))>0 or $l.hold,can_keep:len($l.conflicts)>0,can_recheck:$l.uncertain!=nil and $l.job==nil}
+  return {section:$s.ui.section,category:if contains(["appearance","text_and_fonts","wallpaper"],$s.ui.section) then "appearance" elif $s.ui.section=="windows" then "desktop" elif starts_with($s.ui.section,"apps_") then "apps" else "system" end,settings:$l.settings,binding:$s.binding,revision:$l.revision,current:$l.current,draft:if len(keys($l.edited))>0 then shown($l) else nil end,edits:keys($l.edited),conflicts:$l.conflicts,shown:shown($l),effective:if $l.current==nil then nil else merge(merge(shown($l),$s.theme_effective ?? {}),$s.decoration_outcome ?? {}) end,expected:expected($l),sent:if $l.sent==nil then nil else keys($l.sent.axes) end,hold:$l.hold,problem:$l.problem,problem_source:$l.problem_source,custom_source:$l.custom_source,uncertain:$l.uncertain,working:($l.job ?? {}).command,can_apply:len(keys($l.edited))>0 and $l.job==nil and not $l.syncing and len($l.conflicts)==0,can_revert:len(keys($l.edited))>0 or $l.hold,can_keep:len($l.conflicts)>0,can_recheck:$l.uncertain!=nil and $l.job==nil}
 end

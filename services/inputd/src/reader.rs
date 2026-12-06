@@ -86,8 +86,8 @@ pub fn run_grab(
 ) -> io::Result<()> {
     let dev = EvdevDevice::open(&options.device)?;
     // The re-emitter first, and once: if uinput fails nothing is grabbed,
-    // and the device survives every later switch, since a compositor in a
-    // container cannot see one created after it started.
+    // and the device survives every later switch. Compositors discover it
+    // through device hotplug when the container exposes the input device.
     let out = UinputDevice::keyboard()?;
     let mut console = match options.vts {
         Some(_) => Some(SysfsConsole::open(Path::new(CONSOLE_ACTIVE))?),

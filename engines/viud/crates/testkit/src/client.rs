@@ -68,6 +68,8 @@ pub struct ClientState {
     pub hold_xdg_configures: bool,
     /// `(xdg_surface protocol id, serial)` in receive order, including held ACKs.
     pub xdg_configures: Vec<(u32, u32)>,
+    /// `(layer_surface protocol id, serial)` in receive order.
+    pub layer_configures: Vec<(u32, u32)>,
     /// Actual toplevel configure sizes/states, associated with their object.
     pub toplevel_configures: Vec<ToplevelConfigure>,
     /// The serial of the last `wl_pointer.enter`, on any bound seat.
@@ -377,6 +379,13 @@ impl TestClient {
             );
         layer.set_size(100, 30);
         layer
+    }
+
+    /// Retire the layer role and its per-role configure observations together.
+    pub fn destroy_layer(&mut self, layer: &ZwlrLayerSurfaceV1) {
+        let id = protocol_id(layer);
+        self.state.layer_configures.retain(|(seen, _)| *seen != id);
+        layer.destroy();
     }
 
     /// Commit `surface` with no change.
@@ -706,6 +715,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
         _qh: &QueueHandle<Self>,
     ) {
         if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            state.layer_configures.push((protocol_id(layer), serial));
             layer.ack_configure(serial);
             state.configures += 1;
         }

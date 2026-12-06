@@ -60,6 +60,7 @@ print($f("A B"))                     -- a-b
 - **What a module sees**: builtins, HOFs, the prelude (iff the program loaded it), extensions, `env()`/`args()`/process state, and further `require`s. It does NOT see the caller's `$vars`, functions, `~/.mixrc`, or an enclosing `address` block. It runs under the caller's capability policy and eval limits — `require` is not a sandbox escape.
 - A free name in a module function that is **not** a module top-level resolves against the *requiring program's* globals at call time, like any named function. Define what you use at the module top level.
 - `alias` and `export NAME=` at module top level affect the shared program state (documented, allowed); registering an `on` handler from a module is an **error**.
+- `task_start()` while a module is loading raises catchable `TASK_MODULE_INIT`, including calls through helper functions. Call exported task-starting functions after `require()` returns. During loading, `sleep()` waits without pumping events; queued events run at the next caller yield point.
 
 ## Calling exports — precedence
 

@@ -39,7 +39,7 @@ pub enum SceneCommand {
     PanelMode,
     /// `shell.panel.page.set {edge, id}`.
     PanelPageSet,
-    /// `shell.panel.order {edges}`: conf.mix's declared page order (N2b).
+    /// `shell.panel.order {edges}`: settingsd's managed panel page order.
     PanelOrder,
     /// `shell.panel.resize {edge, thickness_px}` (N2b).
     PanelResize,

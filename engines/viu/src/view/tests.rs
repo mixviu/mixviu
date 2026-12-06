@@ -14,6 +14,59 @@ use super::*;
 use crate::templates::PreparedLists;
 
 #[test]
+fn list_row_press_routes_once_in_both_renderers() {
+    let source = "---\nscene: 1\nname: press\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"list\"]}\nlist:{widget:\"list\",rows:[{id:\"one\",cells:[\"One\"]}],row:\"item\",row_height:28,on_click:\"choose\"}\nitem:{widget:\"row\",activate_on_press:true,children:[\"text\"]}\ntext:{widget:\"text\",text:\"{cells[0]}\"}\n```\n";
+    for library in [false, true] {
+        let mut native = SceneUi::new(content(source, None, false));
+        let mut view = viu::view::SceneView::new(source).unwrap();
+        let ctx = egui::Context::default();
+        native.setup(&ctx);
+        let mut pos = egui::Pos2::ZERO;
+        for frame in 0..4 {
+            let mut raw = egui::RawInput {
+                time: Some(frame as f64),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            if frame > 1 {
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    pressed: frame == 2,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut events = Vec::new();
+            ctx.run_ui(raw, |ui| {
+                if library {
+                    events.extend(view.show(ui).into_iter().map(|e| (e.command, e.body)));
+                } else {
+                    let mut messages = Vec::new();
+                    native.show(ui, &mut messages);
+                    let routes = messages.iter().filter_map(event_of);
+                    events.extend(routes.map(|(_, c, b)| (c.to_owned(), b)));
+                }
+            })
+            .drop_without_applying_deltas();
+            if frame < 2 {
+                pos = if library {
+                    view.geometry["one#item"]
+                } else {
+                    native.layout.instances["list"]["one"]
+                }
+                .center();
+            }
+            assert_eq!(events.len(), usize::from(frame == 2), "library={library}");
+            if frame == 2 {
+                assert_eq!(events[0].0, "choose");
+                assert_eq!(events[0].1["item"]["id"], "one");
+                assert_eq!(events[0].1["activation"], "pointer");
+            }
+        }
+    }
+}
+
+#[test]
 fn furniture_static_offset_and_subtree_opacity_snap_when_disabled() {
     for reduced in [false, true] {
         let source = |offset, opacity| {
@@ -247,7 +300,7 @@ fn long_toast() -> String {
     include_str!("../../../../share/scenes/toast/scene.mix")
         // Exercise the original single title too: the behaviour guard must
         // not mask the renderer regression.
-        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
+        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"hidden\":\"= not $model.summary_shown[0]\",\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
         .replace("\"summary\":\"\"", &format!("\"summary\":\"{}\"", "W".repeat(120)))
         .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
         .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]")
@@ -291,6 +344,79 @@ fn guarded_toast_fits_the_behaviour_seat_height() {
             placed.id,
             placed.rect
         );
+    }
+}
+
+#[test]
+fn toast_content_has_exact_bottom_padding_and_square_close() {
+    let svg = crate::images::Svg {
+        id: 0,
+        bytes: toolkit::icons::source(toolkit::Icon::X, 1.5)
+            .into_bytes()
+            .into(),
+        symbolic: true,
+    };
+    let glyph = crate::images::rasterise(&svg, 16, 16).unwrap();
+    let mut min = egui::pos2(16.0, 16.0);
+    let mut max = egui::Pos2::ZERO;
+    for (i, pixel) in glyph.pixels.iter().enumerate() {
+        if pixel.a() > 0 {
+            min.x = min.x.min((i % 16) as f32);
+            min.y = min.y.min((i / 16) as f32);
+            max.x = max.x.max((i % 16 + 1) as f32);
+            max.y = max.y.max((i / 16 + 1) as f32);
+        }
+    }
+    assert!((egui::Rect::from_min_max(min, max).center() - egui::pos2(8.0, 8.0)).length() <= 1.0);
+    for mode in ["light", "dark"] {
+        let look = crate::appearance::fixture(mode, 1.0);
+        let tree = scene::resolve(
+            &scene::parse(include_str!("../../../../share/scenes/toast/scene.mix")).unwrap(),
+        )
+        .unwrap();
+        for state in [
+            InteractionState::Resting,
+            InteractionState::Hovered,
+            InteractionState::Pressed,
+        ] {
+            let pair = &look
+                .theme
+                .design()
+                .tables()
+                .button
+                .cell(button_key(&tree.nodes["t_close"], state))
+                .pair;
+            assert!(
+                design::contrast_ratio(pair.surface, pair.foreground) >= 3.0,
+                "{mode} {state:?}"
+            );
+        }
+    }
+    for lines in [1, 3, 6] {
+        let mut model = json!({
+            "app":"Example", "summary_lines":["Notice","",""],
+            "summary_shown":[true,false,false], "has_body":true,
+            "lines":["one","two","three","four","five","six"],
+            "line_shown":[false,false,false,false,false,false],
+            "labels":["OK","","",""], "shown":[true,false,false,false]
+        });
+        for i in 0..lines {
+            model["line_shown"][i] = json!(true);
+        }
+        let original = include_str!("../../../../share/scenes/toast/scene.mix");
+        let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
+        let source = original.replace(old_model, &format!("model: {model}"));
+        // The behaviour's exact line boxes, gaps and two 14px insets.
+        let height = 28 + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
+        let rt = runtime(&source, (360, height as u32));
+        let action = rect_of(&rt, "t_actions");
+        assert!(
+            (height as f32 - action.bottom() - 14.0).abs() <= 1.0,
+            "lines={lines} height={height} action={action:?}"
+        );
+        let close = rect_of(&rt, "t_close");
+        assert_eq!(close.size(), egui::vec2(24.0, 24.0));
+        assert_eq!(rect_of(&rt, "head").center().y, close.center().y);
     }
 }
 
@@ -621,6 +747,42 @@ fn text_in_row(rt: &UiRuntime<SceneUi>, list: &str, item: &str, id: &str) -> egu
         })
         .map(|placed| placed.rect)
         .unwrap_or_else(|| panic!("{list}/{item}/{id} not drawn"))
+}
+
+#[test]
+fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
+    let mut ui = SceneUi::new(content(
+        "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+        None,
+        true,
+    ));
+    let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
+        crate::images::Asset::Svg(svg) => svg.id,
+        _ => panic!("SVG"),
+    };
+    let before = id(&ui);
+    let ctx = egui::Context::default();
+    ui.textures.insert(
+        (before, 20, 20),
+        ctx.load_texture(
+            "old",
+            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+            Default::default(),
+        ),
+    );
+    ui.apply_appearance(crate::appearance::fixture("light", 1.0));
+    assert_eq!(before, id(&ui));
+    assert_eq!(ui.textures.len(), 1);
+    let mut desktop = settings::Desktop::default();
+    desktop.appearance.icon_stroke = Some(2.5);
+    let look =
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+    ui.apply_appearance(look.clone());
+    assert_ne!(before, id(&ui));
+    assert!(ui.textures.is_empty());
+    let after = id(&ui);
+    ui.apply_appearance(look);
+    assert_eq!(after, id(&ui));
 }
 
 #[test]
@@ -1069,8 +1231,8 @@ fn edges_draw_on_the_dark_panel_pair_and_dialogs_on_the_base_pair() {
     let dark = crate::appearance::page(&embedded(false), true);
     assert_eq!(
         edge.page(),
-        colour(dark.secondary.surface),
-        "edge: the secondary pair, dark"
+        colour(dark.base.surface),
+        "edge: the shared scheme surface"
     );
     assert_eq!(
         dialog.page(),
@@ -1218,4 +1380,68 @@ fn a_dialog_frame_reports_its_close_button_and_puts_the_page_below_the_title_bar
     assert!(layout.placed.iter().all(|node| node.rect.top() >= TITLEBAR));
     assert!(rect_of(&rt, "root").top() >= TITLEBAR);
     let _ = PreparedLists::new();
+}
+
+#[test]
+fn native_topbar_press_hover_leave_and_visit_policy() {
+    let mut rt = runtime(
+        include_str!("../../../../share/scenes/topbar/scene.mix"),
+        (1920, 36),
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    rt.set_message_handler(move |message: &SceneMessage| {
+        if let Some((_, command, body)) = event_of(message) {
+            sink.lock().unwrap().push((command.to_owned(), body));
+        }
+    });
+    let apps = rect_of(&rt, "apps_btn").center();
+    let clock = rect_of(&rt, "clock").center();
+    for (at, pressed) in [
+        (apps, None),
+        (apps, Some(true)),
+        (apps, Some(false)),
+        (clock, None),
+    ] {
+        rt.queue_input(Input::PointerMoved { x: at.x, y: at.y });
+        if let Some(pressed) = pressed {
+            rt.queue_input(Input::Button {
+                code: 0x110,
+                pressed,
+            });
+        }
+        rt.tick();
+        if pressed == Some(true) {
+            assert!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(c, b)| c == "apps" && b["activation"] == "pointer")
+            );
+        }
+    }
+    let events = seen.lock().unwrap();
+    assert_eq!(events.iter().filter(|(c, _)| c == "apps").count(), 1);
+    for (command, node) in [
+        ("popup_hover", "apps_btn"),
+        ("popup_hover", "clock"),
+        ("popup_leave", "apps_btn"),
+    ] {
+        assert!(
+            events
+                .iter()
+                .any(|(c, b)| c == command && b["node"] == node),
+            "{events:?}"
+        );
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../share/scenes/lib/popup-menu-test.mix");
+    let out = std::process::Command::new(crate::test_binaries::binary(
+        "mix",
+        env!("CARGO_MANIFEST_DIR"),
+    ))
+    .arg(path)
+    .output()
+    .unwrap();
+    assert!(out.status.success(), "{out:?}");
 }

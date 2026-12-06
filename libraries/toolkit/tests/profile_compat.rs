@@ -24,6 +24,10 @@ mod format4;
 #[path = "../../../services/settingsd/src/migration.rs"]
 mod migration;
 
+#[allow(dead_code, reason = "the owning store migrates registry versions")]
+#[path = "../../../services/settingsd/src/registry_migration.rs"]
+mod registry_migration;
+
 #[allow(dead_code, reason = "the owning store keeps the mirror's cache aside")]
 #[path = "../../../services/settingsd/src/mirror.rs"]
 mod mirror;
@@ -35,6 +39,15 @@ mod publication;
 #[allow(dead_code, reason = "the authority's 1.0.0 reads and topics")]
 #[path = "../../../services/settingsd/src/contract.rs"]
 mod contract;
+
+#[path = "../../../services/settingsd/src/design_transition.rs"]
+mod design_transition;
+#[allow(
+    dead_code,
+    reason = "revision-2 support used by the following authority PR"
+)]
+#[path = "../../../services/settingsd/src/test_design.rs"]
+mod test_design;
 
 #[test]
 fn a_copied_sealed_profile_keeps_its_format_and_digests() {
@@ -78,5 +91,13 @@ fn a_copied_sealed_profile_keeps_its_format_and_digests() {
         design::DesignContext::default(),
     )
     .unwrap();
+    assert_eq!(
+        theme.design().provenance().interpretation_revision,
+        design::INTERPRETATION_REVISION
+    );
     assert!(!theme.dictionary().defaulted.is_empty());
+    // Compiled provenance is ephemeral, not an older persisted artifact to decode.
+    let projected = serde_json::to_value(theme.design().read_projection()).unwrap();
+    assert!(projected.get("provenance").is_none());
+    assert!(projected.get("interpretation_revision").is_none());
 }

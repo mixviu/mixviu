@@ -27,17 +27,18 @@ use std::net::IpAddr;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerContext {
     pub identity: PeerIdentity,
-    /// Present only after both TLS and exporter-bound D2 proofs complete.
+    /// Broker-owned transport snapshot. Presence alone proves no authentication:
+    /// LocalUnix/LegacyTcp are recorded too; Mesh/MeshTls carry mesh proofs.
     pub transport: Option<TransportIdentity>,
     pub address: Option<std::net::SocketAddr>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum PeerIdentity {
-    UnixPeer {
-        uid: u32,
-        pid: u32,
-    },
+    /// Must only be built from kernel peer credentials (SO_PEERCRED on AF_UNIX),
+    /// never caller-supplied data. `noded.history.identities` relies on this
+    /// invariant to authorise access to its private identity map.
+    UnixPeer { uid: u32, pid: u32 },
     MeshAdmitted {
         node: String,
         key: [u8; 32],

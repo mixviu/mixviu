@@ -53,7 +53,8 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 2;
+pub const REGISTRY_VERSION: u32 = 5;
+pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
 /// Changes plus resets in one batch, all or nothing.
@@ -61,7 +62,7 @@ pub const MAX_BATCH: usize = 64;
 
 /// Historical top-panel values remain readable, but scenes owns the bar.
 pub fn retired_panel_key(path: &str) -> bool {
-    path.starts_with("shell.panels.top.")
+    path.starts_with("shell.panels.top.") && path != "shell.panels.top.pages"
 }
 /// The bound on `tune.*` entries.
 pub const MAX_TUNE: usize = 128;
@@ -167,6 +168,8 @@ pub enum Grammar {
     DesktopId,
     /// A MixViu applet id.
     Applet,
+    /// A scene sub-panel identifier: ASCII letters, digits, dot, dash, underscore.
+    Page,
     /// A strict design source; resolution compiles it.
     Source,
     /// `#rrggbb` or `gradient:#rrggbb,#rrggbb@<deg>`.
@@ -185,6 +188,7 @@ impl Grammar {
             Self::Locale => "locale",
             Self::DesktopId => "desktop_id",
             Self::Applet => "applet_id",
+            Self::Page => "scene_page_id",
             Self::Source => "design_source",
             Self::WallpaperColour => "wallpaper_colour",
         }
@@ -233,6 +237,8 @@ pub enum Kind {
     Chords,
     /// `{command: argv, bindings: chords}`.
     Spawn,
+    /// Optional workspace, placement, tile slot and output for a startup app.
+    StartupPlacement,
     /// A leaf of an app domain (terminal, email, ced), checked by its module.
     AppDomain,
     /// A `tune.*` entry, checked against `design::tunables()`.
@@ -444,7 +450,7 @@ pub fn keys() -> &'static [KeyDef] {
 }
 
 /// The panel ids.
-pub const PANELS: &[&str] = &["top", "bottom"];
+pub const PANELS: &[&str] = &["top", "bottom", "left", "right"];
 /// The `apps_default.<category>` names.
 pub const CATEGORIES: &[&str] = &[
     "web",
@@ -464,7 +470,8 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "<connector>",
         "a DRM connector: 1-32 ASCII letters, digits or -",
     ),
-    ("<panel>", "top or bottom"),
+    ("<panel>", "top, bottom, left or right"),
+    ("<horizontal_panel>", "top or bottom"),
     ("<tablet>", "a scoped identifier"),
     ("<app>", "a scoped identifier"),
     ("<name>", "a scoped identifier"),
@@ -473,6 +480,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "a dotted action id: 1-64 ASCII letters, digits, ., - or _",
     ),
     ("<category>", "a default-application category"),
+    ("<desktop_id>", "a desktop file id, including .desktop"),
     ("<token>", "a style token of design::tunables()"),
     ("<role>", "a chrome role of design::tunables()"),
 ];
@@ -515,9 +523,19 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
     match placeholder {
         "<connector>" => connector(value),
         "<panel>" => PANELS.contains(&value),
+        "<horizontal_panel>" => ["top", "bottom"].contains(&value),
         "<tablet>" | "<app>" | "<name>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
+        "<desktop_id>" => {
+            value.len() <= 255
+                && kind::check(
+                    &Kind::Str(Grammar::DesktopId, 255),
+                    "desktop_id",
+                    &Value::String(value.into()),
+                )
+                .is_ok()
+        }
         "<token>" => tunable(&format!("style.{value}")).is_some(),
         "<role>" => tunable(&format!("chrome.{value}")).is_some(),
         _ => false,
@@ -580,7 +598,7 @@ fn fit(parts: &[&'static str], segments: &[&str]) -> Fit {
     for (i, part) in parts.iter().enumerate() {
         // `<action>` takes the rest: action ids are dotted. It is always the
         // last part.
-        if *part == "<action>" {
+        if matches!(*part, "<action>" | "<desktop_id>") {
             if segments.len() <= i {
                 return Fit::No;
             }

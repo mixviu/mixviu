@@ -16,6 +16,8 @@ use smithay::xwayland::X11Surface;
 pub enum ActivationOrigin {
     /// A granted, fresh, one-shot xdg activation token.
     Token,
+    /// Authenticated local operator Bus action.
+    Operator,
     /// A dock/taskbar via `zwlr_foreign_toplevel_handle_v1.activate`.
     Foreign,
 }
@@ -52,6 +54,8 @@ pub trait WireTrait {
     /// Searched across every world (a session is bound to a placeholder, whose world
     /// owns the window). NOT gated on the transient-capture preference: that governs
     /// whether a placeholder may CLAIM a window it did not launch.
+    fn prepare_initial_placement(&mut self, _window: &Window) {}
+
     fn session_restore_size(
         &self,
         surface: &WlSurface,

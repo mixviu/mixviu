@@ -68,7 +68,7 @@ impl LayerProgram for ToastProgram {
         let Some((name, content, _, _)) = candidate else {
             return;
         };
-        let entry = self.views.entry(output).or_insert_with(|| {
+        let entry = self.views.entry(output.clone()).or_insert_with(|| {
             let mut view = SceneUi::new(content.clone());
             view.setup(ui.ctx());
             (name.clone(), view, u64::MAX)
@@ -99,7 +99,8 @@ impl LayerProgram for ToastProgram {
             }
         }
         for message in messages {
-            if let Some((to, command, body)) = view::event_of(&message) {
+            if let Some((to, command, mut body)) = view::event_of(&message) {
+                stamp_output(&mut body, &self.state.lock().unwrap(), &output);
                 let _ = self
                     .send
                     .send(Outgoing::Fire(to.into(), command.into(), body));

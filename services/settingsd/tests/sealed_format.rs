@@ -76,6 +76,9 @@ fn snapshot_with_source(source: &str) -> Snapshot {
     let effective = resolve_with_embedded(&desktop, source).unwrap();
     Snapshot {
         schema: SCHEMA,
+        // Pin the historical, revision-absent wire bytes. Current producers
+        // carry the revision; that header does not change sealed store maps.
+        interpretation_revision: 0,
         binding: Binding {
             instance: "fixed".into(),
             profile: "default".into(),

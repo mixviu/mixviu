@@ -27,6 +27,7 @@ ledger.workspace = true
 motion.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars.workspace = true
 
 [lints.clippy]
 mod_module_files = "deny"
