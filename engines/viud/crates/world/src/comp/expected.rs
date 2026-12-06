@@ -172,7 +172,10 @@ mod tests {
             pending.admit(hint);
         }
         for workspace in [1, 2, 3] {
-            assert_eq!(pending.take(None, Some("app")).unwrap().workspace, Some(workspace));
+            assert_eq!(
+                pending.take(None, Some("app")).unwrap().workspace,
+                Some(workspace)
+            );
         }
         assert!(pending.0.is_empty());
     }
