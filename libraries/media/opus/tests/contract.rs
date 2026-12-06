@@ -18,7 +18,11 @@ fn low_pitch_prefilter_stays_in_bitstream_range() {
                 .collect();
             let packet = encoder.encode(&pcm).unwrap();
             let decoded = decoder.decode(Some(&packet.data)).unwrap();
-            assert_eq!(encoder.final_range(), decoder.final_range(), "period={period} frame={k}");
+            assert_eq!(
+                encoder.final_range(),
+                decoder.final_range(),
+                "period={period} frame={k}"
+            );
             let peak = decoded.pcm.iter().fold(0.0_f32, |a, s| a.max(s.abs()));
             assert!(peak < 0.1, "period={period} frame={k} peak={peak}");
         }
