@@ -20,7 +20,7 @@ fn pages() -> &'static [(String, String)] {
 
 fn unpack(compressed: &[u8]) -> Option<Vec<(String, String)>> {
     let mut source = compressed;
-    let mut decoder = structured_zstd::decoding::StreamingDecoder::new(&mut source);
+    let mut decoder = structured_zstd::decoding::StreamingDecoder::new(&mut source).ok()?;
     let mut packed = Vec::new();
     decoder.read_to_end(&mut packed).ok()?;
     fn take(rest: &mut &[u8]) -> Option<String> {
