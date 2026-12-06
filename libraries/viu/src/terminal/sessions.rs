@@ -564,11 +564,27 @@ impl Sessions {
             if let Some(native) = native {
                 // Reserve before returning. The actor's single look-ahead
                 // slot stays on the oldest live reservation until resolved.
-                native.reserve(pane_id, created);
+                use super::session_actor::LaunchSource;
+                let source = match a["source"].as_str() {
+                    Some("startup") => LaunchSource::Startup,
+                    Some("user") => LaunchSource::User,
+                    _ => LaunchSource::Bus,
+                };
+                native.reserve_from(pane_id, created, source);
                 let mut terminal = Terminal::empty(80, 24, scrollback);
                 terminal.hold_launch();
                 terminal.launch_created = Some(created);
                 terminal.pending_owner = Some((native.clone(), pane_id));
+                let immediate = native.poll_launch(pane_id, created).and_then(Result::err);
+                if let Some(reason) = immediate {
+                    terminal.launch_notice = Some(reason);
+                    terminal.launch_in(Settings { config: Config { scrollback, ..Default::default() }, term: term.into() }, None, pane_id, cwd.clone())?;
+                }
+                let answer = if terminal.launching() {
+                    json!({"handle":format!("vt-{id}"),"binding":"pending","native_id":pane_id})
+                } else {
+                    json!({"handle":format!("vt-{id}"),"binding":"graphics-only","native_id":pane_id,"pid":terminal.pid})
+                };
                 terminal.set_osc52_read(self.osc52_read.load(Ordering::Acquire));
                 let handle = format!("vt-{id}");
                 let changed = self.changed.clone();
@@ -585,6 +601,7 @@ impl Sessions {
                     .name("term-pending-launch".into())
                     .spawn(move || {
                         let mut notified = false;
+                        let mut created = created;
                         loop {
                             let mut terminal = pending.lock().unwrap_or_else(|e| e.into_inner());
                             if terminal.listener.quit.load(Ordering::Acquire) {
@@ -592,6 +609,28 @@ impl Sessions {
                                 return;
                             }
                             let now = std::time::Instant::now();
+                            if terminal.rebind_requested {
+                                native.rebind_status(pane_id, "rebind starting");
+                                if let Err(error) = terminal.reset_for_rebind(scrollback) {
+                                    native.rebind_status(pane_id, &format!("rebind failed: {error}"));
+                                    terminal.launch_notice = Some(format!("rebind failed: {error}"));
+                                    terminal.failed_launch();
+                                    terminal.listener.wake();
+                                    return;
+                                }
+                                terminal.set_osc52_read(false);
+                                created = std::time::Instant::now();
+                                terminal.launch_created = Some(created);
+                                terminal.pending_owner = Some((native.clone(), pane_id));
+                                native.reserve_from(pane_id, created, LaunchSource::User);
+                                native.rebind_status(pane_id, "rebind pending");
+                                notified = false;
+                            }
+                            if !terminal.launching() {
+                                drop(terminal);
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                                continue;
+                            }
                             if let Some(result) = native.poll_launch(pane_id, now) {
                                 let issuer = if result.is_ok() {
                                     Some(&native as &dyn super::native_session::SessionIssuer)
@@ -604,10 +643,10 @@ impl Sessions {
                                         scrollback,
                                         ..Default::default()
                                     },
-                                    term,
+                                    term: term.clone(),
                                 };
                                 if let Err(error) =
-                                    terminal.launch_in(settings, issuer, pane_id, cwd)
+                                    terminal.launch_in(settings, issuer, pane_id, cwd.clone())
                                 {
                                     native.revoke_pane(pane_id);
                                     terminal.launch_notice =
@@ -620,9 +659,12 @@ impl Sessions {
                                     terminal.launch_notice =
                                         Some("grant withdrawn before spawn".into());
                                 }
-                                terminal.pending_owner = None;
+                                if terminal.rebind_attempted {
+                                    native.rebind_status(pane_id, if terminal.launch_notice.is_none() { "rebind granted; awaiting child enrolment" } else { "rebind failed; no Bus session" });
+                                }
                                 terminal.listener.wake();
-                                return;
+                                drop(terminal);
+                                continue;
                             }
                             if !notified
                                 && now.saturating_duration_since(created)
@@ -643,7 +685,7 @@ impl Sessions {
                 state.sessions.insert(handle.clone(), terminal);
                 state.launches.retain(|worker| !worker.is_finished());
                 state.launches.push(worker);
-                return Ok(json!({"handle":handle,"binding":"pending","native_id":pane_id}));
+                return Ok(answer);
             }
             let issuer = self.issuer.as_deref();
             let started = Terminal::start_session_in(

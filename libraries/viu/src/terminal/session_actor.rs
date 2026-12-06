@@ -96,6 +96,8 @@ pub struct NativeSession(
 
 struct Shared {
     waiting: std::collections::VecDeque<(u64, Instant)>,
+    sources: std::collections::BTreeMap<u64, LaunchSource>,
+    minted: std::collections::BTreeSet<u64>,
     unavailable: HashMap<u64, String>,
     keygen_retry: Option<u64>,
     connected: bool,
@@ -114,6 +116,8 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             waiting: Default::default(),
+            sources: Default::default(),
+            minted: Default::default(),
             unavailable: Default::default(),
             keygen_retry: None,
             connected: false,
@@ -247,9 +251,22 @@ enum Request {
     Close(u64, Option<mpsc::SyncSender<()>>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchSource { Startup, User, Bus }
+
 impl NativeSession {
     pub(crate) fn reserve(&self, id: u64, now: Instant) {
+        self.reserve_from(id, now, LaunchSource::Startup);
+    }
+    pub(crate) fn never_minted(&self, id: u64) -> bool {
+        !self.1.lock().unwrap().minted.contains(&id)
+    }
+    pub(crate) fn rebind_status(&self, id: u64, status: &str) {
+        self.1.lock().unwrap().status.insert(id, status.into());
+    }
+    pub(crate) fn reserve_from(&self, id: u64, now: Instant, source: LaunchSource) {
         let mut shared = self.1.lock().unwrap();
+        shared.sources.insert(id, source);
         if shared.waiting.is_empty() {
             shared.next_id = id;
         }
@@ -264,18 +281,19 @@ impl NativeSession {
     pub(crate) fn poll_launch(&self, id: u64, now: Instant) -> Option<Result<(), String>> {
         let mut shared = self.1.lock().unwrap();
         let deadline = shared.waiting.iter().find(|(pane, _)| *pane == id)?.1;
-        let reason = if now >= deadline {
-            Some("3 s launch deadline elapsed".to_owned())
-        } else if !shared.connected && !shared.connecting {
-            Some("no connection".to_owned())
-        } else if clock_ms().is_none_or(|clock| {
+        let absent = clock_ms().is_none_or(|clock| {
             let last = self.2.load(Ordering::Acquire);
             last == 0 || clock < last || clock - last >= PRESENCE_MS
-        }) {
+        });
+        let reason = if now >= deadline {
+            Some(if absent { "no user presence at launch" } else { "3 s launch deadline elapsed" }.to_owned())
+        } else if !shared.connected && !shared.connecting {
+            Some("no connection".to_owned())
+        } else if absent {
             // An existing look-ahead cannot authorise a late Bus create.
             // Startup without a slot still allows physical input to wake it.
-            if shared.panes.contains_key(&id) {
-                Some("no user presence".to_owned())
+            if shared.sources.get(&id) == Some(&LaunchSource::Bus) {
+                Some("no user presence at launch".to_owned())
             } else {
                 return None;
             }
@@ -317,6 +335,7 @@ impl NativeSession {
             shared.keygen_retry = None;
         }
         shared.waiting.retain(|(pane, _)| *pane != id);
+        shared.sources.remove(&id);
         shared.unavailable.remove(&id);
         shared.next_id = shared
             .waiting
@@ -1519,6 +1538,7 @@ impl Actor {
         }
         let previous_mint = child.retry.mint_after;
         child.retry.mint_after = Some(retry_now.max(Instant::now()) + MINT_FLOOR);
+        self.shared.lock().unwrap().minted.insert(id);
         let result = match bounded(connection.session_grant_create(&args)).await {
             Ok(result) => result,
             Err(error @ SessionFailure::Refused { .. }) => {

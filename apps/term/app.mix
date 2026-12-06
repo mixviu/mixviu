@@ -11,7 +11,7 @@ $state.window_title=$context_options.title ?? "Term"
 $state.headless=$app_startup.headless ?? false
 $state.startup=$app_startup.settings ?? {font_px:14.667,scrollback:1000,cursor:"underline",TERM:"xterm-256color"}
 $state.font_current=$state.startup.font_px;$state.font_profile=$state.startup.font_px;$state.font_base=$state.startup.font_px
-$state.layout=$model.open_tab($model.initial(),$native("create","",{pane_id:1,term:$state.startup.TERM,scrollback:$state.startup.scrollback}),nil)
+$state.layout=$model.open_tab($model.initial(),$native("create","",{source:"startup",pane_id:1,term:$state.startup.TERM,scrollback:$state.startup.scrollback}),nil)
 $state.identity=$native("identity","",{})
 $actions=require("actions.mix");$controls=require("controls.mix")
 $protected_layout=require("protected-layout.mix")
@@ -114,7 +114,11 @@ fn request_paste($s,$handle,$primary,$pointer)
   return $s
 end
 fn act($s,$id,$args,$origin)
-  $out=$actions.invoke($bus.refresh($s,$native),$id,$args,$native);$s=$out.state
+  $action_native=fn($op,$handle,$a)
+    if $op=="create" then $a.source=if $origin=="bus" then "bus" else "user" end end
+    return $native($op,$handle,$a)
+  end
+  $out=$actions.invoke($bus.refresh($s,$native),$id,$args,$action_native);$s=$out.state
   for $effect in $out.effects
     if $effect.kind=="theme" then
       send "viu-local" "native.theme" body=$effect.choice

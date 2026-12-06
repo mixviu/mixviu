@@ -1074,6 +1074,7 @@ impl Views {
                     | egui::Event::Ime(egui::ImeEvent::Commit(_))
             ) {
                 sessions.activity();
+                terminal.physical_launch_input();
             }
             if let egui::Event::ModifiersChanged(modifiers) = &event {
                 self.modifiers = *modifiers;

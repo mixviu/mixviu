@@ -782,6 +782,8 @@ pub enum ScrollRequest {
 }
 
 pub struct Terminal {
+    pub(crate) rebind_requested: bool,
+    pub(crate) rebind_attempted: bool,
     pub(crate) pending_owner: Option<(crate::terminal::session_actor::NativeSession, u64)>,
     pub(crate) launch_notice: Option<String>,
     pub(crate) launch_created: Option<Instant>,
@@ -1009,6 +1011,8 @@ impl Terminal {
         let grid = Arc::new(FairMutex::new(grid));
         let _ = listener.grid.set(Arc::downgrade(&grid));
         Self {
+            rebind_requested: false,
+            rebind_attempted: false,
             launch_notice: None,
             launch_created: None,
             pending_owner: None,
@@ -1040,6 +1044,55 @@ impl Terminal {
 
     pub(crate) fn hold_launch(&self) {
         self.listener.writes.lock().unwrap().launching = true;
+    }
+
+    /// Called only before physical input is dispatched. The writer lock also
+    /// excludes an agent write racing this eligibility check.
+    pub(crate) fn physical_launch_input(&mut self) {
+        if self.rebind_attempted || self.launching()
+            || self.launch_notice.as_deref() != Some("no user presence at launch")
+            || !self.pending_owner.as_ref().is_some_and(|(native, id)| native.never_minted(*id))
+            || self.session.is_some() || self.pid <= 0 {
+            return;
+        }
+        let mut writes = self.listener.writes.lock().unwrap();
+        if !writes.pending.is_empty() || self.stats.lock().unwrap().bytes_written != 0
+            || !writes.pty.as_ref().is_some_and(|fd| unsafe { libc::tcgetpgrp(fd.as_raw_fd()) } == self.pid) {
+            return;
+        }
+        // Hold before dispatching the triggering event, so it is queued first.
+        writes.launching = true;
+        self.rebind_attempted = true;
+        self.rebind_requested = true;
+        self.listener.wake();
+    }
+
+    pub(crate) fn reset_for_rebind(&mut self, scrollback: usize) -> Result<(), String> {
+        let (cols, rows) = self.dimensions();
+        let wake = self.listener.wake.get().cloned();
+        let (bytes, size) = {
+            let mut writes = self.listener.writes.lock().unwrap();
+            (std::mem::take(&mut writes.launch_bytes), writes.launch_size)
+        };
+        let pid = self.pid;
+        self.shutdown();
+        // Shutdown joins the Machine and reaps the shell. Fail closed if its
+        // bounded cleanup did not finish; never spawn over a surviving shell.
+        if unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+            return Err("old shell cleanup incomplete".into());
+        }
+        let fresh = Self::empty(cols, rows, scrollback);
+        if let Some(wake) = wake { fresh.set_wake(wake); }
+        {
+            let mut writes = fresh.listener.writes.lock().unwrap();
+            writes.launching = true;
+            writes.launch_bytes = bytes;
+            writes.launch_size = size;
+        }
+        *self = fresh;
+        self.rebind_attempted = true;
+        Ok(())
     }
 
     pub(crate) fn launching(&self) -> bool {
