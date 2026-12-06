@@ -217,6 +217,17 @@ fn start_app($request, $activation_token = nil)
     eprint("apps.start: executable unavailable: " .. ($id ?? to_string($argv[0])))
     return {rc: 11, body: {error: "spawn_failed", id: $id}}
   end
+  $placement_status = nil
+  if has_key($request, "place") then
+    $place = $request.place
+    if type($place) != "map" or len(filter(keys($place), fn($k) = not contains(["workspace", "placement", "slot", "output"], $k))) > 0 then return $bad end
+    $app_id = $entry.startup_wm_class == "" ? re_replace($id, "\\.desktop$", "") : $entry.startup_wm_class
+    -- Arm before spawn: even a fast client cannot beat the Bus registration.
+    -- Firefox/Thunderbird fork, so matching their app_id is essential.
+    send comp comp.window.expect timeout=0.5 body=json_encode(merge($place, {app_id: $app_id}))
+    if $rc != 0 then return {rc: $rc, body: $result} end
+    $placement_status = $result
+  end
   $serial = $serial + 1
   $handle = $generation .. "-" .. $serial
   $opts.tag = $handle
@@ -233,6 +244,7 @@ fn start_app($request, $activation_token = nil)
     return {rc: 11, body: {error: "spawn_failed", id: $id}}
   end
   $body = {handle: $handle, id: $id, pid: $pid, argv: $argv, started_utc: utc_now()}
+  if $placement_status != nil then $body.place = $placement_status end
   $live[$handle] = merge($body, {name: $name, since: monotonic(), state: "running", reason: "exit", timers: []})
   -- Commit before publishing: an exit or another request may be dispatched
   -- at any Bus boundary. Only the caller's reply contains argument values.

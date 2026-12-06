@@ -1814,7 +1814,7 @@ fn render_picked(
         }
     }
     if let Some(open) = st.nav.open.filter(|_| !narrow) {
-        let frame = Frame::menu(ui.style());
+        let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
         let margin = frame.total_margin();
         let anchor = titles[open].0;
         let bar_bottom = anchor.bottom();
@@ -1825,7 +1825,15 @@ fn render_picked(
         let bottom = screen.bottom() - metrics.edge_gap;
         // A level taller than the window below the bar scrolls.
         let tallest = (bottom - bar_bottom).max(metrics.menu_row_height + margin.sum().y);
-        let compact_width = Some((screen.width() - 2.0 * metrics.edge_gap).max(0.0));
+        // Reserve adjacent columns for the opt-in narrow cascade so a child
+        // cannot cover its parent row between pointer press and release.
+        let compact_cascade =
+            vertical && chrome.narrow_form == NarrowForm::Cascade && screen.width() < 640.0;
+        let compact_width = Some(if compact_cascade {
+            ((screen.width() - 2.0 * metrics.edge_gap - metrics.submenu_gap) * 0.5).max(0.0)
+        } else {
+            (screen.width() - 2.0 * metrics.edge_gap).max(0.0)
+        });
         let max_width = compact_width.map(|width| (width - margin.sum().x).max(0.0));
         let mut level = 0;
         while level < st.nav.levels() {
@@ -1854,7 +1862,7 @@ fn render_picked(
                     Some(_) => st.popup_right,
                     None => chrome.menu_side == design::MenuSide::Right,
                 };
-                if vertical && screen.width() < outer.x {
+                if compact_cascade || (vertical && screen.width() < outer.x) {
                     // The icon is inset further than the popup edge. Use the
                     // window edge so both bounded columns actually fit.
                     origin.x = if right {
@@ -2202,6 +2210,7 @@ fn show_level(
         }
         crate::scene_motion::menu_surface(ui);
         Frame::menu(ui.style())
+            .fill(chrome.palette.card)
             .show(ui, |ui| {
                 if let Some(width) = max_width {
                     // Area size is cached between openings. Grow to this

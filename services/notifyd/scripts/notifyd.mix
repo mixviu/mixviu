@@ -9,7 +9,7 @@
 -- Run: mix --serve notifyd.mix --name notify       (Bus service "notify")
 --
 -- Commands (bodies are JSON objects):
---   notify.send     {summary, body?, app?, source?, actions?: [{id, label}],
+--   notify.send     {summary, body?, app?, source?, actions?: [{id, label, confirm?}],
 --                    urgency?, timeout_ms?, request_id?, thread?} -> {id, status}
 --   notify.get      {id}               the record, with its outcome once set
 --   notify.list     {all?, settled_limit?: 0..200} oldest first; limit caps

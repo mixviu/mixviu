@@ -94,6 +94,7 @@ pub fn command_class(command: &str) -> Option<CommandClass> {
         | "comp.motion.run"
         | "comp.panel.hold"
         | "comp.panel.mode"
+        | "comp.window.expect"
         | "comp.window.place_as"
         | "comp.window.tile_key"
         | "comp.window.maximize"
@@ -175,6 +176,7 @@ pub const DIRECT_COMMANDS: &[&str] = &[
 /// workspace switch, count and rename).
 pub const WINDOW_COMMANDS: &[&str] = &[
     "comp.display.blank",
+    "comp.window.expect",
     "comp.window.place_as",
     "comp.window.tile_key",
     "comp.window.maximize",
@@ -272,7 +274,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 18),
-                ("window", 26),
+                ("window", 27),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
@@ -282,12 +284,12 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_56_commands_and_14_base_topics() {
+    fn the_surface_is_57_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 27);
-        assert_eq!(WINDOW_COMMANDS.len(), 23);
+        assert_eq!(WINDOW_COMMANDS.len(), 24);
         assert_eq!(INPUT_COMMANDS.len(), 6);
         let commands = all_commands().collect::<std::collections::BTreeSet<_>>();
-        assert_eq!(commands.len(), 56, "no command is in two families");
+        assert_eq!(commands.len(), 57, "no command is in two families");
         assert!(commands.iter().all(|command| command.starts_with("comp.")));
         assert!(
             READ_COMMANDS
