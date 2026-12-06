@@ -486,12 +486,17 @@ fn process_lifetime_negative_controls() {
         "negative controls require explicit opt-in on a build worker"
     );
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = std::process::Command::new("/opt/mix/bin/mix")
-        .arg("libraries/mix/tests/process_lifetime_negative.mix")
-        .current_dir(root)
-        .output()
-        .expect("launch installed Mix negative-control driver");
+    let output =
+        std::process::Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")))
+            .arg("libraries/mix/tests/process_lifetime_negative.mix")
+            .current_dir(root)
+            .output()
+            .expect("launch installed Mix negative-control driver");
     print!("{}", String::from_utf8_lossy(&output.stdout));
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "negative-control driver failed");
 }
+
+#[cfg(test)]
+#[path = "../../../tests/lib/binaries.rs"]
+mod test_binaries;

@@ -102,6 +102,14 @@ pub(super) const KEYS: &[K] = &[
         CHROME,
     )
     .mixos(),
+    // Evaluation key: remove with the losing narrow menu forms after selection.
+    k(
+        "menu.narrow_form",
+        Enum(&["drill_in", "accordion", "cascade"]),
+        D::Text("drill_in"),
+        CHROME,
+    )
+    .mixos(),
     k(
         "window.actions_place",
         Known(design::ActionsPlace::NAMES),

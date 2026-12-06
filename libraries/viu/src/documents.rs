@@ -469,14 +469,13 @@ impl Documents {
             }
             "saved" => {
                 let list: edit::wire::ListReply = decode(&a)?;
-                if list.epoch == doc.mirror.epoch() {
-                    if let Some(row) = list
+                if list.epoch == doc.mirror.epoch()
+                    && let Some(row) = list
                         .buffers
                         .iter()
                         .find(|b| b.buffer == doc.mirror.buffer())
-                    {
-                        doc.mirror.note_saved(row.saved_rev, row.recovered);
-                    }
+                {
+                    doc.mirror.note_saved(row.saved_rev, row.recovered);
                 }
             }
             "keep-mine" => {
@@ -581,14 +580,14 @@ impl Documents {
             .len()
             .saturating_sub(previous_conflicts);
         *state.counters.entry("conflicts").or_default() += new_conflicts as u64;
-        if next_phase != previous_phase {
-            if let Phase::Recovering { how, .. } = next_phase {
-                let counter = match how {
-                    editor_model::mirror::RecoverHow::History => "history_recoveries",
-                    editor_model::mirror::RecoverHow::Snapshot => "snapshot_recoveries",
-                };
-                *state.counters.entry(counter).or_default() += 1;
-            }
+        if next_phase != previous_phase
+            && let Phase::Recovering { how, .. } = next_phase
+        {
+            let counter = match how {
+                editor_model::mirror::RecoverHow::History => "history_recoveries",
+                editor_model::mirror::RecoverHow::Snapshot => "snapshot_recoveries",
+            };
+            *state.counters.entry(counter).or_default() += 1;
         }
         Ok(value)
     }

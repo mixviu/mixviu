@@ -282,6 +282,14 @@ fn design_transition_tampering_precedes_migration_and_keeps_primary() {
 }
 #[test]
 fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
+    let current = registry::REGISTRY_VERSION;
+    // Current backups isolate the design guard; older ones exercise both steps.
+    for backup_registry in [current, current.checked_sub(1).unwrap()] {
+        mixed_registry_backup_recovery(backup_registry);
+    }
+}
+
+fn mixed_registry_backup_recovery(backup_registry: u32) {
     let mut record = old();
     record.registry_version = 2;
     record.values.remove("window.decorations");
@@ -293,7 +301,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     let mut backup_record = record.clone();
-    backup_record.registry_version = 3;
+    backup_record.registry_version = backup_registry;
     backup_record.effective_map = backup_record.resolve().unwrap().0;
     backup_record.effective_digest = digest(&backup_record.effective_map).unwrap();
     backup_record.seal().unwrap();
@@ -335,7 +343,7 @@ fn design_transition_mixed_registry_custom_source_and_backup_recovery() {
         assert_eq!(
             bytes(
                 &root,
-                "desktop.previous.format6.registry3.design1-2.conf.mix"
+                &format!("desktop.previous.format6.registry{backup_registry}.design1-2.conf.mix")
             ),
             backup_text.as_bytes()
         );

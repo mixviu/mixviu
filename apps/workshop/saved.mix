@@ -29,7 +29,7 @@ fn load($s,$notice)
     if type($panels["traffic-bottom"])=="number" then $s.dock_height=clamp($panels["traffic-bottom"],0.12,0.5) end
   end
   $s.saved_restore={done:false,shown:false,row_key:$a.row_key,selected:$a.selected,expanded:if $notice.app_loaded and $ok then $a.expanded else nil end,seen:[]}
-  $choice=$notice.state.window.theme ?? {}; $s.theme_choice={scheme:$choice.scheme,style:$choice.style,mode:$choice.mode,decorations:$choice.decorations,caption_side:$choice.captions}
+  $choice=$notice.state.window.theme ?? {}; $s.theme_choice={scheme:$choice.scheme,style:$choice.style,mode:$s.theme_choice.mode,decorations:$choice.decorations,caption_side:$choice.captions}
   return reconcile($s)
 end
 fn reconcile($s)

@@ -339,7 +339,8 @@
     {name:"toolsd.wake", owner:"toolsd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"notify.send", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.get", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
-    {name:"notify.list", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
+    {name:"notify.list", owner:"notifyd", version:"0.1.0", status:"draft", class:"query", schema:"pending", args:"all?:bool, settled_limit?:integer 0..200 (newest settled only; open records never capped); oldest first"},
+    {name:"notify.forget", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending", args:"ids?:[integer]; omitted clears settled history; open/unknown ids skipped", result:"{forgotten:[integer]}; publishes notification.forgotten {ids} on <name>.changed after atomic save"},
     {name:"notify.action", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.present", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"notify.dismiss", owner:"notifyd", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
@@ -612,7 +613,7 @@
     {name:"screenshot.crop", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"annotation::SetCrop"},
     {name:"screenshot.undo", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"screenshot.redo", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
-    {name:"screenshot.export", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
+    {name:"screenshot.export", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending", errors:["PARENT_MISSING"]},
     {name:"screenshot.save", owner:"screenshot", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"screenshot.recent", owner:"screenshot", version:"0.1.1", status:"accepted", class:"query", schema:"pending"},
     {name:"screenshot.select", owner:"screenshot", version:"0.1.1", status:"accepted", class:"intent", schema:"pending"},
@@ -654,7 +655,7 @@
     {name:"screenshot.debug", owner:"screenshot", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
     {name:"screenshot.debug.recent", owner:"screenshot", version:"0.1.0", status:"accepted", class:"query", schema:"logging::debug::RecentRequest"},
     {name:"screenshot.debug.set", owner:"screenshot", version:"0.1.0", status:"accepted", class:"intent", schema:"logging::debug::SetRequest"},
-    {name:"comp.capture.frame", owner:"viud", version:"0.1.3", status:"accepted", class:"query", schema:"pending"},
+    {name:"comp.capture.frame", owner:"viud", version:"0.1.4", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.record.start", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.record.marker", owner:"viud", version:"0.1.0", status:"draft", class:"intent", schema:"pending"},
     {name:"comp.record.status", owner:"viud", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
@@ -692,6 +693,7 @@
     {name:"comp.window.menu", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.action", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.place", owner:"viud", version:"0.1.12", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.expect", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.place_as", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.tile_key", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.tiles.get", owner:"viud", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
@@ -703,6 +705,8 @@
     {name:"comp.workspaces.list", owner:"viud", version:"0.2.0", status:"accepted", class:"query", schema:"pending"},
     {name:"comp.workspaces.set_count", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.workspace.rename", owner:"viud", version:"0.2.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.input.pointer.off", owner:"viud", version:"0.1.0", status:"accepted", class:"input", schema:"comp_model::request::PointerOffArgs"},
+    {name:"comp.actions", owner:"viud", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
     {name:"comp.input.pointer.move", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.input.pointer.button", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
     {name:"comp.input.pointer.scroll", owner:"viud", version:"0.1.11", status:"accepted", class:"input", schema:"pending"},
@@ -979,14 +983,30 @@
     "reply": "{service:string,status:ok,engine:viu}",
     "source": "engines/viu/src/runtime.rs:878"
   },
+  "comp.capture.frame": {
+    "params": {
+      "window?": "{id:u64,generation:u64}; excludes output and region",
+      "max?": "{width:integer 1..512,height:integer 1..512}; requires window; logical px",
+      "path": "absolute file path",
+      "format?": "png|ppm (default png)",
+      "cursor?": "bool (default true)",
+      "output?": "output name; existing output capture semantics",
+      "region?": "{x,y,width,height}; existing output crop semantics",
+      "output_generation?": "u64; requires named output"
+    },
+    "reply": "{path,width,height,scale,output,source,window?:{id,generation}}; max bounds are logical; image dimensions are physical with the real output scale",
+    "refusals": "existing target errors; max adds not_visible when visual policy hides the window (minimised and other-workspace windows are captured from their last frame, for task previews) and busy with retry_after_ms; identity and visibility are checked again when the frame is rendered, after admission; no file or queued capture on refusal",
+    "limits": "max only: one capture in flight globally, minimum 250 ms per (id,generation); admission unchanged",
+    "source": "engines/viud/crates/comp-model/src/capture.rs"
+  },
   "shell.info": {
     "params": {},
-    "reply": "{service:string,engine:viu,commands:string[],pending:string[],window_previews:false}",
+    "reply": "{service:string,engine:viu,commands:string[],pending:string[],window_previews:bool (true only after comp.info advertises capture_window_max)}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.props.get": {
     "params": {},
-    "reply": "{panels:{output:string,edge:string,mode:string,mapped:bool,settings_owner:string|null}[],corner_events:JSON,corner_phases:JSON,window_previews:false}; path is ignored",
+    "reply": "{panels:{output:string,edge:string,mode:string,mapped:bool,settings_owner:string|null}[],corner_events:JSON,corner_phases:JSON,window_previews:bool (true only after comp.info advertises capture_window_max)}; path is ignored",
     "source": "engines/viu/src/runtime.rs:933"
   },
   "shell.panel.state": {
@@ -1001,9 +1021,10 @@
     "params": {
       "mode": "hidden|pinned|docked",
       "edge?": "left|right|top|bottom (default bottom)",
-      "output?": "string"
+      "output?": "string",
+      "expected_revision?": "settings revision (canonical decimal string); rejects stale managed mode intent"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.page.set": {
@@ -1037,7 +1058,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.toggle": {
@@ -1053,7 +1074,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.unpin": {
@@ -1061,7 +1082,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.panel.dock": {
@@ -1069,7 +1090,7 @@
       "edge?": "left|right|top|bottom (default bottom)",
       "output?": "string"
     },
-    "reply": "{edge:string,mode:string}",
+    "reply": "{edge:string,mode:string,persisted?:bool,reason?:string}",
     "source": "engines/viu/src/runtime.rs:878"
   },
   "shell.corner.show": {
@@ -1454,3 +1475,26 @@
   "BackdropFill": "exactly one of colour:#RRGGBB, image:absolute-path, slideshow:{folder?:absolute-path,images?:absolute-path[],interval_s?:integer>=5,shuffle?:bool}; image/slideshow allow fallback:#RRGGBB and fit:fill|fit|centre|tile|stretch; apps/backdrop/document.mix:24"
 }
 }
+
+-- comp.capture.frame v0.1.4: window:{id,generation} accepts optional
+-- max:{width,height}, integer logical dimensions 1..512, window target only.
+-- Downscale to fit preserving aspect ratio (floor, minimum 1 px), no upscale;
+-- nearest-neighbour pixel centres, logical max converted to physical bounds; replies retain the output scale.
+-- Reply includes window:{id,generation}, width and height. No max retains
+-- existing capture/encoding semantics. Admission and window ownership unchanged.
+-- max captures minimised and other-workspace targets from their last frame
+-- (task previews); it refuses with not_visible only when visual policy hides the window;
+-- closed/reused targets retain unknown_window/not_mapped/stale_target errors.
+-- Global limit: one max capture in flight across all callers, 250 ms minimum
+-- between admissions for each (id,generation). Extra requests: busy with
+-- retry_after_ms (positive integer); no capture queued and no file written.
+-- Limits trade fairness between callers for identity-independent bounds.
+-- comp.info.capture_window_max:{width:512,height:512,interval_ms:250,in_flight:1}.
+-- A zero-width/height thumbnail source is refused as capture_failed with
+-- message "zero-sized thumbnail source" at admission before rendering/allocation, and again before encoding or writing a file.
+-- Identity and visibility are checked again at render time, after admission.
+-- window_previews denotes bounded capture availability; viu requests and paints
+-- serial captures while a task tip is shown.
+
+-- A logical max smaller than one physical pixel at the output scale is refused
+-- with capture_failed (thumbnail box below one physical pixel).

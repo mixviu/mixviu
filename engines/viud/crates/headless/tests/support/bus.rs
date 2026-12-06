@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Private Bus helper. MIX_TEST_MIX_EXE overrides mix:prefix/bin/mix when
-//! testing with another native Mix binary on the build worker.
+//! Private Bus helper using the checkout's binaries or explicit test overrides.
 #[path = "owned_bus.rs"]
 mod owned_bus;
 use serde_json::Value;
@@ -11,6 +10,9 @@ use std::{
 };
 
 pub fn binary(name: &str) -> PathBuf {
+    if name == "noded" {
+        return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
+    }
     std::env::current_exe()
         .unwrap()
         .parent()
@@ -129,9 +131,11 @@ fn helper(action: &str, root: &Path, rest: &[&str], url: Option<&str>) -> Output
         .env("MIX_VAR", root.join("var"))
         .env("MIX_NODE_CONFIG", root.join("etc/node.conf.mix"))
         .output()
-        .expect("cannot start native Mix; set MIX_TEST_MIX_EXE to its binary path (default /opt/mix/bin/mix)")
+        .expect("cannot start the tree's Mix")
 }
 
 fn mix_binary() -> std::ffi::OsString {
-    std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into())
+    test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string()
 }
+
+pub use owned_bus::test_binaries;

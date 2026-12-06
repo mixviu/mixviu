@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Focused CBC checks for side panel records; never a PR gate.
+fn checked($argv,$options={})
+  $r=run_argv($argv,merge({timeout:3600,stdout:"inherit",stderr:"inherit"},$options))
+  print({argv:$argv,child_rc:$r.exit_code})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+if args()[0]=="prepare" then
+  checked(["cargo","fmt","-p","settings","-p","settingsd","-p","viu","-p","edges","-p","headless"])
+  $r=run_argv(["cargo","test","--locked","-p","settings","--test","registry","describe_matches_the_golden","--","--nocapture"],{timeout:1200,max_output:16000000,stderr:"stdout"})
+  print({golden_child_rc:$r.exit_code})
+  $start="--- registry_describe.golden ---\n";$stop="--- end ---"
+  if contains($r.stdout,$start) then
+    $golden=split(split($r.stdout,$start)[1],$stop)[0]
+    write_file("libraries/settings/tests/registry_describe.golden",$golden)
+  elif not $r.ok then print($r.stdout);exit($r.exit_code ?? 124) end
+  print("PREPARE_DIFF_BEGIN")
+  print(run_argv_must(["git","diff"]))
+  print("PREPARE_DIFF_END")
+  checked(["git","checkout","-q","--","libraries/settings/tests/registry_describe.golden"])
+  exit(0)
+end
+checked(["cargo","build","--locked","-p","mixd","--bin","mixd"])
+if args()[0]=="broken-bars" then
+  $path="engines/viu/src/runtime.rs";$original=read_file($path)
+  try
+    $mutated=replace($original,"let changed = fit.is_some() && self.percent_fits.get(&key) != fit.as_ref();","let changed = requested.is_some();")
+    if $mutated==$original then raise("NEGATIVE_CONTROL","Bar mutation did not apply") end
+    write_file($path,$mutated)
+    $r=run_argv(["cargo","test","--locked","-p","viu","--lib","fixed_bars_keep_live_thickness_across_frames","--","--nocapture"],{timeout:1200,max_output:16000000,stderr:"stdout"})
+    print($r.stdout);print({broken_bar_child_rc:$r.exit_code})
+    if $r.exit_code!=101 or not contains($r.stdout,"fixed bar live thickness overwritten across frames") then raise("NEGATIVE_CONTROL","Per-frame restore did not fail fixed-bar oracle") end
+  finally
+    write_file($path,$original)
+  end
+  exit(0)
+end
+if args()[0]=="adoption" then
+  for $case in ["registry_four_adopts_side_records_without_rewriting_authored_values","a_user_receipt_cannot_collide_with_the_migration_receipt","migrated_backup_recovers_and_writes_without_replacing_original_rollback"]
+    checked(["cargo","test","--locked","-p","settingsd","--lib",$case,"--","--nocapture"])
+  end
+  exit(0)
+end
+if args()[0]=="events" then
+  checked(["cargo","test","--locked","-p","viu","--lib","native_output_leaf_and_row_events_update_percentage_geometry","--","--nocapture"])
+  exit(0)
+end
+if args()[0]=="registry" then
+  checked(["cargo","test","--locked","-p","settings","--all-targets"])
+  exit(0)
+end
+if args()[0]=="followup" then
+  checked(["cargo","build","--locked","-p","mix","-p","noded","--bins"])
+  checked(["cargo","fmt","--all","--check"])
+  checked(["cargo","test","--locked","-p","viu","--all-targets"],{env:{MIX_TEST_MIX_EXE:realpath("target/debug/mix")}})
+  checked(["cargo","clippy","--locked","-p","viu","--all-targets"])
+  for $path in glob("apps/prefs/*-test.mix") print({prefs_script:$path});checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:{MIX_TEST_VIU_APP_SCRIPT:realpath($path)}}) end
+  exit(0)
+end
+checked(["cargo","build","--locked","-p","mix","-p","noded","-p","viu","-p","testkit","--bins"])
+checked(["cargo","build","--release","--locked","-p","viud","--features","viud/test-support,headless/compositor-fixtures"])
+$test_env={MIX_TEST_MIX_EXE:realpath("target/debug/mix"),MIX_TEST_E2E_EXE:realpath("target/debug/mix"),MIX_TEST_VIUD_EXE:realpath("target/release/viud"),MIX_TEST_VIU_EXE:realpath("target/debug/viu")}
+if args()[0]=="native" then
+  checked(["cargo","test","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","side_percent_follows_output_width_without_settings_writes","--","--nocapture"],{env:$test_env})
+  exit(0)
+end
+if args()[0]=="broken" then
+  $path="engines/viu/src/runtime.rs";$original=read_file($path)
+  try
+    $mutated=replace($original,".requested_px(self.output_geometry(output)?)",".requested_px(edges::LogicalSize::new(1920.0,1080.0).unwrap())")
+    if $mutated==$original then raise("NEGATIVE_CONTROL","Mutation did not apply") end
+    write_file($path,$mutated)
+    checked(["cargo","build","--locked","-p","viu","--bin","viu"])
+    $r=run_argv(["cargo","test","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","side_percent_follows_output_width_without_settings_writes","--","--nocapture"],{timeout:300,max_output:16000000,stderr:"stdout",env:$test_env})
+    print($r.stdout);print({broken_width_child_rc:$r.exit_code})
+    if $r.exit_code!=101 or not contains($r.stdout,"side width stayed fixed after output width changed") then raise("NEGATIVE_CONTROL","Fixed-pixel build did not fail the output-width oracle") end
+  finally
+    write_file($path,$original)
+  end
+  exit(0)
+end
+if args()[0]=="remaining" then
+  checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","viu","--all-targets"],{env:$test_env})
+else
+  checked(["cargo","test","--locked","-p","settings","-p","settingsd","-p","design","-p","viu","-p","lib-viu","-p","edges","-p","headless","--all-targets"],{env:$test_env})
+end
+checked(["cargo","test","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","side_percent_follows_output_width_without_settings_writes","--","--nocapture"],{env:$test_env})
+checked(["/opt/mix/bin/mix","tools/ci.mix","clippy"])
+checked(["/opt/mix/bin/mix","tools/settings_design_check.mix"])
+checked(["/opt/mix/bin/mix","tools/settings_design_check.mix","--negative-only"])
+for $path in glob("apps/prefs/*-test.mix")
+  print({prefs_script:$path})
+  checked(["cargo","test","--locked","-p","lib-viu","--test","app_mix","--","--nocapture"],{env:merge($test_env,{MIX_TEST_VIU_APP_SCRIPT:realpath($path)})})
+end
+checked(["/opt/mix/bin/mix","tools/mix_services_test.mix","--service","scenes","--mix",realpath("target/debug/mix"),"--bin",realpath("target/debug")])

@@ -557,7 +557,7 @@ async fn async_main() -> ExitCode {
         Arc::clone(&stats),
     )));
 
-    // SIGHUP → reload (adopt-or-keep-last-good); Ctrl-C → graceful exit.
+    // Install receivers once; reload must not replace the shutdown receiver.
     let reload_store = store.clone();
     let mut sighup = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
         Ok(s) => s,
@@ -566,25 +566,71 @@ async fn async_main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-
-    loop {
-        tokio::select! {
-            _ = sighup.recv() => {
+    let shutdown = match shutdown_signal() {
+        Ok(shutdown) => shutdown,
+        Err(e) => {
+            tracing::error!(%e, "cannot install shutdown handlers");
+            return ExitCode::FAILURE;
+        }
+    };
+    tokio::select! {
+        _ = async {
+            loop {
+                sighup.recv().await;
                 match reload_store.reload() {
                     Ok(()) => tracing::info!("SIGHUP: zones.mix reloaded"),
                     Err(r) => tracing::error!(reject = %r, "SIGHUP: reload rejected; keeping last-known-good"),
                 }
             }
-            r = tokio::signal::ctrl_c() => {
-                if let Err(e) = r {
-                    tracing::error!(%e, "ctrl_c handler error");
-                }
-                tracing::info!("shutting down");
-                for t in tasks {
-                    t.abort();
-                }
-                return ExitCode::SUCCESS;
-            }
+        } => ExitCode::FAILURE,
+        _ = stop_tasks(tasks, shutdown) => ExitCode::SUCCESS,
+    }
+}
+
+fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = interrupt.recv() => {},
         }
+    })
+}
+
+async fn stop_tasks(
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    shutdown: impl std::future::Future<Output = ()>,
+) {
+    shutdown.await;
+    tracing::info!("shutting down");
+    // UDP/TCP query clients retry: no in-flight query drain is needed.
+    for task in &tasks {
+        task.abort();
+    }
+    for task in tasks {
+        let _ = task.await;
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    #[tokio::test]
+    async fn shutdown_aborts_running_serve_tasks() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        let abort = task.abort_handle();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let serving = tokio::spawn(super::stop_tasks(vec![task], async {
+            let _ = rx.await;
+        }));
+        tokio::task::yield_now().await;
+        assert!(!serving.is_finished());
+        tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), serving)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(abort.is_finished());
     }
 }

@@ -356,3 +356,37 @@ return `locked`; recording retains its existing black frames.
 This blocks unverified and cross-uid capture. It does not separate the taskbar
 from other same-uid processes until step 2 defines roles and grants. Window,
 output, thumbnail and recording paths use the same rule.
+
+### Agent pointer resting state
+
+The agent pointer starts off, without an arrow or surface hover.
+`comp.input.pointer.off {}` releases its buttons, drops its pointer grab,
+sends a surface leave and redraws without the arrow. Repeating it succeeds.
+It preserves keyboard focus, pressed keys and the running input sequence.
+An explicit off dismisses agent popup grabs with `xdg_popup.popup_done`,
+removes both grab halves and returns keyboard focus to the parent window.
+Agent-seat Wayland drag-and-drop is refused before a grab starts; the source
+receives `cancelled`, so there is no agent drag for off to terminate.
+The optional `seat` argument accepts only `agent`; other fields are refused.
+`comp.actions` derives discovery rows from the command catalogue and includes
+the closed argument schema for this command.
+
+A successful pointer move turns it on again. After ten seconds without agent
+pointer input, an unpressed pointer without a grab turns off automatically.
+Keyboard traffic does not extend that deadline. Ten seconds allows time to
+inspect the result while avoiding a persistent hover.
+
+While the agent pointer is off, an untargeted `pointer.button` or
+`pointer.scroll` refuses with `no_pointer_target` and delivers nothing. Send
+a fresh pointer move or a targeted call with `window` and x/y first. A held
+button prevents idle-off, so its release still works; explicit off releases
+held buttons itself. Sequences that position the pointer retain their target
+through delays.
+
+An active agent input sequence suspends pointer idle expiry, including its
+delays and keyboard steps. Normal expiry resumes when the run ends. Every
+pointer-off call, including a sequence step or repeated off, returns a fresh
+`input_seq` and the standard input reply fields. `release_all` starts a fresh
+idle window after releasing a long-held button.
+For off, `completed_events` is always zero: cleanup releases and leave events
+are not counted as requested input events.
