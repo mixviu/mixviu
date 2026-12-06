@@ -1007,7 +1007,8 @@ impl Actor {
                     self.provisioned = None;
                     let mut shared = self.shared.lock().unwrap();
                     shared.keygen_retry = Some(id);
-                    shared.unavailable
+                    shared
+                        .unavailable
                         .insert(id, format!("launch key unavailable: {error}"));
                     return;
                 }
@@ -1055,7 +1056,8 @@ impl Actor {
                     self.provisioned = None;
                     let mut shared = self.shared.lock().unwrap();
                     shared.keygen_retry = Some(id);
-                    shared.unavailable
+                    shared
+                        .unavailable
                         .insert(id, format!("launch key unavailable: {error}"));
                     drop(shared);
                     self.diagnostic(None, format!("launch key unavailable: {error}"));
@@ -1130,7 +1132,11 @@ impl Actor {
         self.children.get_mut(&id).unwrap().retry.rearm();
         self.provisioned = Some(id);
         let result = self.grant_at(id, now, false).await;
-        if self.children.get(&id).is_none_or(|child| !child.pane.live.load(Ordering::Acquire)) {
+        if self
+            .children
+            .get(&id)
+            .is_none_or(|child| !child.pane.live.load(Ordering::Acquire))
+        {
             // Cancellation/timeout may win while the RPC is in flight. This
             // includes a reply rejected by the scope checker after withdrawal.
             self.pool_key = None;
@@ -1357,15 +1363,18 @@ impl Actor {
         let result = self.grant_inner(id, retry_now, prepaid).await;
         let expired = {
             let mut shared = self.shared.lock().unwrap();
-            let expired = shared.waiting.iter().any(|(pane, deadline)| {
-                *pane == id && retry_now.max(Instant::now()) >= *deadline
-            });
+            let expired = shared
+                .waiting
+                .iter()
+                .any(|(pane, deadline)| *pane == id && retry_now.max(Instant::now()) >= *deadline);
             if expired {
                 if let Some(child) = self.children.get(&id) {
                     child.pane.live.store(false, Ordering::Release);
                 }
                 NativeSession::advance(&mut shared, id);
-                shared.status.insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+                shared
+                    .status
+                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
             }
             expired
         };
