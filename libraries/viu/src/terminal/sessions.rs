@@ -586,7 +586,7 @@ impl Sessions {
                 let immediate = native.poll_launch(pane_id, created).and_then(Result::err);
                 if let Some(reason) = immediate {
                     terminal.launch_notice = Some(reason);
-                    terminal.launch_in(
+                    if let Err(error) = terminal.launch_in(
                         Settings {
                             config: Config {
                                 scrollback,
@@ -597,7 +597,10 @@ impl Sessions {
                         None,
                         pane_id,
                         cwd.clone(),
-                    )?;
+                    ) {
+                        self.state.lock().unwrap().pane_ids.remove(&format!("vt-{id}"));
+                        return Err(error);
+                    }
                 }
                 let answer = if terminal.launching() {
                     json!({"handle":format!("vt-{id}"),"binding":"pending","native_id":pane_id})
@@ -655,8 +658,9 @@ impl Sessions {
                                 {
                                     return;
                                 }
+                                terminal.arm_rebind_wake();
                                 drop(terminal);
-                                std::thread::sleep(std::time::Duration::from_millis(10));
+                                std::thread::park();
                                 continue;
                             }
                             if let Some(result) = native.poll_launch(pane_id, now) {

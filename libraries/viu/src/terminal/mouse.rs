@@ -224,6 +224,7 @@ mod tests {
         let _ = listener.grid.set(Arc::downgrade(&grid));
         (
             Terminal {
+                rebind_wake: None,
                 default_shell: false,
                 rebind_requested: false,
                 rebind_attempted: false,

@@ -782,6 +782,7 @@ pub enum ScrollRequest {
 }
 
 pub struct Terminal {
+    rebind_wake: Option<std::thread::Thread>,
     default_shell: bool,
     pub(crate) rebind_requested: bool,
     pub(crate) rebind_attempted: bool,
@@ -1012,6 +1013,7 @@ impl Terminal {
         let grid = Arc::new(FairMutex::new(grid));
         let _ = listener.grid.set(Arc::downgrade(&grid));
         Self {
+            rebind_wake: None,
             default_shell: false,
             rebind_requested: false,
             rebind_attempted: false,
@@ -1078,7 +1080,12 @@ impl Terminal {
         writes.launching = true;
         self.rebind_attempted = true;
         self.rebind_requested = true;
+        if let Some(worker) = &self.rebind_wake { worker.unpark(); }
         self.listener.wake();
+    }
+
+    pub(crate) fn arm_rebind_wake(&mut self) {
+        self.rebind_wake = Some(std::thread::current());
     }
 
     pub(crate) fn reset_for_rebind(&mut self, scrollback: usize) -> Result<(), String> {
@@ -1900,6 +1907,7 @@ impl Terminal {
     /// Invalidate borrowed input owners before a removed pane leaves the
     /// behaviour lane. Remote acknowledgement and PTY reaping happen later.
     pub(crate) fn retire(&self) {
+        if let Some(worker) = &self.rebind_wake { worker.unpark(); }
         if let Some((native, id)) = &self.pending_owner {
             native.revoke_pane(*id);
         }
@@ -2373,6 +2381,7 @@ mod tests {
             listener.writes.lock().unwrap().sender = Some(channel.clone());
             let thread = machine.spawn();
             let terminal = Terminal {
+                rebind_wake: None,
                 default_shell: false,
                 rebind_requested: false,
                 rebind_attempted: false,
