@@ -263,7 +263,11 @@ impl NativeSession {
     /// before spawn; no descriptor may be delivered to the running shell.
     pub(crate) fn poll_launch(&self, id: u64, now: Instant) -> Option<Result<(), String>> {
         let mut shared = self.1.lock().unwrap();
-        let Some(deadline) = shared.waiting.iter().find(|(pane, _)| *pane == id).map(|(_, deadline)| *deadline)
+        let Some(deadline) = shared
+            .waiting
+            .iter()
+            .find(|(pane, _)| *pane == id)
+            .map(|(_, deadline)| *deadline)
         else {
             // The actor can expire a pane between two worker polls
             // (provision_at, grant_at); its status is then the final answer.
