@@ -282,7 +282,7 @@ mod tests {
             counts,
             std::collections::BTreeMap::from([
                 ("read", 19),
-                ("window", 29),
+                ("window", 30),
                 ("input", 7),
                 ("capture", 4),
                 ("debug", 1)
