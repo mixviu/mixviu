@@ -112,11 +112,10 @@ impl Recipient {
                     |id| replay.operation(&admitted.request.target, id.0),
                 );
             }
-            if let Some(sequence) = admitted.request.request_id {
-                if let Some(reply) = replay.lookup(&admitted.identity, sequence.0, admitted.digest)
-                {
-                    return reply;
-                }
+            if let Some(sequence) = admitted.request.request_id
+                && let Some(reply) = replay.lookup(&admitted.identity, sequence.0, admitted.digest)
+            {
+                return reply;
             }
         }
         if matches!(

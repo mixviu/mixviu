@@ -33,6 +33,8 @@ use surfaces::SeatKind;
 
 use crate::state::Loop;
 
+pub const AGENT_POINTER_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Input policy selected by the backend, per compositor instance. Session
 /// backends retain VT/host authority and strict absolute-coordinate bounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +84,8 @@ pub struct Injection {
     /// The agent pointer, in host-Space (world) logical coordinates; `None`
     /// until the agent pointer is first moved.
     pub agent_pointer: Option<(f64, f64)>,
+    /// Last agent pointer event; keyboard traffic does not keep a hover alive.
+    pub agent_pointer_input_at: Option<std::time::Instant>,
     /// Monotonic microseconds of each seat's last input (human, agent).
     pub last_input_us: [Option<u64>; 2],
     pub last_origin: Option<SeatKind>,
@@ -105,6 +109,7 @@ impl Default for Injection {
             human: Holds::default(),
             agent: Holds::default(),
             agent_pointer: None,
+            agent_pointer_input_at: None,
             last_input_us: [None, None],
             last_origin: None,
             host_passthrough_available: false,
@@ -116,6 +121,19 @@ impl Default for Injection {
 }
 
 impl Injection {
+    /// Ten seconds allows inspection without leaving a permanent hover.
+    /// Keyboard input does not move this deadline.
+    pub fn agent_pointer_deadline(
+        &self,
+        pressed: bool,
+        grabbed: bool,
+    ) -> Option<std::time::Instant> {
+        self.agent_pointer?;
+        if pressed || grabbed {
+            return None;
+        }
+        Some(self.agent_pointer_input_at? + AGENT_POINTER_IDLE)
+    }
     /// The one mint for `input_seq`: never taken from a caller, so it is
     /// strictly increasing by construction.
     pub fn next_seq(&mut self) -> u64 {
@@ -264,4 +282,25 @@ pub fn human_input<I: InputBackend>(lp: &mut Loop, event: &InputEvent<I>) -> boo
         _ => {}
     }
     true
+}
+
+#[cfg(test)]
+mod pointer_idle_tests {
+    use super::*;
+    #[test]
+    fn fresh_pointer_is_off_and_only_idle_unpressed_ungrabbed_pointer_expires() {
+        let mut injection = Injection::default();
+        assert!(injection.agent_pointer.is_none());
+        assert!(injection.agent_pointer_deadline(false, false).is_none());
+        let at = std::time::Instant::now();
+        injection.agent_pointer = Some((20.0, 30.0));
+        injection.agent_pointer_input_at = Some(at);
+        assert_eq!(
+            injection.agent_pointer_deadline(false, false),
+            Some(at + std::time::Duration::from_secs(10))
+        );
+        assert!(injection.agent_pointer_deadline(true, false).is_none());
+        assert!(injection.agent_pointer_deadline(false, true).is_none());
+        assert!(injection.agent_pointer_deadline(true, true).is_none());
+    }
 }

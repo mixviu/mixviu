@@ -16,6 +16,8 @@
 -- the frozen CI pool expressions below. Follow each target's src_path and
 -- top-level external mod declarations one level only (including #[path]);
 -- deeper modules and declarations inside inline modules are not followed.
+-- Known limit: #[path] followed by another string-valued attribute fails
+-- closed: path extraction requires exactly one string across the attributes.
 -- Macro input tokens do not declare modules.
 -- Lib/bin targets need a real #[test] in that bounded set, outside comments,
 -- strings, raw strings and chars. test=false/feature-disabled targets do not seed.
@@ -31,6 +33,8 @@
 -- escapes and paths split across concat! are not assembled into references.
 -- Frozen calls normalise code whitespace only, preserving literal interiors.
 -- Other pool-line reformats fail as "Rust CI test selection changed".
+-- tools/ci/test_pool.mix's implementation is not frozen here; freezing it
+-- belongs to a later, separate PR.
 -- Bare names resolve only when test-suffixed. The explicit Rust
 -- run_test_script("name.mix") harness resolves below package tests/scripts;
 -- {}/ prefixes support the CARGO_MANIFEST_DIR format used by process tests.
@@ -64,6 +68,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
   $pieces = re_split($source, $pattern); $marks = re_find($source, $pattern)
   $parts = []; $quote = ""; $raw = nil; $block = 0; $line = false
   $strings = []; $interior = []; $is_string = false
+  $lifetime_quote = -1
   for $j = 0 to len($marks) - 1
     $ch = $marks[$j].match; $piece = $pieces[$j]
     if $line then
@@ -106,6 +111,7 @@ fn lex_text($source, $rust = false, $mask_literals = false)
             $look = $look .. $marks[$k].match .. substr($pieces[$k + 1], 0, 12)
           end
           $start_quote = re_match($look, "^'(?:\\\\(?:u\\{[0-9a-fA-F_]+\\}|x[0-9a-fA-F]{2}|.)|[^'\\\\\\n])'")
+          if not $start_quote and re_match($look, "^'\\p{XID_Start}\\p{XID_Continue}*") then $lifetime_quote = $j end
         end
       end
       push($parts, $piece); push($parts, if $mask_literals and $start_quote then "@" else $ch end)
@@ -115,9 +121,20 @@ fn lex_text($source, $rust = false, $mask_literals = false)
           -- Valid Rust raw prefixes only; non-compiling source may be lexed loosely.
           $r = re_find($piece, '(?:^|[^\p{XID_Continue}])((?:br|cr|r)(#*))$')
           if len($r) > 0 then
-            $raw = $r[0].groups[1]
             $prefix_start = len($piece) - len($r[0].groups[0])
-            if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. re_replace($r[0].groups[0], '.', "@") end
+            -- Only a lifetime-opening apostrophe blocks a raw prefix.
+            -- A closing char/byte-char quote ('a'r"x") does not.
+            $lifetime = false
+            if $j > 0 then
+              -- groups[0] is the captured raw prefix, without its boundary.
+              -- The whole piece must be that prefix: no lifetime identifier
+              -- or separator may precede it.
+              if $piece == $r[0].groups[0] then $lifetime = $lifetime_quote == $j - 1 end
+            end
+            if not $lifetime then
+              $raw = $r[0].groups[1]
+              if $mask_literals then $parts[len($parts) - 2] = substr($piece, 0, $prefix_start) .. re_replace($r[0].groups[0], '.', "@") end
+            end
           end
         end
       elif $start_quote then $quote = $ch end
@@ -187,12 +204,30 @@ fn literals($source, $rust = false, $keep_manifest = false)
 end
 
 fn references($file, $source, $files)
+  return reference_scan($file, $source, $files).found
+end
+
+fn reference_scan($file, $source, $files)
   $found = []
+  $skipped = []
   $pkg = package_root($file, $files)
   $rust = ends_with($file, ".rs")
   for $literal in literals($source, $rust, true)
     $manifest = starts_with($literal, "{}/")
     if $manifest then $literal = substr($literal, 3) end
+    -- Decide containment after resolving dot components against the package.
+    if $manifest then
+      $normal = normalise($pkg .. "/" .. $literal)
+      if $normal == $pkg then
+        push($skipped, "NOT_REFERENCED " .. $file .. ": manifest path does not name a file in the package: {}/" .. $literal)
+        continue
+      end
+      if $normal == "" or starts_with($normal, "../") or starts_with($normal, "/") or ($pkg != "." and not starts_with($normal, $pkg .. "/")) then
+        push($skipped, "NOT_REFERENCED " .. $file .. ": manifest path escapes package: {}/" .. $literal)
+        continue
+      end
+      $literal = if $pkg == "." then $normal else substr($normal, len($pkg) + 1) end
+    end
     if not $manifest and not contains($literal, "/") and not test_suffix($literal) then continue end
     $matches = []
     -- Leading slash literals in Mix concatenations are suffixes of $here.
@@ -215,7 +250,7 @@ fn references($file, $source, $files)
       end
     end
   end
-  return unique($found)
+  return {found:unique($found), skipped:$skipped}
 end
 
 fn glob_coverage($source, $expressions, $files)
@@ -318,6 +353,7 @@ fn closure($seeds, $sources, $files, $rules)
   $seen = []
   $pending = $covered
   $errors = []
+  $skipped = []
   while len($pending) > 0
     $file = $pending[0]
     $pending = slice($pending, 1)
@@ -330,14 +366,16 @@ fn closure($seeds, $sources, $files, $rules)
       $errors = concat($errors, selectors($file, $sources[$file], $rules))
     end
     $selected = filter($rules, fn($r) = $r.source == $file)
-    for $ref in unique(concat(references($file, $sources[$file], $files), glob_coverage($sources, $selected, $files)))
+    $scan = reference_scan($file, $sources[$file], $files)
+    $skipped = concat($skipped, $scan.skipped)
+    for $ref in unique(concat($scan.found, glob_coverage($sources, $selected, $files)))
       if not contains($covered, $ref) then
         push($covered, $ref)
         push($pending, $ref)
       end
     end
   end
-  return {covered:$covered, errors:$errors}
+  return {covered:$covered, errors:$errors, skipped:unique($skipped)}
 end
 
 -- Pure audit is exposed for fixture tests. Discovery supplies the graph.
@@ -428,14 +466,16 @@ fn rust_modules($file, $source, $files)
       $prefix = substr($code, 0, $m.start)
       $attrs = re_find($prefix, '#\s*\[\s*path\s*=\s*@+\s*\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?$')
       $tail = re_find(substr($code, 0, $m.start), '(?:#\s*\[[^\]]*\]\s*)+(?:pub(?:\([^)]*\))?\s+)?$')
-      $paths = []
+      $paths = []; $values = []
       if len($attrs) > 0 then
         $attribute = substr($pair.clean, $attrs[0].start, $attrs[0].end - $attrs[0].start)
         $values = source_pair($attribute, true).strings
         -- Only the existing plain, unescaped #[path = "..."] contract.
         if len($values) == 1 and re_match($attribute, '^#\s*\[\s*path\s*=\s*"') then $paths = [normalise(dirname($file) .. "/" .. $values[0])] end
       end
-      if len($tail) > 0 and re_match($tail[0].match, '\bpath\s*=') and (len($paths) == 0 or len(re_find($tail[0].match, '\bpath\s*=')) != 1 or contains($values[0], "\\") or starts_with($values[0], "/")) then
+      $unsafe_value = false
+      if len($values) > 0 then $unsafe_value = contains($values[0], "\\") or starts_with($values[0], "/") end
+      if len($tail) > 0 and re_match($tail[0].match, '\bpath\s*=') and (len($paths) == 0 or len(re_find($tail[0].match, '\bpath\s*=')) != 1 or $unsafe_value) then
         raise("UNRUN_PATTERN", "unsupported Rust path attribute: " .. $file .. ": " .. $m.match)
       end
       if len($attrs) == 0 then
@@ -538,6 +578,9 @@ if contains(args(), "--check") or contains(args(), "--report") then
   end
   $graph = closure(coverage_roots($sources, rust_metadata($sources["tools/ci.mix"])), $sources, $files, $rules)
   $covered = $graph.covered
+  if contains(args(), "--report") then
+    for $note in $graph.skipped print($note) end
+  end
   $entries = load_data("tools/ci/unrun_tests.conf.mix").entries
   -- Integrity rule: growth requires an explicit reviewed change to this pin;
   -- removal requires lowering it in the same PR. Do not regenerate it in CI.

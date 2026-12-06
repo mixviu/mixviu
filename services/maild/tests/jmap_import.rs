@@ -19,6 +19,119 @@ struct Fixture {
     archive: String,
 }
 
+#[tokio::test]
+async fn composed_utf8_parts_are_stored_with_charset_and_round_trip() {
+    use mail_parser::MimeHeaders;
+    let f = Fixture::new().await;
+    let result = f.call("Email/set", json!({"create":{"a":{
+        "mailboxIds":{&f.inbox:true},"textBody":[{"partId":"p","type":"text/plain","charset":"UTF-8"}],
+        "htmlBody":[{"partId":"h","type":"text/html"}],
+        "bodyValues":{"p":{"value":"café"},"h":{"value":"<p>café</p>"}}
+    }}})).await;
+    let got = f.call("Email/get",json!({"ids":[result["created"]["a"]["id"]],"fetchTextBodyValues":true,"fetchHTMLBodyValues":true})).await;
+    let email = &got["list"][0];
+    let record = f
+        .built
+        .app_state
+        .mailstore
+        .get_email(
+            1,
+            mds::ItemId(email["id"].as_str().unwrap().parse().unwrap()),
+        )
+        .unwrap();
+    let bytes = f
+        .built
+        .app_state
+        .mailstore
+        .read_blob(record.blob_hash)
+        .unwrap();
+    let message = mail_parser::MessageParser::default().parse(&bytes).unwrap();
+    for index in message.text_body.iter().chain(message.html_body.iter()) {
+        assert_eq!(
+            message.parts[*index as usize]
+                .content_type()
+                .unwrap()
+                .attribute("charset"),
+            Some("utf-8"),
+            "composed text must declare UTF-8"
+        );
+    }
+    assert_eq!(message.text_body.len(), 1);
+    assert_eq!(message.html_body.len(), 1);
+    for property in ["textBody", "htmlBody"] {
+        let id = email[property][0]["partId"].as_str().unwrap();
+        assert!(
+            email["bodyValues"][id]["value"]
+                .as_str()
+                .unwrap()
+                .contains("café")
+        );
+    }
+}
+
+#[tokio::test]
+async fn missing_create_blobs_name_blob_id_on_both_methods() {
+    let f = Fixture::new().await;
+    for blob in [uuid::Uuid::nil().to_string(), "0".repeat(64)] {
+        for method in ["Email/set", "Email/import"] {
+            let entry = json!({"blobId":blob,"mailboxIds":{&f.inbox:true}});
+            let args = if method == "Email/set" {
+                json!({"create":{"a":entry}})
+            } else {
+                json!({"emails":{"a":entry}})
+            };
+            let result = f.call(method, args).await;
+            assert_eq!(result["notCreated"]["a"]["properties"], json!(["blobId"]));
+            assert_eq!(
+                result["notCreated"]["a"]["type"],
+                if method == "Email/set" {
+                    "blobNotFound"
+                } else {
+                    "invalidProperties"
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn oversized_reply_headers_do_not_hide_body() {
+    let f = Fixture::new().await;
+    let refs = (0..101)
+        .map(|n| format!("<r{n}@example.com>"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let raw = format!(
+        "From: alice@example.com\r\nReferences: {refs}\r\nContent-Type: multipart/mixed; boundary=parts\r\n\r\n--parts\r\nContent-Type: text/plain\r\n\r\nstill readable\r\n--parts\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=test.bin\r\n\r\nattachment\r\n--parts--\r\n"
+    );
+    let blob = f.upload_message(&raw).await;
+    let result = f
+        .call(
+            "Email/import",
+            json!({"emails":{"a":{"blobId":blob,"mailboxIds":{&f.inbox:true}}}}),
+        )
+        .await;
+    assert!(result["created"]["a"]["id"].is_string(), "{result}");
+    let got = f
+        .call(
+            "Email/get",
+            json!({"ids":[result["created"]["a"]["id"]],"fetchTextBodyValues":true}),
+        )
+        .await;
+    let email = &got["list"][0];
+    assert!(email["references"].is_null());
+    let part = email["textBody"][0]["partId"]
+        .as_str()
+        .expect("long reply list must keep body available");
+    assert!(
+        email["bodyValues"][part]["value"]
+            .as_str()
+            .unwrap()
+            .contains("still readable")
+    );
+    assert_eq!(email["attachments"].as_array().unwrap().len(), 1);
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.server.abort();

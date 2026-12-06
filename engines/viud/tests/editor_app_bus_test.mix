@@ -1,11 +1,12 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- New frontend commands against a private native broker and the real loader.
 -- Renderer/Ced/apps fixtures are boundaries; loader I/O and files are real.
 $here=dirname(realpath($0))
 $repo=realpath($here .. "/../../..")
-$mix=env("MIX_TEST_MIX_EXE",(mix_path("prefix") .. "/bin/mix"))
-$noded=env("MIX_TEST_NODED_EXE",(mix_path("prefix") .. "/bin/noded"))
+$mix=$test_bins.binary("mix")
+$noded=$test_bins.binary("noded")
 $tmp="/tmp/editor-app-bus-" .. uuid()
 mkdir($tmp)
 $node=$tmp .. "/node.conf.mix"

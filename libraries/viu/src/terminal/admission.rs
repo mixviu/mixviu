@@ -116,10 +116,10 @@ mod tests {
                 match Admission::check(connection, &parent, own, event) {
                     Err(reply) => reply,
                     Ok(mut admitted) => {
-                        if event.command().command == "term.type" {
-                            if let Err(reply) = admitted.mutation_epoch() {
-                                return reply;
-                            }
+                        if event.command().command == "term.type"
+                            && let Err(reply) = admitted.mutation_epoch()
+                        {
+                            return reply;
                         }
                         Reply::ok(
                             json!({"operation":admitted.operation,"epoch":admitted.epoch,"identity":admitted.identity,"label":admitted.label}),

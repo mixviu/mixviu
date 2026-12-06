@@ -141,7 +141,24 @@ root: {widget: text, text: '= $model.label'}
 Source begins with literal `---\n`; headers are unindented `key: value`
 lines ending at `\n---\n`. A header starting with `[` or `{` must be JSON,
 not Mix map syntax. Required headers are `scene: 1`, `name`, `citizen`;
-`window`, `subscribe`, `targets`, `model` are JSON-valued optional headers.
+`window`, `subscribe`, `targets`, `model`, `key_focus` are JSON-valued optional headers.
+
+`key_focus: "host"` is the default and keeps native widget focus traversal
+and activation. `key_focus: "app"` gives the Mix app its content focus:
+Tab, Shift+Tab, Space and Enter (also with Shift) arrive as `viu.key`, without
+host traversal, widget activation or a host focus ring in the content.
+The declaration enables reserved key delivery without requiring `keyboard_events` in
+the model. Real keyboard input and drive `ui.key` use the same input route.
+Other keys, pointer input and opt-in `viu.text` retain their existing behaviour.
+CSD controls and Alt+Space's native window menu retain their own behaviour
+while a native menu is open. A parked header focus cannot steal app keys.
+Ownership is fixed when each input batch enters the host; a scene change
+accepted during that batch applies to the next batch.
+A reserved press in a batch whose frame never reaches app dispatch (for example,
+while an error surface is up) reaches neither the app nor a widget and is not replayed.
+Values other than `"host"` and `"app"` are scene errors (`enum-value`).
+App mode with host text fields and app focus exposure through drive or
+accessibility are outside this contract.
 Exactly one `mix` fence supplies a map of node IDs to node maps. Each node
 needs a string `widget`; every other key is a port. `@` is reserved for
 generated instance IDs. (`libraries/scene/src/envelope.rs:28`,
@@ -216,7 +233,6 @@ widgets today. The ordinary app renderer has a separate implementation.
 | toggle | value:b!, label:s!, on_change:s? | `libraries/scene/src/schema.rs:217` |
 | list | rows:l!, row:s!, row_height:n!, gap:n=0, max_rows:n? (>=1), fill:b=false, hidden_if_empty:b=false, on_click:s?, on_context:s?, flow:s? (vertical/horizontal), align:s? | `libraries/scene/src/schema.rs:222` |
 | image | src:s!, w:n?, h:n?, color:s? | `libraries/scene/src/schema.rs:238` |
-
 | spacer | size:n? | `libraries/scene/src/schema.rs:243` |
 | control | definition:o!, on_intent:s? | `libraries/scene/src/schema.rs:244` |
 | grid | children:l!, columns:n! (integer 1..16), identity:s?, column_gap:n=12, row_gap:n=3, min_column_width:n=0, content_columns:b? (size columns by content), row_rule:s? (colour of a rule after every row) | `libraries/scene/src/schema.rs:248` |
@@ -250,6 +266,11 @@ Additional ports (no defaults unless shown):
 | row | cross_align:s (start/center/end; cross-axis only, optional in both painters), packing:s (normal/toolbar), end:s, fit:l, flex:s | `libraries/scene/src/schema.rs:302` |
 | row/column/button | tooltip:o; intended shape title, optional subtitle/lines | `libraries/scene/src/schema.rs:360` |
 | row/column | background_inset:l? (four finite lengths in top/right/bottom/left order; background only), scroll:b, justify:s (start/center/end/between/around/evenly), bar:s, padding_x:length, padding_y:length, native_spacing:b, native_frame:b, group_frame:b, group_title:s, group_key:s, scroll_key:s, scroll_ready:b, reserve_panel_after:b, row_gap:n, column_gap:n, padding_top:n, padding_right:n, padding_bottom:n, padding_left:n | `libraries/scene/src/schema.rs:366` |
+
+SceneView rows with visible descendants outside the measurable families (text,
+image, drawing, spacer, field, button, control, row, column and grid) use native
+layout fallback: the row's `cross_align` and its children's `shrink` and `basis`
+are ignored.
 
 `equal_height: true` on a SceneView row or grid opts into natural row-height
 stretch. Each grid row is independent; row children are top aligned. Put
@@ -313,7 +334,7 @@ expression; `=` alone is an empty expression error. `=foo` and a leading
 space before `=` are literals. A bare `=` is also a literal (for an equals
 key label); `= ` still refuses as an empty expression.
 `== text` escapes the literal `= text`.
-(`libraries/scene/src/bindings.rs:151`.)
+(`libraries/scene/src/bindings.rs`.)
 `children`, `row`, `widget` cannot bind. Only `$model` and template-only
 `$item` roots are allowed. There is no `$src`, `$instance`, sources declaration
 or structural `repeat`. The nineteen-family schema has no repeater.
@@ -629,3 +650,18 @@ clicks omit it. Topbar Mix behaviour records each button visit before hover
 RPCs and clears it on leave. Hover-origin presses explicitly open; click-origin
 repeated presses and keyboard activation toggle. Ordinary handlers serialize
 visit updates across RPCs; guarded hover-open cannot close a pressed popup.
+# Output context
+
+The furniture host stamps each panel, popup and toast event with the surface's
+stable output key. Furniture commands accept an optional `output`; unavailable
+outputs are refused with `OUTPUT_NOT_READY`. Content remains on the default
+output: second-output panels and popups arrive with theatre-owned stages (P3),
+as decided on 2026-11-09. This context plumbing does not change scene mounting,
+the compositor's workspace policy or popup recovery keys.
+
+The topbar reads desk identity from `$MIX_ETC/desk.env`, written by
+the CT desk installer (`DESK=<name>` and `VT=<number>`).
+`DESK_IDENTITY` can override the path. Without a configured identity,
+the power buttons are disabled and send no hostd request. A hostd
+`in_container` refusal displays that power actions are not available on
+this desk yet for 30 seconds.
