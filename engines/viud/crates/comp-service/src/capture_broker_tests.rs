@@ -60,7 +60,8 @@ fn legacy_broker(listener: UnixListener) {
         .build()
         .unwrap()
         .block_on(async {
-            let deadline = bus::client::initial_connect_backoff_budget() + std::time::Duration::from_secs(5);
+            let deadline =
+                bus::client::initial_connect_backoff_budget() + std::time::Duration::from_secs(5);
             tokio::time::timeout(deadline, async {
             let listener = tokio::net::UnixListener::from_std(listener).unwrap();
             for _ in 0..bus::MAX_INITIAL_ATTEMPTS {
@@ -354,7 +355,8 @@ async fn isolated_selection_child() {
     let selected = broker_options_for(&url, own).await;
     if matches!(scenario.as_str(), "peer_identity" | "legacy_protocol") {
         // Connection refusal still exhausts the production initial retry budget.
-        let deadline = bus::client::initial_connect_backoff_budget() + std::time::Duration::from_secs(5);
+        let deadline =
+            bus::client::initial_connect_backoff_budget() + std::time::Duration::from_secs(5);
         let outcome = tokio::time::timeout(
             deadline,
             crate::port::connect_broker("capture-refused-broker", &url),
