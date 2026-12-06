@@ -54,6 +54,13 @@ verify(not $u.candidate("a/tests/wrapper.mix", '$helper = require("helper.mix")'
 verify(not $u.candidate("a/tests/wrapper.mix", 'require("one.mix"); require("two.mix")'), "semicolon require only wrapper excluded")
 verify($u.candidate("a/tests/check.mix", '$helper = require("helper.mix"); assert(false)'), "require then assertion remains a candidate")
 verify($u.candidate("a/tests/check.mix", "print(1)"), "tests directory included")
+verify(not $u.candidate("a/tests/data.conf.mix", "checks: []"), "strict data is never a candidate")
+verify(not $u.candidate("a/tests/helper.mix", "fn helper()\n if true then return 1 end\nend"), "function only module excluded")
+verify(not $u.candidate("tests/desktop/nested_host_lib.mix", read_file("tests/desktop/nested_host_lib.mix")), "real nested host library excluded")
+verify($u.candidate("a/tests/helper.mix", "fn helper()\ncheck(false)\nend"), "assertion in function remains a candidate")
+verify($u.candidate("a/tests/helper.mix", "fn helper()\nreturn 1\nend\nhelper()"), "top level function call remains a candidate")
+verify($u.candidate("a/tests/helper_test.mix", "fn helper()\nreturn 1\nend"), "test suffix wins over library shape")
+verify($u.candidate("a/tests/helper.mix", 'fn helper()\nprint("check(false)")\nend\nassert(false)'), "top level assertion remains a candidate")
 
 verify(len($u.audit([$path], [], $files, [$entry], 0)) == 1, "debt growth fails the pin")
 verify(len($u.audit([], [], $files, [], 1)) == 1, "debt shrink requires lower pin")
