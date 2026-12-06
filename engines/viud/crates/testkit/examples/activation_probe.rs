@@ -85,8 +85,8 @@ fn main() {
     if mode != "handoff" {
         println!("READY mode={mode}; return focus to witness now");
         pump(
-        &mut client,
-        Duration::from_secs(if mode == "stale" { 31 } else { 5 }),
+            &mut client,
+            Duration::from_secs(if mode == "stale" { 31 } else { 5 }),
         );
     }
     let token = if mode == "unknown" {

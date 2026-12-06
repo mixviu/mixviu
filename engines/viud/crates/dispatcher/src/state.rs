@@ -2059,7 +2059,9 @@ mod handler_impls {
     }
     fn creator_owns(data: &XdgActivationTokenData, surface: &WlSurface) -> bool {
         data.client_id.as_ref().is_some_and(|creator| {
-            surface.client().is_some_and(|client| client.id() == *creator)
+            surface
+                .client()
+                .is_some_and(|client| client.id() == *creator)
         })
     }
 
@@ -2080,14 +2082,18 @@ mod handler_impls {
                     smithay::input::Seat::<Dispatch>::from_resource(seat).as_ref()
                         == Some(&self.seat.seat)
                 }),
-                focus.as_ref().is_some_and(|surface| creator_owns(&data, surface)),
+                focus
+                    .as_ref()
+                    .is_some_and(|surface| creator_owns(&data, surface)),
                 data.serial.as_ref().is_some_and(|(serial, _)| {
                     keyboard
                         .as_ref()
                         .and_then(|keyboard| keyboard.last_enter())
                         .is_some_and(|enter| serial.is_no_older_than(&enter))
                 }),
-                data.surface.as_ref().is_none_or(|surface| creator_owns(&data, surface)),
+                data.surface
+                    .as_ref()
+                    .is_none_or(|surface| creator_owns(&data, surface)),
             );
             data.user_data
                 .insert_if_missing_threadsafe(|| ActivationGrant::new(refusal));
@@ -2114,9 +2120,13 @@ mod handler_impls {
             let grant = token_data
                 .user_data
                 .get::<protocols::xdg::activation::request::ActivationGrant>();
-            let creator_focused = self.seat.seat.get_keyboard()
+            let creator_focused = self
+                .seat
+                .seat
+                .get_keyboard()
                 .and_then(|keyboard| keyboard.current_focus())
-                .as_ref().is_some_and(|surface| creator_owns(&token_data, surface));
+                .as_ref()
+                .is_some_and(|surface| creator_owns(&token_data, surface));
             self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Request {
                 handle: crate::wire::trait_::surface_event::SurfaceHandle::wl(&surface),
                 request: crate::wire::trait_::surface_event::WindowRequest::TokenActivation {
