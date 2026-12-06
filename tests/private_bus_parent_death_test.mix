@@ -18,7 +18,13 @@ fn same_process($id)
   $path = "/proc/" .. to_string($id.pid) .. "/stat"
   if not exists($path) then return false end
   -- This asserts death: an unreadable/malformed live record must fail closed.
-  $s = read_file($path)
+  $s = nil
+  try
+    $s = read_file($path)
+  catch $message
+    if not exists($path) then return false end
+    raise("PARENT_DEATH", "cannot read live broker stat: " .. $message)
+  end
   $close = last_index_of($s, ")")
   if $close < 0 then raise("PARENT_DEATH", "malformed broker stat: " .. $path) end
   $fields = split(trim(slice($s, $close + 2)), " ")
