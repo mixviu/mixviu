@@ -17,4 +17,5 @@ wait_for_exit()
 if not deep_eq($lines, ["promotion-line"]) then raise("TEST", json_encode($lines)) end
 print("PASS embedded process_watch helper sleep")
 
-exit(0)
+-- Embedded hosts own the process lifetime; only the standalone test exits.
+if env("MIX_TEST_VIU_APP_SCRIPT", "") == "" then exit(0) end
