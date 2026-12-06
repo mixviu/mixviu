@@ -56,9 +56,12 @@ pub struct Config {
     pub hostname: String,
 
     // SMTP settings
-    /// SMTP inbound listen address(es) (port 25). Accepts a single
-    /// string or an array of strings. None to disable.
+    /// SMTP inbound listen address(es). Defaults to 127.0.0.1:2525.
+    /// Accepts a single string or an array of strings. None to disable.
     pub smtp_inbound: Option<ListenSpec>,
+    /// Load-time provenance for the startup warning; never read from config.
+    #[serde(skip)]
+    pub smtp_inbound_defaulted: bool,
     /// Inbound bind addresses (a subset of `smtp_inbound`) that REQUIRE
     /// an active STARTTLS upgrade before accepting mail — a plaintext
     /// `MAIL FROM` on a listed bind is rejected `530`. Empty (the
@@ -299,7 +302,8 @@ impl Default for Config {
             mds_dir: default_mds_dir(),
             hostname: "localhost".into(),
             inbound_filter: None,
-            smtp_inbound: Some(ListenSpec::Single("0.0.0.0:2525".into())),
+            smtp_inbound: Some(ListenSpec::Single("127.0.0.1:2525".into())),
+            smtp_inbound_defaulted: true,
             require_starttls_inbound: Vec::new(),
             smtp_smtps: None,
             smtp_outbound_bind: Vec::new(),
@@ -403,6 +407,7 @@ impl From<&::config::node::NodeConfig> for Config {
             hostname: m.hostname.clone(),
             inbound_filter: None,
             smtp_inbound: Some(ListenSpec::Single(nc.smtp_inbound_listen())),
+            smtp_inbound_defaulted: false,
             require_starttls_inbound: Vec::new(),
             smtp_smtps: Some(ListenSpec::Single(nc.smtps_listen())),
             sieve_listen: None,
@@ -500,11 +505,19 @@ impl Config {
 
     /// Load from an explicit `--config <path>` (`.conf.mix`).
     pub fn load(path: &str) -> Result<Self> {
-        let config: Config = ::config::load_conf_mix_path(std::path::Path::new(path))?;
+        let raw: serde_json::Value = ::config::load_conf_mix_path(std::path::Path::new(path))?;
+        let config = Self::from_config_value(raw)?;
         config
             .validate_tls()
             .map_err(|e| anyhow::anyhow!("invalid tls.identity in config {path}: {e}"))?;
         config.resolve_paths()
+    }
+
+    fn from_config_value(raw: serde_json::Value) -> Result<Self> {
+        let defaulted = raw.get("smtp_inbound").is_none();
+        let mut config: Self = serde_json::from_value(raw)?;
+        config.smtp_inbound_defaulted = defaulted;
+        Ok(config)
     }
 
     /// Reject `[[tls.identity]]` rows whose required string fields
@@ -571,7 +584,9 @@ impl Config {
         };
         // Parse the strict-data `.conf.mix`. A found-but-broken config is
         // a hard error, never a silent fall-through to a different file.
-        let config: Config = ::config::from_conf_mix_str(&contents)
+        let raw: serde_json::Value = ::config::from_conf_mix_str(&contents)
+            .map_err(|e| anyhow::anyhow!("failed to parse config {}: {e}", path.display()))?;
+        let config = Self::from_config_value(raw)
             .map_err(|e| anyhow::anyhow!("failed to parse config {}: {e}", path.display()))?;
         config.validate_tls().map_err(|e| {
             anyhow::anyhow!("invalid tls.identity in config {}: {e}", path.display())
@@ -814,6 +829,10 @@ hostname: "mail.example.test"
         )
         .expect("unknown keys do not prevent loading deployed configs");
         assert_eq!(config.hostname, "mail.example.test");
+        assert_eq!(
+            config.smtp_inbound.as_ref().unwrap().to_vec(),
+            ["127.0.0.1:2525"]
+        );
     }
 
     use super::*;
