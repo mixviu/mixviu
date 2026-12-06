@@ -31,14 +31,11 @@ pub fn icon_image(
     let rgba = [q(colour.r), q(colour.g), q(colour.b), q(colour.a)];
     let key = (icon, size, rgba, stroke.to_bits());
     ICONS.with_borrow_mut(|cache| {
+        cache.retain(|key, _| key.3 == stroke.to_bits());
         if let Some(image) = cache.get(&key) {
             return Some(image.clone());
         }
-        let [r, g, b, a] = rgba;
-        let svg = icon
-            .svg()
-            .replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
-            .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""));
+        let svg = icons::render(icon, stroke, icons::Paint::Solid(rgba));
         let tree = resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).ok()?;
         let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)?;
         let transform = resvg::tiny_skia::Transform::from_scale(
@@ -234,7 +231,12 @@ pub fn titlebar(
         GlyphPolicy::ClusterHover => state.cluster_hovered,
     };
     let titlebar_bottom = band_h * scale;
-    let stroke = (scale * 1.1).max(1.0);
+    let icon_stroke = if state.action_stroke > 0.0 {
+        state.action_stroke
+    } else {
+        theme::icons::DEFAULT_STROKE
+    };
+    let stroke = (scale * 1.1 * icon_stroke / 1.5).max(1.0);
 
     for y in 0..h {
         for x in 0..w {
@@ -477,6 +479,55 @@ fn legacy_shadow_tile(colour: Srgba, alpha: f32, radius: f32, softness: f32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caption_default_pixels_are_unchanged_and_heavier_stroke_repaints() {
+        let theme = mac();
+        let mut s = state();
+        s.cluster_hovered = true;
+        let layout = s.layout(&theme);
+        s.action_stroke = 0.0;
+        let baseline = titlebar(&theme, &layout, &s, 1.0, None).to_argb8888();
+        s.action_stroke = 1.5;
+        assert_eq!(
+            baseline,
+            titlebar(&theme, &layout, &s, 1.0, None).to_argb8888()
+        );
+        s.action_stroke = 2.5;
+        assert_ne!(
+            baseline,
+            titlebar(&theme, &layout, &s, 1.0, None).to_argb8888()
+        );
+    }
+
+    #[test]
+    fn golden_icons_match_shared_renderer_pixels_at_each_stroke() {
+        for icon in [
+            icons::Icon::Bell,
+            icons::Icon::Volume2,
+            icons::Icon::Globe,
+            icons::Icon::X,
+        ] {
+            for stroke in [1.5, 2.5] {
+                let svg = icons::render(icon, stroke, icons::Paint::Mask);
+                assert!(svg.contains(&format!("stroke-width=\"{stroke}\"")));
+                let tree =
+                    resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
+                let mut pixels = resvg::tiny_skia::Pixmap::new(24, 24).unwrap();
+                resvg::render(
+                    &tree,
+                    resvg::tiny_skia::Transform::identity(),
+                    &mut pixels.as_mut(),
+                );
+                let actual = icon_image(icon, 24, Srgba::new(1.0, 1.0, 1.0, 1.0), stroke).unwrap();
+                for (a, b) in actual.pixels.iter().zip(pixels.data().chunks_exact(4)) {
+                    for (a, b) in a.iter().zip(b) {
+                        assert!((*a - f32::from(*b) / 255.0).abs() < 0.0001);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn lucide_rasters_are_tinted_premultiplied_and_cached() {

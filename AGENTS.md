@@ -45,6 +45,12 @@ diffs, run relevant checks, commit and push scoped work. No force pushes or
 history resets. Prototype novel features, capture behaviour, obtain an
 independent whole-specimen survey and derive production code afterwards.
 
+**The Bus is the beating heart (core feature).** Monitored Bus activity is
+the very beating heart of a live system: watcher, caretaker and doctor agents
+heal a broken system and improve it with more efficient Bus paths. Keep
+everything observable on the Bus: no side channels that hide work from it, and
+treat needless or chatty Bus traffic as a defect to fix.
+
 Use native Bus and host facilities; do not add parallel brokers/transports.
 Future runtime imports require dependency/licence inspection and provenance.
 The existing source versions/schema names are retained intentionally; rename

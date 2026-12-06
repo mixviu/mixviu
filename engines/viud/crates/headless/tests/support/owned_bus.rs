@@ -72,13 +72,7 @@ impl OwnedBus {
     }
 
     fn spawn_broker(&mut self, death_signal: bool) {
-        let bin = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("noded");
+        let bin = test_binaries::binary("noded", env!("CARGO_MANIFEST_DIR"));
         let log = fs::File::create(self.root.join("noded.log")).unwrap();
         let mut command = Command::new(bin);
         command
@@ -135,27 +129,25 @@ impl OwnedBus {
         // noded.peers diagnostic reports listener.local_addr().port(), reached
         // through the unique Unix endpoint without guessing a TCP address.
         let mut query = Broker(
-            Command::new(
-                std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-            )
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/support/bus.mix"
-            ))
-            .arg("discover")
-            .arg(&self.root)
-            .env(
-                "MIX_NODED_URL",
-                format!("unix://{}", self.root.join("run/noded/bus.sock").display()),
-            )
-            .env("MIX_RUN", self.root.join("run"))
-            .env("MIX_ETC", self.root.join("etc"))
-            .env("MIX_VAR", self.root.join("var"))
-            .env("MIX_NODE_CONFIG", self.root.join("etc/node.conf.mix"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/support/bus.mix"
+                ))
+                .arg("discover")
+                .arg(&self.root)
+                .env(
+                    "MIX_NODED_URL",
+                    format!("unix://{}", self.root.join("run/noded/bus.sock").display()),
+                )
+                .env("MIX_RUN", self.root.join("run"))
+                .env("MIX_ETC", self.root.join("etc"))
+                .env("MIX_VAR", self.root.join("var"))
+                .env("MIX_NODE_CONFIG", self.root.join("etc/node.conf.mix"))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
         );
         let record = read_ready(
             &mut query.0.stdout.take().unwrap(),
@@ -244,3 +236,7 @@ fn owner_process() {
     // All owned resources are gone; skip libtest writing to a dead parent.
     std::process::exit(0);
 }
+
+#[cfg(test)]
+#[path = "../../../../../../tests/lib/binaries.rs"]
+pub mod test_binaries;

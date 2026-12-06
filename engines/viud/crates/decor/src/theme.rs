@@ -48,6 +48,7 @@ pub enum TokenSource {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChromeTheme {
     pub deco: DecoTheme,
+    pub clip_floating: bool,
     pub menu_style: design::MenuStyle,
     pub menu_side: design::MenuSide,
     pub band: design::title_band::Settings,
@@ -139,6 +140,7 @@ impl ChromeTheme {
         deco.metrics.title_size_px = title_size;
         ChromeTheme {
             deco,
+            clip_floating: true,
             menu_style: design::MenuStyle::default(),
             menu_side: design::MenuSide::default(),
             band: Default::default(),
@@ -174,6 +176,7 @@ impl ChromeTheme {
         let palette = Palette::from_design(&design);
         ChromeTheme {
             deco,
+            clip_floating: true,
             menu_style: design::MenuStyle::default(),
             menu_side: design::MenuSide::default(),
             band: Default::default(),
@@ -275,7 +278,7 @@ fn luminance(c: LinearRgba) -> f64 {
 }
 
 /// A token colour as the sRGB the chrome draws with.
-fn srgba(c: LinearRgba) -> Srgba {
+pub(crate) fn srgba(c: LinearRgba) -> Srgba {
     let [r, g, b, a] = c.to_srgba8();
     Srgba::new(
         r as f32 / 255.0,

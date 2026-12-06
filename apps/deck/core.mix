@@ -59,11 +59,13 @@ fn check_deck($deck)
     for $node in keys($s.scene)
       if type($s.scene[$node])!="map" or type($s.scene[$node].widget)!="string" then fault("DECK_SCENE",$w..".scene."..$node,"expected widget node") end
       $effect=$s.scene[$node].paint_effect ?? {}
+      if type($effect)=="map" and $effect.preset!=nil and type($effect.preset)!="string" then fault("DECK_MOTION",$w..".scene."..$node,"paint_effect.preset must be a string") end
       if (type($effect)=="map" and starts_with($effect.preset ?? "","legacy-")) or $s.scene[$node].motion_profile!=nil then fault("DECK_MOTION",$w..".scene."..$node,"legacy motion is internal to the sting host") end
       if $s.scene[$node].widget=="drawing" and type($s.scene[$node].primitives)=="list" then
         for $primitive in $s.scene[$node].primitives
           if type($primitive)=="map" and type($primitive.effects)=="list" then
             for $fx in $primitive.effects
+              if type($fx)=="map" and type($fx.preset)!="string" then fault("DECK_MOTION",$w..".scene."..$node..".primitives","drawing effect preset must be a string") end
               if type($fx)=="map" and type($fx.preset)=="string" and starts_with($fx.preset,"legacy-") then fault("DECK_MOTION",$w..".scene."..$node..".primitives","legacy drawing effects are internal to the sting host") end
             end
           end

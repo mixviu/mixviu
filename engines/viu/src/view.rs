@@ -288,6 +288,7 @@ pub struct SceneUi {
     motion: toolkit::scene_motion::SceneMotion,
     content: Arc<Content>,
     look: Option<Arc<Look>>,
+    fallback_theme: Option<Arc<Theme>>,
     /// Local text of the fields being edited, by instance key, until the
     /// scene's own `value` port changes.
     edits: BTreeMap<String, String>,
@@ -313,9 +314,14 @@ impl SceneUi {
         SceneUi {
             motion: toolkit::scene_motion::SceneMotion::default(),
             hover: tip::Hover::default(),
-            images: crate::images::prepare(&content.tree, &content.lists),
+            images: crate::images::prepare(
+                &content.tree,
+                &content.lists,
+                toolkit::icons::DEFAULT_STROKE,
+            ),
             content,
             look: None,
+            fallback_theme: None,
             edits: BTreeMap::new(),
             toggles: BTreeMap::new(),
             textures: BTreeMap::new(),
@@ -329,14 +335,23 @@ impl SceneUi {
     #[cfg(test)]
     pub(crate) fn with_look(content: Arc<Content>, look: Arc<Look>) -> SceneUi {
         let mut ui = Self::new(content);
-        ui.look = Some(look);
+        ui.apply_appearance(look);
+        ui
+    }
+
+    pub(crate) fn with_theme(content: Arc<Content>, theme: Arc<Theme>) -> SceneUi {
+        let mut ui = Self::new(content);
+        ui.fallback_theme = Some(theme);
         ui
     }
 
     fn theme(&self) -> Arc<Theme> {
         match &self.look {
             Some(look) => look.theme.clone(),
-            None => embedded(self.content.dialog),
+            None => self
+                .fallback_theme
+                .clone()
+                .unwrap_or_else(|| embedded(self.content.dialog)),
         }
     }
 
@@ -356,6 +371,24 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
+        if toolkit::icons::stroke_width(&self.theme()).to_bits()
+            != toolkit::icons::stroke_width(&look.theme).to_bits()
+        {
+            self.images = crate::images::prepare(
+                &self.content.tree,
+                &self.content.lists,
+                toolkit::icons::stroke_width(&look.theme),
+            );
+            let live: std::collections::BTreeSet<_> = self
+                .images
+                .values()
+                .map(|asset| match asset {
+                    crate::images::Asset::Svg(svg) => svg.id,
+                    crate::images::Asset::Raster(raster) => raster.id,
+                })
+                .collect();
+            self.textures.retain(|(id, _, _), _| live.contains(id));
+        }
         self.look = Some(look);
         self.installed = None;
     }
@@ -500,7 +533,11 @@ impl SceneUi {
         match message {
             SceneMessage::Replace(content) => {
                 self.forget_overridden(&content);
-                self.images = crate::images::prepare(&content.tree, &content.lists);
+                self.images = crate::images::prepare(
+                    &content.tree,
+                    &content.lists,
+                    toolkit::icons::stroke_width(&self.theme()),
+                );
                 if self.content.dialog != content.dialog {
                     self.installed = None;
                 }

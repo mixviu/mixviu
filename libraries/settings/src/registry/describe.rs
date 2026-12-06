@@ -93,6 +93,13 @@ fn kind_fields(kind: &Kind, out: &mut Map<String, Value>) {
             );
         }
         Kind::Spawn => put("kind", "spawn".into()),
+        Kind::StartupPlacement => {
+            put("kind", "startup_placement".into());
+            put(
+                "fields",
+                json!({"workspace":{"min":1,"max":16},"placement":["floating","maximized","tiled"],"slot":["left","right","top","bottom","top_left","top_right","bottom_left","bottom_right"],"output":{"max_bytes":256}}),
+            );
+        }
         Kind::AppDomain => put("kind", "domain".into()),
         Kind::Tunable => {
             put("kind", "tunable".into());
@@ -190,7 +197,7 @@ pub fn describe_key(def: &KeyDef) -> Value {
     if def.export_only {
         out.insert("export_only".into(), true.into());
     }
-    if def.path.starts_with("shell.panels.<panel>.") && def.path != "shell.panels.<panel>.pages" {
+    if def.path.starts_with("shell.panels.<") && def.path != "shell.panels.<panel>.pages" {
         out.insert("inactive_captures".into(), json!({"top": {
             "write": "refused", "owner": "scenes",
             "reason": "Legacy top panel keys do not control the live panel. Writes and targeted resets are refused. Use scenes.list, scenes.enable, scenes.disable and scenes.move for name panel."
