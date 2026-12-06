@@ -347,7 +347,7 @@ try
     check(starts_with($keys.Exec ?? "", $bin) and (($keys.Exec ?? "") == $bin or starts_with($keys.Exec, $bin .. " ")), $app .. ": Exec must run " .. $bin)
     check($keys.TryExec == nil or $keys.TryExec == $bin, $app .. ": TryExec must be " .. $bin)
     check(contains($aliases, $keys.Icon ?? "") or contains(["dev.mixos-symbolic", "utilities-terminal"], $keys.Icon), $app .. ": unknown shipped Icon: " .. to_string($keys.Icon))
-    $id = (contains(["ced", "term", "deck", "bustap"], $app) ? "mixviu." : "dev.mixos.") .. $app
+    $id = (contains(["ced", "term", "deck", "bustap", "calc"], $app) ? "mixviu." : "dev.mixos.") .. $app
     check(basename($path) == $id .. ".desktop", $app .. ": desktop filename must be the app ID")
     check($keys.StartupWMClass == $id, $app .. ": StartupWMClass must be the app ID")
   end
