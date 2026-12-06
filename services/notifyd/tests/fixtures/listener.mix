@@ -12,6 +12,9 @@ end
 
 on notification.created
   record()
+  if len($event.args.actions ?? []) > 0 and $event.args.actions[0].confirm == true then
+    append_file($file, "confirm " .. to_string($event.args.id) .. "\n")
+  end
 end
 on notification.answered
   record()
@@ -21,6 +24,9 @@ on notification.closed
 end
 on notification.presented
   record()
+end
+on notification.forgotten
+  append_file($file, "notification.forgotten " .. json_encode($event.args.ids) .. "\n")
 end
 subscribe("notify.changed")
 on listener.ready

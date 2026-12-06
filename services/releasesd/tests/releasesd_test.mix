@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- releasesd_test: the releases.* commands over a real Bus, offline. A private
@@ -11,7 +12,7 @@
 $pb = require("../../../tests/lib/private_bus.mix")
 $here = dirname(realpath($0))
 $citizen = realpath($here .. "/../scripts/releasesd.mix")
-$noded = env("MIX_TEST_NODED_EXE", mix_path("prefix", "bin/noded"))
+$noded = $test_bins.binary("noded")
 $a = args()
 if len($a) == 2 and $a[0] == "--noded" then $noded = $a[1] end
 $tmp = env("TMPDIR", "/tmp") .. "/releasesd-test." .. uuid()

@@ -235,11 +235,15 @@ pub fn validate(value: &Value) -> Result<(), String> {
                 "pick-list",
                 "append-list",
                 "colour-editor",
+                "scene-fragment",
             ]
             .contains(&text(row, "kind"))
             || array(&row["choices"]).count() > 4096
         {
             return Err("invalid or duplicate browser row".into());
+        }
+        if row["kind"] == "scene-fragment" {
+            crate::scene_fragment::validate(row)?;
         }
     }
     if ids.len() > 512 {
@@ -265,6 +269,20 @@ pub fn admit(value: &Value, action: &str, payload: &Value) -> Result<(), String>
     };
     validate(value)?;
     match action {
+        "fragment" => {
+            let row = rows(value)
+                .find(|r| r["id"] == payload["row"])
+                .ok_or("unknown fragment row")?;
+            if row["kind"] != "scene-fragment"
+                || row["shown"] == false
+                || !row["blocked"].is_null()
+                || !payload["body"].is_object()
+                || !array(&row["commands"]).any(|c| c == &payload["command"])
+            {
+                return Err("fragment event refused".into());
+            }
+            Ok(())
+        }
         "query" if payload.as_str().is_some_and(|q| q.len() <= 65536) => Ok(()),
         "navigate" if array(&value["pages"]).any(|p| p["id"] == payload["page"]) => Ok(()),
         "edit" | "activate" | "remove" => {
@@ -2100,6 +2118,10 @@ fn draw_inline_row(
     geometry: &mut BTreeMap<String, Rect>,
     events: &mut Vec<Intent>,
 ) {
+    if row["kind"] == "scene-fragment" {
+        crate::scene_fragment::draw(ui, id, row, events);
+        return;
+    }
     let key = text(row, "id");
     let mut edit = None;
     let response = ui

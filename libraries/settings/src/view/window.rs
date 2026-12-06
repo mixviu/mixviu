@@ -6,6 +6,8 @@ use super::{Reader, View};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
+    /// Temporary evaluation form for vertical menus that cannot cascade.
+    pub narrow_form: String,
     pub hint_shown: bool,
     /// The active window outline, in pixels.
     pub active_hint: u32,
@@ -67,6 +69,7 @@ impl View for Framing {
 impl View for Window {
     fn read(r: &Reader) -> Self {
         Self {
+            narrow_form: r.text("menu.narrow_form"),
             hint_shown: r.bool("window.hint_shown"),
             active_hint: r.uint("window.active_hint"),
             hint_colour: r.text("window.hint_colour"),

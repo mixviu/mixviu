@@ -13,10 +13,10 @@ fn session_id($run,$vt,$root=nil)
   end
   if contains(split($run,"/"),"..") or contains(split($run,"/"),".") then return nil end
   $match=re_find($run,"^"..$escaped.."/session/([0-9]+)/?$")
-  if len($match)==1 then return $match[0].groups[0] end
+  if len($match)==1 then return to_number($match[0].groups[0]) end
   -- Only an absent runtime path may fall back to the explicit VT.
   if $run!="" then return nil end
-  if re_match($vt,"^[0-9]+$") then return $vt end
+  if re_match($vt,"^[0-9]+$") then return to_number($vt) end
   return nil
 end
 $session=session_id(env("MIX_RUN",""),env("MIX_VT",""))
@@ -44,7 +44,7 @@ fn protected($pid)
   if parent_pid($pid)!=1 then return false end
   for $line in split(trim(read_file($proc_root.."/"..to_string($pid).."/cgroup")),"\n")
     $unit=re_find(trim($line),"(?:^|/)([^/@:]+)@([0-9]+)\\.service$")
-    if len($unit)==1 and $unit[0].groups[0]!="apps" and ($session==nil or $unit[0].groups[1]==$session) then return true end
+    if len($unit)==1 and $unit[0].groups[0]!="apps" and ($session==nil or to_number($unit[0].groups[1])==to_number($session)) then return true end
   end
   return false
 end

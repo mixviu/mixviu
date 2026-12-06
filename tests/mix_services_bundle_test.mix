@@ -56,6 +56,19 @@ try
   end
   $forwarder = read_file($repo .. "/services/udev-forwarder/units/udev-forwarder.service")
   if $layout.desk_unit($forwarder) then raise("BUNDLE", "host-only forwarder entered desk unit catalogue") end
+  for $marker in ["# mixviu-install: host-only\r\n", "# mixviu-install: host-only  \n"]
+    if $layout.desk_unit("[Unit]\n" .. $marker) then raise("BUNDLE", "whitespace marker entered desk catalogue") end
+  end
+  for $marker in ["# mixviu-install: host-onl", "# mixviu-install: host-only extra", "# mixviu-install:host-only", "# mixviu-install: host-only\n# mixviu-install: typo"]
+    $rejected = false
+    try
+      $layout.desk_unit($marker)
+    catch $msg, $err
+      if $err.code != "LAYOUT_MARKER" or not contains($msg, "invalid install marker") then raise("BUNDLE", "wrong marker error") end
+      $rejected = true
+    end
+    if not $rejected then raise("BUNDLE", "near-miss marker accepted") end
+  end
   if not $layout.desk_unit(read_file($repo .. "/services/noded/units/noded@.service")) then raise("BUNDLE", "desk session unit excluded") end
   -- Deliberately omit lib: the former desk installer map must fail, even
   -- though none of the five service-only fixtures above needed that root.
