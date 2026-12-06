@@ -174,6 +174,7 @@ struct NativeOwner {
 
 #[derive(Clone)]
 pub struct Sessions {
+    clock: Arc<dyn Fn() -> std::time::Instant + Send + Sync>,
     state: Arc<Mutex<State>>,
     wake: crate::runtime::Wake,
     issuer: Option<Arc<dyn super::native_session::SessionIssuer>>,
@@ -210,6 +211,7 @@ impl Sessions {
         issuer: Option<Arc<dyn super::native_session::SessionIssuer>>,
     ) -> Self {
         Self {
+            clock: Arc::new(std::time::Instant::now),
             state: Arc::new(Mutex::new(State {
                 launches: Vec::new(),
                 next: 0,
@@ -510,7 +512,7 @@ impl Sessions {
             return Ok(json!({"instance":instance,"pid":std::process::id()}));
         }
         if op == "create" {
-            let created = std::time::Instant::now();
+            let created = (self.clock)();
             let term = a["term"].as_str().unwrap_or("xterm-256color");
             if term.is_empty() || term.len() > 128 || term.chars().any(char::is_control) {
                 return Err("invalid TERM".into());
@@ -607,6 +609,7 @@ impl Sessions {
                 }));
                 let terminal = Arc::new(Mutex::new(terminal));
                 let pending = terminal.clone();
+                let clock = self.clock.clone();
                 let term = term.to_owned();
                 let worker = std::thread::Builder::new()
                     .name("term-pending-launch".into())
@@ -619,7 +622,7 @@ impl Sessions {
                                 native.revoke_pane(pane_id);
                                 return;
                             }
-                            let now = std::time::Instant::now();
+                            let now = clock();
                             if terminal.rebind_requested {
                                 native.rebind_status(pane_id, "rebind starting");
                                 if let Err(error) = terminal.reset_for_rebind(scrollback) {
@@ -631,7 +634,7 @@ impl Sessions {
                                     terminal.listener.wake();
                                     return;
                                 }
-                                created = std::time::Instant::now();
+                                created = clock();
                                 terminal.launch_created = Some(created);
                                 terminal.pending_owner = Some((native.clone(), pane_id));
                                 native.reserve_from(pane_id, created, LaunchSource::User);

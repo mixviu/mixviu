@@ -1985,6 +1985,7 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::config::Settings;
     fn unbound_shell() -> (Terminal, crate::terminal::session_actor::Supervisor) {
         let broker = test_broker::Broker::start();
         let supervisor = crate::terminal::session_actor::Supervisor::with_options(
