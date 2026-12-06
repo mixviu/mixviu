@@ -2085,7 +2085,9 @@ mod tests {
         loop {
             let writes = terminal.listener.writes.lock().unwrap();
             let group = unsafe { libc::tcgetpgrp(writes.pty.as_ref().unwrap().as_raw_fd()) };
-            if group > 0 && group != terminal.pid { break; }
+            if group > 0 && group != terminal.pid {
+                break;
+            }
             assert!(start.elapsed() < Duration::from_secs(1));
             drop(writes);
             std::thread::sleep(Duration::from_millis(5));

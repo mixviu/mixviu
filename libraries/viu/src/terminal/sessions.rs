@@ -915,12 +915,19 @@ mod tests {
     fn stalled_rebind_deadline_is_final_and_close_shutdown_join() {
         for mode in ["deadline", "close", "shutdown"] {
             let broker = test_broker::Broker::start();
-            let supervisor = super::super::session_actor::Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+            let supervisor = super::super::session_actor::Supervisor::with_options(
+                broker.options(),
+                broker.url.clone(),
+            )
+            .unwrap();
             let mut sessions = Sessions::with_native(Arc::new(|| {}));
             sessions.native.lock().unwrap().supervisor = Some(supervisor);
             let offset = Arc::new(AtomicUsize::new(0));
             let advance = offset.clone();
-            sessions.clock = Arc::new(move || std::time::Instant::now() + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64));
+            sessions.clock = Arc::new(move || {
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64)
+            });
             let created = sessions.call("create", "", json!({"pane_id":1})).unwrap();
             assert_eq!(created["binding"], "graphics-only");
             let handle = created["handle"].as_str().unwrap();
@@ -931,12 +938,17 @@ mod tests {
                 let mut terminal = pane.lock().unwrap();
                 terminal.physical_launch_input();
                 assert!(terminal.rebind_requested);
-                terminal.listener.key(super::super::Key::Char('x'), std::time::Instant::now()).unwrap();
+                terminal
+                    .listener
+                    .key(super::super::Key::Char('x'), std::time::Instant::now())
+                    .unwrap();
             }
             let start = std::time::Instant::now();
             loop {
                 let terminal = pane.lock().unwrap();
-                if terminal.rebind_attempted && !terminal.rebind_requested { break; }
+                if terminal.rebind_attempted && !terminal.rebind_requested {
+                    break;
+                }
                 assert!(start.elapsed() < std::time::Duration::from_secs(2));
                 drop(terminal);
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1221,7 +1233,10 @@ mod tests {
         let rebind = std::env::var(CHILD).unwrap() == "rebind";
         let offset = Arc::new(AtomicUsize::new(0));
         let advance = offset.clone();
-        sessions.clock = Arc::new(move || std::time::Instant::now() + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64));
+        sessions.clock = Arc::new(move || {
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64)
+        });
         assert!(!sessions.native.lock().unwrap().attempted);
         let home = tempfile::tempdir().unwrap();
         let created = sessions
@@ -1242,7 +1257,10 @@ mod tests {
             loop {
                 let terminal = pane.lock().unwrap();
                 if !terminal.launching() {
-                    assert_eq!(terminal.launch_notice.as_deref(), Some("no user presence at launch"));
+                    assert_eq!(
+                        terminal.launch_notice.as_deref(),
+                        Some("no user presence at launch")
+                    );
                     old_pid = Some(terminal.pid);
                     break;
                 }
@@ -1254,7 +1272,10 @@ mod tests {
             let mut terminal = pane.lock().unwrap();
             terminal.physical_launch_input();
             assert!(terminal.rebind_requested);
-            terminal.listener.key(super::super::Key::Char('p'), std::time::Instant::now()).unwrap();
+            terminal
+                .listener
+                .key(super::super::Key::Char('p'), std::time::Instant::now())
+                .unwrap();
             terminal.paste("rint(\"REBIND_\" .. \"INPUT\")\n").unwrap();
         }
         // Startup create must survive until the first physical input arrives.
@@ -1299,11 +1320,19 @@ mod tests {
             let start = std::time::Instant::now();
             loop {
                 let screen = sessions.call("snapshot", handle, json!({})).unwrap();
-                if screen.as_str().unwrap().contains("REBIND_INPUT") { break; }
-                assert!(start.elapsed() < std::time::Duration::from_secs(2), "{screen}");
+                if screen.as_str().unwrap().contains("REBIND_INPUT") {
+                    break;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(2),
+                    "{screen}"
+                );
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            assert_eq!(sessions.call("state", handle, json!({})).unwrap()["rebind"], "granted");
+            assert_eq!(
+                sessions.call("state", handle, json!({})).unwrap()["rebind"],
+                "granted"
+            );
             sessions.shutdown();
             return;
         }
