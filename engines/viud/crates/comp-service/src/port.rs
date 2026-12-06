@@ -788,15 +788,12 @@ impl PortStarter {
                         let service = connect_service.clone();
                         let url = connect_url.clone();
                         async move {
-                            let options = crate::capture_admission::broker_options(&url).await;
+                            let options = crate::capture_admission::broker_options(&url)
+                                .await
+                                .map_err(ConnectAttemptError::Retry)?;
                             let mut connect = SupervisedClient::connect_options(&service, &url);
-                            match options {
-                                Ok(mut options) => {
-                                    options.require_native_session = false;
-                                    options.allow_unverified_tcp_fallback = true;
-                                    connect = connect.verified_unix(options);
-                                }
-                                Err(error) => tracing::warn!(%error, "native broker discovery unavailable; TCP recipient is unprotected"),
+                            if let Some(options) = options {
+                                connect = connect.verified_unix(options);
                             }
                             let client = connect
                                 .fatal_on_registration_rejection(true)

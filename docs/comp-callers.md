@@ -331,12 +331,19 @@ placement after expiry first persists the run's endpoints.
 recipient and a broker-verified LocalUnix or SessionBound principal with the
 same uid as viud. Missing principals and TCP recipients return
 `caller_unverified`; other uids (including root) return `caller_uid`. A TCP
-fallback disables all capture and logs an error. Connection options remain
-unchanged. A broker owned by viud's effective uid is verified against that
+connection disables all capture and logs an error; non-Unix URLs never use
+discovered Unix endpoints. Unix URLs must be absolute and their failures
+never fall back to an unprotected connection. Foreign-owned sockets require
+an explicitly configured broker account; no account means `caller_unverified`
+before connect. A broker owned by viud's effective uid is verified against that
 uid and effective gid, using the same native path and kernel peer checks as
 the configured system broker. This supports private and session brokers
 without requiring a system `noded` account. Socket ownership alone never
 authenticates a delivery. `comp.record.status` and `comp.callers` remain Read.
+
+A same-uid process can impersonate the broker within the pre-existing wider
+same-uid Bus trust boundary, but capture still requires the principal uid to
+equal viud's uid.
 
 Only `LocalUnix` and `SessionBound` assurances qualify. The bus enum currently
 contains just those two; foreign wire assurances are rejected by decoding,

@@ -229,6 +229,13 @@ impl BrokerConfiguration {
         self.options.broker_account = self.account_selection().lookup()?;
         Ok(self.options)
     }
+
+    /// Resolve an explicitly named broker account, never the system default.
+    /// Use when trusting another uid requires an operator's account selection.
+    pub fn into_explicit_account_options(self) -> anyhow::Result<UnixConnectOptions> {
+        anyhow::ensure!(self.account_source != "default", "broker account is not configured");
+        self.into_options()
+    }
 }
 
 impl BrokerEnvironment {
@@ -1010,6 +1017,21 @@ pub(crate) mod tests {
             assert!(error.to_string().contains("mix-no-such-account"));
             assert!(error.to_string().contains(source));
         }
+    }
+
+    #[test]
+    fn explicit_account_options_refuse_the_default_before_lookup() {
+        let configuration = BrokerConfiguration {
+            options: UnixConnectOptions::new(BrokerAccount { uid: 0, gid: 0 }),
+            url: "unix:///run/example/bus.sock".into(),
+            account: "noded".into(),
+            account_source: "default",
+            account_error: None,
+        };
+        assert_eq!(
+            configuration.into_explicit_account_options().unwrap_err().to_string(),
+            "broker account is not configured"
+        );
     }
 
     #[test]

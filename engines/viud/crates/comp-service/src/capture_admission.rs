@@ -4,45 +4,59 @@
 use bus::native_session::{Assurance, BrokerPrincipal};
 use comp_model::catalogue::CommandClass;
 
+#[cfg(test)]
+#[path = "capture_broker_tests.rs"]
+mod broker_tests;
+
 /// A session may own its broker instead of using the system noded account.
 /// Socket ownership only selects the account to verify: the native client
 /// still checks every path component and SO_PEERCRED before trusting headers.
-pub async fn broker_options(url: &str) -> Result<bus::native_client::UnixConnectOptions, String> {
+pub async fn broker_options(
+    url: &str,
+) -> Result<Option<bus::native_client::UnixConnectOptions>, String> {
+    // SAFETY: credential getters have no preconditions.
+    let account = unsafe {
+        bus::native_client::BrokerAccount {
+            uid: libc::geteuid(),
+            gid: libc::getegid(),
+        }
+    };
+    broker_options_for(url, account).await
+}
+
+async fn broker_options_for(
+    url: &str,
+    account: bus::native_client::BrokerAccount,
+) -> Result<Option<bus::native_client::UnixConnectOptions>, String> {
     use std::os::unix::fs::MetadataExt;
 
-    let configuration = bus::client_helpers::BrokerEnvironment::capture()
-        .configuration()
-        .map_err(|error| error.to_string())?;
-    // A literal Unix URL is also a local endpoint selection (scene hosts and
-    // capture tools use it without MIX_BUS_SOCKET or a node configuration).
-    let endpoint = match url.strip_prefix("unix://") {
-        Some(path) => Ok(std::path::PathBuf::from(path)),
-        None => configuration.resolve_endpoint().await,
+    // Explicit TCP/remote URLs stay unprotected. Never discover a Unix socket
+    // from their configuration or ping and silently reroute capture to it.
+    let Some(path) = url.strip_prefix("unix://") else {
+        return Ok(None);
     };
-    if let Ok(endpoint) = endpoint {
-        let metadata = std::fs::symlink_metadata(&endpoint).map_err(|error| error.to_string())?;
-        // SAFETY: credential getters have no preconditions.
-        let account = unsafe {
-            bus::native_client::BrokerAccount {
-                uid: libc::geteuid(),
-                gid: libc::getegid(),
-            }
-        };
-        if metadata.uid() == account.uid {
-            let mut options = bus::client_helpers::unix_connect_options(account)
-                .map_err(|error| error.to_string())?;
-            options.endpoint = Some(endpoint);
-            return Ok(options);
-        }
-        let mut options = configuration
-            .into_options()
-            .map_err(|error| error.to_string())?;
-        options.endpoint = Some(endpoint);
-        return Ok(options);
+    let endpoint = std::path::PathBuf::from(path);
+    if !endpoint.is_absolute() {
+        return Err(Refusal::CallerUnverified.as_str().into());
     }
-    configuration
-        .into_options()
-        .map_err(|error| error.to_string())
+    // Missing endpoints and discovery/metadata failures cannot select an
+    // account or fall through to the compatibility Unix connection.
+    let metadata = std::fs::symlink_metadata(&endpoint)
+        .map_err(|_| Refusal::CallerUnverified.as_str().to_owned())?;
+    let options = if metadata.uid() == account.uid {
+        bus::client_helpers::unix_connect_options(account)
+    } else {
+        bus::client_helpers::BrokerEnvironment::capture()
+            .configuration()
+            .and_then(|configuration| configuration.into_explicit_account_options())
+    };
+    let mut options = options.map_err(|_| Refusal::CallerUnverified.as_str().to_owned())?;
+    options.endpoint = Some(endpoint);
+    options.endpoint_only = true;
+    options.discover_by_ping = false;
+    options.require_native_session = true;
+    options.allow_unverified_tcp_fallback = false;
+    Ok(Some(options))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
