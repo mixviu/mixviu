@@ -444,7 +444,7 @@
     "class": "intent",
     "enabled": true,
     "id": "view.theme.mixos",
-    "label": "MixOS",
+    "label": "MixViu",
     "menu": "View",
     "reason": null,
     "schema": null,
