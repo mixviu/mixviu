@@ -44,18 +44,23 @@ refused(fn()=$c.play($s,{beats:[[0,2,1,6],[0,1]]}),"DECK_BEATS","play.beats[0](o
 refused(fn()=$c.seek($s,"absent"),"DECK_SLIDE","slide")
 refused(fn()=$c.seek($s,"one",3),"DECK_RANGE","slides(one).step")
 -- Content audit: code and inline-code are literal, even if they resemble Mix.
-for $literal in ["=/opt/example/bin/mixd", "= $model.secret", "=", '= ${model.secret}', "= 'quoted' \\ path\nnext"]
+for $literal in ["=/opt/example/bin/mixd", '= $model.secret', "=", '= ${model.secret}', "= 'quoted' \\ path\nnext"]
   $content=$deck
   $content.slides[0].scene.b={widget:"text",mono:true,text:$literal,spans:[{text:"ExecStart",bold:true},{text:$literal,mono:true}]}
   $checked=$c.check_deck($content)
   assert_eq($checked.slides[0].scene.b.text,$literal)
   assert_eq($checked.slides[0].scene.b.spans[1].text,$literal)
   $generated=$c.scene_source($checked.slides[0])
-  $nodes=json_parse(before(after($generated,"```mix\n"),"\n```"))
-  assert_eq($nodes.b.text,"= '"..replace(replace($literal,"\\","\\\\"),"'","\\'").."'")
+  assert_eq($c.scene_source($checked.slides[0]),$generated)
+  assert_eq($checked.slides[0].scene.b.text,$literal)
+  $nodes=data_parse(before(after($generated,"```mix\n"),"\n```"))
+  -- Evaluation and paint round-trip: spans::tests::deck_generated_constants_and_spans_preserve_literal_text.
+  assert(starts_with($nodes.b.text,"= '"))
   assert_eq($nodes.b.spans[1].text,$literal)
 end
 -- Bindable styling and actions still cannot enter through nested span data.
+$bad=$deck;$bad.slides[0].scene.b={widget:"image",text:"= $model.secret"}
+refused(fn()=$c.check_deck($bad),"DECK_SCENE","scene.b.text")
 $bad=$deck;$bad.slides[0].scene.b.spans=[{text:"literal",color:"= $model.secret"}]
 refused(fn()=$c.check_deck($bad),"DECK_SCENE","spans[0].color")
 $bad=$deck;$bad.slides[0].scene.b.spans=[{text:"literal",on_click:"surprise"}]
@@ -92,9 +97,9 @@ end
 $bad=$deck;$bad.slides[0].scene.a.motion_profile="legacy-sting"
 refused(fn()=$c.check_deck($bad),"DECK_MOTION","slides[0](one).scene.a")
 $profile={id:"p",kind:"sting",scene:{root:{widget:"drawing",primitives:[]}},build:{}}
-assert(contains($c.scene_source($profile),'"motion_profile":"legacy-sting"'))
+assert_eq(data_parse(before(after($c.scene_source($profile),"```mix\n"),"\n```")).root.motion_profile,"legacy-sting")
 $profile.kind="slide"
-assert(contains($c.scene_source($profile),'"motion_profile":"current"'))
+assert_eq(data_parse(before(after($c.scene_source($profile),"```mix\n"),"\n```")).root.motion_profile,"current")
 $lead=$c.play($c.opened($c.fresh(),$deck,"lead"),{slides:["one"],beats:[[0.9,2,4,6]]})
 assert_eq($c.build_state($lead).a.hidden,true)
 assert_eq($c.build_state($lead).b.opacity,0)
