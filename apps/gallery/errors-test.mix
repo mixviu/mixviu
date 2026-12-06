@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$errors=require("errors.mix")
+for $code in ["UNKNOWN_WIDGET","UNKNOWN_ACTION","ARGUMENT","MODEL_PUBLISH","IO"]
+  $out=$errors.refusal("original failure",$code)
+  $expected=if contains(["MODEL_PUBLISH","IO"],$code) then "INTERNAL" else $code end
+  if $out.error_code!=$expected or $out.message!="original failure" then raise("GALLERY_TEST","fault classification lost code or message") end
+end
+print("gallery errors: OK")

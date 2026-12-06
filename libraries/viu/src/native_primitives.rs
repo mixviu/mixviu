@@ -391,7 +391,7 @@ pub(crate) fn widget_admit() -> mix::evaluator::ExtFn {
                 action,
                 &crate::runtime::to_json(value)?,
             )
-            .map_err(fail)?;
+            .map_err(|message| MixError::structured("ARGUMENT", message))?;
         Ok(Value::Bool(true))
     })
 }

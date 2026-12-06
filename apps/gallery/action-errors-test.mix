@@ -13,6 +13,7 @@ $ctx={}
 $actions=[]
 $catalogue=[{id:"field",actions:["set"]}]
 $app_mode=require(MODE_MODULE)
+$errors=require(ERROR_MODULE)
 fn viu_widget_admit($widget,$model,$action,$value)
   raise("ARGUMENT","invalid widget value")
 end
@@ -30,14 +31,15 @@ $event={args:INPUT}
 test_execute()
 '
 $fixture=replace($fixture,"MODE_MODULE",json_encode(path_join($root,"../../libraries/viu/mix/app-mode.mix")))
+$fixture=replace($fixture,"ERROR_MODULE",json_encode(path_join($root,"errors.mix")))
 $fixture=replace($fixture,"BODY",$body)
 $cases=[
-  {args:[],code:"ARGUMENT",message:"arguments must be an object",mode:nil,log:""},
-  {args:{id:"missing",action:"set"},code:"UNKNOWN_WIDGET",message:"Unknown gallery widget",mode:nil,log:""},
-  {args:{id:"field",action:"missing"},code:"UNKNOWN_ACTION",message:"Unsupported widget action",mode:nil,log:""},
-  {args:{id:"field",action:"set",value:[]},code:"ARGUMENT",message:"invalid widget value",mode:nil,log:""},
-  {args:{id:"view.mode.invalid"},code:"UNKNOWN_ACTION",message:"Unknown gallery action",mode:nil,log:""},
-  {args:{id:"view.mode.dark"},code:"MODEL_PUBLISH",message:"injected publish fault",mode:nil,log:"gallery.execute: MODEL_PUBLISH: injected publish fault\n"},
+  {args:[],code:"ARGUMENT",message:"arguments must be an object",mode:nil,log:"gallery.execute: ARGUMENT: arguments must be an object\n"},
+  {args:{id:"missing",action:"set"},code:"UNKNOWN_WIDGET",message:"Unknown gallery widget",mode:nil,log:"gallery.execute: UNKNOWN_WIDGET: Unknown gallery widget\n"},
+  {args:{id:"field",action:"missing"},code:"UNKNOWN_ACTION",message:"Unsupported widget action",mode:nil,log:"gallery.execute: UNKNOWN_ACTION: Unsupported widget action\n"},
+  {args:{id:"field",action:"set",value:[]},code:"ARGUMENT",message:"invalid widget value",mode:nil,log:"gallery.execute: ARGUMENT: invalid widget value\n"},
+  {args:{id:"view.mode.invalid"},code:"UNKNOWN_ACTION",message:"Unknown gallery action",mode:nil,log:"gallery.execute: UNKNOWN_ACTION: Unknown gallery action\n"},
+  {args:{id:"view.mode.dark"},code:"INTERNAL",message:"injected publish fault",mode:nil,log:"gallery.execute: MODEL_PUBLISH: injected publish fault\n"},
   {args:{id:"view.mode.light"},rc:0,mode:"light",log:""},
   {args:{id:"view.mode.dark"},rc:0,mode:"dark",log:""},
   {args:{id:"view.mode.session"},rc:0,mode:nil,log:""}
