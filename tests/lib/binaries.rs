@@ -57,7 +57,10 @@ fn override_path(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
 #[test]
 fn empty_override_is_unset() {
     assert_eq!(override_path(Some("".into())), override_path(None));
-    assert_eq!(override_path(Some("mix".into())), Some(PathBuf::from("mix")));
+    assert_eq!(
+        override_path(Some("mix".into())),
+        Some(PathBuf::from("mix"))
+    );
 }
 
 fn executable(path: &Path) -> bool {
