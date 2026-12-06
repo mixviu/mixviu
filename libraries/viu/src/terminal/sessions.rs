@@ -1127,7 +1127,7 @@ mod tests {
             // The embedded broker runs as this test's user, unlike the installed
             // noded account. Isolate its configuration in a subprocess; neither
             // the test runner nor the real PTY launcher changes global env.
-            for mode in ["close", "exit", "burst", "delay", "three"] {
+            for mode in ["close", "exit", "burst", "delay", "three", "rebind"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -1164,7 +1164,11 @@ mod tests {
             }
             return;
         }
-        let sessions = Sessions::with_native(Arc::new(|| {}));
+        let mut sessions = Sessions::with_native(Arc::new(|| {}));
+        let rebind = std::env::var(CHILD).unwrap() == "rebind";
+        let offset = Arc::new(AtomicUsize::new(0));
+        let advance = offset.clone();
+        sessions.clock = Arc::new(move || std::time::Instant::now() + std::time::Duration::from_millis(advance.load(Ordering::Acquire) as u64));
         assert!(!sessions.native.lock().unwrap().attempted);
         let home = tempfile::tempdir().unwrap();
         let created = sessions
@@ -1177,6 +1181,29 @@ mod tests {
         assert_eq!(created["binding"], "pending");
         assert!(created.get("pid").is_none());
         let three = std::env::var(CHILD).unwrap() == "three";
+        let mut old_pid = None;
+        if rebind {
+            offset.store(3000, Ordering::Release);
+            let start = std::time::Instant::now();
+            let pane = sessions.get(created["handle"].as_str().unwrap()).unwrap();
+            loop {
+                let terminal = pane.lock().unwrap();
+                if !terminal.launching() {
+                    assert_eq!(terminal.launch_notice.as_deref(), Some("no user presence at launch"));
+                    old_pid = Some(terminal.pid);
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(2));
+                drop(terminal);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            sessions.activity();
+            let mut terminal = pane.lock().unwrap();
+            terminal.physical_launch_input();
+            assert!(terminal.rebind_requested);
+            terminal.listener.key(super::super::Key::Char('p'), std::time::Instant::now()).unwrap();
+            terminal.paste("rint(\"REBIND_\" .. \"INPUT\")\n").unwrap();
+        }
         // Startup create must survive until the first physical input arrives.
         sessions.activity();
         if three {
@@ -1214,6 +1241,19 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
+        if rebind {
+            assert_eq!(unsafe { libc::kill(old_pid.unwrap(), 0) }, -1);
+            let start = std::time::Instant::now();
+            loop {
+                let screen = sessions.call("snapshot", handle, json!({})).unwrap();
+                if screen.as_str().unwrap().contains("REBIND_INPUT") { break; }
+                assert!(start.elapsed() < std::time::Duration::from_secs(2), "{screen}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(sessions.call("state", handle, json!({})).unwrap()["rebind"], "granted");
+            sessions.shutdown();
+            return;
+        }
         if three {
             let start = std::time::Instant::now();
             for id in 1..=3 {

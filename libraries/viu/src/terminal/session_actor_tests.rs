@@ -329,7 +329,7 @@
             expire(&mut actor, 1, now + GRANT_LIFETIME).await;
             actor.activity.store(0, Ordering::Release);
             let handle = test_handle(&actor);
-            handle.reserve(1, now);
+            handle.reserve_from(1, now, LaunchSource::Bus);
             actor.provision_at(now, clock_ms().unwrap()).await;
             assert!(handle.poll_launch(1, now).unwrap().unwrap_err().contains("presence"));
             assert_eq!(actor.grant_creates, 1);
