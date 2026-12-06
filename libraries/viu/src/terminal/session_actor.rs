@@ -269,7 +269,6 @@ impl NativeSession {
     pub(crate) fn rebind_status(&self, id: u64, status: &str) {
         self.1.lock().unwrap().status.insert(id, status.into());
     }
-    #[cfg(test)]
     pub(crate) fn reserve_from(&self, id: u64, now: Instant, source: LaunchSource) {
         let mut shared = self.1.lock().unwrap();
         shared.sources.insert(id, source);
