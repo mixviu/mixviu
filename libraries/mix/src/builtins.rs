@@ -262,7 +262,7 @@ builtin_table! {
     ("cancel_timer", CapabilityClass::Env, "system", "Cancel this generation's timer and discard pending delivery; true only if still live", contract!((id: string) -> bool; failure[raises])),
     ("fs_watch", CapabilityClass::FsRead, "io", "Register Linux inotify watch; returns evaluator-owned opaque handle. Delivers fs.changed via $event.args; bounded, overflow requires rescan; no polling fallback", contract!((path: string, opts?: map("fs_watch_options", {recursive: bool, events: list(string)})) -> string; failure[raises])),
     ("fs_unwatch", CapabilityClass::FsRead, "io", "Cancel watch and pending changes; wake fs_wait with FS_WATCH_CANCELLED", contract!((handle: string) -> nil; failure[raises])),
-    ("fs_wait", CapabilityClass::FsRead, "io", "Suspend until a filesystem batch; cancellation-safe; refused in serve and expression modes", contract!((handle: string) -> map("fs_watch_batch", {watch: string, changes: list(map), overflow: bool}); effects[blocking]; failure[raises])),
+    ("fs_wait", CapabilityClass::FsRead, "io", "Suspend until a filesystem batch or positive finite timeout in seconds; options must be exactly {timeout: number}; omitted/nil waits indefinitely; huge timeouts clamp to the maximum deadline; returns timed_out (empty batch on timeout); cancellation-safe; refused in serve and expression modes", contract!((handle: string, opts?: any_of(map("fs_wait_options", {timeout: number}), nil)) -> map("fs_watch_batch", {watch: string, changes: list(map), overflow: bool, timed_out: bool}); effects[blocking]; failure[raises])),
     ("dir_open", CapabilityClass::FsRead, "io", "Open a retained native directory root; evaluator-owned numeric handle. Refuses symlink components. Linux openat2 required; no fallback (v0.108.0)", contract!((path: string) -> number; effects[must_use, blocking]; failure[raises])),
     ("dir_rename", CapabilityClass::FsWrite, "io", "Move a regular file or directory between relative paths beneath a retained root, atomically refusing overwrite. Landlock ABI 2 and erratum 3 required. Refuses symlink sources and escaping parents. Root pathname checked before operation; retained inode remains the containment boundary during concurrent root moves (v0.108.0)", contract!((handle: number, source: string, destination: string) -> nil; effects[blocking]; failure[raises])),
     ("dir_close", CapabilityClass::FsRead, "io", "Close an evaluator-owned retained directory root; invalid or closed handles raise (v0.108.0)", contract!((handle: number) -> nil; failure[raises])),
@@ -344,6 +344,7 @@ builtin_table! {
     ("run", CapabilityClass::Process,             "system",  "Run shell command via sh, return trimmed stdout as string. run(cmd, [{timeout: seconds}]) — 0 (default) = no deadline; a timed-out child is PG-killed and run dies (catchable)", contract!((cmd: string, opts?: any_of(map, nil)) -> string; effects[blocking, shell]; failure[raises])),
     ("run_rc", CapabilityClass::Process,          "system",  "Run shell command, return {rc, stdout, stderr, timed_out, interrupted} map. run_rc(cmd, [{timeout: seconds}]) — 0 (default) = no deadline; timeout → rc=-1 timed_out=true", contract!((cmd: string, opts?: any_of(map, nil)) -> map("run_rc_result", {rc: number, stdout: string, stderr: string, timed_out: bool, interrupted: bool}); effects[must_use, blocking, shell]; failure[returns_result])),
     ("run_stream", CapabilityClass::Process,      "system",  "Run an argv LIST directly (no sh), inheriting stdio so output streams live and the child can use the terminal (interactive when it has a pty, e.g. ssh -t); returns the exit code. run_stream(argv, [{env, clear_env, cwd}]) — same env/cwd semantics as run_argv, so an interactive child gets variables without an `env` prefix exposing them in its ps argv (v0.51.0). The run_argv-only opts (timeout, stdin, stdout, stderr, max_output, stream) are rejected by name: this runner blocks until the child exits and captures nothing", contract!((argv: list(string), opts?: any_of(map("run_stream_options", {env: map, clear_env: bool, cwd: any_of(string, nil)}), nil)) -> number; effects[must_use, blocking]; failure[returns_result])),
+    ("exec_argv", CapabilityClass::Process, "system", "Replace this process directly, preserving pid/pgid and stdio. Only env, clear_env and cwd options. Never returns on success; failure raises with errno and restores cwd, mask and dispositions. Refused in serve mode, handlers or with managed children. Inherited ignores survive except SIGPIPE; target mask is empty. Mix-owned descriptors are CLOEXEC; inherited non-CLOEXEC descriptors pass through", contract!((argv: list(string), opts?: any_of(map("exec_argv_options", {env: map, clear_env: bool, cwd: any_of(string, nil)}), nil)) -> nil; effects[blocking]; failure[raises])),
     ("run_argv", CapabilityClass::Process,        "system",  "Run an argv list directly (no shell) with structured stdio routing and a whole-call deadline that starts before route opening. opts: timeout; grace (seconds: at the deadline SIGTERM the process group, wait up to grace for it, then SIGKILL — default 0 = SIGKILL at once; refused with timeout:0); stdin nil|string|bytes|buffer|{file}|{null:true}|{inherit:true} (only when mix's own stdin is not a terminal, else STDIN_TERMINAL — use run_stream); stdout capture|inherit|null|{file,append?,mode?}; stderr capture|inherit|null|stdout|{file,append?,mode?}; cwd/env/clear_env; max_output; stream. stdout/stderr default capture; output files default truncate, mode 0o600. Routed non-capture streams return \"\" with truncation false and are not capped. stderr:stdout merges into stdout. File-open failure or route-open deadline is a PROCESS_STDIO value and the child is not spawned. Captured output abandoned at a deadline is returned partially with its truncation flag true. stream:true + stdout:inherit and all bad options raise OPTION_INVALID before spawn. opts may be nil (defaults). Ordinary command/setup failure is encoded in the VALUE; timeout default 30s; max_output default 8 MiB per captured stream", contract!((argv: list(string), opts?: any_of(map("run_argv_options", {timeout: number, grace: number, stdin: any_of(string, bytes, buffer, map, nil), stdout: any_of(string, map), stderr: any_of(string, map), cwd: any_of(string, nil), env: map, clear_env: bool, max_output: number, stream: bool}), nil)) -> map("process_result", {ok: bool, exit_code: any, stdout: string, stderr: string, timed_out: bool, interrupted: bool, signal: any, duration_ms: number, stdout_truncated: bool, stderr_truncated: bool, utf8_lossy: bool, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result])),
     ("run_parallel", CapabilityClass::Process,    "system",  "Run many argv jobs concurrently with a bounded worker pool: run_parallel(jobs[, {max, timeout}]) -> list of process_result maps in INPUT order. Each job is an argv list (like run_argv's first arg) OR a {argv, stdin, cwd, env, clear_env, stdout, stderr, max_output, timeout, grace} map mirroring run_argv's options. max bounds concurrency (default 8, hard-capped at 256 live workers — excess jobs still run, drained by index); a top-level timeout (seconds) overrides every job's own. A job may NOT disable its deadline (timeout: 0 is refused) — one hung job would park the whole batch. Each result is EXACTLY run_argv's process_result map, so existing result-handling code ports unchanged; one job's ordinary failure (nonzero/timeout/spawn) is DATA in its map, never a raise. Process-level fan-out (std::thread over the run_argv engine), NOT in-language concurrency — the evaluator is single-threaded and Values never cross a thread; a job's `stream` flag is ignored (parallel tee would interleave). The killer use is ssh_mix fan-out: run_parallel of ssh argvs. A parse error in ANY job fails the whole call before spawning (v0.82.0)", contract!((jobs: list, opts?: any_of(map("run_parallel_options", {max: number, timeout: number}), nil)) -> list; effects[must_use, blocking]; failure[returns_result])),
     ("run_argv_must", CapabilityClass::Process,   "system",  "Fail-fast run_argv with the same structured stdio opts: returns captured stdout unchanged when ok and no captured stream truncated (\"\" when stdout is routed), else raises PROCESS_EXIT_NONZERO / PROCESS_TIMEOUT / PROCESS_SIGNAL / PROCESS_INTERRUPTED / PROCESS_OUTPUT_LIMIT or the result's setup/lifecycle error_code (PROCESS_STDIO / PROCESS_SPAWN / PROCESS_IO / PROCESS_INTERNAL) with the complete result map in $err.details.result", contract!((argv: list(string), opts?: any_of(map("run_argv_options", {timeout: number, grace: number, stdin: any_of(string, bytes, buffer, map, nil), stdout: any_of(string, map), stderr: any_of(string, map), cwd: any_of(string, nil), env: map, clear_env: bool, max_output: number, stream: bool}), nil)) -> string; effects[blocking]; failure[raises])),
@@ -412,12 +413,12 @@ builtin_table! {
     ("hash_file", CapabilityClass::FsRead,     "system",  "Streaming digest of a file, fixed 64 KiB working set whatever the size: hash_file(path[, \"md5\"|\"sha1\"|\"sha256\"|\"blake3\"|nil][, {raw:true}]) → lowercase hex, or bytes with {raw:true}. md5/sha1 added v0.66.0 and are BROKEN hashes for legacy interop only (v0.24.0)", contract!((path: string, algo?: any_of(string, nil), opts?: any_of(map, nil)) -> any_of(string, bytes); failure[raises]; hints[algo: "one of \"md5\", \"sha1\", \"sha256\" or \"blake3\"; a map here is the options map placed one position early — write hash_file(path, \"sha256\", {raw: true})"])),
     ("uuid", CapabilityClass::Pure,            "system",  "Generate a new random UUID v4 string", contract!(() -> string)),
     ("dkim_keygen", CapabilityClass::Pure,     "system",  "Generate a DKIM keypair. dkim_keygen(\"rsa\", [bits=2048]) or dkim_keygen(\"ed25519\") → {algorithm, private_pem, public_b64, dns_txt_record}", contract!((algo: string, bits?: number) -> map("dkim_keypair", {algorithm: string, private_pem: string, public_b64: string, dns_txt_record: string}))),
-    ("http_get", CapabilityClass::Network,        "system",  "HTTP GET. http_get(url, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem}] — whole-call timeout default 30, 0 disables; idle_timeout optional positive seconds (fractions allowed, max one year), longest response byte gap; idle failure HTTP_IDLE_TIMEOUT and cut body HTTP_STREAM_CUT retain bytes with bytes_received on failure only; ssl_verify default true, false skips TLS cert/hostname checks like curl -k; ca_file/ca_pem ADD a private CA to the default roots — mutually exclusive with each other and with ssl_verify:false, 4 MiB cap, bad PEM raises HTTP_TLS, v0.29.0) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). `body` is the response decoded as UTF-8 (nil if not valid UTF-8); `bytes` is the raw byte buffer. Response bodies are capped at 64 MiB (over-cap → {status:0, error}).", contract!((url: string, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
-    ("http_post", CapabilityClass::Network,       "system",  "HTTP POST. http_post(url, body, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get.", contract!((url: string, body: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
-    ("http_request", CapabilityClass::Network,    "system",  "HTTP any-command. http_request(method, url, [body], [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get.", contract!((method: string, url: string, body?: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
-    ("http_post_multipart", CapabilityClass::Network, "system", "HTTP POST with a multipart/form-data body: http_post_multipart(url, fields, files, [headers], [opts]) → http_response map. `fields` is a map of string form fields; `files` is a map of field_name → {filename, content_type?, data: bytes|buffer} (raw binary payloads, the webhook/file-upload slot — v0.103.12). The boundary is generated, and the Content-Type header is set accordingly.", contract!((url: string, fields: map, files: map, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, error_code: any, error: any}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
-    ("http_put_file", CapabilityClass::Network, "system", "Stream a regular file or inclusive range with exact Content-Length. Opts: method PUT/POST/PATCH (default PUT), range:{start,end}, headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. Redirects disabled; 3xx returned. Deadline is cooperative and best-effort during blocking DNS/IO. Fixed 64 KiB transfer buffer; response capped at 64 MiB. Operational errors return status:0; invalid options raise. bytes_written counts source bytes consumed, size is window size, blake3 hashes that window (nil on failure). published is false (no local publication).", contract!((url: string, path: string, opts?: map("http_put_file_options", {method: string, range: map, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsRead])),
-    ("http_get_file", CapabilityClass::Network, "system", "Stream GET through a unique temp sibling and publish atomically. Opts: overwrite (default false), append (default false; requires expect_blake3 and matching 206 Content-Range), expect_blake3 (64 lowercase hex), max_bytes (final size), headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. 200/206 require identity framing and Content-Length; missing length or encoded responses return HTTP_IDENTITY_FRAMING. Append copies and hashes the existing prefix. Redirects returned; error bodies never installed. No-replace is atomic. Deadline is cooperative and best-effort during blocking DNS/IO. bytes_written counts downloaded bytes, size includes prefix, blake3 hashes the final file. published records publication even if directory fsync fails. Operational errors return status:0; invalid options raise.", contract!((url: string, path: string, opts?: map("http_get_file_options", {overwrite: bool, append: bool, expect_blake3: string, max_bytes: number, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsWrite]; cond_caps[append: FsRead, ca_file: FsRead])),
+    ("http_get", CapabilityClass::Network,        "system",  "HTTP GET. http_get(url, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}] — whole-call timeout default 30, 0 disables; idle_timeout optional positive seconds (fractions allowed, max one year), longest response byte gap; idle failure HTTP_IDLE_TIMEOUT and cut body HTTP_STREAM_CUT retain bytes with bytes_received on failure only; ssl_verify default true, false skips TLS cert/hostname checks like curl -k; ca_file/ca_pem ADD a private CA to the default roots — mutually exclusive with each other and with ssl_verify:false, 4 MiB cap, bad PEM raises HTTP_TLS, v0.29.0) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). `body` is the response decoded as UTF-8 (nil if not valid UTF-8); `bytes` is the raw byte buffer. Response bodies are capped at 64 MiB (over-cap → {status:0, error}). max_redirects is an integer hop limit in 0..=100; 0 returns the first response, omitted preserves the existing limit. Exhaustion returns HTTP_TOO_MANY_REDIRECTS with error_details.location. Transport failures add os_errno when available; failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted. Explicit 301/302/303 discard the body and change methods other than GET/HEAD to GET; 307/308 replay method and body. Cross-origin redirects strip credentials and auth headers.", contract!((url: string, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_post", CapabilityClass::Network,       "system",  "HTTP POST. http_post(url, body, [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get. failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted; os_errno is included when the OS exposes it.", contract!((url: string, body: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_request", CapabilityClass::Network,    "system",  "HTTP any-command. http_request(method, url, [body], [headers], [{timeout, idle_timeout, ssl_verify, ca_file, ca_pem, max_redirects}]) → {status, body, bytes, headers, final_url, duration_ms, error_code, error} (headers lowercase-name→list; final_url after redirects; transport failure = status:0 + HTTP_* error_code; v0.30.0). Opts (incl. ssl_verify: false → skip TLS verification like curl -k) and `body`/`bytes` semantics (incl. the 64 MiB body cap) match http_get. failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted; os_errno is included when the OS exposes it.", contract!((method: string, url: string, body?: any, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, bytes_received: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_post_multipart", CapabilityClass::Network, "system", "HTTP POST with a multipart/form-data body: http_post_multipart(url, fields, files, [headers], [opts]) → http_response map. `fields` is a map of string form fields; `files` is a map of field_name → {filename, content_type?, data: bytes|buffer} (raw binary payloads, the webhook/file-upload slot — v0.103.12). The boundary is generated, and the Content-Type header is set accordingly. Redirect options and structured transport fields match http_get. failed_url names the current attempted hop on every explicit-path failure and is absent on success or when max_redirects is omitted; os_errno is included when the OS exposes it.", contract!((url: string, fields: map, files: map, headers?: any_of(map, nil), opts?: any_of(map, nil)) -> map("http_response", {status: number, body: any, bytes: bytes, headers: map, final_url: string, duration_ms: number, error_code: any, error: any, failed_url: string, os_errno: number, error_details: map}); effects[must_use, blocking]; failure[returns_result]; cond_caps[ca_file: FsRead])),
+    ("http_put_file", CapabilityClass::Network, "system", "Stream a regular file or inclusive range with exact Content-Length. Opts: method PUT/POST/PATCH (default PUT), range:{start,end}, headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. Redirects disabled; 3xx returned. max_redirects is not supported; transport errors include os_errno when available. Deadline is cooperative and best-effort during blocking DNS/IO. Fixed 64 KiB transfer buffer; response capped at 64 MiB. Operational errors return status:0; invalid options raise. bytes_written counts source bytes consumed, size is window size, blake3 hashes that window (nil on failure). published is false (no local publication).", contract!((url: string, path: string, opts?: map("http_put_file_options", {method: string, range: map, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, os_errno: number, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsRead])),
+    ("http_get_file", CapabilityClass::Network, "system", "Stream GET through a unique temp sibling and publish atomically. Opts: overwrite (default false), append (default false; requires expect_blake3 and matching 206 Content-Range), expect_blake3 (64 lowercase hex), max_bytes (final size), headers, idle_timeout (seconds, default 30), deadline (seconds, default 0), ssl_verify, ca_file, ca_pem. 200/206 require identity framing and Content-Length; missing length or encoded responses return HTTP_IDENTITY_FRAMING. Append copies and hashes the existing prefix. Redirects returned; error bodies never installed. max_redirects is not supported; transport errors include os_errno when available. No-replace is atomic. Deadline is cooperative and best-effort during blocking DNS/IO. bytes_written counts downloaded bytes, size includes prefix, blake3 hashes the final file. published records publication even if directory fsync fails. Operational errors return status:0; invalid options raise.", contract!((url: string, path: string, opts?: map("http_get_file_options", {overwrite: bool, append: bool, expect_blake3: string, max_bytes: number, headers: map, idle_timeout: number, deadline: number, ssl_verify: bool, ca_file: string, ca_pem: any})) -> map("http_file_response", {status: number, headers: map, bytes_written: number, size: number, blake3: any, body: any, bytes: bytes, final_url: string, duration_ms: number, error_code: any, error: any, os_errno: number, published: bool}); effects[must_use, blocking]; failure[returns_result]; caps[FsWrite]; cond_caps[append: FsRead, ca_file: FsRead])),
     ("bytes_len", CapabilityClass::Pure,       "system",  "Length of a Value::Bytes buffer in bytes (v0.3.1)", contract!((b: any_of(bytes, buffer)) -> number)),
     ("string_to_bytes", CapabilityClass::Pure, "system",  "Convert a string to its UTF-8 byte representation (v0.3.1)", contract!((s: string) -> bytes)),
     ("bytes_to_string", CapabilityClass::Pure, "system",  "Convert a bytes buffer to a string; strict UTF-8, or pass {lossy:true} for a from_utf8_lossy decode (v0.17.2). Also accepts a Buffer.", contract!((b: any_of(bytes, buffer), opts?: any_of(map("bytes_to_string_options", {lossy: bool}), nil)) -> string)),
@@ -626,6 +627,10 @@ pub fn call_builtin(name: &str, args: Vec<Value>) -> MixResult<Option<Value>> {
         "ssh_exec" => builtin_ssh_exec(args),
         "run_rc" => builtin_run_rc(args),
         "run_stream" => builtin_run_stream(args),
+        "exec_argv" => Err(MixError::structured(
+            "EXEC_REFUSED",
+            "exec_argv requires evaluator context",
+        )),
         "run_argv" => builtin_run_argv(args),
         "run_parallel" => builtin_run_parallel(args),
         "run_argv_must" => builtin_run_argv_must(args),
@@ -4927,6 +4932,16 @@ pub mod owned_spawns {
     /// the other side of the swap.
     static OWNED: Mutex<Vec<(libc::pid_t, Option<u64>)>> = Mutex::new(Vec::new());
 
+    pub(crate) fn holds_for(owner: u64) -> bool {
+        let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+        // Retain a zombie leader while its group still has live members; its
+        // PID pins the group identity until the existing sole-reaper cleanup.
+        owned.retain(|(pid, _)| retain_entry(*pid));
+        owned
+            .iter()
+            .any(|(_, registered)| *registered == Some(owner))
+    }
+
     /// The one thread allowed to create owned children. PDEATHSIG is keyed to
     /// the creating THREAD and the registry is process-wide, so the facility
     /// is only sound when a host owns a long-lived evaluator thread and sweeps
@@ -6985,6 +7000,98 @@ pub(crate) fn process_watch_command(args: &[Value]) -> MixResult<ProcessWatchSpe
 
 fn map_has(value: Option<&Value>, key: &str) -> bool {
     matches!(value, Some(Value::Map(map)) if map.contains_key(key))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn exec_argv(
+    _args: &[Value],
+    _flush: impl FnOnce() -> MixResult<()>,
+) -> MixResult<Option<Value>> {
+    Err(MixError::structured(
+        "EXEC_FAILED",
+        "exec_argv: unsupported on this platform (requires Linux)",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn exec_argv(
+    args: &[Value],
+    flush: impl FnOnce() -> MixResult<()>,
+) -> MixResult<Option<Value>> {
+    let caller = "exec_argv";
+    if !(1..=2).contains(&args.len()) {
+        return Err(opt_invalid(caller, "expected argv[, opts]"));
+    }
+    let argv = parse_run_argv_argv(caller, &args[0])?;
+    if let Some(Value::Map(map)) = args.get(1) {
+        if let Some(Value::Map(env)) = map.get("env")
+            && env.keys().any(|key| key.contains('\0'))
+        {
+            return Err(opt_invalid(caller, "env key contains a NUL byte"));
+        }
+        for key in map.keys() {
+            if !matches!(key.as_str(), "env" | "clear_env" | "cwd") {
+                return Err(opt_invalid(
+                    caller,
+                    format!("unknown option '{key}' (supported: env, clear_env, cwd)"),
+                ));
+            }
+        }
+    }
+    let opts = parse_run_argv_opts(caller, args.get(1))?;
+    let mut command = std::process::Command::new(&argv[0]);
+    command.args(&argv[1..]);
+    if opts.clear_env {
+        command.env_clear();
+    }
+    command.envs(opts.env);
+    for key in opts.env_unset {
+        command.env_remove(key);
+    }
+    flush()?;
+    crate::exec_replace::replace(&mut command, opts.cwd.as_deref()).map_err(|failure| {
+        let mut message = format!("exec_argv: {}", exec_io_message(&failure.error));
+        for (phase, error) in failure.rollback {
+            message.push_str(&format!(
+                "; {phase} rollback failed: {}",
+                exec_io_message(&error)
+            ));
+        }
+        MixError::structured("EXEC_FAILED", message)
+    })?;
+    unreachable!("successful exec never returns")
+}
+
+pub(crate) fn exec_io_message(error: &std::io::Error) -> String {
+    let errno = error.raw_os_error();
+    let name = match errno {
+        Some(libc::ENOENT) => "ENOENT",
+        Some(libc::EACCES) => "EACCES",
+        Some(libc::ENOEXEC) => "ENOEXEC",
+        Some(libc::ENOTDIR) => "ENOTDIR",
+        Some(libc::E2BIG) => "E2BIG",
+        Some(libc::ETXTBSY) => "ETXTBSY",
+        Some(libc::ELOOP) => "ELOOP",
+        Some(libc::ENAMETOOLONG) => "ENAMETOOLONG",
+        Some(libc::ENOMEM) => "ENOMEM",
+        Some(libc::EMFILE) => "EMFILE",
+        Some(libc::ENFILE) => "ENFILE",
+        Some(libc::EPERM) => "EPERM",
+        Some(libc::EPIPE) => "EPIPE",
+        Some(libc::EBADF) => "EBADF",
+        Some(libc::EIO) => "EIO",
+        Some(libc::EINVAL) => "EINVAL",
+        #[cfg(target_os = "linux")]
+        Some(libc::ELIBBAD) => "ELIBBAD",
+        Some(libc::EAGAIN) => "EAGAIN",
+        Some(libc::EFAULT) => "EFAULT",
+        Some(libc::EISDIR) => "EISDIR",
+        _ => "errno",
+    };
+    match errno {
+        Some(number) => format!("{name} ({number}): {error}"),
+        None => error.to_string(),
+    }
 }
 
 fn parse_run_argv_opts(caller: &str, v: Option<&Value>) -> MixResult<RunArgvOpts> {
@@ -21894,8 +22001,19 @@ fn finalise_http_response(
             );
             map.insert("error_code".into(), Value::String("HTTP_BODY_LIMIT".into()));
         }
-        Ok(_) => http_body_into_map(status, buf, map),
+        Ok(_) => {
+            if map.contains_key("bytes_received") {
+                map.insert("bytes_received".into(), Value::Number(buf.len() as f64));
+            }
+            http_body_into_map(status, buf, map);
+        }
         Err(e) => {
+            if map.contains_key("bytes_received") {
+                map.insert("bytes_received".into(), Value::Number(buf.len() as f64));
+            }
+            // Only the explicit traversal's outcome normaliser names a
+            // failed hop; this finaliser also serves the default path.
+            http_os_errno_into_map(map, &e);
             map.insert("status".into(), Value::Number(0.0));
             // A timeout while draining the body is a timeout, not a
             // generic body error (codex convergence review).
@@ -21920,6 +22038,7 @@ fn finalise_http_response(
 /// silently going through `to_mix_string`, which would send the
 /// `<bytes:N>` placeholder instead of the buffer.
 #[cfg(feature = "http")]
+#[derive(Clone, Copy)]
 enum HttpBody<'a> {
     Text(&'a str),
     Bytes(&'a [u8]),
@@ -22080,9 +22199,7 @@ fn http_dispatch(
     url: &str,
     body: Option<HttpBody<'_>>,
     headers: &[(String, String)],
-    timeout_s: u64,
-    insecure: bool,
-    ca_agent: Option<&std::sync::Arc<ureq::rustls::ClientConfig>>,
+    opts: &HttpOpts,
 ) -> Value {
     if !is_http_token(method) {
         let mut map = indexmap::IndexMap::new();
@@ -22097,15 +22214,21 @@ fn http_dispatch(
         // Keep the v2 shape consistent even on this pre-flight reject.
         map.insert("error_code".into(), Value::String("HTTP_PROTOCOL".into()));
         map.insert("duration_ms".into(), Value::Number(0.0));
+        if opts.max_redirects.is_some() {
+            http_explicit_outcome(&mut map, url);
+        }
         return Value::map(map);
     }
-    let mut req = http_agent_builder(insecure, ca_agent)
+    if let Some(limit) = opts.max_redirects {
+        return http_dispatch_explicit(method, url, body, headers, opts, limit);
+    }
+    let mut req = http_agent_builder(opts.insecure, opts.ca_agent.as_ref())
         .build()
         .request(method, url);
-    if timeout_s > 0 {
+    if opts.timeout_s > 0 {
         // Total-request deadline (connect + transfer), like ssh_run's
         // wall-clock bound.
-        req = req.timeout(std::time::Duration::from_secs(timeout_s));
+        req = req.timeout(std::time::Duration::from_secs(opts.timeout_s));
     }
     for (k, v) in headers {
         req = req.set(k, v);
@@ -22131,6 +22254,7 @@ fn http_dispatch(
             finalise_http_response(method, code, resp, &mut map);
         }
         Err(e) => {
+            http_os_errno_into_map(&mut map, &e);
             // Transport failure (connect refused, TLS, timeout, DNS).
             map.insert("status".into(), Value::Number(0.0));
             map.insert("error".into(), Value::String(e.to_string()));
@@ -22140,6 +22264,9 @@ fn http_dispatch(
             );
         }
     }
+    // ureq labels redirect failures with the original URL. Do not expose
+    // that as the failed hop, including body-read failures on this path.
+    map.shift_remove("failed_url");
     // v2 additive fields present on every path (0.30.0).
     map.entry("duration_ms".into())
         .or_insert_with(|| Value::Number(started.elapsed().as_millis() as f64));
@@ -22170,6 +22297,180 @@ fn http_response_meta_into_map(resp: &ureq::Response, map: &mut indexmap::IndexM
         headers.insert(lname, Value::list(values));
     }
     map.insert("headers".into(), Value::map(headers));
+}
+
+#[cfg(feature = "http")]
+fn http_os_errno_into_map(
+    map: &mut indexmap::IndexMap<String, Value>,
+    error: &(dyn std::error::Error + 'static),
+) {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if let Some(errno) = io.raw_os_error() {
+                map.insert("os_errno".into(), Value::Number(errno as f64));
+                return;
+            }
+            if let Some(inner) = io.get_ref() {
+                current = Some(inner);
+                continue;
+            }
+        }
+        current = error.source();
+    }
+}
+
+#[cfg(feature = "http")]
+fn http_ureq_failure_details(
+    map: &mut indexmap::IndexMap<String, Value>,
+    error: &ureq::Error,
+    requested: &str,
+) {
+    // This helper is used only by explicit traversal: the caller owns the
+    // current hop, rather than trusting ureq's original-request error URL.
+    map.insert("failed_url".into(), Value::String(requested.into()));
+    http_os_errno_into_map(map, error);
+}
+
+#[cfg(feature = "http")]
+fn http_redirect_limit(map: &mut indexmap::IndexMap<String, Value>, location: &str) {
+    map.insert("status".into(), Value::Number(0.0));
+    map.insert(
+        "error_code".into(),
+        Value::String("HTTP_TOO_MANY_REDIRECTS".into()),
+    );
+    map.insert(
+        "error".into(),
+        Value::String("HTTP redirect limit exceeded".into()),
+    );
+    map.insert(
+        "error_details".into(),
+        Value::map(indexmap::IndexMap::from([(
+            "location".into(),
+            Value::String(location.into()),
+        )])),
+    );
+}
+
+/// Explicit failures name the current attempted hop; successful responses
+/// (including un-followed 3xx) must never carry a failed_url.
+#[cfg(feature = "http")]
+fn http_explicit_outcome(map: &mut indexmap::IndexMap<String, Value>, current: &str) {
+    if matches!(map.get("status"), Some(Value::Number(n)) if *n == 0.0) {
+        map.insert("failed_url".into(), Value::String(current.into()));
+        map.insert("final_url".into(), Value::String(current.into()));
+        // No interim response headers masquerade as a failed exchange.
+        map.insert("headers".into(), Value::map(indexmap::IndexMap::new()));
+        map.entry("bytes_received".into())
+            .or_insert(Value::Number(0.0));
+    } else {
+        map.shift_remove("failed_url");
+    }
+}
+
+/// Only explicit limits enter this path. In particular, omitted limits retain
+/// ureq's original response-counted budget and original error text.
+#[cfg(feature = "http")]
+fn http_dispatch_explicit(
+    method: &str,
+    url: &str,
+    mut body: Option<HttpBody<'_>>,
+    headers: &[(String, String)],
+    opts: &HttpOpts,
+    limit: u64,
+) -> Value {
+    let started = std::time::Instant::now();
+    let agent = http_agent_builder(opts.insecure, opts.ca_agent.as_ref())
+        .redirects(0)
+        .build();
+    let mut method = method.to_string();
+    let mut current = url.to_string();
+    let mut headers = headers.to_vec();
+    let mut followed = 0;
+    let mut map = indexmap::IndexMap::new();
+    map.insert("bytes_received".into(), Value::Number(0.0));
+    loop {
+        let mut request = agent.request(&method, &current);
+        if opts.timeout_s > 0 {
+            let remaining = std::time::Duration::from_secs(opts.timeout_s)
+                .checked_sub(started.elapsed())
+                .filter(|d| !d.is_zero());
+            let Some(remaining) = remaining else {
+                map.insert("status".into(), Value::Number(0.0));
+                map.insert("error_code".into(), Value::String("HTTP_TIMEOUT".into()));
+                map.insert(
+                    "error".into(),
+                    Value::String("HTTP whole-call timeout expired".into()),
+                );
+                break;
+            };
+            request = request.timeout(remaining);
+        }
+        for (key, value) in &headers {
+            request = request.set(key, value);
+        }
+        let response = match body {
+            Some(HttpBody::Text(text)) => request.send_string(text),
+            Some(HttpBody::Bytes(bytes)) => request.send_bytes(bytes),
+            None => request.call(),
+        };
+        let response = match response {
+            Ok(response) | Err(ureq::Error::Status(_, response)) => response,
+            Err(error) => {
+                http_ureq_failure_details(&mut map, &error, &current);
+                map.insert("status".into(), Value::Number(0.0));
+                map.insert(
+                    "error_code".into(),
+                    Value::String(http_transport_error_code(&error).into()),
+                );
+                map.insert("error".into(), Value::String(error.to_string()));
+                break;
+            }
+        };
+        let status = response.status();
+        http_response_meta_into_map(&response, &mut map);
+        // Preserve the caller's spelling of the first URL for no-follow.
+        map.insert("final_url".into(), Value::String(current.clone()));
+        if limit == 0 {
+            finalise_http_response(&method, status, response, &mut map);
+            break;
+        }
+        let location = response.header("location");
+        match http_async::redirect_hop(status, location, &current, &mut method, &mut headers) {
+            Ok(Some((next, discard))) => {
+                if followed == limit {
+                    http_redirect_limit(&mut map, location.unwrap_or_default());
+                    break;
+                }
+                if discard {
+                    body = None;
+                }
+                current = next;
+                followed += 1;
+            }
+            Ok(None) => {
+                finalise_http_response(&method, status, response, &mut map);
+                break;
+            }
+            Err(error) => {
+                map.insert("status".into(), Value::Number(0.0));
+                map.insert("error_code".into(), Value::String("HTTP_PROTOCOL".into()));
+                map.insert("error".into(), Value::String(error));
+                break;
+            }
+        }
+    }
+    map.insert(
+        "duration_ms".into(),
+        Value::Number(started.elapsed().as_millis() as f64),
+    );
+    map.entry("error_code".into()).or_insert(Value::Nil);
+    map.entry("error".into()).or_insert(Value::Nil);
+    http_explicit_outcome(&mut map, &current);
+    if matches!(map.get("status"), Some(Value::Number(n)) if *n != 0.0) {
+        map.shift_remove("bytes_received");
+    }
+    Value::map(map)
 }
 
 /// Classify a ureq transport error into a stable HTTP_* code (D8) from
@@ -22271,7 +22572,14 @@ fn source_has_io_kind(e: &(dyn std::error::Error + 'static), kinds: &[std::io::E
 /// literal `timeout` HTTP header, pass the opts slot explicitly:
 /// `http_get(url, {timeout: "60s"}, {})`.
 #[cfg(feature = "http")]
-const HTTP_OPT_KEYS: [&str; 5] = ["timeout", "idle_timeout", "ssl_verify", "ca_file", "ca_pem"];
+const HTTP_OPT_KEYS: [&str; 6] = [
+    "timeout",
+    "idle_timeout",
+    "ssl_verify",
+    "ca_file",
+    "ca_pem",
+    "max_redirects",
+];
 
 /// True when a lone trailing map is the OPTS map (not headers): non-empty and
 /// every key is a recognised http opt. Lets `http_get(url, {ssl_verify: false})`
@@ -22288,6 +22596,7 @@ fn http_map_is_opts(m: &indexmap::IndexMap<String, Value>) -> bool {
 #[cfg(feature = "http")]
 #[derive(Debug)]
 struct HttpOpts {
+    max_redirects: Option<u64>,
     timeout_s: u64,
     idle: Option<std::time::Duration>,
     insecure: bool,
@@ -22302,6 +22611,7 @@ struct HttpOpts {
 #[cfg(feature = "http")]
 fn parse_http_opts(name: &str, v: Option<&Value>) -> MixResult<HttpOpts> {
     let defaults = HttpOpts {
+        max_redirects: None,
         timeout_s: HTTP_DEFAULT_TIMEOUT_S,
         idle: None,
         insecure: false,
@@ -22441,6 +22751,19 @@ fn parse_http_opts(name: &str, v: Option<&Value>) -> MixResult<HttpOpts> {
         None => None,
     };
     Ok(HttpOpts {
+        max_redirects: map
+            .get("max_redirects")
+            .map(|v| {
+                let limit = parse_nonneg_int_opt(name, "max_redirects", v)?;
+                if limit > 100 {
+                    return Err(MixError::structured(
+                        "OPTION_INVALID",
+                        "max_redirects must be an integer in 0..=100",
+                    ));
+                }
+                Ok(limit)
+            })
+            .transpose()?,
         timeout_s,
         idle,
         insecure,
@@ -22476,15 +22799,7 @@ fn builtin_http_get(args: Vec<Value>) -> MixResult<Option<Value>> {
     expect_args_between("http_get", &args, 1, 3)?;
     let url = args[0].to_mix_string();
     let (headers, opts) = http_headers_and_timeout("http_get", args.get(1), args.get(2))?;
-    Ok(Some(http_dispatch(
-        "GET",
-        &url,
-        None,
-        &headers,
-        opts.timeout_s,
-        opts.insecure,
-        opts.ca_agent.as_ref(),
-    )))
+    Ok(Some(http_dispatch("GET", &url, None, &headers, &opts)))
 }
 
 #[cfg(feature = "http")]
@@ -22498,15 +22813,7 @@ fn builtin_http_post(args: Vec<Value>) -> MixResult<Option<Value>> {
         _ => None,
     };
     let (headers, opts) = http_headers_and_timeout("http_post", args.get(2), args.get(3))?;
-    Ok(Some(http_dispatch(
-        "POST",
-        &url,
-        body,
-        &headers,
-        opts.timeout_s,
-        opts.insecure,
-        opts.ca_agent.as_ref(),
-    )))
+    Ok(Some(http_dispatch("POST", &url, body, &headers, &opts)))
 }
 
 /// `http_post_multipart(url, fields, files, [headers], [opts])` — a POST
@@ -22644,9 +22951,7 @@ fn builtin_http_post_multipart(args: Vec<Value>) -> MixResult<Option<Value>> {
         &url,
         Some(HttpBody::Bytes(&body)),
         &headers,
-        opts.timeout_s,
-        opts.insecure,
-        opts.ca_agent.as_ref(),
+        &opts,
     )))
 }
 
@@ -22673,15 +22978,7 @@ fn builtin_http_request(args: Vec<Value>) -> MixResult<Option<Value>> {
         && http_map_is_opts(m)
     {
         let opts = parse_http_opts("http_request", args.get(2))?;
-        return Ok(Some(http_dispatch(
-            &method,
-            &url,
-            None,
-            &[],
-            opts.timeout_s,
-            opts.insecure,
-            opts.ca_agent.as_ref(),
-        )));
+        return Ok(Some(http_dispatch(&method, &url, None, &[], &opts)));
     }
     let (text, bytes) = match args.get(2) {
         None | Some(Value::Nil) => (None, None),
@@ -22693,15 +22990,7 @@ fn builtin_http_request(args: Vec<Value>) -> MixResult<Option<Value>> {
         _ => None,
     };
     let (headers, opts) = http_headers_and_timeout("http_request", args.get(3), args.get(4))?;
-    Ok(Some(http_dispatch(
-        &method,
-        &url,
-        body,
-        &headers,
-        opts.timeout_s,
-        opts.insecure,
-        opts.ca_agent.as_ref(),
-    )))
+    Ok(Some(http_dispatch(&method, &url, body, &headers, &opts)))
 }
 
 // --- DNS builtins (stdlib) ---
@@ -25862,6 +26151,51 @@ pub(crate) mod socket_sources {
         Ok((listener, deadline_after(timeout_seconds)))
     }
 
+    #[cfg(unix)]
+    mod socket_readiness {
+        use std::io;
+        use std::os::fd::OwnedFd;
+        use tokio::io::Interest;
+        use tokio::io::unix::AsyncFd;
+
+        // The field is private to this module; neither it nor a guard escapes.
+        pub(super) struct SocketReadiness(AsyncFd<OwnedFd>);
+
+        impl SocketReadiness {
+            pub(super) async fn readable(&self) -> io::Result<()> {
+                let mut guard = self.0.readable().await?;
+                guard.clear_ready();
+                Ok(())
+            }
+
+            pub(super) async fn writable(&self) -> io::Result<()> {
+                let mut guard = self.0.writable().await?;
+                guard.clear_ready();
+                Ok(())
+            }
+        }
+
+        pub(super) fn register_socket_readiness(
+            owned: OwnedFd,
+            interest: Interest,
+        ) -> io::Result<SocketReadiness> {
+            // SAFETY: OwnedFd solely owns a valid, open fd and is moved into AsyncFd.
+            // It always returns that same fd, referring to the same file description.
+            // The field is private to this module, whose only methods await and
+            // clear readiness internally, returning (). No fd, AsyncFd or guard
+            // escapes, so callers cannot close or replace the fd while registered.
+            // AsyncFd deregisters before dropping OwnedFd; forgetting the wrapper
+            // keeps the fd open. On failure io::Error::from drops the retained
+            // OwnedFd exactly once.
+            unsafe { AsyncFd::register_with_interest(owned, interest) }
+                .map(SocketReadiness)
+                .map_err(io::Error::from)
+        }
+    }
+
+    #[cfg(unix)]
+    use socket_readiness::{SocketReadiness, register_socket_readiness};
+
     /// Class C numeric accept: non-blocking accepts with readiness awaited
     /// on an AsyncFd dup of the listener under the call's deadline, so the
     /// read permit is released while no connection is pending. Several
@@ -25884,12 +26218,11 @@ pub(crate) mod socket_sources {
         interruptible: bool,
     ) -> MixResult<Value> {
         use tokio::io::Interest;
-        use tokio::io::unix::AsyncFd;
         let dup = listener
             .sock
             .try_clone()
             .map_err(|e| refusal("SOCKET_PULL", e.to_string()))?;
-        let ready = AsyncFd::with_interest(dup, Interest::READABLE)
+        let ready = register_socket_readiness(std::os::fd::OwnedFd::from(dup), Interest::READABLE)
             .map_err(|e| refusal("SOCKET_PULL", e.to_string()))?;
         let mut entered = false;
         loop {
@@ -25929,8 +26262,8 @@ pub(crate) mod socket_sources {
     /// and Class S evaluation) also rechecks the interrupt flag every
     /// ACCEPT_SLICE, so an embedder without a Ctrl-C select still stops.
     #[cfg(unix)]
-    async fn wait_ready<T: std::os::fd::AsRawFd>(
-        ready: &tokio::io::unix::AsyncFd<T>,
+    async fn wait_ready(
+        ready: &SocketReadiness,
         deadline: Option<std::time::Instant>,
         interruptible: bool,
     ) -> Wait {
@@ -25961,10 +26294,7 @@ pub(crate) mod socket_sources {
                 },
             };
             match outcome {
-                Ok(Some(mut r)) => {
-                    r.clear_ready();
-                    return Wait::Ready;
-                }
+                Ok(Some(())) => return Wait::Ready,
                 // The slice or the deadline ran out: the loop top decides.
                 Ok(None) => continue,
                 Err(e) => return Wait::Failed(e),
@@ -26437,13 +26767,13 @@ pub(crate) mod socket_sources {
         interruptible: bool,
     ) -> MixResult<Value> {
         use tokio::io::Interest;
-        use tokio::io::unix::AsyncFd;
         let payload = payload.as_slice();
         let dup = guard
             .tcp()
             .try_clone()
             .map_err(|e| refusal("SOCKET_PULL", e.to_string()))?;
-        let ready = AsyncFd::with_interest(dup, Interest::WRITABLE)
+        // SockRef::try_clone already returns an OwnedFd.
+        let ready = register_socket_readiness(dup, Interest::WRITABLE)
             .map_err(|e| refusal("SOCKET_PULL", e.to_string()))?;
         let deadline = deadline_after(timeout_seconds);
         let mut off = 0usize;
@@ -26539,8 +26869,8 @@ pub(crate) mod socket_sources {
     /// wait_ready for writability: the same deadline, slice and interrupt
     /// rules.
     #[cfg(unix)]
-    async fn wait_writable<T: std::os::fd::AsRawFd>(
-        ready: &tokio::io::unix::AsyncFd<T>,
+    async fn wait_writable(
+        ready: &SocketReadiness,
         deadline: Option<std::time::Instant>,
         interruptible: bool,
     ) -> Wait {
@@ -26571,10 +26901,7 @@ pub(crate) mod socket_sources {
                 },
             };
             match outcome {
-                Ok(Some(mut r)) => {
-                    r.clear_ready();
-                    return Wait::Ready;
-                }
+                Ok(Some(())) => return Wait::Ready,
                 Ok(None) => continue,
                 Err(e) => return Wait::Failed(e),
             }
@@ -26616,12 +26943,12 @@ pub(crate) mod socket_sources {
         interruptible: bool,
     ) -> MixResult<Value> {
         use tokio::io::Interest;
-        use tokio::io::unix::AsyncFd;
         let dup = guard
             .tcp()
             .try_clone()
             .map_err(|e| refusal("SOCKET_PULL", e.to_string()))?;
-        let ready = AsyncFd::with_interest(dup, Interest::READABLE)
+        // SockRef::try_clone already returns an OwnedFd.
+        let ready = register_socket_readiness(dup, Interest::READABLE)
             .map_err(|e| refusal("SOCKET_PULL", e.to_string()))?;
         // checked_add: a huge timeout waits forever instead of panicking.
         let deadline = deadline_after(timeout_seconds);
@@ -27908,6 +28235,34 @@ pub(crate) mod socket_sources {
         use crate::error::MixError;
         use crate::native_events::{NativeEvents, Queue, SocketNext};
         use std::io::{Read, Write};
+
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn readiness_registration_failure_closes_fd() {
+            use std::os::fd::{AsRawFd, OwnedFd};
+            let path = std::env::temp_dir().join(format!(
+                "mix-readiness-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let file = std::fs::File::create_new(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let fd_path = format!("/proc/self/fd/{}", file.as_raw_fd());
+            let target = std::fs::read_link(&fd_path).unwrap();
+            let result =
+                register_socket_readiness(OwnedFd::from(file), tokio::io::Interest::READABLE);
+            let err = match result {
+                Ok(_) => panic!("epoll must refuse a regular file"),
+                Err(err) => err,
+            };
+            assert_eq!(err.raw_os_error(), Some(libc::EPERM));
+            // Other tests may reuse the fd number, but cannot reopen this
+            // unlinked file. A retained descriptor would still name target.
+            assert_ne!(std::fs::read_link(&fd_path).ok(), Some(target));
+        }
 
         /// Plain-ws client for fixtures: ws_connect's shape minus the
         /// builtin option surface. Loopback (127.0.0.1) only.
@@ -37755,51 +38110,90 @@ mod bytes_tests {
 
     // --- udp_send / udp_recv (v0.71.0) ---
 
+    // udp_recv exposes only text, so its production bind-error template is
+    // load-bearing here. udp_retry_predicate_matches_held_socket pins it.
+    fn udp_bind_is_retryable(error: &MixError, port: u16) -> bool {
+        let addr_in_use = std::io::Error::from_raw_os_error(libc::EADDRINUSE);
+        matches!(error, MixError::RuntimeError { msg, .. }
+            if msg == &format!("udp_recv: bind '127.0.0.1:{port}': {addr_in_use}"))
+    }
+
+    fn fresh_udp_test_port() -> u16 {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.local_addr().unwrap().port()
+    }
+
+    fn with_udp_test_port<T>(mut receive: impl FnMut(u16) -> MixResult<T>) -> T {
+        // udp_recv refuses port 0 and cannot take an existing socket. Retry
+        // only a lost probe-to-bind race, never a receive or assertion failure.
+        for _attempt in 1..5 {
+            let port = fresh_udp_test_port();
+            match receive(port) {
+                Ok(value) => return value,
+                Err(error) if udp_bind_is_retryable(&error, port) => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+        receive(fresh_udp_test_port())
+            .unwrap_or_else(|error| panic!("UDP receive failed after 5 attempts: {error}"))
+    }
+
+    #[test]
+    fn udp_retry_predicate_matches_held_socket() {
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let mut opts = indexmap::IndexMap::new();
+        opts.insert("timeout".to_string(), Value::Number(0.1));
+        opts.insert("host".to_string(), Value::String("127.0.0.1".into()));
+        let error =
+            builtin_udp_recv(vec![Value::Number(port as f64), Value::map(opts)]).unwrap_err();
+        assert!(udp_bind_is_retryable(&error, port), "{error}");
+        drop(socket);
+    }
+
     #[test]
     fn udp_loopback_and_timeout() {
-        // Find a free port, release it, and race to rebind — acceptable in
-        // a test; the datagram goes over loopback only.
-        let port = {
-            let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-            s.local_addr().unwrap().port()
-        };
-        // Value is Rc-based (not Send), so the sender thread builds its own
-        // argument Values from Copy/'static inputs. It RETRIES for the whole
-        // window: under a parallel workspace test run the receiver may bind
-        // arbitrarily late, and a datagram sent before the bind is silently
-        // dropped — one timed send is a flake, a resend loop is not. The
-        // receiver reads exactly one datagram; extras evaporate with the
-        // socket.
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop_tx = stop.clone();
-        let sender = std::thread::spawn(move || {
-            let mut first: Option<usize> = None;
-            for _ in 0..100 {
-                if stop_tx.load(std::sync::atomic::Ordering::Relaxed) {
-                    break;
+        let got = with_udp_test_port(|port| {
+            // Value is Rc-based (not Send), so the sender thread builds its own
+            // argument Values from Copy/'static inputs. It RETRIES for the whole
+            // window: under a parallel workspace test run the receiver may bind
+            // arbitrarily late, and a datagram sent before the bind is silently
+            // dropped — one timed send is a flake, a resend loop is not. The
+            // receiver reads exactly one datagram; extras evaporate with the
+            // socket.
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_tx = stop.clone();
+            let sender = std::thread::spawn(move || {
+                let mut first: Option<usize> = None;
+                for _ in 0..100 {
+                    if stop_tx.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let sent = builtin_udp_send(vec![
+                        Value::String("127.0.0.1".into()),
+                        Value::Number(port as f64),
+                        Value::String("ping-π".into()),
+                    ]);
+                    match sent {
+                        Ok(Some(Value::Number(n))) => first.get_or_insert(n as usize),
+                        other => return Err(format!("{other:?}")),
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                let sent = builtin_udp_send(vec![
-                    Value::String("127.0.0.1".into()),
-                    Value::Number(port as f64),
-                    Value::String("ping-π".into()),
-                ]);
-                match sent {
-                    Ok(Some(Value::Number(n))) => first.get_or_insert(n as usize),
-                    other => return Err(format!("{other:?}")),
-                };
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                first.ok_or_else(|| "sender never ran".to_string())
+            });
+            let mut opts = indexmap::IndexMap::new();
+            opts.insert("timeout".to_string(), Value::Number(5.0));
+            opts.insert("host".to_string(), Value::String("127.0.0.1".into()));
+            let got = builtin_udp_recv(vec![Value::Number(port as f64), Value::map(opts)]);
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let sent = sender.join().unwrap();
+            if got.is_ok() {
+                assert_eq!(sent.unwrap(), "ping-π".len());
             }
-            first.ok_or_else(|| "sender never ran".to_string())
-        });
-        let mut opts = indexmap::IndexMap::new();
-        opts.insert("timeout".to_string(), Value::Number(5.0));
-        opts.insert("host".to_string(), Value::String("127.0.0.1".into()));
-        let got = builtin_udp_recv(vec![Value::Number(port as f64), Value::map(opts)])
-            .unwrap()
-            .unwrap();
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let sent = sender.join().unwrap().unwrap();
-        assert_eq!(sent, "ping-π".len());
+            got
+        })
+        .unwrap();
         let Value::Map(m) = &got else {
             panic!("{got:?}")
         };
@@ -37811,15 +38205,13 @@ mod bytes_tests {
         }
 
         // Timeout returns nil, not an error.
-        let port2 = {
-            let s = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-            s.local_addr().unwrap().port()
-        };
-        let mut opts = indexmap::IndexMap::new();
-        opts.insert("timeout".to_string(), Value::Number(0.1));
-        opts.insert("host".to_string(), Value::String("127.0.0.1".into()));
         assert_eq!(
-            builtin_udp_recv(vec![Value::Number(port2 as f64), Value::map(opts)]).unwrap(),
+            with_udp_test_port(|port| {
+                let mut opts = indexmap::IndexMap::new();
+                opts.insert("timeout".to_string(), Value::Number(0.1));
+                opts.insert("host".to_string(), Value::String("127.0.0.1".into()));
+                builtin_udp_recv(vec![Value::Number(port as f64), Value::map(opts)])
+            }),
             Some(Value::Nil)
         );
     }

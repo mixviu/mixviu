@@ -1,0 +1,141 @@
+-- host: viu
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$look=require("look.mix")
+$pages=require("pages.mix")
+$catalog=viu_settings("describe").keys
+$actions=require("actions.mix")
+$surface=$actions.described_surface({catalog:$catalog},{commands:[{name:"prefs.appearance.set",args:{mode:{settings_key:"appearance.mode"}}}]})
+if not deep_eq($surface.commands[0].args.mode.registry.variants,$look.definition($catalog,"mode").variants) then raise("DESCRIPTOR","Command metadata must describe registry options") end
+-- Reusing a prior reply must not retain metadata after the catalogue disappears.
+$template={commands:[{name:"prefs.appearance.set",args:{caption_side:{settings_key:"window.caption_side",description:"Caption side"}}}]}
+$before=json_encode($template)
+$available=$actions.described_surface({catalog:$catalog},$template)
+if len($available.commands[0].args.caption_side.known_values)==0 then raise("DESCRIPTOR","Known-value fixture must be populated") end
+$unavailable=$actions.described_surface({catalog:[]},$available)
+$arg=$unavailable.commands[0].args.caption_side
+if $arg.registry!=nil or any(["known_values","type","unknown"],fn($k)=contains(keys($arg),$k)) or json_encode($template)!=$before then raise("STALE_CATALOGUE","Unavailable catalogue retained option metadata or mutated the template") end
+$n=require("navigation.mix");$core=require("core.mix")
+$state=$core.initial("example");$state.catalog=$catalog
+$registry=require("catalog.mix");$custom=require("custom.mix");$gallery=require("gallery.mix")
+-- Capture overrides win when present; missing captures retain the leaf default.
+$fixture={catalog:[{path:"example.<name>",default:false,default_by:{chosen:true},domain:{default:"domain"}}]}
+for $case in [{key:"example.missing",expected:false},{key:"example.chosen",expected:true}]
+  if not deep_eq($registry.definition($fixture,$case.key).default,$case.expected) then raise("CAPTURE_DEFAULT","Capture/leaf default must precede domain fallback") end
+end
+-- An explicit nil capture clears the leaf default and permits domain fallback.
+$fixture.catalog[0].default_by.chosen=nil
+if $registry.definition($fixture,"example.chosen").default!="domain" then raise("DOMAIN_DEFAULT","Nil default must use domain fallback") end
+$fixture={catalog:[{path:"example",domain:{default:false}}]}
+if $registry.definition($fixture,"example").default!=false then raise("DOMAIN_DEFAULT","Missing leaf default must use domain fallback") end
+$captured=$state;$captured.catalog_all=$catalog
+for $side in ["left","right"]
+  $p=$n.page($side.."_panel")
+  for $sec in $n.row_sections($p)
+    for $r in $sec.rows
+      if $r.key!=nil and $registry.definition($captured,$r.key).path!=$r.key then raise("SIDE_PANEL","Side row key does not resolve: "..$r.key) end
+    end
+  end
+  $row=filter(filter($p.sections,fn($s)=$s.id=="style")[0].rows,fn($r)=$r.id=="size")[0]
+  $key="shell.panels."..$side..".width_pct"
+  $meta=$registry.definition($captured,$key)
+  if $row.key!=$key or $row.control.control!="slider" or $row.control.min!=5 or $row.control.max!=50 or $row.control.step!=1 or $meta.min!=5 or $meta.max!=50 or $meta.default!=23 then raise("SIDE_PANEL","Side width must expose a 1% control from 5 to 50") end
+  if $pages.row_blocked($captured,$p,$row)!=nil and $pages.store_blocked($captured)==nil then raise("SIDE_PANEL","Side width control is blocked") end
+  $w=$captured;$w.role="authority";$w.stale=false;$w.incarnation="side-control";$w.revision="1"
+  $write=$core.admitted($w,$key,24)
+  if $write.changes[$key]!=24 then raise("SIDE_PANEL","Side control did not admit a settings write") end
+  for $bad in [4,50.5,51]
+    $refused=false
+    try $core.admitted($w,$key,$bad) catch $why $refused=true end
+    if not $refused then raise("SIDE_PANEL","Side control admitted an invalid percentage") end
+  end
+end
+$captured.catalog=filter($catalog,fn($k)=not contains($k.path,"<"))
+for $key in ["shell.panels.bottom.edge","shell.panels.bottom.enabled","shell.panels.bottom.thickness","shell.panels.top.thickness","appearance.mode"]
+  $expected=viu_settings("default",$key)
+  $meta=$registry.definition($captured,$key)
+  if not deep_eq($meta.default,$expected) or not deep_eq($n.choice_definition($captured,$key).default,$expected) then raise("CAPTURE_DEFAULT",$key..": captured describe default differs from registry") end
+  $test=$captured
+  if not deep_eq($pages.stored($test,$key),$expected) then raise("CAPTURE_DEFAULT",$key..": reset default differs from registry") end
+  $test.values[$key]=nil
+  if not deep_eq($pages.stored($test,$key),$expected) then raise("CAPTURE_DEFAULT",$key..": cleared value differs from registry") end
+  $test.values[$key]="stale stored override"
+  for $pending in ["queue_changes","inflight_changes"]
+    $staged=$test;$staged[$pending][$key]=nil
+    if not deep_eq($pages.stored($staged,$key),$expected) or not deep_eq($custom.value_of($staged,$key),$expected) or not deep_eq($gallery.value_of($staged,$key),$expected) then raise("CAPTURE_DEFAULT",$key..": staged nil differs from registry") end
+  end
+end
+-- Top enabled/edge are live scene aliases in stored(), but the registry lookup
+-- must still preserve their distinct legacy capture defaults for other users.
+for $key in ["shell.panels.top.edge","shell.panels.top.enabled"]
+  if not deep_eq($registry.definition($captured,$key).default,viu_settings("default",$key)) then raise("CAPTURE_DEFAULT",$key..": top capture default differs from registry") end
+end
+for $key in ["terminal.cursor.shape","terminal.focus.ring","email.mail.reply_position"]
+  $meta=$registry.definition($captured,$key)
+  $choices=$n.described_choices($captured,$key)
+  $expected=$meta.domain.enum ?? $meta.domain.names
+  if not deep_eq(map($choices,fn($c)=$c.value),$expected) then raise("DOMAIN_LABEL",$key..": domain choices missing") end
+  for $c in $choices
+    if $n.labels[$c.label_id]==nil or $c.label!=$n.labels[$c.label_id] then raise("DOMAIN_LABEL",$key..": described option needs a translated label") end
+  end
+  if not deep_eq($custom.row($captured,$key,"unused","choice",{}).choices,$choices) then raise("DOMAIN_LABEL",$key..": custom control lost described choices") end
+  if not deep_eq($pages.stored($captured,$key),viu_settings("default",$key)) then raise("DOMAIN_DEFAULT",$key..": domain default differs from registry") end
+end
+$modes=$pages.mode_choices($state,"appearance.mode")
+if not deep_eq(map($modes,fn($c)=$c.value),$look.definition($catalog,"mode").variants) then raise("PREVIEWS","Mode membership must stay with describe") end
+for $c in $modes
+  if $c.colour!=(if $c.value=="dark" then "#262626" elif $c.value=="light" then "#dddddd" else "#888888" end) then raise("PREVIEWS","Mode swatch presentation lost") end
+end
+$mode_rows=[]
+for $sec in $n.row_sections($n.page("appearance")) $mode_rows=concat($mode_rows,filter($sec.rows,fn($r)=$r.key=="appearance.mode")) end
+if len($mode_rows)!=1 or $mode_rows[0].control.control!="mode" then raise("PREVIEWS","Automatic mode must have exactly one control") end
+$accent=$n.choice_definition($state,"appearance.accent")
+if $accent.kind!="colour_or" or not deep_eq(map($pages.accent_choices($state,"appearance.accent"),fn($c)=$c.value),$accent.words) then raise("ACCENT","Accent membership must come from colour_or.words") end
+$bottom="shell.panels.bottom.edge"
+$state.catalog_all=$catalog
+$bottom_checked=false
+for $p in $n.pages
+  for $sec in $n.row_sections($p)
+    for $r in $sec.rows
+      if $r.key==$bottom then
+        $bottom_checked=true
+        $row=$pages.browser_row($state,$p,$r)
+        $left=filter($row.choices,fn($c)=$c.value=="left")[0] ?? {}
+        if $left.label_id!="settings-shell-panels-bottom-edge-left" or $left.label!=$n.text_for("settings-shell-panels-bottom-edge-left") then raise("PANEL_LABEL","Bottom panel must resolve its own label id from the captured registry schema") end
+      end
+    end
+  end
+end
+if not $bottom_checked then raise("PANEL_LABEL","Bottom panel row fixture missing") end
+if not any($n.search_view($state,"Lowest power use").hits,fn($h)=$h.page=="power" and $h.row=="profile") then raise("SEARCH","Registry option descriptions must be searchable") end
+if not any($n.search_view($state,"Left").hits,fn($h)=$h.page=="panel" and $h.row=="edge") then raise("SEARCH","Scene-owned panel labels must be searchable") end
+$offline=$core.initial("example");$refused=false
+try $actions.choose_theme($offline,{decorations:"csd"}) catch $message,$error $refused=$error.code=="NOT_READY" and contains($message,"catalogue is unavailable") end
+if not $refused then raise("OFFLINE","Missing catalogue must have an availability diagnostic") end
+if $actions.choose_theme($offline,{mode:"dark"}).ui.theme_mode!="dark" then raise("OFFLINE","Shared per-window mode contract must still work offline") end
+$current=$look.current_of({},$catalog)
+for $axis in keys($look.paths)
+  $meta=$look.definition($catalog,$axis)
+  $expected=$meta.default
+  if $axis=="density" and type($expected)=="string" then $expected=if $expected=="compact" then 0.85 elif $expected=="spacious" then 1.2 else 1 end end
+  if not deep_eq($current[$axis],$expected) then raise("DEFAULT",$axis.." differs from describe") end
+  $expected=$meta.variants ?? $meta.known_values ?? []
+  if $axis=="style" then $expected=concat(["own"],$expected) end
+  if not deep_eq($look.options($catalog,$axis),$expected) then raise("OPTIONS",$axis.." differs from describe") end
+end
+if not contains($look.options($catalog,"mode"),"auto") then raise("MODE","Automatic mode missing") end
+$panel=require("panel.mix")
+if not deep_eq(map($pages.described_choices({catalog:$catalog},"shell.panels.top.edge"),fn($c)=$c.value),$panel.definition("shell.panels.top.edge").variants) then raise("SCENE","Scene-owned Panel options must keep their owner schema") end
+-- Simulate a future registry entry without a translation or app change.
+for $i=0 to len($catalog)-1
+  if $catalog[$i].path=="appearance.mode" then $catalog[$i].variants=concat($catalog[$i].variants,["future-mode"]) end
+end
+$choices=$pages.described_choices({catalog:$catalog},"appearance.mode")
+if not any($choices,fn($c)=$c.value=="future-mode" and $c.label=="future-mode") then raise("LABEL","Unknown value must retain its raw name") end
+if not any($pages.mode_choices({catalog:$catalog},"appearance.mode"),fn($c)=$c.value=="future-mode" and $c.colour=="#888888") then raise("PREVIEWS","Future modes need a defined neutral swatch") end
+$future_accent={path:"appearance.accent",kind:"colour_or",words:["untranslated-accent"],label:"settings-appearance-accent"}
+if $pages.accent_choices({catalog:[$future_accent]},"appearance.accent")[0].label!="untranslated-accent" then raise("ACCENT","Future accent words need raw labels") end
+$l=$look.initial();$l.catalog=$catalog
+$l=$look.observe($l,{values:{},incarnation:"inc",revision:"1"})
+$l=$look.edit($l,{mode:"future-mode",style:"own"})
+if $l.edited.mode!="future-mode" or $l.edited.style!=nil then raise("CHOOSE","Registry value or scheme style lost") end
+print("prefs describe: defaults, options, auto, unknown label and choice pass")

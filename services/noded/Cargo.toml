@@ -31,6 +31,8 @@ bus = { workspace = true, features = ["native"] }
 config.workspace = true
 props = { workspace = true, features = ["bus"] }
 mesh.workspace = true
+hickory-resolver.workspace = true
+tokio-rustls.workspace = true
 zeroize.workspace = true
 mesh-trust.workspace = true
 buildinfo.workspace = true
@@ -39,6 +41,7 @@ axum.workspace = true
 arc-swap.workspace = true
 base64.workspace = true
 blake3.workspace = true
+constant_time_eq.workspace = true
 datetime.workspace = true
 clap.workspace = true
 ed25519-dalek.workspace = true
@@ -59,6 +62,8 @@ tracing-subscriber.workspace = true
 buildinfo.workspace = true
 
 [dev-dependencies]
+mix.workspace = true
+mix-shell = { path = "../../libraries/mix-shell", features = ["serve"] }
 log = "0.4"
 tracing-log = "0.2"
 test-broker = { path = "../../libraries/test-broker" }

@@ -156,28 +156,6 @@ async fn enqueue_entry(
     .await?
 }
 
-/// Native queue insert for callers that must atomically commit related mail.db
-/// state. The caller owns the transaction and reports success after commit.
-pub(crate) fn enqueue_on(
-    conn: &Connection,
-    from: &str,
-    to: &[String],
-    hash: BlobHash,
-) -> Result<i64> {
-    conn.execute(
-        "INSERT INTO smtp_queue (from_addr,to_addrs,blob_hash) VALUES(?1,?2,?3)",
-        params![from, serde_json::to_string(to)?, mds::blob::hex(&hash)],
-    )?;
-    let id = conn.last_insert_rowid();
-    for recipient in to {
-        conn.execute(
-            "INSERT OR IGNORE INTO smtp_delivery(queue_id,recipient) VALUES(?1,?2)",
-            params![id, recipient],
-        )?;
-    }
-    Ok(id)
-}
-
 /// Recipients still owed this message. Terminal results are never retried.
 pub async fn pending(conn: &Arc<Mutex<Connection>>, id: i64) -> Result<Vec<String>> {
     let conn = conn.clone();
@@ -386,7 +364,6 @@ pub(crate) async fn deliver_local(
     from: &str,
     to: &str,
 ) -> Result<()> {
-    use crate::mailstore::{MailStore, MailboxRole};
     use mds::{Mds, Tags};
     let account = crate::db::account::get_by_id(&db.conn, account_id)
         .await?
@@ -394,9 +371,8 @@ pub(crate) async fn deliver_local(
     let ms = store.clone();
     let data = tokio::task::spawn_blocking(move || ms.mds().get_blob(&blob_hash)).await??;
     let data = crate::sieve::delivery::stamp_spam(&data, "UNKNOWN", 0.0);
-    let inbox = store
-        .mailbox_by_role(account_id, MailboxRole::Inbox)?
-        .ok_or_else(|| anyhow::anyhow!("recipient {account_id} has no Inbox"))?;
+    let target =
+        super::inbound::local_filter_target(db, store, account_id, from, to, &data).await?;
     crate::sieve::delivery::deliver(
         db,
         store,
@@ -405,7 +381,7 @@ pub(crate) async fn deliver_local(
             from,
             to,
             data: &data,
-            default_mailbox: inbox,
+            default_mailbox: target,
             default_tags: Tags::new(),
             external_domains: &db.sieve_external_domains,
             sender_verified: true,

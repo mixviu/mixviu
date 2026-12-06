@@ -15,7 +15,15 @@ fn answer($completion)
   return {rc:$reply.rc,body:if type($reply.body)=="map" then $reply.body else {} end}
 end
 fn initial()
-  return {pending:nil,unsaved:false,sent:nil,fence_ready:false,reading:false,read_again:false,debounce_at:nil}
+  return {has_read:false,pending:nil,unsaved:false,sent:nil,fence_ready:false,reading:false,read_again:false,debounce_at:nil}
+end
+fn accept_read($out)
+  -- A zoom based on startup defaults must never replace the stored size.
+  if not $out.state.has_read then
+    $out.state.pending=nil;$out.state.unsaved=false;$out.state.debounce_at=nil
+    $out.state.has_read=true
+  end
+  return $out
 end
 fn request_read($out)
   if $out.state.reading or $out.state.sent!=nil then $out.state.read_again=true
@@ -61,12 +69,14 @@ fn event($state,$event,$now)
       if $state.read_again then $out=request_read($out) end
     else raise("FONT_EVENT","unknown write outcome") end
   elif $event.kind=="read-requested" then $out=request_read($out)
+  elif $event.kind=="profile-read" then
+    if $event.usable then $out=accept_read($out) end
   elif $event.kind=="read-answered" then
     if not $state.reading then return $out end
     $out.state.fence_ready=$event.usable and $event.following
     if $event.continued then $out.actions=[{kind:"read"}];return $out end
     $out.state.reading=false
-    if $event.usable then $out=advance($out)
+    if $event.usable then $out=advance(accept_read($out))
     else
       $out.state.debounce_at=nil;$out.state.unsaved=$state.unsaved or $state.pending!=nil
       if $state.read_again then $out=request_read($out) end

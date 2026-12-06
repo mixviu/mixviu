@@ -4,6 +4,169 @@
 use crate::view::SceneView;
 use serde_json::Value;
 use std::collections::VecDeque;
+
+fn focus_id(ctx: &egui::Context, name: &str) -> egui::Id {
+    viewport_focus_id(ctx.viewport_id(), name)
+}
+
+fn viewport_focus_id(viewport: egui::ViewportId, name: &str) -> egui::Id {
+    egui::Id::unique(("viu.key-focus", viewport, name))
+}
+
+fn app_key(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key {
+        key: egui::Key::Tab | egui::Key::Space | egui::Key::Enter,
+        modifiers, ..
+    } if !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd && !modifiers.alt)
+}
+
+/// Install after the drive plugin so both platform and driven input are
+/// partitioned before native focus traversal and widget activation.
+pub(crate) fn key_focus(ctx: &egui::Context, app: bool) {
+    key_focus_for_viewport(ctx, ctx.viewport_id(), app);
+}
+
+pub(crate) fn key_focus_for_viewport(ctx: &egui::Context, viewport: egui::ViewportId, app: bool) {
+    // egui deduplicates plugins by type for the lifetime of the context.
+    ctx.add_plugin(AppKeyFocus);
+    let id = viewport_focus_id(viewport, "app");
+    ctx.data_mut(|d| d.insert_temp(id, app));
+}
+
+#[derive(Clone, Copy, Default)]
+struct FocusOwner {
+    app: bool,
+    menu: bool,
+}
+
+fn focus_owner(ctx: &egui::Context) -> FocusOwner {
+    let id = focus_id(ctx, "owner");
+    ctx.data(|d| d.get_temp::<FocusOwner>(id))
+        .unwrap_or_default()
+}
+
+pub(crate) fn frame_app_focus(ctx: &egui::Context) -> bool {
+    focus_owner(ctx).app
+}
+
+fn filtered_key(event: &egui::Event) -> bool {
+    app_key(event) && matches!(event, egui::Event::Key { pressed: true, .. })
+}
+
+struct AppKeyFocus;
+impl egui::Plugin for AppKeyFocus {
+    fn debug_name(&self) -> &'static str {
+        "Scene key focus"
+    }
+    fn input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let app_id = viewport_focus_id(raw.viewport_id, "app");
+        let app = ctx.data(|d| d.get_temp::<bool>(app_id)).unwrap_or(false);
+        // Native window/menu input retains its existing ownership, including
+        // activation after Alt+Space. A parked header focus is not an open menu.
+        let menu = app
+            && (toolkit::titlebar::window_menu_open(ctx, raw.viewport_id)
+                || toolkit::menu::is_open(ctx)
+                || raw.events.iter().any(|e| {
+                    matches!(e, egui::Event::Key {
+                key: egui::Key::Space, modifiers, pressed: true, ..
+            } if *modifiers == egui::Modifiers::ALT)
+                }));
+        let id = viewport_focus_id(raw.viewport_id, "events");
+        let owner_id = viewport_focus_id(raw.viewport_id, "owner");
+        ctx.data_mut(|d| {
+            // Ownership belongs to this input batch, even if a scene or menu
+            // changes while drawing it. Never replay an undelivered old batch.
+            d.remove::<Vec<egui::Event>>(id);
+            d.insert_temp(owner_id, FocusOwner { app, menu });
+        });
+        if !app || menu {
+            return;
+        }
+        ctx.data_mut(|d| d.insert_temp(id, raw.events.clone()));
+        // Releases must reach egui: their press may have gone to a menu in an
+        // earlier batch. They cannot activate a widget or traverse focus.
+        raw.events.retain(|e| !filtered_key(e));
+    }
+}
+
+/// Recover reserved keys in their original order alongside unconsumed keys
+/// and text. Taking the snapshot prevents duplicate delivery on extra passes.
+pub(crate) fn focus_events(ctx: &egui::Context) -> Option<Vec<egui::Event>> {
+    let id = focus_id(ctx, "events");
+    let original = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(id))?;
+    Some(ctx.input(|i| {
+        let mut remaining = i.events.clone();
+        let mut events = Vec::new();
+        for event in original {
+            if filtered_key(&event) {
+                events.push(event);
+            } else if let Some(at) = remaining.iter().position(|e| *e == event) {
+                events.push(remaining.remove(at));
+            }
+        }
+        // Keep events introduced after the raw hook, including plugin text.
+        events.extend(remaining);
+        events
+    }))
+}
+
+/// Use the same batch ownership as the raw hook, including capture-mode
+/// delivery before widgets and menu dismissal during the current frame.
+/// On menu frames, capture exclusivity is lifted for all keys, not only the menu's.
+pub(crate) fn scene_events(
+    ctx: &egui::Context,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+) -> Vec<(&'static str, Value)> {
+    let owner = focus_owner(ctx);
+    let mut events = focus_events(ctx).unwrap_or_else(|| ctx.input(|i| i.events.clone()));
+    if owner.menu {
+        events.retain(|event| !app_key(event));
+    }
+    scene_owner_events(
+        &events,
+        ctx.input(|i| i.modifiers),
+        keyboard,
+        text,
+        typing,
+        owner.app && !owner.menu,
+    )
+}
+
+pub(crate) fn capture_scene_events(
+    ctx: &egui::Context,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+) -> Vec<(&'static str, Value)> {
+    let menu = focus_owner(ctx).menu;
+    let events = scene_events(ctx, keyboard, text, typing);
+    ctx.input_mut(|input| {
+        input.events.retain(|event| {
+            !(!menu && keyboard && matches!(event, egui::Event::Key { .. })
+                || text && matches!(event, egui::Event::Text(_)))
+        });
+    });
+    events
+}
+
+/// Only the reserved keys gain unconditional delivery from the declaration.
+/// Ordinary keys and text retain their existing model opt-ins.
+pub(crate) fn scene_owner_events(
+    events: &[egui::Event],
+    modifiers: egui::Modifiers,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+    app: bool,
+) -> Vec<(&'static str, Value)> {
+    if app {
+        owner_events_with_focus(events, modifiers, keyboard, text, typing, true)
+    } else {
+        owner_events(events, modifiers, keyboard, text, typing)
+    }
+}
 #[derive(Debug)]
 struct DroppedPath(std::path::PathBuf);
 impl egui::DroppedFile for DroppedPath {
@@ -320,10 +483,502 @@ pub fn key_name(key: egui::Key) -> &'static str {
     }
 }
 
+/// Opt-in owner events preserve native key/text order. Text has its own
+/// channel because not every printable character has an egui Key variant.
+pub(crate) fn owner_events(
+    events: &[egui::Event],
+    modifiers: egui::Modifiers,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+) -> Vec<(&'static str, Value)> {
+    owner_events_with_focus(events, modifiers, keyboard, text, typing, false)
+}
+
+fn owner_events_with_focus(
+    events: &[egui::Event],
+    mut modifiers: egui::Modifiers,
+    keyboard: bool,
+    text: bool,
+    typing: bool,
+    app: bool,
+) -> Vec<(&'static str, Value)> {
+    let mut out = Vec::new();
+    for event in events {
+        match event {
+            egui::Event::ModifiersChanged(value) => modifiers = *value,
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers: value,
+                ..
+            } => {
+                modifiers = *value;
+                if keyboard || app && app_key(event) {
+                    out.push(("viu.key", serde_json::json!({"key":key_name(*key),"ctrl":modifiers.ctrl||modifiers.command,"alt":modifiers.alt,"shift":modifiers.shift,"typing":typing})));
+                }
+            }
+            egui::Event::Text(value) if text => {
+                out.push(("viu.text", serde_json::json!({"text":value,"ctrl":modifiers.ctrl||modifiers.command,"alt":modifiers.alt,"shift":modifiers.shift,"typing":typing})));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Application-authored shortcuts use native key consumption before widgets.
+pub(crate) fn consume_chord(ctx: &egui::Context, chord: &str) -> bool {
+    toolkit::keymap::parse_chord(chord)
+        .is_some_and(|chord| ctx.input_mut(|i| i.consume_key(chord.modifiers, chord.logical_key)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn menu_frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        capture: bool,
+    ) -> Vec<(&'static str, Value)> {
+        let mut delivered = Vec::new();
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if capture {
+                    delivered.extend(capture_scene_events(ui.ctx(), true, true, false));
+                }
+                toolkit::titlebar::show_with(
+                    ui,
+                    "Focus",
+                    None,
+                    &toolkit::action::Registry::new(),
+                    &(),
+                    &toolkit::Strings::new(""),
+                    &mut [],
+                );
+                if !capture {
+                    delivered.extend(scene_events(ui.ctx(), true, true, false));
+                }
+            },
+        )
+        .drop_without_applying_deltas();
+        delivered
+    }
+
+    fn menu_context() -> egui::Context {
+        let ctx = egui::Context::default();
+        toolkit::install(
+            &ctx,
+            &toolkit::Theme::embedded()
+                .framed(design::Decorations::Client, design::CaptionSide::Right),
+        );
+        toolkit::drive::install(&ctx, "focus");
+        key_focus(&ctx, true);
+        menu_frame(&ctx, vec![], false);
+        ctx
+    }
+
+    #[test]
+    fn app_focus_menus_exclusively_own_real_and_driven_keys_including_capture() {
+        for capture in [false, true] {
+            for drive in [false, true] {
+                for window_menu in [false, true] {
+                    for (name, modifiers) in [
+                        ("Tab", egui::Modifiers::NONE),
+                        ("Tab", egui::Modifiers::SHIFT),
+                        ("Space", egui::Modifiers::NONE),
+                        ("Enter", egui::Modifiers::SHIFT),
+                    ] {
+                        let ctx = menu_context();
+                        if window_menu {
+                            assert!(
+                                menu_frame(
+                                    &ctx,
+                                    vec![key_event(egui::Key::Space, true, egui::Modifiers::ALT,)],
+                                    capture
+                                )
+                                .is_empty()
+                            );
+                            assert!(toolkit::titlebar::window_menu_open(&ctx, ctx.viewport_id()));
+                        } else {
+                            toolkit::menu::toggle(&ctx);
+                            assert!(toolkit::menu::is_open(&ctx));
+                        }
+                        if drive {
+                            assert!(toolkit::drive::request(&ctx, 1, "ui.key", &json!({
+                                "key": name, "modifiers": if modifiers.shift { vec!["shift"] } else { vec![] },
+                            })).is_none());
+                            for _ in 0..8 {
+                                assert!(menu_frame(&ctx, vec![], capture).is_empty());
+                                let _ = toolkit::drive::logic(&ctx);
+                            }
+                        } else {
+                            assert!(
+                                menu_frame(
+                                    &ctx,
+                                    vec![key_event(
+                                        toolkit::drive::key_name(name).unwrap(),
+                                        true,
+                                        modifiers,
+                                    )],
+                                    capture
+                                )
+                                .is_empty()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_menu_press_then_app_release_clears_key_down() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let ctx = menu_context();
+            menu_frame(
+                &ctx,
+                vec![key_event(egui::Key::Space, true, egui::Modifiers::ALT)],
+                false,
+            );
+            menu_frame(
+                &ctx,
+                vec![key_event(egui::Key::Space, false, egui::Modifiers::ALT)],
+                false,
+            );
+            menu_frame(
+                &ctx,
+                vec![key_event(egui::Key::ArrowDown, true, egui::Modifiers::NONE)],
+                false,
+            );
+            assert!(
+                menu_frame(
+                    &ctx,
+                    vec![key_event(key, true, egui::Modifiers::NONE)],
+                    false
+                )
+                .is_empty()
+            );
+            assert!(!toolkit::titlebar::window_menu_open(
+                &ctx,
+                ctx.viewport_id()
+            ));
+            assert!(ctx.input(|i| i.key_down(key)));
+            assert!(
+                menu_frame(
+                    &ctx,
+                    vec![key_event(key, false, egui::Modifiers::NONE)],
+                    false
+                )
+                .is_empty()
+            );
+            assert!(!ctx.input(|i| i.key_down(key)));
+        }
+    }
+
+    #[test]
+    fn focus_snapshot_belongs_to_its_batch_and_never_replays_after_early_return() {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, true);
+        let space = key_event(egui::Key::Space, true, egui::Modifiers::NONE);
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![space.clone()],
+                ..Default::default()
+            },
+            |ui| {
+                // A scene can change after the raw hook. Finish the batch using
+                // the owner that filtered it, rather than dropping its keys.
+                key_focus(ui.ctx(), false);
+                assert!(frame_app_focus(ui.ctx()));
+                let events = scene_events(ui.ctx(), false, false, false);
+                assert_eq!(events.len(), 1);
+                assert_eq!(events[0].1["key"], "Space");
+            },
+        )
+        .drop_without_applying_deltas();
+        key_focus(&ctx, true);
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![space.clone()],
+                ..Default::default()
+            },
+            |_| {
+                // Deliberately leave the snapshot unread, as on an error surface.
+            },
+        )
+        .drop_without_applying_deltas();
+        key_focus(&ctx, false);
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![space],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(!frame_app_focus(ui.ctx()));
+                assert!(focus_events(ui.ctx()).is_none());
+                assert!(ui.input(|i| i.key_pressed(egui::Key::Space)));
+                assert_eq!(scene_events(ui.ctx(), true, false, false).len(), 1);
+            },
+        )
+        .drop_without_applying_deltas();
+        // Reinstallation is idempotent, including after frames without a view.
+        key_focus(&ctx, true);
+        key_focus(&ctx, true);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(scene_events(ui.ctx(), true, true, false).is_empty());
+        })
+        .drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                events: vec![key_event(egui::Key::Tab, true, egui::Modifiers::NONE)],
+                ..Default::default()
+            },
+            |ui| {
+                assert!(!ui.input(|i| i.key_pressed(egui::Key::Tab)));
+                assert_eq!(scene_events(ui.ctx(), false, false, false).len(), 1);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn focus_merge_preserves_post_hook_text_and_native_ime_behaviour() {
+        struct TextPlugin;
+        impl egui::Plugin for TextPlugin {
+            fn debug_name(&self) -> &'static str {
+                "test text"
+            }
+            fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+                ui.input_mut(|i| i.events.push(egui::Event::Text("追加".into())));
+            }
+        }
+        let mut results = Vec::new();
+        for app in [false, true] {
+            let ctx = egui::Context::default();
+            key_focus(&ctx, app);
+            ctx.add_plugin(TextPlugin);
+            ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Ime(egui::ImeEvent::Commit("中文".into()))],
+                    ..Default::default()
+                },
+                |ui| {
+                    results.push(scene_events(ui.ctx(), false, true, false));
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        assert_eq!(results[0], results[1]);
+        assert_eq!(results[1].len(), 1);
+        assert_eq!(results[1][0].1["text"], "追加");
+    }
+
+    #[test]
+    fn app_focus_preserves_other_opt_ins_and_consumed_text_count() {
+        let ctx = egui::Context::default();
+        key_focus(&ctx, true);
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut child = egui::RawInput {
+            viewport_id: egui::ViewportId::from_hash_of("host-child"),
+            events: vec![key(egui::Key::Tab)],
+            ..Default::default()
+        };
+        egui::Plugin::input_hook(&mut AppKeyFocus, &ctx, &mut child);
+        assert_eq!(
+            child.events.len(),
+            1,
+            "root policy leaked into a host child"
+        );
+        let events = vec![
+            egui::Event::Text("a".into()),
+            egui::Event::Text("a".into()),
+            key(egui::Key::Tab),
+            key(egui::Key::Num7),
+        ];
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                ui.input_mut(|i| {
+                    i.events.remove(0);
+                });
+                let events = focus_events(ui.ctx()).unwrap();
+                let delivered =
+                    scene_owner_events(&events, egui::Modifiers::NONE, false, true, false, true);
+                assert_eq!(delivered.len(), 2);
+                assert_eq!(delivered[0].0, "viu.text");
+                assert_eq!(delivered[1].1["key"], "Tab");
+                assert!(
+                    scene_owner_events(&events, egui::Modifiers::NONE, false, false, false, false)
+                        .is_empty()
+                );
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn app_focus_real_and_drive_have_identical_order_without_host_activation() {
+        fn sequence(drive: bool) -> Vec<(&'static str, Value)> {
+            let ctx = egui::Context::default();
+            toolkit::drive::install(&ctx, "focus");
+            key_focus(&ctx, true);
+            let mut out = Vec::new();
+            let widget = egui::Id::unique("host-widget");
+            let mut pass = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        assert!(
+                            !ui.interact(
+                                egui::Rect::from_min_size(
+                                    egui::pos2(0., 80.),
+                                    egui::vec2(80., 30.)
+                                ),
+                                widget,
+                                egui::Sense::click()
+                            )
+                            .clicked()
+                        );
+                        if let Some(events) = focus_events(ui.ctx()) {
+                            out.extend(owner_events(
+                                &events,
+                                egui::Modifiers::NONE,
+                                true,
+                                true,
+                                false,
+                            ));
+                        }
+                    },
+                )
+                .drop_without_applying_deltas();
+            };
+            pass(vec![]);
+            for (n, (name, shift)) in [
+                ("Tab", false),
+                ("Tab", false),
+                ("Tab", true),
+                ("Space", false),
+                ("Enter", true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if drive {
+                    assert!(
+                        toolkit::drive::request(
+                            &ctx,
+                            n as u64 + 1,
+                            "ui.key",
+                            &json!({"key":name,"modifiers":if shift {vec!["shift"]} else {vec![]}})
+                        )
+                        .is_none()
+                    );
+                    for _ in 0..8 {
+                        pass(vec![]);
+                        let _ = toolkit::drive::logic(&ctx);
+                    }
+                } else {
+                    pass(vec![egui::Event::Key {
+                        key: toolkit::drive::key_name(name).unwrap(),
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: if shift {
+                            egui::Modifiers::SHIFT
+                        } else {
+                            egui::Modifiers::NONE
+                        },
+                    }]);
+                }
+                assert_eq!(ctx.memory(|m| m.focused()), None);
+            }
+            out
+        }
+        let real = sequence(false);
+        assert_eq!(
+            real.iter()
+                .map(|e| e.1["key"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["Tab", "Tab", "Tab", "Space", "Enter"]
+        );
+        assert_eq!(real, sequence(true));
+    }
+    #[test]
+    fn owner_text_is_opt_in_and_keeps_native_order_and_modifiers() {
+        let events = vec![
+            egui::Event::Key {
+                key: egui::Key::Num7,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("7".into()),
+            egui::Event::Text("*".into()),
+            egui::Event::Key {
+                key: egui::Key::Num2,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Text("2".into()),
+            egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+            egui::Event::Text("%".into()),
+        ];
+        assert!(owner_events(&events, egui::Modifiers::NONE, false, false, false).is_empty());
+        let keys = owner_events(&events, egui::Modifiers::NONE, true, false, false);
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0].0, "viu.key");
+        let texts = owner_events(&events, egui::Modifiers::NONE, false, true, true);
+        assert_eq!(texts.len(), 4);
+        assert!(
+            texts
+                .iter()
+                .all(|e| e.0 == "viu.text" && e.1["typing"] == true)
+        );
+        let both = owner_events(&events, egui::Modifiers::NONE, true, true, false);
+        assert_eq!(
+            both.iter().map(|e| e.0).collect::<Vec<_>>(),
+            vec![
+                "viu.key", "viu.text", "viu.text", "viu.key", "viu.text", "viu.text"
+            ]
+        );
+        assert_eq!(both[2].1["text"], "*");
+        assert_eq!(both[2].1["shift"], false);
+        assert_eq!(both[3].1["key"], "2");
+        assert_eq!(both[5].1["shift"], true);
+    }
     #[test]
     fn injected_keys_pass_through_without_app_policy_filtering() {
         let mut view = SceneView::new(
@@ -402,9 +1057,4 @@ citizen: input
             matches!(&input.later[0][1],egui::Event::ModifiersChanged(m) if *m==egui::Modifiers::NONE)
         );
     }
-}
-/// Application-authored shortcuts use native key consumption before widgets.
-pub(crate) fn consume_chord(ctx: &egui::Context, chord: &str) -> bool {
-    toolkit::keymap::parse_chord(chord)
-        .is_some_and(|chord| ctx.input_mut(|i| i.consume_key(chord.modifiers, chord.logical_key)))
 }

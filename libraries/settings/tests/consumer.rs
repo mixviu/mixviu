@@ -17,6 +17,7 @@ fn snapshot(revision: u64, incarnation: &str) -> Snapshot {
     static EFFECTIVE: OnceLock<BTreeMap<String, Effective>> = OnceLock::new();
     Snapshot {
         schema: SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
         binding: binding(),
         incarnation: incarnation.into(),
         revision: Revision(revision),

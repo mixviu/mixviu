@@ -27,15 +27,18 @@ use std::net::IpAddr;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerContext {
     pub identity: PeerIdentity,
+    /// Broker-owned transport snapshot. Presence alone proves no authentication:
+    /// LocalUnix/LegacyTcp are recorded too; Mesh/MeshTls carry mesh proofs.
+    pub transport: Option<TransportIdentity>,
     pub address: Option<std::net::SocketAddr>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum PeerIdentity {
-    UnixPeer {
-        uid: u32,
-        pid: u32,
-    },
+    /// Must only be built from kernel peer credentials (SO_PEERCRED on AF_UNIX),
+    /// never caller-supplied data. `noded.history.identities` relies on this
+    /// invariant to authorise access to its private identity map.
+    UnixPeer { uid: u32, pid: u32 },
     MeshAdmitted {
         node: String,
         key: [u8; 32],
@@ -51,6 +54,7 @@ impl Default for PeerContext {
     fn default() -> Self {
         Self {
             identity: PeerIdentity::Unauthenticated,
+            transport: None,
             address: None,
         }
     }
@@ -72,6 +76,14 @@ impl PeerContext {
 /// Kernel/mesh context, never deserialised from caller-supplied metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransportIdentity {
+    MeshTls {
+        member: String,
+        tls_key: [u8; 32],
+        d2_key: [u8; 32],
+        epoch: u64,
+        revision: u64,
+        source: std::net::SocketAddr,
+    },
     /// SO_PEERCRED snapshot. PID is diagnostic only, including after setuid.
     LocalUnix {
         uid: u32,

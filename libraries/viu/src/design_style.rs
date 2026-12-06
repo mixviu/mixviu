@@ -33,13 +33,15 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
     {
         return Err("invalid typography or motion choice".into());
     }
-    let mut context = DesignContext::default();
-    context.scheme = Scheme::from_name(value["scheme"].as_str().unwrap_or("studio"))
-        .ok_or("unknown design scheme")?;
-    context.mode =
-        Mode::from_name(value["mode"].as_str().unwrap_or("dark")).ok_or("unknown design mode")?;
-    context.contrast = design::Contrast::from_name(value["contrast"].as_str().unwrap_or("normal"))
-        .ok_or("unknown design contrast")?;
+    let mut context = DesignContext {
+        scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("studio"))
+            .ok_or("unknown design scheme")?,
+        mode: Mode::from_name(value["mode"].as_str().unwrap_or("dark"))
+            .ok_or("unknown design mode")?,
+        contrast: design::Contrast::from_name(value["contrast"].as_str().unwrap_or("normal"))
+            .ok_or("unknown design contrast")?,
+        ..Default::default()
+    };
     if let Some(style) = value["style"].as_str().filter(|s| *s != "default") {
         context.style = Some(design::Style::from_name(style).ok_or("unknown design style")?);
     }
@@ -75,8 +77,10 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         tokens =
             design::geometry::legacy_lengths(design::geometry::spacing(tokens, density), density);
     }
-    let mut style = egui::Style::default();
-    style.visuals = pair_visuals(dictionary, &tokens, context.mode);
+    let mut style = egui::Style {
+        visuals: pair_visuals(dictionary, &tokens, context.mode),
+        ..Default::default()
+    };
     if tokens.widgets == Widgets::Chrome {
         style.visuals = chrome_visuals(dictionary, &tokens, context.mode)?;
     }
@@ -151,7 +155,12 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         style.animation_time = 0.0;
         style.scroll_animation = egui::style::ScrollAnimation::none();
     }
+    let (_, background, foreground) = design::surface::shared(&dictionary.colours, context.mode);
+    toolkit::style::shared_surface(&mut style.visuals, colour(background), colour(foreground));
     let mut colours = palette_from_visuals(&style.visuals);
+    colours.insert("surface.background".into(), colour(background));
+    colours.insert("surface.foreground".into(), colour(foreground));
+    colours.insert("editor.background".into(), colour(background));
     // Editor highlighting resolves semantic primitives (success, warning,
     // accent hover) as well as chrome roles, just like the gold toolkit.
     for (name, value) in &dictionary.colours.primitives {
@@ -159,12 +168,24 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
             .entry(name.clone())
             .or_insert_with(|| colour(*value));
     }
-    if tokens.widgets == Widgets::Chrome {
-        if let Some(chrome) = &dictionary.chrome {
-            colours.extend(
-                chrome
-                    .iter()
-                    .map(|(name, value)| (name.to_owned(), colour(value))),
+    if tokens.widgets == Widgets::Chrome
+        && let Some(chrome) = &dictionary.chrome
+    {
+        colours.extend(
+            chrome
+                .iter()
+                .map(|(name, value)| (name.to_owned(), colour(value))),
+        );
+    }
+    for role in ["chrome", "canvas", "card", "field", "dock", "tab_strip"] {
+        colours.insert(role.into(), colour(background));
+    }
+    colours.insert("text".into(), colour(foreground));
+    for role in ["text_dim", "text_faint", "icon"] {
+        if let Some(ink) = colours.get(role).copied() {
+            colours.insert(
+                role.into(),
+                toolkit::style::legible_on(colour(background), colour(foreground), ink),
             );
         }
     }
@@ -572,19 +593,13 @@ mod tests {
             panic!("default design");
         };
         let style = resolve(&json!({})).unwrap().style;
-        let roles = compiled.candidate.dictionary().chrome.as_ref().unwrap();
-        assert_eq!(
-            style.visuals.panel_fill,
-            colour(roles.get("chrome").unwrap())
+        let (_, bg, fg) = design::surface::shared(
+            &compiled.candidate.dictionary().colours,
+            DesignContext::default().mode,
         );
-        assert_eq!(
-            style.visuals.text_edit_bg_color,
-            Some(colour(roles.get("field").unwrap()))
-        );
-        assert_eq!(
-            style.visuals.override_text_color,
-            Some(colour(roles.get("text").unwrap()))
-        );
+        assert_eq!(style.visuals.panel_fill, colour(bg));
+        assert_eq!(style.visuals.text_edit_bg_color, Some(colour(bg)));
+        assert_eq!(style.visuals.override_text_color, Some(colour(fg)));
     }
 
     #[test]

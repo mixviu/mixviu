@@ -47,6 +47,7 @@ pub fn snapshot(revision: u64, incarnation: &str) -> settings::Snapshot {
     let values = settings::registry::Values::from([("window.gaps".into(), json!(revision * 4))]);
     settings::Snapshot {
         schema: settings::SCHEMA,
+        interpretation_revision: settings::interpretation_revision(),
         binding: settings::session::binding().unwrap(),
         incarnation: incarnation.into(),
         revision: settings::Revision(revision),
@@ -60,6 +61,8 @@ pub fn snapshot(revision: u64, incarnation: &str) -> settings::Snapshot {
 }
 
 pub struct Service {
+    #[allow(dead_code)] // Only preview capability tests override command replies.
+    pub responses: Arc<Mutex<BTreeMap<String, Value>>>,
     pub client: Arc<SupervisedClient>,
     pub calls: Arc<Mutex<Vec<(String, Instant)>>>,
     pub fail_reads: Arc<AtomicUsize>,
@@ -81,6 +84,8 @@ impl Service {
                 .unwrap(),
         );
         let mut incoming = client.deliveries().unwrap();
+        let responses = Arc::new(Mutex::new(BTreeMap::<String, Value>::new()));
+        let command_responses = responses.clone();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let captured = calls.clone();
         let current = Arc::new(Mutex::new(snapshot(1, "first")));
@@ -131,7 +136,12 @@ impl Service {
                     let snapshot = answer.lock().unwrap().clone();
                     json!({"status":"current", "snapshot":settings::compact::encode_values(&snapshot, &snapshot.values).unwrap()})
                 } else {
-                    json!({})
+                    command_responses
+                        .lock()
+                        .unwrap()
+                        .get(&command.command)
+                        .cloned()
+                        .unwrap_or_else(|| json!({}))
                 };
                 service
                     .respond_parts(
@@ -147,6 +157,7 @@ impl Service {
             }
         });
         Self {
+            responses,
             client,
             calls,
             current,

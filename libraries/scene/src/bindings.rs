@@ -149,12 +149,10 @@ pub struct ReEval {
 }
 
 /// The expression of a `= expression` port value, or `None` for a literal.
-/// `=` alone is an empty expression; `== x` is the escaped literal `= x`.
+/// `=` alone is a literal; `== x` is the escaped literal `= x`.
 pub(crate) fn binding_source(value: &JsonValue) -> Option<String> {
     let s = value.as_str()?;
-    if s == "=" {
-        Some(String::new())
-    } else if s.starts_with("== ") {
+    if s.starts_with("== ") {
         None
     } else if s
         .strip_prefix('=')

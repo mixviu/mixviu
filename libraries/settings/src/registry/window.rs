@@ -70,7 +70,7 @@ pub(super) const KEYS: &[K] = &[
     k(
         "window.decorations",
         Enum(&["auto", "csd", "ssd"]),
-        D::Text("auto"),
+        D::Text("csd"),
         CHROME,
     )
     .mixos(),
@@ -99,6 +99,14 @@ pub(super) const KEYS: &[K] = &[
         "window.menu_side",
         Known(design::MenuSide::NAMES),
         D::Text("left"),
+        CHROME,
+    )
+    .mixos(),
+    // Evaluation key: remove with the losing narrow menu forms after selection.
+    k(
+        "menu.narrow_form",
+        Enum(&["drill_in", "accordion", "cascade"]),
+        D::Text("drill_in"),
         CHROME,
     )
     .mixos(),

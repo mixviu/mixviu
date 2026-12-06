@@ -6,6 +6,10 @@ fn rounded_frame_patch_and_all_native_transparent_entry_points_survive_refresh()
     let shader = include_str!("../../../vendor/egui-wgpu/src/window_frame.wgsl");
     assert!(painter.contains("remove_temp::<(f32, f32, [f32; 4], [f32; 4])>(frame_key)"));
     assert!(painter.contains("egui-wgpu.transparent"));
+    assert!(painter.contains("egui-wgpu.window-mask"));
+    assert!(painter.contains("toolkit.native-corner-owner"));
+    assert!(painter.contains("corner_owner: None"));
+    assert!(pass.contains("if self_mask && radius > 0.0"));
     assert!(painter.contains("Some((_, _, _, [r, g, b, _])) => [r, g, b, 1.0]"));
     assert!(painter.contains("CompositeAlphaMode::PreMultiplied"));
     assert!(pass.contains("src_factor: wgpu::BlendFactor::Zero"));

@@ -105,6 +105,7 @@ pub fn install(ctx: &egui::Context, theme: &Theme) {
     scene_motion::install(ctx);
     egui_extras::install_image_loaders(ctx);
     style::apply(ctx, theme);
+    titlebar::install(ctx);
 }
 
 /// Widget and runtime keys shared by one viewport, never its siblings.

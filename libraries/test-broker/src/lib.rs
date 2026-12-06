@@ -19,6 +19,8 @@ pub mod session_fd;
 mod admission;
 #[path = "../../../services/noded/src/authority.rs"]
 mod authority;
+#[path = "../../../services/noded/src/discovery.rs"]
+mod discovery;
 #[path = "../../../services/noded/src/native_ingress.rs"]
 mod native_ingress;
 #[path = "../../../services/noded/src/noded.rs"]
@@ -39,6 +41,8 @@ mod spec;
 mod spec_release;
 #[path = "../../../services/noded/src/subscription.rs"]
 mod subscription;
+#[path = "../../../services/noded/src/tls_ingress.rs"]
+mod tls_ingress;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -227,11 +231,12 @@ impl Broker {
                 let tcp = tokio::net::TcpListener::from_std(tcp).unwrap();
                 let broker = tokio::spawn(noded::run_on(
                     noded::RunConfig {
+                        network: None,
                         unix_socket: Some(endpoint),
                         pending_grants_per_parent: grant_limit,
                         listen,
                         node: "test-node".into(),
-                        wg_ip: "127.0.0.1".into(),
+                        mesh_addr: "127.0.0.1".into(),
                         mesh_config_path: None,
                         spec_dir: None,
                         admission_mode: config::node::AdmissionMode::Off,

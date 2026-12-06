@@ -155,7 +155,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
     ];
-    static ROW: [Port; 12] = [
+    static ROW: [Port; 15] = [
         p("children", "list", true, None),
         p("wrap", "bool", false, Some("false")),
         pnd("gap", "0", None),
@@ -174,10 +174,14 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("background", "string", false, None),
         p("hover", "string", false, None),
         p("on_click", "string", false, None),
+        p("activate_on_press", "bool", false, Some("false")),
+        p("on_hover", "string", false, None),
+        p("on_leave", "string", false, None),
         // A secondary (right) click: the `context` event kind.
         p("on_context", "string", false, None),
     ];
-    static TEXT: [Port; 12] = [
+    static TEXT: [Port; 13] = [
+        pn("height", false, Some(0.0)),
         p("text", "string", true, None),
         pnd("size", "13", Some(0.0)),
         p("bold", "bool", false, Some("false")),
@@ -199,8 +203,11 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
         p("on_change", "string", false, None),
         p("on_submit", "string", false, None),
     ];
-    static BUTTON: [Port; 5] = [
+    static BUTTON: [Port; 8] = [
+        pn("height", false, Some(0.0)),
         p("label", "string", true, None),
+        p("icon", "string", false, None),
+        pn("icon_size", false, Some(0.0)),
         Port {
             name: "tone",
             ty: "string",
@@ -355,6 +362,7 @@ pub(crate) fn schema(f: &str) -> Option<Vec<Port>> {
             .enum_values = &["start", "center", "end", "stretch", "baseline"];
     }
     if f == "list" {
+        ports.push(p("scroll", "bool", false, None));
         ports
             .iter_mut()
             .find(|p| p.name == "flow")
@@ -488,10 +496,10 @@ pub(crate) fn check_port_value(
             "sample_time must be finite within +/-3600 seconds",
         ));
     }
-    if k == "shadow" {
-        if let Err(message) = crate::drawing::validate_shadow(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "shadow"
+        && let Err(message) = crate::drawing::validate_shadow(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "paint_effect" {
         let valid = v.as_object().is_some_and(|o| o.len() == 2)
@@ -516,10 +524,10 @@ pub(crate) fn check_port_value(
             "letter spacing must be within +/-100",
         ));
     }
-    if k == "primitives" {
-        if let Err(message) = crate::drawing::validate(v) {
-            out.push(Diagnostic::error("drawing-value", line, message));
-        }
+    if k == "primitives"
+        && let Err(message) = crate::drawing::validate(v)
+    {
+        out.push(Diagnostic::error("drawing-value", line, message));
     }
     if k == "background_radials" {
         let valid = v.as_array().is_some_and(|a| {

@@ -38,7 +38,7 @@ impl Hosting {
             .and_then(design::RequestedDecorations::from_name);
         design::decorations::resolve_with_actions(
             requested,
-            design::RequestedDecorations::Auto,
+            design::RequestedDecorations::default(),
             design::ActionsPlace::resolve(
                 settings["window.actions_place"].as_str().unwrap_or("row"),
             ),
@@ -146,11 +146,11 @@ impl Hosting {
         if !eligible || !self.dirty || self.pending || (!self.confirmed && self.probes >= 6) {
             return;
         }
-        if let Some(at) = self.retry {
-            if Instant::now() < at {
-                ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
-                return;
-            }
+        if let Some(at) = self.retry
+            && Instant::now() < at
+        {
+            ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+            return;
         }
         match endpoint.hint_with_probe(
             format!("{service}.ui.titlebar.changed"),

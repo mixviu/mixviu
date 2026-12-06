@@ -368,6 +368,26 @@ fn validate_reports_its_base_and_rejects_stale_editors_without_writing() {
     assert_eq!(state.accepted.receipts.len(), 1);
 }
 #[test]
+fn validate_fences_before_rejecting_reserved_operation_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = authority(dir.path());
+    let mut edit = request(&state, "design-reserved", "light");
+    edit.binding.instance = "other".into();
+    assert_eq!(state.validate(&edit).unwrap_err()["status"], "wrong_target");
+    edit.binding = binding();
+    edit.expected_revision = Revision(0);
+    assert_eq!(state.validate(&edit).unwrap_err()["status"], "conflict");
+    edit.expected_revision = state.accepted.revision;
+    assert_eq!(state.validate(&edit).unwrap_err()["path"], "operation_id");
+    state.role = settingsd::authority::Role::Mirror {
+        node: "example".into(),
+    };
+    assert_eq!(
+        state.validate(&edit).unwrap_err()["status"],
+        "authority_unreachable"
+    );
+}
+#[test]
 fn pinned_source_and_snapshot_survive_restart_and_valid_tampering_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let state = authority(dir.path());
@@ -398,7 +418,15 @@ fn missing_primary_with_backup_requires_visible_recovery() {
     drop(state);
     let path = dir.path().join("desktop.conf.mix");
     std::fs::remove_file(&path).unwrap();
-    assert!(Store::open(dir.path(), &binding()).is_err());
+    let error = Store::open(dir.path(), &binding())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("accepted primary unavailable")
+            && error.contains("explicit recovery required"),
+        "lost-primary diagnostic: {error}"
+    );
     assert!(!path.exists());
     assert!(dir.path().join("desktop.previous.conf.mix").exists());
 }
@@ -784,18 +812,46 @@ fn lost_reply_and_later_edit_return_original_receipt_before_revision_conflict() 
     );
 }
 #[test]
-fn no_op_is_durable_without_a_revision_or_snapshot_change() {
+fn no_op_skips_store_writes_and_persists_its_receipt_with_the_next_change() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = authority(dir.path());
+    state.apply(request(&state, "seed", "light")).unwrap();
+    let files = ["desktop.conf.mix", "desktop.previous.conf.mix"].map(|name| dir.path().join(name));
+    // Give existing files an old timestamp so even coarse mtime resolution
+    // detects an atomic replacement during the no-op.
+    for path in &files {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+    }
+    let stored = files.each_ref().map(|path| {
+        (
+            std::fs::read(path).unwrap(),
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+        )
+    });
     let before = state.snapshot.clone();
-    let req = request(&state, "noop", "dark");
+    let req = request(&state, "noop", "light");
     assert_eq!(state.apply(req.clone()).unwrap()["status"], "unchanged");
     assert_eq!(state.snapshot, before);
+    assert_eq!(state.accepted.revision, Revision(2));
+    assert_eq!(state.apply(req.clone()).unwrap()["replayed"], true);
+    for (path, (bytes, modified)) in files.iter().zip(&stored) {
+        assert_eq!(&std::fs::read(path).unwrap(), bytes);
+        assert_eq!(
+            std::fs::metadata(path).unwrap().modified().unwrap(),
+            *modified
+        );
+    }
+    state.apply(request(&state, "next-change", "dark")).unwrap();
     drop(state);
     let (store, data) = Store::open(dir.path(), &binding()).unwrap();
     let mut restored = Authority::new(store, data).unwrap();
     assert_eq!(restored.apply(req).unwrap()["replayed"], true);
-    assert_eq!(restored.accepted.revision, Revision(1));
+    assert_eq!(restored.accepted.revision, Revision(3));
     assert_eq!(
         restored.status(&binding(), Some("never-seen")).unwrap()["status"],
         "unknown_operation"
@@ -850,8 +906,14 @@ fn receipt_eviction_is_unknown_not_invented_expiry_order() {
         "unknown_operation"
     );
     drop(state);
-    let (_, data) = Store::open(dir.path(), &binding()).unwrap();
-    assert_eq!(data.receipts.len(), MAX_RECEIPTS);
+    let (store, data) = Store::open(dir.path(), &binding()).unwrap();
+    assert!(
+        data.receipts.is_empty(),
+        "no real commit persisted the no-ops"
+    );
+    let mut restored = Authority::new(store, data).unwrap();
+    let retry = request(&restored, "noop-1", "dark");
+    assert_eq!(restored.apply(retry).unwrap()["replayed"], false);
 }
 #[test]
 fn corrupt_primary_is_preserved_and_backup_restore_fences_old_history() {
@@ -943,7 +1005,7 @@ fn the_design_revision_follows_the_registry_domains() {
     .enumerate()
     {
         let before = state.accepted.design_revision;
-        let mut edit = request(&state, &format!("design-{n}"), "dark");
+        let mut edit = request(&state, &format!("user-design-{n}"), "dark");
         edit.changes = BTreeMap::from([(path.into(), value)]);
         assert_eq!(state.apply(edit).unwrap()["status"], "changed", "{path}");
         let advanced = state.accepted.design_revision != before;

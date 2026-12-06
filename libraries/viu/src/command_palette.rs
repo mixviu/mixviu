@@ -25,28 +25,6 @@ pub fn validate(value: &Value) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn labels_remain_literal_and_duplicate_ids_refuse_before_drawing() {
-        let value = serde_json::json!({"open":true,"commands":[{"id":"test","label":"Quotes \" braces { } and \\ — literal","enabled":true}]});
-        assert!(super::validate(&value).is_ok());
-        let context = egui::Context::default();
-        crate::appearance::install(&context);
-        context
-            .run_ui(egui::RawInput::default(), |ui| {
-                super::draw(ui, "palette", &value, &mut Vec::new());
-            })
-            .drop_without_applying_deltas();
-        let mut duplicate = value.clone();
-        duplicate["commands"]
-            .as_array_mut()
-            .unwrap()
-            .push(value["commands"][0].clone());
-        assert!(super::validate(&duplicate).is_err());
-    }
-}
-
 pub fn draw(
     ui: &mut egui::Ui,
     id: &str,
@@ -132,4 +110,26 @@ fn catalogue(
     }
     let strings = toolkit::Strings::new(&catalogue);
     (registry, strings)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn labels_remain_literal_and_duplicate_ids_refuse_before_drawing() {
+        let value = serde_json::json!({"open":true,"commands":[{"id":"test","label":"Quotes \" braces { } and \\ — literal","enabled":true}]});
+        assert!(super::validate(&value).is_ok());
+        let context = egui::Context::default();
+        crate::appearance::install(&context);
+        context
+            .run_ui(egui::RawInput::default(), |ui| {
+                super::draw(ui, "palette", &value, &mut Vec::new());
+            })
+            .drop_without_applying_deltas();
+        let mut duplicate = value.clone();
+        duplicate["commands"]
+            .as_array_mut()
+            .unwrap()
+            .push(value["commands"][0].clone());
+        assert!(super::validate(&duplicate).is_err());
+    }
 }

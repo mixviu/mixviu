@@ -1,0 +1,904 @@
+-- Real loader, installed scene share, native host and owned headless seat.
+-- Invoked by the headless capture target, which CI supplies exact binaries.
+$pb = require("../../../tests/lib/private_bus.mix")
+if args()[0] == "--cleanup" then
+  if is_file(args()[1] .. "/bus.json") then $pb.stop(json_parse(read_file(args()[1] .. "/bus.json"))) end
+  exit(0)
+end
+$loader = require("../scripts/lib/scenes.mix")
+$config = json_parse(env("QUOIN_SNAPSHOT_TEST"))
+$root = $config.root
+$mix = $config.mix
+$viud = $config.viud
+$viu = $config.viu
+$noded = $config.noded
+$settings = $config.settings
+$node = $config.node
+$repo = realpath(dirname(script_path()) .. "/../../..")
+if $config.bus == nil then
+  -- Bind the private broker before constructing the managed serve citizen.
+  $bus = $pb.start({dir:$root .. "/bus",name:"panel-snapshot",noded:$noded})
+  write_file($root .. "/bus.json", json_encode($bus))
+  $config.bus = $bus
+  $local_env = $pb.client_env($bus)
+  -- shell is a node-local authority; the helper's legacy TCP URL cannot
+  -- register it. Use the Unix endpoint already created by private_bus.mix.
+  $local_env.MIX_NODED_URL = "unix://" .. $bus.dir .. "/run/noded/bus.sock"
+  $local_env.QUOIN_SNAPSHOT_TEST = json_encode($config)
+  try
+    $r = run_argv([$mix,"--serve",script_path(),"--name","panel-snapshot-gate"],
+      {timeout:100,stdout:"inherit",stderr:"inherit",env:$local_env})
+    print("MANAGED_HARNESS_CHILD_RC=" .. $r.exit_code)
+  finally
+    $pb.stop($bus)
+  end
+  exit($r.exit_code ?? 1)
+end
+$bus = $config.bus
+$children = {}
+write_file($root .. "/managed.pid", to_string(pid()))
+$notices = []
+$outcome = {value:nil}
+$closing = false
+$context_event = {value:nil}
+$popup_calls = {args:nil, installs:0}
+$restart_control = {armed:false,expected_exit:nil,reads:0}
+$vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$root,XDG_RUNTIME_DIR:$root,XDG_CONFIG_HOME:$root .. "/config",
+  XDG_STATE_HOME:$root .. "/state",XDG_DATA_HOME:$root .. "/data",XDG_CACHE_HOME:$root .. "/cache",
+  WAYLAND_DISPLAY:"wayland-panel-snapshot",MIX_VIU_COMP_SERVICE:"comp-headless",
+  SCENES_TEMPLATES:$repo .. "/share/scenes",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0"})
+if $config.case == "output-context" then
+  write_file($root .. "/two-outputs", "fixture")
+  $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
+end
+chmod($root, 0o700)
+if contains(["side-percent","mode","mode-echo"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
+write_file($root .. "/preferences.json", json_encode({scene_host:false}))
+$_deadline = timer_once(90, "deadline")
+
+fn check($ok, $why)
+  if not $ok then raise("PANEL_LIVE", $why) end
+end
+
+on context.received
+  global $context_event
+  $context_event.value = $event.args
+  reply(0, "{}")
+end
+
+-- This case owns the behaviour's model sink; actions still use the real host
+-- and compositor. There is no fake compositor reply or rewritten behaviour.
+on scenes.model
+  reply(0, "{}")
+end
+on scenes.ready
+  reply(0, "{}")
+end
+-- Observe the real panel behaviour's Bus call; loader refusal semantics are
+-- exercised separately by scenes_test against the real request implementation.
+on scenes.toggle
+  global $popup_calls
+  $popup_calls.args = $event.args
+  if $event.args.output == "o_missing" then
+    reply(10, {error_code:"OUTPUT_NOT_READY"})
+  else
+    reply(0, {open:false})
+  end
+end
+on scenes.install
+  global $popup_calls
+  $popup_calls.installs = $popup_calls.installs + 1
+  reply(10, {error_code:"UNEXPECTED_INSTALL"})
+end
+
+fn output_context_case()
+  global $vars
+  $until = monotonic() + 5
+  $outputs = {}
+  while len(keys($outputs)) != 2
+    check(monotonic() < $until, "two headless outputs unavailable")
+    $outputs = rpc("comp-headless", "comp.props.get", {path:"outputs"})
+    sleep(0.025)
+  end
+  $default = nil
+  $second = nil
+  for each $key in keys($outputs)
+    if $outputs[$key].default == true then $default = $key else $second = $key end
+  end
+  check($default != nil and $second != nil, "missing default/second output")
+  $source = "---\nscene: 1\nname: context-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Context, width: 1280, on_click: 'context.received'}\n```\n"
+  rpc("shell", "shell.scene.load", {source:$source,output:$default})
+  rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"docked",output:$default})
+  $until = monotonic() + 10
+  $panel = nil
+  while $panel == nil
+    check(monotonic() < $until, "context panel did not map")
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    for each $s in values($surfaces)
+      if $s.role == "layer" and $s.mapped == true and $s.output == $default and $s.width == 1280 then $panel = $s end
+    end
+    sleep(0.025)
+  end
+  $until = monotonic() + 5
+  while $context_event.value == nil and monotonic() < $until
+    rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",output:$default,x:$panel.x + 640,y:$panel.y + $panel.height / 2})
+    rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+    sleep(0.1)
+  end
+  -- Negative control: removing the host stamp must fail this assertion.
+  check(($context_event.value ?? {}).output == $default, "event output key did not arrive in behaviour")
+  $forwarded = rpc("shell", "shell.props.get", {output:$context_event.value.output})
+  check($forwarded.output == $default, "behaviour failed to pass output on")
+  $empty = rpc("shell", "shell.props.get", {output:$second})
+  check(all(values($empty.panels), fn($p) = len($p.pages) == 0 and not $p.visible), "second output has content")
+  send shell shell.panel.mode body=json_encode({output:"o_missing",edge:"bottom",mode:"pinned"}) timeout=3
+  $refusal = type($result) == "string" ? json_parse($result) : $result
+  check($rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY", "unknown furniture output was accepted")
+  $vars.SCENES_LIB = $repo .. "/share/scenes/lib"
+  $vars.SCENES_SERVICE = "panel-snapshot-gate"
+  $vars.SCENE_GENERATION = "1"
+  $vars.SCENE_DIR = $root
+  $vars.COMP_SERVICE = "comp-headless"
+  start_child("panel", [$mix,"--serve",$repo .. "/share/scenes/panel/behaviour.mix","--name","scene-panel"])
+  ready("scene-panel", "panel.refresh")
+  rpc("scene-panel", "volume", {output:$default})
+  check($popup_calls.args.output == $default, "toggle_popup dropped output before scenes.toggle")
+  send scene-panel volume body=json_encode({output:"o_missing"}) timeout=3
+  check($rc != 0 and $popup_calls.args.output == "o_missing" and $popup_calls.installs == 0, "output refusal triggered popup install")
+  rpc("shell", "shell.props.get", {output:nil})
+  $switched = rpc("scene-panel", "ws", {item:{index:2},output:$second})
+  check($switched.output == $default and $switched.to == 2, "panel ws did not switch default output")
+  check(rpc("comp-headless","comp.props.get",{path:"workspaces.current"}) == 2, "real workspace did not change")
+  rpc("scene-panel", "ws", {item:{index:1}})
+  check(rpc("comp-headless","comp.props.get",{path:"workspaces.current"}) == 1, "workspace did not restore")
+  print("WORKSPACE_SWITCH_AND_POPUP_FORWARDING_CONFIRMED")
+  $until = monotonic() + 10
+  $window = nil
+  while $window == nil
+    check(monotonic() < $until, "owned test window unavailable")
+    $windows = rpc("comp-headless", "comp.windows.list").windows
+    for each $w in $windows
+      if $w.app_id == "output-context-window" then $window = $w end
+    end
+    sleep(0.025)
+  end
+  rpc("scene-panel", "task_here", {output:$second,item:{window:$window.id,generation:$window.generation}})
+  $until = monotonic() + 5
+  $landed = false
+  while not $landed
+    check(monotonic() < $until, "bring here did not reach second output work area: " .. json_encode($windows))
+    $windows = rpc("comp-headless", "comp.windows.list").windows
+    for each $w in $windows
+      if $w.id == $window.id then
+        $row = rpc("comp-headless", "comp.props.get", {path:"outputs"})[$second]
+        $u = $row.usable
+        -- Window readback is global, unlike the output-local place request.
+        $landed = $w.window_x == $u.x + floor(($u.width - $w.window_width) / 2) and $w.window_y == $u.y + floor(($u.height - $w.window_height) / 2)
+      end
+    end
+    sleep(0.025)
+  end
+  send scene-panel task_here body=json_encode({output:"o_missing",item:{window:$window.id,generation:$window.generation}}) timeout=3
+  $refusal = type($result) == "string" ? json_parse($result) : $result
+  check($rc != 0 and $refusal.error_code == "OUTPUT_NOT_READY", "bring here accepted unknown output")
+  print("OUTPUT_CONTEXT_ARRIVED_AND_FORWARDED " .. $default)
+  write_file($root .. "/context-window-stop", "done")
+  $until = monotonic() + 10
+  while any(rpc("comp-headless", "comp.windows.list").windows, fn($w) = $w.id == $window.id)
+    check(monotonic() < $until, "owned window did not close before empty-output unplug")
+    sleep(0.025)
+  end
+  $before = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+  $primary = filter(keys($before), fn($id) = $before[$id].role == "layer" and $before[$id].mapped == true and $before[$id].output == $default)
+  check(len($primary) > 0, "unplug must retain a real default-output panel")
+  write_file($root .. "/remove-second-output", "remove")
+  $until = monotonic() + 10
+  while len(keys(rpc("comp-headless", "comp.props.get", {path:"outputs"}))) != 1
+    check(monotonic() < $until, "secondary output did not retire")
+    sleep(0.025)
+  end
+  $gone = false
+  while not $gone
+    check(monotonic() < $until, "unplug stranded a surface on the removed output")
+    $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+    $gone = not any(values($surfaces), fn($s) = $s.output == $second)
+    sleep(0.025)
+  end
+  check(all($primary, fn($id) = $surfaces[$id].mapped == true and $surfaces[$id].output == $default), "unplug disturbed default-output furniture")
+  check(rpc("shell", "shell.props.get", {output:$default}).panels.bottom.visible, "default panel lost content after unplug")
+  $host_gone = false
+  while not $host_gone
+    check(monotonic() < $until, "host retained removed output")
+    send shell shell.props.get body=json_encode({output:$second}) timeout=3
+    $refusal = type($result) == "string" ? json_parse($result) : $result
+    $host_gone = $rc == 10 and $refusal.error_code == "OUTPUT_NOT_READY"
+    if not $host_gone then sleep(0.025) end
+  end
+  print("EMPTY_SECOND_OUTPUT_UNPLUGGED_WITHOUT_STRANDED_SURFACES")
+end
+fn start_child($name, $argv)
+  global $children
+  $children[$name] = spawn($argv, {exit_event:true,die_with_parent:true,tag:$name,clear_env:true,env:$vars,
+    stdout:{file:$root .. "/" .. $name .. ".log"},stderr:"stdout"})
+  write_file($root .. "/children.json", json_encode($children))
+end
+fn rpc($target, $command, $body = {})
+  send $target $command body=json_encode($body) timeout=3
+  if $rc != 0 then raise("PANEL_LIVE_RPC", $target .. " " .. $command .. " rc=" .. to_string($rc) .. " " .. to_string($result), {target:$target,command:$command,rc:$rc,reply:$result}) end
+  if type($result) == "string" then
+    try
+      return json_parse($result)
+    catch $scalar
+      return $result
+    end
+  end
+  return $result
+end
+fn ready($target, $command)
+  $until = monotonic() + 15
+  $last = nil
+  while monotonic() < $until
+    try
+      return rpc($target, $command)
+    catch $why
+      $last = $why
+      sleep(0.05)
+    end
+  end
+  raise("PANEL_LIVE", "readiness deadline: " .. $target .. "; last reply: " .. to_string($last))
+end
+fn notice_matches($n, $snapshot)
+  return $n.generation == $snapshot.generation and $n.revision >= $snapshot.revision and $n.output == $snapshot.output and $n.panels.left.mapped == $snapshot.panels.left.mapped
+end
+fn wait_notice($snapshot, $trigger)
+  $until = monotonic() + 5
+  while monotonic() < $until
+    -- Coalescing may include a completed animation: match the current authoritative payload.
+    $latest = rpc("shell", "shell.props.get")
+    if $latest.generation == $snapshot.generation and $latest.revision >= $snapshot.revision then $snapshot = $latest end
+    if any($notices, fn($n) = notice_matches($n, $snapshot)) then
+      print("PANEL_PUBLICATION " .. $trigger .. " revision=" .. to_string($snapshot.revision))
+      return
+    end
+    sleep(0.025)
+  end
+  raise("PANEL_PUBLICATION", "missing revisioned notice for " .. $trigger)
+end
+fn host_trigger($command, $args, $trigger)
+  $before = rpc("shell", "shell.props.get")
+  rpc("shell", $command, $args)
+  $after = rpc("shell", "shell.props.get")
+  check($after.generation == $before.generation and $after.revision > $before.revision, "trigger did not revise " .. $trigger)
+  wait_notice($after, $trigger)
+end
+fn wait_mapping($mapped, $minimum_revision = 0)
+  $until = monotonic() + 5
+  while monotonic() < $until
+    $snapshot = rpc("shell", "shell.props.get")
+    if $snapshot.panels.left.mapped == $mapped and $snapshot.revision >= $minimum_revision then
+      wait_notice($snapshot, "animation mapped=" .. to_string($mapped))
+      return
+    end
+    sleep(0.025)
+  end
+  raise("PANEL_PUBLICATION", "mapping transition did not settle")
+end
+fn scene_row($name, $list = nil)
+  if $list == nil then $list = rpc("scenes", "scenes.list") end
+  check(not contains(json_encode($list), "SCENES_SNAPSHOT"), "loader rejected native snapshot: " .. json_encode($list))
+  $rows = filter($list.scenes, fn($r) = $r.name == $name)
+  return $rows[0]
+end
+fn wait_scene_ready($name)
+  $until = monotonic() + 15
+  while monotonic() < $until
+    $row = scene_row($name)
+    if $row != nil and $row.enabled and $row.mounted and $row.ready then return end
+    sleep(0.05)
+  end
+  raise("PANEL_LIVE", "behaviour readiness deadline " .. $name .. " " .. json_encode($row))
+end
+fn wait_popup($name, $edge, $visible, $mode)
+  $until = monotonic() + 12
+  while monotonic() < $until
+    $list = rpc("scenes", "scenes.list")
+    $row = scene_row($name, $list)
+    check($list.panel_retry_reads == 0, "normal path needed the retry timer")
+    $props = rpc("shell", "shell.props.get")
+    $panel = $props.panels[$edge]
+    if $row != nil and not $row.pending and $panel.mode == $mode and $panel.visible == $visible and (not $visible or $panel.page == $row.page) then
+      -- Check path projection against the full output-scoped readback.
+      check(rpc("shell", "shell.props.get", {output:$props.output,path:"panels." .. $edge .. ".page"}) == $panel.page, "path selection disagrees")
+      return $props
+    end
+    sleep(0.05)
+  end
+  raise("PANEL_LIVE", "popup deadline " .. $name .. " " .. json_encode({row:$row,props:$props}))
+end
+fn lost_final()
+  global $vars
+  $templates = $root .. "/templates"
+  mkdir($templates .. "/retry", {parents:true})
+  write_file($templates .. "/panel-snapshot.mix", read_file($repo .. "/share/scenes/panel-snapshot.mix"))
+  write_file($templates .. "/retry/template.conf.mix", "schema: 1\nname: retry\ntitle: Retry\nrequires: []\n")
+  write_file($templates .. "/retry/scene.mix", "---\nscene: 1\nname: retry\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":400}\n---\n```mix\nroot: {widget: text, text: 'Retry probe'}\n```\n")
+  $vars.SCENES_TEMPLATES = $templates
+  $vars.SCENE_HOST = "retry-host"
+  start_child("retry-host", [$mix,"--serve",$repo .. "/engines/viud/tests/fixtures/scene-editor/fake_shell.mix","--name","retry-host"])
+  ready("retry-host", "shell.props.get")
+  start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes", "scenes.list")
+  rpc("scenes", "scenes.install", {template:"retry",enable:true})
+  wait_scene_ready("retry")
+  rpc("retry-host", "fake.lose.final")
+  rpc("scenes", "scenes.open", {name:"retry"})
+  -- Let command/file reconciliation drain while mapping is held. Release
+  -- the final transition only after the pending-work timer has read once.
+  $until = monotonic() + 8
+  $before_final = nil
+  while monotonic() < $until
+    $list = rpc("scenes", "scenes.list")
+    $row = scene_row("retry", $list)
+    if $row.pending and $list.panel_retry_reads > 0 then
+      $before_final = $list.panel_retry_reads
+      check($before_final < 3, "retry budget exhausted before final mapping")
+      rpc("retry-host", "fake.finish.final")
+      break
+    end
+    sleep(0.025)
+  end
+  check($before_final != nil, "held mapping did not request a bounded retry")
+  $until = monotonic() + 8
+  while monotonic() < $until
+    $list = rpc("scenes", "scenes.list")
+    $row = scene_row("retry", $list)
+    if not $row.pending and rpc("retry-host", "shell.props.get").panels.left.visible then
+      $loss = rpc("retry-host", "fake.loss")
+      check($list.panel_retry_reads > $before_final and $list.panel_retry_reads <= 3, "lost notice did not recover within the retry bound " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
+      check($list.diagnostic == nil, "successful retry retained the failed-read diagnostic")
+      check($row.open and $loss.final_mapped and $loss.dropped >= 2, "lost-final fault did not execute")
+      print("LOST_FINAL_RECOVERED " .. json_encode({retry_reads:$list.panel_retry_reads,loss:$loss}))
+      return
+    end
+    sleep(0.05)
+  end
+  raise("PANEL_LIVE", "lost final notice stayed pending " .. json_encode($list))
+end
+fn restart_rpc($target, $command, $args)
+  global $restart_control
+  if contains(["shell.props.get","shell.panel.state"], $command) then $restart_control.reads = $restart_control.reads + 1 end
+  $receipt = rpc($target, $command, $args)
+  if $restart_control.armed and $command == "shell.panel.mode" then
+    $restart_control.armed = false
+    $restart_control.expected_exit = $children.host
+    check(kill($children.host, 9), "could not stop the old native host")
+    $until = monotonic() + 5
+    while process_alive($children.host) and monotonic() < $until sleep(0.01) end
+    check(not process_alive($children.host), "old native host did not exit")
+    start_child("host", [$viu,"--host"])
+    -- Readiness bypasses restart_rpc so it cannot satisfy read-count assertions.
+    ready("shell", "shell.props.get")
+  end
+  return $receipt
+end
+fn native_restart()
+  global $restart_control
+  rpc("shell", "shell.scene.load", {source:"---\nscene: 1\nname: restart-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"top\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Restart probe'}\n```\n"})
+  -- Put the old incarnation well above the fresh host's initial watermark.
+  for $i = 1 to 12
+    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:56})
+    rpc("shell", "shell.panel.resize", {edge:"top",thickness_px:80})
+  end
+  mkdir($root .. "/restart-loader")
+  $s = $loader.initial($root .. "/restart-loader", $repo .. "/share/scenes", "shell", "panel-snapshot-gate",
+    {rpc:fn($a,$b,$c) = restart_rpc($a,$b,$c),panel_contract_spec:$repo .. "/share/scenes/panel-snapshot.mix"})
+  $s = $loader.panel_snapshot($s)
+  $old = {generation:$s.panel_generation,revision:$s.panel_revision,page:$s.panels.top.page}
+  check($old.page == "scene-restart-probe", "native restart setup did not select its resident page")
+  $s.sync_needed = false
+  $restart_control.armed = true
+  $s = $loader.panel_command($s, "top", "shell.panel.mode", {edge:"top",mode:"pinned"})
+  check($s.panel_generation != $old.generation and $old.revision >= 25 and $s.panel_revision == 1, "native restart did not accept a lower revision in a new generation")
+  check($s.panels.top.mode == "hidden" and $s.sync_needed, "native restart retained stale pinned state or skipped reconciliation")
+  check($s.panels.top.page == nil and len($s.panels.top.pages) == 0, "native restart retained stale page selection")
+  $generation = $s.panel_generation
+  $old_reads = $restart_control.reads
+  $s = $loader.panel_changed($s, {generation:$old.generation,revision:$old.revision+50,panels:{top:{mode:"pinned"}}})
+  check($restart_control.reads > $old_reads, "old-generation native notice did not reread the current host")
+  check($s.panel_generation == $generation and $s.panels.top.mode == "hidden", "old-generation notice revived stale native state")
+  $reads = $restart_control.reads
+  $s = $loader.panel_changed($s, {generation:$generation,revision:0,panels:{}})
+  check($reads == $restart_control.reads, "older native notice triggered a redundant read")
+  print("NATIVE_RESTART_RECOVERED " .. json_encode({before:$old,after:{generation:$s.panel_generation,revision:$s.panel_revision},mode:$s.panels.top.mode}))
+end
+fn order_refused($body, $code)
+  send shell shell.panel.order body=json_encode($body) timeout=3
+  $answer = type($result) == "string" ? json_parse($result) : $result
+  check($rc != 0 and $answer.error_code == $code, "order refusal " .. $code .. ": " .. json_encode($answer))
+  if $code == "conflict" then check(contains($answer.message, "refresh Arrange"), "stale order lost its conflict message") end
+end
+fn move_plan($h, $selection)
+  $ed = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+  return $h.plan_click("editor.scene.move", {node:"move_top"}, $ed.selection, {list:$ed.inventory,props:{panels:$ed.panels},svc:{host:"shell",loader:"scenes"}})
+end
+fn execute_move($h, $p, $fail_move=false)
+  while not $p.done
+    $step = $h.next_step($p)
+    if $fail_move and $step.command == "scenes.move" then
+      $out = {ok:false,value:{context:{reply:{error_code:"INJECTED",message:"move unavailable"}}}}
+    else
+      send $step.target $step.command body=json_encode($step.args) timeout=3
+      $body = type($result) == "string" ? json_parse($result) : $result
+      $out = {ok:$rc == 0,value:{context:{reply:$body}}}
+    end
+    $p = $h.advance($p,$out)
+  end
+  return $p
+end
+fn side_settings($changes,$operation)
+  $binding={instance:"side-percent",profile:"default"}
+  $status=rpc("settingsd","settings.status",{binding:$binding})
+  return rpc("settingsd","settings.apply",{binding:$binding,expected_incarnation:$status.incarnation,expected_revision:$status.revision,operation_id:$operation,changes:$changes})
+end
+fn mode_wait($edge, $mode, $revision=nil)
+  $until=monotonic()+10
+  while true
+    $p=rpc("shell","shell.props.get").panels[$edge]
+    if $p.mode==$mode and ($revision==nil or to_number($p.settings_revision)==to_number($revision)) then return $p end
+    check(monotonic()<$until,"mode adoption deadline "..$edge.." "..$mode.." "..json_encode($p))
+    sleep(0.025)
+  end
+end
+fn mode_restart()
+  global $restart_control
+  $restart_control.expected_exit=$children.host
+  check(kill($children.host,9),"stop host for mode restart")
+  $until=monotonic()+5
+  while process_alive($children.host) and monotonic()<$until sleep(0.01) end
+  check(not process_alive($children.host),"old mode host still alive")
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+end
+fn mode_echo($binding)
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  $ack=rpc("settingsd","settings.status",{binding:$binding}).revision
+  send shell shell.panel.mode body=json_encode({edge:"bottom",mode:"docked"}) timeout=5
+  check($rc==0,"before-echo second intent refused")
+  check(rpc("shell","shell.props.get").panels.bottom.mode=="docked","before-echo second intent lost")
+  check(rpc("settingsd","settings.status",{binding:$binding}).revision==$ack,"before-echo second intent submitted ack="..to_string($ack).." status="..json_encode(rpc("settingsd","settings.status",{binding:$binding})))
+  write_file($root.."/panel-mode-history","")
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  mode_wait("bottom","docked")
+  $until=monotonic()+5
+  while rpc("settingsd","settings.status",{binding:$binding}).revision==$ack
+    check(monotonic()<$until,"coalesced write not submitted")
+    rpc("shell","shell.props.get")
+    sleep(0.025)
+  end
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","docked",$revision)
+  $history=read_file($root.."/panel-mode-history")
+  check(not contains($history,"bottom:hidden") and not contains($history,"bottom:pinned"),"first echo overwrote newest intent at comp: "..$history)
+  write_file($root.."/panel-mode-history","")
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  write_file($root.."/panel-mode-batch",json_encode([["bottom","hidden"],["left","docked"]]))
+  mode_wait("bottom","hidden")
+  mode_wait("left","docked")
+  write_file($root.."/panel-mode-history","")
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  sleep(0.3)
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","hidden",$revision)
+  mode_wait("left","docked",$revision)
+  $history=read_file($root.."/panel-mode-history")
+  check(not contains($history,"bottom:docked") and not contains($history,"bottom:pinned") and not contains($history,"left:hidden"),"stale intermediate mode sent to comp: "..$history)
+  check(not contains(read_file($root.."/host.log"),"persistence refused"),"self-conflict surfaced")
+  -- A real writer advances settings behind the held echo. Never rebase/retry.
+  write_file($root.."/panel-mode-hold","hold")
+  side_settings({"shell.panels.left.mode":"overlay","shell.panels.left.autohide":true},"foreign-mode")
+  send shell shell.panel.mode body=json_encode({edge:"left",mode:"pinned"}) timeout=5
+  check($rc!=0,"foreign conflict silently retried")
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("left","hidden",$revision)
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  write_file($root.."/panel-mode-hold","hold")
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"pinned"})
+  rpc("shell","shell.panel.mode",{edge:"bottom",mode:"docked"})
+  sleep(2.2)
+  run_argv_must(["rm",$root.."/panel-mode-hold"])
+  sleep(0.3)
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  mode_wait("bottom","docked",$revision)
+  check(contains(read_file($root.."/host.log"),"panel mode echo timeout"),"in-flight timeout did not refresh")
+end
+fn mode_case()
+  global $vars, $restart_control
+  $binding={instance:"side-percent",profile:"default"}
+  $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
+  start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+  ready("settingsd","HELP")
+  if $config.case!="mode-owner" then side_settings({"shell.panels.left.enabled":true,"shell.panels.right.enabled":true,"shell.panels.bottom.autohide":true,"shell.panels.left.autohide":true,"shell.panels.right.autohide":true},"mode-seed") end
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+  start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes","scenes.list")
+  if $config.case=="mode-owner" then
+    $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+    mode_wait("left","docked",$revision)
+    send shell shell.panel.mode body=json_encode({edge:"left",mode:"pinned"}) timeout=5
+    $refusal=type($result)=="string" ? json_parse($result) : $result
+    check($rc!=0 and any($refusal.diagnostics,fn($d)=$d.code=="retired_key"),"retired top owner refusal lost: "..json_encode($refusal))
+    mode_wait("left","docked",$revision)
+    rpc("shell","shell.panel.mode",{edge:"right",mode:"pinned"})
+    $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
+    check($stored["shell.panels.left.mode"]=="overlay" and $stored["shell.panels.right.mode"]=="dock","mode wrote edge name instead of owning record id")
+    -- An unmanaged edge is Quoin's own: the pin applies live, nothing persists.
+    $before=rpc("settingsd","settings.status",{binding:$binding}).revision
+    send shell shell.panel.pin body=json_encode({edge:"bottom"}) timeout=5
+    $live=type($result)=="string" ? json_parse($result) : $result
+    check($rc==0 and $live.mode=="pinned" and $live.persisted==false and $live.reason=="PANEL_NOT_MANAGED","unmanaged pin not applied live: rc "..to_string($rc).." "..json_encode($live))
+    check(rpc("settingsd","settings.status",{binding:$binding}).revision==$before,"unmanaged pin wrote settings")
+    check(contains(read_file($root.."/host.log"),"bottom mode is not persisted"),"unmanaged diagnostic missing")
+    return
+  end
+  for $name in ["launcher","calendar"]
+    rpc("scenes","scenes.install",{template:$name,enable:true})
+    wait_scene_ready($name)
+  end
+  $seed=rpc("settingsd","settings.status",{binding:$binding}).revision
+  for $edge in ["bottom","left","right"]
+    mode_wait($edge,"hidden",$seed)
+  end
+  if $config.case=="mode-echo" then
+    mode_echo($binding)
+    return
+  end
+  for $edge in ["bottom","left","right"]
+    write_file($root.."/panel-corner-click",$edge)
+    mode_wait($edge,"pinned")
+    -- Wait for the confirming settings snapshot, then check the echo did not
+    -- toggle again. Restart is deliberately the first persistence oracle:
+    -- skipping the write must fail here, not at a preceding readback check.
+    $until=monotonic()+5
+    while is_file($root.."/panel-corner-click")
+      check(monotonic()<$until,"corner fixture not consumed")
+      sleep(0.025)
+    end
+    sleep(0.3)
+    $echo=rpc("settingsd","settings.status",{binding:$binding}).revision
+    mode_wait($edge,"pinned",$echo)
+  end
+  mode_restart()
+  for $edge in ["bottom","left","right"]
+    $p=mode_wait($edge,"pinned")
+    $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
+    check($stored["shell.panels."..$edge..".mode"]=="overlay" and $stored["shell.panels."..$edge..".autohide"]==false,"pinned settings pair differs")
+  end
+  rpc("shell","shell.panel.mode",{edge:"right",mode:"docked"})
+  $until=monotonic()+10
+  while rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values["shell.panels.right.mode"]!="dock"
+    check(monotonic()<$until,"Bus dock not stored")
+    sleep(0.025)
+  end
+  mode_restart()
+  mode_wait("right","docked")
+  $stored=rpc("settingsd","settings.get",{binding:$binding,view:"values",prefix:"shell.panels"}).values
+  check($stored["shell.panels.right.mode"]=="dock" and $stored["shell.panels.right.autohide"]==false,"docked settings pair differs")
+  $revision=rpc("settingsd","settings.status",{binding:$binding}).revision
+  -- The old seed revision is now stale. Local intent must be rolled back.
+  send shell shell.panel.mode body=json_encode({edge:"right",mode:"hidden",expected_revision:$seed}) timeout=3
+  $refusal=type($result)=="string" ? json_parse($result) : $result
+  check($rc!=0 and $refusal.error_code=="conflict","stale mode write not refused")
+  mode_wait("right","docked",$revision)
+  rpc("shell","shell.panel.mode",{edge:"left",mode:"hidden"})
+  $until=monotonic()+10
+  while true
+    $stored=load_data($root.."/profile/desktop.conf.mix")
+    if $stored.values["shell.panels.left.autohide"]==true then break end
+    check(monotonic()<$until,"hidden mode not stored")
+    sleep(0.025)
+  end
+  check($stored.values["shell.panels.left.mode"]=="overlay","hide lost stored dock/overlay choice")
+  mode_wait("left","hidden",$stored.revision)
+  $before=read_file($root.."/profile/desktop.conf.mix")
+  rpc("shell","shell.panel.show",{edge:"left"})
+  for $command in ["shell.panel.mode","shell.panel.pin","shell.panel.dock","shell.panel.hide"]
+    $local=rpc("shell",$command,{edge:"top",mode:"docked"})
+    check($local.persisted==false and $local.reason=="TOP_MODE_NOT_PERSISTED","top mode silently claimed persistence")
+  end
+  sleep(0.3)
+  check(read_file($root.."/profile/desktop.conf.mix")==$before,"transient reveal or top mode wrote settings")
+  check(contains(read_file($root.."/host.log"),"top mode is not persisted"),"top diagnostic missing")
+  print("PANEL_MODES_PERSISTED_AND_REFUSAL_REVERTED")
+end
+fn side_percent_case()
+  global $vars
+  $vars.MIX_SETTINGS_INSTANCE="side-percent"
+  start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+  ready("settingsd","HELP")
+  start_child("host",[$viu,"--host"])
+  ready("shell","shell.ping")
+  -- Native settings writes, never a host-local width cache.
+  side_settings({"shell.panels.left.enabled":true,"shell.panels.left.width_pct":40},"side-enabled")
+  start_child("loader",[$mix,"--serve",$repo.."/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes","scenes.list")
+  rpc("scenes","scenes.install",{template:"launcher",enable:true})
+  wait_scene_ready("launcher")
+  $until=monotonic()+10
+  while true
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.settings_owner=="left" and $props.panels.left.presented_px==768 then break end
+    check(monotonic()<$until,"side percentage did not present at 40% of 1920")
+    sleep(0.05)
+  end
+  check($props.panels.left.requested_px==768,"side requested width differs")
+  rpc("shell","shell.panel.order",{edges:{left:["scene-launcher","scene-uninstalled"]}})
+  check(deep_eq(rpc("shell","shell.props.get").panels.left.declared,["scene-launcher","scene-uninstalled"]),"side order was not adopted")
+  $before=read_file($root.."/profile/desktop.conf.mix")
+  write_file($root.."/panel-output-width","2400")
+  $until=monotonic()+10
+  while true
+    rpc("comp-headless","comp.capture.frame",{output:"headless-0",path:$root.."/width.ppm",format:"ppm"})
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.presented_px==960 then break end
+    check(monotonic()<$until,"side width stayed fixed after output width changed")
+    sleep(0.05)
+  end
+  check($props.panels.left.requested_px==960,"resized output request is not a percentage")
+  check(read_file($root.."/profile/desktop.conf.mix")==$before,"output resize wrote settings")
+  side_settings({"shell.panels.left.width_pct":5},"side-minimum")
+  $until=monotonic()+10
+  while true
+    $props=rpc("shell","shell.props.get")
+    if $props.panels.left.requested_px==120 and $props.panels.left.presented_px==440 then break end
+    check(monotonic()<$until,"active page minimum did not widen the 5% request")
+    sleep(0.05)
+  end
+end
+
+fn page_order_case()
+  global $vars, $restart_control
+  $vars["MIX_SETTINGS_INSTANCE"] = "page-order"
+  start_child("settingsd", [$config.settingsd,"serve","--instance","page-order","--root",$root .. "/profile"])
+  ready("settingsd", "HELP")
+  start_child("host", [$viu,"--host"])
+  $until = monotonic() + 12
+  while true
+    $props = ready("shell", "shell.props.get")
+    if $props.panels.bottom.settings_revision != nil then break end
+    check(monotonic() < $until, "settings snapshot not adopted")
+    sleep(0.05)
+  end
+  start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
+  ready("scenes", "scenes.list")
+  for $name in ["launcher","calendar"]
+    rpc("scenes", "scenes.install", {template:$name,enable:true})
+    wait_scene_ready($name)
+  end
+  -- Two real loader pages initially live on their authored, unmanaged edges.
+  $before = rpc("shell", "shell.props.get")
+  check(deep_eq($before.panels.left.pages,["scene-launcher"]) and deep_eq($before.panels.right.pages,["scene-calendar"]), "upgrade moved default pages")
+  order_refused({edges:{left:["scene-launcher"]}}, "PANEL_NOT_MANAGED")
+  for $name in ["launcher","calendar"]
+    $prior = load_data($root .. "/profile/desktop.conf.mix").values
+    $selection = {view:"arrange",scene:$name}
+    $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+    $moved = nil
+    try
+      $moved = rpc("scenes", "scenes.editor.action", {action:"move",edge:"bottom",selection:$selection,state_token:$editor.state_token})
+    catch $why
+      check(false, "unmanaged Arrange move refused: " .. to_string($why))
+    end
+    check(contains($moved.panels.bottom.pages,"scene-" .. $name), "unmanaged Arrange move did not reach managed edge")
+    check(deep_eq(load_data($root .. "/profile/desktop.conf.mix").values,merge($prior,{"shell.panels.bottom.pages":$moved.panels.bottom.declared})), "unmanaged Arrange move wrote outside the managed owner's key")
+  end
+  $stored_before = load_data($root .. "/profile/desktop.conf.mix").values
+  $first = rpc("shell", "shell.panel.order", {edges:{bottom:["scene-calendar","scene-launcher","scene-uninstalled"]}})
+  $ordered = rpc("shell", "shell.props.get")
+  check(deep_eq($ordered.panels.bottom.pages,["scene-calendar","scene-launcher"]), "order or unknown-page skipping failed")
+  check(deep_eq($ordered.panels.top.declared,[]), "single-edge write changed another owner")
+  check(deep_eq(load_data($root .. "/profile/desktop.conf.mix").values,merge($stored_before,{"shell.panels.bottom.pages":["scene-calendar","scene-launcher","scene-uninstalled"]})), "order wrote an unrelated record")
+  wait_notice($ordered, "page order")
+  order_refused({edges:{bottom:["scene-launcher"]},expected_revision:$before.panels.bottom.settings_revision}, "conflict")
+  order_refused({edges:{top:["same"],bottom:["same"]}}, "INVALID_ARGUMENT")
+  $too_many = []
+  for $i=0 to 32 push($too_many,"page-" .. to_string($i)) end
+  order_refused({edges:{bottom:$too_many}}, "INVALID_ARGUMENT")
+  $selection = {view:"arrange",page:{edge:"bottom",page:"scene-launcher"}}
+  $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+  rpc("scenes", "scenes.editor.action", {action:"order",edge:"bottom",direction:"up",selection:$selection,state_token:$editor.state_token})
+  check(deep_eq(rpc("shell", "shell.props.get").panels.bottom.pages,["scene-launcher","scene-calendar"]), "shared Arrange command path did not reorder")
+  $restart_control.expected_exit = $children.host
+  check(kill($children.host,9), "could not stop host for order restart")
+  $until = monotonic()+5
+  while process_alive($children.host) and monotonic() < $until sleep(0.01) end
+  start_child("host", [$viu,"--host"])
+  $until = monotonic()+15
+  while true
+    $restarted = ready("shell", "shell.props.get")
+    if deep_eq($restarted.panels.bottom.pages,["scene-launcher","scene-calendar"]) then break end
+    check(monotonic() < $until, "order did not survive native host restart")
+    sleep(0.05)
+  end
+  $before_move = load_data($root .. "/profile/desktop.conf.mix")
+  $selection = {view:"arrange",scene:"calendar",page:{edge:"bottom",page:"scene-calendar"}}
+  $h = require($repo .. "/share/scenes/editor/lib.mix")
+  $p = move_plan($h,$selection)
+  rpc("shell", "shell.panel.order", {edges:{bottom:["scene-calendar","scene-launcher","scene-uninstalled"]}})
+  $saved = read_file($root .. "/profile/desktop.conf.mix")
+  $source = read_file($root .. "/config/mix/scenes/calendar/scene.mix")
+  $p = execute_move($h,$p)
+  check(read_file($root .. "/profile/desktop.conf.mix") == $saved and read_file($root .. "/config/mix/scenes/calendar/scene.mix") == $source, "move conflict mutated stored order or scene edge")
+  check($p.failed.code == "conflict" and $p.failed.index == 0, "move conflict must abort the order step")
+  $revision = rpc("shell", "shell.props.get").panels.bottom.settings_revision
+  $p = execute_move($h,move_plan($h,$selection),true)
+  $partial = rpc("shell", "shell.props.get")
+  check(to_number($partial.panels.top.settings_revision) == to_number($revision)+1, "cross-edge order must be one settings commit")
+  check($p.failed.code == "INJECTED" and contains($h.finish($p).message,"retry Arrange to finish"), "move failure lost retry message")
+  check(deep_eq($partial.panels.top.declared,["scene-calendar"]) and deep_eq($partial.panels.top.pages,[]) and contains($partial.panels.bottom.pages,"scene-calendar") and not contains($partial.panels.bottom.declared,"scene-calendar"), "failed move must leave an absent destination and an unlisted source page")
+  $before_move = load_data($root .. "/profile/desktop.conf.mix")
+  $editor = rpc("scenes", "scenes.editor.snapshot", {selection:$selection})
+  $moved = rpc("scenes", "scenes.editor.action", {action:"move",edge:"top",selection:$selection,state_token:$editor.state_token})
+  $after = rpc("shell", "shell.props.get")
+  check(deep_eq($after.panels.top.pages,["scene-calendar"]) and deep_eq($after.panels.bottom.pages,["scene-launcher"]), "atomic cross-owner move failed")
+  check(to_number($moved.panels.top.settings_revision) == to_number($before_move.revision), "retry must not recommit unchanged order")
+  check(deep_eq(load_data($root .. "/profile/desktop.conf.mix").values,merge($stored_before,{"shell.panels.top.pages":["scene-calendar"],"shell.panels.bottom.pages":["scene-launcher","scene-uninstalled"]})), "move wrote keys outside the two owners")
+  print("PAGE_ORDER_PERSISTED " .. json_encode($restarted))
+end
+fn finish($code)
+  global $closing
+  $closing = true
+  for $name in keys($children)
+    if is_file($root .. "/" .. $name .. ".log") then print($name .. " LOG\n" .. read_file($root .. "/" .. $name .. ".log")) end
+    if process_alive($children[$name]) then kill($children[$name], 15) end
+  end
+  $pb.stop($bus)
+  exit($code)
+end
+
+on proc.exited
+  print("CHILD_STATUS " .. json_encode($event.args))
+  if $event.args.pid == $restart_control.expected_exit then return end
+  if not $closing then finish($event.args.exit_code == 0 ? 1 : ($event.args.exit_code ?? 1)) end
+end
+on "shell.panel.changed"
+  global $notices
+  if $event.headers.topic != "shell.panel.changed" then return end
+  $n = $event.args
+  check(type($n.generation) == "string" and type($n.revision) == "number" and floor($n.revision) == $n.revision, "malformed revisioned notice")
+  push($notices, $n)
+end
+on timer.tick
+  if $event.args.tag == "deadline" then
+    print("PANEL_LIVE deadline")
+    finish(1)
+  end
+end
+on snapshot.run async
+  global $outcome, $vars
+  try
+    if $config.case == "lost-final" then
+      lost_final()
+      $outcome.value = {ok:true}
+      return
+    end
+    $size=if $config.case=="side-percent" then "1920x1080" else "1280x720" end
+    start_child("compositor", [$viud,"--headless","--size",$size,"--render-node",$node,"--socket","wayland-panel-snapshot","--config-file",$settings])
+    ready("comp-headless", "comp.ping")
+    if contains(["mode","mode-owner","mode-echo"],$config.case) then
+      mode_case()
+      $outcome.value={ok:true}
+      return
+    end
+    if $config.case == "side-percent" then
+      side_percent_case()
+      $outcome.value={ok:true}
+      return
+    end
+    if $config.case == "order" then
+      page_order_case()
+      $outcome.value = {ok:true}
+      return
+    end
+    if contains(["normal","publication","output-context"],$config.case) then
+      $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
+      start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
+      ready("settingsd","HELP")
+    end
+    start_child("host", [$viu,"--host"])
+    ready("shell", "shell.ping")
+    if $config.case == "output-context" then
+      output_context_case()
+      $outcome.value = {ok:true}
+      return
+    end
+    if $config.case == "restart" then
+      ready("shell", "shell.props.get")
+      native_restart()
+      $outcome.value = {ok:true}
+      return
+    end
+    -- Independent host oracle runs before the loader and cannot be satisfied
+    -- by loader retries. Every mutation must have a revisioned Bus hint.
+    if $config.case == "publication" then
+    $probe = rpc("shell", "shell.props.get")
+    $wrong = $probe
+    $wrong.panels.left.mapped = not $probe.panels.left.mapped
+    check(not notice_matches($wrong, $probe), "publication oracle accepted wrong mapped payload")
+    $source = "---\nscene: 1\nname: publication-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"left\",\"w\":440}\n---\n```mix\nroot: {widget: text, text: 'Publication probe'}\n```\n"
+    host_trigger("shell.scene.load", {source:$source}, "page load")
+    host_trigger("shell.scene.load", {source:replace($source,"publication-probe","publication-other")}, "second page load")
+    $first = rpc("shell", "shell.props.get").panels.left.page == "scene-publication-probe" ? "scene-publication-other" : "scene-publication-probe"
+    host_trigger("shell.panel.page.set", {edge:"left",id:$first}, "page selection")
+    if $first != "scene-publication-other" then host_trigger("shell.panel.page.set", {edge:"left",id:"scene-publication-other"}, "selected page before unload") end
+    host_trigger("shell.panel.mode", {edge:"left",mode:"pinned"}, "mode")
+    wait_mapping(true)
+    -- Finish the entry before concealing; the final unmap must publish.
+    $settle = monotonic() + 5
+    while rpc("shell", "shell.props.get").panels.left.fraction < 1
+      check(monotonic() < $settle, "entry did not settle")
+      sleep(0.025)
+    end
+    $hide_base = rpc("shell", "shell.props.get")
+    host_trigger("shell.panel.mode", {edge:"left",mode:"hidden"}, "mode hidden")
+    -- Mode and final unmap are two state changes even if hints coalesce.
+    wait_mapping(false, $hide_base.revision + 2)
+    host_trigger("shell.panel.resize", {edge:"left",thickness_px:460}, "size")
+    host_trigger("shell.panel.resize", {edge:"left",thickness_px:440}, "size restore")
+    host_trigger("shell.scene.unload", {scene:"publication-other"}, "selected page unload")
+    check(rpc("shell", "shell.props.get").panels.left.page == "scene-publication-probe", "unload did not select the rendered fallback")
+    host_trigger("shell.scene.unload", {scene:"publication-probe"}, "last page unload")
+    $outcome.value = {ok:true}
+    return
+    end
+    start_child("loader", [$mix,"--serve",$repo .. "/engines/viud/scripts/scenes.mix","--name","scenes"])
+    ready("scenes", "scenes.list")
+    if $config.case == "timeout" then
+      write_file($root .. "/timeout-ready", "ready")
+      sleep(80)
+      raise("PANEL_LIVE", "forced timeout failed to terminate")
+    end
+    for $name in ["launcher", "calendar"]
+      rpc("scenes", "scenes.install", {template:$name,enable:true})
+      wait_scene_ready($name)
+    end
+    -- Enable only these two real shipped behaviours; no optional panel services.
+    $before = rpc("shell", "shell.props.get")
+    rpc("scenes", "scenes.open", {name:"launcher"})
+    $launcher_props = wait_popup("launcher", "left", true, "pinned")
+    check($launcher_props.panels.left.page == "scene-launcher", "native mapping must describe the launcher page")
+    $until = monotonic() + 5
+    $mapped = false
+    while monotonic() < $until and not $mapped
+      $surfaces = rpc("comp-headless", "comp.props.get", {path:"surfaces"})
+      $mapped = any(values($surfaces), fn($r) = $r.role == "layer" and $r.mapped == true and $r.width == 440 and $r.output == $launcher_props.output and $r.x == 0 and $r.height == 720)
+      if not $mapped then sleep(0.05) end
+    end
+    check($mapped, "launcher Bus state agreed but native layer did not map")
+    print("NATIVE_LAUNCHER_MAPPED")
+    rpc("scenes", "scenes.open", {name:"calendar"})
+    wait_popup("launcher", "left", false, $before.panels.left.mode)
+    wait_popup("calendar", "right", true, "pinned")
+    rpc("scenes", "scenes.close", {name:"calendar"})
+    wait_popup("calendar", "right", false, $before.panels.right.mode)
+    $settle = monotonic() + 5
+    while len(keys(load_data($root .. "/config/mix/scenes/state.conf.mix").recovery)) != 0
+      check(monotonic() < $settle, "close retained recovery state")
+      sleep(0.025)
+    end
+    rpc("scenes", "scenes.open", {name:"launcher"})
+    wait_popup("launcher", "left", true, "pinned")
+    $outcome.value = {ok:true}
+  catch $message, $error
+    $outcome.value = {ok:false,message:$message,error:$error}
+  end
+end
+-- The synchronous completion handler runs after the async phase commits outcome.
+on snapshot.run
+  print("LIVE_RESULT " .. json_encode($outcome.value))
+  finish(($outcome.value ?? {}).ok == true ? 0 : 1)
+end
+subscribe("shell.panel.changed")
+task_start("snapshot.run", "{}")

@@ -50,11 +50,16 @@ pub struct Seat<Handler: SeatHandler> {
     /// Corner supremacy: a hot corner is engaged now, written
     /// by `comp::corners` on every pointer sample.
     pub corner_engaged: bool,
+    /// Attempted pointer motion is on a fullscreen panel edge.
+    /// Refreshed only by relative motion; absolute input and fullscreen exit clear it.
+    pub fullscreen_edge: bool,
     /// A pointer constraint was broken, or declined at creation,
     /// because a corner was engaged; `comp::corners` re-activates the focused
     /// surface's constraint once the cursor leaves every corner.
     pub constraint_deferred: bool,
     pub previous_focus: Option<WlSurface>,
+    /// Primary keyboard's owning toplevel, retained across popup teardown.
+    pub fullscreen_focus_root: Option<WlSurface>,
     pub libseat: Option<LibSeatSession>,
     /// Physical (libinput) keyboard devices, tracked on DeviceAdded/Removed so
     /// `led_state_changed` can mirror the xkb NumLock/CapsLock/ScrollLock state onto
