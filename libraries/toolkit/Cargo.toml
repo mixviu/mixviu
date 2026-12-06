@@ -87,8 +87,6 @@ rfd = { version = "=0.17.2", default-features = false }
 
 [dev-dependencies]
 design = { workspace = true, features = ["test-design"] }
-# profile_compat reuses settingsd's consumer cache fixtures.
-settings = { workspace = true, features = ["cache"] }
 tokio = { workspace = true, features = ["test-util"] }
 # profile_compat.rs includes settingsd sources that use settings::cache; a
 # `-p toolkit` build does not get it from settingsd by feature unification.
