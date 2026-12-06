@@ -1,0 +1,63 @@
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$core=require("core.mix")
+$frame=require("../../libraries/viu/mix/gold-frame.mix")
+$ctx=viu_context()
+$state={index:0,busy:false,status:"Choose a tile through theming-gallery.select, or capture all twelve.",sheet:nil,sheet_handle:nil,serial:0,values:{field:"Text field",list:0},datasets:{rows:[["Selected row"],["Hovered row"]]}}
+fn publish_model()
+  $tile=$core.tile($state.index)
+  $panel=viu_palette($tile.scheme,$tile.mode,"panel")
+  $model=merge($state,{label:$tile.label,panel:$panel,theme_values:{},theme_choice:{scheme:$tile.scheme,mode:$tile.mode,style:"own"},native_focus:{id:"field",serial:$state.serial}})
+  $model=$frame.apply($model,{icon:"palette",title:$tile.label,menus:[],toolbar:[],status:nil})
+  send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
+  if $rc!=0 then raise("MODEL",to_string($result)) end
+end
+publish_model()
+on theming-gallery.select
+  try
+    $tile=$core.tile($event.args.index)
+    if $state.sheet_handle!=nil then viu_raster("release",$state.sheet_handle) end
+    $state.index=$event.args.index;$state.sheet=nil;$state.sheet_handle=nil;$state.serial=$state.serial+1
+    publish_model();reply(0,json_encode($tile))
+  catch $message
+    reply(10,json_encode({message:$message}))
+  end
+end
+on theming-gallery.contact_sheet
+  try
+    if $state.busy then raise("BUSY","contact sheet already running") end
+    $path=$core.destination($event.args.path)
+    $job=path_join(dirname(script_path()),"capture.mix")
+    send "viu-local" "jobs.start" body={id:"contact-sheet",owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{service:$ctx.citizen,path:$path,restore:$state.index},timeout:120}
+    if $rc!=0 then raise("JOB",to_string($result)) end
+    $state.busy=true;$state.status="Capturing twelve native tiles…";publish_model()
+    reply(0,json_encode({started:true,path:$path}))
+  catch $message
+    reply(10,json_encode({message:$message}))
+  end
+end
+on viu.job.completed
+  if $event.args.tag.id!="contact-sheet" then return end
+  $state.busy=false
+  $state.receipt=$event.args
+  $body=$event.args.body
+  if $event.args.rc==0 and $body.path!=nil then
+    $state.sheet_height=496*$body.height/$body.width;$state.sheet=$body.path;$state.sheet_handle=viu_raster("load",$body.path).handle;$state.status="Contact sheet: "..$body.path
+  else
+    $state.status="Capture failed: "..json_encode($event.args)
+  end
+  publish_model()
+end
+on theming-gallery.state
+  reply(0,json_encode(merge($state,{tiles:$core.tiles()})))
+end
+on theming-gallery.actions
+  reply(0,json_encode({actions:[{id:"contact_sheet",label:"Capture twelve colours",enabled:not $state.busy}]}))
+end
+on app.describe
+  reply(0,json_encode({app:"theming-gallery",commands:["theming-gallery.select","theming-gallery.contact_sheet","theming-gallery.state"],tiles:$core.tiles()}))
+end
+on viu.frame.close
+  $state.window_close=true;publish_model()
+end

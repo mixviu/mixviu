@@ -34,6 +34,7 @@ pub mod editor;
 pub mod elide;
 pub mod file_data;
 pub mod fonts;
+pub mod furniture_palette;
 pub mod gold_frame;
 pub mod hosting;
 pub mod http;
