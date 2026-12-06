@@ -87,18 +87,12 @@ pub struct ShellModel {
     /// that edge is at least this thick. Never written into the remembered
     /// thickness, so the edge returns to it when another page is shown.
     page_minimums: [BTreeMap<String, f32>; 4],
-    /// The panel whose surface holds the keyboard, as the host last reported.
-    keyboard_focus: Option<Edge>,
-    /// Whether the host has ever reported keyboard focus. A host without
-    /// per-panel surfaces never does, and only then does Escape fall back to
-    /// every mapped panel.
-    focus_reported: bool,
-    focus_directive: FocusDirective,
+    focus: super::KeyboardFocus,
     /// When an ungranted cycle request gives up (see [`FOCUS_GRANT_TIMEOUT`]).
     focus_grant_deadline: Option<Duration>,
     /// The pending request came from a named activation that revealed a
     /// hidden edge: if it lapses ungranted, that reveal ends with it.
-    focus_request_revealed: bool,
+    focus_request_revealed: Option<Edge>,
     last_update: Duration,
 }
 
@@ -139,11 +133,9 @@ impl ShellModel {
             preferences: [None; 4],
             local_baselines: [None; 4],
             page_minimums: std::array::from_fn(|_| BTreeMap::new()),
-            keyboard_focus: None,
-            focus_reported: false,
-            focus_directive: FocusDirective::Follow,
+            focus: super::KeyboardFocus::default(),
             focus_grant_deadline: None,
-            focus_request_revealed: false,
+            focus_request_revealed: None,
             last_update: start_at,
         })
     }
@@ -771,29 +763,27 @@ impl ShellModel {
 
     /// The panel whose surface holds the keyboard, as the host last reported.
     pub const fn keyboard_focus(&self) -> Option<Edge> {
-        self.keyboard_focus
+        self.focus.current()
     }
 
     pub const fn focus_directive(&self) -> FocusDirective {
-        self.focus_directive
+        self.focus.directive()
     }
 
     /// Host report of which panel surface now holds the keyboard. A
     /// [`FocusDirective::Panel`] ends once focus has landed there and then
-    /// left; a [`FocusDirective::Release`] ends once no panel holds it.
+    /// left; Release requires None after Some. Any grant during Release
+    /// invalidates the pending-cancellation deadline, including another edge.
     pub fn keyboard_focus_observed(&mut self, edge: Option<Edge>) {
-        let previous = std::mem::replace(&mut self.keyboard_focus, edge);
-        self.focus_reported = true;
-        if matches!(self.focus_directive, FocusDirective::Panel(target) if edge == Some(target)) {
+        if matches!(self.focus.directive(), FocusDirective::Panel(target) if edge == Some(target))
+            || (self.focus.directive() == FocusDirective::Release && edge.is_some())
+        {
             self.focus_grant_deadline = None;
         }
-        self.focus_directive = match self.focus_directive {
-            FocusDirective::Panel(target) if previous == Some(target) && edge != Some(target) => {
-                FocusDirective::Follow
-            }
-            FocusDirective::Release if edge.is_none() => FocusDirective::Follow,
-            directive => directive,
-        };
+        self.focus.observe(edge);
+        if self.focus.directive() == FocusDirective::Follow {
+            self.focus_grant_deadline = None;
+        }
     }
 
     /// The "cycle focus through shell panels" binding: the visible pinned
@@ -802,9 +792,9 @@ impl ShellModel {
     /// that has not received the keyboard by `at` + [`FOCUS_GRANT_TIMEOUT`]
     /// stops asking for it.
     pub fn cycle_keyboard_focus(&mut self, at: Duration) -> FocusStop {
-        let current = match self.focus_directive {
+        let current = match self.focus.directive() {
             FocusDirective::Panel(edge) => Some(edge),
-            _ => self.keyboard_focus,
+            _ => self.focus.current(),
         };
         let stops: Vec<Edge> = Edge::ALL
             .into_iter()
@@ -817,8 +807,7 @@ impl ShellModel {
         match stop {
             FocusStop::Panel(edge) => self.request_keyboard_focus(edge, at),
             FocusStop::Application => {
-                self.focus_directive = self.release_directive();
-                self.focus_grant_deadline = None;
+                self.release_keyboard_focus();
             }
         }
         stop
@@ -834,10 +823,10 @@ impl ShellModel {
         if !self.panel(edge).mapped {
             return;
         }
-        self.focus_directive = FocusDirective::Panel(edge);
+        self.focus.request(edge);
         self.focus_grant_deadline =
-            (self.keyboard_focus != Some(edge)).then_some(at + FOCUS_GRANT_TIMEOUT);
-        self.focus_request_revealed = false;
+            (self.focus.current() != Some(edge)).then_some(at + FOCUS_GRANT_TIMEOUT);
+        self.focus_request_revealed = None;
     }
 
     /// A named activation's request ([`Self::request_keyboard_focus`]).
@@ -848,7 +837,8 @@ impl ShellModel {
     /// application.
     pub fn request_activation_focus(&mut self, edge: Edge, at: Duration, revealed: bool) {
         self.request_keyboard_focus(edge, at);
-        self.focus_request_revealed = revealed && self.focus_grant_deadline.is_some();
+        self.focus_request_revealed =
+            (revealed && self.focus_grant_deadline.is_some()).then_some(edge);
     }
 
     /// Escape from a focused panel. A transient reveal hides
@@ -858,13 +848,13 @@ impl ShellModel {
     /// the Escape to every mapped panel, as before focus was tracked; once
     /// focus is reported, "no panel holds it" addresses no panel.
     pub fn escape(&mut self, at: Duration) -> Result<Vec<(Edge, PanelUpdate)>, PanelTimeError> {
-        let focused = self.keyboard_focus.or(match self.focus_directive {
+        let focused = self.focus.current().or(match self.focus.directive() {
             FocusDirective::Panel(edge) => Some(edge),
             _ => None,
         });
         let targets: Vec<Edge> = match focused {
             Some(edge) => vec![edge],
-            None if self.focus_reported => Vec::new(),
+            None if self.focus.reported() => Vec::new(),
             None => Edge::ALL
                 .into_iter()
                 .filter(|&edge| self.panel(edge).mapped)
@@ -874,19 +864,18 @@ impl ShellModel {
         for edge in targets {
             updates.push((edge, self.panel_input(edge, at, PanelInput::Escape)?));
         }
-        self.focus_directive = self.release_directive();
-        self.focus_grant_deadline = None;
+        self.release_keyboard_focus();
         Ok(updates)
     }
 
-    /// Only a panel that holds the keyboard has anything to give back; a
-    /// release nobody observes ending would leave every panel refusing focus.
-    fn release_directive(&self) -> FocusDirective {
-        if self.keyboard_focus.is_some() {
-            FocusDirective::Release
-        } else {
-            FocusDirective::Follow
+    fn release_keyboard_focus(&mut self) {
+        // A deliberate release of an observed holder must not inherit the
+        // deadline of a pending request for another panel. It waits for None,
+        // remaining sticky by design if the host then stops reporting.
+        if self.focus.current().is_some() {
+            self.focus_grant_deadline = None;
         }
+        self.focus.release();
     }
 
     pub fn tick(&mut self, at: Duration) -> Result<[PanelUpdate; 4], PanelTimeError> {
@@ -901,19 +890,25 @@ impl ShellModel {
         // A focus target that has finished unmapping has no surface to hold
         // the keyboard, and one the compositor has not granted it in time is
         // not being shown; either way a later reveal must never inherit the grab.
-        if let FocusDirective::Panel(edge) = self.focus_directive
-            && (!self.panel(edge).mapped
-                || self
-                    .focus_grant_deadline
-                    .is_some_and(|deadline| deadline <= at))
-        {
-            let lapsed = self
-                .focus_grant_deadline
-                .is_some_and(|deadline| deadline <= at);
-            self.focus_directive = FocusDirective::Follow;
+        let lapsed = self
+            .focus_grant_deadline
+            .is_some_and(|deadline| deadline <= at);
+        // Release ends only on confirmation (None after Some), or when the
+        // cancelled request provably never landed: its window ended without
+        // any observed grant. Observation and deliberate holder release both
+        // discard this deadline; neither can expire here.
+        let expires = match self.focus.directive() {
+            FocusDirective::Panel(edge) => !self.panel(edge).mapped || lapsed,
+            FocusDirective::Release => lapsed,
+            FocusDirective::Follow => false,
+        };
+        if expires {
+            self.focus.expire_request();
             self.focus_grant_deadline = None;
             // An activation's reveal that never got the keyboard ends too.
-            if lapsed && std::mem::take(&mut self.focus_request_revealed) {
+            // Keep the activation edge through cancellation so both expiry
+            // paths end its reveal. Escape may already have hidden it.
+            if lapsed && let Some(edge) = self.focus_request_revealed.take() {
                 let panel = self.panel(edge);
                 if panel.mode == PanelMode::Hidden && panel.transient_revealed {
                     let update = self.panels[edge.index()].apply(at, PanelInput::Hide)?;
@@ -1016,6 +1011,157 @@ impl Display for ShellError {
 }
 
 impl Error for ShellError {}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::*;
+
+    fn pending(pinned: bool) -> ShellModel {
+        let mut model = ShellModel::new(
+            OutputKey::new("test-output").unwrap(),
+            LogicalSize::new(1000.0, 800.0).unwrap(),
+            Duration::ZERO,
+            Duration::from_millis(800),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        model.set_carousel(Edge::Left, Carousel::new(["launcher"]).unwrap());
+        let input = if pinned {
+            PanelInput::Pin
+        } else {
+            PanelInput::Reveal
+        };
+        model
+            .panel_input(Edge::Left, Duration::ZERO, input)
+            .unwrap();
+        model.request_keyboard_focus(Edge::Left, Duration::ZERO);
+        assert_eq!(model.focus_directive(), FocusDirective::Panel(Edge::Left));
+        model
+    }
+
+    #[test]
+    fn escape_cancels_pending_grant_through_repeat_and_application_cycle() {
+        let mut model = pending(false);
+        model.keyboard_focus_observed(None);
+        model.escape(Duration::ZERO).unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        model.escape(Duration::ZERO).unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Application
+        );
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        model.keyboard_focus_observed(Some(Edge::Left));
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        model.keyboard_focus_observed(None);
+        assert_eq!(model.focus_directive(), FocusDirective::Follow);
+
+        // Application can also be the first cancellation of a pending grant.
+        let mut model = pending(true);
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Application
+        );
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        model.escape(Duration::ZERO).unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+    }
+
+    #[test]
+    fn never_reporting_host_cancellation_expires_at_original_grant_deadline() {
+        let mut model = pending(true);
+        let escape_at = FOCUS_GRANT_TIMEOUT / 2;
+        model.escape(escape_at).unwrap();
+        model.escape(escape_at).unwrap();
+        assert!(!model.focus.reported());
+        assert_eq!(model.next_deadline(), Some(FOCUS_GRANT_TIMEOUT));
+        model
+            .tick(FOCUS_GRANT_TIMEOUT - Duration::from_nanos(1))
+            .unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        model.tick(FOCUS_GRANT_TIMEOUT).unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Follow);
+        assert_eq!(model.next_deadline(), None);
+        assert!(model.panel(Edge::Left).mapped);
+        model.request_keyboard_focus(Edge::Left, FOCUS_GRANT_TIMEOUT);
+        assert_eq!(model.focus_directive(), FocusDirective::Panel(Edge::Left));
+    }
+
+    #[test]
+    fn observed_grant_release_has_no_pending_timeout() {
+        let mut model = pending(true);
+        model.keyboard_focus_observed(Some(Edge::Left));
+        model.escape(Duration::ZERO).unwrap();
+        model.tick(FOCUS_GRANT_TIMEOUT).unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        model.keyboard_focus_observed(None);
+        assert_eq!(model.focus_directive(), FocusDirective::Follow);
+    }
+
+    #[test]
+    fn late_grant_during_release_disarms_deadline_until_confirmed() {
+        for edge in [Edge::Left, Edge::Right] {
+            let mut model = pending(true);
+            model.escape(Duration::ZERO).unwrap();
+            model.keyboard_focus_observed(None);
+            assert_eq!(model.focus_directive(), FocusDirective::Release);
+            model.keyboard_focus_observed(Some(edge));
+            model
+                .tick(FOCUS_GRANT_TIMEOUT + Duration::from_millis(1))
+                .unwrap();
+            assert_eq!(model.focus_directive(), FocusDirective::Release);
+            assert_eq!(model.focus_directive().keyboard_request(edge), Some(false));
+            assert_eq!(model.focus_grant_deadline, None);
+            model.keyboard_focus_observed(None);
+            assert_eq!(model.focus_directive(), FocusDirective::Follow);
+        }
+    }
+
+    #[test]
+    fn deliberate_holder_release_drops_another_requests_deadline() {
+        let mut model = pending(true);
+        model.set_carousel(Edge::Right, Carousel::new(["notes"]).unwrap());
+        model
+            .panel_input(Edge::Right, Duration::ZERO, PanelInput::Reveal)
+            .unwrap();
+        // Settle the helper's initial Left request before Right takes focus.
+        model.keyboard_focus_observed(Some(Edge::Left));
+        model.keyboard_focus_observed(Some(Edge::Right));
+        // Right is held transiently; the persistent focus walk starts at Left.
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Panel(Edge::Left)
+        );
+        assert_eq!(model.focus_grant_deadline, Some(FOCUS_GRANT_TIMEOUT));
+        model.escape(FOCUS_GRANT_TIMEOUT / 2).unwrap();
+        assert_eq!(model.focus_grant_deadline, None);
+        model
+            .tick(FOCUS_GRANT_TIMEOUT + Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Release);
+        assert_eq!(
+            model.focus_directive().keyboard_request(Edge::Right),
+            Some(false)
+        );
+        model.keyboard_focus_observed(None);
+        assert_eq!(model.focus_directive(), FocusDirective::Follow);
+    }
+
+    #[test]
+    fn cancelled_activation_expiry_ends_the_ungranted_reveal() {
+        let mut model = pending(false);
+        model.request_activation_focus(Edge::Left, Duration::ZERO, true);
+        assert_eq!(
+            model.cycle_keyboard_focus(Duration::ZERO),
+            FocusStop::Application
+        );
+        model.tick(FOCUS_GRANT_TIMEOUT).unwrap();
+        assert_eq!(model.focus_directive(), FocusDirective::Follow);
+        assert!(!model.panel(Edge::Left).transient_revealed);
+        assert_eq!(model.focus_request_revealed, None);
+    }
+}
 
 #[cfg(test)]
 mod empty_edge_tests {
