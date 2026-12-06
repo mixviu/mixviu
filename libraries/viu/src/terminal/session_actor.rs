@@ -885,6 +885,25 @@ impl Actor {
 
     async fn provision_at(&mut self, now: Instant, now_ms: u64) {
         let id = self.shared.lock().unwrap().next_id;
+        let expired = {
+            let mut shared = self.shared.lock().unwrap();
+            let expired = shared.waiting.front().is_some_and(|(pane, deadline)| {
+                *pane == id && now.max(Instant::now()) >= *deadline
+            });
+            if expired {
+                NativeSession::advance(&mut shared, id);
+                shared.status.insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+            }
+            expired
+        };
+        if expired {
+            self.withdraw_ready();
+            self.close_child(id).await;
+            if !self.children.contains_key(&id) {
+                self.pool_key = None;
+            }
+            return;
+        }
         if self.connection.is_none() {
             return;
         }
@@ -955,10 +974,24 @@ impl Actor {
         } else {
             1
         };
+        // Local entropy failure must leave the old slot and its generation /
+        // floor intact. No broker mutation occurs until after Child insertion.
+        let replacement_key = if on_demand {
+            match fresh_key() {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    self.shared.lock().unwrap().unavailable
+                        .insert(id, format!("launch key unavailable: {error}"));
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         if on_demand {
             self.close_child(id).await;
             let mut shared = self.shared.lock().unwrap();
-            if !shared.waiting.front().is_some_and(|(pane, _)| *pane == id) {
+            if !shared.waiting.front().is_some_and(|(pane, deadline)| *pane == id && now.max(Instant::now()) < *deadline) {
                 return; // timeout/close won while withdrawing the old child
             }
             if self.children.contains_key(&id) {
@@ -985,7 +1018,7 @@ impl Actor {
             }
             // MAX_TABS coincides with the default pending quota (32); this
             // look-ahead slot also spends quota, and operators may lower it.
-            let key = match fresh_key() {
+            let key = match replacement_key.map_or_else(fresh_key, Ok) {
                 Ok(key) => key,
                 Err(error) => {
                     self.provisioned = None;
@@ -1010,7 +1043,7 @@ impl Actor {
             // Publish the replacement latch atomically with respect to
             // timeout/close; a withdrawn reservation must never be revived.
             let mut shared = self.shared.lock().unwrap();
-            if on_demand && !shared.waiting.front().is_some_and(|(pane, _)| *pane == id) {
+            if on_demand && !shared.waiting.front().is_some_and(|(pane, deadline)| *pane == id && now.max(Instant::now()) < *deadline) {
                 return;
             }
             self.children.insert(
@@ -1062,6 +1095,18 @@ impl Actor {
         self.children.get_mut(&id).unwrap().retry.rearm();
         self.provisioned = Some(id);
         let result = self.grant_at(id, now, false).await;
+        {
+            let mut shared = self.shared.lock().unwrap();
+            if shared.waiting.iter().any(|(pane, deadline)| {
+                *pane == id && now.max(Instant::now()) >= *deadline
+            }) {
+                // Enforce expiry even when the GUI has not polled. Keep the
+                // Child/key for close_child to reconcile an uncertain ACK.
+                self.children[&id].pane.live.store(false, Ordering::Release);
+                NativeSession::advance(&mut shared, id);
+                shared.status.insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+            }
+        }
         if !self.children[&id].pane.live.load(Ordering::Acquire) {
             // Cancellation/timeout may win while the RPC is in flight. This
             // includes a reply rejected by the scope checker after withdrawal.
