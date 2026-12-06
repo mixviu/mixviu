@@ -55,13 +55,17 @@ impl Drop for BrokerProcess {
 
 fn legacy_broker(listener: UnixListener) {
     use futures_util::{SinkExt, StreamExt};
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
             let listener = tokio::net::UnixListener::from_std(listener).unwrap();
             let (socket, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
             let request = ws.next().await.unwrap().unwrap();
-            let request = bus::BusMessage::parse(request.to_text().unwrap()).unwrap();
+            let request = bus::parse(request.to_text().unwrap()).unwrap();
             assert_eq!(request.get("command"), Some("noded.ping"));
             // Ordinary ABP works, but native-session is deliberately absent.
             let reply = bus::BusMessage::new()
@@ -78,7 +82,7 @@ fn legacy_broker(listener: UnixListener) {
                 }
             }
         }).await.expect("legacy broker refusal deadline");
-    });
+        });
 }
 
 #[test]
@@ -135,6 +139,7 @@ fn configured_foreign_broker_connects() {
             // Socket-activation shape: the broker remains foreign, but its
             // socket is owned by viud's euid. Configuration cannot override it.
             set_owner(&endpoint, actual_uid);
+            set_owner(endpoint.parent().unwrap(), actual_uid);
         }
         let name = account_name(broker_uid);
         let config = root.0.join("node.conf.mix");
@@ -164,6 +169,11 @@ fn configured_foreign_broker_connects() {
             command.env("MIX_BROKER_ACCOUNT", name);
         }
         let output = command.output().unwrap();
+        if scenario == "peer_identity" {
+            // Restore ownership before the foreign broker drops its fixture.
+            set_owner(&endpoint, broker_uid);
+            set_owner(endpoint.parent().unwrap(), broker_uid);
+        }
         assert!(
             output.status.success(),
             "{scenario}: {} {}",
@@ -312,7 +322,10 @@ async fn isolated_selection_child() {
         eprintln!("SKIPPED: needs root: peer_uid SO_PEERCRED uid coverage");
         return;
     }
-    if matches!(scenario.as_str(), "positive" | "positive_env" | "peer_identity") {
+    if matches!(
+        scenario.as_str(),
+        "positive" | "positive_env" | "peer_identity"
+    ) {
         url = format!(
             "unix://{}",
             std::env::var("CAPTURE_SELECTION_ENDPOINT").unwrap()
@@ -337,17 +350,34 @@ async fn isolated_selection_child() {
     }
     let selected = broker_options_for(&url, own).await;
     if matches!(scenario.as_str(), "peer_identity" | "legacy_protocol") {
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(3),
-            crate::port::connect_broker("capture-refused-broker", &url)).await.unwrap();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            crate::port::connect_broker("capture-refused-broker", &url),
+        )
+        .await
+        .unwrap();
         let Err(crate::port::ConnectAttemptError::Retry(message)) = outcome else {
             panic!("untrusted broker must be refused before capture service registration");
         };
         if scenario == "peer_identity" {
-            assert!(message.contains(&format!("selected uid={} gid={}", actual.uid, actual.gid)), "{message}");
-            assert!(message.contains("SO_PEERCRED presented uid=65534 gid=65534"), "{message}");
-            assert!(message.contains("noded.account or MIX_BROKER_ACCOUNT must name the broker's account"), "{message}");
+            assert!(
+                message.contains(&format!("selected uid={} gid={}", actual.uid, actual.gid)),
+                "{message}"
+            );
+            assert!(
+                message.contains("SO_PEERCRED presented uid=65534 gid=65534"),
+                "{message}"
+            );
+            assert!(
+                message
+                    .contains("noded.account or MIX_BROKER_ACCOUNT must name the broker's account"),
+                "{message}"
+            );
         } else {
-            assert!(message.contains("broker does not support native-session version 1"), "{message}");
+            assert!(
+                message.contains("broker does not support native-session version 1"),
+                "{message}"
+            );
         }
         return;
     }

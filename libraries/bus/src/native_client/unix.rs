@@ -120,8 +120,16 @@ pub enum ConnectError {
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::PeerIdentity { selected, presented, error } => {
-                return write!(f, "{error}: selected uid={} gid={}, SO_PEERCRED presented uid={} gid={}; noded.account or MIX_BROKER_ACCOUNT must name the broker's account; socket ownership must match that account (a socket owned by viud's euid selects viud's identity)", selected.uid, selected.gid, presented.uid, presented.gid);
+            Self::PeerIdentity {
+                selected,
+                presented,
+                error,
+            } => {
+                return write!(
+                    f,
+                    "{error}: selected uid={} gid={}, SO_PEERCRED presented uid={} gid={}; noded.account or MIX_BROKER_ACCOUNT must name the broker's account; socket ownership must match that account (a socket owned by viud's euid selects viud's identity)",
+                    selected.uid, selected.gid, presented.uid, presented.gid
+                );
             }
             Self::Endpoint { path, error } => {
                 return write!(f, "Unix endpoint {}: {error}", path.display());
@@ -142,7 +150,9 @@ impl std::fmt::Display for ConnectError {
             _ => {}
         }
         f.write_str(match self {
-            Self::Endpoint { .. } | Self::PeerIdentity { .. } | Self::CandidatesMissing(_) => unreachable!(),
+            Self::Endpoint { .. } | Self::PeerIdentity { .. } | Self::CandidatesMissing(_) => {
+                unreachable!()
+            }
             Self::InvalidEndpoint => {
                 "Unix endpoint must be absolute without symlinks or dot components"
             }
@@ -173,7 +183,9 @@ impl ConnectError {
     /// The failure beneath its endpoint diagnostic, for existing policy checks.
     pub fn endpoint_cause(&self) -> &Self {
         match self {
-            Self::Endpoint { error, .. } | Self::PeerIdentity { error, .. } => error.endpoint_cause(),
+            Self::Endpoint { error, .. } | Self::PeerIdentity { error, .. } => {
+                error.endpoint_cause()
+            }
             error => error,
         }
     }
