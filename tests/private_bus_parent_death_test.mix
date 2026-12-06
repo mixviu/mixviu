@@ -30,7 +30,7 @@ fn same_process($id)
   return true
 end
 try
-  $r = run_argv([$mix, script_path(), $tmp], {timeout:6,
+  $r = run_argv([$mix, script_path(), $tmp], {timeout:2,
     env:{MIX_TEST_NODED_EXE:$noded, MIX_TEST_MIX_EXE:$mix}})
   print("owner result: " .. json_encode($r))
   if not $r.timed_out then raise("PARENT_DEATH", "owner did not reach deadline") end
