@@ -35,17 +35,49 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     if !role.starts_with("panel.") {
         return hex(role);
     }
+    // Keep only the current theme; theme equality includes custom sources and
+    // overlays, so changing either invalidates every cached semantic colour.
+    thread_local! {
+        static CACHE: std::cell::RefCell<Option<(toolkit::Theme, std::collections::HashMap<String, Color32>)>> = const { std::cell::RefCell::new(None) };
+    }
+    CACHE.with_borrow_mut(|cache| {
+        if cache.as_ref().is_none_or(|(saved, _)| saved != theme) {
+            *cache = Some((theme.clone(), Default::default()));
+        }
+        let (_, colours) = cache.as_mut().unwrap();
+        if let Some(colour) = colours.get(role) {
+            return Some(*colour);
+        }
+        let colour = resolve_scene_colour(theme, role)?;
+        colours.insert(role.to_owned(), colour);
+        Some(colour)
+    })
+}
+
+fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
+    theme.accent().map_or_else(
+        || colour(crate::appearance::page(theme, false).primary.surface),
+        |c| {
+            let [r, g, b, _] = c.to_srgba8();
+            Color32::from_rgb(r, g, b)
+        },
+    )
+}
+
+fn resolve_scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     // Settings scheme previews resolve the named scheme in the current mode.
     if let Some(name) = role.strip_prefix("panel.accent.") {
-        let scheme = design::Scheme::ALL.into_iter().find(|s| s.name() == name)?;
+        // The snapshot carries a fallback for schemes newer than this binary.
+        let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
+        let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
+            return hex(fallback);
+        };
         let preview = toolkit::Theme::for_context(design::DesignContext {
             scheme,
             mode: theme.mode(),
             ..Default::default()
         });
-        return Some(colour(
-            crate::appearance::page(&preview, false).primary.surface,
-        ));
+        return Some(scheme_accent(&preview));
     }
     // The same surface app pages use (`page(theme, false)`: base is the
     // secondary pair), so every piece of furniture and every app agree:
@@ -53,10 +85,7 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     let palette = crate::appearance::page(theme, false);
     let background = colour(palette.base.surface);
     // Use the resolved scheme/user accent; the primary pair can be neutral.
-    let accent = theme.accent().map_or(colour(palette.primary.surface), |c| {
-        let [r, g, b, _] = c.to_srgba8();
-        Color32::from_rgb(r, g, b)
-    });
+    let accent = scheme_accent(theme);
     let readable = |surface, foreground| {
         if contrast(surface, foreground) >= 4.5 {
             foreground
@@ -464,7 +493,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
                     // surface must not replace that ink's contrasting fill.
-                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected") {
+                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected")
+                        && hover == scene_colour(&scene.theme(), "panel.hover")
+                    {
                         scene_colour(&scene.theme(), "panel.selected-hover")
                     } else {
                         hover
@@ -1001,6 +1032,73 @@ mod panel_mode_tests {
     ];
 
     #[test]
+    fn scheme_preview_matches_live_accent() {
+        for mode in [design::Mode::Light, design::Mode::Dark] {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme: design::Scheme::Ocean,
+                mode,
+                ..Default::default()
+            });
+            let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
+            assert_eq!(
+                scene_colour(&theme, "panel.accent.ocean"),
+                Some(Color32::from_rgb(r, g, b))
+            );
+            assert_eq!(
+                scene_colour(&theme, "panel.accent.ocean.#123456"),
+                scene_colour(&theme, "panel.accent.ocean")
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_scheme_preview_uses_snapshot_accent() {
+        let theme = toolkit::Theme::embedded();
+        assert_eq!(
+            scene_colour(&theme, "panel.accent.future-scheme.#123456"),
+            Some(Color32::from_rgb(0x12, 0x34, 0x56))
+        );
+        assert_eq!(scene_colour(&theme, "panel.accent.future-scheme"), None);
+    }
+
+    #[test]
+    fn furniture_accent_text_uses_readable_ink() {
+        for (source, ids) in [
+            (FURNITURE[5], &["n_newwg_t", "n_cta"][..]),
+            (FURNITURE[6], &["vo_mark", "vi_mark"][..]),
+        ] {
+            let doc = scene::parse(source).unwrap();
+            for id in ids {
+                assert_eq!(doc.nodes[*id].ports["color"], "panel.accent", "{id}");
+            }
+        }
+        for scheme in design::Scheme::ALL {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let ink = scene_colour(&theme, "panel.accent").unwrap();
+                for surface in ["panel.background", "panel.raised", "panel.hover"] {
+                    assert!(
+                        contrast(ink, scene_colour(&theme, surface).unwrap()) >= 4.5,
+                        "{scheme:?} {mode:?} {surface}"
+                    );
+                }
+                // Cached colours must agree with a fresh resolution after
+                // every theme transition, including named scheme previews.
+                for role in ["panel.accent", "panel.selected", "panel.accent.ocean"] {
+                    assert_eq!(
+                        scene_colour(&theme, role),
+                        resolve_scene_colour(&theme, role)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn furniture_colour_ports_and_expression_literals_are_semantic() {
         fn role(value: &Value) {
             let Some(value) = value.as_str() else { return };
@@ -1156,7 +1254,6 @@ mod panel_mode_tests {
             }
         }
     }
-
     #[test]
     fn panel_selection_follows_user_accent() {
         for mode in [design::Mode::Light, design::Mode::Dark] {
