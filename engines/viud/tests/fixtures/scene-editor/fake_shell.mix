@@ -219,6 +219,7 @@ end
 
 -- A hold changes presentation, never the persisted page or mode.
 on shell.panel.hold
+  global $holds
   note("shell.panel.hold")
   $a = req()
   if not contains($EDGES,$a.edge) or type($a.owner)!="string" or type($a.held)!="bool" then
