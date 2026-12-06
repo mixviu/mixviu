@@ -9,10 +9,71 @@ assert_equal($a.execute($s,{id:"calc.read"}),$s)
 assert_equal($a.execute($s,{id:"calc.press",params:{key:"="}}).display,"0.5")
 assert_equal($a.execute($s,{id:"calc.clear"}).display,"0")
 assert_equal($a.execute($s,{id:"calc.expression",params:{expression:"6*7"}}).display,"42")
-assert_equal(len($a.rows()),4)
+assert_equal(len($a.rows()),10)
 for $bad in [{id:"unknown"},{id:"calc.press",params:{key:"bogus"}},{expression:"1+"},{id:"calc.clear",params:{extra:1}},{expression:"2+2",id:"calc.read"}]
   $caught=false
   try $ignored=$a.execute($s,$bad) catch $message $caught=true end
   assert_equal($caught,true);assert_equal($s.display,"0.3")
 end
 print("Calculator action contracts passed")
+
+$clip=""
+fn clipboard($op,$text)
+  global $clip
+  if $op=="set" then $clip=$text;return true end
+  return $clip
+end
+$state={calc:$c.expression("12*3"),appearance:{mode:"dark"}}
+$ids=map($a.rows(),fn($r)=$r.id)
+for $menu in $a.menus()
+  for $row in $menu.children
+    assert_equal(contains($ids,$row.id),true)
+    $state=$a.invoke($state,{id:$row.id},fn($op,$text)=clipboard($op,$text))
+  end
+end
+$clip="12*3"
+$state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text))
+assert_equal($state.calc.display,"36")
+$state=$a.invoke($state,{id:"calc.copy"},fn($op,$text)=clipboard($op,$text))
+assert_equal($clip,"36")
+$state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text))
+assert_equal($state.calc.display,"36")
+for $bad in ["1+","",repeat("1",257),42]
+  $clip=$bad
+  $before=$state
+  try $state=$a.invoke($state,{id:"calc.paste"},fn($op,$text)=clipboard($op,$text));raise("TEST","Accepted bad paste")
+  catch $message,$error assert_equal($error.code,"INVALID_EXPRESSION") end
+  assert_equal($state,$before)
+  try $a.execute($state.calc,{id:"calc.expression",params:{expression:$bad}});raise("TEST","Accepted bad expression")
+  catch $message,$error assert_equal($error.code,"INVALID_EXPRESSION") end
+end
+for $r in $a.rows()
+  if $r.shortcut!=nil then
+    $parts=split($r.shortcut,"+")
+    -- inputd owns bare function keys and Right-modifier arrows (docs/inputd).
+    -- Side-neutral strings cannot prove Left: refuse single-modifier arrows.
+    $key=$parts[len($parts)-1]
+    $operator=(len($parts)==1 and re_match($key,"^F([1-9]|1[0-9]|2[0-4])$")) or (len($parts)==2 and contains(["ArrowUp","ArrowDown","ArrowLeft","ArrowRight","Up","Down","Left","Right"],$key) and contains(["Ctrl","Alt","Shift","RightCtrl","RightAlt","RightShift"],$parts[0]))
+    if $operator then raise("TEST","Operator shortcut forbidden: "..$r.shortcut) end
+    assert_equal($a.shortcut({key:$parts[len($parts)-1],ctrl:contains($parts,"Ctrl"),shift:contains($parts,"Shift")}),$r.id)
+  end
+end
+-- Native HELP is generated from bus_surface.commands. Check the source data
+-- here (also in app_mix); the host test compares the live HELP response.
+$contract=json_parse(read_file(path_join(dirname(script_path()),"contract.json"))).host
+$descriptors=$contract.bus_surface.commands
+$names=map($descriptors,fn($d)=$d.name)
+assert_equal(len(unique($names)),len($names))
+assert_equal(sort($contract.commands),sort($names))
+assert_equal(sort(filter($names,fn($id)=starts_with($id,"calc.") and not contains(["calc.actions","calc.execute"],$id))),sort($ids))
+for $row in $a.rows()
+  $descriptor=filter($descriptors,fn($d)=$d.name==$row.id)[0]
+  assert_equal($descriptor.args,keys($row.schema.properties ?? {}))
+  assert_equal($descriptor.read_only,$row.class=="query")
+end
+$menu_ids=[]
+for $m in $a.menus() $menu_ids=concat($menu_ids,map($m.children,fn($r)=$r.id)) end
+assert_equal(sort($menu_ids),sort(map(filter($a.rows(),fn($r)=$r.menu!=nil),fn($r)=$r.id)))
+$render=require("model.mix").render(merge($state,{focus:"clear",pressed:"9"}))
+assert_equal($render.keys["9"].background,$render.keys.equals.background)
+assert_equal($render.keys["9"].ink,$render.keys.equals.ink)

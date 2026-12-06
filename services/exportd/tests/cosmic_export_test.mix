@@ -1,9 +1,10 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- The real COSMIC citizen on a private broker; never a desktop config.
 $here = dirname(realpath($0))
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $pal = json_parse(read_file($here .. "/../../../libraries/design/tests/fixtures/palette/mixos.json"))
 $tmp = "/var/tmp/cosmic-live-" .. uuid()
 $root = $tmp .. "/cosmic"

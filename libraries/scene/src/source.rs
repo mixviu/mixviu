@@ -46,6 +46,9 @@ pub fn to_source(document: &SceneDocument) -> String {
         document.name, document.citizen
     );
     // Headers hold JSON, not expressions.
+    if document.key_focus != crate::KeyFocus::Host {
+        wire.push_str("key_focus: \"app\"\n");
+    }
     for (key, value) in [
         ("window", &document.window),
         ("subscribe", &document.subscribe),

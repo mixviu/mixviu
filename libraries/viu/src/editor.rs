@@ -24,6 +24,16 @@ pub struct Editors {
 
 struct Theme<'a>(&'a Ui);
 impl editor::palette::Theme for Theme<'_> {
+    fn surface_pair(&self) -> (Color32, Color32) {
+        if let (Some(bg), Some(fg)) = (
+            crate::appearance::colour(self.0.ctx(), "surface.background"),
+            crate::appearance::colour(self.0.ctx(), "surface.foreground"),
+        ) {
+            return (bg, fg);
+        }
+        let theme = crate::appearance::session_theme(self.0.ctx());
+        editor::palette::Theme::surface_pair(&theme)
+    }
     fn editor_colour(&self, role: &str) -> Color32 {
         crate::appearance::colour(self.0.ctx(), role).unwrap_or_else(|| {
             let v = self.0.visuals();
@@ -83,10 +93,10 @@ impl Editors {
         // destroying undo, selection, scroll and composition. A different
         // authoritative value is an explicit reload, never a transport write.
         if text != doc.acknowledged {
-            if text != doc.local.contents() {
-                if let Err(e) = doc.local.set_contents(text) {
-                    return ui.colored_label(Color32::RED, e.to_string());
-                }
+            if text != doc.local.contents()
+                && let Err(e) = doc.local.set_contents(text)
+            {
+                return ui.colored_label(Color32::RED, e.to_string());
             }
             doc.acknowledged = text.to_owned();
         }
@@ -100,49 +110,50 @@ impl Editors {
         }
         let mut view = native_view(ui, widget);
         let before = doc.local.doc().revision;
-        if let Some(serial) = crate::widgets::whole(&widget.properties["command"]["serial"]) {
-            if serial > doc.command_serial && !view.read_only {
-                doc.command_serial = serial;
-                let name = widget.properties["command"]["name"].as_str().unwrap_or("");
-                if name == "paste" {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                } else if matches!(name, "cut" | "copy") {
-                    let selection = doc.local.selection();
-                    let text = doc.local.contents();
-                    let range =
-                        selection.anchor.min(selection.head)..selection.anchor.max(selection.head);
-                    if let Some(text) = text.get(range).filter(|s| !s.is_empty()) {
-                        ui.ctx().copy_text(text.to_owned());
-                    }
+        if let Some(serial) = crate::widgets::whole(&widget.properties["command"]["serial"])
+            && serial > doc.command_serial
+            && !view.read_only
+        {
+            doc.command_serial = serial;
+            let name = widget.properties["command"]["name"].as_str().unwrap_or("");
+            if name == "paste" {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            } else if matches!(name, "cut" | "copy") {
+                let selection = doc.local.selection();
+                let text = doc.local.contents();
+                let range =
+                    selection.anchor.min(selection.head)..selection.anchor.max(selection.head);
+                if let Some(text) = text.get(range).filter(|s| !s.is_empty()) {
+                    ui.ctx().copy_text(text.to_owned());
                 }
-                if !view.read_only {
-                    let command = match name {
-                        "cut" if doc.local.selection().anchor != doc.local.selection().head => {
-                            Some(editor::EditCommand::Delete)
-                        }
-                        "select-all" => Some(editor::EditCommand::SelectAll),
-                        "duplicate-line" => Some(editor::EditCommand::DuplicateLine),
-                        "delete-line" => Some(editor::EditCommand::DeleteLine),
-                        "move-line-up" => Some(editor::EditCommand::MoveLineUp),
-                        "move-line-down" => Some(editor::EditCommand::MoveLineDown),
-                        "toggle-comment" => Some(editor::EditCommand::ToggleComment),
-                        "indent" => Some(editor::EditCommand::Tab),
-                        "outdent" => Some(editor::EditCommand::Outdent),
-                        _ => None,
-                    };
-                    let result = if let Some(command) = command {
-                        doc.local.command(command, &view)
-                    } else if name == "undo" {
-                        doc.local.undo()
-                    } else if name == "redo" {
-                        doc.local.redo()
-                    } else {
-                        Ok(())
-                    };
-                    if let Err(e) = result {
-                        ui.colored_label(Color32::RED, e.to_string());
+            }
+            if !view.read_only {
+                let command = match name {
+                    "cut" if doc.local.selection().anchor != doc.local.selection().head => {
+                        Some(editor::EditCommand::Delete)
                     }
+                    "select-all" => Some(editor::EditCommand::SelectAll),
+                    "duplicate-line" => Some(editor::EditCommand::DuplicateLine),
+                    "delete-line" => Some(editor::EditCommand::DeleteLine),
+                    "move-line-up" => Some(editor::EditCommand::MoveLineUp),
+                    "move-line-down" => Some(editor::EditCommand::MoveLineDown),
+                    "toggle-comment" => Some(editor::EditCommand::ToggleComment),
+                    "indent" => Some(editor::EditCommand::Tab),
+                    "outdent" => Some(editor::EditCommand::Outdent),
+                    _ => None,
+                };
+                let result = if let Some(command) = command {
+                    doc.local.command(command, &view)
+                } else if name == "undo" {
+                    doc.local.undo()
+                } else if name == "redo" {
+                    doc.local.redo()
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = result {
+                    ui.colored_label(Color32::RED, e.to_string());
                 }
             }
         }
@@ -182,13 +193,13 @@ impl Editors {
                         let sel = doc.local.selection();
                         let text = doc.local.contents();
                         let range = sel.anchor.min(sel.head)..sel.anchor.max(sel.head);
-                        if text.get(range) == Some(doc.find.as_str()) {
-                            if let Err(e) = doc.local.command(
+                        if text.get(range) == Some(doc.find.as_str())
+                            && let Err(e) = doc.local.command(
                                 editor::EditCommand::Insert(doc.replacement.clone()),
                                 &view,
-                            ) {
-                                ui.colored_label(Color32::RED, e.to_string());
-                            }
+                            )
+                        {
+                            ui.colored_label(Color32::RED, e.to_string());
                         }
                     }
                 });
@@ -223,7 +234,7 @@ impl Editors {
 }
 
 pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
-    let view = editor::View {
+    editor::View {
         font_size: Some(
             widget.properties["font_size"]
                 .as_f64()
@@ -248,8 +259,7 @@ pub(crate) fn native_view(ui: &Ui, widget: &Widget) -> editor::View {
         current_line: widget.properties["prose"] != true,
         label: Some(widget.label.clone()),
         ..Default::default()
-    };
-    view
+    }
 }
 
 pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
@@ -263,7 +273,7 @@ pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
         return palette;
     }
 
-    let palette = if widget.properties["light"] == true {
+    if widget.properties["light"] == true {
         static LIGHT: std::sync::OnceLock<editor::Palette> = std::sync::OnceLock::new();
         LIGHT
             .get_or_init(|| {
@@ -282,6 +292,5 @@ pub(crate) fn native_palette(ui: &Ui, widget: &Widget) -> editor::Palette {
             .clone()
     } else {
         editor::Palette::from_theme(&Theme(ui))
-    };
-    palette
+    }
 }

@@ -6,7 +6,7 @@
       "commands": [
         {
           "args": [],
-          "description": "HELP",
+          "description": "List calculator Bus commands and their arguments",
           "name": "HELP",
           "read_only": true
         },
@@ -51,6 +51,50 @@
           "description": "calc.clear",
           "name": "calc.clear",
           "read_only": false
+        },
+        {
+          "args": [
+            "expression"
+          ],
+          "description": "calc.expression",
+          "name": "calc.expression",
+          "read_only": false
+        },
+        {
+          "args": [],
+          "description": "calc.copy",
+          "name": "calc.copy",
+          "read_only": false
+        },
+        {
+          "args": [],
+          "description": "calc.paste",
+          "name": "calc.paste",
+          "read_only": false
+        },
+        {
+          "args": [],
+          "description": "calc.backspace",
+          "name": "calc.backspace",
+          "read_only": false
+        },
+        {
+          "args": [],
+          "description": "calc.entry",
+          "name": "calc.entry",
+          "read_only": false
+        },
+        {
+          "args": [],
+          "description": "calc.mode",
+          "name": "calc.mode",
+          "read_only": false
+        },
+        {
+          "args": [],
+          "description": "Keyboard shortcuts (Ctrl+F1)",
+          "name": "calc.shortcuts",
+          "read_only": false
         }
       ],
       "describe_list": true
@@ -62,7 +106,14 @@
       "calc.execute",
       "calc.press",
       "calc.read",
-      "calc.clear"
+      "calc.clear",
+      "calc.expression",
+      "calc.copy",
+      "calc.paste",
+      "calc.backspace",
+      "calc.entry",
+      "calc.mode",
+      "calc.shortcuts"
     ],
     "drive": "calc",
     "frame": "gold",
@@ -70,7 +121,7 @@
     "service": "calc",
     "size": [
       380,
-      560
+      553
     ],
     "title": "Calculator"
   }

@@ -14,6 +14,10 @@ use std::{fmt, io::Read};
 use uuid::Uuid;
 
 pub const MAX_MESSAGE: usize = 64 * 1024 * 1024;
+// Shared compose/read budgets, including brackets but excluding folding whitespace.
+pub(crate) const MAX_MESSAGE_IDS: usize = 100;
+pub(crate) const MAX_MESSAGE_ID_BYTES: usize = 900;
+pub(crate) const MAX_MESSAGE_ID_LIST_BYTES: usize = 16 * 1024;
 pub const MAX_PART: usize = 64 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_PARTS: usize = 1000;
@@ -121,6 +125,8 @@ pub struct Part {
 
 #[derive(Debug)]
 pub struct Inspection {
+    pub in_reply_to: Option<Vec<String>>,
+    pub references: Option<Vec<String>>,
     pub parts: Vec<Part>,
     /// Only populated when a caller requests extraction of one path.
     pub extracted: Option<Vec<u8>>,
@@ -594,6 +600,8 @@ fn inspect_inner(
         selected,
         body_values,
         result: Inspection {
+            in_reply_to: projected_message_ids(message.in_reply_to(), "In-Reply-To"),
+            references: projected_message_ids(message.references(), "References"),
             parts: Vec::new(),
             extracted: None,
         },
@@ -603,6 +611,35 @@ fn inspect_inner(
         return Err(Error::NotFound);
     }
     Ok(walker.result)
+}
+
+fn message_ids(value: &mail_parser::HeaderValue<'_>) -> Result<Vec<String>, Error> {
+    let ids: &[std::borrow::Cow<'_, str>] = match value {
+        mail_parser::HeaderValue::Text(id) => std::slice::from_ref(id),
+        mail_parser::HeaderValue::TextList(ids) => ids,
+        _ => &[],
+    };
+    // Check before allocating output; never return a silently truncated list.
+    if ids.len() > MAX_MESSAGE_IDS
+        || ids.iter().any(|id| id.len() + 2 > MAX_MESSAGE_ID_BYTES)
+        || ids.iter().map(|id| id.len() + 2).sum::<usize>() > MAX_MESSAGE_ID_LIST_BYTES
+    {
+        return Err(Error::TooLarge("message-id list budget"));
+    }
+    Ok(ids.iter().map(|id| format!("<{id}>")).collect())
+}
+
+fn projected_message_ids(
+    value: &mail_parser::HeaderValue<'_>,
+    header: &str,
+) -> Option<Vec<String>> {
+    match message_ids(value) {
+        Ok(ids) => Some(ids),
+        Err(error) => {
+            tracing::warn!(%header, %error, "reply header omitted; MIME content remains available");
+            None
+        }
+    }
 }
 
 struct Walker<'a> {
@@ -776,6 +813,37 @@ impl Walker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reply_header_projection_refuses_oversized_lists_before_copying() {
+        for header in ["In-Reply-To", "References"] {
+            for ids in [
+                vec!["<a@example.com>".to_owned(); MAX_MESSAGE_IDS + 1],
+                vec![format!(
+                    "<{}@example.com>",
+                    "a".repeat(MAX_MESSAGE_ID_BYTES)
+                )],
+                vec![format!("<{}@example.com>", "a".repeat(200)); MAX_MESSAGE_IDS],
+            ] {
+                let raw = format!("{header}: {}\r\n\r\nbody", ids.join("\r\n "));
+                let result =
+                    inspect(raw.as_bytes(), None, true).expect("reply budget must not hide body");
+                assert!(
+                    if header == "References" {
+                        result.references
+                    } else {
+                        result.in_reply_to
+                    }
+                    .is_none()
+                );
+                assert!(result.parts.iter().any(|part| {
+                    part.value
+                        .as_deref()
+                        .is_some_and(|text| text.contains("body"))
+                }));
+            }
+        }
+    }
 
     #[test]
     fn quoted_printable_nesting_has_one_global_decoded_budget() {

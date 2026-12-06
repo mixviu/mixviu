@@ -17,7 +17,38 @@ if $arg.registry!=nil or any(["known_values","type","unknown"],fn($k)=contains(k
 $n=require("navigation.mix");$core=require("core.mix")
 $state=$core.initial("example");$state.catalog=$catalog
 $registry=require("catalog.mix");$custom=require("custom.mix");$gallery=require("gallery.mix")
+-- Capture overrides win when present; missing captures retain the leaf default.
+$fixture={catalog:[{path:"example.<name>",default:false,default_by:{chosen:true},domain:{default:"domain"}}]}
+for $case in [{key:"example.missing",expected:false},{key:"example.chosen",expected:true}]
+  if not deep_eq($registry.definition($fixture,$case.key).default,$case.expected) then raise("CAPTURE_DEFAULT","Capture/leaf default must precede domain fallback") end
+end
+-- An explicit nil capture clears the leaf default and permits domain fallback.
+$fixture.catalog[0].default_by.chosen=nil
+if $registry.definition($fixture,"example.chosen").default!="domain" then raise("DOMAIN_DEFAULT","Nil default must use domain fallback") end
+$fixture={catalog:[{path:"example",domain:{default:false}}]}
+if $registry.definition($fixture,"example").default!=false then raise("DOMAIN_DEFAULT","Missing leaf default must use domain fallback") end
 $captured=$state;$captured.catalog_all=$catalog
+for $side in ["left","right"]
+  $p=$n.page($side.."_panel")
+  for $sec in $n.row_sections($p)
+    for $r in $sec.rows
+      if $r.key!=nil and $registry.definition($captured,$r.key).path!=$r.key then raise("SIDE_PANEL","Side row key does not resolve: "..$r.key) end
+    end
+  end
+  $row=filter(filter($p.sections,fn($s)=$s.id=="style")[0].rows,fn($r)=$r.id=="size")[0]
+  $key="shell.panels."..$side..".width_pct"
+  $meta=$registry.definition($captured,$key)
+  if $row.key!=$key or $row.control.control!="slider" or $row.control.min!=5 or $row.control.max!=50 or $row.control.step!=1 or $meta.min!=5 or $meta.max!=50 or $meta.default!=23 then raise("SIDE_PANEL","Side width must expose a 1% control from 5 to 50") end
+  if $pages.row_blocked($captured,$p,$row)!=nil and $pages.store_blocked($captured)==nil then raise("SIDE_PANEL","Side width control is blocked") end
+  $w=$captured;$w.role="authority";$w.stale=false;$w.incarnation="side-control";$w.revision="1"
+  $write=$core.admitted($w,$key,24)
+  if $write.changes[$key]!=24 then raise("SIDE_PANEL","Side control did not admit a settings write") end
+  for $bad in [4,50.5,51]
+    $refused=false
+    try $core.admitted($w,$key,$bad) catch $why $refused=true end
+    if not $refused then raise("SIDE_PANEL","Side control admitted an invalid percentage") end
+  end
+end
 $captured.catalog=filter($catalog,fn($k)=not contains($k.path,"<"))
 for $key in ["shell.panels.bottom.edge","shell.panels.bottom.enabled","shell.panels.bottom.thickness","shell.panels.top.thickness","appearance.mode"]
   $expected=viu_settings("default",$key)

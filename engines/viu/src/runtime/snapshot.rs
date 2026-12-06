@@ -110,7 +110,9 @@ impl State {
             .panels
             .get(&(output.clone(), edge.into()))
             .map(|panel| panel.snapshot())
-            .unwrap_or_else(|| Self::fresh_panel(&self.preferences, edge).snapshot());
+            .unwrap_or_else(|| {
+                Self::fresh_panel(&self.preferences, edge, self.output_geometry(&output)).snapshot()
+            });
         let owner = shell_edge(edge).and_then(|edge| self.preferences.record(edge));
         json!({"output":id,"edge":edge,"mode":p.mode.as_str(),"mapped":p.mapped,
             "visible":p.mapped && page.is_some(),"fraction":finite_fraction(p.visible_fraction),
@@ -118,7 +120,7 @@ impl State {
             "settings_revision":self.settings_snapshot.as_ref().map(|s| s.revision),
             "settings_owner":owner.map(|r| &r.id),
             "width_px":p.settled_thickness_px,
-            "requested_px":owner.map(|r| r.preference.thickness()),"fitted_px":null,
+            "requested_px":self.requested_px(&output, edge),"fitted_px":null,
             "presented_px":p.thickness_px,"reserved_px":p.exclusive_zone_px,
             "max_thickness_px":null})
     }
@@ -400,7 +402,12 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("BAD_ARGUMENT"), "{error}");
         }
-        for output in [json!(7), Value::Null, json!([])] {
+        let default_props = observer
+            .call("shell", "shell.props.get", json!({"output":null}))
+            .await
+            .unwrap();
+        assert_eq!(default_props["output"], props["output"]);
+        for output in [json!(7), json!([])] {
             let error = observer
                 .call("shell", "shell.props.get", json!({"output":output}))
                 .await
@@ -533,18 +540,19 @@ mod tests {
             "a passive read must not revise state"
         );
         // The Bus oracle is independent of a loader or its retry timer.
+        // Top is deliberately local: this publication oracle needs no settings write.
         revision = again["revision"].as_u64().unwrap();
         state
             .lock()
             .unwrap()
-            .input("a", "left", PanelInput::SetMode(PanelMode::Pinned));
+            .input("a", "top", PanelInput::SetMode(PanelMode::Pinned));
         let pinned = notice(&mut hints, revision).await;
         let at = state.lock().unwrap().started.elapsed() + Duration::from_secs(2);
         {
             let mut state = state.lock().unwrap();
-            state.panel("a", "left").tick(at).unwrap();
+            state.panel("a", "top").tick(at).unwrap();
             state
-                .panel("a", "left")
+                .panel("a", "top")
                 .apply(at, PanelInput::SetMode(PanelMode::Hidden))
                 .unwrap();
             state.observe_panels();
@@ -553,7 +561,7 @@ mod tests {
         {
             let mut state = state.lock().unwrap();
             state
-                .panel("a", "left")
+                .panel("a", "top")
                 .tick(at + Duration::from_secs(1))
                 .unwrap();
             state.observe_panels();
@@ -561,13 +569,56 @@ mod tests {
         let unmapped = notice(&mut hints, hiding["revision"].as_u64().unwrap()).await;
         assert_eq!(unmapped["generation"], initial["generation"]);
         assert!(
-            !state.lock().unwrap().panel_snapshot("o_a")["panels"]["left"]["mapped"]
+            !state.lock().unwrap().panel_snapshot("o_a")["panels"]["top"]["mapped"]
                 .as_bool()
                 .unwrap()
         );
         worker.abort();
         forward.abort();
         observer_forward.abort();
+    }
+
+    #[test]
+    fn native_output_leaf_and_row_events_update_percentage_geometry() {
+        let mut state = State::new();
+        state.outputs = json!({"o_z":{"name":"z","default":true,"width":1920,"height":1080}});
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[
+            ("shell.panels.left.enabled", json!(true)),
+            ("shell.panels.left.width_pct", json!(40)),
+        ]))
+        .unwrap();
+        let shared = Arc::new(Mutex::new(state));
+        assert_eq!(
+            shared.lock().unwrap().requested_px("z", "left"),
+            Some(768.0)
+        );
+        topic(
+            &shared,
+            "comp",
+            "comp.props.changed",
+            &json!({"path":"outputs.o_z.width","new":2400}),
+        );
+        assert_eq!(
+            shared.lock().unwrap().requested_px("z", "left"),
+            Some(960.0)
+        );
+        topic(
+            &shared,
+            "comp",
+            "comp.props.changed",
+            &json!({"path":"outputs.o_z","new":null}),
+        );
+        assert!(shared.lock().unwrap().resolve_output(Some("z")).is_none());
+        topic(
+            &shared,
+            "comp",
+            "comp.props.changed",
+            &json!({"path":"outputs.o_z","new":{"name":"z","default":true,"width":1920,"height":1080}}),
+        );
+        assert_eq!(
+            shared.lock().unwrap().requested_px("z", "left"),
+            Some(768.0)
+        );
     }
 
     fn state() -> State {
@@ -578,6 +629,17 @@ mod tests {
             .contexts
             .insert(("a".into(), "bottom".into()), egui::Context::default());
         state
+    }
+
+    #[test]
+    fn unknown_side_geometry_has_null_request() {
+        let mut state = state();
+        state.preferences = Preferences::prepare(&crate::preferences::panels_of(&[(
+            "shell.panels.left.enabled",
+            json!(true),
+        )]))
+        .unwrap();
+        assert!(state.panel_snapshot("o_z")["panels"]["left"]["requested_px"].is_null());
     }
 
     #[test]

@@ -335,6 +335,11 @@ pub fn sample(
         (attempted.0 / scale, attempted.1 / scale),
         locked,
     );
+    sync_constraint_state(lp, was_engaged);
+    hot
+}
+
+fn sync_constraint_state(lp: &mut Loop, was_engaged: bool) {
     let engaged = lp.inner.comp.corners.engaged().is_some();
     lp.state.seat.corner_engaged = engaged;
     if engaged && !was_engaged {
@@ -344,7 +349,6 @@ pub fn sample(
         lp.state.seat.constraint_deferred = false;
         activate_pending_constraint(lp);
     }
-    hot
 }
 
 /// The human pointer's focused
@@ -388,14 +392,9 @@ fn activate_pending_constraint(lp: &mut Loop) {
     });
 }
 
-fn panel_claim(lp: &Loop, output: &str, corner: Corner) -> Option<PanelClaim> {
+fn panel_claim(panels: &super::panels::Panels, output: &str, corner: Corner) -> Option<PanelClaim> {
     let edge = corner.summoned_edge();
-    let holder = lp
-        .inner
-        .comp
-        .panels
-        .holders
-        .get(&(output.into(), edge.into()))?;
+    let holder = panels.holders.get(&(output.into(), edge.into()))?;
     if holder.stalled || holder.reporter.is_none() {
         return None;
     }
@@ -409,6 +408,21 @@ fn panel_claim(lp: &Loop, output: &str, corner: Corner) -> Option<PanelClaim> {
     ))
 }
 
+// Relative motion leaves the accumulator on the inclusive output extent, but
+// samples corners one physical pixel inside it. Use that same half-open sample
+// for buttons, or re-sampling a stationary right/bottom edge resets the corner.
+/// Clamp an output-local physical sample to the last valid output pixel.
+/// Shared by motion and button sampling; the hardware accumulator stays intact.
+pub fn clamp_to_last_output_pixel(
+    point: Point<f64, Physical>,
+    screen: (f64, f64),
+) -> Point<f64, Physical> {
+    Point::from((
+        point.x.clamp(0.0, (screen.0 - 1.0).max(0.0)),
+        point.y.clamp(0.0, (screen.1 - 1.0).max(0.0)),
+    ))
+}
+
 /// Early ownership is compositor authority, bound to a live panel incarnation.
 /// Every owned release is consumed even after departure, disconnect or lock;
 /// losing the claim cancels the action, never the ownership of the release.
@@ -416,68 +430,16 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
     if !PANEL_INPUT.load(std::sync::atomic::Ordering::Acquire) {
         return false;
     }
-    use crate::state::CoordinateTrait as _;
     let point = lp.inner.pointer_mut().motion;
-    let screen = lp.size_ctx_all().screen_size_physical;
-    sample(lp, Point::from((point.x, point.y)), screen, (0.0, 0.0));
-    if !pressed {
-        let Some((claim, corner)) = lp.inner.comp.corners.panel_presses.remove(&button) else {
-            return false;
-        };
-        if !panel_claim(lp, &claim.0, corner).is_some_and(|now| {
-            now.0 == claim.0
-                && now.1 == claim.1
-                && now.3 == claim.3
-                && now.4 == claim.4
-                && now.5 == claim.5
-                && (claim.2.is_none() || now.2 == claim.2)
-        }) || super::session_lock::active(lp)
-        {
-            lp.inner.comp.corners.presses.cancel(button);
-        }
-        let corners = &mut lp.inner.comp.corners;
-        let clicked = corners.presses.owes_click(button);
-        corners.release(button);
-        if clicked {
-            corners.topics.push(CornerTopic::Input {
-                output: claim.0.clone(),
-                corner,
-                phase: "clicked",
-                button: Some(button),
-                consumed: true,
-            });
-        }
-        corners.topics.push(CornerTopic::Input {
-            output: claim.0,
-            corner,
-            phase: "released",
-            button: Some(button),
-            consumed: true,
-        });
-        return true;
-    }
-    if lp.inner.comp.corners.panel_presses.contains_key(&button) {
-        return true;
-    }
-    let Some(corner) = lp.inner.comp.corners.contact() else {
-        return false;
-    };
-    let Some(output) = lp.inner.comp.corners.output().map(str::to_owned) else {
-        return false;
-    };
-    // The global hotspot is viud's even while its renderer is starting or
-    // disconnected. A missing live claim cancels the resulting action on
-    // release; it must never turn the early press into an application click.
-    let claim = panel_claim(lp, &output, corner).unwrap_or_else(|| {
-        (
-            output.clone(),
-            corner.summoned_edge().into(),
-            None,
-            None,
-            String::new(),
-            String::new(),
-        )
-    });
+    // The accumulator is local to cursor_output (teleport changes both).
+    // Do not pair it with size_ctx_all: current_output can prefer render_output.
+    let output = select_pointer_output(
+        lp.inner.space_state().state.outputs(),
+        lp.inner.cursor_output.as_deref(),
+    );
+    let pointer = output
+        .as_ref()
+        .and_then(|output| button_pointer(output, Point::from((point.x, point.y))));
     let locked = super::session_lock::active(lp);
     let modifiers = lp
         .state
@@ -497,7 +459,133 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
             .collect()
         })
         .unwrap_or_default();
-    let corners = &mut lp.inner.comp.corners;
+    let was_engaged = lp.inner.comp.corners.engaged().is_some();
+    let comp = &mut lp.inner.comp;
+    let consumed = resample_and_claim(
+        &mut comp.corners,
+        pointer,
+        button,
+        pressed,
+        locked,
+        modifiers,
+        |output, corner| panel_claim(&comp.panels, output, corner),
+    );
+    sync_constraint_state(lp, was_engaged);
+    consumed
+}
+
+struct ButtonPointer {
+    output: String,
+    size: (f64, f64),
+    scale: f64,
+    local: Point<f64, Physical>,
+}
+
+fn button_pointer(
+    output: &smithay::output::Output,
+    local: Point<f64, Physical>,
+) -> Option<ButtonPointer> {
+    let mode = output.current_mode()?;
+    Some(ButtonPointer {
+        output: output.name(),
+        size: (f64::from(mode.size.w), f64::from(mode.size.h)),
+        scale: output.current_scale().fractional_scale(),
+        local,
+    })
+}
+
+// Both press and release take this path. The seat uses its return value to
+// stop routing before any client; tests exercise this same ownership boundary.
+fn resample_and_claim(
+    corners: &mut Corners,
+    pointer: Option<ButtonPointer>,
+    button: u32,
+    pressed: bool,
+    locked: bool,
+    modifiers: Vec<&'static str>,
+    mut claim_for: impl FnMut(&str, Corner) -> Option<PanelClaim>,
+) -> bool {
+    let sampled = if let Some(pointer) = pointer.filter(|_| !corners.suppressed) {
+        let scale = if pointer.scale.is_finite() && pointer.scale > 0.0 {
+            pointer.scale
+        } else {
+            1.0
+        };
+        let local = clamp_to_last_output_pixel(pointer.local, pointer.size);
+        corners.sample(
+            &pointer.output,
+            (pointer.size.0 / scale, pointer.size.1 / scale),
+            (local.x / scale, local.y / scale),
+            (0.0, 0.0),
+            locked,
+        );
+        true
+    } else {
+        corners.reset();
+        false
+    };
+    if !pressed {
+        let Some((claim, corner)) = corners.panel_presses.remove(&button) else {
+            return false;
+        };
+        if !claim_for(&claim.0, corner).is_some_and(|now| {
+            now.0 == claim.0
+                && now.1 == claim.1
+                && now.3 == claim.3
+                && now.4 == claim.4
+                && now.5 == claim.5
+                && (claim.2.is_none() || now.2 == claim.2)
+        }) || locked
+        {
+            corners.presses.cancel(button);
+        }
+        let clicked = corners.presses.owes_click(button);
+        corners.release(button);
+        // Reset keeps ownership but cancels the action. Without a live sample
+        // there is no new corner input observation to publish for this release.
+        if !sampled {
+            return true;
+        }
+        if clicked {
+            corners.topics.push(CornerTopic::Input {
+                output: claim.0.clone(),
+                corner,
+                phase: "clicked",
+                button: Some(button),
+                consumed: true,
+            });
+        }
+        corners.topics.push(CornerTopic::Input {
+            output: claim.0,
+            corner,
+            phase: "released",
+            button: Some(button),
+            consumed: true,
+        });
+        return true;
+    }
+    if corners.panel_presses.contains_key(&button) {
+        return true;
+    }
+    let Some(corner) = corners.contact() else {
+        return false;
+    };
+    let Some(output) = corners.output().map(str::to_owned) else {
+        return false;
+    };
+    // The global hotspot is viud's even while its renderer is starting or
+    // disconnected. A missing live claim cancels the resulting action on
+    // release; it must never turn the early press into an application click.
+    let claim = claim_for(&output, corner).unwrap_or_else(|| {
+        (
+            output.clone(),
+            corner.summoned_edge().into(),
+            None,
+            None,
+            String::new(),
+            String::new(),
+        )
+    });
     if !corners.press_with_contact(button, modifiers, locked, true) {
         return false;
     }
@@ -542,18 +630,314 @@ pub fn button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
 
 /// The output the cursor is on: its smithay name and scale.
 fn cursor_output(lp: &Loop) -> Option<(String, f64)> {
-    let space = &lp.inner.space_state().state;
-    let key = lp.inner.cursor_output.clone();
-    let output = space
-        .outputs()
-        .find(|output| key.as_ref() == Some(&crate::state::output_key(output)))
-        .or_else(|| space.outputs().next())?;
+    let output = select_pointer_output(
+        lp.inner.space_state().state.outputs(),
+        lp.inner.cursor_output.as_deref(),
+    )?;
     Some((output.name(), output.current_scale().fractional_scale()))
+}
+
+fn select_pointer_output<'a>(
+    outputs: impl Iterator<Item = &'a smithay::output::Output>,
+    key: Option<&str>,
+) -> Option<smithay::output::Output> {
+    let mut first = None;
+    for output in outputs {
+        if key == Some(crate::state::output_key(output).as_str()) {
+            return Some(output.clone());
+        }
+        if first.is_none() {
+            first = Some(output.clone());
+        }
+    }
+    first
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn output(name: &str, size: (i32, i32), scale: f64) -> smithay::output::Output {
+        use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
+        let output = Output::new(
+            name.into(),
+            PhysicalProperties {
+                size: (600, 340).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Example".into(),
+                model: "Panel".into(),
+                serial_number: name.into(),
+            },
+        );
+        output.change_current_state(
+            Some(Mode {
+                size: size.into(),
+                refresh: 60000,
+            }),
+            None,
+            Some(Scale::Fractional(scale)),
+            Some((0, 0).into()),
+        );
+        output
+    }
+
+    fn claim(output: &str, corner: Corner) -> Option<PanelClaim> {
+        Some((
+            output.into(),
+            corner.summoned_edge().into(),
+            None,
+            Some(1),
+            "shell".into(),
+            "surface".into(),
+        ))
+    }
+
+    fn drive(
+        corners: &mut Corners,
+        output: &smithay::output::Output,
+        local: (f64, f64),
+        pressed: bool,
+        modifiers: Vec<&'static str>,
+    ) -> bool {
+        // Same raw-accumulator adapter and resample/claim function as panel_button.
+        resample_and_claim(
+            corners,
+            button_pointer(output, Point::from(local)),
+            0x110,
+            pressed,
+            false,
+            modifiers,
+            claim,
+        )
+    }
+
+    fn assert_click(topics: &[CornerTopic], output: &str, corner: Corner, modifiers: &[&str]) {
+        let clicks: Vec<_> = topics
+            .iter()
+            .filter_map(|topic| match topic {
+                CornerTopic::ClickedV2 {
+                    output,
+                    corner,
+                    modifiers,
+                    ..
+                } => Some((output.as_str(), *corner, modifiers.as_slice())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(clicks, [(output, corner, modifiers)]);
+        assert_eq!(
+            topics
+                .iter()
+                .filter(|topic| matches!(topic, CornerTopic::Clicked { .. }))
+                .count(),
+            usize::from(modifiers.is_empty())
+        );
+    }
+
+    #[test]
+    fn boundary_button_resample_keeps_all_four_corner_clicks() {
+        for (scale, logical) in [
+            (1.0, (3840.0, 2160.0)),
+            (1.5, (2560.0, 1440.0)),
+            (2.0, (1920.0, 1080.0)),
+            (2.5, (1536.0, 864.0)),
+            (3.0, (1280.0, 720.0)),
+        ] {
+            let output = output("test", (3840, 2160), scale);
+            for inset in [0.0, 1.0] {
+                for (local, corner) in [
+                    ((inset, inset), Corner::TopLeft),
+                    ((3840.0 - inset, inset), Corner::TopRight),
+                    ((inset, 2160.0 - inset), Corner::BottomLeft),
+                    ((3840.0 - inset, 2160.0 - inset), Corner::BottomRight),
+                ] {
+                    for modifiers in [Vec::new(), vec!["shift"]] {
+                        let mut corners = Corners::default();
+                        // Repeated physical clicks are complete press/release cycles.
+                        for _ in 0..2 {
+                            assert!(
+                                drive(&mut corners, &output, local, true, modifiers.clone()),
+                                "seat must stop client routing: scale={scale} {local:?}"
+                            );
+                            assert_eq!(corners.region.as_ref().unwrap().1, logical);
+                            assert!(drive(&mut corners, &output, local, false, Vec::new()));
+                            assert_click(&corners.take_topics(), "test", corner, &modifiers);
+                            assert!(!drive(&mut corners, &output, local, false, Vec::new()));
+                            assert!(corners.take_topics().is_empty());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dwelled_boundary_release_resamples_before_emitting_click() {
+        let output = output("test", (3840, 2160), 2.5);
+        let mut corners = Corners::default();
+        // Re-sample the resting pointer through the production entry, then
+        // advance its clock instead of sleeping to complete the hover dwell.
+        assert!(!drive(
+            &mut corners,
+            &output,
+            (3839.0, 0.0),
+            false,
+            Vec::new()
+        ));
+        corners.clock -= std::time::Duration::from_secs(1);
+        assert!(!drive(
+            &mut corners,
+            &output,
+            (3839.0, 0.0),
+            false,
+            Vec::new()
+        ));
+        assert_eq!(corners.engaged(), Some(Corner::TopRight));
+        assert!(drive(
+            &mut corners,
+            &output,
+            (3840.0, 0.0),
+            true,
+            Vec::new()
+        ));
+        assert!(drive(
+            &mut corners,
+            &output,
+            (3840.0, 0.0),
+            false,
+            Vec::new()
+        ));
+        assert_click(&corners.take_topics(), "test", Corner::TopRight, &[]);
+    }
+
+    #[test]
+    fn reset_release_keeps_ownership_without_mode_or_when_suppressed() {
+        for suppressed in [false, true] {
+            let output = output("test", (3840, 2160), 2.5);
+            let mut corners = Corners::default();
+            assert!(drive(
+                &mut corners,
+                &output,
+                (3840.0, 0.0),
+                true,
+                Vec::new()
+            ));
+            corners.take_topics();
+            corners.set_suppressed(suppressed);
+            // A fresh output with no mode makes the production adapter return
+            // None. The other case reaches the suppressed filter with Some.
+            let modeless =
+                smithay::output::Output::new("modeless".into(), output.physical_properties());
+            let pointer = button_pointer(
+                if suppressed { &output } else { &modeless },
+                (3840.0, 0.0).into(),
+            );
+            assert_eq!(pointer.is_some(), suppressed);
+            assert!(resample_and_claim(
+                &mut corners,
+                pointer,
+                0x110,
+                false,
+                false,
+                Vec::new(),
+                claim
+            ));
+            assert!(corners.panel_presses.is_empty());
+            assert!(corners.owned_buttons().is_empty());
+            assert!(corners.take_topics().is_empty());
+            let pointer = button_pointer(
+                if suppressed { &output } else { &modeless },
+                (3840.0, 0.0).into(),
+            );
+            assert!(!resample_and_claim(
+                &mut corners,
+                pointer,
+                0x110,
+                false,
+                false,
+                Vec::new(),
+                claim
+            ));
+            assert!(corners.take_topics().is_empty());
+        }
+    }
+
+    #[test]
+    fn duplicate_press_without_release_is_suppressed() {
+        let output = output("test", (3840, 2160), 2.5);
+        let mut corners = Corners::default();
+        let local = (3840.0, 2160.0);
+        assert!(drive(&mut corners, &output, local, true, vec!["shift"]));
+        assert!(drive(&mut corners, &output, local, true, Vec::new()));
+        assert!(drive(&mut corners, &output, local, false, Vec::new()));
+        assert_click(
+            &corners.take_topics(),
+            "test",
+            Corner::BottomRight,
+            &["shift"],
+        );
+    }
+
+    #[test]
+    fn side_by_side_outputs_keep_corner_samples_local_to_cursor_output() {
+        for scale in [1.0, 1.5, 2.0, 2.5, 3.0] {
+            let left = output("left", (3840, 2160), scale);
+            let right = output("right", (1920, 1080), 1.0);
+            let mut space = smithay::desktop::Space::<smithay::desktop::Window>::default();
+            space.map_output(&left, (0, 0));
+            space.map_output(&right, ((3840.0 / scale) as i32, 0));
+            assert_eq!(
+                space.output_geometry(&left).unwrap().size.w,
+                space.output_geometry(&right).unwrap().loc.x
+            );
+            let mut corners = Corners::default();
+            // The inclusive shared edge still belongs to left until teleport
+            // changes cursor_output AND the accumulator to right's local entry.
+            for (key, local, expected) in [
+                ("left", (3840.0, 0.0), Some(Corner::TopRight)),
+                ("left", (3840.0, 2160.0), Some(Corner::BottomRight)),
+                ("left", (2000.0, 2160.0), None),
+                ("right", (0.0, 0.0), Some(Corner::TopLeft)),
+                ("right", (1.0, 500.0), None),
+                ("right", (1920.0, 1080.0), Some(Corner::BottomRight)),
+            ] {
+                let selected = select_pointer_output(space.outputs(), Some(key)).unwrap();
+                assert_eq!(selected.name(), key);
+                let consumed = drive(&mut corners, &selected, local, true, Vec::new());
+                assert_eq!(consumed, expected.is_some(), "{key} {local:?}");
+                assert_eq!(
+                    drive(&mut corners, &selected, local, false, Vec::new()),
+                    consumed
+                );
+                let topics = corners.take_topics();
+                if let Some(corner) = expected {
+                    assert_click(&topics, key, corner, &[]);
+                } else {
+                    assert!(
+                        !topics
+                            .iter()
+                            .any(|topic| matches!(topic, CornerTopic::ClickedV2 { .. }))
+                    );
+                }
+            }
+            // Departure to the neighbour during a press cancels left's action,
+            // but its release is still consumed and cannot reach right's client.
+            assert!(drive(
+                &mut corners,
+                &left,
+                (3840.0, 2160.0),
+                true,
+                Vec::new()
+            ));
+            assert!(drive(&mut corners, &right, (1.0, 500.0), false, Vec::new()));
+            assert!(
+                !corners
+                    .take_topics()
+                    .iter()
+                    .any(|topic| matches!(topic, CornerTopic::ClickedV2 { .. }))
+            );
+        }
+    }
+
     #[test]
     fn panel_authority_owns_a_fast_click_before_dwell_and_its_release() {
         let mut corners = Corners::default();

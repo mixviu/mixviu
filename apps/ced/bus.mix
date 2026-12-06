@@ -136,7 +136,9 @@ fn bus_command($s,$e)
   elif $command=="ced.execute" then
     if type($a.id)!="string" or ($a.params!=nil and type($a.params)!="map") then return refused($s,"INVALID_ARGUMENT","id and object params required","bad_args") end
     $params=$a.params ?? {}
-    if any(keys($params),fn($k)=not contains(["tab","buffer","args"],$k)) then return refused($s,"INVALID_ARGUMENT","Unknown params key","unknown_param") end
+    for $key in keys($params)
+      if not contains(["tab","buffer","args"],$key) then return refused($s,"INVALID_ARGUMENT","Unknown params key "..$key.."; accepted keys: tab, buffer, args; put action arguments in params.args","unknown_param") end
+    end
     if not any($s.actions,fn($row)=$row.id==$a.id) then return refused($s,"UNKNOWN_ACTION","Unknown action "..$a.id,"unknown_action") end
     $index=tab_index($s,$params)
     if ($params.tab!=nil or $params.buffer!=nil) and $index<0 then return refused($s,"NOT_FOUND","No matching tab") end
