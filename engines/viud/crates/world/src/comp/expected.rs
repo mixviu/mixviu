@@ -41,7 +41,7 @@ impl Pending {
             if (app_id.is_some() && s.app_id.as_deref() == app_id)
                 || (pid.is_some() && s.pid == pid)
             {
-                s.ordinal = s.ordinal.map(|n| n.saturating_sub(1));
+                s.ordinal = s.ordinal.map(|n| n.saturating_sub(1).max(1));
             }
         }
         let index = index?;
@@ -146,6 +146,37 @@ mod tests {
             ordinal: None,
         }
     }
+    #[test]
+    fn two_expects_for_one_app_both_restore() {
+        for pid in [None, Some(1)] {
+            let mut pending = Pending::default();
+            for workspace in [2, 3] {
+                let mut hint = spec();
+                hint.ordinal = Some(1);
+                hint.workspace = Some(workspace);
+                pending.admit(hint);
+            }
+            assert_eq!(pending.take(pid, Some("app")).unwrap().workspace, Some(2));
+            assert_eq!(pending.take(pid, Some("app")).unwrap().workspace, Some(3));
+            assert!(pending.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn later_ordinals_advance_to_the_next_window() {
+        let mut pending = Pending::default();
+        for ordinal in [1, 2, 3] {
+            let mut hint = spec();
+            hint.ordinal = Some(ordinal);
+            hint.workspace = Some(ordinal);
+            pending.admit(hint);
+        }
+        for workspace in [1, 2, 3] {
+            assert_eq!(pending.take(None, Some("app")).unwrap().workspace, Some(workspace));
+        }
+        assert!(pending.0.is_empty());
+    }
+
     #[test]
     fn expires_and_consumes_once() {
         let mut pending = Pending::default();

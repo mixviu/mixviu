@@ -5,9 +5,20 @@ fn launch_entries($values, $rpc)
   if $snapshot.rc != 0 then raise("STARTUP", "Cannot read windows") end
   $seen = map($snapshot.body.windows, fn($w) = $w.app_id)
   $remembered = {}
+  $workspace_count = 0
+  $outputs = []
   if $values["apps_startup.restore"] ?? true then
     $saved = $rpc("comp", "comp.windows.remembered", {})
     if $saved.rc == 0 then $remembered = $saved.body.apps ?? {} end
+    if len(keys($remembered)) > 0 then
+      $workspaces = $rpc("comp", "comp.workspaces.list", {})
+      if $workspaces.rc == 0 then $workspace_count = $workspaces.body.count end
+      $read_outputs = $rpc("comp", "comp.props.get", {path: "outputs"})
+      if $read_outputs.rc == 0 then
+        $outputs = keys($read_outputs.body)
+        for $key in keys($read_outputs.body) push($outputs, $read_outputs.body[$key].name) end
+      end
+    end
   end
   $results = []
   for $id in $values["apps_startup.entries"] ?? []
@@ -20,10 +31,13 @@ fn launch_entries($values, $rpc)
     $place = $values["apps_startup.place." .. $id]
     $records = $remembered[$app_id] ?? []
     if len($records) > 0 then
-      $place = restore_place($records[0], 1)
+      if $place == nil then $place = restore_place($records[0], 1, $workspace_count, $outputs) end
       -- Arm extra windows before spawn: they may map before apps.launch replies.
       for $i=1 to len($records)-1
-        $rpc("comp", "comp.window.expect", merge(restore_place($records[$i], $i + 1), {app_id: $app_id}))
+        $extra = restore_place($records[$i], $i + 1, $workspace_count, $outputs)
+        if $extra == nil then continue end
+        $expect = $rpc("comp", "comp.window.expect", merge($extra, {app_id: $app_id}))
+        if $expect.rc != 0 then eprint("apps-startup: restore expect " .. $app_id .. " ordinal=" .. ($i + 1) .. " rc=" .. $expect.rc) end
       end
     end
     if $place != nil then $request.place = $place end
@@ -34,9 +48,11 @@ fn launch_entries($values, $rpc)
   return $results
 end
 
-fn restore_place($r, $ordinal)
+fn restore_place($r, $ordinal, $workspace_count, $outputs)
+  -- An old workspace (or unavailable topology) must never prevent a launch.
+  if $r.workspace < 1 or $r.workspace > $workspace_count then return nil end
   $p = {workspace: $r.workspace, placement: $r.placement, geometry: $r.float_geometry, ordinal: $ordinal}
-  if $r.output != nil then $p.output = $r.output end
+  if $r.output != nil and contains($outputs, $r.output) then $p.output = $r.output end
   if $r.slot != nil then $p.slot = $r.slot end
   return $p
 end

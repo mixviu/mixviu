@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_is_57_commands_and_14_base_topics() {
+    fn the_surface_is_60_commands_and_14_base_topics() {
         assert_eq!(DIRECT_COMMANDS.len(), 27);
         assert_eq!(WINDOW_COMMANDS.len(), 27);
         assert_eq!(INPUT_COMMANDS.len(), 6);
