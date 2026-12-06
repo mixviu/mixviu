@@ -1,114 +1,26 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$o = getopt(args(), {bundle:{arg:true}})
-if len($o.errors) > 0 or len($o.rest) > 0 then raise("USAGE", "third_party_notices_test.mix [--bundle apps.tar]") end
-$mix = env("MIX_TEST_MIX_EXE", which("mix"))
-$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/third-party-test-XXXXXXXX"]))
-fn assertion($ok, $name)
-  if not $ok then raise($name, "third-party notices test") end
+-- Fast fixtures only; the Cargo test third_party_notices runs the full closure.
+$mix = env("MIX_TEST_MIX_EXE",which("mix"))
+$r = run_argv([$mix,"tools/third_party_paths_test.mix"],{timeout:5,env:{MIX_TEST_MIX_EXE:$mix}})
+print($r.stdout)
+if not $r.ok then eprint($r.stderr); exit($r.exit_code ?? 124) end
+$a = require("third_party_attribution.mix")
+fn assertion($ok,$name)
+  if not $ok then raise($name,"third-party notices fixture") end
   print("PASS " .. $name)
 end
-fn generate($extra, $vars = {})
-  return run_argv(concat([$mix, "tools/third_party_notices.mix"], $extra), {timeout:1800, max_output:8000000,env:$vars})
-end
-fn fails($extra, $name, $vars = {})
-  $r = generate($extra,$vars)
-  assertion(not $r.ok and contains($r.stderr, $name), $name)
-end
-try
-  $r = run_argv([$mix,"tools/third_party_paths_test.mix"],{env:{MIX_TEST_MIX_EXE:$mix}})
-  print($r.stdout)
-  if not $r.ok then eprint($r.stderr) end
-  assertion($r.ok,"PATH_FIXTURES")
-  $graph = require("third_party_graph.mix")
-  $parser = filter($graph.closure(dirname(dirname(realpath($0)))),fn($p) = $p.name == "mail-parser")
-  assertion(len($parser) == 1,"MAIL_PARSER_IN_CLOSURE")
-  $parser_dir = "share/mixviu/licenses/" .. $parser[0].name .. "-" .. $parser[0].version
-  $a = $tmp .. "/a"
-  $b = $tmp .. "/b"
-  $r = generate(["--dest", $a])
-  if not $r.ok then eprint($r.stderr) end
-  assertion($r.ok, "CLOSURE_TEXT_COVERAGE")
-  print($r.stdout)
-  assertion(generate(["--check"]).ok, "STANDALONE_CHECK")
-  assertion(generate(["--dest", $b]).ok, "SECOND_GENERATION")
-  assertion(run_argv(["diff", "-r", $a, $b]).ok, "DETERMINISTIC_BYTES")
-  assertion(not is_dir($a .. "/" .. $parser_dir .. "/resources"), "NO_FIXTURE_LICENCES")
-  for $name in ["Apache-2.0.txt", "MIT.txt"]
-    assertion(hash_file($a .. "/" .. $parser_dir .. "/LICENSES/" .. $name, "sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name, "sha256"), "MAIL_PARSER_" .. $name)
-  end
-  $policy = load_data("tools/third-party.conf.mix")
-  assertion(len(filter(lines($r.stdout),fn($line) = starts_with($line,"ATTRIBUTION_OK "))) == len($policy.fallback),"EVERY_ATTRIBUTION_CHECKED")
-  $sorted_rows = true
-  for $block in split(read_file($a .. "/share/mixviu/THIRD-PARTY-NOTICES"),"\n\n")
-    $rows = filter(lines($block),fn($line) = starts_with($line,"  licenses/"))
-    $sorted_rows = $sorted_rows and deep_eq($rows,sort($rows))
-  end
-  assertion($sorted_rows,"SORTED_NOTICE_FILES")
-  write_file($b .. "/share/mixviu/licenses/unexpected.txt","unexpected licence")
-  fails(["--check","--dest",$b],"LICENSE_FILE_SET")
-  $broken = $policy
-  for $i in range(0,len($broken.fallback)-1)
-    if $broken.fallback[$i].crate == "harfrust" then
-      $broken.fallback[$i].copyright = replace($broken.fallback[$i].copyright,"Reizner","Reizler")
-    end
-  end
-  write_file($tmp .. "/policy.mix",data_encode($broken))
-  fails(["--check","--policy",$tmp .. "/policy.mix"],"ATTRIBUTION_MISMATCH")
-  $broken = $policy
-  $broken.fallback[0].copyright = nil
-  write_file($tmp .. "/policy.mix", data_encode($broken))
-  fails(["--check", "--policy", $tmp .. "/policy.mix"], "FALLBACK_FIELDS")
-  $broken = $policy
-  $broken.bundled = {}
-  for $name in keys($policy.bundled)
-    if $name != "ring" then $broken.bundled[$name] = $policy.bundled[$name] end
-  end
-  write_file($tmp .. "/policy.mix", data_encode($broken))
-  fails(["--check", "--policy", $tmp .. "/policy.mix"], "BUNDLED_ENTRY")
-  $broken = $policy
-  $broken.fallback = concat($broken.fallback, [{crate:"nonexistent-stale-fixture", version:"0.0.0", spdx:"MIT", text:"share/licenses/spdx/MIT.txt", copyright:"fixture", reason:"fixture"}])
-  write_file($tmp .. "/policy.mix", data_encode($broken))
-  fails(["--check", "--policy", $tmp .. "/policy.mix"], "STALE_FALLBACK")
-  if len($policy.fallback) > 0 then
-    $broken = $policy
-    $broken.fallback = slice($policy.fallback, 1)
-    write_file($tmp .. "/policy.mix", data_encode($broken))
-    fails(["--check", "--policy", $tmp .. "/policy.mix"], "CRATE_TEXT")
-  end
-  $file = $a .. "/" .. $parser_dir .. "/LICENSES/MIT.txt"
-  write_file($file, "X" .. slice(read_file($file), 1))
-  $scratch = $tmp .. "/scratch"
-  mkdir($scratch,{parents:true})
-  fails(["--check", "--dest", $a], "LICENSE_BYTES",{TMPDIR:$scratch})
-  assertion(len(ls($scratch)) == 0,"TEMP_CLEANUP_ON_VERIFY_FAILURE")
-  if $o.opts.bundle != nil then
-    $bundle = $tmp .. "/bundle"
-    mkdir($bundle, {parents:true})
-    run_argv_must(["tar", "-xf", $o.opts.bundle, "-C", $bundle], {timeout:300})
-    assertion(generate(["--check", "--dest", $bundle]).ok, "BUNDLE_LICENSE_CLOSURE")
-    $manifest = load_data($bundle .. "/share/mixviu/BUNDLE.conf.mix")
-    $hashes_ok = true
-    $hashed = []
-    for $f in $manifest.files
-      if starts_with($f.path,"share/mixviu/licenses/") or $f.path == "share/mixviu/THIRD-PARTY-NOTICES" then
-        $hashes_ok = $hashes_ok and hash_file($bundle .. "/" .. $f.path,"sha256") == $f.sha256
-        push($hashed, $f.path)
-      end
-    end
-    assertion($hashes_ok, "BUNDLE_LICENSE_HASHES")
-    $all = lines(trim(run_argv_must(["find", $bundle .. "/share/mixviu/licenses", "-type", "f"])))
-    assertion(all($all, fn($p) = contains($hashed, slice($p,len($bundle)+1))), "BUNDLE_LICENSE_HASH_COVERAGE")
-    for $name in ["Apache-2.0.txt", "MIT.txt"]
-      $path = $parser_dir .. "/LICENSES/" .. $name
-      assertion(hash_file($bundle .. "/" .. $path,"sha256") == hash_file("vendor/mail-parser/LICENSES/" .. $name,"sha256"), "BUNDLE_MAIL_PARSER_" .. $name)
-      assertion(any($manifest.files, fn($f) = $f.path == $path), "BUNDLE_MANIFEST_MAIL_PARSER_" .. $name)
-    end
-    assertion(any($manifest.files, fn($f) = $f.path == "share/mixviu/THIRD-PARTY-NOTICES"), "BUNDLE_MANIFEST_NOTICES")
-    $notice = $bundle .. "/share/mixviu/THIRD-PARTY-NOTICES"
-    print({notices_head:join(slice(lines(read_file($notice)),0,14),"\n"), notices_bytes:stat($notice).size})
-  end
-catch $e
-  remove_dir($tmp)
-  raise("NOTICES_TEST", to_string($e))
-end
-remove_dir($tmp)
+$p = {authors:["Fixture Author"]}
+$e = {crate:"fixture",version:"1.0.0",copyright:"Copyright Fixture Author",attribution:{kind:"authors"}}
+$a.check($e,$p,".",{})
+$e.copyright = "Copyright Wrong Author"
+$rejected = false
+try $a.check($e,$p,".",{})
+catch $m,$error $rejected = $error.code == "ATTRIBUTION_MISMATCH" end
+assertion($rejected,"ATTRIBUTION_MISMATCH")
+$e = {crate:"fixture",version:"1.0.0",copyright:"none stated upstream",attribution:{kind:"none"},texts:[{path:"share/licenses/upstream/fixture/LICENSE"}]}
+$a.check($e,{authors:[]},".",{})
+$e.texts = [{path:"share/licenses/spdx/MIT.txt"}]
+$rejected = false
+try $a.check($e,{authors:[]},".",{})
+catch $m,$error $rejected = $error.code == "ATTRIBUTION_MISMATCH" end
+assertion($rejected,"UPSTREAM_TEXT_REQUIRED")
