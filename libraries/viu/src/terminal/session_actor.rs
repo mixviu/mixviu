@@ -1262,6 +1262,7 @@ impl Actor {
                 if self.children[&id].retry.mint_after == previous_mint {
                     self.provisioned = None;
                 }
+                let detail = session_diagnostic(&error);
                 let message = match &error {
                     SessionFailure::Refused { error, .. }
                         if error.error_code == ErrorCode::ResourceLimit =>
@@ -1273,7 +1274,7 @@ impl Actor {
                         } else {
                             "resource quota"
                         };
-                        format!("broker {kind} exhausted; delivery will retry under presence; {}", session_diagnostic(&error))
+                        format!("broker {kind} exhausted; delivery will retry under presence; {detail}")
                     }
                     SessionFailure::LeaseExpired => {
                         "launch pool deliberately waiting for grant expiry / the 60s mint floor"
@@ -1330,7 +1331,7 @@ impl Actor {
         let hello = match bounded(connection.session_hello()).await {
             Ok(hello) => hello,
             Err(error) => {
-                self.diagnostic(None, format!("session hello unavailable: {error}"));
+                self.diagnostic(None, format!("session hello unavailable: {}", session_diagnostic(&error)));
                 if let Some(startup) = self.startup.take() {
                     let _ = startup.send(());
                 }
@@ -1405,7 +1406,7 @@ impl Actor {
                 self.renew_parent().await;
             }
             Err(error) => {
-                self.diagnostic(None, format!("identity recovery unavailable: {error}"));
+                self.diagnostic(None, format!("identity recovery unavailable: {}", session_diagnostic(&error)));
                 if let Some(startup) = self.startup.take() {
                     let _ = startup.send(());
                 }
@@ -1647,7 +1648,7 @@ impl Actor {
                     Ok(_) => {},
                     Err(SessionFailure::LeaseExpired) => self.diagnostic(Some(id), "deliberately waiting for pending grant expiry / the 60s mint floor before replacement"),
                     Err(error) => {
-                        self.diagnostic(Some(id), format!("child grant reconciliation: {error}"))
+                        self.diagnostic(Some(id), format!("child grant reconciliation: {}", session_diagnostic(&error)))
                     }
                 }
             }
