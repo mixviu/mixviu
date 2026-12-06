@@ -173,6 +173,7 @@ impl Record {
     }
     /// The sealed format-4 effective values, re-derived by [`settings::v1`].
     pub fn effective(&self) -> anyhow::Result<std::collections::BTreeMap<String, Effective>> {
+        crate::store::legacy_fence(self.format)?;
         let effective = v1::resolve_with_embedded(&self.desktop, &self.embedded_source)
             .map_err(|e| anyhow::anyhow!("accepted interpretation unsupported: {e:?}"))?;
         anyhow::ensure!(

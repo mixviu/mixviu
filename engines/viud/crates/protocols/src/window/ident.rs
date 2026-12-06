@@ -17,6 +17,7 @@
 //! learn.
 
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::wayland::compositor;
 use smithay::wayland::seat::WaylandFocus;
@@ -502,4 +503,55 @@ pub fn x11_session_key(window: &Window) -> Option<(String, String)> {
 /// desktop entry its `WM_CLASS` names, which is the path every iconless window takes.
 pub fn x11_icon(window: &Window) -> Option<Vec<u32>> {
     window.x11_surface()?.icon()
+}
+/// Primary-seat keyboard focus, stamped synchronously by the seat callback.
+/// Unlike xdg Activated this is never client state or remembered world focus.
+#[derive(Default)]
+struct KeyboardFocus(std::cell::Cell<bool>);
+
+#[derive(Default)]
+struct CoverDenied(std::cell::Cell<bool>);
+
+/// Foreign-toplevel activation has no input serial. It can focus for legacy
+/// dock behaviour, but cannot grant authority to hide trusted Top furniture.
+pub fn allow_fullscreen_cover(surface: &WlSurface, allowed: bool) {
+    compositor::with_states(surface, |states| {
+        states.data_map.insert_if_missing(CoverDenied::default);
+        states
+            .data_map
+            .get::<CoverDenied>()
+            .unwrap()
+            .0
+            .set(!allowed);
+    });
+}
+
+pub fn fullscreen_cover_allowed(surface: &WlSurface) -> bool {
+    compositor::with_states(surface, |states| {
+        !states
+            .data_map
+            .get::<CoverDenied>()
+            .is_some_and(|mark| mark.0.get())
+    })
+}
+
+pub fn set_keyboard_focused(surface: &WlSurface, focused: bool) {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states.data_map.insert_if_missing(KeyboardFocus::default);
+        states
+            .data_map
+            .get::<KeyboardFocus>()
+            .unwrap()
+            .0
+            .set(focused);
+    });
+}
+
+pub fn keyboard_focused(surface: &WlSurface) -> bool {
+    smithay::wayland::compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .get::<KeyboardFocus>()
+            .is_some_and(|mark| mark.0.get())
+    })
 }

@@ -105,6 +105,9 @@ fn fixture() -> CompSnapshot {
         foreign_id: Some("foreign-2".into()),
         generation: 4,
         window: WindowExtras {
+            wayland_surface_id: 0,
+            content_clipped: false,
+            fullscreen_pending: false,
             window_x: 52.0,
             window_y: 72.0,
             window_width: 776.0,
@@ -158,6 +161,9 @@ fn fixture() -> CompSnapshot {
     windows.insert(
         "s2".into(),
         WindowSnapshot {
+            wayland_surface_id: 0,
+            content_clipped: false,
+            fullscreen_pending: false,
             agent_seat: false,
             opacity: 1.0,
             z: 0,
@@ -238,6 +244,7 @@ fn fixture() -> CompSnapshot {
         session: None,
         occlusion: Default::default(),
         info: InfoSnapshot {
+            wayland_server_pid: 42,
             service: Arc::from("comp-nested"),
             version: Arc::from("0.37.0"),
             backend: "nested",
@@ -1185,7 +1192,7 @@ fn info_and_windows_list_bodies_are_comps() {
     assert_eq!(rc, 0);
     assert_eq!(
         body.as_ref(),
-        r#"{"backend":"nested","engine":"bevy-0.19/wgpu","event_seq":0,"lost_count":0,"output_count":1,"service":"comp-nested","surface_count":5,"version":"0.37.0"}"#
+        r#"{"backend":"nested","capture_window_max":{"height":512,"in_flight":1,"interval_ms":250,"width":512},"engine":"bevy-0.19/wgpu","event_seq":0,"lost_count":0,"output_count":1,"service":"comp-nested","surface_count":5,"version":"0.37.0"}"#
     );
     let list = |args: Value| {
         let (rc, body) = dispatch_read(&snapshot, "comp.windows.list", &args);

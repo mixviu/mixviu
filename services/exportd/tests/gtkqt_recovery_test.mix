@@ -1,9 +1,10 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Recovery and destination-policy regressions, on a private broker and temp trees.
 $here = dirname(realpath($0))
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $tmp = "/var/tmp/gtkqt-recovery-" .. uuid()
 $bus = nil
 $pids = []

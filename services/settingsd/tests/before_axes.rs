@@ -56,7 +56,7 @@ fn the_fixtures_are_format_one() {
         !PRIMARY.contains("\"format\""),
         "format 1 has no format field"
     );
-    assert_eq!(FORMAT, 5);
+    assert_eq!(FORMAT, 6);
     assert_eq!(settingsd::format4::FORMAT, 4);
 }
 

@@ -2,10 +2,17 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
+#[path = "support/csd_corners.rs"]
+mod csd_corners;
+#[path = "support/fullscreen_security.rs"]
+mod fullscreen_security;
 #[path = "support/osd.rs"]
 mod osd;
 #[path = "support/owned_bus.rs"]
 mod owned_bus;
+#[cfg(feature = "compositor-fixtures")]
+#[path = "support/panel_snapshot.rs"]
+mod panel_snapshot;
 #[path = "support/pattern.rs"]
 mod pattern;
 #[path = "support/process.rs"]
@@ -29,6 +36,53 @@ use std::{
 };
 use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
+
+#[test]
+fn floating_csd_is_clipped_and_maximized_content_is_square() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("csd-corners");
+    let mut process = process::spawn_size("csd-corners", &bus.url, "1600x900");
+    // No decoration object and an opaque buffer: the client cannot supply
+    // rounded alpha. Only viud's content clip can remove these pixels.
+    let mut client = Pattern::named(connect(&mut process), "headless-pattern", false);
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    let (w, _, pixels) = ppm(&bus, &process, "floating", None);
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
+        pixels[(y * w + x) * 3..][..3].try_into().unwrap()
+    };
+    assert_eq!(at(&pixels, x, y), [18, 20, 25]);
+    assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
+    client.allow_resize();
+    bus.call("comp.window.maximize", target(&row));
+    pump_patterns(&mut [&mut client]);
+    client.change_buffer();
+    let before = client.state.callbacks;
+    client.commit(true);
+    client.wait_callback(before);
+    let row = bus.window(&mut client);
+    assert_eq!(row["maximized"], true);
+    let (_, _, pixels) = ppm(&bus, &process, "maximized", None);
+    // Avoid the outermost filtered texel, but stay inside the corner band a
+    // rounded clip would remove. Every sample must carry the client colour.
+    for y in 1..4 {
+        for x in 1..4 {
+            assert!(
+                at(&pixels, x, y)
+                    .into_iter()
+                    .zip(rgb(0xffaa3377))
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
+                "maximised corner ({x},{y}): {:?}",
+                at(&pixels, x, y)
+            );
+        }
+    }
+}
 
 #[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
@@ -58,6 +112,7 @@ fn initial_fullscreen_before_first_buffer_fills_the_output() {
         }
         let row = bus.window(&mut pattern);
         if resized && row["fullscreen"] == true && row["width"] == 1600 && row["height"] == 900 {
+            assert_eq!(row["fullscreen_pending"], false);
             assert_eq!(row["window_x"], 0);
             assert_eq!(row["window_y"], 0);
             break;
@@ -70,6 +125,77 @@ fn initial_fullscreen_before_first_buffer_fills_the_output() {
         thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(pattern.state.size, (1600, 900));
+    let row = bus.window(&mut pattern);
+    for _ in 0..2 {
+        let reply = bus.call("comp.window.fullscreen", place_args(&row, json!({})));
+        assert_eq!(reply["changed"], false, "{reply}");
+        let after = bus.window(&mut pattern);
+        for key in ["fullscreen", "window_x", "window_y", "width", "height"] {
+            assert_eq!(after[key], row[key], "{after}");
+        }
+    }
+}
+
+#[test]
+fn focused_fullscreen_covers_top_but_not_overlay_and_restores_panel_input() {
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fullscreen-panel");
+    let mut process = process::spawn(1, None, "fullscreen-panel", Some(&bus.url));
+    let mut app = Pattern::named(connect(&mut process), "fullscreen-app", true);
+    app.wait_callback(0);
+    let mut furniture = Pattern::named(connect(&mut process), "furniture-owner", false);
+    furniture.wait_callback(0);
+    let (_panel, _panel_role) = furniture.layer("test-panel", Layer::Top, 0xff213243);
+    bus.ready();
+    let row = bus.window_for("fullscreen-app", &mut [&mut app, &mut furniture]);
+    // Top is visible while the fullscreen window is inactive (negative control).
+    let (w, _, pixels) = ppm(&bus, &process, "panel-inactive", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":20,"y":700}),
+    );
+    let before = furniture.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(furniture.state.pointer_buttons, before + 2);
+    bus.call("comp.window.focus", place_args(&row, json!({})));
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    let (w, _, pixels) = ppm(&bus, &process, "panel-covered", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x30, 0x40, 0xd0]);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"agent","output":"headless-0","x":20,"y":700}),
+    );
+    let before = app.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(app.state.pointer_buttons, before + 2);
+    let (overlay, role) = furniture.layer("test-tooltip", Layer::Overlay, 0xffaabbcc);
+    let (w, _, pixels) = ppm(&bus, &process, "overlay-visible", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0xaa, 0xbb, 0xcc]);
+    role.destroy();
+    overlay.destroy();
+    bus.call("comp.window.unfullscreen", place_args(&row, json!({})));
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    let (w, _, pixels) = ppm(&bus, &process, "panel-restored", None);
+    assert_eq!(&pixels[(w * 700 + 20) * 3..][..3], &[0x21, 0x32, 0x43]);
+    let before = furniture.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"agent","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(furniture.state.pointer_buttons, before + 2);
 }
 
 #[test]
@@ -126,6 +252,9 @@ fn premap_fullscreen_order(name: &str, requests: &[bool], fullscreen: bool) {
 }
 
 fn binary(name: &str) -> PathBuf {
+    if name == "noded" {
+        return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
+    }
     std::env::current_exe()
         .unwrap()
         .parent()
@@ -233,6 +362,502 @@ impl Bus {
 
 fn target(row: &Value) -> Value {
     json!({"id":row["id"],"generation":row["generation"]})
+}
+
+#[test]
+fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("pointer-draw-off");
+    let process = process::spawn(1, None, "pointer-draw-off", Some(&bus.url));
+    bus.ready();
+    let capture = |label: &str| {
+        let path = process.root.join(format!("{label}.ppm"));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":path,"format":"ppm","cursor":true}),
+        );
+        fs::read(path).unwrap()
+    };
+    let fresh = capture("fresh");
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("already-off"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(
+        capture("on"),
+        fresh,
+        "positive control: arrow must be drawn"
+    );
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(capture("on-again"), fresh);
+}
+
+fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
+    process::spawn_preferences_size(
+        label,
+        bus,
+        "1280x720",
+        json!({"fractional_invisible":"full", "workspaces_count":2}),
+    )
+}
+
+fn scale_pump(pattern: &mut Pattern, duration: Duration) {
+    let until = Instant::now() + duration;
+    while Instant::now() < until {
+        pattern.pump();
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn scale_pump_rendered(
+    bus: &Bus,
+    process: &process::Process,
+    pattern: &mut Pattern,
+    duration: Duration,
+) {
+    let until = Instant::now() + duration;
+    while Instant::now() < until {
+        pattern.pump();
+        bus.call("comp.capture.frame", json!({"output":"headless-0", "path":process.root.join("scale-tick.ppm"), "format":"ppm"}));
+        pattern.pump();
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn fractional_workspace_return_keeps_scale_and_first_buffer() {
+    fractional_return(false, false, false);
+}
+
+#[test]
+fn fractional_unminimize_keeps_scale_and_first_buffer() {
+    fractional_return(true, false, false);
+}
+
+#[test]
+fn fractional_wake_precedes_first_returned_presentation() {
+    fractional_return(false, true, false);
+}
+
+#[test]
+fn fractional_pan_off_and_grace_band_republish_real_scale() {
+    use pattern::ScaleEvent;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-pan");
+    let mut process = spawn_scale_probe("fractional-pan", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    scale_pump(&mut client, Duration::from_secs(2));
+    let x = row["window_x"].as_f64().unwrap();
+    let y = row["window_y"].as_f64().unwrap();
+    let start = client.state.events.len();
+    // Right edge of the slot lies more than 256 logical units off-pane.
+    fractional_camera(
+        &bus,
+        &process,
+        &mut client,
+        x + 200.0 + 256.0 + 256.0,
+        y + 80.0,
+        1.0,
+    );
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert!(
+        client.state.events[start..]
+            .iter()
+            .any(|(_, e)| *e == ScaleEvent::Preferred(120)),
+        "{:?}",
+        client.state.events
+    );
+    let start = client.state.events.len();
+    // Slot is still outside the pane, now inside its grace band.
+    fractional_camera(
+        &bus,
+        &process,
+        &mut client,
+        x + 200.0 + 256.0 + 100.0,
+        y + 80.0,
+        1.0,
+    );
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert!(
+        client.state.events[start..]
+            .iter()
+            .any(|(_, e)| *e == ScaleEvent::Preferred(300)),
+        "{:?}",
+        client.state.events
+    );
+}
+
+#[test]
+fn fractional_hidden_zoom_reaches_client_before_return() {
+    use pattern::ScaleEvent;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-zoom");
+    let mut process = spawn_scale_probe("fractional-zoom", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    scale_pump(&mut client, Duration::from_secs(2));
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    let start = client.state.events.len();
+    fractional_camera(
+        &bus,
+        &process,
+        &mut client,
+        row["window_x"].as_f64().unwrap() + 100.0,
+        row["window_y"].as_f64().unwrap() + 80.0,
+        2.0,
+    );
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert!(
+        client.state.events[start..]
+            .iter()
+            .any(|(_, e)| *e == ScaleEvent::Preferred(540)),
+        "{:?}",
+        client.state.events
+    );
+    assert!(
+        client.state.events[start..]
+            .iter()
+            .any(|(_, e)| *e == ScaleEvent::Commit(900, 720, 540)),
+        "{:?}",
+        client.state.events
+    );
+}
+
+fn fractional_camera(
+    bus: &Bus,
+    process: &process::Process,
+    client: &mut Pattern,
+    x: f64,
+    y: f64,
+    zoom: f64,
+) {
+    fs::write(
+        process.root.join("record-input-next"),
+        format!("fractional-camera:{x}:{y}:{zoom}"),
+    )
+    .unwrap();
+    fs::rename(
+        process.root.join("record-input-next"),
+        process.root.join("record-input"),
+    )
+    .unwrap();
+    // A real policy operation requests a composition; the fixture only changes
+    // the camera the production scene and scale aggregation subsequently read.
+    client.commit(true);
+    // A hidden commit damages no output. Force a real output capture to render.
+    bus.call(
+        "comp.capture.frame",
+        json!({"output":"headless-0", "path":process.root.join("camera.ppm"), "format":"ppm"}),
+    );
+}
+
+#[test]
+fn fractional_unminimize_wakes_before_reveal() {
+    fractional_return(true, true, false);
+}
+
+#[test]
+fn fractional_restore_wakes_before_reveal() {
+    fractional_return(true, true, true);
+}
+
+#[test]
+fn fractional_minimised_destination_stays_suspended() {
+    fractional_invisible_destination_stays_suspended(false);
+}
+
+#[test]
+fn fractional_visual_hidden_destination_stays_suspended() {
+    fractional_invisible_destination_stays_suspended(true);
+}
+
+fn fractional_invisible_destination_stays_suspended(visual_hidden: bool) {
+    use pattern::ScaleEvent;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-still-hidden");
+    let mut process = spawn_scale_probe("fractional-still-hidden", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    if visual_hidden {
+        bus.call(
+            "comp.window.place",
+            place_args(&row, json!({"visible":false})),
+        );
+    } else {
+        bus.call("comp.window.minimize", target(&row));
+    }
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(7));
+    // xdg-shell.xml xdg_toplevel.state: suspended=9, not zero-indexed.
+    assert!(
+        client
+            .state
+            .events
+            .iter()
+            .any(|(_, e)| matches!(e, ScaleEvent::Configure(_, _, s) if s.contains(&9)))
+    );
+    // Fence the 1 Hz trickle, then queue a fresh committed callback. A switch
+    // must not answer it early for a window that remains minimised.
+    let callbacks = client.state.callbacks;
+    client.commit(true); // Explicitly requests wl_surface.frame + commits it.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while client.state.callbacks == callbacks {
+        scale_pump_rendered(&bus, &process, &mut client, Duration::from_millis(50));
+        assert!(Instant::now() < deadline);
+    }
+    client.commit(true);
+    client.pump();
+    let start = client.state.events.len();
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    scale_pump(&mut client, Duration::from_millis(250));
+    assert!(!client.state.events[start..].iter().any(|(_, e)| match e {
+        ScaleEvent::Callback => true,
+        ScaleEvent::Configure(_, _, s) => !s.contains(&9),
+        _ => false,
+    }));
+    assert_eq!(bus.window(&mut client)["minimized"], !visual_hidden);
+}
+
+#[test]
+fn fractional_visual_hidden_keeps_full_idle_behaviour() {
+    use pattern::ScaleEvent;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-visual-hidden");
+    let mut process = spawn_scale_probe("fractional-visual-hidden", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert_eq!(client.state.scale120, 300);
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"visible":false})),
+    );
+    scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(2));
+    assert_eq!(client.state.scale120, 120, "{:?}", client.state.events);
+    let start = client.state.events.len();
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(2));
+    assert!(
+        !client.state.events[start..]
+            .iter()
+            .any(|(_, e)| matches!(e, ScaleEvent::Preferred(300)))
+    );
+}
+
+#[test]
+fn fractional_retained_children_are_not_independently_idled() {
+    use pattern::ScaleEvent;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-children");
+    let mut process = spawn_scale_probe("fractional-children", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    scale_pump(&mut client, Duration::from_secs(2));
+    let (subsurface, _sub) = client.subsurface();
+    let _sub_scale = client.observe_child_scale(&subsurface, "subsurface");
+    let (popup, _popup) = client.popup(false);
+    let _popup_scale = client.observe_child_scale(&popup, "popup");
+    scale_pump(&mut client, Duration::from_secs(2));
+    for label in ["subsurface", "popup"] {
+        assert!(
+            client
+                .state
+                .events
+                .iter()
+                .any(|(_, e)| *e == ScaleEvent::ChildPreferred(label.into(), 300)),
+            "{:?}",
+            client.state.events
+        );
+    }
+    let start = client.state.events.len();
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(2));
+    bus.call("comp.workspace.switch", json!({"index":1}));
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert!(
+        !client.state.events[start..].iter().any(|(_, e)| matches!(
+            e,
+            ScaleEvent::Preferred(_) | ScaleEvent::BufferScale(_) | ScaleEvent::ChildPreferred(..)
+        )),
+        "retained tree changed scale: {:?}",
+        client.state.events
+    );
+    // Positive control: idling the ROOT propagates to its subsurface. The
+    // popup is not a Space element and cannot be independently selected by
+    // either idle list; it keeps its seeded scale, as before this fix.
+    fractional_camera(
+        &bus,
+        &process,
+        &mut client,
+        row["window_x"].as_f64().unwrap() + 200.0 + 256.0 + 256.0,
+        row["window_y"].as_f64().unwrap() + 80.0,
+        1.0,
+    );
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert!(
+        client.state.events[start..]
+            .iter()
+            .any(|(_, e)| *e == ScaleEvent::ChildPreferred("subsurface".into(), 120)),
+        "{:?}",
+        client.state.events
+    );
+    assert!(
+        !client.state.events[start..]
+            .iter()
+            .any(|(_, e)| matches!(e, ScaleEvent::ChildPreferred(label, 120) if label == "popup")),
+        "{:?}",
+        client.state.events
+    );
+}
+
+#[test]
+fn fractional_parked_world_is_not_retained() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-parked");
+    let mut process = spawn_scale_probe("fractional-parked", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    bus.window(&mut client);
+    scale_pump(&mut client, Duration::from_secs(2));
+    bus.call("comp.workspace.switch", json!({"index":2}));
+    scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(2));
+    assert_eq!(client.state.scale120, 300);
+    fs::write(process.root.join("record-input"), "fractional-park").unwrap();
+    scale_pump_rendered(&bus, &process, &mut client, Duration::from_secs(2));
+    assert_eq!(client.state.scale120, 120, "{:?}", client.state.events);
+}
+
+fn fractional_return(minimized: bool, suspended: bool, activate: bool) {
+    use pattern::ScaleEvent;
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-return");
+    let mut process = spawn_scale_probe("fractional-return", &bus.url);
+    let mut client = Pattern::scale_probe(connect(&mut process));
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    scale_pump(&mut client, Duration::from_secs(2));
+    assert_eq!(client.state.scale120, 300, "{:?}", client.state.events);
+    let start = client.state.events.len();
+    if minimized {
+        bus.call("comp.window.minimize", target(&row));
+    } else {
+        bus.call("comp.workspace.switch", json!({"index":2}));
+    }
+    // debounce_max is 750 ms. Also cover the five-second suspend dwell.
+    scale_pump_rendered(
+        &bus,
+        &process,
+        &mut client,
+        Duration::from_secs(if suspended { 7 } else { 2 }),
+    );
+    assert!(
+        !client.state.events[start..]
+            .iter()
+            .any(|(_, e)| matches!(e, ScaleEvent::Preferred(_) | ScaleEvent::BufferScale(_))),
+        "{:?}",
+        client.state.events
+    );
+    // wayland-protocols/stable/xdg-shell/xdg-shell.xml: xdg_toplevel.state
+    // starts at maximized=1; tiled_bottom=8, suspended=9 (since version 6).
+    if suspended {
+        assert!(
+            client.state.events[start..].iter().any(
+                |(_, e)| matches!(e, ScaleEvent::Configure(_, _, states) if states.contains(&9))
+            ),
+            "missing suspended configure: {:?}",
+            client.state.events
+        );
+    }
+    // Queue a callback while hidden; the arriving-window path must answer it
+    // before a presentation of the returned content, without waiting for trickle.
+    client.commit(true);
+    client.pump();
+    let returning = client.state.events.len();
+    if minimized {
+        let mut args = target(&row);
+        args["activate"] = json!(activate);
+        bus.call("comp.window.restore", args);
+    } else {
+        bus.call("comp.workspace.switch", json!({"index":1}));
+    }
+    scale_pump(&mut client, Duration::from_secs(2));
+    let events = &client.state.events[returning..];
+    if !suspended && !minimized {
+        // Workspace focus can legitimately change xdg_toplevel states. A
+        // retained scale must not jiggle the logical size on a plain return.
+        assert!(
+            !events
+                .iter()
+                .any(|(_, e)| matches!(e, ScaleEvent::Configure(w, h, _) if (*w != 0 && *w != 200) || (*h != 0 && *h != 160))),
+            "plain return changed logical size: {events:?}"
+        );
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|(_, e)| matches!(e, ScaleEvent::Preferred(_) | ScaleEvent::BufferScale(_))),
+        "{events:?}"
+    );
+    let first = events
+        .iter()
+        .position(|(_, e)| matches!(e, ScaleEvent::Presented(..)))
+        .expect("returned presentation");
+    // wayland-protocols/stable/xdg-shell/xdg-shell.xml: xdg_toplevel.state
+    // starts at maximized=1; tiled_bottom=8, suspended=9 (since version 6).
+    if suspended {
+        assert!(
+            events[..first].iter().any(
+                |(_, e)| matches!(e, ScaleEvent::Configure(_, _, states) if !states.contains(&9))
+            ),
+            "wake configure after reveal: {events:?}"
+        );
+        assert!(
+            events[..first]
+                .iter()
+                .any(|(_, e)| matches!(e, ScaleEvent::Callback)),
+            "callback after reveal: {events:?}"
+        );
+    }
+    let ScaleEvent::Presented(commit_id, w, h, scale) = events[first].1 else {
+        unreachable!()
+    };
+    assert!(commit_id > 0);
+    assert_eq!(
+        (w, h, scale),
+        (500, 400, 300),
+        "first presented commit: {events:?}"
+    );
 }
 
 #[test]
@@ -2628,6 +3253,230 @@ fn pump_patterns(patterns: &mut [&mut Pattern]) {
         thread::sleep(Duration::from_millis(5));
     }
 }
+#[test]
+fn window_thumbnail_bounds_visibility_rate_and_generation() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("window-thumbnails");
+    let mut process = process::spawn_size("window-thumbnails", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "thumbnail-original", false);
+    bus.ready();
+    let row = bus.window_for("thumbnail-original", &mut [&mut pattern]);
+    let window = target(&row);
+    let (fw, fh, full) = ppm(&bus, &process, "full", Some(window.clone()));
+    let again = ppm(&bus, &process, "full-again", Some(window.clone()));
+    assert_eq!((fw, fh, full.clone()), again, "no-max capture changed");
+    assert_eq!(
+        fs::read(process.root.join("full.ppm")).unwrap(),
+        fs::read(process.root.join("full-again.ppm")).unwrap()
+    );
+    let path = process.root.join("thumb.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm","max":{"width":96,"height":64},"cursor":false});
+    let reply = bus.call("comp.capture.frame", args.clone());
+    assert_eq!(reply["window"], window);
+    assert_eq!(reply["scale"], 1.0);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(w <= 96 && h <= 64, "thumbnail must fit max: {reply}");
+    assert_eq!((w, h), thumbnail_fit(fw, fh, 96, 64));
+    let bytes = fs::read(&path).unwrap();
+    let header = format!("P6\n{w} {h}\n255\n");
+    assert!(bytes.starts_with(header.as_bytes()));
+    let thumb = &bytes[header.len()..];
+    assert_eq!(thumb.len(), w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (2 * x + 1) * fw / (2 * w);
+            let sy = (2 * y + 1) * fh / (2 * h);
+            for c in 0..3 {
+                assert!(
+                    thumb[(y * w + x) * 3 + c].abs_diff(full[(sy * fw + sx) * 3 + c]) <= 1,
+                    "thumbnail pixel at {x},{y},{c}"
+                );
+            }
+        }
+    }
+    // Busy/interval ordering is covered with a held queue permit and a fixed clock.
+    let mut refused = args.clone();
+    refused["path"] = json!(process.root.join("busy.ppm"));
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let recovered = bus.call("comp.capture.frame", args.clone());
+    assert!(
+        recovered.get("error").is_none(),
+        "interval recovery: {recovered}"
+    );
+    assert_eq!(recovered["window"], window);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    bus.call("comp.window.minimize", window.clone());
+    let hidden = bus.call("comp.capture.frame", refused.clone());
+    assert_eq!(hidden["window"], window);
+    assert!(process.root.join("busy.ppm").exists());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut move_args = window.clone();
+    move_args["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", move_args);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    assert_eq!(
+        bus.call("comp.capture.frame", refused.clone())["window"],
+        window
+    );
+    let mut shown = window.clone();
+    shown["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", shown);
+    pump_patterns(&mut [&mut pattern]);
+    pattern.retake_role("thumbnail-successor");
+    let successor = bus.window_for("thumbnail-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"], "fixture must reuse surface id");
+    assert_ne!(successor["generation"], row["generation"]);
+    assert_eq!(
+        bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"],
+        "stale_target"
+    );
+    pattern.destroy_window();
+    pump_patterns(&mut [&mut pattern]);
+    let mut closed = refused;
+    closed["window"] = target(&successor);
+    let error = bus.call_rc("comp.capture.frame", closed, 10);
+    assert!(
+        matches!(
+            error["error"].as_str(),
+            Some("unknown_window" | "not_mapped")
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn window_thumbnail_on_another_workspace() {
+    hidden_window_thumbnail(false);
+}
+
+#[test]
+fn window_thumbnail_when_minimised() {
+    hidden_window_thumbnail(true);
+}
+
+fn hidden_window_thumbnail(minimised: bool) {
+    if !process::record_available() {
+        return;
+    }
+    let label = if minimised {
+        "minimised-thumbnail"
+    } else {
+        "workspace-thumbnail"
+    };
+    let bus = Bus::start(label);
+    let mut process = process::spawn_size(label, &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "hidden-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("hidden-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let path = process.root.join("hidden.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false});
+    bus.call("comp.capture.frame", args.clone());
+    let expected = fs::read(&path).unwrap();
+    let pixels = expected.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    for colour in COLOURS {
+        let rgb = [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8];
+        assert!(pixels.chunks_exact(3).any(|p| p == rgb));
+    }
+    if minimised {
+        bus.call("comp.window.minimize", window);
+    } else {
+        bus.call("comp.workspaces.set_count", json!({"count":2}));
+        let mut moved = window;
+        moved["index"] = json!(2);
+        bus.call("comp.window.send_to_workspace", moved);
+    }
+    fs::remove_file(&path).unwrap();
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let reply = bus.call("comp.capture.frame", args);
+    assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
+    assert_eq!(
+        fs::read(path).unwrap(),
+        expected,
+        "must preserve the last client frame"
+    );
+    pump_patterns(&mut [&mut pattern]);
+    let callbacks = pattern.state.callbacks;
+    pattern.commit(false);
+    pattern.wait_callback(callbacks);
+    // Explicit visual hiding still forbids previews, in either hidden state.
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"visible":false})),
+    );
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let refused = bus.call_rc(
+        "comp.capture.frame",
+        json!({"window":target(&row),
+        "path":process.root.join("private.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}),
+        10,
+    );
+    assert_eq!(refused["error"], "not_visible");
+    assert!(!process.root.join("private.ppm").exists());
+}
+
+fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {
+    if w <= mw && h <= mh {
+        (w, h)
+    } else if mw as u64 * h as u64 <= mh as u64 * w as u64 {
+        (mw, (h as u64 * mw as u64 / w as u64).max(1) as usize)
+    } else {
+        ((w as u64 * mh as u64 / h as u64).max(1) as usize, mh)
+    }
+}
+
+#[test]
+fn window_thumbnail_fractional_scale() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-thumbnails");
+    // This existing fixture selects output scale 2.5 for fractional-* labels.
+    let mut process =
+        process::spawn_preferences_size("fractional-thumbnails", &bus.url, "1280x960", json!({}));
+    let mut pattern = Pattern::named(connect(&mut process), "fractional-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("fractional-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let (fw, fh, _) = ppm(&bus, &process, "fractional-full", Some(window.clone()));
+    let reply = bus.call(
+        "comp.capture.frame",
+        json!({"window":window,
+        "path":process.root.join("fractional-thumb.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}),
+    );
+    assert_eq!(reply["scale"], 2.5);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(
+        w <= 240 && h <= 160,
+        "physical max at fractional scale: {reply}"
+    );
+    assert!(w as f64 / 2.5 <= 96.0 && h as f64 / 2.5 <= 64.0);
+    assert_eq!(
+        (w, h),
+        thumbnail_fit(fw, fh, 240, 160),
+        "logical max must convert to physical pixels"
+    );
+    assert_eq!(reply["window"], window);
+}
+
 fn ppm(
     bus: &Bus,
     process: &process::Process,
@@ -2660,19 +3509,18 @@ struct BlankObserver(std::process::Child);
 
 impl BlankObserver {
     fn start(bus: &Bus) -> Self {
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
-        .args(["--name", "blank-observer"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .spawn()
-        .expect("start blank observer on private broker");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
+                .args(["--name", "blank-observer"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .spawn()
+                .expect("start blank observer on private broker");
         let observer = Self(child);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -2736,20 +3584,22 @@ struct SettingsFixture {
 impl SettingsFixture {
     fn start(bus: &Bus) -> Self {
         let state = bus.root.join("settings-fixture.json");
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/settings-fixture.mix"))
-        .args(["--name", "settingsd"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .env("MIX_TEST_SETTINGS_STATE", &state)
-        .spawn()
-        .expect("start isolated settings fixture");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/support/settings-fixture.mix"),
+                )
+                .args(["--name", "settingsd"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .env("MIX_TEST_SETTINGS_STATE", &state)
+                .spawn()
+                .expect("start isolated settings fixture");
         let fixture = Self { child, state };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3414,9 +4264,8 @@ fn moved_window_clip_is_local_to_surface_origin() {
     assert_eq!(at(left + 70, top + 30), [18, 20, 25]);
 }
 fn helper(action: &str, root: &Path, rest: &[&str], url: Option<&str>) -> Output {
-    let mut command = Command::new(
-        std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-    );
+    let mut command =
+        Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bus.mix"))
         .arg(action)
@@ -3879,3 +4728,31 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
     assert!(reset["clip"].is_null());
     assert_eq!(at(&capture("reset"), 960, 540), rgb(COLOURS[3]));
 }
+
+#[test]
+fn role_retake_without_capture_control() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("role-retake-control");
+    let mut process = process::spawn_size("role-retake-control", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "role-control-original", false);
+    bus.ready();
+    let row = bus.window_for("role-control-original", &mut [&mut pattern]);
+    let window = target(&row);
+    bus.call("comp.window.minimize", window.clone());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut moved = window.clone();
+    moved["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", moved.clone());
+    moved["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", moved);
+    pump_patterns(&mut [&mut pattern]);
+    pattern.retake_role_batched("role-control-successor");
+    let successor = bus.window_for("role-control-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"]);
+    assert_ne!(successor["generation"], row["generation"]);
+}
+
+use owned_bus::test_binaries;

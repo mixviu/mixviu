@@ -269,6 +269,9 @@ struct DeclConflicts {
 }
 
 pub struct Scope {
+    /// Script roots own globals; invocation roots own private bindings.
+    /// Promotion changes storage, never this ownership.
+    root_is_global: bool,
     // Declaring functions and handlers own records indexed by activation
     // frame. Ordinary functions use their existing function floor as an
     // empty declaration scope, masking any caller record without copying it.
@@ -301,9 +304,11 @@ pub struct Scope {
     /// Today's hot paths apply unchanged; no `RefCell` borrow on any
     /// lookup.
     ///
-    /// **Shared mode** (`Some(handle)`): `frames[0]` is an empty
-    /// **local root** frame (it still indexes `frames[0]` so `floor`
-    /// arithmetic stays unchanged); globals live behind `handle`,
+    /// **Shared mode** (`Some(handle)`): globals live behind `handle`.
+    /// `frames[0]` remains an empty scaffold for a script root, or
+    /// stores private bindings for an invocation root; `root_is_global`
+    /// determines placement, independently of storage. Floor arithmetic
+    /// stays unchanged. The handle is
     /// Rc-cloned across every per-invocation `Scope` that points at
     /// the same citizen-wide global frame. The discipline is
     /// **never hold a `RefCell` borrow across `.await`** — every
@@ -319,11 +324,8 @@ pub struct Scope {
     /// standalone evaluators pay nothing until they spawn a Class C
     /// invocation. The lazy promotion hoists `frames[0]`'s contents
     /// into a fresh `Rc<RefCell<_>>` and replaces `frames[0]` with
-    /// an empty map; this MUST happen outside any raw-slot live
-    /// window (i.e. only from dispatch setup before a handler body
-    /// runs, never from inside expression evaluation), and Codex
-    /// round-2 of this slice confirmed the existing fast-path AST
-    /// classifiers already enforce that window structurally.
+    /// an empty map. Promotion may occur inside a function, but never
+    /// inside a raw-slot live window (see `Evaluator::for_invocation`).
     shared_globals: Option<SharedGlobals>,
     /// SPEC 18 Phase 2 WS3-C.7b — γ shared function registry.
     ///
@@ -407,7 +409,7 @@ impl Scope {
         {
             return Err("GLOBAL_PARAM");
         }
-        if self.frames.last().is_some_and(|f| f.contains_key(name)) {
+        if self.with_current_frame(|f| f.contains_key(name)) {
             return Err("GLOBAL_AFTER_LOCAL");
         }
         Ok(())
@@ -442,6 +444,7 @@ impl Scope {
     }
     pub fn new() -> Self {
         Scope {
+            root_is_global: true,
             frames: vec![FxHashMap::default()],
             functions: HashMap::new(),
             function_floors: Vec::new(),
@@ -459,9 +462,9 @@ impl Scope {
     /// global reads/writes and function lookups route through the
     /// shared handles. Used by `Evaluator::for_invocation` (C.7d
     /// wires the actual spawn).
-    #[allow(dead_code)] // wired by C.7d's Class C spawn path
     pub(crate) fn with_shared(globals: SharedGlobals, functions: SharedFunctions) -> Self {
         Scope {
+            root_is_global: false,
             frames: vec![FxHashMap::default()],
             functions: HashMap::new(),
             function_floors: Vec::new(),
@@ -499,38 +502,15 @@ impl Scope {
     /// `Rc` into the per-invocation `Scope::with_shared` constructor,
     /// so the parent and the spawned child see the same global state.
     ///
-    /// **Safety / live-window note.** Promotion mutates `frames[0]`
-    /// (via `std::mem::take`), invalidating any in-flight `*mut Value`
-    /// cached pointer into the old frame. Promotion MUST happen only
-    /// outside a raw-slot live window — i.e. from dispatch setup
-    /// *before* a handler body runs, not from inside expression /
-    /// loop evaluation. Codex round-2 of this slice confirmed the
-    /// existing fast-path AST classifiers (`is_expr_sync`, the
-    /// single-statement For-loop fast-path shape) already make the
-    /// live window structurally non-yielding; spawn happens at a
-    /// dispatch boundary outside that window, so a hoist at spawn
-    /// time cannot strand a live pointer.
-    #[allow(dead_code)] // wired by C.7d's Class C spawn path
+    /// **Safety / live-window note.** Moving a map need not relocate its
+    /// buckets, but subsequent shared mutations can. No raw slot may stay
+    /// live across promotion. The evaluator excludes dispatch from raw-slot
+    /// windows, including non-yielding builtins.
+    /// Function floors remain valid: only frame zero changes storage.
     pub(crate) fn shared_globals_handle(&mut self) -> SharedGlobals {
         if let Some(h) = &self.shared_globals {
             return Rc::clone(h);
         }
-        // The factory path (Evaluator::for_invocation) only calls this
-        // on the parent at a dispatch boundary, before any handler
-        // body runs — no transient frames, no in-flight function
-        // call. Asserting both invariants protects future callers
-        // that might try to promote mid-evaluation (which would
-        // invalidate any live `frames[0]` raw-pointer cache and
-        // leave function-local frames stranded above an empty
-        // global scaffold).
-        debug_assert!(
-            self.function_floors.is_empty(),
-            "shared_globals_handle: must not promote with active function frames"
-        );
-        debug_assert!(
-            self.frames.len() == 1,
-            "shared_globals_handle: must not promote with transient frames present"
-        );
         let frame = std::mem::take(&mut self.frames[0]);
         let handle = Rc::new(RefCell::new(frame));
         self.shared_globals = Some(Rc::clone(&handle));
@@ -542,7 +522,6 @@ impl Scope {
     /// Same shape as `shared_globals_handle`; the local `functions`
     /// map is moved into a fresh `Rc<RefCell<_>>` and replaced with
     /// an empty map.
-    #[allow(dead_code)] // wired by C.7d's Class C spawn path
     pub(crate) fn shared_functions_handle(&mut self) -> SharedFunctions {
         if let Some(h) = &self.shared_functions {
             return Rc::clone(h);
@@ -732,14 +711,14 @@ impl Scope {
         name: &str,
         f: impl FnOnce(&mut Value) -> R,
     ) -> Option<R> {
-        if self.is_declared_global(name) {
+        if self.is_declared_global(name) || self.at_global_root() {
             return self.with_mut_value(name, f);
         }
         self.frames.last_mut()?.get_mut(name).map(f)
     }
 
     pub fn set(&mut self, name: String, value: Value) {
-        if self.is_declared_global(&name) {
+        if self.is_declared_global(&name) || self.at_global_root() {
             self.set_global(&name, value);
             return;
         }
@@ -765,6 +744,11 @@ impl Scope {
     #[inline]
     pub fn is_top_level(&self) -> bool {
         self.shared_globals.is_none() && self.function_floors.is_empty() && self.frames.len() == 1
+    }
+
+    #[inline]
+    fn at_global_root(&self) -> bool {
+        self.root_is_global && self.frames.len() == 1
     }
 
     /// Ensure `name` exists in the global frame, then return a raw
@@ -921,7 +905,7 @@ impl Scope {
 
     #[inline]
     pub fn set_in_current(&mut self, name: String, value: Value) {
-        if self.is_declared_global(&name) {
+        if self.is_declared_global(&name) || self.at_global_root() {
             self.set_global(&name, value);
             return;
         }
@@ -968,6 +952,10 @@ impl Scope {
                 return;
             }
             frame.insert(name.to_string(), value);
+            return;
+        }
+        if self.at_global_root() {
+            self.set_global(name, value);
             return;
         }
         let floor = self.floor();
@@ -1117,10 +1105,16 @@ impl Scope {
     /// lambdas. Returns owned clones so callers don't tangle borrow
     /// lifetimes with subsequent `&mut self` operations.
     pub fn current_frame_entries(&self) -> Vec<(String, Value)> {
-        self.frames
-            .last()
-            .map(|f| f.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default()
+        self.with_current_frame(|f| f.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+    }
+
+    fn with_current_frame<R>(&self, f: impl FnOnce(&FxHashMap<String, Value>) -> R) -> R {
+        if self.at_global_root()
+            && let Some(shared) = &self.shared_globals
+        {
+            return f(&shared.borrow());
+        }
+        f(self.frames.last().expect("scope always has a root"))
     }
 
     /// Snapshot only the current (top) frame entries whose name appears
@@ -1140,13 +1134,13 @@ impl Scope {
     /// event score) would otherwise be deep-cloned on every lambda call.
     pub fn snapshot_frame_vars(&self, names: &HashSet<String>) -> HashMap<String, Value> {
         let mut snap = HashMap::with_capacity(names.len());
-        if let Some(frame) = self.frames.last() {
+        self.with_current_frame(|frame| {
             for name in names {
                 if let Some(v) = frame.get(name) {
                     snap.insert(name.clone(), v.clone());
                 }
             }
-        }
+        });
         snap
     }
 
@@ -1271,15 +1265,17 @@ impl Scope {
     /// would strand module top-level vars in an empty local-root frame
     /// (the shared-globals `update_or_set` double-miss falls through to
     /// a local insert) — harvesting one is the single silent defect
-    /// that kills `require`, hence the debug asserts.
+    /// that kills `require`, hence the always-on assertions. Module loading
+    /// refuses dispatch and defers sleep's event pump before either handle
+    /// can be promoted.
     pub(crate) fn into_module_parts(
         mut self,
     ) -> (FxHashMap<String, Value>, HashMap<String, Rc<MixFunction>>) {
-        debug_assert!(
+        assert!(
             !self.uses_shared_globals(),
             "module scope must be standalone"
         );
-        debug_assert!(
+        assert!(
             !self.uses_shared_functions(),
             "module scope must be standalone"
         );
@@ -1562,5 +1558,41 @@ mod gamma_tests {
         // but shared mode flips the predicate per its updated doc
         // contract.
         assert!(!s.is_top_level());
+    }
+}
+
+#[cfg(test)]
+mod promotion_tests {
+    use super::*;
+
+    #[test]
+    fn root_ownership_bindings_and_declaration_validation() {
+        assert!(Scope::default().root_is_global);
+        let mut script = Scope::new();
+        script.set("same".into(), Value::Number(1.0));
+        script.enter_handler_frame();
+        script.set("local".into(), Value::Number(2.0));
+        assert_eq!(script.validate_global("local"), Err("GLOBAL_AFTER_LOCAL"));
+        let globals = script.shared_globals_handle();
+        let functions = script.shared_functions_handle();
+        assert_eq!(script.validate_global("local"), Err("GLOBAL_AFTER_LOCAL"));
+        script.leave_handler_frame();
+        script.set("set".into(), Value::Number(3.0));
+        script.set_in_current("current".into(), Value::Number(4.0));
+        script.update_or_set("update", Value::Number(5.0));
+        assert_eq!(script.current_frame_entries().len(), 4);
+        let mut invocation = Scope::with_shared(globals.clone(), functions);
+        invocation.set("same".into(), Value::Number(10.0));
+        invocation.set_in_current("result".into(), Value::Nil);
+        invocation.update_or_set("private", Value::Bool(true));
+        assert_eq!(script.get_global_only("same"), Some(Value::Number(1.0)));
+        assert!(!globals.borrow().contains_key("private"));
+        assert!(!globals.borrow().contains_key("result"));
+        assert!(script.variable_names().contains(&"update".into()));
+        assert!(
+            script
+                .snapshot_frame_vars(&HashSet::from(["current".into()]))
+                .contains_key("current")
+        );
     }
 }

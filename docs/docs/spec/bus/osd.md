@@ -23,7 +23,7 @@ Ownership prevents accidental cross-talk; names are self-chosen and can be reuse
 disconnect. Caps and rate limits provide fairness, not a security boundary until
 Bus admission supplies a real caller principal. Adoption of broker_principal is tracked.
 Future Bus allow/deny checks govern admission to these commands; the reducer's
-owner, slot and update limits still apply after admission. A grant does not
+owner, slot and mutation limit still apply after admission. A grant does not
 allow one citizen to modify another citizen's items.
 
 viud supervises the host with bounded restart backoff (250 ms to 30 s).

@@ -1304,7 +1304,7 @@ fn fullscreen_exit_reinstates_the_chrome_inset_before_the_exit_ack() {
             &mut host.space.state,
             &window,
             true,
-            None,
+            Some(((0, 0).into(), (1920, 1080).into())),
             false,
         );
     }

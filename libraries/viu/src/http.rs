@@ -226,11 +226,11 @@ mod tests {
                     let n = socket.read(&mut buf).unwrap();
                     assert!(n > 0);
                     bytes.extend_from_slice(&buf[..n]);
-                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        if bytes.len() >= end + 4 + 3 {
-                            assert_eq!(&bytes[end + 4..], [0, 255, 42]);
-                            break;
-                        }
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                        && bytes.len() >= end + 4 + 3
+                    {
+                        assert_eq!(&bytes[end + 4..], [0, 255, 42]);
+                        break;
                     }
                 }
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n\0\xff\x2a").unwrap();

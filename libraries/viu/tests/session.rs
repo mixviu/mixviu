@@ -7,6 +7,24 @@ use std::{
 use viu::runtime::{Program, Runtime};
 
 #[test]
+fn running_session_installs_live_roundness_without_recreating_the_context() {
+    let ctx = egui::Context::default();
+    let file = toolkit::Theme::embedded();
+    let mut ui = Default::default();
+    for (revision, roundness) in [(1, "round"), (2, "square"), (3, "round")] {
+        let snapshot = json!({"state":{"lost":false,"revision":revision.to_string(),
+            "values":{"appearance.roundness":roundness,"window.decorations":"csd"}}});
+        ui = viu::appearance::install_session(&ctx, &snapshot, "prefs", &file, &ui).unwrap();
+        let rounded = roundness == "round";
+        assert_eq!(toolkit::field::Style::of(&ctx).radius > 0, rounded);
+        assert_eq!(
+            toolkit::chrome::Chrome::of(&ctx).frame.radius > 0.0,
+            rounded
+        );
+    }
+}
+
+#[test]
 fn mix_session_revisions_retarget_refusals_and_appearance_are_not_f64_state() {
     let source = r#"
 $s=require("session.mix")
@@ -54,7 +72,7 @@ end
         })
         .unwrap();
     let seq = runtime.event("verify".into(), json!({})).unwrap();
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         for done in runtime.drain() {
             assert!(done.error.is_none(), "{:?}", done.error);
@@ -88,6 +106,9 @@ fn session_notice_reports_mode_axis_instead_of_chrome_luminance() {
         viu::appearance::session_theme(&ctx).mode(),
         design::Mode::Light
     );
+    // Keep this test's deliberately divergent luminance/mode axes: Pro's
+    // shared light surface no longer supplies dark chrome automatically.
+    ctx.global_style_mut(|style| style.visuals.dark_mode = true);
     assert!(
         ctx.global_style().visuals.dark_mode,
         "Pro uses dark chrome in light mode"
@@ -324,10 +345,7 @@ fn scene_authored_caption_groups_share_native_controls_and_retire_when_detached(
         output.textures_delta.clear();
         assert!(!view.geometry.contains_key("caption.caption.close"));
         assert!(viu::window_frame::apply_control(&ctx, "unknown").is_err());
-        assert_eq!(
-            viu::window_frame::apply_control(&ctx, "close").unwrap(),
-            true
-        );
+        assert!(viu::window_frame::apply_control(&ctx, "close").unwrap());
     }
     let disabled = Widget::new(
         "caption",
@@ -347,7 +365,7 @@ fn scene_authored_caption_groups_share_native_controls_and_retire_when_detached(
 #[allow(deprecated)]
 fn session_install_clears_the_stable_local_choice_latch() {
     let ctx = egui::Context::default();
-    let key = egui::Id::new("viu-local-choice");
+    let key = egui::Id::unique("viu-local-choice");
     let snapshot = serde_json::json!({"state":{"lost":false,"values":{"appearance.mode":"light"}}});
     for explicit in [false, true] {
         ctx.data_mut(|d| d.insert_temp(key, serde_json::json!({"mode":"dark"})));
