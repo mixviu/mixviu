@@ -397,8 +397,7 @@ impl SceneUi {
     }
 
     pub(crate) fn apply_appearance(&mut self, look: Arc<Look>) {
-        if toolkit::icons::stroke_width(&self.theme()).to_bits()
-            != toolkit::icons::stroke_width(&look.theme).to_bits()
+        // Theme precedence can change while stroke and scene content stay fixed.
         {
             self.images = crate::images::prepare(
                 &self.content.tree,
