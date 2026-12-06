@@ -907,8 +907,11 @@ impl Actor {
                     .is_none_or(|child| !child.pane.live.load(Ordering::Acquire)))
         {
             let old_id = *old_id;
-            self.pool_key = None;
             self.close_child(old_id).await;
+            if self.children.contains_key(&old_id) {
+                return; // keep the old slot until withdrawal is confirmed
+            }
+            self.pool_key = None;
         }
         if !self.present(now_ms) {
             self.diagnostic(None, "launch pool held: waiting for user presence");
@@ -935,8 +938,17 @@ impl Actor {
                     .is_some_and(|(pane, deadline)| *pane == id && now < *deadline)
         });
         let generation = if on_demand {
-            let Some(generation) = self.children[&id].pane.generation.load(Ordering::Acquire).checked_add(1) else {
-                self.shared.lock().unwrap().unavailable.insert(id, "pane generation exhausted".into());
+            let Some(generation) = self.children[&id]
+                .pane
+                .generation
+                .load(Ordering::Acquire)
+                .checked_add(1)
+            else {
+                self.shared
+                    .lock()
+                    .unwrap()
+                    .unavailable
+                    .insert(id, "pane generation exhausted".into());
                 return;
             };
             generation
