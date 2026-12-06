@@ -1254,14 +1254,9 @@ impl SceneView {
                             toolkit::bars::dock_frame(ui.ctx())
                         } else {
                             let background = color(text(node,"background")).or_else(||text(node,"background").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(Color32::TRANSPARENT);
-                            egui::Frame::new().fill(background).inner_margin(egui::Margin {
-                                left: node_padding(node,"padding_left") as i8,
-                                right: node_padding(node,"padding_right") as i8,
-                                top: node_padding(node,"padding_top") as i8,
-                                bottom: node_padding(node,"padding_bottom") as i8,
-                            }).corner_radius(num(node,"radius").unwrap_or(0.0))
+                            egui::Frame::new().fill(background).corner_radius(num(node,"radius").unwrap_or(0.0))
                         };
-                        let rect=frame.show(ui,|ui|draw_scroll(ui)).inner;
+                        let rect=if node.ports.get("native_frame")==Some(&Value::Bool(true)) { frame.show(ui,|ui|draw_scroll(ui)).inner } else { padded_frame(frame,ui,node,|ui|draw_scroll(ui)).inner };
                         ui.interact(rect,ui.scope_id().with((&key,"scroll")),Sense::hover());
                     }
 
@@ -1475,10 +1470,8 @@ impl SceneView {
                         let bound_width=num(node,"width").or_else(||(node.ports.get("fill")==Some(&Value::Bool(true)) || num(node,"grow").unwrap_or(0.)>0. || num(node,"shrink").unwrap_or(0.)>0. || num(node,"basis").unwrap_or(0.)>0.).then(||ui.available_width().max(num(node,"min_width").unwrap_or(0.)))).map(|width|constrained_width(node,width));
                         let frame = egui::Frame::new()
                             .fill(Color32::TRANSPARENT)
-                            .inner_margin(egui::Margin { left: node_padding(node, "padding_left") as i8, right: node_padding(node, "padding_right") as i8, top: node_padding(node, "padding_top") as i8, bottom: node_padding(node, "padding_bottom") as i8 })
                             .corner_radius(num(node, "radius").unwrap_or(0.0));
-                        let mut response = frame
-                            .show(ui, |ui| {
+                        let mut response = padded_frame(frame, ui, node, |ui| {
                                 if let Some(width)=frame_width {
                                     let inner=(width-node_padding(node,"padding_left")-node_padding(node,"padding_right")).max(0.);
                                     ui.set_min_width(inner);
@@ -3760,7 +3753,66 @@ fn intrinsic_text_width(
 }
 
 fn node_padding(node: &Node, side: &str) -> f32 {
-    num(node, side).or(num(node, "padding")).unwrap_or(0.0)
+    num(node, side)
+        .or(num(node, "padding"))
+        .unwrap_or(0.0)
+        .clamp(0.0, 1024.0)
+}
+
+// Scene padding is a logical-pixel length, including fractional values. egui's
+// Frame margin is i8; keep the inset in f32 and let the frame paint its extent.
+fn padded_frame<R>(
+    frame: egui::Frame,
+    ui: &mut egui::Ui,
+    node: &Node,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let [left, right, top, bottom] = [
+        "padding_left",
+        "padding_right",
+        "padding_top",
+        "padding_bottom",
+    ]
+    .map(|side| node_padding(node, side));
+    // Preserve native frame layout and IDs for the existing integral range.
+    if [left, right, top, bottom]
+        .iter()
+        .all(|n| *n <= 127.0 && n.fract() == 0.0)
+    {
+        return frame
+            .inner_margin(egui::Margin {
+                left: left as i8,
+                right: right as i8,
+                top: top as i8,
+                bottom: bottom as i8,
+            })
+            .show(ui, contents);
+    }
+    frame.inner_margin(0).show(ui, |ui| {
+        let outer = ui.available_rect_before_wrap();
+        let start = outer.min
+            + egui::vec2(
+                node_padding(node, "padding_left"),
+                node_padding(node, "padding_top"),
+            );
+        let end = outer.max
+            - egui::vec2(
+                node_padding(node, "padding_right"),
+                node_padding(node, "padding_bottom"),
+            );
+        let inner = egui::Rect::from_min_max(start, end.max(start));
+        let result = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), contents);
+        let used = egui::Rect::from_min_max(
+            outer.min,
+            result.response.rect.max
+                + egui::vec2(
+                    node_padding(node, "padding_right"),
+                    node_padding(node, "padding_bottom"),
+                ),
+        );
+        ui.allocate_rect(used, egui::Sense::hover());
+        result.inner
+    })
 }
 
 fn paint_outline(ui: &egui::Ui, node: &Node, rect: egui::Rect) {
@@ -4186,6 +4238,39 @@ mod round7_tests {
         }
         for rect in view.geometry.values() {
             assert!(rect.is_finite(), "{rect:?}");
+        }
+    }
+
+    #[test]
+    fn scene_frame_padding_keeps_large_and_fractional_lengths() {
+        for family in ["row", "column"] {
+            for padding in [138.0, 138.5, 1024.0] {
+                let source = format!(
+                    "---\nscene: 1\nname: padding\ncitizen: test\n---\n```mix\n{{root:{{widget:\"{family}\",padding_top:{padding},padding_left:{padding},children:[\"child\"]}},child:{{widget:\"drawing\",w:10,h:10,primitives:[]}}}}\n```\n"
+                );
+                let mut view = SceneView::new(&source).unwrap();
+                let ctx = egui::Context::default();
+                ctx.set_pixels_per_point(2.0);
+                for _ in 0..3 {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(3000., 3000.),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            view.show(ui);
+                        },
+                    )
+                    .drop_without_applying_deltas();
+                }
+                let root = view.geometry["root"];
+                let child = view.geometry["child"];
+                assert_eq!(child.top() - root.top(), padding, "{family}");
+                assert_eq!(child.left() - root.left(), padding, "{family}");
+            }
         }
     }
 }

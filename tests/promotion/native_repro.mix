@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- version: 0.1.0
+$repo = realpath(dirname(script_path()) .. "/../..")
+$pb = require($repo .. "/tests/lib/private_bus.mix")
+$tmp = trim(run_argv_must(["mktemp", "-d", "/tmp/promotion-topbar.XXXXXXXX"]))
+$mix = env("MIX_TEST_MIX_EXE", $repo .. "/target/debug/mix")
+$bus = nil
+$children = []
+$vars = {}
+fn check($ok,$message)
+  if not $ok then raise("TEST", $message) end
+end
+fn call($target,$command,$body={})
+  send $target $command body=json_encode($body) timeout=5
+  if $rc != 0 then print({target:$target,command:$command,rc:$rc,result:$result}); return nil end
+  return type($result)=="string" ? json_parse($result) : $result
+end
+fn wait_service($target)
+  $deadline=monotonic()+3
+  while monotonic()<$deadline
+    if call($target,"INFO")!=nil then return end
+    sleep(0.01)
+  end
+  raise("TEST","service missing: "..$target)
+end
+fn start($name,$path)
+  $p=spawn([$mix,"--serve",$path,"--name",$name],{detach:true,clear_env:true,env:$vars,stdout:{file:$tmp.."/"..$name..".log"},stderr:"stdout"})
+  push($children,$p)
+end
+try
+  mkdir($tmp.."/scenes")
+  $bus=$pb.start({dir:$tmp.."/bus",name:"promotion-topbar",noded:env("MIX_TEST_NODED_EXE", $repo .. "/target/debug/noded")})
+  $vars=merge($pb.client_env($bus),{PATH:dirname($mix)..":"..env("PATH"),HOME:$tmp,SCENES_DIR:$tmp.."/scenes",SCENES_TEMPLATES:$repo.."/share/scenes",SCENES_LIB:$repo.."/share/scenes/lib",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0",SCENE_HOST:"fakeshell",MIX_STATS:"off",RUST_BACKTRACE:"full"})
+  $nested=run_argv([$mix,$repo.."/tests/promotion/nested.mix"],{clear_env:true,env:$vars,timeout:4})
+  print($nested.stdout .. $nested.stderr)
+  check($nested.ok,"nested first dispatch failed")
+  start("fakeshell",$repo.."/engines/viud/tests/fixtures/scene-editor/fake_shell.mix")
+  wait_service("fakeshell")
+  start("scenes",$repo.."/engines/viud/scripts/scenes.mix")
+  wait_service("scenes")
+  check(call("scenes","scenes.install",{template:"topbar",name:"topbar",enable:true})!=nil,"install failed")
+  $deadline=monotonic()+3
+  $ready=false
+  while monotonic()<$deadline
+    $snapshot=call("scenes","scenes.list")
+    if $snapshot!=nil then
+      for $row in $snapshot.scenes
+        if $row.name=="topbar" and $row.ready then $ready=true end
+      end
+    end
+    if $ready then break end
+    sleep(0.01)
+  end
+  print(json_encode($snapshot))
+  check($ready,"topbar did not reach readiness")
+  sleep(0.1)
+  check(call("scene-topbar","INFO")!=nil,"behaviour did not survive startup")
+  print("PASS topbar behaviour_ready with real loader")
+finally
+  -- Disable first: the loader owns its behaviour child.
+  try call("scenes","scenes.disable",{name:"topbar"}) catch $ignored end
+  for $p in $children
+    if process_alive($p) then kill($p,15) end
+  end
+  sleep(0.1)
+  for $p in $children
+    if process_alive($p) then kill($p,9) end
+  end
+  for $path in glob($tmp.."/*.log") print($path.."\n"..read_file($path)) end
+  if $bus!=nil then $pb.stop($bus) end
+  remove_dir($tmp)
+end
+exit(0)

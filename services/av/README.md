@@ -176,6 +176,16 @@ duration retains the exact audio sample duration. Sparse VFR playback and upload
 behaviour remain outside this CFR contract. Audio uses the same mastering,
 Opus reconstruction ceiling checks, pre-skip and terminal padding as `av audio`.
 
+The render timeline accepts optional top-level `"chapters": [{"t": 0.0,
+"title": "Introduction"}, {"t": 1.5, "title": "Proxmox — HA"}]`. Starts are
+seconds: the first must be zero, all must be strictly ascending (also after
+rounding to nanoseconds) and less than `duration_s`. Titles must be nonblank
+after trimming; their original text is retained. Invalid chapters fail before
+encoding. Absent or empty chapters preserve the existing WebM bytes. Nonempty
+chapters are stored as Matroska Chapters before the first Cluster, with English
+display language. `av probe` includes `"chapters": [{"t": 0.0, "title":
+"Introduction"}]`, using seconds, or an empty list when none exist.
+
 Unknown JSON fields, non-relative or parent-traversing paths, oversized timelines,
 more than 10,000 segments/fades, duration over three hours, non-30-fps/incomplete
 VFL, out-of-range trims and invalid encoder settings are refused. Exit 2 means
