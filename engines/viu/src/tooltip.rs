@@ -62,6 +62,7 @@ pub(crate) struct TooltipUi {
     pub(crate) tip: Tip,
     pub(crate) look: Option<Arc<crate::appearance::Look>>,
     pub(crate) installed: Option<usize>,
+    pub(crate) previews: crate::thumbnails::Shared,
 }
 
 impl TooltipUi {
@@ -156,9 +157,7 @@ impl TooltipUi {
             (size.x, size.y)
         };
         let laid = tip::card(&self.tip, ui_size(self.look.as_deref(), &theme), &measure);
-        // The thumbnail's box: a quiet well the live window is drawn over (by
-        // the scene, `world::window::draw::thumbnail`); a window that cannot
-        // be shown leaves just the well.
+        // The well stays visible until the bounded Bus capture supplies pixels.
         if let Some((tx, ty, tw, th)) = laid.thumb {
             let well = egui::Rect::from_min_size(
                 egui::pos2(card.left() + tx, card.top() + ty),
@@ -170,6 +169,9 @@ impl TooltipUi {
                 RADIUS / 2.0,
                 crate::view::colour(palette.secondary.surface),
             );
+            if let Some(target) = &self.tip.thumbnail {
+                crate::thumbnails::paint(ui, well, target, &self.previews);
+            }
         }
         for line in &laid.lines {
             painter.text(
@@ -247,6 +249,7 @@ mod tests {
                     tip: tip.clone(),
                     look: look.clone(),
                     installed: None,
+                    previews: Default::default(),
                 },
                 (240, 120),
                 1.0,

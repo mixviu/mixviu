@@ -11,8 +11,8 @@ Tier: <!-- 0 | 1 | 2 --> because <!-- the paths it touches -->
 
 ## How tested
 
-<!-- Commands run and what you observed (CBC job ids, `mix tools/ci.mix all`,
-     smoke runs, captures). Then what was NOT tested and why. -->
+<!-- Commands you ran and what you saw (checks, smoke runs, captures).
+     Then what was NOT tested and why. -->
 - Run:
 - Observed:
 - Not tested:
@@ -24,9 +24,11 @@ Tier: <!-- 0 | 1 | 2 --> because <!-- the paths it touches -->
 ## Authorship and review
 
 - Author: <!-- human, or agent + model family (e.g. Claude Opus 5.5, Sol gpt-6.1) -->
-- Agent reviewers: <!-- families other than the author's, each with blocking yes/no -->
+- Agent reviewers: <!-- Maintainers' internal practice: families other than the author's,
+                       each with blocking yes/no. Outside contributors may leave blank. -->
 - Explainer: <!-- Tier 1+: link or inline "what changed, why, where the risk is" -->
 
-<!-- Review rules (REVIEW.md): at most 3 review rounds, then rethink the approach;
+<!-- Maintainers' internal agent review rules (REVIEW.md); outside contributors
+     need not follow this workflow: at most 3 review rounds, then rethink the approach;
      re-review only the new diff; never repeat a finding; nits never force a commit;
-     if the diff grows past 3x its first-round size, stop and ask Mark. -->
+     if the diff grows past 3x its first-round size, stop and ask the code owner. -->

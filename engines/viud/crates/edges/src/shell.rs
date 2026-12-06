@@ -22,6 +22,7 @@ use super::{
 pub struct PanelPreference {
     mode: PanelMode,
     thickness: f32,
+    width_pct: Option<u32>,
 }
 
 impl PanelPreference {
@@ -29,13 +30,35 @@ impl PanelPreference {
         if !thickness.is_finite() || thickness <= 0.0 {
             return Err(PanelConfigError::InvalidThickness(thickness));
         }
-        Ok(Self { mode, thickness })
+        Ok(Self {
+            mode,
+            thickness,
+            width_pct: None,
+        })
+    }
+    pub fn percent(mode: PanelMode, pct: u32) -> Result<Self, PanelConfigError> {
+        if !(5..=50).contains(&pct) {
+            return Err(PanelConfigError::InvalidThickness(pct as f32));
+        }
+        Ok(Self {
+            mode,
+            thickness: 0.0,
+            width_pct: Some(pct),
+        })
+    }
+    pub fn requested_px(self, output: LogicalSize) -> f32 {
+        self.width_pct.map_or(self.thickness, |pct| {
+            (output.width() * pct as f32 / 100.0).round()
+        })
     }
     pub const fn mode(self) -> PanelMode {
         self.mode
     }
     pub const fn thickness(self) -> f32 {
         self.thickness
+    }
+    pub const fn is_percentage(self) -> bool {
+        self.width_pct.is_some()
     }
 }
 
@@ -269,32 +292,40 @@ impl ShellModel {
     }
 
     /// The smallest size a resize of `edge` may leave while its active page
-    /// declares an authored extent: that extent within the resize range and
-    /// the output budget. [`Self::resize_thickness`] refuses anything smaller
+    /// declares an authored extent: that extent within the output budget.
+    /// Fixed panels also apply their pixel range; percentage bounds constrain
+    /// the request, never the page minimum. [`Self::resize_thickness`] refuses
+    /// anything smaller
     /// (`PageMinimum`); steppers read it to step from what is shown.
     pub fn resize_floor(&self, edge: Edge) -> Option<f32> {
-        let range = super::resize_thickness_range(edge);
+        let range = self.preference_range(edge);
         let minimum = self.active_page_minimum(edge)?;
-        Some(
+        let minimum = if self.preference(edge).is_some_and(|p| p.is_percentage()) {
             minimum
-                .clamp(*range.start(), *range.end())
-                .min(self.max_thickness(edge)),
-        )
+        } else {
+            minimum.clamp(*range.start(), *range.end())
+        };
+        Some(minimum.min(self.max_thickness(edge)))
     }
 
     /// The thickness `edge`'s active page asks for: its authored extent within
     /// the resize range, over the remembered thickness when one exists. `None`
     /// without an authored extent.
     fn wanted_thickness(&self, edge: Edge, remembered: &PanelSnapshot) -> Option<f32> {
-        let range = super::resize_thickness_range(edge);
-        let minimum = self
-            .active_page_minimum(edge)?
-            .clamp(*range.start(), *range.end());
-        Some(if self.thickness_set[edge.index()] {
-            remembered.thickness_px.max(minimum)
-        } else {
+        let range = self.preference_range(edge);
+        let minimum = self.active_page_minimum(edge)?;
+        let minimum = if self.preference(edge).is_some_and(|p| p.width_pct.is_some()) {
             minimum
-        })
+        } else {
+            minimum.clamp(*range.start(), *range.end())
+        };
+        Some(
+            if self.thickness_set[edge.index()] || self.preference(edge).is_some() {
+                remembered.thickness_px.max(minimum)
+            } else {
+                minimum
+            },
+        )
     }
 
     /// The edge without any page minimum: what a resize or restore changed.
@@ -450,14 +481,26 @@ impl ShellModel {
         self.page_minimums[edge.index()].get(page).copied()
     }
 
+    fn preference_range(&self, edge: Edge) -> std::ops::RangeInclusive<f32> {
+        if self.preference(edge).is_some_and(|p| p.width_pct.is_some()) {
+            (self.geometry.width() * 0.05).round().max(1.0)
+                ..=(self.geometry.width() * 0.5).round().max(1.0)
+        } else {
+            super::resize_thickness_range(edge)
+        }
+    }
+
     fn fit_output_budget(&mut self) {
         // Start from the request each time: a reduced output must not erase the
         // preference that should be recovered when its geometry grows again.
         for edge in Edge::ALL {
             if let Some(preference) = self.preference(edge) {
-                let range = super::resize_thickness_range(edge);
-                let _ = self.panels[edge.index()]
-                    .restore_thickness(preference.thickness.clamp(*range.start(), *range.end()));
+                let range = self.preference_range(edge);
+                let _ = self.panels[edge.index()].restore_thickness(
+                    preference
+                        .requested_px(self.geometry)
+                        .clamp(*range.start(), *range.end()),
+                );
                 self.thickness_set[edge.index()] = true;
             }
         }

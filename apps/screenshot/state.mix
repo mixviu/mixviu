@@ -31,6 +31,12 @@ fn check_fields($a,$allowed)
   if type($a)!="map" then raise("ARGUMENT","arguments must be a JSON object") end
   for $key in keys($a) if not contains($allowed,$key) then raise("ARGUMENT","unknown field "..$key) end end
 end
+fn export_path($value)
+  $value=path($value)
+  $parent=dirname($value)
+  if not is_dir($parent) then raise("PARENT_MISSING","Export parent directory does not exist: "..$parent,{path:$value,parent:$parent}) end
+  return $value
+end
 fn dispose($s)
   if $s.handle!=nil then viu_document("close",{handle:$s.handle}) end
   if $s.preview!=nil then try remove($s.preview) catch $m end end

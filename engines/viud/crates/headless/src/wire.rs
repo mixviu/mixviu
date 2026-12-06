@@ -187,7 +187,10 @@ pub fn install(
             Some((mode.size.w, 0).into()),
         );
         extra.set_preferred(mode);
-        scenegraph::display::output::register(state, &extra);
+        let global = extra.create_global::<dispatcher::state::Dispatch>(&display_handle);
+        SECOND_OUTPUT.with(|slot| *slot.borrow_mut() = Some((extra.clone(), global)));
+        // Preserve register's initial mapping before the fixture's offset.
+        state.inner.map_output_everywhere(&extra, (0, 0).into());
         state
             .inner
             .map_output_everywhere(&extra, (mode.size.w, 0).into());
@@ -238,32 +241,7 @@ pub fn install(
             .x = 1920.0;
     }
     state.inner.comp.injection.backend = world::comp::injection::BackendInput::Headless;
-    // The loop pins the camera to identity before input or drawing. Put the
-    // agent at the logical output centre, as centre_pointer_once does for
-    // the human pointer. main's apply_pointer only seeds the human accumulator.
-    let centre = smithay::utils::Point::from((
-        f64::from(mode.size.w) / options.scale / 2.0,
-        f64::from(mode.size.h) / options.scale / 2.0,
-    ));
-    state.inner.comp.injection.agent_pointer = Some((centre.x, centre.y));
-    if let Some(pointer) = state
-        .state
-        .seat
-        .agent
-        .as_ref()
-        .and_then(|seat| seat.get_pointer())
-    {
-        pointer.motion(
-            &mut state.state,
-            None,
-            &smithay::input::pointer::MotionEvent {
-                location: centre,
-                serial: smithay::utils::SERIAL_COUNTER.next_serial(),
-                time: 0,
-            },
-        );
-        pointer.frame(&mut state.state);
-    }
+    // Both backends start with the agent pointer off, without surface focus.
     let formats = state
         .inner
         .kernel
@@ -375,6 +353,8 @@ mod identity_tests {
 
 thread_local! {
     static FALLBACK: RefCell<Option<Rc<RefCell<crate::frame::Context>>>> = const { RefCell::new(None) };
+    #[cfg(feature = "test-support")]
+    static SECOND_OUTPUT: RefCell<Option<(Output, smithay::reexports::wayland_server::backend::GlobalId)>> = const { RefCell::new(None) };
 }
 
 /// Wake the same damage-driven renderer used by the headless backend.
@@ -420,6 +400,42 @@ pub fn test_pre_drain_frame(_state: &mut Loop) {
     if std::env::var_os(paths::env::test::TEST_PRE_DRAIN_FRAME).is_some() {
         fixture_pre_drain_frame(_state);
     }
+}
+
+/// Extend the existing two-output process fixture without a new worker
+/// prerequisite. This retires only its synthetic secondary output, using the
+/// same Space/global/producer teardown as native hotplug. No focus policy.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn fixture_remove_second_output(state: &mut Loop) {
+    if !FALLBACK.with(|slot| slot.borrow().is_some()) {
+        return;
+    }
+    let Some(root) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let marker = std::path::PathBuf::from(root).join("remove-second-output");
+    if !marker.is_file() {
+        return;
+    }
+    let _ = std::fs::remove_file(marker);
+    SECOND_OUTPUT.with(|slot| {
+        if let Some((output, global)) = slot.borrow_mut().take() {
+            let key = world::state::output_key(&output);
+            state.state.redraw.remove(&key);
+            protocols::tearing::liveness::remove(&key);
+            state.inner.unmap_output_everywhere(&output);
+            state
+                .state
+                .output
+                .display_handle
+                .remove_global::<dispatcher::state::Dispatch>(global);
+            graphics::bridge::publish::retire::retire_output(&key);
+            state
+                .state
+                .schedule_redraw(protocols::redraw::schedule::RedrawReason::Output);
+        }
+    });
 }
 
 /// An atomic output outage at a fullscreen request, using real Space mapping

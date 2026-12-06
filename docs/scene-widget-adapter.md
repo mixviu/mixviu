@@ -49,7 +49,10 @@ not a complete viud renderer or compositor extraction.
 ## Identity, geometry and focus
 
 The native Viu app host forwards pressed, non-repeating logical keys as
-`viu.key` when the full model sets `keyboard_events:true`. Independently,
+`viu.key` when the full model sets `keyboard_events:true`. With
+`keyboard_capture:true`, enabled owner key/text channels take input before
+widgets consume it, for app-owned modals; otherwise widgets take input first.
+Independently,
 `text_events:true` forwards native text as `viu.text`. Both carry `ctrl`,
 `alt`, `shift` and `typing`; the latter says a scene text input is active.
 Text events carry `text`, key events carry `key`, and native event order is
@@ -173,3 +176,5 @@ failures may leave delivery unknown; the primitive performs no app retries.
 Protocol, endpoint, authentication, secret ownership and retry policy stay in
 Mix. This facility needs the shared worker's Tokio I/O driver; it does not
 change the embedded interpreter or enable its feature-gated HTTP builtins.
+
+Scene roles `design.accent_button` and `design.accent_button_text` expose the design derivation’s strong accent button and its own ink, seeded with the installed theme’s resolved accent. They follow `appearance.accent` without changing `auto`. The existing row/column `outline` accepts these roles too.

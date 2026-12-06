@@ -140,7 +140,9 @@ pub fn classify_input_fns(
         .unwrap_or("");
 
     // Mix keywords → Mix (with shell-chain fallback for `false || cmd` etc.)
-    if MIX_KEYWORDS.contains(&first_word) {
+    // A statement separator may be glued to a keyword (notably `try;`).
+    let keyword = first_word.strip_suffix(';').unwrap_or(first_word);
+    if MIX_KEYWORDS.contains(&keyword) {
         return try_mix_then_external(work);
     }
 
@@ -921,6 +923,40 @@ mod prop_tests {
             assert!(
                 matches!(classify_input(line, &HashMap::new()), InputKind::MixCode(_)),
                 "{line:?} should be executable Mix"
+            );
+        }
+    }
+
+    #[test]
+    fn keyword_heads_with_semicolons_stay_mix() {
+        for line in [
+            "try; die(\"x\"); catch $e; print($e); end",
+            "loop; break; end",
+            "try; print(1); finally; print(2); end",
+        ] {
+            assert!(
+                matches!(classify_input(line, &HashMap::new()), InputKind::MixCode(_)),
+                "{line:?} should be executable Mix"
+            );
+        }
+        // All keywords share the same treatment. Invalid headers retain the
+        // existing parser/fallback behaviour of a separated semicolon.
+        for keyword in super::MIX_KEYWORDS {
+            let glued = classify_input(&format!("{keyword};"), &HashMap::new());
+            let spaced = classify_input(&format!("{keyword} ;"), &HashMap::new());
+            assert_eq!(
+                disc(&glued),
+                disc(&spaced),
+                "{keyword:?} should treat glued and separated semicolons alike"
+            );
+        }
+        for line in ["/usr/bin/true;", "zqxfoo; zqxbar", "echo; echo done"] {
+            assert!(
+                matches!(
+                    classify_input(line, &HashMap::new()),
+                    InputKind::ExternalCommand(_)
+                ),
+                "{line:?} should remain shell"
             );
         }
     }

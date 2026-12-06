@@ -1,0 +1,26 @@
+#!/usr/bin/env mix
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- version: 0.1.0
+-- Focused native agent-pointer regression checks. Run on a CBC worker only.
+$packages = ["-p", "policy-host", "-p", "comp-model", "-p", "world", "-p", "viud", "-p", "headless", "-p", "comp-service"]
+fn check($argv, $timeout)
+  global $test_env
+  $r = run_argv($argv, {timeout: $timeout, stdout: "inherit", stderr: "inherit", env: $test_env})
+  if not $r.ok then exit($r.exit_code ?? 1) end
+end
+$test_env = {}
+-- Keep the binaries and tests in the same worker job/checkout.
+check(["cargo", "build", "--locked", "-p", "mixd"], 3600)
+-- The shell must be built separately to avoid service-feature unification.
+check(["cargo", "build", "--locked", "-p", "mix"], 3600)
+check(["cargo", "build", "--locked", "-p", "viud", "-p", "viu", "-p", "testkit", "--bins", "--features", "viud/test-support"], 3600)
+-- Match CI: observers use this tree's interpreter and sibling mixd, never
+-- the worker's installed shell, whose prefix may omit the service engine.
+$mix_exe = realpath("target/debug/mix")
+$test_env = {MIX_TEST_E2E_EXE: $mix_exe, MIX_TEST_MIX_EXE: $mix_exe}
+check(concat(["cargo", "clippy", "--locked"], $packages, ["--all-targets"]), 3600)
+if not contains(args(), "--input-only") then
+  check(concat(["cargo", "test", "--locked"], $packages, ["--all-targets"]), 3600)
+end
+check(["cargo", "test", "--locked", "-p", "headless", "--test", "input", "--", "--ignored", "--skip", "owner_process", "--test-threads=1"], 1200)

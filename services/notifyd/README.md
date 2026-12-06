@@ -2,4 +2,16 @@
 
 The desk's notifications as a Bus service: agents and apps post them, optionally with buttons, and get back what the human did.
 
+`notify.send` accepts `actions: [{id, label, confirm?}]` (up to four).
+`confirm` is optional and must be a boolean when supplied, including on restored
+records. It is stored and published unchanged with the action. Existing actions
+without the field keep their shape. Use `confirm: true` for destructive actions.
+
+The toast ignores action activation for 1000 ms after appearing or changing
+content/layout. A confirming action first displays `Confirm: <label>`; a second
+activation within five seconds answers. The changed label also settles for
+1000 ms. Another button, closing, dismissal or expiry disarms it. Pointer and
+keyboard activation share this guard; there is no default confirmation key.
+This is a surface guard: `notify.action` itself retains its existing contract.
+
 Documentation: <https://mixos.dev/notifyd/> — source the component manual (not included in this source tree).
