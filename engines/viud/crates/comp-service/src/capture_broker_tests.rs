@@ -142,7 +142,9 @@ fn isolated_broker_child() {
         return;
     };
     let broker = test_broker::Broker::start();
-    std::fs::write(ready, broker.endpoint.to_str().unwrap()).unwrap();
+    let pending = PathBuf::from(&ready).with_extension("pending");
+    std::fs::write(&pending, broker.endpoint.to_str().unwrap()).unwrap();
+    std::fs::rename(pending, ready).unwrap();
     // Parent owns stdin and the process guard; EOF also shuts down cleanly.
     let _ = std::io::stdin().read(&mut [0; 1]);
 }
