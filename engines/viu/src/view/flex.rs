@@ -460,18 +460,18 @@ impl<'a> Builder<'a> {
             top: length(top),
             bottom: length(bottom),
         };
-        style.align_items =
-            match if node.family == "row" && node.ports.contains_key("cross_align") {
-                port_text(node, "cross_align")
-            } else {
-                port_text(node, "align")
-            } {
-                "baseline" => AlignItems::BASELINE,
-                "center" => AlignItems::CENTER,
-                "end" => AlignItems::FLEX_END,
-                "stretch" => AlignItems::STRETCH,
-                _ => AlignItems::FLEX_START,
-            };
+        style.align_items = match if node.family == "row" && node.ports.contains_key("cross_align")
+        {
+            port_text(node, "cross_align")
+        } else {
+            port_text(node, "align")
+        } {
+            "baseline" => AlignItems::BASELINE,
+            "center" => AlignItems::CENTER,
+            "end" => AlignItems::FLEX_END,
+            "stretch" => AlignItems::STRETCH,
+            _ => AlignItems::FLEX_START,
+        };
         style.justify_content = match port_text(node, "justify") {
             "center" => JustifyContent::CENTER,
             "end" => JustifyContent::FLEX_END,
