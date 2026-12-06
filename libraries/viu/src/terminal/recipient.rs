@@ -177,6 +177,11 @@ impl Recipient {
             Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return Reply::error("RESOURCE_LIMIT"),
         };
+        if admitted.capability == Capability::Input && pane.launching() {
+            // Refusal precedes replay admission: no stamped authority waits
+            // in a queue for a binding which may resolve graphics-only.
+            return Reply::error("PENDING");
+        }
         if !permit.valid() {
             return Reply::error("FORBIDDEN");
         }
