@@ -118,6 +118,7 @@ pub fn bind_is_wg(bind: &str, mesh_addr: &str) -> bool {
 /// permit for their whole body. `gets` counts served `GET`s (the
 /// single-flight test asserts exactly one download per hash).
 pub struct Lane {
+    shutdown: crate::shutdown::Shutdown,
     store: Arc<Store>,
     uploads: Arc<Semaphore>,
     controls: Arc<Semaphore>,
@@ -130,6 +131,7 @@ pub struct Lane {
 impl Lane {
     fn new(store: Arc<Store>, max_uploads: usize, upload_deadline: Duration) -> Self {
         Self {
+            shutdown: crate::shutdown::Shutdown::default(),
             store,
             uploads: Arc::new(Semaphore::new(max_uploads)),
             controls: Arc::new(Semaphore::new(16)),
@@ -212,11 +214,44 @@ pub async fn serve_lane(
     max_uploads: usize,
     upload_deadline: Duration,
 ) -> std::io::Result<()> {
-    let lane = Arc::new(Lane::new(store, max_uploads, upload_deadline));
+    serve_lane_until(
+        bind,
+        store,
+        max_uploads,
+        upload_deadline,
+        crate::shutdown::Shutdown::default(),
+    )
+    .await
+}
+
+pub(crate) async fn serve_lane_until(
+    bind: WgProvenBind,
+    store: Arc<Store>,
+    max_uploads: usize,
+    upload_deadline: Duration,
+    shutdown: crate::shutdown::Shutdown,
+) -> std::io::Result<()> {
+    let mut lane = Lane::new(store, max_uploads, upload_deadline);
+    lane.shutdown = shutdown.clone();
+    let lane = Arc::new(lane);
+    let stop = shutdown.stop.clone();
+    let router = lane_router(lane).layer(axum::middleware::from_fn(
+        move |request, next: axum::middleware::Next| {
+            let stop = stop.clone();
+            async move {
+                if stop.is_cancelled() {
+                    lane_error(StatusCode::SERVICE_UNAVAILABLE, "blobd is stopping")
+                } else {
+                    next.run(request).await
+                }
+            }
+        },
+    ));
     axum::serve(
         bind.listener,
-        lane_router(lane).into_make_service_with_connect_info::<SocketAddr>(),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
     )
+    .with_graceful_shutdown(async move { shutdown.stop.cancelled().await })
     .await
 }
 
@@ -575,7 +610,13 @@ impl Lane {
 
         let (tx, rx) = mpsc::channel::<Frame>(PUMP_FRAMES);
         let deadline = tokio::time::Instant::now() + self.upload_deadline;
-        let pump = tokio::spawn(pump_body(body, tx, cap, deadline));
+        let mut pump = crate::shutdown::AbortTask(tokio::spawn(pump_body_until(
+            body,
+            tx,
+            cap,
+            deadline,
+            self.shutdown.cancel.clone(),
+        )));
         let store = Arc::clone(&self.store);
         let landed = tokio::task::spawn_blocking(move || {
             // Cancellation of the handler must not admit a replacement while
@@ -587,18 +628,18 @@ impl Lane {
 
         let response = match landed {
             Ok(Ok(UploadOutcome::Committed(outcome))) => {
-                let _ = pump.await;
+                let _ = (&mut pump.0).await;
                 reference_response(StatusCode::CREATED, &outcome.reference)
             }
             Ok(Ok(UploadOutcome::Mismatch { message })) => {
-                let _ = pump.await;
+                let _ = (&mut pump.0).await;
                 json_response(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     serde_json::json!({ "error": message }),
                 )
             }
             Ok(Err(UploadError::Io(e))) => {
-                let _ = pump.await;
+                let _ = (&mut pump.0).await;
                 // The abort reason rode inside the io::Error that
                 // stopped the stream; the staging writer has already
                 // deleted the staged file by the time it surfaces
@@ -622,14 +663,14 @@ impl Lane {
             Ok(Err(UploadError::Store(
                 e @ (StoreError::QuotaOwner { .. } | StoreError::QuotaTotal { .. }),
             ))) => {
-                let _ = pump.await;
+                let _ = (&mut pump.0).await;
                 // F6: the pin's cap check lost a race at settle time
                 // (another owner's pin landed inside the reservation
                 // window) — the same quota band as admission's 413.
                 lane_error(StatusCode::PAYLOAD_TOO_LARGE, &e.to_string())
             }
             Ok(Err(UploadError::Store(e))) => {
-                let _ = pump.await;
+                let _ = (&mut pump.0).await;
                 lane_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())
             }
             Err(join) => lane_error(
@@ -669,8 +710,18 @@ impl Lane {
 /// closed channel signals the reader explicitly (`Eof` or `Abort`);
 /// on a cap, idle or deadline abort the CAS writer's error path
 /// deletes the staging file before the handler answers.
-async fn pump_body(body: Body, tx: mpsc::Sender<Frame>, cap: u64, deadline: tokio::time::Instant) {
-    pump_body_with_idle(body, tx, cap, deadline, IDLE_TIMEOUT).await;
+async fn pump_body_until(
+    body: Body,
+    tx: mpsc::Sender<Frame>,
+    cap: u64,
+    deadline: tokio::time::Instant,
+    cancel: tokio_util::sync::CancellationToken,
+) {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {},
+        _ = pump_body_with_idle(body, tx, cap, deadline, IDLE_TIMEOUT) => {},
+    }
 }
 
 async fn pump_body_with_idle(
@@ -993,6 +1044,126 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn shutdown_cancels_upload_and_rolls_back_staging() {
+        use super::*;
+        use futures_util::StreamExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("store"), options()).unwrap());
+        let reservation = store.reserve_upload("tester", Some(6)).unwrap();
+        let (tx, rx) = mpsc::channel(PUMP_FRAMES);
+        let (written_tx, written_rx) = tokio::sync::oneshot::channel();
+        let body = Body::from_stream(
+            futures_util::stream::once(async move {
+                written_tx.send(()).unwrap();
+                Ok::<_, io::Error>(axum::body::Bytes::from_static(b"abc"))
+            })
+            .chain(futures_util::stream::pending()),
+        );
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let pump = tokio::spawn(pump_body_until(
+            body,
+            tx,
+            6,
+            tokio::time::Instant::now() + Duration::from_secs(60),
+            cancel.clone(),
+        ));
+        let writer_store = store.clone();
+        let writer = tokio::task::spawn_blocking(move || {
+            stream_into_store(
+                &writer_store,
+                rx,
+                None,
+                "application/octet-stream".into(),
+                None,
+                "tester".into(),
+                reservation,
+            )
+        });
+        written_rx.await.unwrap();
+        // Simulate expiry of the shutdown drain while the peer still owes bytes.
+        cancel.cancel();
+        pump.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert!(
+            std::fs::read_dir(store.blobs_root().join(".tmp"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert!(!blob::exists(&store.blobs_root(), &blob::hash_bytes(b"abc")).unwrap());
+        assert_eq!(store.quota_report(None).unwrap().total.reserved, 0);
+        assert_eq!(store.quota_report(None).unwrap().total.used, 0);
+    }
+
+    #[tokio::test]
+    async fn shutdown_rolls_back_resumable_upload_chunk() {
+        use super::*;
+        let dir = tempfile::TempDir::new().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("store"), options()).unwrap());
+        let (session, _) = store
+            .upload_create(&crate::core::store::UploadCreate {
+                owner: "tester".into(),
+                size: 6,
+                expected_hash: None,
+                mime: "application/octet-stream".into(),
+                name: None,
+                key: None,
+            })
+            .unwrap();
+        let id = session.id.clone();
+        let (tx, rx) = mpsc::channel(PUMP_FRAMES);
+        let (read_tx, read_rx) = tokio::sync::oneshot::channel();
+        // Signal after the blocking writer has consumed a partial chunk.
+        struct PartialReader {
+            inner: ChannelReader,
+            read: Option<tokio::sync::oneshot::Sender<()>>,
+        }
+        impl Read for PartialReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(out)?;
+                if let Some(read) = self.read.take() {
+                    let _ = read.send(());
+                }
+                Ok(n)
+            }
+        }
+        let writer_store = store.clone();
+        let writer = tokio::task::spawn_blocking(move || {
+            writer_store.upload_append(
+                &id,
+                0,
+                5,
+                6,
+                PartialReader {
+                    inner: ChannelReader::new(rx),
+                    read: Some(read_tx),
+                },
+            )
+        });
+        tx.send(Frame::Data(axum::body::Bytes::from_static(b"abc")))
+            .await
+            .unwrap();
+        read_rx.await.unwrap();
+        // Shutdown cancels the pump, closing its channel without a clean EOF.
+        drop(tx);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(store.upload_status(&session.id).unwrap().offset, 0);
+        assert!(store.upload_commit(&session.id).is_err());
+        assert!(!blob::exists(&store.blobs_root(), &blob::hash_bytes(b"abc")).unwrap());
+    }
     use super::test_support::{options, pseudo_random, test_lane};
     use super::*;
     use crate::core::store::StoreOptions;

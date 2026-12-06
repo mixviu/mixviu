@@ -1,3 +1,4 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $L = require("../scripts/lib/limits.mix")
 $results = []
@@ -51,7 +52,7 @@ for $key in keys($good)
   $c.listen = "192.0.2.30"
   $c[$key] = 0
   write_file($conf, data_encode($c))
-  $r = run_argv([env("MIX_TEST_MIX_EXE", realpath("/proc/self/exe")), "services/dlnad/scripts/dlnad.mix"], {env: {MIX_DLNAD_CONF: $conf}})
+  $r = run_argv([$test_bins.binary("mix"), "services/dlnad/scripts/dlnad.mix"], {env: {MIX_DLNAD_CONF: $conf}})
   check("startup refuses invalid " .. $key, $r.exit_code == 2 and contains($r.stderr, "refusing to start") and contains($r.stderr, $key))
 end
 run_argv_must(["rm", $conf])

@@ -385,7 +385,7 @@ impl Endpoint {
                     };
                     if command.id.is_none(){let mut headers=command.headers.clone();headers.insert("type".into(),"event".into());headers.insert("from".into(),command.from.clone());post(Notice{command:command.topic().unwrap_or(&command.command).to_owned(),args:command.args,headers});continue;}
                     toolkit::debug::received(&name,&command.command);
-                    if command.command=="HELP" && command.args.is_object() {if let Some(help)=&help {let _=native.respond(&command,0,&help.to_string()).await;continue;}}
+                    if command.command=="HELP" && command.args.is_object()&& let Some(help)=&help {let _=native.respond(&command,0,&help.to_string()).await;continue;}
                     if close.load(Ordering::Acquire){let _=native.respond(&command,10,&json!({"error_code":"CLOSING"}).to_string()).await;continue;}
                     if responses.len()>=32{let _=native.respond(&command,10,&json!({"error_code":"BUSY"}).to_string()).await;continue;}
                     let routed=if let Some(namespace)=&policy.transport.namespace {
@@ -879,6 +879,18 @@ fn reply_parts(
     Ok((i32::from(rc), MixValue::String(message), reply))
 }
 
+pub fn activate_existing_commands(
+    service: &str,
+    commands: &[(&str, Value)],
+    url: &str,
+) -> Result<bool, String> {
+    let operations = commands
+        .iter()
+        .map(|(command, body)| json!({"command":command,"body":body}))
+        .collect::<Vec<_>>();
+    activate_existing_plan(service, &operations, url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1325,16 +1337,4 @@ mod tests {
             "test"
         );
     }
-}
-
-pub fn activate_existing_commands(
-    service: &str,
-    commands: &[(&str, Value)],
-    url: &str,
-) -> Result<bool, String> {
-    let operations = commands
-        .iter()
-        .map(|(command, body)| json!({"command":command,"body":body}))
-        .collect::<Vec<_>>();
-    activate_existing_plan(service, &operations, url)
 }

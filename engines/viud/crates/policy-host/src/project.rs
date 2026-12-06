@@ -253,6 +253,7 @@ pub fn project(lp: &Loop, identity: Identity, scopes: &ReadScopes) -> CompSnapsh
             },
         },
         info: InfoSnapshot {
+            wayland_server_pid: std::process::id(),
             service,
             version,
             backend,
@@ -478,6 +479,8 @@ struct Placement {
     menu_button: bool,
     action_count: usize,
     fullscreen: bool,
+    wayland_surface_id: u32,
+    content_clipped: bool,
     fullscreen_pending: bool,
     maximized: bool,
     foreign_id: Option<String>,
@@ -651,6 +654,8 @@ impl Placements {
                 action_count: decor::render::layout_of(window)
                     .map_or(0, |layout| layout.action_buttons.len()),
                 fullscreen: window.is_fullscreen(),
+                wayland_surface_id: root.as_ref().map_or(0, |s| s.id().protocol_id()),
+                content_clipped: decor::window::clips_content(window, window.is_fullscreen()),
                 fullscreen_pending: world::window::interface::draw::fullscreen::pending(window),
                 maximized: SurfaceHandle::of_window(window)
                     .and_then(|handle| lp.inner.comp.registry.id_for_handle(&handle))
@@ -789,6 +794,8 @@ fn project_surface(
         foreign_id: window_row.then_some(placement.foreign_id).flatten(),
         generation: record.generation(),
         window: WindowExtras {
+            wayland_surface_id: placement.wayland_surface_id,
+            content_clipped: placement.content_clipped,
             fullscreen_pending: placement.fullscreen_pending,
             window_x,
             window_y,

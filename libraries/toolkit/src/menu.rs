@@ -251,6 +251,26 @@ pub enum NavKey {
     Escape,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NarrowForm {
+    #[default]
+    DrillIn,
+    Accordion,
+    Cascade,
+}
+
+impl NarrowForm {
+    pub(crate) fn from_name(name: &str) -> Self {
+        match name {
+            "accordion" => Self::Accordion,
+            "cascade" => Self::Cascade,
+            _ => Self::DrillIn,
+        }
+    }
+}
+
+mod narrow;
+
 /// What a navigation step did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -691,6 +711,25 @@ fn take_keyboard(ctx: &Context) {
         }
     });
     anchored_open(ctx, false);
+}
+
+/// Space belongs to the window menu, so its removal must not turn the
+/// remaining modifier edges into the application menu's bare-Alt gesture.
+pub(crate) fn window_menu_keyboard(ctx: &Context) {
+    close(ctx);
+    take_keyboard(ctx);
+    cancel_alt_gesture(ctx);
+}
+
+pub(crate) fn cancel_alt_gesture(ctx: &Context) {
+    let key = state_id(ctx);
+    ctx.data_mut(|d| {
+        let mut state: State = d.get_temp(key).unwrap_or_default();
+        state.alt_down = false;
+        state.alt_used = true;
+        state.alt_blocked = true;
+        d.insert_temp(key, state);
+    });
 }
 
 /// Called by the title bar before application content gets its keys. The
@@ -1394,7 +1433,8 @@ fn render_picked(
                 galley.size().x + 2.0 * chrome.metrics.menu_title_padding.x,
                 chrome.metrics.menu_title_height,
             );
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let (rect, response) =
+                ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
             let at = (rect.center() - galley.size() / 2.0).round_to_pixels(ppp);
             ui.painter().galley(at, galley, chrome.palette.text_dim);
@@ -1427,7 +1467,8 @@ fn render_picked(
                 galley.size().x + 2.0 * chrome.metrics.menu_title_padding.x,
                 chrome.metrics.menu_title_height,
             );
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let (rect, response) =
+                ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
             if response.hovered() {
                 ui.painter()
@@ -1572,6 +1613,9 @@ fn render_picked(
     // Keys apply in arrival order, each repeat its own step; once the menus
     // close, later keys are left for the application. The search field
     // keeps Space, Left and Right for its text.
+    let narrow = vertical
+        && chrome.narrow_form != NarrowForm::Cascade
+        && narrow::active(ui, &chrome, &st.nav, menus);
     let mut keyed = false;
     if st.nav.open.is_some() {
         ui.input_mut(|i| {
@@ -1598,7 +1642,11 @@ fn render_picked(
                 if typing && matches!(key, Key::Space | Key::ArrowLeft | Key::ArrowRight) {
                     return true;
                 }
-                let nav = KEYS.iter().find(|(k, _)| k == key).map(|&(_, nav)| nav);
+                let nav = if narrow && *key == Key::Backspace && !typing {
+                    Some(NavKey::Left)
+                } else {
+                    KEYS.iter().find(|(k, _)| k == key).map(|&(_, nav)| nav)
+                };
                 let Some(nav) = nav.filter(|_| {
                     st.nav.open.is_some() && modifiers.matches_logically(Modifiers::NONE)
                 }) else {
@@ -1633,7 +1681,14 @@ fn render_picked(
                     }
                 } else {
                     let from_results = in_results(&st);
-                    let outcome = if vertical {
+                    let outcome = if narrow {
+                        narrow::key(
+                            &mut st.nav,
+                            nav,
+                            menus,
+                            chrome.narrow_form == NarrowForm::Accordion,
+                        )
+                    } else if vertical {
                         st.nav.key_vertical(nav, menus)
                     } else {
                         st.nav.key(nav, menus)
@@ -1669,7 +1724,8 @@ fn render_picked(
             galley.size().x + 2.0 * metrics.menu_title_padding.x,
             metrics.menu_title_height,
         );
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        let (rect, response) =
+            ui.allocate_exact_size(size, crate::titlebar::sense(ui, Sense::click()));
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &menu.title));
         let open = st.nav.open == Some(index);
         if pressed && response.hovered() {
@@ -1712,7 +1768,9 @@ fn render_picked(
         && before.open_menu() != Some(s.menu)
     {
         st.query.clear();
-        st.focus_search = true;
+        // Arrow navigation stays on the menu titles. A pointer opening Help
+        // gives its search field the keyboard after the pointer settles.
+        st.focus_search = !keyed;
     }
     // Focus waits for the pointer to settle: egui hands focus back from a
     // field on the frame of any press or click that lands elsewhere, which
@@ -1743,8 +1801,20 @@ fn render_picked(
     let mut frames: Vec<Rect> = Vec::new();
     let mut bars: Vec<Rect> = Vec::new();
     let mut under: Option<(usize, usize)> = None;
-    if let Some(open) = st.nav.open {
-        let frame = Frame::menu(ui.style());
+    let narrow = vertical
+        && chrome.narrow_form != NarrowForm::Cascade
+        && narrow::active(ui, &chrome, &st.nav, menus);
+    if narrow && st.nav.open.is_some() {
+        let anchor = titles[0].0;
+        let header = searching(&st).map(|s| (s, &mut st.query));
+        let (rect, pick) = narrow::show(ui, &chrome, anchor, &mut st.nav, menus, keyed, header);
+        frames.push(rect);
+        if let Some(id) = pick {
+            fired = Some((id, in_results(&st)));
+        }
+    }
+    if let Some(open) = st.nav.open.filter(|_| !narrow) {
+        let frame = Frame::menu(ui.style()).fill(chrome.palette.card);
         let margin = frame.total_margin();
         let anchor = titles[open].0;
         let bar_bottom = anchor.bottom();
@@ -1755,11 +1825,14 @@ fn render_picked(
         let bottom = screen.bottom() - metrics.edge_gap;
         // A level taller than the window below the bar scrolls.
         let tallest = (bottom - bar_bottom).max(metrics.menu_row_height + margin.sum().y);
-        // In a narrow folded menu, reserve room for parent and child side
-        // by side. An overlapping child can otherwise cover the parent row
-        // between pointer press and release and activate the wrong command.
-        let compact_width = (vertical && screen.width() < 640.0).then(|| {
+        // Reserve adjacent columns for the opt-in narrow cascade so a child
+        // cannot cover its parent row between pointer press and release.
+        let compact_cascade =
+            vertical && chrome.narrow_form == NarrowForm::Cascade && screen.width() < 640.0;
+        let compact_width = Some(if compact_cascade {
             ((screen.width() - 2.0 * metrics.edge_gap - metrics.submenu_gap) * 0.5).max(0.0)
+        } else {
+            (screen.width() - 2.0 * metrics.edge_gap).max(0.0)
         });
         let max_width = compact_width.map(|width| (width - margin.sum().x).max(0.0));
         let mut level = 0;
@@ -1774,7 +1847,13 @@ fn render_picked(
             };
             let min_width = min_width.min(max_width.unwrap_or(f32::INFINITY));
             let layout = Layout::new(ui, &chrome, entries, min_width);
-            let mut outer = layout.size + margin.sum();
+            let gutter = if layout.size.y + margin.sum().y > bottom - origin.y {
+                ui.spacing().scroll.allocated_width()
+            } else {
+                0.0
+            };
+            let max_width = max_width.map(|width| width.min(layout.size.x + gutter));
+            let mut outer = layout.size + margin.sum() + vec2(gutter, 0.0);
             if let Some(width) = compact_width {
                 outer.x = outer.x.min(width);
             }
@@ -1783,7 +1862,7 @@ fn render_picked(
                     Some(_) => st.popup_right,
                     None => chrome.menu_side == design::MenuSide::Right,
                 };
-                if compact_width.is_some() {
+                if compact_cascade || (vertical && screen.width() < outer.x) {
                     // The icon is inset further than the popup edge. Use the
                     // window edge so both bounded columns actually fit.
                     origin.x = if right {
@@ -1917,7 +1996,7 @@ fn render_picked(
             st.nav.close();
         }
     }
-    if released {
+    if released && !narrow {
         let row = under
             .filter(|_| !st.scroll_press)
             .and_then(|(level, index)| {
@@ -2131,6 +2210,7 @@ fn show_level(
         }
         crate::scene_motion::menu_surface(ui);
         Frame::menu(ui.style())
+            .fill(chrome.palette.card)
             .show(ui, |ui| {
                 if let Some(width) = max_width {
                     // Area size is cached between openings. Grow to this
@@ -2279,7 +2359,11 @@ fn level_rows(
     let mut under = None;
     let mut activated = None;
     for (index, (entry, row_rect)) in entries.iter().zip(&rows).enumerate() {
-        let response = ui.interact(*row_rect, id.with(index), Sense::click());
+        let response = ui.interact(
+            *row_rect,
+            id.with(index),
+            crate::titlebar::sense(ui, Sense::click()),
+        );
         if let Entry::Row(row) = entry {
             response.widget_info(|| WidgetInfo::labeled(Role::Button, row.enabled, &row.label));
             if let Some(checked) = row.checked {
@@ -2325,7 +2409,16 @@ fn level_rows(
         && moved
         && !heading
     {
-        nav.hover(level, index, menus);
+        if nav.vertical_root
+            && chrome.narrow_form != NarrowForm::Cascade
+            && narrow::needed(ui, chrome, entries, index, level == 0)
+        {
+            nav.close_below(level);
+            nav.highlight[level] = Some(index);
+            nav.depth = level;
+        } else {
+            nav.hover(level, index, menus);
+        }
     }
     if keyed
         && let Some(row) = nav

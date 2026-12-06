@@ -2,6 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
+#[path = "support/csd_corners.rs"]
+mod csd_corners;
 #[path = "support/fullscreen_security.rs"]
 mod fullscreen_security;
 #[path = "support/osd.rs"]
@@ -34,6 +36,53 @@ use std::{
 };
 use testkit::TestClient;
 use wayland_client::protocol::wl_shm;
+
+#[test]
+fn floating_csd_is_clipped_and_maximized_content_is_square() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("csd-corners");
+    let mut process = process::spawn_size("csd-corners", &bus.url, "1600x900");
+    // No decoration object and an opaque buffer: the client cannot supply
+    // rounded alpha. Only viud's content clip can remove these pixels.
+    let mut client = Pattern::named(connect(&mut process), "headless-pattern", false);
+    client.wait_callback(0);
+    bus.ready();
+    let row = bus.window(&mut client);
+    let (w, _, pixels) = ppm(&bus, &process, "floating", None);
+    let x = row["window_x"].as_u64().unwrap() as usize;
+    let y = row["window_y"].as_u64().unwrap() as usize;
+    let at = |pixels: &[u8], x: usize, y: usize| -> [u8; 3] {
+        pixels[(y * w + x) * 3..][..3].try_into().unwrap()
+    };
+    assert_eq!(at(&pixels, x, y), [18, 20, 25]);
+    assert_eq!(at(&pixels, x + 30, y + 30), rgb(COLOURS[0]));
+    client.allow_resize();
+    bus.call("comp.window.maximize", target(&row));
+    pump_patterns(&mut [&mut client]);
+    client.change_buffer();
+    let before = client.state.callbacks;
+    client.commit(true);
+    client.wait_callback(before);
+    let row = bus.window(&mut client);
+    assert_eq!(row["maximized"], true);
+    let (_, _, pixels) = ppm(&bus, &process, "maximized", None);
+    // Avoid the outermost filtered texel, but stay inside the corner band a
+    // rounded clip would remove. Every sample must carry the client colour.
+    for y in 1..4 {
+        for x in 1..4 {
+            assert!(
+                at(&pixels, x, y)
+                    .into_iter()
+                    .zip(rgb(0xffaa3377))
+                    .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
+                "maximised corner ({x},{y}): {:?}",
+                at(&pixels, x, y)
+            );
+        }
+    }
+}
 
 #[test]
 fn initial_fullscreen_before_first_buffer_fills_the_output() {
@@ -203,6 +252,9 @@ fn premap_fullscreen_order(name: &str, requests: &[bool], fullscreen: bool) {
 }
 
 fn binary(name: &str) -> PathBuf {
+    if name == "noded" {
+        return test_binaries::binary(name, env!("CARGO_MANIFEST_DIR"));
+    }
     std::env::current_exe()
         .unwrap()
         .parent()
@@ -310,6 +362,37 @@ impl Bus {
 
 fn target(row: &Value) -> Value {
     json!({"id":row["id"],"generation":row["generation"]})
+}
+
+#[test]
+fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("pointer-draw-off");
+    let process = process::spawn(1, None, "pointer-draw-off", Some(&bus.url));
+    bus.ready();
+    let capture = |label: &str| {
+        let path = process.root.join(format!("{label}.ppm"));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":"headless-0","path":path,"format":"ppm","cursor":true}),
+        );
+        fs::read(path).unwrap()
+    };
+    let fresh = capture("fresh");
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("already-off"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(
+        capture("on"),
+        fresh,
+        "positive control: arrow must be drawn"
+    );
+    bus.call("comp.input.pointer.off", json!({}));
+    assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    assert_ne!(capture("on-again"), fresh);
 }
 
 fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
@@ -3170,6 +3253,230 @@ fn pump_patterns(patterns: &mut [&mut Pattern]) {
         thread::sleep(Duration::from_millis(5));
     }
 }
+#[test]
+fn window_thumbnail_bounds_visibility_rate_and_generation() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("window-thumbnails");
+    let mut process = process::spawn_size("window-thumbnails", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "thumbnail-original", false);
+    bus.ready();
+    let row = bus.window_for("thumbnail-original", &mut [&mut pattern]);
+    let window = target(&row);
+    let (fw, fh, full) = ppm(&bus, &process, "full", Some(window.clone()));
+    let again = ppm(&bus, &process, "full-again", Some(window.clone()));
+    assert_eq!((fw, fh, full.clone()), again, "no-max capture changed");
+    assert_eq!(
+        fs::read(process.root.join("full.ppm")).unwrap(),
+        fs::read(process.root.join("full-again.ppm")).unwrap()
+    );
+    let path = process.root.join("thumb.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm","max":{"width":96,"height":64},"cursor":false});
+    let reply = bus.call("comp.capture.frame", args.clone());
+    assert_eq!(reply["window"], window);
+    assert_eq!(reply["scale"], 1.0);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(w <= 96 && h <= 64, "thumbnail must fit max: {reply}");
+    assert_eq!((w, h), thumbnail_fit(fw, fh, 96, 64));
+    let bytes = fs::read(&path).unwrap();
+    let header = format!("P6\n{w} {h}\n255\n");
+    assert!(bytes.starts_with(header.as_bytes()));
+    let thumb = &bytes[header.len()..];
+    assert_eq!(thumb.len(), w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let sx = (2 * x + 1) * fw / (2 * w);
+            let sy = (2 * y + 1) * fh / (2 * h);
+            for c in 0..3 {
+                assert!(
+                    thumb[(y * w + x) * 3 + c].abs_diff(full[(sy * fw + sx) * 3 + c]) <= 1,
+                    "thumbnail pixel at {x},{y},{c}"
+                );
+            }
+        }
+    }
+    // Busy/interval ordering is covered with a held queue permit and a fixed clock.
+    let mut refused = args.clone();
+    refused["path"] = json!(process.root.join("busy.ppm"));
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let recovered = bus.call("comp.capture.frame", args.clone());
+    assert!(
+        recovered.get("error").is_none(),
+        "interval recovery: {recovered}"
+    );
+    assert_eq!(recovered["window"], window);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    bus.call("comp.window.minimize", window.clone());
+    let hidden = bus.call("comp.capture.frame", refused.clone());
+    assert_eq!(hidden["window"], window);
+    assert!(process.root.join("busy.ppm").exists());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut move_args = window.clone();
+    move_args["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", move_args);
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    assert_eq!(
+        bus.call("comp.capture.frame", refused.clone())["window"],
+        window
+    );
+    let mut shown = window.clone();
+    shown["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", shown);
+    pump_patterns(&mut [&mut pattern]);
+    pattern.retake_role("thumbnail-successor");
+    let successor = bus.window_for("thumbnail-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"], "fixture must reuse surface id");
+    assert_ne!(successor["generation"], row["generation"]);
+    assert_eq!(
+        bus.call_rc("comp.capture.frame", refused.clone(), 10)["error"],
+        "stale_target"
+    );
+    pattern.destroy_window();
+    pump_patterns(&mut [&mut pattern]);
+    let mut closed = refused;
+    closed["window"] = target(&successor);
+    let error = bus.call_rc("comp.capture.frame", closed, 10);
+    assert!(
+        matches!(
+            error["error"].as_str(),
+            Some("unknown_window" | "not_mapped")
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn window_thumbnail_on_another_workspace() {
+    hidden_window_thumbnail(false);
+}
+
+#[test]
+fn window_thumbnail_when_minimised() {
+    hidden_window_thumbnail(true);
+}
+
+fn hidden_window_thumbnail(minimised: bool) {
+    if !process::record_available() {
+        return;
+    }
+    let label = if minimised {
+        "minimised-thumbnail"
+    } else {
+        "workspace-thumbnail"
+    };
+    let bus = Bus::start(label);
+    let mut process = process::spawn_size(label, &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "hidden-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("hidden-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let path = process.root.join("hidden.ppm");
+    let args = json!({"window":window,"path":path,"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false});
+    bus.call("comp.capture.frame", args.clone());
+    let expected = fs::read(&path).unwrap();
+    let pixels = expected.splitn(4, |b| *b == b'\n').nth(3).unwrap();
+    for colour in COLOURS {
+        let rgb = [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8];
+        assert!(pixels.chunks_exact(3).any(|p| p == rgb));
+    }
+    if minimised {
+        bus.call("comp.window.minimize", window);
+    } else {
+        bus.call("comp.workspaces.set_count", json!({"count":2}));
+        let mut moved = window;
+        moved["index"] = json!(2);
+        bus.call("comp.window.send_to_workspace", moved);
+    }
+    fs::remove_file(&path).unwrap();
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let reply = bus.call("comp.capture.frame", args);
+    assert!(reply.get("error").is_none(), "hidden thumbnail: {reply}");
+    assert_eq!(
+        fs::read(path).unwrap(),
+        expected,
+        "must preserve the last client frame"
+    );
+    pump_patterns(&mut [&mut pattern]);
+    let callbacks = pattern.state.callbacks;
+    pattern.commit(false);
+    pattern.wait_callback(callbacks);
+    // Explicit visual hiding still forbids previews, in either hidden state.
+    bus.call(
+        "comp.window.place",
+        place_args(&row, json!({"visible":false})),
+    );
+    thread::sleep(Duration::from_millis(
+        comp_model::capture::WINDOW_THUMB_INTERVAL_MS + 10,
+    ));
+    let refused = bus.call_rc(
+        "comp.capture.frame",
+        json!({"window":target(&row),
+        "path":process.root.join("private.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}),
+        10,
+    );
+    assert_eq!(refused["error"], "not_visible");
+    assert!(!process.root.join("private.ppm").exists());
+}
+
+fn thumbnail_fit(w: usize, h: usize, mw: usize, mh: usize) -> (usize, usize) {
+    if w <= mw && h <= mh {
+        (w, h)
+    } else if mw as u64 * h as u64 <= mh as u64 * w as u64 {
+        (mw, (h as u64 * mw as u64 / w as u64).max(1) as usize)
+    } else {
+        ((w as u64 * mh as u64 / h as u64).max(1) as usize, mh)
+    }
+}
+
+#[test]
+fn window_thumbnail_fractional_scale() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fractional-thumbnails");
+    // This existing fixture selects output scale 2.5 for fractional-* labels.
+    let mut process =
+        process::spawn_preferences_size("fractional-thumbnails", &bus.url, "1280x960", json!({}));
+    let mut pattern = Pattern::named(connect(&mut process), "fractional-thumbnail", false);
+    bus.ready();
+    let row = bus.window_for("fractional-thumbnail", &mut [&mut pattern]);
+    let window = target(&row);
+    let (fw, fh, _) = ppm(&bus, &process, "fractional-full", Some(window.clone()));
+    let reply = bus.call(
+        "comp.capture.frame",
+        json!({"window":window,
+        "path":process.root.join("fractional-thumb.ppm"),"format":"ppm",
+        "max":{"width":96,"height":64},"cursor":false}),
+    );
+    assert_eq!(reply["scale"], 2.5);
+    let w = reply["width"].as_u64().unwrap() as usize;
+    let h = reply["height"].as_u64().unwrap() as usize;
+    assert!(
+        w <= 240 && h <= 160,
+        "physical max at fractional scale: {reply}"
+    );
+    assert!(w as f64 / 2.5 <= 96.0 && h as f64 / 2.5 <= 64.0);
+    assert_eq!(
+        (w, h),
+        thumbnail_fit(fw, fh, 240, 160),
+        "logical max must convert to physical pixels"
+    );
+    assert_eq!(reply["window"], window);
+}
+
 fn ppm(
     bus: &Bus,
     process: &process::Process,
@@ -3202,19 +3509,18 @@ struct BlankObserver(std::process::Child);
 
 impl BlankObserver {
     fn start(bus: &Bus) -> Self {
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
-        .args(["--name", "blank-observer"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .spawn()
-        .expect("start blank observer on private broker");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/blank-observer.mix"))
+                .args(["--name", "blank-observer"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .spawn()
+                .expect("start blank observer on private broker");
         let observer = Self(child);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3278,20 +3584,22 @@ struct SettingsFixture {
 impl SettingsFixture {
     fn start(bus: &Bus) -> Self {
         let state = bus.root.join("settings-fixture.json");
-        let child = Command::new(
-            std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-        )
-        .arg("--serve")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/settings-fixture.mix"))
-        .args(["--name", "settingsd"])
-        .env("MIX_NODED_URL", &bus.url)
-        .env("MIX_RUN", bus.root.join("run"))
-        .env("MIX_ETC", bus.root.join("etc"))
-        .env("MIX_VAR", bus.root.join("var"))
-        .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
-        .env("MIX_TEST_SETTINGS_STATE", &state)
-        .spawn()
-        .expect("start isolated settings fixture");
+        let child =
+            Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string())
+                .arg("--serve")
+                .arg(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("tests/support/settings-fixture.mix"),
+                )
+                .args(["--name", "settingsd"])
+                .env("MIX_NODED_URL", &bus.url)
+                .env("MIX_RUN", bus.root.join("run"))
+                .env("MIX_ETC", bus.root.join("etc"))
+                .env("MIX_VAR", bus.root.join("var"))
+                .env("MIX_NODE_CONFIG", bus.root.join("etc/node.conf.mix"))
+                .env("MIX_TEST_SETTINGS_STATE", &state)
+                .spawn()
+                .expect("start isolated settings fixture");
         let fixture = Self { child, state };
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -3956,9 +4264,8 @@ fn moved_window_clip_is_local_to_surface_origin() {
     assert_eq!(at(left + 70, top + 30), [18, 20, 25]);
 }
 fn helper(action: &str, root: &Path, rest: &[&str], url: Option<&str>) -> Output {
-    let mut command = Command::new(
-        std::env::var_os("MIX_TEST_MIX_EXE").unwrap_or_else(|| "/opt/mix/bin/mix".into()),
-    );
+    let mut command =
+        Command::new(test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR")).into_os_string());
     command
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/bus.mix"))
         .arg(action)
@@ -4421,3 +4728,31 @@ fn placement_visuals_persist_capture_and_suppress_hidden_input() {
     assert!(reset["clip"].is_null());
     assert_eq!(at(&capture("reset"), 960, 540), rgb(COLOURS[3]));
 }
+
+#[test]
+fn role_retake_without_capture_control() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("role-retake-control");
+    let mut process = process::spawn_size("role-retake-control", &bus.url, "640x480");
+    let mut pattern = Pattern::named(connect(&mut process), "role-control-original", false);
+    bus.ready();
+    let row = bus.window_for("role-control-original", &mut [&mut pattern]);
+    let window = target(&row);
+    bus.call("comp.window.minimize", window.clone());
+    bus.call("comp.window.restore", window.clone());
+    bus.call("comp.workspaces.set_count", json!({"count":2}));
+    let mut moved = window.clone();
+    moved["index"] = json!(2);
+    bus.call("comp.window.send_to_workspace", moved.clone());
+    moved["index"] = json!(1);
+    bus.call("comp.window.send_to_workspace", moved);
+    pump_patterns(&mut [&mut pattern]);
+    pattern.retake_role_batched("role-control-successor");
+    let successor = bus.window_for("role-control-successor", &mut [&mut pattern]);
+    assert_eq!(successor["id"], row["id"]);
+    assert_ne!(successor["generation"], row["generation"]);
+}
+
+use owned_bus::test_binaries;
