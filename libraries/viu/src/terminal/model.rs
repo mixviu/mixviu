@@ -782,6 +782,7 @@ pub enum ScrollRequest {
 }
 
 pub struct Terminal {
+    default_shell: bool,
     pub(crate) rebind_requested: bool,
     pub(crate) rebind_attempted: bool,
     pub(crate) pending_owner: Option<(crate::terminal::session_actor::NativeSession, u64)>,
@@ -1011,6 +1012,7 @@ impl Terminal {
         let grid = Arc::new(FairMutex::new(grid));
         let _ = listener.grid.set(Arc::downgrade(&grid));
         Self {
+            default_shell: false,
             rebind_requested: false,
             rebind_attempted: false,
             launch_notice: None,
@@ -1049,7 +1051,7 @@ impl Terminal {
     /// Called only before physical input is dispatched. The writer lock also
     /// excludes an agent write racing this eligibility check.
     pub(crate) fn physical_launch_input(&mut self) {
-        if self.rebind_attempted || self.launching()
+        if self.rebind_attempted || self.launching() || !self.default_shell
             || self.launch_notice.as_deref() != Some("no user presence at launch")
             || !self.pending_owner.as_ref().is_some_and(|(native, id)| native.never_minted(*id))
             || self.session.is_some() || self.pid <= 0 {
@@ -1070,6 +1072,7 @@ impl Terminal {
     pub(crate) fn reset_for_rebind(&mut self, scrollback: usize) -> Result<(), String> {
         let (cols, rows) = self.dimensions();
         let wake = self.listener.wake.get().cloned();
+        let osc52 = self.listener.clipboard.read_allowed.load(Ordering::Acquire);
         let (bytes, size) = {
             let mut writes = self.listener.writes.lock().unwrap();
             (std::mem::take(&mut writes.launch_bytes), writes.launch_size)
@@ -1083,6 +1086,7 @@ impl Terminal {
             return Err("old shell cleanup incomplete".into());
         }
         let fresh = Self::empty(cols, rows, scrollback);
+        fresh.set_osc52_read(osc52);
         if let Some(wake) = wake { fresh.set_wake(wake); }
         {
             let mut writes = fresh.listener.writes.lock().unwrap();
@@ -1164,6 +1168,7 @@ impl Terminal {
         let program = ::paths::bin("mix");
         #[cfg(test)]
         let program = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
+        self.default_shell = true;
         self.launch_with(
             settings,
             native,
@@ -1965,6 +1970,65 @@ impl Drop for Terminal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn unbound_shell() -> (Terminal, crate::terminal::session_actor::Supervisor) {
+        let broker = test_broker::Broker::start();
+        let supervisor = crate::terminal::session_actor::Supervisor::with_options(broker.options(), broker.url.clone()).unwrap();
+        let mut terminal = Terminal::start_session(Settings { config: Default::default(), term: "xterm-256color".into() }, None, 1).unwrap();
+        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.pending_owner = Some((supervisor.handle.clone(), 1));
+        (terminal, supervisor)
+    }
+
+    #[test]
+    fn rebind_ineligible_writes_keep_shell_human_paste_agent() {
+        for writer in ["human", "paste", "agent"] {
+            let (mut terminal, _supervisor) = unbound_shell();
+            let pid = terminal.pid;
+            match writer {
+                "human" => terminal.listener.key(crate::terminal::Key::Char('x'), Instant::now()).unwrap(),
+                "paste" => terminal.paste("x").unwrap(),
+                _ => terminal.listener.bus_text("x").unwrap(),
+            }
+            let deadline = Instant::now() + Duration::from_secs(1);
+            // Wait on the admission queue, independently of the byte counter:
+            // deleting the counter increment must make this test go red.
+            while !terminal.listener.writes.lock().unwrap().pending.is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            terminal.physical_launch_input();
+            assert!(!terminal.rebind_requested, "{writer} write must prevent replacement");
+            assert_eq!(terminal.pid, pid);
+            assert!(!terminal.launching());
+        }
+    }
+
+    #[test]
+    fn rebind_requires_default_foreground_shell_and_only_runs_once() {
+        let (mut terminal, _supervisor) = unbound_shell();
+        let pid = terminal.pid;
+        terminal.default_shell = false;
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+        terminal.default_shell = true;
+        // A failed foreground query must also fail closed.
+        let fd = terminal.listener.writes.lock().unwrap().pty.take();
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+        terminal.listener.writes.lock().unwrap().pty = fd;
+        terminal.physical_launch_input();
+        assert!(terminal.rebind_requested);
+        terminal.listener.key(crate::terminal::Key::Char('x'), Instant::now()).unwrap();
+        terminal.reset_for_rebind(1000).unwrap();
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(terminal.pid, 0);
+        assert!(terminal.rebind_attempted);
+        assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 1);
+        terminal.failed_launch();
+        terminal.launch_notice = Some("no user presence at launch".into());
+        terminal.physical_launch_input();
+        assert!(!terminal.rebind_requested);
+    }
     use rio_vt::corcovado;
     use rio_vt::crosswords::{Mode, grid::Scroll};
     use std::os::{fd::AsRawFd, unix::net::UnixStream};
@@ -2237,6 +2301,9 @@ mod tests {
             listener.writes.lock().unwrap().sender = Some(channel.clone());
             let thread = machine.spawn();
             let terminal = Terminal {
+                default_shell: false,
+                rebind_requested: false,
+                rebind_attempted: false,
                 launch_created: None,
                 launch_notice: None,
                 pending_owner: None,

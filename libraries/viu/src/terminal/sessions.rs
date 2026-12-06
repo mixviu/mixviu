@@ -618,7 +618,6 @@ impl Sessions {
                                     terminal.listener.wake();
                                     return;
                                 }
-                                terminal.set_osc52_read(false);
                                 created = std::time::Instant::now();
                                 terminal.launch_created = Some(created);
                                 terminal.pending_owner = Some((native.clone(), pane_id));
@@ -627,6 +626,9 @@ impl Sessions {
                                 notified = false;
                             }
                             if !terminal.launching() {
+                                if terminal.rebind_attempted || terminal.launch_notice.as_deref() != Some("no user presence at launch") || !native.never_minted(pane_id) {
+                                    return;
+                                }
                                 drop(terminal);
                                 std::thread::sleep(std::time::Duration::from_millis(10));
                                 continue;
@@ -788,7 +790,7 @@ impl Sessions {
                 let g = placement.map_or([0.0; 4], |p| p.rect);
                 let w = placement.map_or([0.0; 4], |p| p.window_rect);
                 Ok(
-                    json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"title":t.listener.title(),"cols":cols,"rows":rows,
+                    json!({"pid":if t.pid == 0 { Value::Null } else { json!(t.pid) },"binding_reason":t.launch_notice,"rebind":if t.rebind_attempted { if t.launching() { "pending" } else if t.launch_notice.is_none() { "granted" } else { "failed" } } else { "none" },"title":t.listener.title(),"cols":cols,"rows":rows,
                     "geometry":{"x":g[0],"y":g[1],"w":g[2],"h":g[3]},
                     "window_geometry":{"x":w[0],"y":w[1],"w":w[2],"h":w[3]},
                     "cell":placement.map(|p|p.cell),"scale":placement.map(|p|p.scale),"font_px":placement.map(|p|p.font_px),
@@ -899,7 +901,7 @@ mod tests {
         }
         let cwd = tempfile::tempdir().unwrap();
         let created = sessions
-            .call("create", "", json!({"pane_id":1,"cwd":cwd.path()}))
+            .call("create", "", json!({"source":"startup","pane_id":1,"cwd":cwd.path()}))
             .unwrap();
         let handle = created["handle"].as_str().unwrap();
         assert_eq!(
@@ -1135,7 +1137,7 @@ mod tests {
         assert!(!sessions.native.lock().unwrap().attempted);
         let home = tempfile::tempdir().unwrap();
         let created = sessions
-            .call("create", "", json!({"pane_id":1,"cwd":home.path()}))
+            .call("create", "", json!({"source":"startup","pane_id":1,"cwd":home.path()}))
             .unwrap();
         assert_eq!(created["binding"], "pending");
         assert!(created.get("pid").is_none());

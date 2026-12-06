@@ -1055,7 +1055,7 @@ impl Views {
         let Ok(owner) = sessions.get(handle) else {
             return;
         };
-        let terminal = owner.lock().unwrap();
+        let mut terminal = owner.lock().unwrap();
         let p = &widget.properties;
         let Some(surface) = self.surfaces.get_mut(handle) else {
             return;
