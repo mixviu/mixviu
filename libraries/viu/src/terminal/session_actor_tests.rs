@@ -47,6 +47,32 @@
     }
 
     #[test]
+    fn retired_close_cannot_close_a_rebound_pane_with_the_same_id() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let retired = actor.children[&1].pane.clone();
+            handle.revoke_pane(1);
+            actor.close_child(1).await;
+            handle.reserve_from(1, now, LaunchSource::User);
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let replacement = actor.children[&1].pane.clone();
+            assert!(!Arc::ptr_eq(&retired, &replacement));
+            actor.close_retired(&retired).await;
+            assert!(Arc::ptr_eq(&actor.children[&1].pane, &replacement));
+            assert!(replacement.live.load(Ordering::Acquire));
+            assert!(handle.poll_launch(1, now).unwrap().is_ok());
+            let (_pane, _fd) = handle.prepare(1).unwrap();
+            assert!(handle.launched(1));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn refused_launch_keeps_broker_code_and_reason_in_diagnostic_and_fallback() {
         let broker = Broker::with_grant_limit(1);
         runtime().block_on(async {

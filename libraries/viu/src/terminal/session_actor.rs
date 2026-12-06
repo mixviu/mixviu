@@ -223,7 +223,7 @@ impl PaneSession {
         if self
             .handle
             .0
-            .send(Request::Close(self.state.id, Some(tx)))
+            .send(Request::Close(self.state.clone(), Some(tx)))
             .is_ok()
         {
             // Cleanup worker only. Three RPCs take up to six seconds, plus
@@ -256,7 +256,7 @@ impl Drop for PaneSession {
 
 enum Request {
     Provision,
-    Close(u64, Option<mpsc::SyncSender<()>>),
+    Close(Arc<PaneState>, Option<mpsc::SyncSender<()>>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -471,14 +471,17 @@ impl NativeSession {
         if shared.waiting.iter().any(|(pane, _)| *pane == id) {
             Self::advance(&mut shared, id);
         }
-        if let Some(state) = shared.panes.remove(&id).and_then(|p| p.upgrade()) {
+        let retired = shared.panes.remove(&id).and_then(|p| p.upgrade());
+        if let Some(state) = &retired {
             state.live.store(false, Ordering::Release);
             *state.binding.lock().unwrap() = None;
         }
         shared.status.remove(&id);
         shared.last_diagnostic.remove(&Some(id));
         drop(shared);
-        let _ = self.0.send(Request::Close(id, None));
+        if let Some(retired) = retired {
+            let _ = self.0.send(Request::Close(retired, None));
+        }
         let _ = self.0.send(Request::Provision);
     }
 
@@ -1659,6 +1662,14 @@ impl Actor {
         }
     }
 
+    async fn close_retired(&mut self, retired: &Arc<PaneState>) {
+        // Rebind reuses the pane ID. A queued close owns the old latch, never
+        // whatever replacement happens to occupy that ID when it is handled.
+        if self.children.get(&retired.id).is_some_and(|child| Arc::ptr_eq(&child.pane, retired)) {
+            self.close_child(retired.id).await;
+        }
+    }
+
     async fn close_child(&mut self, id: u64) {
         let Some(child) = self.children.get_mut(&id) else {
             return;
@@ -1801,8 +1812,8 @@ impl Actor {
                 }
                 request = requests.recv() => match request {
                     Some(Request::Provision) => self.provision().await,
-                    Some(Request::Close(id, ack)) => {
-                        self.close_child(id).await;
+                    Some(Request::Close(retired, ack)) => {
+                        self.close_retired(&retired).await;
                         if let Some(ack) = ack { let _ = ack.send(()); }
                     }
                     None => break,
