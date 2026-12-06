@@ -270,9 +270,13 @@ impl NativeSession {
             let last = self.2.load(Ordering::Acquire);
             last == 0 || clock < last || clock - last >= PRESENCE_MS
         }) {
-            // Create is not presence. Leave the reservation live so physical
-            // input during startup can still authorise its own launch.
-            return None;
+            // An existing look-ahead cannot authorise a late Bus create.
+            // Startup without a slot still allows physical input to wake it.
+            if shared.panes.contains_key(&id) {
+                Some("no user presence".to_owned())
+            } else {
+                return None;
+            }
         } else {
             shared.unavailable.get(&id).cloned()
         };
@@ -620,6 +624,7 @@ struct Child {
     record: Option<SessionRecord>,
     retry: Retry,
     pending: Option<PendingGrant>,
+    on_demand: bool,
 }
 
 impl Child {
@@ -725,6 +730,7 @@ struct TestFaults {
     memfd: bool,
     create_ack: bool,
     fetch: bool,
+    grant_ack_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
 type ResultSession<T> = Result<T, SessionFailure>;
@@ -908,6 +914,32 @@ impl Actor {
             self.diagnostic(None, "launch pool held: waiting for user presence");
             return;
         }
+        // Mark's 2026-12-06 decision: redirect one fresh-key mint to the
+        // waiting pane when its look-ahead is too old. Never reset that key's
+        // floor or rotate again after an uncertain on-demand create.
+        let on_demand = self.children.get(&id).is_some_and(|child| {
+            !child.on_demand
+                && self.provisioned == Some(id)
+                && child.retry.mint_after.is_some_and(|after| now < after)
+                && child.pending.as_ref().is_none_or(|p| {
+                    p.expires_ms.is_none()
+                        || clock_ms().is_none_or(|clock| p.deadline.saturating_sub(clock) < LAUNCH_MARGIN_MS)
+                })
+                && self.shared.lock().unwrap().waiting.front().is_some_and(|(pane, deadline)| *pane == id && now < *deadline)
+        });
+        if on_demand {
+            self.pool_key = None;
+            self.close_child(id).await;
+            let mut shared = self.shared.lock().unwrap();
+            if !shared.waiting.front().is_some_and(|(pane, _)| *pane == id) {
+                return; // timeout/close won while withdrawing the old child
+            }
+            if self.children.contains_key(&id) {
+                shared.unavailable.insert(id, "old launch grant withdrawal unconfirmed".into());
+                return;
+            }
+            shared.status.insert(id, "pending: on-demand fresh-key mint".into());
+        }
         if self.pool_key.is_none() {
             if self.children.len() >= 128 {
                 self.provisioned = None;
@@ -950,6 +982,7 @@ impl Actor {
                     record: None,
                     retry: Retry::default(),
                     pending: None,
+                    on_demand,
                 },
             );
             self.shared
@@ -1355,6 +1388,11 @@ impl Actor {
                 return Err(error); // uncertain ACK retains the floor
             }
         };
+        #[cfg(test)]
+        if let Some((arrived, release)) = self.faults.grant_ack_gate.take() {
+            arrived.notify_one();
+            release.notified().await;
+        }
         // Start the floor at receipt, not request start: RPC latency must not
         // shorten the interval between actual broker mints below sixty seconds.
         child.retry.mint_after = Some(retry_now.max(Instant::now()) + MINT_FLOOR);

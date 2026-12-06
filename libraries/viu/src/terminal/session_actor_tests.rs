@@ -179,23 +179,26 @@
             expire(&mut actor, 1, now + GRANT_LIFETIME).await;
             let handle = test_handle(&actor);
             handle.reserve(1, now);
-            let paused = broker.pause();
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            actor.faults.grant_ack_gate = Some((arrived.clone(), release.clone()));
             {
                 let provisioning = actor.provision_at(now, clock_ms().unwrap());
                 tokio::pin!(provisioning);
                 tokio::select! {
                     _ = &mut provisioning => panic!("on-demand mint must wait for broker"),
-                    _ = tokio::time::sleep(Duration::from_millis(10)) => {},
+                    _ = arrived.notified() => {},
                 }
                 assert!(handle.poll_launch(1, now + Duration::from_millis(2999)).is_none());
                 assert!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err().contains("deadline"));
-                drop(paused);
+                release.notify_one();
                 provisioning.await;
             }
             assert!(!handle.launched(1));
             assert!(handle.prepare(1).is_none());
             assert!(handle.1.lock().unwrap().ready.is_none());
             assert!(!actor.children.contains_key(&1));
+            assert_eq!(actor.grant_creates, 2, "one look-ahead and one on-demand mint");
             actor.shutdown().await;
         });
     }
@@ -515,6 +518,7 @@
                         ..Retry::default()
                     },
                     pending: None,
+                    on_demand: false,
                 },
             );
             let grant = actor.grant(1).await.unwrap();
