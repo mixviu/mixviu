@@ -128,17 +128,8 @@ place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/to
 -- the apps carry (desk-specific drop-ins and session targets are the desk image's).
 -- sysusers/tmpfiles snippets are prefixed with their owner when not already.
 $layout = require("../share/layout/files.mix")
-for $f in tracked(".")
-  $unit = re_match($f, "\\.(service|socket|target|slice|timer|path)$")
-  $snippet = contains($f, "/units/") and ends_with($f, ".conf")
-  if ($unit or $snippet) and (starts_with($f, "engines/") or starts_with($f, "services/") or starts_with($f, "apps/")) and not contains($f, "/tests/") then
-    if not $layout.desk_unit(read_file($f)) then continue end
-    $owner = split($f, "/")[1]
-    $name = basename($f)
-    if $snippet and not starts_with($name, $owner .. ".") then $name = $owner .. "." .. $name end
-    place($stage, $f, "share/mixviu/units/" .. $name)
-  end
-end
+$unit_bundle = require("bundle_units.mix")
+$unit_bundle.install($stage, tracked("."))
 for $dir in ["share/layout", "share/daylight"]
   for $f in tracked($dir)
     if $dir == "share/layout" and ($f == "share/layout/templates.mx" or starts_with($f, "share/layout/manifests/")) then continue end
