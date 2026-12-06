@@ -2,10 +2,8 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! The editor's colours, from the MixViu theme.
 //!
-//! Surfaces and text come from the toolkit's chrome roles, the same ones
-//! every chrome component draws with, so the editor sits in any scheme the
-//! way a text pane does: the shared surface and ink, `text_dim` and
-//! `text_faint`, the `hover` row and the scheme's selection.
+//! Surfaces and text use the shared scheme surface pair. Other roles start
+//! from toolkit chrome colours and are made legible against that surface.
 //!
 //! Syntax aliases design::roles text hues, shared with ANSI defaults.
 //! Keywords retain the accent; comments use muted ink. The local 3:1 repair
@@ -18,9 +16,17 @@ use egui::{Color32, Rgba};
 /// of the shell which embeds it.
 pub trait Theme {
     fn editor_colour(&self, role: &str) -> Color32;
+    /// Native themes override this with `design::surface::shared`. The
+    /// default supports small role-only adapters and external embedders.
+    fn surface_pair(&self) -> (Color32, Color32) {
+        (self.editor_colour("field"), self.editor_colour("text"))
+    }
 }
 
 impl<T: Theme + ?Sized> Theme for std::sync::Arc<T> {
+    fn surface_pair(&self) -> (Color32, Color32) {
+        self.as_ref().surface_pair()
+    }
     fn editor_colour(&self, role: &str) -> Color32 {
         self.as_ref().editor_colour(role)
     }
@@ -88,8 +94,7 @@ impl Palette {
             design::SrgbColour::from_hex(&format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b()))
                 .unwrap()
         };
-        let background = get("palette.background.1");
-        let text = get("palette.foreground.default");
+        let (background, text) = theme.surface_pair();
         let hues = design::roles::text_hues(srgb(background));
         let colour = |i: usize| {
             let [r, g, b, _] = hues.normal[i].to_srgba8();
@@ -114,7 +119,7 @@ impl Palette {
             magenta: colour(4),
             cyan: colour(5),
         };
-        let mut highlight = [get("text"); HL_CLASSES];
+        let mut highlight = [text; HL_CLASSES];
         for (slot, class) in highlight.iter_mut().zip(ALL_CLASSES) {
             *slot = legible(class_role(&roles, class), text, background);
         }
@@ -123,18 +128,47 @@ impl Palette {
             background,
             text,
             gutter_text: legible(get("text_faint"), text, background),
-            current_line: background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
-            selection: selection(get("selection"), get("accent")),
+            current_line: visible(
+                background.lerp_to_gamma(get("hover"), CURRENT_LINE_MIX),
+                text,
+                background,
+            ),
+            selection: visible(selection(get("selection"), get("accent")), text, background),
             caret: text,
-            separator: get("separator"),
+            separator: visible(get("separator"), text, background),
             human_other: get("accent"),
             agent: get("warning"),
             error: colour(0),
             warning: colour(2),
-            note: get("text_dim"),
+            note: legible(get("text_dim"), text, background),
             highlight,
         }
     }
+}
+
+// Measure the actual composited band, including translucent selections.
+fn visible(candidate: Color32, text: Color32, background: Color32) -> Color32 {
+    let drawn = Color32::from_rgb(
+        candidate.r().saturating_add(
+            (background.r() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8,
+        ),
+        candidate.g().saturating_add(
+            (background.g() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8,
+        ),
+        candidate.b().saturating_add(
+            (background.b() as f32 * (1.0 - candidate.a() as f32 / 255.0)).round() as u8,
+        ),
+    );
+    if contrast(drawn, background) >= 1.1 && contrast(text, drawn) >= MIN_HL_CONTRAST {
+        return candidate;
+    }
+    for step in 1..=20 {
+        let band = background.lerp_to_gamma(text, step as f32 / 100.0);
+        if contrast(band, background) >= 1.1 {
+            return band;
+        }
+    }
+    background.lerp_to_gamma(text, 0.2)
 }
 
 /// The selection under coloured text: a scheme that selects with its soft
@@ -228,17 +262,7 @@ mod tests {
 
     #[test]
     fn every_class_is_legible_and_keywords_stand_out_in_every_scheme() {
-        let schemes = [
-            Scheme::Pro,
-            Scheme::Studio,
-            Scheme::Classic,
-            Scheme::Ocean,
-            Scheme::Crimson,
-            Scheme::Stone,
-            Scheme::Forest,
-            Scheme::Sunset,
-            Scheme::Mono,
-        ];
+        let schemes = Scheme::ALL;
         for scheme in schemes {
             for mode in [Mode::Light, Mode::Dark] {
                 let theme = Theme::for_context(DesignContext {
@@ -250,6 +274,11 @@ mod tests {
                 // normal dependency. Adapt its normal-build palette here.
                 struct TestTheme(toolkit::Theme);
                 impl super::Theme for TestTheme {
+                    fn surface_pair(&self) -> (Color32, Color32) {
+                        let (_, bg, fg) =
+                            design::surface::shared(&self.0.dictionary().colours, self.0.mode());
+                        (toolkit::style::colour(bg), toolkit::style::colour(fg))
+                    }
                     fn editor_colour(&self, role: &str) -> Color32 {
                         let c = toolkit::chrome::Chrome::for_theme(&self.0);
                         if role == "selection" {

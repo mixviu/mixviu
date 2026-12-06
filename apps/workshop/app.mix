@@ -155,7 +155,7 @@ on viu.viewport.changed
   $state.window_width=$event.args.width;$state.window_height=$event.args.height;$state=changed_workshop($state,["window_width","window_height"])
 end
 on viu.saved.loaded
-  $state=$saved.load($state,$event.args);$state.theme_choice.mode=$app_mode.restore("workshop",$state.theme_choice.mode);$state=changed_workshop($state)
+  $state=$saved.load($state,$event.args);$state=changed_workshop($state)
 end
 on workshop.layout
   $a=$event.args
