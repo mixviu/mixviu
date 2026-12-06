@@ -133,6 +133,72 @@ async fn caller_audit_with_real_broker() {
 }
 
 #[tokio::test]
+async fn different_unix_uid_capture_is_refused() {
+    use std::os::unix::process::CommandExt;
+    // CBC workers run as root and exercise a genuine kernel-attested uid.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("SKIPPED: needs root: different Unix uid capture caller");
+        return;
+    }
+    let broker = test_broker::Broker::start();
+    let url = format!("unix://{}", broker.endpoint.display());
+    let client = connect_broker("comp-other-uid", &url).await
+        .unwrap_or_else(|_| panic!("protected recipient must connect"));
+    assert!(client.protected_recipient().await);
+    let (ingress, source, _) = test_ingress();
+    let (publish_timeouts, observations, lost_count) = test_observation_args();
+    let (stop, shutdown) = watch::channel(false);
+    let mut client = Some(client);
+    let worker = tokio::spawn(worker_loop(
+        "comp-other-uid".into(), ingress,
+        Arc::new(AtomicU8::new(BROKER_CONNECTED)), Arc::new(AtomicU64::new(0)),
+        publish_timeouts, observations, Arc::new(tokio::sync::Notify::new()),
+        lost_count, no_fires(), shutdown,
+        move || future::ready(Ok(client.take().unwrap())),
+    ));
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "port::tests::isolated_other_uid_capture_caller", "--nocapture"])
+        .env("CAPTURE_OTHER_UID_ENDPOINT", &broker.endpoint)
+        .env("CAPTURE_OTHER_UID_BROKER_GID", unsafe { libc::getegid() }.to_string())
+        .uid(65534).gid(65534);
+    let output = tokio::task::spawn_blocking(move || command.output().unwrap()).await.unwrap();
+    stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), worker).await.unwrap().unwrap();
+    assert!(output.status.success(), "{} {}",
+        String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(source.try_recv().is_err(), "refused capture must not reach the engine");
+}
+
+#[tokio::test]
+async fn isolated_other_uid_capture_caller() {
+    use bus::native_client::{BrokerAccount, NodedClient, UnixConnectOptions, UnixConnectOutcome};
+    let Some(endpoint) = std::env::var_os("CAPTURE_OTHER_UID_ENDPOINT") else { return; };
+    assert_eq!(unsafe { libc::getuid() }, 65534);
+    assert_eq!(unsafe { libc::geteuid() }, 65534);
+    let mut options = UnixConnectOptions::new(BrokerAccount {
+        uid: 0, gid: std::env::var("CAPTURE_OTHER_UID_BROKER_GID").unwrap().parse().unwrap(),
+    });
+    options.endpoint = Some(endpoint.into());
+    options.endpoint_only = true;
+    options.require_native_session = true;
+    let UnixConnectOutcome::VerifiedUnix(caller) = NodedClient::connect_unix(
+        "foreign-capture-caller", "", &options, None,
+    ).await.unwrap() else { panic!("caller must use verified Unix"); };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (rc, body, _) = caller.client().call_with_headers_raw(
+            "comp-other-uid", "comp.capture.frame", &BTreeMap::new(), "{}",
+        ).await.unwrap();
+        assert_eq!(rc, 10);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"], "caller_uid");
+        let report = caller.client().call("comp-other-uid", "comp.callers", Value::Null).await.unwrap();
+        assert_eq!(report["protected_recipient"], true);
+        assert_eq!(report["capture_refusals"]["caller_uid"], 1);
+        assert_eq!(report["recent"][0]["caller"]["uid"], 65534);
+    }).await.expect("cross-uid capture refusal deadline");
+    caller.client().close().await;
+}
+
+#[tokio::test]
 async fn supervised_unix_reconnect_refreshes_context_and_replays_subscriptions() {
     use bus::native_client::{NodedClient, UnixConnectOutcome};
     let mut broker = test_broker::Broker::start();

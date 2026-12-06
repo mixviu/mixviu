@@ -53,6 +53,34 @@ impl Drop for BrokerProcess {
     }
 }
 
+fn legacy_broker(listener: UnixListener) {
+    use futures_util::{SinkExt, StreamExt};
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let request = ws.next().await.unwrap().unwrap();
+            let request = bus::BusMessage::parse(request.to_text().unwrap()).unwrap();
+            assert_eq!(request.get("command"), Some("noded.ping"));
+            // Ordinary ABP works, but native-session is deliberately absent.
+            let reply = bus::BusMessage::new()
+                .with_header("type", "response").with_header("from", "noded")
+                .with_header("command", "noded.ping").with_header("rc", "0")
+                .with_header("id", request.get("id").unwrap()).with_body("{\"extensions\":{}}")
+                .to_wire();
+            ws.send(tokio_tungstenite::tungstenite::Message::Text(reply.into())).await.unwrap();
+            while let Some(frame) = ws.next().await {
+                match frame {
+                    Ok(tokio_tungstenite::tungstenite::Message::Close(_)) | Err(_) => break,
+                    Ok(frame) => assert!(!frame.is_text() && !frame.is_binary(),
+                        "no registration or capture response may follow failed native negotiation"),
+                }
+            }
+        }).await.expect("legacy broker refusal deadline");
+    });
+}
+
 #[test]
 fn configured_foreign_broker_connects() {
     use std::os::unix::{fs::MetadataExt, process::CommandExt};
@@ -98,7 +126,16 @@ fn configured_foreign_broker_connects() {
         set_owner(&endpoint, broker_uid);
         assert_ne!(std::fs::metadata(&endpoint).unwrap().uid(), actual_uid);
     }
-    for scenario in ["positive", "positive_env"] {
+    for scenario in ["positive", "positive_env", "peer_identity"] {
+        if scenario == "peer_identity" {
+            if actual_uid != 0 {
+                eprintln!("SKIPPED: needs root: socket activation peer identity diagnostic");
+                continue;
+            }
+            // Socket-activation shape: the broker remains foreign, but its
+            // socket is owned by viud's euid. Configuration cannot override it.
+            set_owner(&endpoint, actual_uid);
+        }
         let name = account_name(broker_uid);
         let config = root.0.join("node.conf.mix");
         let mut settings = serde_json::json!({"noded":{"unix_socket":endpoint}});
@@ -165,6 +202,7 @@ fn selection_and_connect_refuse_untrusted_endpoints() {
         "peer",
         "peer_uid",
         "non_socket",
+        "legacy_protocol",
     ] {
         // CBC workers run as root, so they exercise the uid-only leg.
         // The separate peer scenario retains gid coverage for non-root runs.
@@ -219,7 +257,14 @@ fn selection_and_connect_refuse_untrusted_endpoints() {
         if scenario == "empty_env" {
             command.env("MIX_BROKER_ACCOUNT", "");
         }
+        let legacy = (scenario == "legacy_protocol").then(|| {
+            let listener = listener.try_clone().unwrap();
+            std::thread::spawn(move || legacy_broker(listener))
+        });
         let output = command.output().unwrap();
+        if let Some(legacy) = legacy {
+            legacy.join().unwrap();
+        }
         assert!(
             output.status.success(),
             "{scenario}: {} {}",
@@ -267,7 +312,7 @@ async fn isolated_selection_child() {
         eprintln!("SKIPPED: needs root: peer_uid SO_PEERCRED uid coverage");
         return;
     }
-    if matches!(scenario.as_str(), "positive" | "positive_env") {
+    if matches!(scenario.as_str(), "positive" | "positive_env" | "peer_identity") {
         url = format!(
             "unix://{}",
             std::env::var("CAPTURE_SELECTION_ENDPOINT").unwrap()
@@ -291,6 +336,21 @@ async fn isolated_selection_child() {
         _ => {}
     }
     let selected = broker_options_for(&url, own).await;
+    if matches!(scenario.as_str(), "peer_identity" | "legacy_protocol") {
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(3),
+            crate::port::connect_broker("capture-refused-broker", &url)).await.unwrap();
+        let Err(crate::port::ConnectAttemptError::Retry(message)) = outcome else {
+            panic!("untrusted broker must be refused before capture service registration");
+        };
+        if scenario == "peer_identity" {
+            assert!(message.contains(&format!("selected uid={} gid={}", actual.uid, actual.gid)), "{message}");
+            assert!(message.contains("SO_PEERCRED presented uid=65534 gid=65534"), "{message}");
+            assert!(message.contains("noded.account or MIX_BROKER_ACCOUNT must name the broker's account"), "{message}");
+        } else {
+            assert!(message.contains("broker does not support native-session version 1"), "{message}");
+        }
+        return;
+    }
     if matches!(
         scenario.as_str(),
         "foreign" | "connector_foreign" | "empty_env" | "empty_file"
