@@ -133,7 +133,10 @@ fn fullscreen_requests_preserve_foreign_denial_until_click_or_operator() {
             json!({"seat":"human","button":"left","action":"click"}),
         );
         panel_pixel(&bus, &process, &format!("user-click-{mode}-covers"), false);
-        authority_fixture(&process, &mut app, json!({"id":row["id"],"activate":true}));
+        assert_eq!(
+            authority_fixture(&process, &mut app, json!({"id":row["id"],"activate":true}))["target_focused"],
+            true
+        );
         panel_pixel(
             &bus,
             &process,
@@ -322,6 +325,152 @@ fn edge_dwell_reveals_panel_and_popup_holds_it_until_pointer_leaves() {
 }
 
 #[test]
+fn confined_pointer_still_reveals_and_clicks_fullscreen_panel() {
+    confined_reveal(false);
+}
+
+#[test]
+fn absolute_motion_discards_confined_reveal_intent() {
+    confined_reveal(true);
+}
+
+fn confined_reveal(reset_absolute: bool) {
+    if !inactive_fixture_available() {
+        return;
+    }
+    let label = if reset_absolute {
+        "fullscreen-absolute"
+    } else {
+        "fullscreen-confine"
+    };
+    let bus = Bus::start(label);
+    let mut process = process::spawn_transitions(label, &bus.url);
+    let mut app = Pattern::new(connect(&mut process));
+    app.wait_callback(0);
+    let mut furniture = Pattern::named(connect(&mut process), "confine-panel", false);
+    furniture.wait_callback(0);
+    let _panel = furniture.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+    bus.ready();
+    let row = bus.window(&mut app);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    bus.call("comp.window.focus", place_args(&row, json!({})));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":400,"y":400}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    let confined = app.confine();
+    // spawn_transitions fixes the output at 1280x720; confine ends at y680.
+    assert!(
+        app.state.confined,
+        "client really confined the human pointer"
+    );
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","dx":0,"dy":290}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert!(
+        app.state.confined,
+        "motion short of the edge stays confined"
+    );
+    panel_pixel(&bus, &process, "confine-short-of-edge", false);
+    let pointer = bus.call(
+        "comp.props.get",
+        json!({"path":"input.seats.human.pointer"}),
+    );
+    assert_eq!(
+        pointer["y"], 400,
+        "the region really stopped the first move"
+    );
+    if reset_absolute {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":400,"y":400}),
+        );
+        for _ in 0..5 {
+            bus.call(
+                "comp.input.pointer.move",
+                json!({"seat":"human","dx":0,"dy":10}),
+            );
+        }
+        thread::sleep(Duration::from_millis(350));
+        panel_pixel(&bus, &process, "absolute-discards-old-intent", false);
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":400,"y":400}),
+        );
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","dx":0,"dy":290}),
+        );
+    }
+    for _ in 0..5 {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","dx":0,"dy":10}),
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    thread::sleep(Duration::from_millis(350));
+    panel_pixel(&bus, &process, "confine-small-pushes-revealed", true);
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","dx":0,"dy":500}),
+    );
+    thread::sleep(Duration::from_millis(350));
+    panel_pixel(&bus, &process, "confine-edge-revealed", true);
+    let before = furniture.state.pointer_buttons;
+    bus.call(
+        "comp.input.pointer.button",
+        json!({"seat":"human","button":"left","action":"click"}),
+    );
+    pump_patterns(&mut [&mut app, &mut furniture]);
+    assert_eq!(furniture.state.pointer_buttons, before + 2);
+    confined.destroy();
+}
+
+#[test]
+fn client_minimize_under_lock_preserves_record_and_window() {
+    if !process::record_available() {
+        return;
+    }
+    let bus = Bus::start("fullscreen-minimize-lock");
+    let mut process = process::spawn(1, None, "fullscreen-minimize-lock", Some(&bus.url));
+    let mut app = Pattern::named(connect(&mut process), "minimize-app", true);
+    app.wait_callback(0);
+    let mut locker = Pattern::named(connect(&mut process), "minimize-locker", false);
+    locker.wait_callback(0);
+    bus.ready();
+    let row = bus.window_for("minimize-app", &mut [&mut app, &mut locker]);
+    bus.call("comp.window.focus", place_args(&row, json!({})));
+    let lock = locker.lock_session();
+    app.minimize();
+    pump_patterns(&mut [&mut app, &mut locker]);
+    // windows.list intentionally hides all windows while locked. The surface
+    // record remains inspectable and must still agree with the engine.
+    let surfaces = bus.call("comp.props.get", json!({"path":"surfaces"}));
+    assert_eq!(surfaces[format!("s{}", row["id"])]["minimized"], false);
+    lock.unlock_and_destroy();
+    pump_patterns(&mut [&mut app, &mut locker]);
+    assert_eq!(
+        bus.window_for("minimize-app", &mut [&mut app, &mut locker])["minimized"],
+        false
+    );
+    let (w, _, pixels) = ppm(&bus, &process, "minimize-unlocked-window", None);
+    assert_eq!(&pixels[(w * 400 + 400) * 3..][..3], &[0x30, 0x40, 0xd0]);
+    app.minimize();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bus.window_for("minimize-app", &mut [&mut app, &mut locker])["minimized"] != true {
+        assert!(Instant::now() < deadline, "unlocked positive control");
+    }
+}
+
+#[test]
 fn foreign_fullscreen_activation_is_refused_under_session_lock() {
     if !process::record_available() {
         return;
@@ -413,6 +562,19 @@ fn fullscreen_keyboard_grabbing_popup_keeps_panel_covered() {
     assert!(!focus.is_null());
     assert_ne!(focus["id"], row["id"], "keyboard grab really focuses popup");
     panel_pixel(&bus, &process, "fullscreen-popup-grab-covered", false);
+    bus.call(
+        "comp.input.key",
+        json!({"seat":"human","key":"Escape","modifiers":["super"]}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while bus.window(&mut app)["fullscreen"] != false {
+        app.pump();
+        assert!(
+            Instant::now() < deadline,
+            "Super+Escape must resolve popup to toplevel"
+        );
+    }
+    panel_pixel(&bus, &process, "fullscreen-popup-grab-exited", true);
     popup.destroy();
     surface.destroy();
     bus.call(
@@ -420,7 +582,7 @@ fn fullscreen_keyboard_grabbing_popup_keeps_panel_covered() {
         json!({"seat":"human","button":"left","action":"release"}),
     );
     pump_patterns(&mut [&mut app, &mut furniture]);
-    panel_pixel(&bus, &process, "fullscreen-popup-ended-covered", false);
+    panel_pixel(&bus, &process, "fullscreen-popup-ended-exited", true);
     app.fullscreen(false);
     panel_pixel(&bus, &process, "fullscreen-popup-unset-control", true);
 }
@@ -493,6 +655,15 @@ fn output_gap_defers_then_main_loop_service_applies_and_list_agrees() {
 
 #[test]
 fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
+    exit_fullscreen(false);
+}
+
+#[test]
+fn keyboard_exit_clears_reveal_constraint_deferral() {
+    exit_fullscreen(true);
+}
+
+fn exit_fullscreen(edge: bool) {
     use inputd_core::{Edge, Resolver, inputd_schema::SideModifiers};
     if !inactive_fixture_available() {
         return;
@@ -501,6 +672,12 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
     let mut process = process::spawn_transitions("fullscreen-escape", &bus.url);
     let mut app = Pattern::new(connect(&mut process));
     app.wait_callback(0);
+    let _furniture = edge.then(|| {
+        let mut panel = Pattern::named(connect(&mut process), "exit-panel", false);
+        panel.wait_callback(0);
+        let layer = panel.layer("viu-panel-bottom", Layer::Top, 0xff213243);
+        (panel, layer)
+    });
     bus.ready();
     let row = bus.window(&mut app);
     let control = process.control.as_ref().unwrap();
@@ -537,6 +714,20 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
     let before = app.state.key_codes.len();
     // Inject through the real human keyboard path. That path uses inputd's
     // shared interceptor, then queues the compositor action before forwarding.
+    if edge {
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","output":"headless-0","x":400,"y":719}),
+        );
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"human","dx":0,"dy":1}),
+        );
+        assert_eq!(
+            authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"],
+            true
+        );
+    }
     bus.call(
         "comp.input.key",
         json!({"seat":"human","key":"Escape","modifiers":["super"]}),
@@ -550,6 +741,12 @@ fn inputd_super_escape_exits_focused_fullscreen_without_forwarding_key() {
         );
     }
     pump_patterns(&mut [&mut app]);
+    if edge {
+        assert_eq!(
+            authority_fixture(&process, &mut app, json!({"id":row["id"],"observe":true}))["fullscreen_edge"],
+            false
+        );
+    }
     assert!(
         !app.state.key_codes[before..].contains(&1),
         "Escape never reaches the fullscreen client"

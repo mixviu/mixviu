@@ -23,7 +23,10 @@ $PW_RUNTIME = env("PIPEWIRE_RUNTIME_DIR", "/run/user/" .. to_string(uid()))
 -- The loader-owned popup scenes the panel's buttons toggle.
 $POPUPS = {launcher: env("PANEL_LAUNCHER_SCENE", "launcher"),
   calendar: env("PANEL_CALENDAR_SCENE", "calendar"), notes: env("PANEL_NOTES_SCENE", "notes"),
-  network: env("PANEL_NETWORK_SCENE", "network"), volume: env("PANEL_VOLUME_SCENE", "volume")}
+  network: env("PANEL_NETWORK_SCENE", "network"), volume: env("PANEL_VOLUME_SCENE", "volume"),
+  settings: env("PANEL_SETTINGS_SCENE", "quoin-settings")}
+$POPUP_TEMPLATES = {launcher: "launcher", calendar: "calendar", notes: "notes",
+  network: "network", volume: "volume", settings: "settings"}
 
 -- The panel's own settings, beside its scene (SCENE_DIR, the user copy on a
 -- live desktop), canonicalised because inotify reports canonical paths.
@@ -78,7 +81,7 @@ end
 
 $state = {ready: false, windows: [], ws_count: 1, ws_current: 1, ws_names: [], tray: [], notes_count: 0,
   net: {up: false, wireless: false}, vol: {ok: false, level: 0, muted: false},
-  open: {launcher: false, calendar: false, notes: false, network: false, volume: false},
+  open: {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false},
   icons: empty_icons(), services: [], dirty: false, rebuilding: false, clock_armed: false, status_refreshing: false,
   net_watch: nil, net_started: 0, net_retry: 5, net_retrying: false,
   audio_watch: nil, audio_started: 0, audio_retry: 5, audio_retrying: false, audio_unavailable: false,
@@ -374,7 +377,7 @@ end
 -- scenes.changed. The panel only tints the matching button.
 fn apply_scenes($inventory)
   if type($inventory) != "map" or type($inventory.scenes) != "list" then return false end
-  $open = {launcher: false, calendar: false, notes: false, network: false, volume: false}
+  $open = {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false}
   for each $row in $inventory.scenes
     for each $key, $scene in $POPUPS
       if type($row) == "map" and $row.name == $scene and $row.open == true then $open[$key] = true end
@@ -628,7 +631,13 @@ fn services_changed($live)
     $state.windows_dirty = not fetch_windows()
   end
   -- notifyd arrived after the panel: bring the toast up now.
-  if contains($live, $NOTIFY) and not contains($previous, $NOTIFY) then task_start("toast_ensure", "{}") end
+  if contains($live, $NOTIFY) and not contains($previous, $NOTIFY) then
+    try
+      task_start("toast_ensure", "{}")
+    catch $message
+      eprint("panel: toast ensure not scheduled: " .. to_string($message))
+    end
+  end
   if not $state.ready then
     $ready = $r.ready($ctx)
     $state.ready = $ready.ok
@@ -673,21 +682,25 @@ fn loader_error($out)
   return $context.reply.error_code
 end
 
-fn toggle_popup($key)
-  $out = $r.call($ctx.loader, "scenes.toggle", {name: $POPUPS[$key]})
+fn toggle_popup($key, $event)
+  $args = {name: $POPUPS[$key]}
+  $output = $r.event_args($event).output
+  if $output != nil then $args.output = $output end
+  $out = $r.call($ctx.loader, "scenes.toggle", $args)
   -- A shipped popup that was never installed (a desktop set up before it
   -- shipped) is installed and enabled on its first click. A disabled one
-  -- (SCENES_DISABLED) stays off: that was the user's choice.
+  -- (SCENES_DISABLED) stays off: that was the user's choice. Output/transport
+  -- refusals must return untouched, without attempting an install.
   if not $out.ok and loader_error($out) == "SCENES_NOT_FOUND" then
-    -- The shipped template is the key; the install takes the configured name.
-    $add = $r.call($ctx.loader, "scenes.install", {template: $key, name: $POPUPS[$key], enable: true})
+    -- Template ids and installed names differ (settings -> quoin-settings).
+    $add = $r.call($ctx.loader, "scenes.install", {template: $POPUP_TEMPLATES[$key], name: $POPUPS[$key], enable: true})
     -- Two quick clicks both install; the second finds it there (COLLISION).
     if not $add.ok and loader_error($add) != "SCENES_COLLISION" then return $add end
-    $out = $r.call($ctx.loader, "scenes.toggle", {name: $POPUPS[$key]})
+    $out = $r.call($ctx.loader, "scenes.toggle", $args)
   end
   if $out.ok and type($out.value) == "map" then
     -- The loader keeps one popup open at a time.
-    $open = {launcher: false, calendar: false, notes: false, network: false, volume: false}
+    $open = {launcher: false, calendar: false, notes: false, network: false, volume: false, settings: false}
     $open[$key] = $out.value.open == true
     $state.open = $open
     schedule()
@@ -696,20 +709,23 @@ fn toggle_popup($key)
 end
 
 on launcher async
-  $r.respond(toggle_popup("launcher"))
+  $r.respond(toggle_popup("launcher", $event))
 end
 on calendar async
-  $r.respond(toggle_popup("calendar"))
+  $r.respond(toggle_popup("calendar", $event))
 end
 on notes async
-  $r.respond(toggle_popup("notes"))
+  $r.respond(toggle_popup("notes", $event))
 end
 on network async
-  $r.respond(toggle_popup("network"))
+  $r.respond(toggle_popup("network", $event))
 end
 -- The volume popup owns every audio control, mute included.
 on volume async
-  $r.respond(toggle_popup("volume"))
+  $r.respond(toggle_popup("volume", $event))
+end
+on settings async
+  $r.respond(toggle_popup("settings", $event))
 end
 
 -- The toast (notifyd's notifications, top right) is a shipped system scene
@@ -796,7 +812,16 @@ end
 on ws async
   $index = $t.workspace_index($r.event_args($event).item)
   if $index == nil then $r.respond($r.failure("invalid_args", "item.index must be a workspace number")); return end
-  $out = $r.call($COMP, "comp.workspace.switch", {index: $index})
+  $outputs = $r.call($COMP, "comp.props.get", {path: "outputs"})
+  if not $outputs.ok then $r.respond($r.failure("comp_unavailable", "output registry unavailable")); return end
+  $output = nil
+  if $outputs.ok and type($outputs.value) == "map" then
+    for each $key in keys($outputs.value)
+      if $outputs.value[$key].default == true then $output = $key end
+    end
+  end
+  if $output == nil then $r.respond($r.failure("OUTPUT_NOT_READY", "default output unavailable")); return end
+  $out = $r.call($COMP, "comp.workspace.switch", {index: $index, output: $output})
   $state.windows_dirty = true
   schedule()
   $r.respond($out)
@@ -821,20 +846,31 @@ end
 on task_here async
   $item = $r.event_args($event).item
   if not fetch_windows() then $r.respond($r.failure("comp_unavailable", "window list unavailable")); return end
-  -- The window's output's work area; a window wholly off screen has no
-  -- output (the case this exists for), so then the default output's.
+  -- Prefer the clicked surface, then the window, then the default output.
   $usable = nil
-  $output = nil
+  $output = $r.event_args($event).output
   $outputs = $r.call($COMP, "comp.props.get", {path: "outputs"})
   if $outputs.ok and type($outputs.value) == "map" then
+    if $output != nil and type($outputs.value[$output]) != "map" then
+      $r.respond($r.failure("OUTPUT_NOT_READY", "event output unavailable"))
+      return
+    end
     for each $w in $state.windows
-      if type($item) == "map" and $w.id == $item.window and type($w.output) == "string" then $output = $w.output end
+      if $output == nil and type($item) == "map" and $w.id == $item.window and type($w.output) == "string" then $output = $w.output end
     end
     if $output != nil and type($outputs.value[$output]) != "map" then $output = nil end
     for each $key in keys($outputs.value)
       if $output == nil and type($outputs.value[$key]) == "map" and $outputs.value[$key].default == true then $output = $key end
     end
-    if $output != nil and type($outputs.value[$output]) == "map" then $usable = $outputs.value[$output].usable end
+    if $output != nil and type($outputs.value[$output]) == "map" then
+      $row = $outputs.value[$output]
+      $usable = $row.usable
+      -- Snapshot work areas are global; comp.window.place is output-local.
+      if type($usable) == "map" then
+        $usable.x = $usable.x - $row.x
+        $usable.y = $usable.y - $row.y
+      end
+    end
   end
   $plan = $t.bring_here_at($state.windows, $item, $state.ws_current, $usable, $output)
   if not $plan.ok then
@@ -1107,11 +1143,11 @@ catch $message
   eprint("panel: settings watch unavailable (" .. to_string($message) .. "); edits apply on the next start")
 end
 $ready = $r.ready($ctx)
-if not $ready.ok then raise("SCENE_READY", json_encode($ready.value)) end
-$state.ready = true
+-- A failed startup handshake waits for the next registration/connection event.
+$state.ready = $ready.ok
 -- Start the first task at top level, after all globals exist. Mix's lazy
 -- shared-scope promotion cannot run inside start_status/resync's frames.
 task_start("toast_ensure", "{}")
 start_status()
-resync()
+if $state.ready then resync() end
 start_clock()

@@ -46,6 +46,10 @@ use wayland_protocols::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
             wp_fractional_scale_v1::{self, WpFractionalScaleV1},
         },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::{self, ZwpConfinedPointerV1},
+            zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+        },
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     xdg::decoration::zv1::client::{
@@ -74,6 +78,7 @@ pub struct State {
     fractional_received: bool,
     globals: Vec<(u32, String, u32)>,
     configured: bool,
+    configured_surface: Option<XdgSurface>,
     pointers: Vec<WlPointer>,
     pub size: (i32, i32),
     pub callbacks: u64,
@@ -84,11 +89,14 @@ pub struct State {
     pub keys: u64,
     pub key_codes: Vec<u32>,
     pub keyboard_enters: u64,
+    pub keyboard_focus: Option<WlSurface>,
+    pub popup_done: u64,
     last_press: Option<(u32, WlSeat)>,
     last_enter: Option<(u32, WlPointer)>,
     pub pointer_focus: Option<WlSurface>,
     popup_configured: bool,
     pub locked: bool,
+    pub confined: bool,
     pub presented: u64,
     pub discarded: u64,
     pub clock: Option<u32>,
@@ -139,6 +147,38 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    pub fn minimize(&mut self) {
+        self._top.set_minimized();
+        self.queue.roundtrip(&mut self.state).unwrap();
+    }
+
+    pub fn confine(&mut self) -> ZwpConfinedPointerV1 {
+        let name = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, name, _)| name == "zwp_pointer_constraints_v1")
+            .unwrap()
+            .0;
+        let qh = self.queue.handle();
+        let manager: ZwpPointerConstraintsV1 = self.registry.bind(name, 1, &qh, ());
+        let region = self.compositor.create_region(&qh, ());
+        region.add(0, 0, 1280, 680);
+        let (_, pointer) = self.state.last_enter.clone().expect("pointer entered app");
+        let confined = manager.confine_pointer(
+            &self.surface,
+            &pointer,
+            Some(&region),
+            Lifetime::Persistent,
+            &qh,
+            (),
+        );
+        self.surface.commit();
+        self.queue.roundtrip(&mut self.state).unwrap();
+        region.destroy();
+        manager.destroy();
+        confined
+    }
     /// Observe a child separately: its events must not resize the toplevel.
     pub fn observe_child_scale(&mut self, surface: &WlSurface, label: &str) -> WpFractionalScaleV1 {
         let name = self
@@ -629,6 +669,7 @@ impl Pattern {
         self.surface.commit();
         self.queue.roundtrip(&mut self.state).unwrap();
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
         while !self.state.configured {
             self.queue.roundtrip(&mut self.state).unwrap();
@@ -638,19 +679,39 @@ impl Pattern {
     }
 
     pub fn retake_role(&mut self, name: &str) {
+        self.retake_role_inner(name, true);
+    }
+
+    pub fn retake_role_batched(&mut self, name: &str) {
+        self.retake_role_inner(name, false);
+    }
+
+    fn retake_role_inner(&mut self, name: &str, sync_destroy: bool) {
         self.surface.attach(None, 0, 0);
         self.surface.commit();
         self._top.destroy();
         self.xdg.destroy();
-        self.queue.roundtrip(&mut self.state).unwrap();
+        if sync_destroy {
+            self.queue.roundtrip(&mut self.state).unwrap();
+        }
         let qh = self.queue.handle();
         self.xdg = self.shell.get_xdg_surface(&self.surface, &qh, ());
         self._top = self.xdg.get_toplevel(&qh, ());
         self._top.set_app_id(name.into());
         self.state.configured = false;
+        self.state.configured_surface = None;
         self.surface.commit();
-        while !self.state.configured {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut roundtrips = 0;
+        // A configure already in flight for the retired role may still arrive.
+        // Only the successor's configure authorises its first buffer.
+        while self.state.configured_surface.as_ref() != Some(&self.xdg) {
             self.queue.roundtrip(&mut self.state).unwrap();
+            roundtrips += 1;
+            assert!(
+                Instant::now() < deadline,
+                "retake_role received {roundtrips} roundtrip replies without a configure"
+            );
         }
         self.commit(true);
         self.queue.roundtrip(&mut self.state).unwrap();
@@ -852,6 +913,7 @@ impl Dispatch<XdgSurface, ()> for State {
             state.log_scale(ScaleEvent::Ack(serial));
             mapping_trace!("PATTERN ack_configure serial={serial}");
             state.configured = true;
+            state.configured_surface = Some(surface.clone());
         }
     }
 }
@@ -973,6 +1035,25 @@ impl Dispatch<WpPresentationFeedback, (u64, i32, i32, u32)> for State {
     }
 }
 delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore wayland_client::protocol::wl_region::WlRegion);
+delegate_noop!(State: ignore ZwpPointerConstraintsV1);
+impl Dispatch<ZwpConfinedPointerV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpConfinedPointerV1,
+        event: zwp_confined_pointer_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_confined_pointer_v1::Event;
+        match event {
+            Event::Confined => state.confined = true,
+            Event::Unconfined => state.confined = false,
+            _ => {}
+        }
+    }
+}
 delegate_noop!(State: ignore wayland_client::protocol::wl_subcompositor::WlSubcompositor);
 delegate_noop!(State: ignore wayland_client::protocol::wl_subsurface::WlSubsurface);
 delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
@@ -1148,7 +1229,11 @@ impl Dispatch<WlKeyboard, ()> for State {
                 state.keys += 1;
                 state.key_codes.push(key);
             }
-            wl_keyboard::Event::Enter { .. } => state.keyboard_enters += 1,
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state.keyboard_enters += 1;
+                state.keyboard_focus = Some(surface);
+            }
+            wl_keyboard::Event::Leave { .. } => state.keyboard_focus = None,
             _ => {}
         }
     }
@@ -1162,8 +1247,10 @@ impl Dispatch<XdgPopup, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, xdg_popup::Event::Configure { .. }) {
-            state.popup_configured = true;
+        match event {
+            xdg_popup::Event::Configure { .. } => state.popup_configured = true,
+            xdg_popup::Event::PopupDone => state.popup_done += 1,
+            _ => {}
         }
     }
 }

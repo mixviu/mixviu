@@ -44,6 +44,54 @@ pub(crate) fn set_title(ctx: &egui::Context, title: &str) {
 #[cfg(test)]
 mod title_tests {
     #[test]
+    fn frame_report_uses_the_window_resolution_for_each_session() {
+        use design::{ActionsPlace, RequestedDecorations, decorations::*};
+        for (wayland, desktop, protocol, actions) in [
+            (true, "MixOS", Some(true), ActionsPlace::Row),
+            (true, "KDE", Some(true), ActionsPlace::Row),
+            (true, "KDE", Some(false), ActionsPlace::Row),
+            (false, "KDE", None, ActionsPlace::Row),
+            (true, "KDE", Some(true), ActionsPlace::Titlebar),
+        ] {
+            let resolver = std::sync::Arc::new(Resolver::new(
+                move || SessionFacts {
+                    wayland,
+                    desktops: desktop.into(),
+                    decoration_global: protocol,
+                },
+                || None,
+                |_| {},
+            ));
+            with_resolver(resolver.clone(), || {
+                let expected =
+                    resolver.resolve_with_actions(None, RequestedDecorations::Auto, actions);
+                let ctx = egui::Context::default();
+                let mut frame = super::WindowFrame::default();
+                ctx.run_ui(Default::default(), |ui| {
+                    frame.show_scene_frame(
+                        ui,
+                        "Prefs",
+                        &serde_json::json!({
+                            "window.decorations":"auto", "window.actions_place":actions.name()
+                        }),
+                    );
+                })
+                .drop_without_applying_deltas();
+                let report = frame.changed_outcome().unwrap();
+                assert_eq!(report["decorations"], expected.mode.name());
+                assert_eq!(report["decorations_reason"], expected.reason);
+                assert_eq!(report["backend"], if wayland { "wayland" } else { "x11" });
+                assert_eq!(report["desktop"], desktop);
+                assert_eq!(report["decoration_protocol"], serde_json::json!(protocol));
+                assert_eq!(report["actions_place"], actions.name());
+                assert!(frame.changed_outcome().is_none());
+                frame.rearm_outcome();
+                assert_eq!(frame.changed_outcome(), Some(report));
+                assert!(frame.changed_outcome().is_none());
+            });
+        }
+    }
+    #[test]
     fn root_close_keeps_native_readback_and_named_viewports_keep_drive_ownership() {
         let ctx = egui::Context::default();
         let output = ctx.run_ui(Default::default(), |ui| {
@@ -114,7 +162,7 @@ pub fn is_client(settings: &Value) -> bool {
         settings["window.decorations"]
             .as_str()
             .and_then(design::RequestedDecorations::from_name),
-        design::RequestedDecorations::Auto,
+        design::RequestedDecorations::default(),
         design::ActionsPlace::resolve(settings["window.actions_place"].as_str().unwrap_or("row")),
     )
     .mode
@@ -125,11 +173,12 @@ pub fn client_of(ctx: &egui::Context) -> bool {
         .unwrap_or(true)
 }
 pub fn request_menu(ctx: &egui::Context, position: Option<egui::Pos2>) {
-    if client_of(ctx) && design::decorations::is_wayland() {
-        if let Some(position) = position {
-            let vp = ctx.viewport_id();
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
-        }
+    if client_of(ctx)
+        && design::decorations::is_wayland()
+        && let Some(position) = position
+    {
+        let vp = ctx.viewport_id();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("eframe.window-menu", vp)), position));
     }
 }
 
@@ -237,6 +286,8 @@ impl Metrics {
 
 #[derive(Default)]
 pub struct WindowFrame {
+    outcome: Value,
+    reported: Value,
     caption_alignment: design::title_band::Alignment,
     server: Option<bool>,
     client: bool,
@@ -246,6 +297,18 @@ pub struct WindowFrame {
     pub close_requested: bool,
 }
 impl WindowFrame {
+    /// Return each actual frame outcome once, without resolving it again.
+    pub fn changed_outcome(&mut self) -> Option<Value> {
+        if self.outcome == self.reported {
+            return None;
+        }
+        self.reported = self.outcome.clone();
+        Some(self.outcome.clone())
+    }
+    /// A refused runtime delivery must be retried even when the frame is stable.
+    pub fn rearm_outcome(&mut self) {
+        self.reported = Value::Null;
+    }
     /// A scene-authored header reserves and draws its own caption group. Keep
     /// the full band available so its title centres on the window, and avoid
     /// inheriting the parent Ui's inter-widget gap before application content.
@@ -308,10 +371,18 @@ impl WindowFrame {
         );
         let resolved = design::decorations::resolve_with_actions(
             requested,
-            design::RequestedDecorations::Auto,
+            design::RequestedDecorations::default(),
             actions,
         );
         self.client = resolved.mode == design::Decorations::Client;
+        let facts = design::decorations::session_facts();
+        self.outcome = json!({
+            "decorations": resolved.mode.name(), "decorations_reason": resolved.reason,
+            "backend": facts.as_ref().map(|f| if f.wayland {"wayland"} else {"x11"}),
+            "desktop": facts.as_ref().map(|f| &f.desktops),
+            "decoration_protocol": facts.as_ref().and_then(|f| f.decoration_global),
+            "actions_place": actions.name()
+        });
         let server = !self.client;
         if self.server != Some(server) {
             ui.ctx().send_viewport_cmd(Command::Decorations(server));
@@ -447,11 +518,11 @@ impl WindowFrame {
     /// for the shared layout solver while keeping native controls on top.
     pub fn finish_captions(&mut self, ui: &mut Ui, reserved: Option<Rect>) {
         if let Some(mut area) = self.geometry.get("window.captions").copied() {
-            if self.caption_alignment == design::title_band::Alignment::Center {
-                if let Some(rect) = reserved {
-                    area.min.x = rect.min.x;
-                    area.max.x = rect.max.x;
-                }
+            if self.caption_alignment == design::title_band::Alignment::Center
+                && let Some(rect) = reserved
+            {
+                area.min.x = rect.min.x;
+                area.max.x = rect.max.x;
             }
             self.geometry.insert("window.captions".into(), area);
             let (close, geometry) = caption_controls(
@@ -610,7 +681,10 @@ pub fn caption_controls(
             rect.center(),
             vec2(metrics.caption_glyph, metrics.caption_glyph),
         );
-        let line = egui::Stroke::new(chrome.style.hairline_width as f32, glyph);
+        let line = egui::Stroke::new(
+            toolkit::icons::caption_stroke(ui.ctx(), chrome.style.hairline_width as f32),
+            glyph,
+        );
         match name {
             "minimize" => {
                 painter.line_segment([b.left_center(), b.right_center()], line);
@@ -677,4 +751,82 @@ pub fn apply_control(ctx: &egui::Context, action: &str) -> Result<bool, String> 
         _ => return Err("unknown native window control".into()),
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod caption_stroke_tests {
+    #[test]
+    fn settings_repaint_caption_pixels_in_every_style() {
+        use egui_kittest::Harness;
+        for style in std::iter::once(None)
+            .chain(design::Style::ALL.iter().map(|s| Some(s.name().to_owned())))
+        {
+            for maximized in [false, true] {
+                let appearance = settings::model::Appearance {
+                    scheme: "breeze".into(),
+                    style: style.clone(),
+                    ..Default::default()
+                };
+                let initial = toolkit::session_look::theme(&appearance).unwrap();
+                let mut h = Harness::builder()
+                    .with_context_setup(move |ctx| toolkit::install(ctx, &initial))
+                    .with_size(egui::vec2(180.0, 40.0))
+                    .with_pixels_per_point(2.5)
+                    .wgpu()
+                    .build_ui_state(
+                        move |ui, appearance| {
+                            let theme = toolkit::session_look::theme(appearance).unwrap();
+                            if toolkit::icons::stroke_of(ui.ctx())
+                                != toolkit::icons::stroke_width(&theme)
+                            {
+                                toolkit::install(ui.ctx(), &theme);
+                            }
+                            let chrome = toolkit::chrome::Chrome::of(ui.ctx());
+                            if appearance.icon_stroke.is_none() {
+                                assert_eq!(
+                                    toolkit::icons::caption_stroke(
+                                        ui.ctx(),
+                                        chrome.style.hairline_width as f32
+                                    ),
+                                    chrome.style.hairline_width as f32
+                                );
+                            }
+                            super::caption_controls(
+                                ui,
+                                egui::Rect::from_min_size(
+                                    egui::Pos2::ZERO,
+                                    egui::vec2(180.0, 40.0),
+                                ),
+                                false,
+                                "test",
+                            );
+                        },
+                        appearance,
+                    );
+                h.input_mut()
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .maximized = Some(maximized);
+                h.run();
+                let baseline = h.render().unwrap();
+                h.state_mut().icon_stroke = Some(1.5);
+                h.run();
+                assert_eq!(baseline, h.render().unwrap(), "{style:?}");
+                h.state_mut().icon_stroke = Some(2.5);
+                h.run();
+                let heavy = h.render().unwrap();
+                for i in 0..3 {
+                    assert_ne!(
+                        image::imageops::crop_imm(&baseline, i * 150, 0, 150, 100).to_image(),
+                        image::imageops::crop_imm(&heavy, i * 150, 0, 150, 100).to_image(),
+                        "{style:?} caption {i}"
+                    );
+                }
+                h.state_mut().icon_stroke = None;
+                h.run();
+                assert_eq!(baseline, h.render().unwrap());
+            }
+        }
+    }
 }

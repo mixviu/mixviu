@@ -1,0 +1,14 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$context=require("ci/lint_context.mix")
+for $argv in [["cargo","build","--locked","-p","mixd"], ["cargo","build","--locked","-p","mix","--bin","mix"]]
+  $r=run_argv($argv,{timeout:3600,max_output:16000000})
+  print({argv:$argv,result:$r})
+  if not $r.ok then exit($r.exit_code ?? 124) end
+end
+$mix=realpath("target/debug/mix")
+$lint=$context.report($mix,["tools/settings_stack_check.mix"])
+print($lint)
+if length($lint.diagnostics) > 0 then exit(1) end
+$r=run_argv(concat([$mix,"tools/settings_defaults_check.mix"],args()),{timeout:14400,max_output:16000000})
+print($r)
+exit($r.exit_code ?? 124)

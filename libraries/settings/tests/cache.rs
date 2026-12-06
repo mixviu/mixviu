@@ -30,6 +30,7 @@ fn snapshot(revision: u64, scale: f64) -> Snapshot {
     }
     Snapshot {
         schema: SCHEMA,
+        interpretation_revision: design::INTERPRETATION_REVISION,
         binding: binding(),
         incarnation: "authority".into(),
         revision: Revision(revision),

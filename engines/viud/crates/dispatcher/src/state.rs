@@ -1848,9 +1848,9 @@ mod handler_impls {
             if self.seat.constraints_suspended {
                 return;
             }
-            // A constraint created while a hot corner is engaged stays pending
-            // until the cursor leaves every corner (comp::corners re-activates it).
-            if self.seat.corner_engaged {
+            // A constraint created at a hot corner or fullscreen panel edge
+            // stays pending until departure (comp::corners re-activates it).
+            if self.seat.corner_engaged || self.seat.fullscreen_edge {
                 self.seat.constraint_deferred = true;
                 return;
             }
@@ -2824,20 +2824,20 @@ mod handler_impls {
         ) {
             if namespace == "viu-osd" {
                 use smithay::reexports::wayland_server::Resource;
-                let trusted = surface.wl_surface().client().is_some_and(|client| {
-                    protocols::layershell::osd::authorized(&client, &self.output.display_handle)
-                });
-                if !trusted {
+                let Some(client) = surface.wl_surface().client() else {
+                    surface.send_close();
+                    return;
+                };
+                if !protocols::layershell::osd::authorized(&client, &self.output.display_handle) {
                     surface.send_close();
                     return;
                 }
+                let Some(mark) = protocols::layershell::osd::Mark::for_client(&client) else {
+                    surface.send_close();
+                    return;
+                };
                 smithay::wayland::compositor::with_states(surface.wl_surface(), |state| {
-                    state.data_map.insert_if_missing(|| {
-                        protocols::layershell::osd::Mark::for_client(
-                            &surface.wl_surface().client().unwrap(),
-                        )
-                        .unwrap()
-                    });
+                    state.data_map.insert_if_missing(|| mark);
                 });
             }
             self.push_surface_event(

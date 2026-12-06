@@ -645,6 +645,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tiling_wakeup = policy_host::tiling::Wakeup::default();
     let tiling_handle = event_loop.handle();
     event_loop.run(None, &mut state, move |state| {
+        #[cfg(all(feature = "backend-headless", feature = "test-support"))]
+        headless::wire::fixture_remove_second_output(state);
         // Apply the world effects this iteration's protocol handlers recorded
         // (map/commit/destroy/fullscreen/layer/dmabuf) — see SMITHAY_DECOUPLING.md.
         //

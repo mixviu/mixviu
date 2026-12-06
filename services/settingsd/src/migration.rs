@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Format 4 to 5 (design §4.2): the store's half of the migration whose
+//! Format 4 to the current format: the store's half of the migration whose
 //! table is [`settings::migrate`]. On open, after the seal verifies, the
 //! format-4 primary is kept byte for byte as [`KEPT`], `migration.mx`
 //! records what the table did, and the backup then the primary are
-//! rewritten as format 5. Every step is idempotent on its output, so an
+//! rewritten at the current format. Every step is idempotent on its output, so an
 //! interrupted migration finishes on the next open. Also the
 //! `settingsd migrate` command: the dry run and the one-time backdrop
 //! import.
@@ -23,7 +23,7 @@ pub const KEPT: &str = "desktop.format4.conf.mix";
 /// What the last migration did.
 pub const RECORD: &str = "migration.mx";
 /// The receipt the migration leaves in the record.
-pub const RECEIPT: &str = "migrate-v2";
+pub const RECEIPT: &str = "format-4-6";
 /// The operation id of the backdrop import, followed by its digest.
 const IMPORT: &str = "import-backdrop";
 
@@ -36,9 +36,8 @@ pub struct MigrationRecord {
     pub to_format: u32,
     /// The digest of the kept record's bytes, which the receipt carries.
     pub source_digest: String,
-    /// The format-4 record's seal and the format-5 record's.
+    /// The format-4 record's seal before migration.
     pub old_content_digest: String,
-    pub new_content_digest: String,
     pub revision: Revision,
     /// [`settings::migrate::MigrationReport`]: what was dropped or changed,
     /// each entry with its stable code.
@@ -57,6 +56,7 @@ pub struct Planned {
 /// incarnation and receipts are kept; revision and design revision advance
 /// by one and a [`RECEIPT`] receipt records the step.
 pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
+    store::legacy_fence(record.format)?;
     let from_format = record.format;
     let (record, _) = record.upgrade()?;
     record.effective()?;
@@ -75,26 +75,21 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     };
     let revision = next(record.revision)?;
     let source_digest = settings::source_digest(text);
-    let receipt = Receipt {
-        operation_id: RECEIPT.into(),
+    let mut receipt = Receipt {
+        operation_id: store::receipt_id(RECEIPT, &record.receipts),
         request_digest: source_digest.clone(),
         incarnation: record.incarnation.clone(),
         revision,
         outcome: Outcome::Changed,
     };
-    // A profile migrated before (and downgraded since) carries the old one.
-    let mut receipts: Vec<Receipt> = record
-        .receipts
-        .into_iter()
-        .filter(|r| r.operation_id != RECEIPT)
-        .collect();
+    let mut receipts = record.receipts;
     receipts.push(receipt.clone());
-    if receipts.len() > MAX_RECEIPTS {
-        receipts.remove(0);
-    }
     let mut accepted = Accepted {
         schema: SCHEMA,
         format: FORMAT,
+        registry_version: registry::REGISTRY_VERSION,
+        interpretation_revision: crate::design_transition::revision(),
+        effective_map: Default::default(),
         binding: record.binding,
         incarnation: record.incarnation,
         revision,
@@ -107,18 +102,22 @@ pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     };
     let (effective, _) = accepted.resolve()?;
     accepted.effective_digest = settings::digest(&effective)?;
-    accepted.seal()?;
-    accepted.check(&accepted.binding)?;
+    accepted.effective_map = effective;
     let record = MigrationRecord {
         schema: 1,
         from_format,
         to_format: FORMAT,
         source_digest,
         old_content_digest: record.content_digest,
-        new_content_digest: accepted.content_digest.clone(),
         revision,
         report: serde_json::to_value(&migrated.report)?,
     };
+    receipt.request_digest = crate::registry_migration::report_digest(&record)?;
+    accepted.receipts.last_mut().unwrap().request_digest = receipt.request_digest.clone();
+    store::trim_receipts(&mut accepted.receipts);
+    accepted.seal()?;
+    crate::registry_migration::preflight(&accepted)?;
+    encode(&record)?;
     Ok(Planned {
         accepted,
         record,
@@ -138,7 +137,7 @@ pub(crate) fn on_open(
 ) -> anyhow::Result<Accepted> {
     let planned = plan(record, text)?;
     store.keep(KEPT, text.as_bytes())?;
-    store.keep(RECORD, &encode(&planned.record)?)?;
+    keep_report(store, &encode(&planned.record)?)?;
     store.migrate_backup(binding)?;
     store.replace(PRIMARY, &encode(&planned.accepted)?)?;
     eprintln!(
@@ -146,6 +145,23 @@ pub(crate) fn on_open(
         planned.record.from_format, planned.accepted.revision.0
     );
     Ok(planned.accepted)
+}
+
+/// Old schema-1 reports included a final seal. Keep them as opaque history.
+fn keep_report(store: &Store, bytes: &[u8]) -> anyhow::Result<()> {
+    let name = if store.exists(RECORD)? && store.read(RECORD)? != bytes {
+        format!(
+            "migration.report-{}.mx",
+            source_digest(std::str::from_utf8(bytes)?)
+        )
+    } else {
+        RECORD.into()
+    };
+    anyhow::ensure!(
+        !store.exists(&name)? || store.read(&name)? == bytes,
+        "kept migration evidence differs: {name}"
+    );
+    store.keep(&name, bytes)
 }
 
 /// `settingsd migrate --dry-run`: the migration's table result and receipt,
@@ -162,8 +178,11 @@ pub fn dry_run(root: &Path, binding: &Binding, backdrop: Option<&Path>) -> anyho
     stored.check(binding)?;
     let mut result = match stored {
         Stored::Current(accepted) => {
-            accepted.effective()?;
-            json!({"status":"current","format":FORMAT,"revision":accepted.revision,"values":accepted.values})
+            let from_format = accepted.format;
+            let (accepted, report) = crate::registry_migration::plan(accepted, &text)?;
+            json!({"status":if report.is_null() {"current"} else {"would_migrate"},
+                "from_format":from_format,"format":FORMAT,"revision":accepted.revision,
+                "values":accepted.values,"report":report})
         }
         Stored::Format4(record) => {
             let from_format = record.format;

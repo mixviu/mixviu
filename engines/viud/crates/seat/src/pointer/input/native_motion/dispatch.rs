@@ -172,4 +172,6 @@ pub fn dispatch(
             new_focus.as_ref(),
         );
     }
+    // Arm edge dwell from this motion, even if no client commits another frame.
+    world::comp::fullscreen::reveal::service(_loop);
 }

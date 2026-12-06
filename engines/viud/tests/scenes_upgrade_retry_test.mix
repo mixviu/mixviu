@@ -1,8 +1,9 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Reuse the owned-Bus harness, with a separate short scenario. Generated
 -- scripts use the shipped scheduler/handlers; only RPC and wait hooks differ.
 if $0 == nil then
-  $native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+  $native = $test_bins.binary("mix")
   $check = run_argv(concat([$native, script_path()], args()), {timeout:20})
   print($check.stdout)
   if not $check.ok then raise("SCENES_RETRY_TEST", $check.stderr) end
@@ -10,11 +11,14 @@ if $0 == nil then
 end
 $entry = script_path()
 $here = dirname($entry)
-$native = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$native = $test_bins.binary("mix")
 $source = read_file($here .. "/scenes_boot_upgrade_test.mix")
 $prefix = slice($source, 0, index_of($source, "\ntry\n  if env("))
 $prefix = replace($prefix, '$here = dirname(script_path())', '$here = ' .. json_encode($here))
 $prefix = replace($prefix, 'require("../../../tests/lib/private_bus.mix")', 'require(' .. json_encode(realpath($here .. "/../../../tests/lib/private_bus.mix")) .. ')')
+-- The generated driver runs from a temporary directory, so every relative
+-- require copied from scenes_boot_upgrade_test.mix must become absolute.
+$prefix = replace($prefix, 'require("../../../tests/lib/binaries.mix")', 'require(' .. json_encode(realpath($here .. "/../../../tests/lib/binaries.mix")) .. ')')
 $setup = slice($source, index_of($source, '  write_file($tmp .. "/client.mix"'), index_of($source, '  $bad_config ='))
 $body = '
 try
@@ -226,9 +230,14 @@ end
 $generated = trim(run_argv_must(["mktemp", "/tmp/scenes-retry-driver.XXXXXXXX.mix"]))
 try
   write_file($generated, $prefix .. replace($body, "@SETUP@", $setup))
-  $r = run_argv(concat([$native, $generated], args()), {timeout:20})
+  -- binaries.mix finds the checkout from the calling script's path, which for
+  -- this /tmp driver is outside the tree: resolve here and pass them down.
+  $r = run_argv(concat([$native, $generated], args()), {timeout:20, env:{MIX_TEST_MIX_EXE:$native, MIX_TEST_NODED_EXE:$test_bins.binary("noded")}})
   print($r.stdout)
   if not $r.ok then raise("SCENES_RETRY_TEST", $r.stderr) end
 finally
   remove($generated)
 end
+
+$panel_reload = run_argv([$native, $here .. "/panel_retry_reload_test.mix"], {timeout:30,stdout:"inherit",stderr:"inherit"})
+if $panel_reload.exit_code != 0 then raise("SCENES_RETRY_TEST", "panel retry reload test failed") end

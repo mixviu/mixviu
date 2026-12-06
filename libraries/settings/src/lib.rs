@@ -42,3 +42,17 @@ pub fn digest<T: serde::Serialize>(value: &T) -> Result<String, serde_json::Erro
 pub fn source_digest(source: &str) -> String {
     blake3::hash(source.as_bytes()).to_hex().to_string()
 }
+
+pub mod design_transition;
+
+/// The client's compiler identity. Production always uses the design constant.
+pub fn interpretation_revision() -> u32 {
+    #[cfg(test)]
+    if let Some(revision) = revision_tests::CLIENT_REVISION.with(|v| v.get()) {
+        return revision;
+    }
+    design::INTERPRETATION_REVISION
+}
+
+#[cfg(test)]
+mod revision_tests;

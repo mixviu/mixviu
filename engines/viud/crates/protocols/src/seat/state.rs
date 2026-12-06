@@ -50,6 +50,9 @@ pub struct Seat<Handler: SeatHandler> {
     /// Corner supremacy: a hot corner is engaged now, written
     /// by `comp::corners` on every pointer sample.
     pub corner_engaged: bool,
+    /// Attempted pointer motion is on a fullscreen panel edge.
+    /// Refreshed only by relative motion; absolute input and fullscreen exit clear it.
+    pub fullscreen_edge: bool,
     /// A pointer constraint was broken, or declined at creation,
     /// because a corner was engaged; `comp::corners` re-activates the focused
     /// surface's constraint once the cursor leaves every corner.

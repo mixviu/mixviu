@@ -370,6 +370,54 @@ async fn doorway_filter_trusts_session_and_missing_target_is_opt_in() -> Result<
     Ok(())
 }
 
+#[tokio::test]
+async fn legacy_vacation_uses_null_sender_and_fixed_guarded_day_handle() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (built, tls) = fixture(&tmp, None).await?;
+    account(&built, "alice@example.com").await?;
+    let bob = account(&built, "bob@example.com").await?;
+    let db = &built.app_state.db;
+    db.conn.lock().unwrap().execute(
+        "UPDATE accounts SET allowed_recipients='[\"alice@example.com\"]' WHERE id=?1",
+        [bob],
+    )?;
+    let mut vacation = maild::db::vacation::VacationResponse {
+        is_enabled: true,
+        text_body: Some("Away".into()),
+        ..Default::default()
+    };
+    maild::db::vacation::upsert(&db.conn, bob, &vacation).await?;
+    let mut io = authenticated(&built, &tls, "alice@example.com").await?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    vacation.text_body = Some("Changed content".into());
+    maild::db::vacation::upsert(&db.conn, bob, &vacation).await?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    let queued = maild::smtp::queue::list(&db.conn, 10).await?;
+    assert_eq!(
+        queued.len(),
+        1,
+        "content changes must not reset the legacy handle"
+    );
+    assert_eq!(queued[0].from_addr, "", "legacy vacation uses MAIL FROM:<>");
+    let bytes = built
+        .app_state
+        .mailstore
+        .mds()
+        .get_blob(&queued[0].blob_hash.unwrap())?;
+    assert!(String::from_utf8_lossy(&bytes).contains("From: <bob@example.com>"));
+    db.conn.lock().unwrap().execute(
+        "UPDATE sieve_replies SET sent_at=unixepoch()-86401 WHERE account_id=?1",
+        [bob],
+    )?;
+    guard_message(&mut io, &["bob@example.com"], "250").await?;
+    assert_eq!(
+        maild::smtp::queue::list(&db.conn, 10).await?.len(),
+        2,
+        "guarded legacy vacation becomes due after one day"
+    );
+    Ok(())
+}
+
 fn opts(version: Version) -> SetOpts {
     SetOpts {
         expected_version: Some(version),
@@ -532,6 +580,69 @@ async fn capture_smtp(listener: TcpListener, count: usize) -> Result<Vec<(String
         messages.push((envelope, message));
     }
     Ok(messages)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_value_bcc_is_stripped_before_smtp_delivery() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let peer = tokio::spawn(capture_smtp(listener, 1));
+    let tmp = tempfile::tempdir()?;
+    let (built, _) = fixture(&tmp, Some(address)).await?;
+    let alice = account(&built, "alice@example.com").await?;
+    let ms = &built.app_state.mailstore;
+    let drafts = ms.mailbox_by_role(alice, MailboxRole::Drafts)?.unwrap();
+    let created = maild::jmap::email::set(&built.app_state.db, ms, alice,
+        json!({"create":{"draft":{
+            "mailboxIds":{drafts.0.to_string():true},"keywords":{"$draft":true},
+            "from":[{"email":"alice@example.com"}],"bcc":[{"name":"Hidden","email":"hidden@remote.example.net"}],
+            "subject":"private recipient","textBody":[{"partId":"p","type":"text/plain"}],
+            "bodyValues":{"p":{"value":"private recipient body"}}
+        }}}), &built.app_state.classifier).await?;
+    let id = created["created"]["draft"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("{created}"))?;
+    let draft = ms.get_email(alice, mds::ItemId(id.parse()?))?;
+    let original = ms.read_blob(draft.blob_hash)?;
+    assert!(
+        mail_parser::MessageParser::default()
+            .parse(&original)
+            .unwrap()
+            .bcc()
+            .is_some()
+    );
+    let submitted = maild::jmap::submission::set(
+        &built.app_state.db,
+        ms,
+        &built.app_state.aliases_runtime,
+        alice,
+        json!({"create":{"s":{"emailId":id}}}),
+    )
+    .await?;
+    assert!(submitted["created"]["s"]["id"].is_string(), "{submitted}");
+    let messages = wait_peer(&built, peer).await??;
+    assert!(
+        messages[0]
+            .0
+            .contains("RCPT TO:<hidden@remote.example.net>")
+    );
+    let wire = mail_parser::MessageParser::default()
+        .parse(messages[0].1.as_bytes())
+        .unwrap();
+    assert!(wire.bcc().is_none(), "Bcc must not reach the SMTP wire");
+    assert!(
+        !messages[0]
+            .1
+            .to_ascii_lowercase()
+            .contains("hidden@remote.example.net")
+    );
+    assert!(messages[0].1.contains("private recipient body"));
+    assert_eq!(
+        ms.read_blob(draft.blob_hash)?,
+        original,
+        "draft must retain its Bcc"
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1597,7 +1708,7 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         1
     );
     assert_eq!(inbox_count(&built, bob)?, 0);
-    let (envelope, message) = timeout(Duration::from_secs(65), peer).await???;
+    let (envelope, message) = wait_peer(&built, peer).await??;
     assert!(
         envelope.contains("RCPT TO:<alice@remote.example.net>"),
         "{envelope}"
@@ -1627,6 +1738,42 @@ async fn slow_nightly_local_alias_retry_runs_sieve_and_transmits_vacation() -> R
         "vacation suppression must survive retry"
     );
     Ok(())
+}
+
+// The worker polls every 30s. Give each persisted delivery transition two
+// polls plus scheduling margin, rather than timing the whole SMTP exchange.
+async fn wait_peer<T>(built: &BuiltMaild, mut peer: tokio::task::JoinHandle<T>) -> Result<T> {
+    let mut previous = Vec::new();
+    let absolute_deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(65);
+    loop {
+        tokio::select! {
+            result = &mut peer => return Ok(result?),
+            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+        }
+        let current = {
+            let conn = built.app_state.db.conn.lock().unwrap();
+            let mut stmt = conn.prepare("SELECT recipient,status,COALESCE(last_reply,'') FROM smtp_delivery ORDER BY queue_id,recipient")?;
+            stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        if current != previous {
+            previous = current;
+            deadline = tokio::time::Instant::now() + Duration::from_secs(65);
+        }
+        if tokio::time::Instant::now() >= deadline
+            || tokio::time::Instant::now() >= absolute_deadline
+        {
+            peer.abort();
+            anyhow::bail!("SMTP peer stalled without delivery progress: {previous:?}");
+        }
+    }
 }
 
 async fn wait_queue_empty(built: &BuiltMaild) -> Result<()> {
@@ -1697,7 +1844,7 @@ async fn dangling_alias_targets_do_not_block_inbound_submission_or_bounces() -> 
     assert_eq!(status(&built, id).await?["delivery_confirmed"], true);
     assert_eq!(inbox_count(&built, alice)?, 3);
     let bounce = submit_native(&built,json!({"operation_id":"dangling-bounce","account":"alice@example.com","from":"tëam@example.com","to":["x@remote.example.net"],"subject":"café","text":"body"})).await?;
-    timeout(Duration::from_secs(65), peer).await??;
+    wait_peer(&built, peer).await?;
     timeout(Duration::from_secs(10), async {
         loop {
             if status(&built, bounce).await?["recipients"][0]["status"] == "bounced"
@@ -1934,8 +2081,8 @@ async fn unsupported_smtputf8_peer_bounces_through_real_queue() -> Result<()> {
         "maild.submission.status",
         json!({"id":receipt["submission_id"]}),
     );
-    timeout(Duration::from_secs(45), peer).await??;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    wait_peer(&built, peer).await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let status: Value =
             serde_json::from_str(&maild::bus::submission::status(&query, db).await.1)?;
@@ -2041,10 +2188,10 @@ async fn submission_status_tracks_real_smtp_replies_and_terminal_receipts() -> R
             .all(|r| r["status"] == "queued")
     );
     release.send(()).unwrap();
-    let mails = timeout(Duration::from_secs(45), peer).await??;
+    let mails = wait_peer(&built, peer).await?;
     assert_eq!(mails.len(), 3);
     assert!(mails.iter().all(|mail| mail.contains("SMTPUTF8")));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let final_status = loop {
         let (rc, body) = maild::bus::submission::status(&query, db).await;
         ensure!(rc == 0, "status: {body}");
