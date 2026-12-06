@@ -892,7 +892,9 @@ impl Actor {
             });
             if expired {
                 NativeSession::advance(&mut shared, id);
-                shared.status.insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+                shared
+                    .status
+                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
             }
             expired
         };
@@ -980,7 +982,10 @@ impl Actor {
             match fresh_key() {
                 Ok(key) => Some(key),
                 Err(error) => {
-                    self.shared.lock().unwrap().unavailable
+                    self.shared
+                        .lock()
+                        .unwrap()
+                        .unavailable
                         .insert(id, format!("launch key unavailable: {error}"));
                     return;
                 }
@@ -991,7 +996,11 @@ impl Actor {
         if on_demand {
             self.close_child(id).await;
             let mut shared = self.shared.lock().unwrap();
-            if !shared.waiting.front().is_some_and(|(pane, deadline)| *pane == id && now.max(Instant::now()) < *deadline) {
+            if !shared
+                .waiting
+                .front()
+                .is_some_and(|(pane, deadline)| *pane == id && now.max(Instant::now()) < *deadline)
+            {
                 return; // timeout/close won while withdrawing the old child
             }
             if self.children.contains_key(&id) {
@@ -1043,7 +1052,11 @@ impl Actor {
             // Publish the replacement latch atomically with respect to
             // timeout/close; a withdrawn reservation must never be revived.
             let mut shared = self.shared.lock().unwrap();
-            if on_demand && !shared.waiting.front().is_some_and(|(pane, deadline)| *pane == id && now.max(Instant::now()) < *deadline) {
+            if on_demand
+                && !shared.waiting.front().is_some_and(|(pane, deadline)| {
+                    *pane == id && now.max(Instant::now()) < *deadline
+                })
+            {
                 return;
             }
             self.children.insert(
@@ -1097,14 +1110,18 @@ impl Actor {
         let result = self.grant_at(id, now, false).await;
         {
             let mut shared = self.shared.lock().unwrap();
-            if shared.waiting.iter().any(|(pane, deadline)| {
-                *pane == id && now.max(Instant::now()) >= *deadline
-            }) {
+            if shared
+                .waiting
+                .iter()
+                .any(|(pane, deadline)| *pane == id && now.max(Instant::now()) >= *deadline)
+            {
                 // Enforce expiry even when the GUI has not polled. Keep the
                 // Child/key for close_child to reconcile an uncertain ACK.
                 self.children[&id].pane.live.store(false, Ordering::Release);
                 NativeSession::advance(&mut shared, id);
-                shared.status.insert(id, "no Bus session: 3 s launch deadline elapsed".into());
+                shared
+                    .status
+                    .insert(id, "no Bus session: 3 s launch deadline elapsed".into());
             }
         }
         if !self.children[&id].pane.live.load(Ordering::Acquire) {
