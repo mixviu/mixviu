@@ -1327,6 +1327,7 @@ mod tests {
             loop {
                 let screen = sessions.call("snapshot", handle, json!({})).unwrap();
                 if screen.as_str().unwrap().contains("REBIND_INPUT") {
+                    assert_eq!(screen.as_str().unwrap().matches("REBIND_INPUT").count(), 1);
                     break;
                 }
                 assert!(
@@ -1339,6 +1340,7 @@ mod tests {
                 sessions.call("state", handle, json!({})).unwrap()["rebind"],
                 "granted"
             );
+            assert_eq!(native.creates_for_test(1), 1);
             sessions.shutdown();
             return;
         }

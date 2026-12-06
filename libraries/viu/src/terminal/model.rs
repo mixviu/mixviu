@@ -2034,6 +2034,7 @@ mod tests {
             );
             assert_eq!(terminal.pid, pid);
             assert!(!terminal.launching());
+            assert_eq!(_supervisor.handle.creates_for_test(1), 0);
         }
     }
 

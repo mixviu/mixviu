@@ -60,7 +60,6 @@
     "term.window.state"
   ],
   "host": {
-    "startup": "startup.mix",
     "authored_discovery": true,
     "command_descriptors": [
       {
@@ -550,19 +549,20 @@
     "frame": "gold",
     "macros": true,
     "native_drive": true,
-    "native_selection": true,
     "native_macros": true,
+    "native_selection": true,
+    "preserve_request_body": true,
     "registration_pid_fallback": true,
     "service": "term",
     "size": [
       900,
       560
     ],
+    "startup": "startup.mix",
     "text_replies": true,
-    "preserve_request_body": true,
     "title": "Term",
-    "unknown_reply": "unknown command; use HELP",
     "unknown_handler": "term.unknown.request",
+    "unknown_reply": "unknown command; use HELP",
     "window_app_id": "mixviu.term"
   }
 }
