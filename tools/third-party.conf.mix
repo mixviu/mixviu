@@ -1110,7 +1110,7 @@
     },
     {
       "crate": "taffy",
-      "version": "0.14.0",
+      "version": "0.15.1",
       "spdx": "MIT",
       "texts": [
         {
@@ -1119,7 +1119,7 @@
         }
       ],
       "copyright": "Copyright Alice Cecile <alice.i.cecile@gmail.com>, Johnathan Kelley <jkelleyrtp@gmail.com>, Nico Burns <nico@nicoburns.com>",
-      "upstream": "https://github.com/DioxusLabs/taffy commit 77f385683c1d698c91a23a259f87fdddf26925fb",
+      "upstream": "https://github.com/DioxusLabs/taffy commit 0064bd54cbe38bf1d8bcd6ec6ab0704d45fb048a",
       "evidence": "Published Cargo.toml authors: [Alice Cecile <alice.i.cecile@gmail.com>, Johnathan Kelley <jkelleyrtp@gmail.com>, Nico Burns <nico@nicoburns.com>]; license: MIT",
       "reason": "crate publishes no licence file; texts canonical; attribution from crate authors",
       "attribution": {
