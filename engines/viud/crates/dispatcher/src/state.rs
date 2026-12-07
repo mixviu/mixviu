@@ -842,6 +842,18 @@ impl Dispatch {
 // Inlined from seat.dispatch / seat.focus. Selection offers follow focus before
 // the input event that caused it reaches the client.
 impl SeatHandler for Dispatch {
+    fn surface_input(&mut self, seat: &Seat<Self>, surface: &WlSurface) {
+        if seat != &self.seat.seat {
+            return;
+        }
+        use smithay::reexports::wayland_server::Resource;
+        let now = std::time::Instant::now();
+        self.seat.human_surface_input.retain(|(target, at)| {
+            target.alive() && now.duration_since(*at) < std::time::Duration::from_millis(500)
+                && target != surface
+        });
+        self.seat.human_surface_input.push((surface.clone(), now));
+    }
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;

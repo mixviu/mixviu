@@ -24,6 +24,8 @@ pub struct Seat<Handler: SeatHandler> {
     /// primary-seat lifecycle callbacks never substitute it for `seat`.
     pub agent: Option<smithay::input::Seat<Handler>>,
     pub agent_corner_engaged: bool,
+    /// Actual human-seat event recipients, retained for the 500 ms yield window.
+    pub human_surface_input: Vec<(WlSurface, std::time::Instant)>,
     pub agent_constraint_deferred: bool,
     pub agent_unlock_restoration_location: Option<(WlSurface, Point<f64, Logical>)>,
     /// First registry decision, fixed for this connection. Dead clients are pruned
@@ -77,6 +79,12 @@ where
     I::KeyboardFocus: WaylandFocus + 'static,
     I: SeatHandler<KeyboardFocus = WlSurface, PointerFocus = WlSurface, TouchFocus = WlSurface>,
 {
+    pub fn agent_yielded(&self, surface: &WlSurface) -> bool {
+        self.human_surface_input.iter().any(|(target, at)| {
+            target == surface && at.elapsed() < std::time::Duration::from_millis(500)
+        })
+    }
+
     pub fn is_keyboard_focused(&self, surface: &WlSurface) -> bool {
         let Some(kb) = self.seat.get_keyboard() else {
             return false;

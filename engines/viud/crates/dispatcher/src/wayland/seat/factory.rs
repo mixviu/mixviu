@@ -171,6 +171,7 @@ where
         seat,
         agent: Some(agent),
         agent_corner_engaged: false,
+        human_surface_input: Vec::new(),
         agent_constraint_deferred: false,
         agent_unlock_restoration_location: None,
         agent_clients,

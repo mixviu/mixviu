@@ -98,7 +98,8 @@ fn for_each_focused_touch<D: SeatHandler + 'static>(
     surface: &WlSurface,
     mut f: impl FnMut(WlTouch),
 ) {
-    if let Some(touch) = seat.get_touch() {
+    _data.surface_input(seat, self);
+        if let Some(touch) = seat.get_touch() {
         let mut inner = touch.known_instances.lock().unwrap();
         for ptr in &mut *inner {
             let Ok(ptr) = ptr.upgrade() else {
@@ -132,6 +133,7 @@ where
         let serial = event.serial;
         let slot = event.slot;
 
+        _data.surface_input(seat, self);
         if let Some(touch) = seat.get_touch() {
             touch.last_down.lock().unwrap().insert(slot, serial);
         }
@@ -161,6 +163,7 @@ where
             touch.up(serial.into(), event.time, slot.into());
         });
 
+        _data.surface_input(seat, self);
         if let Some(touch) = seat.get_touch() {
             touch.last_down.lock().unwrap().remove(&slot);
         }
@@ -194,6 +197,7 @@ where
             touch.cancel();
         });
 
+        _data.surface_input(seat, self);
         if let Some(touch) = seat.get_touch() {
             touch.last_down.lock().unwrap().clear();
         }
