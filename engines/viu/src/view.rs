@@ -120,7 +120,13 @@ pub fn panel_palette_preview(
         let new = roles.panel(name).ok_or("missing change role")?;
         changes.push(json!({"role":name,"before":hex(old),"after":hex(new),"changed":old.to_srgba8()!=new.to_srgba8()}));
     }
+    for name in ["danger", "warning", "success"] {
+        let old = before[name];
+        let new = roles.panel(name).ok_or("missing status role")?;
+        changes.push(json!({"role":name,"before":hex(old),"after":hex(new),"changed":old.to_srgba8()!=new.to_srgba8()}));
+    }
     colours.insert("changes".into(), json!(changes));
+    colours.insert("status-fallbacks".into(), json!(roles.status_fallbacks));
     colours.insert("neutral".into(), json!(roles.scale.neutral.map(hex)));
     colours.insert("accent-ramp".into(), json!(roles.scale.accent.map(hex)));
     colours.insert("relation".into(), json!(roles.selection.relation));

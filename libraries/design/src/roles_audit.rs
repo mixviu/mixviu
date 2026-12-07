@@ -76,6 +76,7 @@ fn every_non_selection_role_before_wiring() {
                     .unwrap_or(fg);
                 let high = contrast == Contrast::High;
                 for strength in crate::scale::STRENGTHS {
+                    let resolved = Roles::resolve(d, mode, contrast, strength, accent).unwrap();
                     let tinted = scale.tinted(strength);
                     let surface = tinted.neutral[0];
                     // Hover/pressed use shipped arithmetic and have no new floor.
@@ -208,6 +209,7 @@ fn every_non_selection_role_before_wiring() {
                                     fg
                                 })
                         };
+                        let ramp = vec![resolved.values[name]];\n
                         let (l, ch, h) = linear_srgb_to_oklch(seed);
                         let end = if mode == Mode::Dark { 1.0 } else { 0.0 };
                         let ramp = (5..11)
@@ -229,8 +231,8 @@ fn every_non_selection_role_before_wiring() {
                             name,
                             "panel.status",
                             status(source),
-                            4.5,
-                            vec![surface],
+                            if high { 7.0 } else { 4.5 },
+                            vec![surface, gamma(surface, fg, 0.06), hover, soft_after, resolved.selection.fill.colour, resolved.selection.hover.colour],
                             ramp,
                         ));
                     }
@@ -241,6 +243,7 @@ fn every_non_selection_role_before_wiring() {
                             .find(|r| minimum(r.colour, &backgrounds) >= floor);
                         let needs_walk = before_ratio < floor
                             || (name == "ink" && high && before != terminal(mode).colour);
+                        let needs_walk = needs_walk || ["danger", "warning", "success"].contains(&name);
                         let after = if needs_walk {
                             candidate.copied()
                         } else {

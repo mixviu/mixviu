@@ -106,24 +106,6 @@ impl Scale {
     }
 }
 
-/// Fixed status hue, walked towards the mode's ink endpoint. The source is
-/// pinned at 500; later steps shed chroma as they approach black or white.
-pub(crate) fn status_ramp(seed: LinearRgba, mode: crate::Mode) -> [LinearRgba; 11] {
-    let end = if mode == crate::Mode::Dark {
-        LinearRgba::WHITE
-    } else {
-        LinearRgba::BLACK
-    };
-    let hue = linear_srgb_to_oklch(seed).2;
-    std::array::from_fn(|i| {
-        if i <= 5 {
-            seed
-        } else {
-            interpolate(seed, end, f64::from(STEPS[i] - 500) / 450.0, hue)
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

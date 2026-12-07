@@ -162,7 +162,7 @@ pub fn shipped_panel(
                 .all(|bg| ratio(*c, *bg) >= 4.5)
         })
         .unwrap_or(fg);
-    BTreeMap::from([
+    let mut values = BTreeMap::from([
         ("background", bg),
         ("foreground", fg),
         ("muted", muted),
@@ -179,7 +179,18 @@ pub fn shipped_panel(
                 ..LinearRgba::BLACK
             },
         ),
-    ])
+    ]);
+    for name in ["danger", "warning", "success"] {
+        let source = if name == "success" {
+            d.colours.primitives["status.success"]
+        } else {
+            d.chrome.as_ref().and_then(|c| c.get(name)).unwrap_or(if name == "danger" {
+                d.colours.pairs["destructive"].rendered_surface
+            } else { fg })
+        };
+        values.insert(name, status(source));
+    }
+    values
 }
 
 fn walk(
