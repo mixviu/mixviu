@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Bus-injected HUMAN input (`comp.input.*` on the human seat).
+//! Bus-injected input (`comp.input.*`), with explicit seat ownership.
 //!
 //! An injected human event is delivered exactly as a device event, so it
 //! meets the same bindings, grabs, corners and focus policy. The path is a
@@ -8,8 +8,8 @@
 //! whose events go through the very handlers a real device's do. It enters
 //! below `process_input_event`'s modality tracking and below the human-input
 //! point (`scenegraph` lifecycle), so injected input never counts as a person
-//! at the keyboard. The agent seat does not come here: its events go straight
-//! to its own smithay handles (policy-host `input`).
+//! at the keyboard. Agent keys and buttons enter the seat-parametric handlers
+//! here, retaining their own Smithay focus and key/button ownership.
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device,
@@ -216,19 +216,73 @@ pub fn pointer_by(lp: &mut Loop, dx: f64, dy: f64, time: u32) {
     crate::pointer::input::motion::relative::<Injected>(&Rel { time, dx, dy }, lp);
 }
 
+/// An admitted host-Space motion uses the native focus/grab/constraint path
+/// with the invoking seat's pointer. Coordinates and sharing are preflighted
+/// by the command adapter before this entry point is called.
+pub fn pointer_at_on(
+    lp: &mut Loop,
+    seat: surfaces::SeatKind,
+    position: Point<f64, smithay::utils::Logical>,
+    focus: Option<(
+        smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        Point<f64, smithay::utils::Logical>,
+    )>,
+    relative: Option<Point<f64, smithay::utils::Logical>>,
+    time: u32,
+) {
+    let Some(pointer) = world::comp::injection::seat(lp, seat).and_then(|seat| seat.get_pointer())
+    else {
+        return;
+    };
+    let previous = pointer.current_location();
+    let (position, constrained) = if relative.is_some() {
+        crate::pointer::input::constraint::apply_pointer_constraint_on(lp, seat, previous, position)
+    } else {
+        (position, false)
+    };
+    let focus = if constrained {
+        pointer.current_focus().and_then(|surface| {
+            world::surface::interface::hit::grabbed_surface_origin(lp, &surface, position)
+                .map(|origin| (surface, origin))
+        })
+    } else {
+        focus
+    };
+    if seat == surfaces::SeatKind::Agent {
+        lp.inner.comp.injection.agent_pointer = Some((position.x, position.y));
+        world::comp::corners::sample_agent(lp);
+    }
+    crate::pointer::input::native_motion::dispatch::dispatch_on(
+        lp,
+        time,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+        pointer,
+        position,
+        relative.map(|delta| (delta, delta)),
+        constrained && position == previous,
+        seat,
+        Some(focus),
+    );
+}
+
 pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {
+    button_on(lp, surfaces::SeatKind::Human, button, pressed, time);
+}
+
+pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool, time: u32) {
     let state = if pressed {
         ButtonState::Pressed
     } else {
         ButtonState::Released
     };
-    crate::pointer::input::button::button::<Injected>(
+    crate::pointer::input::button::button_on::<Injected>(
         &Btn {
             time,
             button,
             state,
         },
         lp,
+        seat,
     );
 }
 
@@ -237,10 +291,18 @@ pub fn scroll(lp: &mut Loop, scroll: Scroll) {
 }
 
 pub fn key(lp: &mut Loop, code: Keycode, pressed: bool, time: u32) {
+    key_on(lp, surfaces::SeatKind::Human, code, pressed, time);
+}
+
+pub fn key_on(lp: &mut Loop, seat: surfaces::SeatKind, code: Keycode, pressed: bool, time: u32) {
     let state = if pressed {
         KeyState::Pressed
     } else {
         KeyState::Released
     };
-    crate::keyboard::input::keyboard::input_received::<Injected>(&Key { time, code, state }, lp);
+    crate::keyboard::input::keyboard::input_received_on::<Injected>(
+        &Key { time, code, state },
+        lp,
+        seat,
+    );
 }

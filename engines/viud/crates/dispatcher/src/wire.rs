@@ -417,8 +417,20 @@ impl<A: WireTrait + 'static> Wire<A> {
     }
 
     pub fn apply_constraint_restoration(&mut self, token: (WlSurface, Point<f64, Logical>)) {
+        self.apply_constraint_restoration_on(surfaces::SeatKind::Human, token);
+    }
+
+    fn apply_constraint_restoration_on(
+        &mut self,
+        seat: surfaces::SeatKind,
+        token: (WlSurface, Point<f64, Logical>),
+    ) {
         let (hint_surface, hint_surface_local) = token;
-        let Some(pointer) = self.state.seat.seat.get_pointer() else {
+        let handle = match seat {
+            surfaces::SeatKind::Human => Some(self.state.seat.seat.clone()),
+            surfaces::SeatKind::Agent => self.state.seat.agent.clone(),
+        };
+        let Some(pointer) = handle.and_then(|seat| seat.get_pointer()) else {
             return;
         };
         // The hint is surface-local; where it SHOWS is through the window's fit
@@ -448,7 +460,10 @@ impl<A: WireTrait + 'static> Wire<A> {
             },
         );
         pointer.frame(&mut self.state);
-        self.inner.apply_pointer(warp_world);
+        match seat {
+            surfaces::SeatKind::Human => self.inner.apply_pointer(warp_world),
+            surfaces::SeatKind::Agent => self.inner.apply_agent_pointer(warp_world),
+        }
         self.state.schedule_redraw(RedrawReason::Cursor);
     }
 
@@ -804,8 +819,8 @@ impl<A: WireTrait + 'static> Wire<A> {
                     }
                 },
                 // Pointer-constraint restorations (seat warp + space read).
-                Deferred::PointerRestore { surface, at } => {
-                    self.apply_constraint_restoration((surface, at));
+                Deferred::PointerRestore { seat, surface, at } => {
+                    self.apply_constraint_restoration_on(seat, (surface, at));
                 }
             }
         }

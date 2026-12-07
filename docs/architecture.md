@@ -18,6 +18,12 @@ report `agent_seat: true|false` per window. `comp.input.*` targeting a window
 without it refuses `seat_unavailable` with the seat, window and setting to
 change, including output hit tests. There is no fallback to `seat0`.
 
+Both seats use the compositor's binding and hot-corner policy. Each has its own
+pressed keys, repeats, corner dwell detector and corner button ownership over
+the same configuration. Corner events include `seat: "human"|"agent"`.
+Binding actions retain the invoking seat; pinning from a corner focuses the
+panel on that seat. Agent input never substitutes the human seat handle.
+
 Prefs → Applications → Agent seat offers the global switch and per-executable
 Allowed, Denied or Follow the default choices. Add a basename in the text field;
 remove clears both list overrides. Refused drafts stay available for retry or

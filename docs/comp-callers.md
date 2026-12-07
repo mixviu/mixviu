@@ -382,6 +382,17 @@ output, thumbnail and recording paths use the same rule.
 
 ### Agent pointer resting state
 
+Agent keys, motion and buttons select their seat explicitly in the engine's
+binding, corner, focus and grab handlers. Each seat owns its pressed state and
+corner dwell; configuration is shared. Bindings can fire without an app focus,
+while text still needs an eligible keyboard target. Targeted calls honour
+`raise` on the admitted window and retain the invoking seat's focus.
+
+`corner.input`, `corner.entered`, `corner.left`, `corner.clicked` and
+`corner.clicked.v2` include `seat: "human"|"agent"`. A corner pin request keeps
+that seat through the shell's mode report and the compositor's delayed panel
+focus. Neither a corner click nor a binding substitutes the human seat handle.
+
 The agent pointer starts off, without an arrow or surface hover.
 `comp.input.pointer.off {}` releases its buttons, drops its pointer grab,
 sends a surface leave and redraws without the arrow. Repeating it succeeds.

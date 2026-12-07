@@ -138,6 +138,7 @@ fn shell_edge(edge: &str) -> Option<edges::Edge> {
     })
 }
 struct State {
+    panel_seats: BTreeMap<Key, String>,
     window_previews: bool,
     thumbnails: crate::thumbnails::Shared,
     panel_generation: String,
@@ -194,6 +195,7 @@ impl State {
     fn new() -> Self {
         use settings::view::View;
         Self {
+            panel_seats: BTreeMap::new(),
             window_previews: false,
             thumbnails: Default::default(),
             panel_generation: std::fs::read_to_string("/proc/sys/kernel/random/uuid")
@@ -338,6 +340,10 @@ impl State {
         let now = self.started.elapsed();
         let _ = self.panel(output, edge).apply(now, input);
         let after = self.panel(output, edge).snapshot().mode;
+        if before != after {
+            self.panel_seats
+                .insert((output.into(), edge.into()), "human".into());
+        }
         if before != after
             && !matches!(
                 input,
@@ -883,8 +889,9 @@ async fn report(
     output: &str,
     edge: &str,
     mode: &str,
+    seat: &str,
 ) -> bool {
-    let args = json!({"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
+    let args = json!({"seat":seat,"output":output,"edge":edge,"surface":format!("viu-panel-{edge}"),"mode":mode,"generation":client.connection_generation()});
     #[cfg(feature = "test-support")]
     if let Some(root) = std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE) {
         use std::io::Write;
@@ -1414,12 +1421,22 @@ async fn worker_connected(
                 shared
                     .panels
                     .iter()
-                    .map(|(key, p)| (key.clone(), p.snapshot().mode.as_str().to_owned()))
+                    .map(|(key, p)| {
+                        (
+                            key.clone(),
+                            p.snapshot().mode.as_str().to_owned(),
+                            shared
+                                .panel_seats
+                                .get(key)
+                                .cloned()
+                                .unwrap_or_else(|| "human".into()),
+                        )
+                    })
                     .collect()
             };
-            for ((output, edge), mode) in reports {
+            for ((output, edge), mode, seat) in reports {
                 if reported.get(&(output.clone(), edge.clone())) != Some(&mode) {
-                    if report(&client, &comp, &output, &edge, &mode).await {
+                    if report(&client, &comp, &output, &edge, &mode, &seat).await {
                         reported.insert((output, edge), mode);
                     } else {
                         comp_dirty = true;
@@ -1642,6 +1659,15 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             _ => return,
         };
         shared.input(&output, edge, input);
+        shared.panel_seats.insert(
+            (output, edge.into()),
+            if body["seat"] == "agent" {
+                "agent"
+            } else {
+                "human"
+            }
+            .into(),
+        );
     }
 }
 fn dispatch(

@@ -196,13 +196,10 @@ pub fn agent_targeted_preflight<H: Clone + Eq + Hash>(
     registry: &Registry<H>,
     id: u64,
     generation: u64,
-    raise: bool,
+    _raise: bool,
     op: &InputOp,
     facts: &AgentTargetedFacts,
 ) -> Result<AgentTargetedPlan, ControlReply> {
-    if raise {
-        return Err(agent_refusal("invalid_argument"));
-    }
     if facts.session_lock {
         return Err(agent_refusal("session_lock"));
     }
