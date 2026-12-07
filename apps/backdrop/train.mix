@@ -112,6 +112,7 @@ fn text_node($text,$colour=nil)
   return $node
 end
 fn model($s,$renderer,$generation)
+  if $s.queue==nil then return {nodes:[],transition:{id:$generation,duration_ms:0,frame_ms:0}} end
   $blocks=scene($s);$nodes=[{kind:"clear"},{kind:"world",id:"world",blocks:$blocks,disabled:$renderer=="2d"}]
   $header=[]
   for $key in keys($s.alerts) push($header,{kind:"frame",style:"alert",children:[{kind:"label",text:$s.alerts[$key].text ?? "?",strong:true}]}) end

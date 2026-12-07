@@ -19,17 +19,29 @@ fn session_changed($s)
   if not $s.session_loaded or len(keys($s.restore))>0 then return $s end
   $value=session_value($s)
   if not deep_eq($value,$s.session_seen) then
-    $s.session_seen=$value;$s.session_dirty=true
-    viu_timer("session-save",1000,{kind:"session-save"})
+    $s.session_dirty=true
+    return save_session($s)
   end
   return $s
 end
 fn save_session($s)
-  $ced_core=require("core.mix")
   if $s.session_path==nil or not $s.session_dirty then return $s end
-  $s.queue=filter($s.queue,fn($j)=$j.kind!="session-save")
+  -- One durable replacement on the event, before close receipts are released.
+  -- No worker can later overwrite this snapshot with an older tab set.
+  $value=session_value($s)
+  try
+    mkdir(dirname($s.session_path),{parents:true})
+    viu_atomic_replace($s.session_path,json_encode($value),33554432)
+  catch $message
+    $s.session_error=$message
+    $s.status="Failed to save session: "..$message
+    $s.exit_after_save=false
+    return $s
+  end
+  $s.session_error=nil
+  $s.session_seen=$value
   $s.session_dirty=false
-  return $ced_core.queue_job($s,"session-save",{path:$s.session_path,value:session_value($s)})
+  return $s
 end
 fn restore_session($s,$body)
   $ced_core=require("core.mix")

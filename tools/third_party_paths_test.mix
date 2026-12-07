@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$root = dirname(dirname(realpath($0)))
+$paths = require("third_party_files.mix")
+$graph = require("third_party_graph.mix")
+$mix = env("MIX_TEST_MIX_EXE",which("mix"))
+$tmp = trim(run_argv_must(["mktemp","-d","/tmp/third-party-paths-XXXXXXXX"]))
+fn assertion($ok,$name)
+  if not $ok then raise($name,"third-party path fixture") end
+  print("PASS " .. $name)
+end
+try
+  for $kind in ["root","extra","bundled"]
+    $r = run_argv([$mix,"tools/fixtures/third-party-source.mix",$root .. "/tools",$kind])
+    assertion($r.ok,"SOURCE_CONTAINMENT_" .. $kind .. ": " .. $r.stderr)
+  end
+  -- Mutation control: remove the common check. The outside copy must actually
+  -- succeed and the same child test must fail, rather than merely crashing.
+  $mutant = $tmp .. "/mutant"
+  mkdir($mutant,{parents:true})
+  for $f in ["third_party_files.mix","third_party_graph.mix","release_set.mix"] copy($root .. "/tools/" .. $f,$mutant .. "/" .. $f) end
+  $code = read_file($mutant .. "/third_party_files.mix")
+  $guard = 'if $base == nil or $resolved == nil or not starts_with($resolved, $base .. "/") then'
+  assertion(contains($code,$guard),"MUTATION_GUARD_FOUND")
+  write_file($mutant .. "/third_party_files.mix",replace($code,$guard,"if false then"))
+  $r = run_argv([$mix,"tools/fixtures/third-party-source.mix",$mutant,"root"])
+  assertion(not $r.ok and contains($r.stdout,"COPIED_OUTSIDE_FIXTURE") and contains($r.stderr,"EXPECTED_SOURCE_CONTAINMENT"),"BROKEN_BUILD_WITHOUT_CONTAINMENT")
+  $repo = $tmp .. "/repository"
+  mkdir($repo,{parents:true})
+  write_file($repo .. "/LICENSE"," \t\r\n")
+  $rejected = false
+  try $paths.item($repo .. "/LICENSE","licenses/fixture/LICENSE",$repo,"empty-crate")
+  catch $m,$e $rejected = $e.code == "EMPTY_LICENSE" end
+  assertion($rejected,"EMPTY_LICENSE")
+  write_file($repo .. "/LICENSE","licence\n")
+  mkdir($repo .. "/native",{parents:true})
+  write_file($repo .. "/native/terms.txt","inside licence\n")
+  mkdir($repo .. "/real-texts",{parents:true})
+  write_file($repo .. "/real-texts/COPYING","inside licence\n")
+  symlink($repo .. "/real-texts",$repo .. "/LICENSES")
+  $found = $graph.texts({name:"inside-crate",manifest_path:$repo .. "/Cargo.toml",license_file:"./native/terms.txt"})
+  assertion(contains($found,realpath($repo .. "/native/terms.txt")),"MANIFEST_PATH_NORMALISED")
+  assertion(contains($found,$repo .. "/LICENSES/COPYING"),"INTERNAL_SOURCE_SYMLINK_ALLOWED")
+  $i = $paths.item($repo .. "/LICENSE","licenses/fixture/LICENSE",$repo,"fixture")
+  assertion(len($paths.unique_items([$i,$i])) == 1,"DEDUPLICATE_DESTINATIONS")
+  $dest = $tmp .. "/dest"
+  mkdir($dest .. "/share/mixviu",{parents:true})
+  mkdir($tmp .. "/outside",{parents:true})
+  symlink($tmp .. "/outside",$dest .. "/share/mixviu/licenses")
+  $rejected = false
+  try $paths.install($dest,[$i],"notice\n")
+  catch $m,$e $rejected = $e.code == "DEST_CONTAINMENT" end
+  assertion($rejected and not exists($tmp .. "/outside/fixture/LICENSE"),"DESTINATION_SYMLINK_REFUSED")
+  $rejected = false
+  symlink($tmp .. "/outside",$tmp .. "/symlink-stage")
+  try $paths.install($tmp .. "/symlink-stage",[$i],"notice\n")
+  catch $m,$e $rejected = $e.code == "DEST_CONTAINMENT" end
+  assertion($rejected,"STAGE_SYMLINK_REFUSED")
+  $unrelated = $tmp .. "/unrelated"
+  mkdir($unrelated .. "/share/mixviu",{parents:true})
+  symlink($tmp .. "/outside",$unrelated .. "/share/mixviu/not-an-output-directory")
+  $rejected = false
+  try $paths.install($unrelated,[$i],"notice\n")
+  catch $m,$e $rejected = $e.code == "DEST_CONTAINMENT" end
+  assertion($rejected and not is_dir($unrelated .. "/share/mixviu/licenses"),"ALL_DESTINATION_DIRECTORIES_CHECKED")
+  $table = load_data($root .. "/tools/release-set.conf.mix")
+  $table.targets = concat($table.targets,["unknown-shipped-target"])
+  write_file($tmp .. "/release-set.conf.mix",data_encode($table))
+  $rejected = false
+  try $graph.targets(load_data($tmp .. "/release-set.conf.mix"))
+  catch $m,$e $rejected = $e.code == "RELEASE_TARGET" end
+  assertion($rejected,"UNKNOWN_RELEASE_TARGET")
+  $clean = $tmp .. "/clean"
+  $paths.install($clean,[$i,$i],"notice\n")
+  $paths.verify($clean,[$i],"notice\n")
+  assertion(stat($clean .. "/share/mixviu/licenses/fixture/LICENSE").perm == 0o644 and stat($clean .. "/share/mixviu/licenses/fixture").perm == 0o755,"NORMALISED_MODES")
+catch $m,$e
+  remove_dir($tmp)
+  raise($e.code,$m)
+end
+remove_dir($tmp)

@@ -269,8 +269,68 @@ try
   check(not $a.watch_relevant($apps_dir, $tmp, {changes: [{kind: "modified", path: $tmp .. "/other"}], overflow: false}), "unrelated ancestor activity is ignored")
   check($a.watch_relevant($apps_dir, $tmp, {changes: [], overflow: true}), "an overflow always rescans")
 
-  -- Check the inventory and real launcher output from apps_bundle.
+  -- Saved app references, including panel/topbar launch and window matching,
+  -- resolve across the cutover; an installed canonical entry wins collisions.
   $root = realpath(dirname(realpath($0)) .. "/../../..")
+  $legacy_ids = load_data(dirname(realpath($0)) .. "/fixtures/apps/legacy-ids.conf.mix")
+  $data = require("../../../share/scenes/lib/data.mix")
+  $lab = require("../../../apps/volume-lab/lib/data.mix")
+  check(read_link($root .. "/apps/volume-lab/lib/data.mix") == "../../../share/scenes/lib/data.mix", "volume lab shares the scene data source")
+  -- apps_bundle.place uses copy: the installed specimen gets a regular file,
+  -- not a relative symlink into the source checkout.
+  copy($root .. "/apps/volume-lab/lib/data.mix", $tmp .. "/bundled-data.mix")
+  check(not stat($tmp .. "/bundled-data.mix", {follow_symlinks:false}).is_symlink, "bundle copy materialises shared helper")
+  $bundled = require($tmp .. "/bundled-data.mix")
+  for $ids in $legacy_ids
+    check($a.canonical_app_id($ids.old) == $ids.current, "legacy canonical key")
+    check($data.canonical_app_id($ids.old) == $ids.current, "scene compatibility agrees with apps")
+    check($lab.canonical_app_id($ids.old) == $ids.current, "volume lab compatibility agrees with apps")
+    check($bundled.canonical_app_id($ids.old) == $ids.current, "bundled volume lab compatibility agrees with apps")
+    check($a.find_app([{id:$ids.old}], $ids.current).id == $ids.old, "new window resolves old desktop entry")
+    check($a.find_app([{id:$ids.current}], $ids.old).id == $ids.current, "old pin resolves new desktop entry")
+    check($a.find_app([{id:$ids.old}, {id:$ids.current}], $ids.old).id == $ids.current, "canonical desktop wins")
+    $expected = starts_with($ids.old, "dev.mixos.") ? [{id:$ids.old}] : []
+    for $entries in [[{id:$ids.old}, {id:$ids.current}], [{id:$ids.current}, {id:$ids.old}]]
+      check(deep_eq($data.pinned($entries), $expected), "launcher preserves main pin set")
+      check(deep_eq($lab.pinned($entries), $expected), "volume lab preserves main pin set")
+      check(deep_eq($bundled.pinned($entries), $expected), "bundled lab preserves main pin set")
+    end
+    -- Old icon only, then canonical only, then a collision. Fresh context for
+    -- each fixture prevents a cached theme from hiding a lookup regression.
+    $base = "compat/" .. $ids.old
+    fixture($base .. "/icons/Compat/index.theme", "[Icon Theme]\nDirectories=scalable/apps\n[scalable/apps]\nSize=24\nType=Scalable\nMinSize=1\nMaxSize=128\n")
+    $old_icon = $base .. "/icons/Compat/scalable/apps/" .. $ids.old .. "-symbolic.svg"
+    $new_icon = $base .. "/icons/Compat/scalable/apps/" .. $ids.current .. "-symbolic.svg"
+    fixture($old_icon, "<svg/>")
+    $ctx = {icon_dirs:[$tmp .. "/" .. $base .. "/icons"], pixmaps:$tmp .. "/absent", cache:{}}
+    $hit = $a.resolve_icon($ctx, $ids.current .. "-symbolic", 24, 1, "Compat")
+    check($hit.hit.path == $tmp .. "/" .. $old_icon, "canonical request reads old icon")
+    fixture($new_icon, "<svg/>")
+    $hit = $a.resolve_icon($ctx, $ids.old .. "-symbolic", 24, 1, "Compat")
+    check($hit.hit.path == $tmp .. "/" .. $new_icon, "canonical icon wins old request")
+    remove($tmp .. "/" .. $old_icon)
+    $hit = $a.resolve_icon($ctx, $ids.old .. "-symbolic", 24, 1, "Compat")
+    check($hit.hit.path == $tmp .. "/" .. $new_icon, "old request reads new icon")
+  end
+  for $id in ["dev.mixos.ced-extra", "mixviu.terminal", "mixviu.term-mixer", "mixviu.gallery.native"]
+    fixture("negative/applications/" .. $id .. ".desktop", "[Desktop Entry]\nType=Application\nName=Negative\nExec=fixture-not-launched\nIcon=" .. $id .. "\n")
+    fixture("negative/icons/Compat/scalable/apps/" .. $id .. ".svg", "<svg/>")
+  end
+  fixture("negative/icons/Compat/index.theme", "[Icon Theme]\nDirectories=scalable/apps\n[scalable/apps]\nSize=24\nType=Scalable\n")
+  $negative = $a.scan_apps([$tmp .. "/negative/applications"], "", "MIXOS")
+  check(len($negative) == 4, "negative desktop fixtures actually scanned")
+  $ctx = {icon_dirs:[$tmp .. "/negative/icons"], pixmaps:$tmp .. "/absent", cache:{}}
+  for $id in ["dev.mix.ced", "dev.mix.term", "dev.mix.gallery.native"]
+    check($a.find_app($negative, $id) == nil, "similar desktop ID is not an alias: " .. $id)
+    check($a.resolve_icon($ctx, $id, 24, 1, "Compat").hit == nil, "similar icon name is not an alias: " .. $id)
+  end
+  for $id in ["mixviu.terminal", "mixviu.term-mixer", "mixviu.gallery.native", "mixviu.gallery.light"]
+    check($a.canonical_app_id($id) == $id and $data.canonical_app_id($id) == $id and $lab.canonical_app_id($id) == $id, "unrelated app keeps its identity")
+  end
+  check($a.find_app($negative, "mixviu.gallery.native").id == "mixviu.gallery.native", "reference gallery resolves only its own ID")
+  check(deep_eq($data.pinned([{id:"firefox"}, {id:"dev.mixos.prefs"}, {id:"mixviu.ced"}, {id:"dev.mix.prefs"}]), [{id:"firefox"}, {id:"dev.mixos.prefs"}]), "main launcher pins unchanged")
+
+  -- Check the inventory and real launcher output from apps_bundle.
   $shipped = require("lib/shipped_entries.mix")
   $shipped_files = $shipped.verify($root, $tmp, $a)
 

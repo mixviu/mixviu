@@ -168,7 +168,7 @@ end
             model["end_button"]["properties"]["tooltip"]
                 .as_str()
                 .unwrap()
-                .contains("desk.restart")
+                .contains("hostd")
         );
         for (name, args) in [
             ("monitor.signal", json!({"pid":45,"signal":"SIGTERM"})),
@@ -189,12 +189,7 @@ end
             let reply = done(&runtime, &rx).reply.unwrap();
             assert_eq!(reply.rc, 10);
             assert_eq!(reply.body["error_code"], "PROTECTED");
-            assert!(
-                reply.body["recovery"]
-                    .as_str()
-                    .unwrap()
-                    .contains("desk.restart")
-            );
+            assert!(reply.body["recovery"].as_str().unwrap().contains("hostd"));
         }
     }
 }

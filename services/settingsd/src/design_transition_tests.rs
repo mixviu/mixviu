@@ -140,7 +140,10 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         assert_eq!(next.interpretation_revision, 2);
         assert_eq!(next.revision.0, record.revision.0 + 1);
         assert_eq!(next.design_revision.0, record.design_revision.0 + 1);
-        assert_eq!(next.values, record.values);
+        let mut expected_values = record.values.clone();
+        let size = expected_values.remove("terminal.font.size").unwrap();
+        expected_values.insert("appearance.mono_size".into(), size);
+        assert_eq!(next.values, expected_values);
         assert_eq!(next.embedded_source, record.embedded_source);
         assert_eq!(next.effective_map, next.effective().unwrap());
         let kept = "desktop.format6.registry3.design1-2.conf.mix";
