@@ -123,7 +123,7 @@ fn pages_view($s)
 end
 fn open_page($s,$name,$row)
   $alias=filter($n.page_aliases,fn($p)=$p.id==replace(trim($name),"-","_"))[0]
-  if $alias!=nil then $name=$alias.target.page;$row=$row ?? $alias.target.row end
+  if $alias!=nil then $name=$alias.target.page end
   try $p=$look.page($s,$n.page($name)) catch $message raise("FAILED",$message) end
   $found=[]
   if $row!=nil then
@@ -134,6 +134,7 @@ fn open_page($s,$name,$row)
   $custom={term:"apps_term",email:"apps_email",ced:"apps_ced",software:"software"}
   if contains(keys($custom),$p.id) then $s=$n.set_section($s,{name:$custom[$p.id]}) end
   $s.nav.page=$p.id;$s.nav.drawer=nil;$s.nav.focus=nil
+  if $alias!=nil and $row==nil then $s.nav.drawer="advanced" end
   if $row!=nil then
     for $d in $p.drawers
       if any($d.sections,fn($sec)=any($sec.rows,fn($r)=$r.id==$row)) then $s.nav.drawer=$d.id end

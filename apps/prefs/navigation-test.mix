@@ -10,6 +10,9 @@ $s.ui.dialog="about"
 $h=$n.search_view($s,"density")
 if len($h.hits)==0 then raise("SEARCH","Search must work under a dialog") end
 $s.ui.dialog=nil
+$pages=require("pages.mix")
+$offline=$pages.open_page($s,"accessibility",nil)
+if $offline.nav.page!="appearance" or $offline.nav.drawer!="advanced" then raise("ALIAS","Legacy Accessibility must open Advanced before the catalogue arrives") end
 $s=$n.select_app($s,"server")
 if $s.ui.section!="software" or $s.nav.page!="software" or $s.ui.software_group!="mixos-server" or $s.ui.selected!="server" then raise("SELECT","Software selection did not open the app's group") end
 $v=$n.apps_view($s)
