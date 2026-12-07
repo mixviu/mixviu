@@ -966,6 +966,7 @@ fn move_agent_pointer(
     time: u32,
 ) -> Result<(), ControlReply> {
     let (hit, position, placement) = resolve_agent_motion(lp, target)?;
+    let previous_placement = lp.inner.comp.injection.agent_placement;
     match target {
         PointerMoveTarget::Relative { dx, dy } => {
             agent_motion_delta(lp, hit, position, time, Some((*dx, *dy)))
@@ -976,7 +977,8 @@ fn move_agent_pointer(
         if lp.inner.comp.injection.agent_pointer == Some(position) {
             placement
         } else {
-            None
+            // A client constraint kept the pointer in its original zone.
+            previous_placement
         };
     injected(lp, SeatKind::Agent);
     Ok(())

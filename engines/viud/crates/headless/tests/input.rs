@@ -41,6 +41,14 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
     let mut probe = Probe::start(&mut process, "headless-agent-extents");
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "headless-agent-extents");
+    let stream = std::os::unix::net::UnixStream::connect(
+        process.root.join("wayland-headless-test"),
+    ).unwrap();
+    let mut confined_app = pattern::Pattern::sized(stream, "headless-agent-confinement", (180, 140), false);
+    confined_app.wait_callback(0);
+    let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
+    let confined_row = windows["windows"].as_array().unwrap().iter()
+        .find(|row| row["app_id"] == "headless-agent-confinement").unwrap().clone();
     bus.call(
         SERVICE,
         "comp.input.pointer.move",
@@ -61,11 +69,11 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
     let human = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
     // Right: first zone of output0 -> output1 -> second zone of output0.
     // Left from that duplicate must return to output1, not clamp at zone1.
-    for (from, x, dx, to, expected_x) in [
+    for (index, (from, x, dx, to, expected_x)) in [
         ("headless-0", 1279, 20, "headless-1", 1),
         ("headless-1", 1279, 20, "headless-0", 1),
         ("headless-0", 0, -20, "headless-1", 1279),
-    ] {
+    ].into_iter().enumerate() {
         bus.call(
             SERVICE,
             "comp.input.pointer.move",
@@ -80,6 +88,21 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
         assert_eq!(seats["agent"]["pointer"]["output"], to);
         assert_eq!(seats["agent"]["pointer"]["x"], expected_x);
         assert_eq!(seats["human"], human);
+        if index == 1 {
+            // A client confines a move while this seat occupies output0's
+            // second zone. Ending confinement must retain that zone; the next
+            // left crossing must not start from output0's first zone instead.
+            bus.call(SERVICE,"comp.input.pointer.move",json!({"seat":"agent","window":target(&confined_row),"x":60,"y":60}));
+            bus.call(SERVICE,"comp.input.key",json!({"seat":"agent","window":target(&confined_row),"key":"b"}));
+            for _ in 0..20 { confined_app.pump(); thread::sleep(Duration::from_millis(5)); }
+            let confinement = confined_app.confine();
+            assert!(confined_app.state.confined);
+            let moved = bus.call(SERVICE,"comp.input.pointer.move",json!({"seat":"agent","dx":500,"dy":0}));
+            let pointer = &moved["pointer"];
+            assert!(pointer["x"].as_f64().unwrap() < confined_row["x"].as_f64().unwrap() + 180.0);
+            confinement.destroy();
+            for _ in 0..20 { confined_app.pump(); thread::sleep(Duration::from_millis(5)); }
+        }
     }
     // No neighbour above either zone: both absolute and relative agent input
     // stay on the output, without an invisible off-output cursor or camera pan.
