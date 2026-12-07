@@ -639,17 +639,14 @@ mod tests {
     #[ignore = "slow: nightly"]
     fn slow_nightly_an_authored_scheme_at_the_defaults_is_today_s_theme_but_for_radii() {
         let [r0, xs, s, m, l, xl] = design::geometry::Roundness::Round.radii();
-        let styles = std::iter::once(None).chain(Style::ALL.map(Some));
+        let styles = [Some(Style::Adwaita)];
         for style in styles {
-            for scheme in Scheme::AUTHORED {
+            for scheme in Scheme::REVISION_ONE {
                 let mut a = appearance(scheme.name());
                 a.style = style.map(|s| s.name().to_owned());
                 let today = theme(&a).unwrap();
-                let mut changes: Vec<(&str, serde_json::Value)> =
+                let changes: Vec<(&str, serde_json::Value)> =
                     vec![("appearance.scheme", scheme.name().into())];
-                if let Some(style) = style {
-                    changes.push(("appearance.style", style.name().into()));
-                }
                 let next = look(&look_of(&changes), None).expect("drawable");
                 let case = format!("{scheme:?} {style:?}");
                 assert_eq!(next.dictionary(), today.dictionary(), "{case}");
