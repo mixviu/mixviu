@@ -205,6 +205,8 @@ pub struct Roles {
     pub scale: Scale,
     pub values: BTreeMap<&'static str, Role>,
     pub selection: Selection,
+    /// Status projections whose shared-hue ramp could not clear all surfaces.
+    pub status_fallbacks: Vec<&'static str>,
 }
 
 impl Roles {
@@ -340,25 +342,23 @@ impl Roles {
                 }),
             ),
         ]);
-        for name in ["danger", "warning", "success"] {
-            let seed = d.colours.primitives[&format!("status.{name}")];
-            let source = if name == "success" {
-                seed
-            } else {
-                d.chrome
-                    .as_ref()
-                    .and_then(|c| c.get(name))
-                    .unwrap_or(if name == "danger" {
-                        d.colours.pairs["destructive"].rendered_surface
-                    } else {
-                        original_ink
-                    })
+        let status_surfaces = [surface, raised, over, soft, selected.fill.colour, selected.hover.colour];
+        let mut status_fallbacks = Vec::new();
+        for (name, hue) in [("danger", 0), ("warning", 2), ("success", 1)] {
+            let floor = if high { 7.0 } else { 4.5 };
+            let solved = (0..=1000).map(|step| fixed(text_hue_at(hue, mode == Mode::Dark, step).to_linear()))
+                .find(|role| status_surfaces.iter().all(|bg| ratio(role.colour, *bg) >= floor));
+            let role = match solved {
+                Some(role) => role,
+                None => {
+                    status_fallbacks.push(name);
+                    if !high {
+                        return Err("normal status hue ramp exhausted");
+                    }
+                    ink
+                }
             };
-            let ramp = crate::scale::status_ramp(seed, mode);
-            values.insert(
-                name,
-                repair(status(source), &ramp, 5, &surfaces, 4.5, None)?,
-            );
+            values.insert(name, role);
         }
         for (name, key) in [
             ("shadow", "chrome.shade.shadow"),
@@ -370,6 +370,7 @@ impl Roles {
             scale,
             values,
             selection: selected,
+            status_fallbacks,
         })
     }
 
@@ -532,6 +533,22 @@ mod tests {
                                 );
                             }
                         }
+                        for (name, hue) in [("danger", 0), ("warning", 2), ("success", 1)] {
+                            let backgrounds = ["surface", "raised", "hover", "accent.soft", "selected", "selected.hover"].map(c);
+                            let floor = if high { 7.0 } else { 4.5 };
+                            let fallback = roles.status_fallbacks.contains(&name);
+                            if fallback {
+                                assert!(high);
+                                assert_eq!(c(name), c("ink"));
+                            } else {
+                                assert!(backgrounds.iter().all(|bg| ratio(c(name), *bg) >= floor));
+                                // Assert the first quantised passing lightness, not just a passing endpoint.
+                                let first = (0..=1000).map(|i| text_hue_at(hue, mode == Mode::Dark, i).to_linear())
+                                    .find(|ink| backgrounds.iter().all(|bg| ratio(*ink, *bg) >= floor)).unwrap();
+                                assert_eq!(c(name), first);
+                            }
+                            println!("STATUS_PROJECTION {scheme:?} {mode:?} {contrast:?} strength={strength} role={name} after={:?} minimum={:.6} fallback={fallback}", c(name).to_srgba8(), backgrounds.iter().map(|bg| ratio(c(name), *bg)).fold(f64::INFINITY, f64::min));
+                        }
                         assert!([LinearRgba::BLACK, LinearRgba::WHITE].contains(&c("on.accent")));
                         assert!(ratio(c("on.accent"), c("accent")) >= 4.5);
                         assert_ne!(c("ink.muted").to_srgba8(), c("ink").to_srgba8());
@@ -676,6 +693,16 @@ use crate::SrgbColour;
 
 pub const HUE_NAMES: [&str; 6] = ["red", "green", "yellow", "blue", "magenta", "cyan"];
 const ANGLES: [f64; 6] = [25.0, 145.0, 85.0, 260.0, 325.0, 200.0];
+const TEXT_CHROMA: f64 = 0.12;
+
+/// Shared hue/chroma authority; each consumer chooses its own lightness floor.
+fn text_hue_at(hue: usize, dark: bool, step: usize) -> SrgbColour {
+    let l = if dark { step as f64 / 1000.0 } else { 1.0 - step as f64 / 1000.0 };
+    let rgb = gamut_map_oklch(l, TEXT_CHROMA, ANGLES[hue], 24);
+    let c = SrgbColour::from_linear(LinearRgba { red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1.0 });
+    let [r, g, b, _] = c.to_srgba8();
+    SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextHues {
@@ -695,22 +722,7 @@ pub fn text_hues(surface: SrgbColour) -> TextHues {
             surface.to_linear(),
             SrgbColour::from_hex("#000000").unwrap().to_linear(),
         );
-        let at = |step: usize| {
-            let l = if dark {
-                step as f64 / 1000.0
-            } else {
-                1.0 - step as f64 / 1000.0
-            };
-            let rgb = gamut_map_oklch(l, 0.12, hue, 24);
-            let c = SrgbColour::from_linear(crate::LinearRgba {
-                red: rgb[0],
-                green: rgb[1],
-                blue: rgb[2],
-                alpha: 1.0,
-            });
-            let [r, g, b, _] = c.to_srgba8();
-            SrgbColour::from_hex(&format!("#{r:02x}{g:02x}{b:02x}")).unwrap()
-        };
+        let at = |step: usize| text_hue_at(hue, dark, step);
         // Search integer lightness steps, testing the actual sRGB8 value.
         let (mut lo, mut hi) = (0, 1000);
         while lo < hi {
@@ -726,8 +738,8 @@ pub fn text_hues(surface: SrgbColour) -> TextHues {
         at(hi)
     };
     TextHues {
-        normal: ANGLES.map(|h| solve(h, 5.5)),
-        bright: ANGLES.map(|h| solve(h, 7.0)),
+        normal: std::array::from_fn(|h| solve(h, 5.5)),
+        bright: std::array::from_fn(|h| solve(h, 7.0)),
     }
 }
 
