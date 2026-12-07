@@ -973,9 +973,8 @@ hostname: "mail.example.test"
             assert_eq!(cfg.delivery_retention_days, Some(45));
             assert_eq!(cfg.imap_max_literal_bytes, Some(4_294_967_297));
             assert_eq!(cfg.rule_stats_flush_interval_secs, Some(30));
-            let expected = expected.map(|addresses| {
-                addresses.into_iter().map(str::to_owned).collect::<Vec<_>>()
-            });
+            let expected = expected
+                .map(|addresses| addresses.into_iter().map(str::to_owned).collect::<Vec<_>>());
             assert_eq!(cfg.smtp_inbound.as_ref().map(ListenSpec::to_vec), expected);
             assert_eq!(cfg.smtp_inbound_defaulted, defaulted);
         }
