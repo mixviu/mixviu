@@ -5,7 +5,7 @@
 //! images (`tests/snapshots/*.png`). Regenerate with `UPDATE_SNAPSHOTS=1`
 //! and look at the images before committing them.
 
-use design::{DesignContext, Mode};
+use design::{DesignContext, Mode, Scheme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use toolkit::action::{Action, Registry, always};
@@ -122,7 +122,10 @@ fn contents(ui: &mut egui::Ui, strings: &Strings) {
 #[test]
 fn panel_light() {
     panel(
-        &Theme::for_context(DesignContext::revision_one()),
+        &Theme::for_context(DesignContext {
+            scheme: Scheme::Ocean,
+            ..DesignContext::revision_one()
+        }),
         "panel_light",
     );
 }
@@ -132,6 +135,7 @@ fn menu_open_dark() {
     panel_with(
         &Theme::for_context(DesignContext {
             mode: Mode::Dark,
+            scheme: Scheme::Ocean,
             ..DesignContext::revision_one()
         }),
         "menu_open_dark",
@@ -144,6 +148,7 @@ fn panel_dark() {
     panel(
         &Theme::for_context(DesignContext {
             mode: Mode::Dark,
+            scheme: Scheme::Ocean,
             ..DesignContext::revision_one()
         }),
         "panel_dark",
