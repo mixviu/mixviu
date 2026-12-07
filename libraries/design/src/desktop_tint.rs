@@ -9,6 +9,19 @@ pub fn is_family(scheme: Scheme) -> bool {
     matches!(scheme, Scheme::Ocean | Scheme::Crimson | Scheme::Stone | Scheme::Forest | Scheme::Sunset | Scheme::Mono)
 }
 
+/// Carry the four derived inputs on the internal context, so existing
+/// direct derivation readers (including Preferences) share the same seeds.
+pub fn context(document: &crate::DesignSourceDocument, mut context: DesignContext) -> DesignContext {
+    if is_family(context.scheme) {
+        let baseline = crate::compile_design_context(document, context.clone());
+        if let crate::DesignCompileResult::Success(compiled)=baseline {
+            let family=seeds(compiled.candidate.dictionary(),context.mode);
+            (context.accent,context.tints)=crate::seeds::tint_batch(&family);
+        }
+    }
+    context
+}
+
 /// Retain the family's neutral hue, accent and text seeds. The dark neutral
 /// anchor occupies the legacy swatches' visible lightness/chroma band rather
 /// than the almost-black authored endpoint. Mono remains achromatic.
@@ -70,7 +83,10 @@ pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDiction
         let backgrounds=[t.background.base,t.primary.base,SrgbColour::from_linear(surface)];
         let achievable=[LinearRgba::BLACK,LinearRgba::WHITE].into_iter().map(|ink| backgrounds.iter().map(|bg| crate::contrast_ratio(ink,bg.to_linear().rendered())).fold(f64::INFINITY,f64::min)).fold(0.0,f64::max);
         let ink=floor(t.background.on,&backgrounds,7.0_f64.min(achievable-0.01));
-        source.primitives.colors.insert("palette.foreground.default".into(),crate::seeds::oklch(ink));
+        source.primitives.colors.insert("chrome.accent_text".into(),crate::seeds::oklch(ink));
+        if let Some(crate::source::PairSource::Derived {derive})=source.semantics.pairs.get_mut("accent") {
+            derive.args[3]=crate::source::RecipeArgumentSource::Colour {value:"chrome.accent_text".into()};
+        }
     }
 }
 

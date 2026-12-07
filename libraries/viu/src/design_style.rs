@@ -34,7 +34,7 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         return Err("invalid typography or motion choice".into());
     }
     let mut context = DesignContext {
-        scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("studio"))
+        scheme: Scheme::from_name(value["scheme"].as_str().unwrap_or("mono"))
             .ok_or("unknown design scheme")?,
         mode: Mode::from_name(value["mode"].as_str().unwrap_or("dark"))
             .ok_or("unknown design mode")?,
@@ -53,7 +53,8 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
         design::EMBEDDED_DEFAULT_SOURCE,
     )
     .map_err(|e| format!("{e:?}"))?;
-    let compiled = design::compile_design_context(&document, context.clone());
+    let context = design::desktop_tint::context(&document, context);
+    let compiled = design::compile_desktop_context(&document, context.clone());
     let DesignCompileResult::Success(compiled) = compiled else {
         return Err("embedded native design did not compile".into());
     };
