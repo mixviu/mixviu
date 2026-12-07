@@ -380,11 +380,18 @@ impl Theme {
     pub fn compile(document: &DesignSourceDocument, context: DesignContext) -> Result<Self, Error> {
         match design::compile_design_context(document, context.clone()) {
             DesignCompileResult::Success(success) => {
-                // A design that authors no style family takes the embedded
-                // design's style for its scheme and style axis.
+                // Old custom sources without a style family retain pair
+                // geometry derived from their own metrics. Moving the shipped
+                // hue bindings to the house form must not shrink those sources.
                 let style = match success.candidate.dictionary().style {
                     Some(style) => style,
-                    None => Self::for_context(context.clone()).style,
+                    None => {
+                        let mut fallback = context.clone();
+                        if fallback.style.is_none() && !fallback.scheme.is_chrome_scheme() {
+                            fallback.style = Some(design::Style::Plain);
+                        }
+                        Self::for_context(fallback).style
+                    }
                 };
                 Ok(Self {
                     document: std::sync::Arc::new(document.clone()),

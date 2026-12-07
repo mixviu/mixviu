@@ -208,6 +208,10 @@ fn gallery(ui: &mut Ui, s: &mut Gallery) {
 }
 
 fn window(scheme: Scheme, mode: Mode, dialog: bool) -> Harness<'static, Gallery> {
+    window_for(fixture::theme(scheme, mode), dialog)
+}
+
+fn window_for(theme: toolkit::Theme, dialog: bool) -> Harness<'static, Gallery> {
     let state = Gallery {
         dialog,
         ..Gallery::default()
@@ -216,7 +220,7 @@ fn window(scheme: Scheme, mode: Mode, dialog: bool) -> Harness<'static, Gallery>
         .with_size(vec2(960.0, 600.0))
         .wgpu()
         .build_ui_state(gallery, state);
-    toolkit::install(&h.ctx, &fixture::theme(scheme, mode));
+    toolkit::install(&h.ctx, &theme);
     h.run();
     h
 }
@@ -234,7 +238,13 @@ fn components_in_every_chrome_theme() {
 fn components_in_the_pair_style() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, mode) in [("plain_light", Mode::Light), ("plain_dark", Mode::Dark)] {
-        let mut h = window(Scheme::Ocean, mode, false);
+        let theme = fixture::theme(Scheme::Ocean, mode)
+            .with_choice(&toolkit::theme::Choice {
+                style: Some(Some(design::Style::Plain)),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut h = window_for(theme, false);
         results.add(h.try_snapshot(format!("components_{id}")));
     }
 }

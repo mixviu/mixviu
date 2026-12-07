@@ -142,8 +142,9 @@ fn roundness_from_a_null_style_takes_the_schemes_own_style() {
     }
 }
 
-/// The table is the embedded design's own binding, read from the design, so
-/// it cannot drift from it. Only the authored schemes: format 4 cannot hold
+/// The format-4 table keeps its old Plain roundness when importing a hue
+/// scheme. The live binding uses MixViu; importing old choices must not
+/// reinterpret their roundness. Only the authored schemes: format 4 cannot hold
 /// the derived `mixos`, so a migrated record never names it.
 #[test]
 fn scheme_style_follows_the_embedded_binding() {
@@ -157,12 +158,12 @@ fn scheme_style_follows_the_embedded_binding() {
         let name = scheme.name();
         assert_eq!(
             scheme_style(name),
-            // S4 replaces the live binding, while format-4 imports must
-            // retain the old pair-based form's roundness conversion.
-            binding
-                .get(name)
-                .map(String::as_str)
-                .map(|style| if style == "mixviu" { "plain" } else { style }),
+            if scheme.is_chrome_scheme() {
+                binding.get(name).map(String::as_str)
+            } else {
+                assert_eq!(binding.get(name).map(String::as_str), Some("mixviu"));
+                Some("plain")
+            },
             "scheme {name}"
         );
     }

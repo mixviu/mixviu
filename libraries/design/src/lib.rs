@@ -49,6 +49,7 @@ mod design_model;
 mod diagnostic;
 mod equivalence;
 pub mod family;
+pub mod form;
 pub mod frame;
 pub mod geometry;
 mod mapping;

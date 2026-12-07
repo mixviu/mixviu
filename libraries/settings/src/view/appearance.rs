@@ -16,6 +16,9 @@ pub struct Appearance {
     /// one of the other two ([`crate::resolve::values::effective_mode`]).
     pub mode: String,
     pub scheme: String,
+    /// The house form. Kept in the native look even with only one choice.
+    #[serde(default = "house_form")]
+    pub form: String,
     /// None is the scheme's own style.
     pub style: Option<String>,
     pub accent: Accent,
@@ -129,12 +132,10 @@ impl View for Appearance {
         Self {
             mode: r.text("appearance.mode"),
             scheme: crate::registry::theming::scheme(&r.text("appearance.scheme")).into(),
+            form: r.text("appearance.form"),
             // The v1 house form is today's Adwaita token bundle. Keep the
             // legacy compiler spelling at this boundary until S8 removes it.
-            style: {
-                r.text("appearance.form");
-                Some("adwaita".into())
-            },
+            style: Some("adwaita".into()),
             accent: Accent::Auto,
             window_bg: None,
             container_bg: None,
@@ -171,6 +172,7 @@ impl Appearance {
         Self {
             mode: r.text("appearance.mode"),
             scheme: r.text("appearance.scheme"),
+            form: r.text("appearance.form"),
             style: r.opt_text("appearance.style"),
             accent: Accent::of(&r.text("appearance.accent")),
             window_bg: colour_or_auto(r, "appearance.window_bg"),
@@ -204,6 +206,10 @@ impl Appearance {
             source: r.opt_text("appearance.source"),
         }
     }
+}
+
+fn house_form() -> String {
+    design::form::Form::default().name().into()
 }
 
 /// The internal `state.*` keys (§2.17).
