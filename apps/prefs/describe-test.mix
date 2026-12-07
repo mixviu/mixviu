@@ -25,7 +25,23 @@ for $drawer in $appearance.drawers
   $tier=if $drawer.id=="font" then "main" else $drawer.id end
   for $section in $drawer.sections
     for $row in $section.rows
-      if $look.definition($catalog,"form").path==$row.key or $registry.definition($state,$row.key).tier!=$tier then raise("TIER","Drawer membership must follow registry tiers") end
+      $advanced=$drawer.id=="advanced" and contains(["appearance.contrast","accessibility.reduced_motion"],$row.key)
+      if $look.definition($catalog,"form").path==$row.key or (not $advanced and $registry.definition($state,$row.key).tier!=$tier) then raise("TIER","Drawer membership must follow registry tiers and the Advanced accessibility placement") end
+    end
+  end
+end
+$advanced=filter($appearance.drawers,fn($d)=$d.id=="advanced")[0]
+if not deep_eq(map($advanced.sections[0].rows,fn($r)=$r.key),["appearance.roundness","appearance.contrast","accessibility.reduced_motion"]) then raise("ADVANCED","Only functional accessibility controls belong in Advanced") end
+if any($n.pages,fn($p)=contains(["accessibility","magnifier","osk"],$p.id) or $p.parent=="accessibility") then raise("SIDEBAR","Accessibility pages must not be listed") end
+$alias=$pages.open_page($state,"accessibility",nil)
+if $alias.nav.page!="appearance" or $alias.nav.drawer!="advanced" then raise("ALIAS","accessibility must open Appearance Advanced") end
+for $query in ["contrast","Reduce motion"]
+  if not any($n.search_view($state,$query).hits,fn($h)=$h.page=="appearance" and contains(["contrast","reduced_motion"],$h.row)) then raise("SEARCH","Working Advanced controls must be searchable") end
+end
+for $p in $n.pages
+  for $sec in $n.row_sections($look.page($state,$p))
+    for $r in $sec.rows
+      if starts_with($r.key ?? "","accessibility.") and not contains(["accessibility.text_scale","accessibility.reduced_motion"],$r.key) then raise("READER","No placeholder accessibility controls") end
     end
   end
 end
