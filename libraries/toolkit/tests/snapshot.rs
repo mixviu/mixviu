@@ -65,20 +65,40 @@ fn panel(theme: &Theme, name: &str) {
 /// The panel, optionally with the top-bar menu `open` clicked open.
 fn panel_with(theme: &Theme, name: &str, open: Option<&str>) {
     let mut harness = panel_harness(theme, open);
-    let authored = Theme::from_source_in("panel-before-tint", design::EMBEDDED_DEFAULT_SOURCE, DesignContext {
-        scheme: theme.scheme(),
-        mode: theme.mode(),
-        ..DesignContext::revision_one()
-    }).unwrap();
+    let authored = Theme::from_source_in(
+        "panel-before-tint",
+        design::EMBEDDED_DEFAULT_SOURCE,
+        DesignContext {
+            scheme: theme.scheme(),
+            mode: theme.mode(),
+            ..DesignContext::revision_one()
+        },
+    )
+    .unwrap();
     let before = panel_harness(&authored, open);
     let geometry = |h: &Harness<'_>| {
-        h.ctx.tessellate(h.output().shapes.clone(), h.output().pixels_per_point)
-            .into_iter().map(|clipped| match clipped.primitive {
-                egui::epaint::Primitive::Mesh(mesh) => (clipped.clip_rect, mesh.texture_id, mesh.indices, mesh.vertices.into_iter().map(|v| (v.pos, v.uv)).collect::<Vec<_>>()),
+        h.ctx
+            .tessellate(h.output().shapes.clone(), h.output().pixels_per_point)
+            .into_iter()
+            .map(|clipped| match clipped.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => (
+                    clipped.clip_rect,
+                    mesh.texture_id,
+                    mesh.indices,
+                    mesh.vertices
+                        .into_iter()
+                        .map(|v| (v.pos, v.uv))
+                        .collect::<Vec<_>>(),
+                ),
                 egui::epaint::Primitive::Callback(_) => panic!("unexpected panel paint callback"),
-            }).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
     };
-    assert_eq!(geometry(&harness), geometry(&before), "{name}: tint changes no painted geometry or glyph position");
+    assert_eq!(
+        geometry(&harness),
+        geometry(&before),
+        "{name}: tint changes no painted geometry or glyph position"
+    );
     harness.snapshot(name);
 }
 
