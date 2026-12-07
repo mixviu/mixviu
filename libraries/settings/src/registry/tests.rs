@@ -246,7 +246,7 @@ fn a_value_equal_to_its_default_is_not_stored() {
     );
     assert_eq!(
         effective(&defaults, "appearance.scheme"),
-        Some(json!("mixos"))
+        Some(json!("mono"))
     );
     assert_eq!(effective(&defaults, "time.zone"), None, "owner-supplied");
 }

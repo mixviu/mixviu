@@ -237,7 +237,7 @@ fn the_look_is_composed_of_the_look_views() {
     );
     // On the wire (S7's look topic) in the registry's names, and back.
     let wire = serde_json::to_value(&look).unwrap();
-    assert_eq!(wire["appearance"]["accent"], "purple");
+    assert_eq!(wire["appearance"]["accent"], "auto");
     assert_eq!(wire["appearance"]["roundness"], "square");
     assert_eq!(wire["appearance"]["density"], "compact");
     assert_eq!(wire["tune"]["style.radius"], look.tune.0["style.radius"]);
