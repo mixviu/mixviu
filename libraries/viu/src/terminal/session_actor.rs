@@ -476,10 +476,9 @@ impl NativeSession {
             .ready
             .as_ref()
             .is_some_and(|ready| ready.pane.id == id)
+            && let Some(ready) = shared.ready.take()
         {
-            if let Some(ready) = shared.ready.take() {
-                ready.pane.live.store(false, Ordering::Release);
-            }
+            ready.pane.live.store(false, Ordering::Release);
         }
         if shared.waiting.iter().any(|(pane, _)| *pane == id) {
             Self::advance(&mut shared, id);
