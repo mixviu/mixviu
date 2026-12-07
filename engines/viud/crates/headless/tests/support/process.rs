@@ -314,9 +314,6 @@ fn spawn_options(options: Options<'_>) -> Process {
     let settings = root.join("settings.json");
     fs::write(&settings, serde_json::to_vec(&config).unwrap()).unwrap();
     if let Some(preferences) = preferences {
-        if preferences["_test_human_pointer"] == true {
-            fs::write(root.join("human-pointer"), b"fixture").unwrap();
-        }
         if preferences["_test_two_outputs"] == true {
             fs::write(root.join("two-outputs"), b"fixture").unwrap();
         }

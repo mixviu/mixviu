@@ -598,8 +598,13 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         return;
     }
     let bus = Bus::start("pointer-draw-off");
-    let process = process::spawn_preferences_size("pointer-draw-off", &bus.url, "1280x720", json!({"_test_human_pointer":true}));
+    let process = process::spawn_transitions("pointer-draw-off", &bus.url);
     bus.ready();
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
     bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":300,"y":300}));
     let capture = |label: &str| {
         let path = process.root.join(format!("{label}.ppm"));

@@ -218,12 +218,6 @@ pub fn install(
     }
     human_seat_without_sources(&mut state.state.seat.seat);
     #[cfg(feature = "test-support")]
-    if std::env::var_os("XDG_RUNTIME_DIR")
-        .is_some_and(|root| std::path::PathBuf::from(root).join("human-pointer").exists())
-    {
-        state.state.seat.seat.add_pointer();
-    }
-    #[cfg(feature = "test-support")]
     if std::env::var_os(paths::env::test::TEST_RECORD_FIXTURE).is_some() {
         state.state.seat.seat.add_pointer();
         let secondary = virtual_output(1);
