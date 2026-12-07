@@ -128,9 +128,15 @@ fn the_s4_source_changes_only_the_frozen_default_identity() {
         effective.design.source = MODERN_SOURCE_DIGEST.into();
     }
     snapshot.source_digest = MODERN_SOURCE_DIGEST.into();
-    assert_eq!(digest(&snapshot.effective).unwrap(), EFFECTIVE_DIGEST_PINNED);
+    assert_eq!(
+        digest(&snapshot.effective).unwrap(),
+        EFFECTIVE_DIGEST_PINNED
+    );
     assert_eq!(digest(&snapshot).unwrap(), SNAPSHOT_DIGEST_PINNED);
-    assert_eq!(serde_json::to_string(&snapshot).unwrap().len(), SNAPSHOT_JSON_LEN_PINNED);
+    assert_eq!(
+        serde_json::to_string(&snapshot).unwrap().len(),
+        SNAPSHOT_JSON_LEN_PINNED
+    );
 }
 
 /// S2 changed the embedded source but no default resolved value: with the
