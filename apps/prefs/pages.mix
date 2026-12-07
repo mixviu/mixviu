@@ -122,6 +122,8 @@ fn pages_view($s)
   return {pages:map($n.pages,fn($p)={id:$p.id,title:$p.title,parent:$p.parent,icon:$p.icon,kind:$p.kind,backend:$p.backend}),open:$s.nav.page}
 end
 fn open_page($s,$name,$row)
+  $alias=filter($n.page_aliases,fn($p)=$p.id==replace(trim($name),"-","_"))[0]
+  if $alias!=nil then $name=$alias.target.page;$row=$row ?? $alias.target.row end
   try $p=$look.page($s,$n.page($name)) catch $message raise("FAILED",$message) end
   $found=[]
   if $row!=nil then
