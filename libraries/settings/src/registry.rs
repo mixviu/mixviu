@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 5;
+pub const REGISTRY_VERSION: u32 = 6;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
@@ -237,6 +237,8 @@ pub enum Kind {
     Chords,
     /// `{command: argv, bindings: chords}`.
     Spawn,
+    /// Optional workspace, placement, tile slot and output for a startup app.
+    StartupPlacement,
     /// A leaf of an app domain (terminal, email, ced), checked by its module.
     AppDomain,
     /// A `tune.*` entry, checked against `design::tunables()`.
@@ -252,6 +254,8 @@ pub enum DefaultValue {
     Bool(bool),
     Int(i64),
     Number(f64),
+    /// The shared text-pane profile owns this default.
+    TextPaneSize,
     Text(&'static str),
     /// A JSON literal (lists).
     Json(&'static str),
@@ -407,6 +411,7 @@ fn default_json(default: DefaultValue, captures: &[(&'static str, String)]) -> O
         DefaultValue::Bool(b) => Some(Value::Bool(b)),
         DefaultValue::Int(n) => Some(n.into()),
         DefaultValue::Number(n) => Some(n.into()),
+        DefaultValue::TextPaneSize => Some(design::text_pane::profile().size.into()),
         DefaultValue::Text(s) => Some(s.into()),
         DefaultValue::Json(text) => {
             Some(serde_json::from_str(text).expect("registry JSON default"))
@@ -478,6 +483,7 @@ pub const PLACEHOLDERS: &[(&str, &str)] = &[
         "a dotted action id: 1-64 ASCII letters, digits, ., - or _",
     ),
     ("<category>", "a default-application category"),
+    ("<desktop_id>", "a desktop file id, including .desktop"),
     ("<token>", "a style token of design::tunables()"),
     ("<role>", "a chrome role of design::tunables()"),
 ];
@@ -524,6 +530,15 @@ pub fn placeholder_ok(placeholder: &str, value: &str) -> bool {
         "<tablet>" | "<app>" | "<name>" => scoped_id(value),
         "<action>" => crate::keymap::valid_action(value),
         "<category>" => CATEGORIES.contains(&value),
+        "<desktop_id>" => {
+            value.len() <= 255
+                && kind::check(
+                    &Kind::Str(Grammar::DesktopId, 255),
+                    "desktop_id",
+                    &Value::String(value.into()),
+                )
+                .is_ok()
+        }
         "<token>" => tunable(&format!("style.{value}")).is_some(),
         "<role>" => tunable(&format!("chrome.{value}")).is_some(),
         _ => false,
@@ -586,7 +601,7 @@ fn fit(parts: &[&'static str], segments: &[&str]) -> Fit {
     for (i, part) in parts.iter().enumerate() {
         // `<action>` takes the rest: action ids are dotted. It is always the
         // last part.
-        if *part == "<action>" {
+        if matches!(*part, "<action>" | "<desktop_id>") {
             if segments.len() <= i {
                 return Fit::No;
             }

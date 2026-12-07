@@ -4,19 +4,38 @@ $g = getopt(args(), {mix: {arg: true}, bin: {arg: true}, service: {arg: true}})
 if len($g.errors) != 0 or $g.opts.mix == nil or $g.opts.bin == nil then
   raise("USAGE", "mix_services_test.mix --mix EXE --bin DIR [--service NAME]")
 end
-if $g.opts.service != nil and not contains(["agentd", "peersd", "releasesd", "daylight", "toolsd", "scenes"], $g.opts.service) then
+if $g.opts.service != nil and not contains(["agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd", "scenes", "clipd", "dlnad", "exportd", "notifyd", "udev-forwarder"], $g.opts.service) then
   raise("USAGE", "unknown --service")
 end
 $mix = realpath($g.opts.mix)
 $bin = realpath($g.opts.bin)
+$lifetime = run_argv([$mix, "tests/private_bus_parent_death_test.mix"], {timeout:15,
+  env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"},
+  stdout:"inherit"})
+if not $lifetime.ok then
+  raise("BROKER_LIFETIME", "private broker parent-death regression failed: rc=" ..
+    to_string($lifetime.exit_code) .. " signal=" .. to_string($lifetime.signal) .. "; stderr: " .. $lifetime.stderr)
+end
 $bundle = run_argv([$mix, "tests/mix_services_bundle_test.mix"], {timeout: 30, stdout: "inherit", stderr: "inherit"})
 if not $bundle.ok then raise("BUNDLE", "installed template closure failed") end
 for $case in ["services/udev-forwarder/tests/layout.mix", "services/udev-forwarder/tests/install.mix"]
   $result = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit"})
   if not $result.ok then raise("FORWARDER_TEST", $case) end
 end
+for $selection in load_data("tools/ci/service-tests.conf.mix").selections
+  if $g.opts.service != nil and $g.opts.service != $selection.service then continue end
+  $cases = glob($selection.pattern)
+  if len($cases) != 1 then raise("SERVICE_SELECTOR", $selection.pattern) end
+  for $case in $cases
+    $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit",
+      env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded",
+        MIX_TEST_SETTINGSD_EXE:$bin .. "/settingsd", MIX_STATS:"off", TZ:"UTC"}})
+    print("SERVICE_TEST " .. json_encode({service:$selection.service, case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
+    if not $r.ok then raise("SERVICE_TEST", $case) end
+  end
+end
 $failed = []
-for $svc in ["agentd", "peersd", "releasesd", "daylight", "toolsd"]
+for $svc in ["agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
   if $g.opts.service != nil and $g.opts.service != $svc then continue end
   $passed_checks = 0
   $failed_checks = 0
@@ -50,19 +69,42 @@ for $svc in ["agentd", "peersd", "releasesd", "daylight", "toolsd"]
 end
 if len($failed) > 0 then raise("SERVICE_TEST", join($failed, ", ")) end
 
+if $g.opts.service == nil then
+  $r = run_argv([$mix, "engines/viud/tests/startup_test.mix"], {timeout:5, stdout:"inherit", stderr:"inherit", env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"}})
+  if not $r.ok then raise("STARTUP_TEST", "startup runner regression failed") end
+end
+
 -- The scene loader is a headless Mix citizen too. Exercise its real startup
 -- ordering without bringing up a compositor or touching a desktop Bus.
 if $g.opts.service != nil and $g.opts.service != "scenes" then exit(0) end
-for $case in ["share/scenes/lib/popup-menu-test.mix", "share/scenes/notes/tests/history_test.mix", "share/scenes/panel/popup-test.mix", "engines/viud/tests/scenes_boot_upgrade_test.mix", "engines/viud/tests/scenes_upgrade_retry_test.mix", "engines/viud/tests/scenes_ready_restart_test.mix", "engines/viud/tests/scenes_ready_late_test.mix"]
-  $r = run_argv([$mix, $case], {timeout:contains($case, "/scenes_ready_") ? 120 : 25, stdout:"inherit", stderr:"inherit",
-    env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_STATS:"off"}})
+for $case in [
+  "engines/viud/tests/apps_bus_test.mix",
+  "engines/viud/tests/apps_open_test.mix",
+  "engines/viud/tests/editor_app_test.mix",
+  "engines/viud/tests/scene_editor_fixtures_test.mix",
+  "engines/viud/tests/scene_editor_test.mix",
+  "engines/viud/tests/scene_template_test.mix",
+  "engines/viud/tests/scenes_io_test.mix",
+  "engines/viud/tests/toast_summary_test.mix",
+  "engines/viud/tests/panel_idle_test.mix",
+  "engines/viud/tests/volume_behaviour_test.mix",
+  "share/scenes/lib/popup-menu-test.mix",
+  "share/scenes/notes/tests/history_test.mix",
+  "share/scenes/panel/popup-test.mix",
+  "engines/viud/tests/scenes_ready_restart_test.mix",
+  "engines/viud/tests/scenes_ready_late_test.mix",
+  "engines/viud/tests/scenes_boot_upgrade_test.mix",
+  "engines/viud/tests/scenes_upgrade_retry_test.mix"
+]
+  $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit",
+    env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_TEST_SETTINGSD_EXE:$bin .. "/settingsd", MIX_STATS:"off", TZ:"UTC"}})
   print("SERVICE_TEST " .. json_encode({service:"scenes", case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
   if not $r.ok then raise("SCENES_TEST", "scene loader upgrade regression failed: " .. $case) end
 end
 -- Exercise the negative entry in normal CI too. Only its intended deadline
 -- refusal counts: a setup error or timeout must fail this stage.
 $r = run_argv([$mix, "engines/viud/tests/scenes_upgrade_negative_test.mix"], {timeout:25,
-  env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_STATS:"off"}})
+  env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded", MIX_TEST_SETTINGSD_EXE:$bin .. "/settingsd", MIX_STATS:"off", TZ:"UTC"}})
 print($r.stdout .. $r.stderr)
 if $r.ok or not contains($r.stderr, "registration re-arms exhausted work within one second") then
   raise("SCENES_NEGATIVE_TEST", "control did not fail at registration deadline")

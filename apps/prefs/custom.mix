@@ -57,7 +57,7 @@ fn text_controls($s,$prefix,$title)
   $families=if $prefix=="email.reader" then [nil,"Inter","JetBrains Mono"] else [nil,"JetBrains Mono"] end
   return section($prefix,$title,[
     row($s,$prefix..".font.family","text-family","choice",{choices:choices($families,concat(["text-family-default"],slice($families,1))),description:if $prefix=="ced.editor" then $n.text_for("text-editor-mono") else "" end}),
-    row($s,$prefix..".font.size","text-size","number",{slider:true,places:1,unit:"px",min:6,max:48}),
+    row($s,if $prefix=="ced.editor" then "appearance.mono_size" else $prefix..".font.size" end,if $prefix=="ced.editor" then "terminal-size" else "text-size" end,"number",{slider:true,places:if $prefix=="ced.editor" then 2 else 1 end,unit:"px",min:6,max:48}),
     row($s,$prefix..".padding","text-padding","choice",{choices:choices([1,2,4,8,16],[])}),
     row($s,$prefix..".light","text-light","toggle",{})])
 end
@@ -66,7 +66,7 @@ fn terminal($s)
   $family.value=$family.value ?? ""
   return [section("terminal-actions",nil,[buttons($s,"terminal-actions",["terminal.reset"])]),
     section("term-text","term-text",[$family,
-      row($s,"terminal.font.size","terminal-size","number",{slider:true,places:1,unit:"px"}),
+      row($s,"appearance.mono_size","terminal-size","number",{slider:true,places:2,unit:"px"}),
       row($s,"terminal.font.weight","terminal-weight","choice",{choices:choices([300,400,500],["terminal-weight-light","terminal-weight-regular","terminal-weight-medium"])}),
       row($s,"terminal.padding","terminal-padding","choice",{choices:choices([1,2,4,8,16],[])})]),
     section("term-behaviour","term-behaviour",[
@@ -171,6 +171,7 @@ fn email_sections($s)
 end
 $sound=require("sound.mix")
 fn sections($s,$page)
+  if $page=="startup_apps" then return startup($s) end
   if $page=="sound" then return $sound.sections($s) end
   if $page=="agent_seat" then return agent_seat($s) end
   if $page=="term" then return terminal($s) end
@@ -178,4 +179,17 @@ fn sections($s,$page)
   if $page=="software" then return software($s) end
   if $page=="email" then return email_sections($s) end
   return nil
+end
+
+fn startup($s)
+  $rows=[]
+  for $id in $s.values["apps_startup.entries"] ?? []
+    $place=$s.values["apps_startup.place."..$id] ?? {}
+    $workspace=if $place.workspace==nil then $n.text_for("startup-default") else to_string($place.workspace) end
+    $placement=$place.placement ?? "floating"
+    push($rows,{id:"startup."..$id,title:$id,kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-workspace")..": "..$workspace.." · "..$n.text_for("startup-placement-"..$placement)})
+  end
+  if len($rows)==0 then push($rows,{id:"startup.empty",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-empty")}) end
+  push($rows,{id:"startup.note",title:"",kind:"info",inline:true,shown:true,blocked:nil,value:$n.text_for("startup-readonly")})
+  return [section("startup",nil,$rows)]
 end

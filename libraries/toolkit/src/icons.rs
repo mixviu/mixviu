@@ -15,31 +15,15 @@
 //! The mask is a rendering device, not a UI colour: every visible colour is
 //! the tint.
 
+#[cfg(test)]
 use crate::theme::Theme;
-use design::ResolvedMetricKind;
 use egui::{Color32, Image, ImageSource, Vec2};
 use std::borrow::Cow;
 
+pub use icons::Icon;
 /// The stroke used when the design authors none: the shipped baseline, which
 /// matches the `icon.stroke_width` token (1.5 on the 24-unit grid).
-pub const DEFAULT_STROKE: f32 = 1.5;
-
-pub use icons::Icon;
-
-/// The icon stroke width for `theme`: the session's choice when one is set
-/// (see [`crate::theme::Overlay`]), else metric `icon.stroke_width` in px on
-/// Lucide's 24 px grid, else [`DEFAULT_STROKE`].
-pub fn stroke_width(theme: &Theme) -> f32 {
-    if let Some(stroke) = theme.overlay().stroke {
-        return stroke;
-    }
-    theme
-        .dictionary()
-        .metrics
-        .get("icon.stroke_width")
-        .filter(|metric| metric.kind == ResolvedMetricKind::Px && metric.value > 0.0)
-        .map_or(DEFAULT_STROKE, |metric| metric.value as f32)
-}
+pub use theme::icons::{DEFAULT_STROKE, stroke_width};
 
 fn stroke_key() -> egui::Id {
     egui::Id::unique("toolkit.icon-stroke")
@@ -48,7 +32,39 @@ fn stroke_key() -> egui::Id {
 /// Make `stroke` the width [`stroke_of`] returns on `ctx` (done by
 /// [`crate::install`] from the theme).
 pub fn install(ctx: &egui::Context, stroke: f32) {
+    let style_key = egui::Id::unique("toolkit.icon-style");
+    let style = (
+        stroke.to_bits(),
+        crate::chrome::Chrome::of(ctx).style.icon_mask.0,
+    );
+    let old = ctx.data(|d| d.get_temp::<(u32, [u8; 4])>(style_key));
+    if old != Some(style) {
+        forget_uris(ctx, "toolkit.icon-uris");
+    }
+    ctx.data_mut(|d| d.insert_temp(style_key, style));
     ctx.data_mut(|d| d.insert_temp(stroke_key(), stroke));
+}
+
+/// Track only icon URIs owned by this adapter, so style changes release all
+/// loader levels without evicting application artwork.
+pub fn track_uri(ctx: &egui::Context, owner: &'static str, uri: &str) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(egui::Id::unique(owner))
+            .insert(uri.to_owned());
+    });
+}
+
+pub fn forget_uris(ctx: &egui::Context, owner: &'static str) {
+    let uris = ctx.data_mut(|d| {
+        std::mem::take(
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(egui::Id::unique(
+                owner,
+            )),
+        )
+    });
+    for uri in uris {
+        ctx.forget_image(&uri);
+    }
 }
 
 /// The icon stroke width installed on `ctx`, else [`DEFAULT_STROKE`]: the
@@ -58,12 +74,15 @@ pub fn stroke_of(ctx: &egui::Context) -> f32 {
         .unwrap_or(DEFAULT_STROKE)
 }
 
+/// Procedural captions retain their authored baseline width, and follow the
+/// same session stroke as SVG icons. They paint each frame without a cache.
+pub fn caption_stroke(ctx: &egui::Context, baseline: f32) -> f32 {
+    baseline * (stroke_of(ctx) / DEFAULT_STROKE)
+}
+
 /// `icon`'s SVG source with its stroke at `stroke` and coloured `style.icon_mask`.
 pub fn source(icon: Icon, stroke: f32) -> String {
-    let mask = mask_string(crate::style::default_tokens().icon_mask);
-    icon.svg()
-        .replace("stroke=\"currentColor\"", &format!("stroke=\"{mask}\""))
-        .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""))
+    icons::render(icon, stroke, icons::Paint::Mask)
 }
 
 /// `icon` as an egui image `size` points square, stroked at `stroke` and
@@ -81,7 +100,10 @@ pub fn image(icon: Icon, stroke: f32, size: f32, colour: Color32) -> Image<'stat
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(colour)
+    .tint(mask_tint(
+        colour,
+        crate::style::default_tokens().icon_mask.0,
+    ))
 }
 
 /// The installed stroke and mask, resolved for the context being drawn.
@@ -93,17 +115,22 @@ pub fn image_of(ctx: &egui::Context, icon: Icon, size: f32, colour: Color32) -> 
         icon.name(),
         mask.trim_start_matches('#')
     );
-    let bytes = icon
-        .svg()
-        .replace("stroke=\"currentColor\"", &format!("stroke=\"{mask}\""))
-        .replace("stroke-width=\"2\"", &format!("stroke-width=\"{stroke}\""))
-        .into_bytes();
+    let bytes = icons::render(icon, stroke, icons::Paint::Mask).into_bytes();
+    track_uri(ctx, "toolkit.icon-uris", &uri);
     Image::new(ImageSource::Bytes {
         uri: Cow::Owned(uri),
         bytes: bytes.into(),
     })
     .fit_to_exact_size(Vec2::splat(size))
-    .tint(colour)
+    .tint(mask_tint(
+        colour,
+        crate::chrome::Chrome::of(ctx).style.icon_mask.0,
+    ))
+}
+
+fn mask_tint(colour: Color32, mask: [u8; 4]) -> Color32 {
+    let [r, g, b, a] = icons::tint(colour.to_array(), mask);
+    Color32::from_rgba_premultiplied(r, g, b, a)
 }
 
 fn mask_string(mask: design::family::style::StyleColour) -> String {
@@ -114,6 +141,36 @@ fn mask_string(mask: design::family::style::StyleColour) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_change_same_stroke_releases_old_uris_and_textures() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let mut chrome = crate::chrome::Chrome::for_theme(&Theme::embedded());
+        let mut counts = Vec::new();
+        for step in 0..4 {
+            chrome.style.icon_mask.0 = [255, 255, 255, 255 - step];
+            crate::chrome::install(&ctx, &chrome);
+            install(&ctx, DEFAULT_STROKE);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let image = image_of(ui.ctx(), Icon::Bell, 20.0, Color32::WHITE);
+                assert!(image.load_for_size(ui.ctx(), Vec2::splat(20.0)).is_ok());
+            });
+            output.textures_delta.clear();
+            counts.push(ctx.tex_manager().read().num_allocated());
+            assert_eq!(
+                ctx.data(
+                    |d| d.get_temp::<std::collections::BTreeSet<String>>(egui::Id::unique(
+                        "toolkit.icon-uris"
+                    ))
+                )
+                .unwrap()
+                .len(),
+                1
+            );
+        }
+        assert!(counts.iter().all(|count| *count == counts[0]), "{counts:?}");
+    }
 
     #[test]
     fn every_icon_is_an_unmodified_lucide_stroke_svg() {

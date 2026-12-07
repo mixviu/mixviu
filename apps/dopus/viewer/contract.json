@@ -1,0 +1,1 @@
+{"host":{"app_id":"mixviu.viewer","commands":["app.describe","viewer.close","viewer.actions","viewer.execute","viewer.state"],"drive":"viewer","frame":"gold","reply_timeout_secs":10,"service":"viewer","size":[1040,720],"title":"Viewer"}}

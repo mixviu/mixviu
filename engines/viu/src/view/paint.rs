@@ -31,7 +31,7 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 
 // Semantic scene colours resolve at paint time, so a session update also
 // recolours cached task/tray rows without a behaviour restart or model rebuild.
-fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
@@ -67,11 +67,8 @@ fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
         }
     };
     let foreground = readable(background, colour(palette.base.foreground));
-    let hover_strength = if theme.mode() == design::Mode::Dark {
-        0.14
-    } else {
-        0.11
-    };
+    // Keep main’s stronger hover baseline, with the selection visibility floor.
+    let hover_strength = 0.16;
     let hover = (0..=100)
         .map(|i| background.lerp_to_gamma(foreground, hover_strength + i as f32 / 1000.0))
         .find(|fill| contrast(background, *fill) >= 1.25)
@@ -288,7 +285,18 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
     let page = colour(palette.base.surface);
     let ink = colour(palette.base.foreground);
     let framed = scene.content.frame.is_some();
-    ui.painter().rect_filled(full, 0.0, page);
+    // Chrome-less scenes own their background, including its alpha/radius.
+    if scene
+        .content
+        .tree
+        .window
+        .as_ref()
+        .and_then(|w| w.get("chrome"))
+        .and_then(Value::as_bool)
+        != Some(false)
+    {
+        ui.painter().rect_filled(full, 0.0, page);
+    }
     if let Some(frame) = scene.content.frame.clone() {
         paint_frame(scene, ui, full, &frame.title, emit);
     }
@@ -644,13 +652,24 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             StrokeKind::Inside,
                         );
                     }
-                    painter.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        port_text(&node, "label"),
-                        font(styles.ui.size, false, false),
-                        linear(cell.pair.foreground),
-                    );
+                    if let Some(icon) = toolkit::Icon::from_name(port_text(&node, "icon")) {
+                        let size = number(&node, "icon_size").unwrap_or(16.0);
+                        toolkit::icons::image_of(
+                            ui.ctx(),
+                            icon,
+                            size,
+                            linear(cell.pair.foreground),
+                        )
+                        .paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
+                    } else {
+                        painter.text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            port_text(&node, "label"),
+                            font(styles.ui.size, false, false),
+                            linear(cell.pair.foreground),
+                        );
+                    }
                     if response.clicked() {
                         emit.push(SceneMessage::Click(route_of(scene, item, &node)));
                     }
