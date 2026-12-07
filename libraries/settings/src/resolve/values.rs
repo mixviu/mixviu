@@ -328,7 +328,12 @@ pub fn palette(
             app: None,
         })
         .map_err(|e| vec![e])?;
-        let mut palette = design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)
+        let palette = if appearance.source.is_none() {
+            design::palette::desktop_palette(&doc, &context, &look.geometry(), &frosted)
+        } else {
+            design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)
+        };
+        let mut palette = palette
             .map_err(|diagnostics| {
                 diagnostics
                     .into_iter()
