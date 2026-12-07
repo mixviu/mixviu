@@ -1,0 +1,22 @@
+#!/usr/bin/env mix
+-- version: 0.1.0
+-- Scoped CBC checks. Keep independent failures visible in a single receipt.
+$failed=false
+fn checked($argv)
+  print("S6_CHECK "..json_encode($argv))
+  $r=run_argv($argv,{timeout:1800,max_output:16000000})
+  print($r.stdout)
+  print($r.stderr)
+  if not $r.ok then $failed=true end
+end
+for $crate in ["design","settings","settingsd","theme","toolkit","decor","viu"]
+  checked(["cargo","test","--locked","--all-targets","-p",$crate])
+end
+checked(["cargo","build","--locked","-p","mix","--bin","mix"])
+$mix="target/debug/mix"
+checked([$mix,"lint","apps/prefs/look.mix","apps/prefs/navigation.mix","apps/prefs/pages.mix","libraries/viu/mix/session.mix","services/exportd/scripts/lib/cosmic_map.mix"])
+checked([$mix,"tools/ci/unrun_tests.mix","--check"])
+for $path in sort(split(trim(run_argv_must(["rg","--files","services/exportd/tests","-g","*_test.mix"])),"\n"))
+  checked([$mix,$path])
+end
+if $failed then exit(1) end
