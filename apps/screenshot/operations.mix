@@ -70,6 +70,7 @@ fn edited($s,$op,$params)
   $s=render($s)
   $value=$result.document
   if $result.id!=nil then $value.id=$result.id end
+  if $result.fitted_box!=nil then $value.fitted_box=$result.fitted_box end
   if $history>0 then $s=$journal.record_action($s,"edit."..$op,if contains(["undo","redo"],$op) then nil else $params end,$value) end
   return {state:$s,result:$value}
 end
@@ -361,7 +362,7 @@ fn dispatch($s,$command,$a)
         $s=work($s,{op:"open",path:$path},true);$deferred=true
       elif $command=="screenshot.export" or $command=="screenshot.save" then
         $path=nil
-        if $command=="screenshot.export" then $state.check_fields($a,["path"]);$path=$state.export_path($a.path) end
+        if $command=="screenshot.export" then $state.check_fields($a,["path"]);$path=$state.export_path($a.path,$s.raw) end
         $s=save($s,$path,true);$deferred=true
         if $command=="screenshot.save" then $s=$journal.record_action($s,"file.save",nil,nil) end
       elif $command=="screenshot.select" then $s=select_ui($s,$a);$body={ui:$s.ui}

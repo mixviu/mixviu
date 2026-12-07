@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub fn binary(name: &str, manifest: &str) -> PathBuf {
     let variable = format!("MIX_TEST_{}_EXE", name.to_ascii_uppercase());
-    if let Some(value) = std::env::var_os(&variable) {
-        let path = PathBuf::from(value);
+    if let Some(path) = override_path(std::env::var_os(&variable)) {
         assert!(
             executable(&path),
             "{variable} is not executable: {}",
@@ -49,6 +48,19 @@ pub fn binary(name: &str, manifest: &str) -> PathBuf {
         "build the tree's {name} first: cargo build -p {name}, or set {variable}"
     );
     path
+}
+
+fn override_path(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+#[test]
+fn empty_override_is_unset() {
+    assert_eq!(override_path(Some("".into())), override_path(None));
+    assert_eq!(
+        override_path(Some("mix".into())),
+        Some(PathBuf::from("mix"))
+    );
 }
 
 fn executable(path: &Path) -> bool {

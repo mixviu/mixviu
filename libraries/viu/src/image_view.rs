@@ -34,6 +34,10 @@ struct Slot {
     answered: bool,
     pixels: Option<std::sync::Arc<crate::raster::Pixels>>,
     _lease: Option<crate::raster::TextureLease>,
+    frame: usize,
+    elapsed: std::time::Duration,
+    last: std::time::Instant,
+    active: bool,
 }
 pub(crate) struct Images {
     fills: BTreeMap<String, crate::raster_fill::Fill>,
@@ -145,6 +149,36 @@ impl Images {
     ) -> egui::Response {
         let response = self.draw_internal(ui, id, value, true);
         if value["phase"] != "ready" {
+            return response;
+        }
+        if value["navigation"] == true {
+            let mut emit = |action: &str, value: Value| {
+                events.push(crate::widgets::Intent {
+                    id: id.into(),
+                    action: action.into(),
+                    value,
+                })
+            };
+            if value["enabled"] == true {
+                if response.double_clicked() {
+                    emit("toggle", Value::Null);
+                }
+                if response.hovered() {
+                    let zoom = ui.input(|i| i.zoom_delta());
+                    if (zoom - 1.0).abs() > 0.001 {
+                        emit("zoom", serde_json::json!({"factor":zoom}));
+                    } else {
+                        let delta = ui.input(|i| i.smooth_scroll_delta);
+                        if delta != egui::Vec2::ZERO {
+                            emit("pan", serde_json::json!({"x":delta.x,"y":delta.y}));
+                        }
+                    }
+                }
+                if response.dragged() {
+                    let delta = ui.input(|i| i.pointer.delta());
+                    emit("pan", serde_json::json!({"x":delta.x,"y":delta.y}));
+                }
+            }
             return response;
         }
         use crate::annotation::{document::Point, viewport::Viewport};
@@ -326,7 +360,7 @@ impl Images {
         self.visible.insert(id.into());
         let rect = ui.available_rect_before_wrap();
         if fill {
-            if value["canvas"] == true {
+            if value["canvas"] == true && value["navigation"] != true {
                 toolkit::canvas::surround(ui, rect);
             } else {
                 let colour = if let Some(c) = value["colour"].as_array() {
@@ -395,13 +429,17 @@ impl Images {
                                 answered: true,
                                 pixels: Some(pixels),
                                 _lease: Some(lease),
+                                frame: 0,
+                                elapsed: std::time::Duration::ZERO,
+                                last: std::time::Instant::now(),
+                                active: false,
                             },
                         );
                     }
                 }
                 // A released or unknown handle never falls back to opening a path.
                 if !self.slots.contains_key(id) {
-                    return ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover());
+                    return ui.colored_label(egui::Color32::RED, "Image unavailable: raster released, texture too large or GPU budget exceeded");
                 }
             } else {
                 let key = (id.to_owned(), path.to_owned());
@@ -414,6 +452,10 @@ impl Images {
                         answered: !accepted && value["natural"] != true,
                         pixels: None,
                         _lease: None,
+                        frame: 0,
+                        elapsed: std::time::Duration::ZERO,
+                        last: std::time::Instant::now(),
+                        active: false,
                     },
                 );
             }
@@ -435,6 +477,99 @@ impl Images {
                         egui::TextureOptions::LINEAR,
                     )
                 });
+            }
+        }
+        if let Some(slot) = self.slots.get_mut(id)
+            && let Some(pixels) = &slot.pixels
+            && let Some(animation) = &pixels.animation
+            && animation.delays.len() > 1
+        {
+            let now = std::time::Instant::now();
+            let active = ui.input(|i| {
+                i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)
+            });
+            if active {
+                if slot.active {
+                    slot.elapsed += now.saturating_duration_since(slot.last);
+                }
+                let total: std::time::Duration = animation.delays.iter().sum();
+                let mut time = std::time::Duration::from_secs_f64(
+                    slot.elapsed.as_secs_f64() % total.as_secs_f64(),
+                );
+                let mut frame = 0;
+                while frame + 1 < animation.delays.len() && time >= animation.delays[frame] {
+                    time -= animation.delays[frame];
+                    frame += 1;
+                }
+                if frame != slot.frame {
+                    let rgba = if frame == 0 {
+                        &pixels.decoded.rgba
+                    } else {
+                        &animation.frames[frame - 1]
+                    };
+                    if let Some(texture) = &mut slot.texture {
+                        texture.set(
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        );
+                    }
+                    slot.frame = frame;
+                }
+                ui.ctx()
+                    .request_repaint_after(animation.delays[frame].saturating_sub(time));
+            }
+            slot.last = now;
+            slot.active = active;
+        }
+        if let Some(slot) = self.slots.get_mut(id)
+            && let Some(svg) = slot.pixels.as_ref().and_then(|p| p.svg.as_ref())
+            && let Some(texture) = slot.texture.as_mut()
+        {
+            let ppp = ui.ctx().pixels_per_point();
+            let zoom = value["zoom"].as_f64().unwrap_or(1.0) as f32;
+            let scale = if value["actual"] == true {
+                zoom
+            } else {
+                (rect.width() * ppp / svg.size[0] as f32)
+                    .min(rect.height() * ppp / svg.size[1] as f32)
+                    * zoom
+            };
+            let target = [
+                (svg.size[0] as f32 * scale).ceil().max(1.0) as u32,
+                (svg.size[1] as f32 * scale).ceil().max(1.0) as u32,
+            ];
+            let old = texture.size();
+            if target[0] as f32 > old[0] as f32 * 1.25
+                || target[1] as f32 > old[1] as f32 * 1.25
+                || (target[0] as f32) < old[0] as f32 * 0.5
+            {
+                match svg.render(target) {
+                    Ok(rgba) => {
+                        if let Some(rasters) = &self.rasters {
+                            match rasters.texture(u64::from(target[0]) * u64::from(target[1]) * 4) {
+                                Ok(lease) => slot._lease = Some(lease),
+                                Err(error) => {
+                                    ui.label(error);
+                                    return ui.allocate_rect(rect, egui::Sense::hover());
+                                }
+                            }
+                        }
+                        texture.set(
+                            egui::ColorImage::from_rgba_unmultiplied(
+                                [target[0] as usize, target[1] as usize],
+                                rgba.as_raw(),
+                            ),
+                            egui::TextureOptions::LINEAR,
+                        );
+                    }
+                    Err(error) => {
+                        ui.label(error);
+                        return ui.allocate_rect(rect, egui::Sense::hover());
+                    }
+                }
             }
         }
         if let Some(texture) = self.slots.get(id).and_then(|s| s.texture.as_ref()) {
@@ -471,7 +606,7 @@ impl Images {
             if fill {
                 if value["canvas"] == true {
                     use crate::annotation::{document::Point, viewport::Viewport};
-                    let vp = Viewport::fit(
+                    let mut vp = Viewport::fit(
                         (
                             value["width"].as_u64().unwrap() as u32,
                             value["height"].as_u64().unwrap() as u32,
@@ -483,6 +618,22 @@ impl Images {
                             y: value["pan"]["y"].as_f64().unwrap() as f32,
                         },
                     );
+                    if value["navigation"] == true {
+                        if value["actual"] == true {
+                            vp.scale = value["zoom"].as_f64().unwrap() as f32
+                                / ui.ctx().pixels_per_point();
+                            vp.width = value["width"].as_u64().unwrap() as f32 * vp.scale;
+                            vp.height = value["height"].as_u64().unwrap() as f32 * vp.scale;
+                        }
+                        let pan = |key: &str, image: f32, view: f32| {
+                            let limit = ((image - view) / 2.0).max(0.0);
+                            (value["pan"][key].as_f64().unwrap() as f32).clamp(-limit, limit)
+                        };
+                        vp.origin.x =
+                            (rect.width() - vp.width) / 2.0 + pan("x", vp.width, rect.width());
+                        vp.origin.y =
+                            (rect.height() - vp.height) / 2.0 + pan("y", vp.height, rect.height());
+                    }
                     let image = egui::Rect::from_min_size(
                         rect.min + egui::vec2(vp.origin.x, vp.origin.y),
                         egui::vec2(vp.width, vp.height),
@@ -662,6 +813,7 @@ pub fn admit_canvas(current: &Value, action: &str, payload: &Value) -> Result<()
         })
     };
     let valid = match action {
+        "toggle" => current["navigation"] == true && payload.is_null(),
         "viewport" => payload["scale"]
             .as_f64()
             .is_some_and(|n| n.is_finite() && n > 0.0),
@@ -715,12 +867,25 @@ pub fn validate_fill(value: &Value) -> Result<(), String> {
 }
 pub(crate) fn decode_surface(path: &std::path::Path) -> Option<egui::ColorImage> {
     let bytes = thumbs::cache::read_regular(path, 32 * 1024 * 1024).ok()?;
+    if crate::svg_image::looks_like(&bytes) {
+        let svg = crate::svg_image::Svg::parse(&bytes).ok()?;
+        let rgba = svg.render(svg.size).ok()?;
+        return Some(egui::ColorImage::from_rgba_unmultiplied(
+            [svg.size[0] as usize, svg.size[1] as usize],
+            rgba.as_raw(),
+        ));
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     if !matches!(
         reader.format(),
-        Some(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP)
+        Some(
+            image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Gif
+        )
     ) {
         return None;
     }
@@ -751,6 +916,31 @@ pub(crate) fn decode_document(path: &std::path::Path) -> Option<egui::ColorImage
 #[cfg(test)]
 mod retained_tests {
     use super::*;
+    #[test]
+    fn svg_texture_tracks_zoom_and_preview_uses_the_same_decoder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.svg");
+        std::fs::write(&path,"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='red'/></svg>").unwrap();
+        assert_eq!(crate::thumbnail::decode(&path).unwrap().size, [512, 512]);
+        let store = crate::raster::Rasters::default();
+        let loaded = store.load(&path).unwrap();
+        let mut images = Images::surface();
+        images.set_rasters(Some(store));
+        let ctx = egui::Context::default();
+        for zoom in [1, 8] {
+            let value = serde_json::json!({"phase":"ready","handle":loaded["handle"],"canvas":true,"navigation":true,"actual":true,"width":16,"height":16,"pan":{"x":0,"y":0},"zoom":zoom,"colour":"design.base","fit":"fit"});
+            ctx.run_ui(Default::default(), |ui| {
+                images.begin();
+                images.draw_fill(ui, "svg", &value);
+                images.finish();
+            })
+            .drop_without_applying_deltas();
+            assert_eq!(
+                images.slots["svg"].texture.as_ref().unwrap().size(),
+                [16 * zoom, 16 * zoom]
+            );
+        }
+    }
     #[test]
     fn retained_raster_draws_after_source_removal_and_releases_on_surface_removal() {
         let dir = tempfile::tempdir().unwrap();

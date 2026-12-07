@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
--- version: 0.2.0
+-- version: 0.3.0
 -- private_bus.mix — a throwaway, owned noded broker for tests of Bus citizens
 -- written in Mix (component tests/*_test.mix). The noded binary defaults to
 -- <prefix>/bin/noded; pass {noded: <path>} for a fresh build.
+-- start() must run on the evaluator's owning thread; die_with_parent spawns
+-- are refused on other threads.
 --
 --   $pb = require("<relative path to>/tests/lib/private_bus.mix")
 --   $bus = $pb.start({dir: "/var/tmp/my-test.<id>", name: "my-test"})
@@ -18,7 +20,8 @@
 --     (noded will not start without one), and makes etc, var, run/noded, home;
 --   * log: true enables the broker's Bus history (default false/--no-log);
 --     LOGS_DIRECTORY keeps its history inside this broker's private dir;
---   * starts noded detached with a cleared env (HOME and MIX_* inside <dir>)
+--   * starts noded tied to the test's lifetime with kernel parent-death SIGKILL,
+--     with a cleared env (HOME and MIX_* inside <dir>)
 --     on a random loopback port in 47000-47999, retrying up to 10 times;
 --   * readiness is OWNERSHIP, not a pong: noded.info must answer with this
 --     node name AND this pid (a broker someone else left on the port is refused);
@@ -28,10 +31,11 @@
 --     puts back what was there before and reconnects;
 --   * records the broker's identity in <dir>/noded.pid (pid, kernel start time,
 --     exact noded path, node name, config path). start() on a dir whose recorded
---     broker is still alive retires it first (a killed test skips `finally`), but
+--     broker is still alive retires it first (including old detached fixtures), but
 --     only if EVERY identity field still matches: same owner uid, same start time,
 --     argv[0] the recorded noded, `--node <name>`, and the exact
 --     MIX_NODE_CONFIG=<conf> entry in its environment.
+-- A killed test skips `finally`; parent-death SIGKILL still ends its broker.
 -- Every signal is preceded by the same identity check, so a reused pid is never
 -- signalled. (Without pidfd signalling, a pid could in theory be reused in the
 -- microseconds between the check and kill(); the start-time check closes every
@@ -203,7 +207,7 @@ fn start($opts)
     $argv = [$noded, "serve", "--listen", "127.0.0.1:" .. to_string($port), "--node", $name, "--no-monitor", "--mesh-config", $mesh]
     if not ($opts.log ?? false) then push($argv, "--no-log") end
     $p = spawn($argv,
-      {detach: true, clear_env: true, env: {PATH: env("PATH"), USER: env("USER"), HOME: $dir .. "/home",
+      {die_with_parent: true, clear_env: true, env: {PATH: env("PATH"), USER: env("USER"), HOME: $dir .. "/home",
         MIX_ETC: $dir .. "/etc", MIX_VAR: $dir .. "/var", MIX_RUN: $dir .. "/run", MIX_NODE_CONFIG: $conf,
         LOGS_DIRECTORY: $dir .. "/history"},
         stdout: {file: $log}, stderr: "stdout"})
