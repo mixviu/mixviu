@@ -45,17 +45,58 @@ The host takes no keyboard focus, including when pointer input is enabled.
 | `osd.execute` | `{id:"osd.show"|"osd.update"|"osd.hide", params:{...}}` |
 
 The initial literal scene catalogue is
-`{kind:"title"|"caption"|"card", text, title?, width?, height?}`.
+`{kind:"title"|"caption"|"card"|"highlight"|"arrow"|"step", text?, title?, width?, height?, size?, rect?, dim?, from?, to?}`.
 These are reviewed viu scenes with text supplied as model data. Requests
 cannot introduce executable Mix, expressions, bindings or arbitrary widgets.
 Text is limited to 8192 characters per field; at most 32 items may exist.
 
 An output anchor is `{output, edge, margin?}`. `edge` is `top`, `bottom`,
-`left`, `right`, or a corner such as `bottom-right`. Margin defaults to 16
+`left`, `right`, `center`, or a corner such as `bottom-right`. `center` centres
+both axes and ignores margin (margin is still validated). Margin defaults to 16
 logical pixels and may be a number or `{top,right,bottom,left}`.
 A window anchor is `{window:{id,generation},offset?:{x,y}}`. It follows the
 window's projected output-local position and draws nothing while that role
 is hidden, minimised or gone. A stale generation is refused before mutation.
+
+`size` is `"normal"` (default) or `"large"`; arbitrary pixel font sizes refuse.
+Normal title text is 30 logical pixels, caption/card body 22 and card heading 24.
+Large title text is 90, caption/card body 44 and card heading 48. Normal
+default bounds are 480×80 (card 480×160); large defaults are 960×160
+(card 960×320). Explicit width is 32–2048 and height 24–1024. Text is clipped
+to the bounds with a 12-pixel inset. Large text is intended for 4K outputs;
+all sizes are logical pixels and follow output scale.
+
+`highlight` requires `rect:{x,y,w,h}` and accepts `dim` (boolean, default false).
+It draws a 4-pixel amber (#ffc440) ring with 8-pixel rounded corners inside
+the rectangle. `dim:true` covers the rest of the output in black at alpha 144/255,
+leaving the rectangular interior clear. `arrow` requires distinct `from:{x,y}`
+and `to:{x,y}` points. It draws a straight 4-pixel amber shaft and head, with
+optional white 22-pixel `text` at the tail (at most 128 characters).
+For both kinds coordinates are output-logical for output anchors (edge and
+margin do not move them), or window-local plus the anchor offset for window
+anchors. x/y must be finite numbers in -32768..32768; w/h in 1..32768.
+Drawing is clipped to the output. These kinds always pass pointer input through,
+including dimmed areas and exits; `pointer_input:true` or `backing:"card"`
+explicitly supplied with them refuses. They default to `pointer_input:false`
+and `backing:"none"`. Geometry fields on other kinds refuse `INVALID_SCENE`.
+
+`step` requires `text` of 1–3 decimal digits. It draws a 64-pixel amber circle
+with centred dark (#141820) 28-pixel digits. Any anchor places its 64×64 bounds;
+width, height and size are validated but do not change the badge. It uses the
+usual backing/input policy. All new kinds share the existing enter/exit presets,
+owner, quotas, rates and expiry. Shapes and the dim veil animate together.
+
+Example tutorial (replace the illustrative window reference with the gallery's
+current id/generation, and the rect with a button from `gallery.widgets`):
+
+```mix
+send osd osd.show body={id:"intro",scene:{kind:"title",text:"Explore the gallery",size:"large"},anchor:{output:"HEADLESS-1",edge:"center"},enter:"pop",exit:"fade",duration_ms:2500}
+send osd osd.show body={id:"button",scene:{kind:"highlight",rect:{x:240,y:180,w:160,h:48},dim:true},anchor:{window:{id:7,generation:1}},enter:"fade",exit:"fade"}
+send osd osd.show body={id:"card",scene:{kind:"card",text:"Choose this button"},anchor:{window:{id:7,generation:1},offset:{x:20,y:280}},enter:"up",exit:"fade"}
+send osd osd.show body={id:"arrow",scene:{kind:"arrow",from:{x:260,y:280},to:{x:320,y:228},text:"Click here"},anchor:{window:{id:7,generation:1}},enter:"fade",exit:"fade"}
+send osd osd.show body={id:"step-1",scene:{kind:"step",text:"1"},anchor:{window:{id:7,generation:1},offset:{x:170,y:172}},enter:"pop",exit:"fade"}
+send osd osd.show body={id:"step-2",scene:{kind:"step",text:"2"},anchor:{window:{id:7,generation:1},offset:{x:20,y:360}},enter:"pop",exit:"fade"}
+```
 
 `enter` and `exit` use the shared motion library's `fade`, `up`, `down`,
 `left`, `right` and `pop` presets. Exits sample the entrance in reverse.

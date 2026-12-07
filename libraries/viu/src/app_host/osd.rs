@@ -57,6 +57,7 @@ fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rec
     let height = number(&scene["height"], 80.);
     let anchor = &item["anchor"];
     let output = info.output.as_deref().unwrap_or_default();
+    let shape = matches!(scene["kind"].as_str(), Some("highlight" | "arrow"));
     let (x, y) = if let Some(id) = anchor["window"]["id"].as_u64() {
         let window = &model["windows"][id.to_string()];
         if window["generation"] != anchor["window"]["generation"]
@@ -73,6 +74,9 @@ fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rec
     } else {
         if !output_matches(output, anchor["output"].as_str()?) {
             return None;
+        }
+        if shape {
+            return shape_geometry(scene, egui::Pos2::ZERO);
         }
         let edge = anchor["edge"].as_str()?;
         let margin = &anchor["margin"];
@@ -92,10 +96,26 @@ fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rec
         };
         (x, y)
     };
+    if shape {
+        return shape_geometry(scene, egui::pos2(x, y));
+    }
     Some(egui::Rect::from_min_size(
         egui::pos2(x, y),
         egui::vec2(width, height),
     ))
+}
+
+fn point(value: &Value) -> egui::Vec2 {
+    egui::vec2(value["x"].as_f64().unwrap_or(0.) as f32, value["y"].as_f64().unwrap_or(0.) as f32)
+}
+
+fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
+    Some(if scene["kind"] == "highlight" {
+        egui::Rect::from_min_size(origin + point(&scene["rect"]), egui::vec2(
+            scene["rect"]["w"].as_f64()? as f32, scene["rect"]["h"].as_f64()? as f32))
+    } else {
+        egui::Rect::from_two_pos(origin + point(&scene["from"]), origin + point(&scene["to"]))
+    })
 }
 
 impl Program {
@@ -279,10 +299,36 @@ impl LayerProgram for Program {
             let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("osd", &id)));
             let mut child =
                 ui.new_child(egui::UiBuilder::new().max_rect(draw_rect).layer_id(layer));
-            child.set_clip_rect(draw_rect);
+            let kind = snapshot["scene"]["kind"].as_str().unwrap_or_default();
+            let shape = matches!(kind, "highlight" | "arrow");
+            child.set_clip_rect(if shape { ui.clip_rect() } else { draw_rect });
             child.set_opacity(values.get(motion::Property::Opacity) as f32);
             child.visuals_mut().override_text_color = Some(egui::Color32::WHITE);
-            if snapshot["backing"] != "none" {
+            if kind == "highlight" {
+                let painter = child.painter();
+                if snapshot["scene"]["dim"] == true {
+                    let screen = ui.clip_rect();
+                    let hole = rect.intersect(screen);
+                    for r in [
+                        egui::Rect::from_min_max(screen.min, egui::pos2(screen.max.x, hole.min.y)),
+                        egui::Rect::from_min_max(egui::pos2(screen.min.x, hole.max.y), screen.max),
+                        egui::Rect::from_min_max(egui::pos2(screen.min.x, hole.min.y), egui::pos2(hole.min.x, hole.max.y)),
+                        egui::Rect::from_min_max(egui::pos2(hole.max.x, hole.min.y), egui::pos2(screen.max.x, hole.max.y)),
+                    ] { painter.rect_filled(r, 0., egui::Color32::from_black_alpha(144)); }
+                }
+                painter.rect_stroke(rect, 8., egui::Stroke::new(4., egui::Color32::from_rgb(255, 196, 64)), egui::StrokeKind::Inside);
+            } else if kind == "arrow" {
+                let scene = &snapshot["scene"];
+                let from = point(&scene["from"]);
+                let to = point(&scene["to"]);
+                let origin = rect.min - from.min(to);
+                child.painter().arrow(origin + from, to - from, egui::Stroke::new(4., egui::Color32::from_rgb(255, 196, 64)));
+                child.painter().text(origin + from + egui::vec2(0., -12.), egui::Align2::LEFT_BOTTOM,
+                    scene["text"].as_str().unwrap_or_default(), egui::FontId::proportional(22.), egui::Color32::WHITE);
+            } else if kind == "step" {
+                child.painter().circle_filled(rect.center(), 32., egui::Color32::from_rgb(255, 196, 64));
+                child.painter().text(rect.center(), egui::Align2::CENTER_CENTER, snapshot["scene"]["text"].as_str().unwrap_or_default(), egui::FontId::proportional(28.), egui::Color32::from_rgb(20,24,32));
+            } else if snapshot["backing"] != "none" {
                 child.painter().rect_filled(
                     draw_rect,
                     8.,
@@ -293,7 +339,7 @@ impl LayerProgram for Program {
             let mut content_ui = child.new_child(egui::UiBuilder::new().max_rect(content));
             content_ui.set_clip_rect(content);
             let entry = self.items.get_mut(&key).unwrap();
-            let _ = entry.view.show(&mut content_ui);
+            if !shape && kind != "step" { let _ = entry.view.show(&mut content_ui); }
             #[allow(deprecated)]
             ui.ctx().transform_layer_shapes(
                 layer,
@@ -473,7 +519,7 @@ mod tests {
         ] {
             let mut view = SceneView::with_model(
                 &bundle.scene,
-                json!({"kind":kind,"title":title,"text":"Literal OSD text","text_size":size}),
+                json!({"kind":kind,"title":title,"text":"Literal OSD text","text_size":size,"title_size":24}),
             )
             .expect("shipped scene accepts item model");
             let context = egui::Context::default();
