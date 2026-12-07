@@ -54,7 +54,7 @@ if $g.opts.extra != nil then
     fetch($base .. $pin.asset, $tmp .. "/" .. $pin.asset)
     checked($tmp, $pin.asset, read_file($tmp .. "/SHA256SUMS.txt"))
     if hash_file($tmp .. "/" .. $pin.asset,"sha256") != $pin.sha256 then raise("CHECKSUM", "PhotoCraft differs from repository pin") end
-    run_argv_must(["pacman","-U",$tmp .. "/" .. $pin.asset], {timeout:600, stdout:"inherit", stderr:"inherit"})
+    run_argv_must(["pacman","-U","--noconfirm",$tmp .. "/" .. $pin.asset], {timeout:600, stdout:"inherit", stderr:"inherit"})
   catch $message, $error
     remove_dir($tmp); raise($error.code,$message)
   end
