@@ -611,7 +611,11 @@ pub fn spawn_agent_extents(label: &str, bus: &str) -> Process {
         bus: Some(bus),
         agent: true,
         seat: Some("transitions"),
-        preferences: Some(serde_json::json!({"_test_two_outputs":true})),
+        preferences: Some(serde_json::json!({
+            "_test_two_outputs":true,
+            "input_edge_pan":true,
+            "input_edge_pan_continuous":true
+        })),
         ..Options::default()
     })
 }

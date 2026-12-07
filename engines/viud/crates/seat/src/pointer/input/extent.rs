@@ -2,8 +2,13 @@
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! Screen-extent policy: what a push past the output's physical bounds does.
 //!
-//! The pointer paths ask here what reaching an extent MEANS. Two modes, selected by
-//! `preference.input_edge_pan` (Settings → Input → Mouse & Touchpad):
+//! Both seats resolve their extents here. The live engine pins its camera to
+//! identity: `pans` is false for everyone, even with saved edge-pan preferences.
+//! Relative motion crosses the configured monitor layout or clamps. Absolute
+//! motion stays on its selected output. Each seat owns its placement independently.
+//!
+//! The retained camera-pan helpers below describe the former two modes of
+//! `preference.input_edge_pan`; neither seat currently arms them:
 //!
 //! - OFF (historical): the extent belongs to the monitor next door — cross when
 //!   the teleport layout places one across that edge, else pin the cursor.
@@ -685,8 +690,10 @@ pub fn agent_position(
         );
         return (
             (
-                f64::from(geometry.loc.x) + (entry.x / scale).clamp(0.0, f64::from(geometry.size.w - 1).max(0.0)),
-                f64::from(geometry.loc.y) + (entry.y / scale).clamp(0.0, f64::from(geometry.size.h - 1).max(0.0)),
+                f64::from(geometry.loc.x)
+                    + (entry.x / scale).clamp(0.0, f64::from(geometry.size.w - 1).max(0.0)),
+                f64::from(geometry.loc.y)
+                    + (entry.y / scale).clamp(0.0, f64::from(geometry.size.h - 1).max(0.0)),
             )
                 .into(),
             Some(neighbor.id),
