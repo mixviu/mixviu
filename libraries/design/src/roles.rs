@@ -154,7 +154,7 @@ mod tests {
                                 assert!(ink >= if contrast == Contrast::High { 7.0 } else { 4.5 });
                                 assert!(delta >= 1.1 || (s.fallback && contrast == Contrast::High));
                                 assert_eq!(s.hover_border.colour, if s.fallback { terminal(mode).colour } else { s.border.colour });
-                                println!("SELECTION_FLOOR {scheme:?} {mode:?} {contrast:?} strength={strength} selected={:?} selected.hover={:?} selected.ink={:?} selected.border={:?} surface={fill:.6} hover={hover:.6} delta={delta:.6} ink={ink:.6} border={border:.6} fallback={} relation={} border_hover={:.6} near_floor={}",s.fill.step,s.hover.step,s.ink.step,s.border.step,s.fallback,s.relation,ratio(fixed_hover,s.border.colour),fill <= 1.26 || hover <= 1.155 || (!s.fallback && delta <= 1.155));
+                                println!("SELECTION_FLOOR {scheme:?} {mode:?} {contrast:?} strength={strength} selected={:?} selected.hover={:?} selected.ink={:?} selected.border={:?} surface={fill:.6} hover={hover:.6} delta={delta:.6} ink={ink:.6} border={border:.6} fallback={} relation={} border_hover={:.6} near_floor={}",s.fill.step,s.hover.step,s.ink.step,s.border.step,s.fallback,s.relation,ratio(fixed_hover,s.border.colour),fill <= 1.26 || (!s.fallback && delta <= 1.155));
                             }
                             Err(error) => {
                                 let candidates: Vec<_> = (0..=2).rev().map(|i| (STEPS[i], ratio(scale.neutral[0],scale.accent[i]), ratio(fixed_hover,scale.accent[i]),ratio(scale.accent[i],scale.accent[i+1]))).collect();
