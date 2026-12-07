@@ -11184,6 +11184,7 @@ dependencies = [
  "comp-service",
  "decor",
  "dispatcher",
+ "drivers",
  "effects",
  "frames",
  "graphics",

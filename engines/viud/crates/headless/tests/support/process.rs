@@ -604,6 +604,22 @@ pub fn spawn_agent_transitions(label: &str, bus: &str) -> Process {
     })
 }
 
+#[allow(dead_code)]
+pub fn spawn_agent_extents(label: &str, bus: &str) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        agent: true,
+        seat: Some("transitions"),
+        preferences: Some(serde_json::json!({
+            "_test_two_outputs":true,
+            "input_edge_pan":true,
+            "input_edge_pan_continuous":true
+        })),
+        ..Options::default()
+    })
+}
+
 #[allow(dead_code)] // Used by capture.rs; this module is shared with other targets.
 pub fn spawn_4k(label: &str, bus: &str) -> Process {
     spawn_options(Options {

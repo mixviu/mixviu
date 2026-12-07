@@ -96,6 +96,8 @@ pub struct Injection {
     /// The agent pointer, in host-Space (world) logical coordinates; `None`
     /// until the agent pointer is first moved.
     pub agent_pointer: Option<(f64, f64)>,
+    /// This seat's teleport zone; never the human CURSOR_PLACEMENT token.
+    pub agent_placement: Option<u64>,
     /// Last agent pointer event; keyboard traffic does not keep a hover alive.
     pub agent_pointer_input_at: Option<std::time::Instant>,
     /// Monotonic microseconds of each seat's last input (human, agent).
@@ -121,6 +123,7 @@ impl Default for Injection {
             human: Holds::default(),
             agent: Holds::default(),
             agent_pointer: None,
+            agent_placement: None,
             agent_pointer_input_at: None,
             last_input_us: [None, None],
             last_origin: None,
