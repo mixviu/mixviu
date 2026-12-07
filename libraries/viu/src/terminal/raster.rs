@@ -504,10 +504,9 @@ impl Raster {
             .scale(px)
             .advance_width(font.charmap().map('M'));
         let width = advance.ceil().max(1.0) as u32;
-        let height = (metrics.ascent + metrics.descent.abs() + metrics.leading)
-            .ceil()
-            .max(1.0) as u32;
-        let baseline = metrics.ascent.ceil() as i32;
+        let grid = design::text_pane::grid(metrics.ascent, metrics.descent, metrics.leading);
+        let height = grid.pitch_px;
+        let baseline = grid.baseline_px;
         // Physical-pixel cells scale with the display; allow generous HiDPI room.
         if width > 512 || height > 1024 {
             return Err("font metrics exceed cell limits".into());
@@ -2128,6 +2127,54 @@ mod tests {
 
     /// A zoom step must be the same raster `new` would build, without
     /// reading the font again: the bytes are shared, not re-read or copied.
+    #[test]
+    fn term_and_ced_share_physical_rows_and_first_baselines() {
+        let profile = design::text_pane::profile();
+        let (_, bytes) = assets::mix::mono_face(profile.weight);
+        for size in [profile.size as f32, 16.67, 16.666666] {
+            for scale in [1.0, 1.25, 2.0, 2.5] {
+                let term =
+                    Raster::from_font(Arc::from(bytes), 0, scale, size, Cursor::Block).unwrap();
+                let ctx = egui::Context::default();
+                toolkit::fonts::install(&ctx, &toolkit::Theme::embedded());
+                ctx.set_pixels_per_point(scale);
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let font = egui::FontId::monospace(size);
+                    let _ =
+                        ui.painter()
+                            .layout_no_wrap("M".into(), font.clone(), egui::Color32::WHITE);
+                    let ced = editor::text_grid(&ctx, &font);
+                    assert_eq!(term.height, ced.pitch_px);
+                    assert_eq!(term.baseline, ced.baseline_px);
+                    let inset = (profile.inset * scale).round();
+                    for row in 0..100 {
+                        let y = inset + row as f32 * ced.pitch_px as f32;
+                        assert_eq!(y, y.round());
+                    }
+                    eprintln!(
+                        "TEXT_PANE size={size} scale={scale} pitch_px={} first_baseline_px={}",
+                        term.height,
+                        inset + term.baseline as f32
+                    );
+                });
+                output.textures_delta.clear();
+            }
+        }
+    }
+
+    #[test]
+    fn text_pane_defaults_have_one_source() {
+        let term = include_str!("../../../../apps/term/core.mix");
+        let ced = include_str!("../../../../apps/ced/core.mix");
+        for source in [term, ced] {
+            assert!(source.contains("$text_pane.size("));
+            assert!(!source.contains("[\"terminal.font.size\"]"));
+            assert!(!source.contains("[\"ced.editor.font.size\"]"));
+            assert!(!source.contains("?? 14.667"));
+            assert!(!source.contains("?? 13"));
+        }
+    }
+
     #[test]
     fn zoom_steps_are_logical_at_normal_and_fractional_output_scale() {
         let raster = raster_with(Cursor::Block);

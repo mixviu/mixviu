@@ -15,6 +15,7 @@ fn refresh($s,$native)
   for $key in keys($s.layout.panes)
     $p=$s.layout.panes[$key];$n=$native("state",$p.handle,{})
     $s.layout.panes[$key]=merge($p,$n)
+    if $p.binding!=$n.binding or $p.pid!=$n.pid then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"binding") end
     if $p.cols!=$n.cols or $p.rows!=$n.rows then $s.layout=$model.changed($s.layout,"pane.changed",$model.tab_of($s.layout,$p.id),$p.id,"resized") end
   end
   $s.layout=$model.refresh_titles($s.layout)
@@ -82,14 +83,14 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
       $lines=[]
       for $i=0 to len($s.layout.tabs)-1
         $t=$s.layout.tabs[$i];$p=$s.layout.panes[to_string($t.active_pane)]
-        push($lines,fmt("id=%d active=%s title=%s cols=%d rows=%d child_pid=%d revision=%d instance=%d",$t.id,to_string($i==$s.layout.active),$t.title,$p.cols,$p.rows,$p.pid,$s.layout.revision,$s.identity.instance))
+        push($lines,fmt("id=%d active=%s title=%s cols=%d rows=%d child_pid=%s revision=%d instance=%d binding=%s",$t.id,to_string($i==$s.layout.active),$t.title,$p.cols,$p.rows,to_string($p.pid ?? (if $p.binding=="pending" then "pending" else "none" end)),$s.layout.revision,$s.identity.instance,$p.binding ?? "unavailable"))
       end
       $body=join($lines,"\n")
     elif $command=="term.panes" then
       $target=$model.resolve($s.layout,nil,$a.tab);$t=$s.layout.tabs[$model.tab_index($s.layout,$target.tab)];$lines=[]
       for $id in $model.leaves($t.tree)
         $p=$s.layout.panes[to_string($id)];$g=$p.geometry
-        push($lines,fmt("id=%d active=%s cols=%d rows=%d child_pid=%d x=%s y=%s w=%s h=%s tab=%d revision=%d instance=%d pid=%d",$id,to_string($t.active_pane==$id),$p.cols,$p.rows,$p.pid,to_string($g.x),to_string($g.y),to_string($g.w),to_string($g.h),$t.id,$s.layout.revision,$s.identity.instance,$s.identity.pid))
+        push($lines,fmt("id=%d active=%s cols=%d rows=%d child_pid=%s x=%s y=%s w=%s h=%s tab=%d revision=%d instance=%d pid=%d binding=%s",$id,to_string($t.active_pane==$id),$p.cols,$p.rows,to_string($p.pid ?? (if $p.binding=="pending" then "pending" else "none" end)),to_string($g.x),to_string($g.y),to_string($g.w),to_string($g.h),$t.id,$s.layout.revision,$s.identity.instance,$s.identity.pid,$p.binding ?? "unavailable"))
       end
       $body=join($lines,"\n")
     elif $command=="term.tab.new" or $command=="term.pane.split" then
@@ -102,7 +103,7 @@ fn dispatch_fields($s,$command,$a,$native,$numbers)
       else
         $dir=if starts_with($a.dir,"h") then "h" else "v" end
         $s.layout=$lifecycle.split_pane($s.layout,$dir,$session,$native);$t=active($s)
-        $body="split id="..to_string($t.pane).." dir="..$dir.." "..identity($s,$t)
+        $body="split id="..to_string($t.pane).." dir="..$dir.." "..identity($s,$t).." binding="..($session.binding ?? "unavailable")
       end
     elif $command=="term.tab.select" then
       $s.layout=$lifecycle.select_tab($s.layout,$a.id,$native);$body="selected id="..to_string($a.id).." "..identity($s,active($s))

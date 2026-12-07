@@ -46,7 +46,7 @@ pub use edit::anchor::Selection;
 pub use editor_model::highlight::HlClass;
 pub use editor_model::model::{EditCommand, Motion, Scroll};
 pub use palette::Palette;
-pub use pane::show;
+pub use pane::{show, text_grid};
 
 /// One document as the widget sees it for one frame: borrowed, never owned.
 #[derive(Clone, Copy)]
@@ -84,7 +84,7 @@ pub enum Wrap {
 pub struct View {
     /// Text size in points; `None` takes the theme's Mono role.
     pub font_size: Option<f32>,
-    /// Row height as a multiple of the text size.
+    /// Reserved for saved-view compatibility; row geometry follows the shared profile.
     pub line_height: f32,
     pub tab_size: u8,
     pub ambiguous_wide: bool,
@@ -112,7 +112,7 @@ impl Default for View {
     fn default() -> Self {
         Self {
             font_size: None,
-            line_height: 1.35,
+            line_height: 1.0,
             tab_size: 4,
             ambiguous_wide: false,
             wrap: Wrap::None,

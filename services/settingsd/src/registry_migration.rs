@@ -276,6 +276,33 @@ mod tests {
     use crate::store::{BACKUP, Stored};
     use std::path::Path;
 
+    #[test]
+    fn registry_five_moves_terminal_size_to_shared_size_and_reopens_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = Accepted::initial(
+            old(registry::Values::new()).binding,
+            registry::Values::from([("terminal.font.size".into(), json!(16.67))]),
+        )
+        .unwrap();
+        record.registry_version = 5;
+        record.effective_map = record.resolve().unwrap().0;
+        record.effective_digest = settings::digest(&record.effective_map).unwrap();
+        record.seal().unwrap();
+        crate::store::create_directory(dir.path()).unwrap();
+        std::fs::write(dir.path().join(PRIMARY), encode(&record).unwrap()).unwrap();
+        let (store, next) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(next.registry_version, 6);
+        assert_eq!(next.values["appearance.mono_size"], json!(16.67));
+        assert!(!next.values.contains_key("terminal.font.size"));
+        assert_eq!(next.effective_map, next.effective().unwrap());
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-5-6-2");
+        let bytes = std::fs::read(dir.path().join(PRIMARY)).unwrap();
+        drop(store);
+        let (_store, reopened) = Store::open(dir.path(), &record.binding).unwrap();
+        assert_eq!(reopened.revision, next.revision);
+        assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), bytes);
+    }
+
     fn old(values: registry::Values) -> Accepted {
         let mut record = Accepted::initial(
             Binding {
@@ -312,6 +339,188 @@ mod tests {
         std::fs::write(root.join(PRIMARY), &text).unwrap();
         text
     }
+    fn files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+    #[test]
+    fn refused_backup_interpretation_does_not_block_a_verified_primary() {
+        // Exercise both on_open's migration route and an already-current primary.
+        for migrate_primary in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut primary = old(registry::Values::new());
+            let mut backup = primary.clone();
+            backup
+                .values
+                .insert("window.decorations".into(), "ssd".into());
+            backup.seal().unwrap();
+            backup.check(&backup.binding).unwrap();
+            let refused = text(&backup);
+            assert!(
+                plan(backup.clone(), &refused)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("do not explain")
+            );
+            if !migrate_primary {
+                primary = plan(primary.clone(), &text(&primary)).unwrap().0;
+            }
+            let primary_text = String::from_utf8(encode(&primary).unwrap()).unwrap();
+            let expected = if migrate_primary {
+                plan(primary.clone(), &primary_text).unwrap().0
+            } else {
+                primary.clone()
+            };
+            std::fs::write(dir.path().join(PRIMARY), &primary_text).unwrap();
+            std::fs::write(dir.path().join(BACKUP), &refused).unwrap();
+            let (store, served) = Store::open(dir.path(), &primary.binding).unwrap();
+            assert_eq!(served.content_digest, expected.content_digest);
+            assert_eq!(served.effective().unwrap(), expected.effective().unwrap());
+            assert!(!store.restored);
+            let stem = format!(
+                "desktop.previous.refused-{}",
+                settings::source_digest(&refused)
+            );
+            assert_eq!(
+                store.read(&format!("{stem}.conf.mix")).unwrap(),
+                refused.as_bytes()
+            );
+            let report: Value =
+                strict::from_str(&store.read_text(&format!("{stem}.migration.mx")).unwrap())
+                    .unwrap();
+            assert_eq!(report["status"], "refused");
+            assert_eq!(report["backup"], BACKUP);
+            assert!(report["error"].as_str().unwrap().contains("do not explain"));
+            assert_eq!(store.read(BACKUP).unwrap(), refused.as_bytes());
+            drop(store);
+            let before = files(dir.path());
+            drop(Store::open(dir.path(), &primary.binding).unwrap());
+            assert_eq!(files(dir.path()), before, "repeated refusal is idempotent");
+        }
+    }
+    #[test]
+    fn every_registry_write_cut_resumes_without_losing_evidence() {
+        let primary = old(registry::Values::from([(
+            "appearance.mode".into(),
+            "light".into(),
+        )]));
+        let mut backup = primary.clone();
+        backup.values.clear();
+        backup.effective_digest = digest(&backup.resolve().unwrap().0).unwrap();
+        backup.seal().unwrap();
+        let primary_text = text(&primary);
+        let backup_text = text(&backup);
+        let expected = plan(primary.clone(), &primary_text).unwrap().0;
+        // Two primary sidecars, two backup sidecars, before/after backup
+        // replacement, and before/after primary replacement: eight hooks.
+        for stop in 1..=8 {
+            let dir = tempfile::tempdir().unwrap();
+            install(dir.path(), &primary);
+            std::fs::write(dir.path().join(BACKUP), &backup_text).unwrap();
+            let store = Store::lock(dir.path(), false).unwrap();
+            let mut stages = Vec::new();
+            let result = on_open_with(&store, primary.clone(), &primary_text, |stage| {
+                stages.push(stage);
+                if stage == stop {
+                    anyhow::bail!("injected registry cut {stage}")
+                }
+                Ok(())
+            });
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("injected registry cut")
+            );
+            assert_eq!(stages, (1..=stop).collect::<Vec<_>>());
+            let interrupted = files(dir.path());
+            assert!(interrupted.contains_key(PRIMARY), "cut {stop} lost primary");
+            drop(store);
+            let (store, served) = Store::open(dir.path(), &primary.binding).unwrap();
+            assert_eq!(served.content_digest, expected.content_digest, "cut {stop}");
+            assert_eq!(served.values, expected.values);
+            assert!(!store.restored, "valid primary must never roll back");
+            for (prefix, bytes) in [
+                ("desktop", &primary_text),
+                ("desktop.previous", &backup_text),
+            ] {
+                assert_eq!(
+                    store
+                        .read(&format!("{prefix}.format5.registry2.conf.mix"))
+                        .unwrap(),
+                    bytes.as_bytes(),
+                    "cut {stop}"
+                );
+                let report: Value = strict::from_str(
+                    &store
+                        .read_text(&format!("{prefix}.format5.registry2.migration.mx"))
+                        .unwrap(),
+                )
+                .unwrap();
+                assert_eq!(report["source_digest"], settings::source_digest(bytes));
+            }
+            // Evidence already durable at the cut is never changed by resume.
+            for (name, bytes) in interrupted
+                .iter()
+                .filter(|(name, _)| name.contains("registry2"))
+            {
+                assert_eq!(&store.read(name).unwrap(), bytes, "cut {stop}: {name}");
+            }
+            drop(store);
+            let done = files(dir.path());
+            drop(Store::open(dir.path(), &primary.binding).unwrap());
+            assert_eq!(files(dir.path()), done);
+        }
+    }
+    #[test]
+    fn absent_effective_retired_key_requires_future_registry_support() {
+        let record =
+            Accepted::initial(old(registry::Values::new()).binding, Default::default()).unwrap();
+        assert!(!record.values.contains_key("appearance.mode"));
+        let effective = record.effective().unwrap();
+        assert!(!effective.is_empty());
+        assert!(effective.values().all(|context| !context.mode.is_empty()));
+        let mut table = t::declared();
+        table.push(t::Transition {
+            from: registry::REGISTRY_VERSION,
+            defaults: vec![],
+            remaps: vec![],
+            retired: vec!["appearance.mode"],
+        });
+        let steps = t::chain(
+            registry::REGISTRY_VERSION,
+            registry::REGISTRY_VERSION + 1,
+            &table,
+        )
+        .unwrap();
+        let mut values = record.values.clone();
+        let entries = t::apply(&mut values, &steps);
+        assert_eq!(values, record.values);
+        assert!(
+            entries.is_empty(),
+            "absence is not an authored value to retire"
+        );
+        // This binary still compiles the key into its effective map. Do not
+        // pretend a data-only retirement implements a future resolver removal.
+        // The first real retirement must supply historical resolver support.
+        assert!(
+            plan_with(
+                record.clone(),
+                &String::from_utf8(encode(&record).unwrap()).unwrap(),
+                registry::REGISTRY_VERSION + 1,
+                &table
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn registry_three_adopts_empty_page_declarations_without_rewriting_values() {
         let dir = tempfile::tempdir().unwrap();
@@ -328,7 +537,7 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-5-2");
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-3-6-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry3.migration.mx"))
                 .unwrap(),
@@ -364,8 +573,8 @@ mod tests {
         let (_store, next) = Store::open(dir.path(), &record.binding).unwrap();
         assert_eq!(next.values, record.values);
         assert_eq!(next.interpretation_revision, 1);
-        assert_eq!(next.registry_version, 5);
-        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-5-2");
+        assert_eq!(next.registry_version, registry::REGISTRY_VERSION);
+        assert_eq!(next.receipts.last().unwrap().operation_id, "registry-4-6-2");
         let report: Value = strict::from_str(
             &std::fs::read_to_string(dir.path().join("desktop.format6.registry4.migration.mx"))
                 .unwrap(),
@@ -906,7 +1115,8 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            error.contains("registry 6") && error.contains("registry 5"),
+            error.contains(&format!("registry {}", registry::REGISTRY_VERSION + 1))
+                && error.contains(&format!("registry {}", registry::REGISTRY_VERSION)),
             "{error}"
         );
         assert_eq!(std::fs::read(dir.path().join(PRIMARY)).unwrap(), before);

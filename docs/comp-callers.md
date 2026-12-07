@@ -81,7 +81,7 @@ on its own 30 Hz clock. A quiet output produces repeats without rendering or
 reading pixels; motion wakeups exist only while a run is active.
 
 `comp.callers` is a read-only Bus command with no required arguments, roles or
-grants. Step 1 observes calls and refuses none on identity grounds. Existing
+grants. Capture admission is enforced; other classes remain observed. Existing
 argument validation and capacity limits still apply.
 
 The recipient prefers the existing verified Unix native-session profile. One
@@ -324,6 +324,61 @@ Human pointer movement cancels pointer and window geometry runs, including
 combined geometry/visual runs. Visual-only runs continue when the human pointer
 moves. Explicit hide holds the last presented visual sample for a later show;
 placement after expiry first persists the run's endpoints.
+
+## Capture admission
+
+`comp.capture.frame` and `comp.record.start|marker|stop` require a protected
+recipient and a broker-verified LocalUnix or SessionBound principal with the
+same uid as viud. Missing principals and TCP recipients return
+`caller_unverified`; other uids (including root) return `caller_uid`. A TCP
+connection disables all capture and logs an error; non-Unix URLs never use
+discovered Unix endpoints. Unix URLs must be absolute and their failures
+never fall back to TCP: a down Unix broker means retries, not a degraded
+connection. Foreign-owned sockets require
+an explicitly configured broker account; no account means
+`broker_account_unconfigured` in viud's retry log before connect. A broker
+owned by viud's effective uid is verified against that
+uid and effective gid, using the same native path and kernel peer checks as
+the configured system broker. This supports private and session brokers
+without requiring a system `noded` account. Socket ownership alone never
+authenticates a delivery. `comp.record.status` and `comp.callers` remain Read.
+
+A process running as viud's user can run a broker and assert any `unix_uid`,
+including viud's uid. The protection is the same-user trust boundary: a
+different local user cannot impersonate that broker. Capture still requires
+a protected recipient and a qualifying principal claiming viud's uid.
+
+Socket ownership and the broker's kernel identity must agree. For example,
+a root-owned socket supplied by socket activation to a broker running as
+`noded` selects root when viud runs as root, then fails SO_PEERCRED verification.
+The retry diagnostic reports the selected and presented uid/gid and names
+`noded.account` and `MIX_BROKER_ACCOUNT`. These settings must name the broker's
+account for foreign-owned sockets; they do not override the euid-owned socket
+rule. Align socket ownership with the broker account as well. The mismatch
+remains refused.
+
+Only `LocalUnix` and `SessionBound` assurances qualify. The bus enum currently
+contains just those two; foreign wire assurances are rejected by decoding,
+and the admission predicate explicitly refuses any future assurance variant.
+Viud uses its effective uid: when it runs as root, only uid 0 can capture;
+the session user's taskbar is refused. Broker Unix credentials come from the
+kernel peer credentials; normal viud sessions use identical real/effective uids.
+
+`mode: observe` describes the general caller inventory; it does not override
+the Capture class's separate `capture_admission: enforce` policy.
+
+There is no `comp.execute` dispatcher or unqualified capture alias. The
+classifier accepts the literal Capture command names only; execute envelopes
+and unqualified action ids return `UNKNOWN_COMMAND` without capture work.
+
+`comp.callers` reports `capture_admission: enforce` and `capture_refusals`
+counts for both refusal reasons. Each Capture call logs uid, pid, command
+and verdict, without payloads or paths. Screenshot requests while locked
+return `locked`; recording retains its existing black frames.
+
+This blocks unverified and cross-uid capture. It does not separate the taskbar
+from other same-uid processes until step 2 defines roles and grants. Window,
+output, thumbnail and recording paths use the same rule.
 
 ### Agent pointer resting state
 

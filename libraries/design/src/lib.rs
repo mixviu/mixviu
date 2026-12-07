@@ -142,3 +142,5 @@ pub use typography::{
 };
 
 pub mod transitions;
+
+pub mod text_pane;

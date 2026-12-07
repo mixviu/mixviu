@@ -471,7 +471,17 @@ pub fn describe(f: &str) -> Option<Vec<PortDescribe>> {
                     .and_then(|x| serde_json::from_str(x).ok())
                     .map(normalize_number),
                 min: p.min,
-                max: None,
+                max: matches!(
+                    p.name,
+                    "padding"
+                        | "padding_top"
+                        | "padding_right"
+                        | "padding_bottom"
+                        | "padding_left"
+                        | "padding_x"
+                        | "padding_y"
+                )
+                .then_some(1024.0),
             })
             .collect()
     })
@@ -489,6 +499,25 @@ pub(crate) fn check_port_value(
     out: &mut Vec<Diagnostic>,
 ) {
     let k = p.name;
+    if matches!(
+        k,
+        "padding"
+            | "padding_top"
+            | "padding_right"
+            | "padding_bottom"
+            | "padding_left"
+            | "padding_x"
+            | "padding_y"
+    ) && v
+        .as_f64()
+        .is_some_and(|n| !n.is_finite() || !(0.0..=1024.0).contains(&n))
+    {
+        out.push(Diagnostic::error(
+            "padding-range",
+            line,
+            format!("port {k} on {id} must be between 0 and 1024 logical pixels"),
+        ));
+    }
     if k == "sample_time" && v.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > 3600.) {
         out.push(Diagnostic::error(
             "motion-value",
@@ -819,6 +848,52 @@ fn validate_rows(value: &JsonValue, line: usize, o: &mut Vec<Diagnostic>) {
                     line,
                     "each row must contain string id and string cells",
                 ));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod padding_tests {
+    use super::*;
+
+    #[test]
+    fn padding_range_diagnostic_names_node_and_port() {
+        for port in [
+            "padding",
+            "padding_top",
+            "padding_right",
+            "padding_bottom",
+            "padding_left",
+        ] {
+            for value in [-1., 1024.5, 1025.] {
+                let mut diagnostics = Vec::new();
+                check_port_value(
+                    "padded-node",
+                    1,
+                    port_for("column", port).unwrap(),
+                    &serde_json::json!(value),
+                    &mut diagnostics,
+                );
+                let text = format!("{diagnostics:?}");
+                assert!(
+                    text.contains("padding-range")
+                        && text.contains("padded-node")
+                        && text.contains(port)
+                        && text.contains("1024"),
+                    "{text}"
+                );
+            }
+            for value in [0., 138., 138.5, 1024.] {
+                let mut diagnostics = Vec::new();
+                check_port_value(
+                    "padded-node",
+                    1,
+                    port_for("column", port).unwrap(),
+                    &serde_json::json!(value),
+                    &mut diagnostics,
+                );
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
             }
         }
     }

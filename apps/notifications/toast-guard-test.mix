@@ -3,6 +3,11 @@
 -- No sleeps: this also runs within the app-test five-second budget.
 $root = realpath(dirname(script_path()) .. "/../..")
 $src = read_file($root .. "/share/scenes/toast/behaviour.mix")
+for $marker in ["$FLASH_S = ", "\non refresh async", "fn disarm()", "\non toast.arm_end async", "fn press(", "\non toast.press0 async"]
+  if not contains($src, $marker) then
+    raise("TOAST_GUARD", "missing behaviour marker: " .. json_encode($marker))
+  end
+end
 $code = "$FLASH_S = " .. before(after($src, "$FLASH_S = "), "\non refresh async")
 $code = $code .. "\nfn disarm()" .. before(after($src, "fn disarm()"), "\non toast.arm_end async")
 $code = $code .. "\nfn press(" .. before(after($src, "fn press("), "\non toast.press0 async")
@@ -12,6 +17,7 @@ $now = 100
 $calls = []
 $timers = []
 $models = []
+$reenter = false
 $note = {id: 1, summary: "Restart?", actions: [{id: "ok", label: "Restart now", confirm: true}, {id: "cancel", label: "Cancel"}]}
 $ctx = {host: "shell", name: "toast", citizen: "scene-toast"}
 $NOTIFY = "notify"
@@ -24,6 +30,10 @@ fn start_timer($name, $body)
 end
 fn rpc($to, $cmd, $body)
   push($calls, {command: $cmd, body: $body})
+  if $cmd == "notify.action" and $reenter then
+    $again = press(0, 103)
+    check(not $again.ok and $again.code == "not_shown" and $state.armed == nil, "press during action RPC cannot re-arm")
+  end
   return {ok: true, rc: 0, value: if $cmd == "notify.list" then [$note] else {} end}
 end
 fn publish_model($ctx, $m)
@@ -47,19 +57,28 @@ refresh()
 check($models[len($models)-1].labels[0] == "Confirm: Restart now", "own label displayed")
 press(0, 101.5)
 check(len(answers()) == 0, "label layout settles too")
+$reenter = true
 press(0, 102)
+$reenter = false
 check(len(answers()) == 1 and answers()[0].body.action == "ok", "second press sends ok")
+check($state.shown_id == 0 and len($state.actions) == 0, "answered buttons cleared")
+refresh()
 press(0, 103)
 $token = $state.arm_token
+$timer_count = len($timers)
 expire_arm($token, 107.999)
 check($state.armed != nil, "not expired early")
+check(len($timers) == $timer_count + 1 and $timers[len($timers)-1].token == $token and abs($timers[len($timers)-1].delay - 0.001) < 0.000001, "early expiry reschedules remainder")
 expire_arm($token, 108)
 check($state.armed == nil, "arming expires")
+expire_arm($token, 108)
+check(len($timers) == $timer_count + 1, "duplicate expiry does not reschedule")
 press(0, 109)
 expire_arm($token, 115)
 check($state.armed != nil, "stale expiry cannot disarm a new arm")
 press(1, 110)
 check($state.armed == nil and len(answers()) == 2 and answers()[1].body.action == "cancel", "ordinary action answers once and disarms")
+refresh()
 press(0, 111)
 $note.summary = "Changed content"
 $now = 112
@@ -69,7 +88,7 @@ press(1, 112.999)
 check(len(answers()) == 2, "content change settles")
 press(1, 113)
 check(len(answers()) == 3, "ordinary action after settling")
-check(len($timers) == 4, "one task per arm; no polling")
+check(len($timers) == 5, "one task per arm plus early wake retry; no polling")
 $now = 114
 refresh()
 check($state.settle_until == 113, "unchanged refresh does not extend settle")

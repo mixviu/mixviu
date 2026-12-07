@@ -1,5 +1,5 @@
-$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- Reuse the owned-Bus harness, with a separate short scenario. Generated
 -- scripts use the shipped scheduler/handlers; only RPC and wait hooks differ.
 if $0 == nil then

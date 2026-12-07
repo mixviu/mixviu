@@ -19,6 +19,7 @@ if $ME == "shell" then raise("FAKE_SHELL", "serve this fake under another name; 
 $EDGES = ["left", "right", "top", "bottom"]
 $st = {generation:uuid(), revision:1, counter:0, published:"", scenes:{}, dialog:nil, panels:{}, refuse_writes:false, read_validations:0, write_validations:0}
 $loss = {hold:false,drop:false,dropped:0,edge:nil,final_mapped:false}
+$holds = {}
 for each $edge in $EDGES
   $st.panels[$edge] = {edge:$edge,mapped:false,fraction:0,settings_owner:nil,requested_px:nil,fitted_px:nil,presented_px:40,reserved_px:0,max_thickness_px:nil,visible:false, pinned:false, mode:"hidden", page:nil, pages:[], declared:[], width_px:$edge == "bottom" ? 52 : 400, output:"FAKE-1"}
 end
@@ -30,6 +31,9 @@ end
 fn snapshot()
   $panels = $st.panels
   for $edge in $EDGES
+    $panels[$edge].held = $holds[$edge] != nil
+    $panels[$edge].hold_owner = ($holds[$edge] ?? {}).owner
+    if $holds[$edge] != nil then $panels[$edge].page = $holds[$edge].page end
     $panels[$edge].mapped = $panels[$edge].visible
     $panels[$edge].fraction = $panels[$edge].visible ? 1 : 0
     $panels[$edge].presented_px = $panels[$edge].width_px
@@ -38,7 +42,7 @@ fn snapshot()
 end
 
 fn changed()
-  $view = json_encode({dialog:$st.dialog, panels:$st.panels})
+  $view = json_encode({dialog:$st.dialog, panels:$st.panels, holds:$holds})
   if $view == $st.published then return end
   $st.published = $view
   $st.revision = $st.revision + 1
@@ -211,6 +215,33 @@ on shell.panel.page.set
   $st.panels[$a.edge].page = $a.id
   reply(0, json_encode({accepted:true, applied:true}))
   changed()
+end
+
+-- A hold changes presentation, never the persisted page or mode.
+on shell.panel.hold
+  global $holds
+  note("shell.panel.hold")
+  $a = req()
+  if not contains($EDGES,$a.edge) or type($a.owner)!="string" or type($a.held)!="bool" then
+    refuse("INVALID_ARGUMENT","edge, owner and held are required"); return
+  end
+  $prior = $holds[$a.edge]
+  if $prior != nil and $prior.owner != $a.owner then
+    refuse("PANEL_HELD","panel is held by another owner"); return
+  end
+  if $a.held then
+    if not contains($st.panels[$a.edge].pages,$a.page) then
+      refuse("UNKNOWN_PAGE","hold page must be mounted"); return
+    end
+    $holds[$a.edge] = {owner:$a.owner,page:$a.page}
+    $st.panels[$a.edge].visible = not $loss.hold
+    if $loss.hold then $loss.edge = $a.edge end
+  else
+    $holds = delete($holds,$a.edge)
+    $st.panels[$a.edge].visible = $st.panels[$a.edge].mode != "hidden"
+  end
+  changed()
+  reply(0,json_encode(merge(snapshot(),{accepted:true,applied:true})))
 end
 
 on shell.panel.mode

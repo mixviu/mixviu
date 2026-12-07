@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
-$model=require("model.mix");$tree=require("tree.mix");$macro_view=require("macro-view.mix");$agent_view=require("agent-view.mix");$mesh_view=require("mesh-view.mix");$traffic_view=require("traffic-view.mix")
+$model=require("model.mix");$tree=require("tree.mix");$macro_view=require("macro-view.mix");$agent_view=require("agent-view.mix");$stream_view=require("streams-ui.mix");$mesh_view=require("mesh-view.mix");$traffic_view=require("traffic-view.mix")
 fn description($s)
   $c=$model.command($s,$s.selection)
   if $c!=nil then
@@ -19,7 +19,7 @@ fn projected_rows($s)
   $rows=[]
   for $r in $tree.rows($s)
     $label=$r.label
-    if $r.kind=="agent_session" and ($r.badge ?? "")!="" then $label=$label.."  · "..$r.badge
+    if contains(["agent_session","stream"],$r.kind) and ($r.badge ?? "")!="" then $label=$label.."  · "..$r.badge
     elif $r.kind=="agents_node" then $n=$s.agents.nodes[$r.node] ?? {}; $label=$label.."  · "..to_string(len(filter($n.sessions ?? [],fn($r)=$r.status!="ended"))) end
     push($rows,{key:$r.key,cells:[$label],bold:$r.badge=="question",toggle_label:(if $r.expanded then "Collapse " else "Expand " end)..$r.label,depth:$r.depth,branch:$r.children>0,selected:$r.selected,focused:false,expanded:$r.expanded,icon:if $r.kind=="service" then "server" else nil end,mono:$r.kind=="command",weak:contains(["agents_down","no_peers","agents_ended"],$r.kind),error:$r.kind=="error",tooltip:$r.error ?? $r.label})
   end
@@ -33,7 +33,7 @@ end
 -- fresh placements, not traffic-view's retained widgets. Body/call controls,
 -- reveal/saved properties and placements are rebuilt outside these caches.
 fn dependencies()
-  return {tree:["snapshot","catalogues","agents","filter","row_key","expanded","selection"],macro:["macro_selected","document","catalogues","macro_draft","macro_saved_text","macro_target","macro_destination","macro_confirm_delete","window_height","dock_open","dock_side","dock_height","macro_message","row_key","dialog","quitting","discovery","call","macro_pending","activations"],traffic:["traffic","traffic_filter","dock_open","dock_side","window_width"]}
+  return {tree:["snapshot","catalogues","agents","streams","filter","row_key","expanded","selection"],macro:["macro_selected","document","catalogues","macro_draft","macro_saved_text","macro_target","macro_destination","macro_confirm_delete","window_height","dock_open","dock_side","dock_height","macro_message","row_key","dialog","quitting","discovery","call","macro_pending","activations"],traffic:["traffic","traffic_filter","dock_open","dock_side","window_width"]}
 end
 fn changed($s,$fields)
   $deps=dependencies()
@@ -68,9 +68,12 @@ fn project_dirty($s,$old,$dirty,$now=nil)
   for $key in keys($mesh) $extra[$key]=$mesh[$key] end
   for $key in keys($traffic) $extra[$key]=$traffic[$key] end
   for $key in keys($agents) $extra[$key]=$agents[$key] end
-  $extra.show_macro=$s.macro_selected!=nil;$extra.show_mesh=$s.row_key=="nodes:mesh";$extra.show_agents=$s.row_key!=nil and ($s.row_key=="agents" or starts_with($s.row_key,"agent:") or starts_with($s.row_key,"agents:"));$extra.show_command=not $extra.show_macro and not $extra.show_mesh and not $extra.show_agents
+  $sv=$stream_view.project($s)
+  for $key in keys($sv) $extra[$key]=$sv[$key] end
+  $extra.show_macro=$s.macro_selected!=nil;$extra.show_mesh=$s.row_key=="nodes:mesh";$extra.show_agents=$s.row_key!=nil and ($s.row_key=="agents" or starts_with($s.row_key,"agent:") or starts_with($s.row_key,"agents:"));$extra.show_command=not $extra.show_macro and not $extra.show_mesh and not $extra.show_agents and not $extra.show_streams
   $values["macro-title"]=$extra.macro_title;$values["macro-meta"]=$extra.macro_meta;$values["macro-message"]=$extra.macro_message
   $values["agent-error"]=$extra.agent_error;$values["agent-title"]=$extra.agent_title;$values["agent-cap"]=$extra.agent_cap
+  $values["stream-title"]=$extra.stream_title;$values["stream-error"]=$extra.stream_error
   $values["agent-new-error"]=$extra.agent_error;$values["agent-session-error"]=$extra.agent_error
   for $key in ["age","loss","observe_error","nodes_error","inspector_title","local_text","ping_text"] $values["mesh-"..replace($key,"_","-")]=$extra["mesh_"..$key] end
   $out={details_key:$s.row_key ?? "",values:$values,split:$s.split,axis:if $s.window_width<640 then "vertical" else "horizontal" end,placements:{traffic:$placement,inspector:{edge:"fill",passthrough:true}},inspector_placements:{services:{edge:if $s.window_width<640 then "top" else "left" end,native_panel:true,name:"services",fraction:$s.split,resizable:true,minimum:0.1,maximum:0.8},details:{edge:"fill",native_panel:true}},tree:{id:"services-tree",kind:"tree-table",label:"Nodes and services",initial:{key:"services",rows:$rows,columns:[{id:"name",label:"",min_width:0}]},properties:{style:"outline",saved_scroll:"services",scroll_ready:$s.saved_restore.done or $s.saved_restore.shown,reveal_row:$s.reveal_key,reveal_serial:$s.reveal_serial}},body_editor:{id:"body",kind:"editor",label:"JSON body (optional)",initial:$s.body,properties:{rows:7,placeholder:"JSON body (optional)",interactive:$s.call==nil and $s.dialog==nil}},call_button:{id:"call",kind:"button",label:"Call command",initial:"",properties:{text:"Call command",style:"primary",enabled:not $model.busy($s) and $s.connected and $s.dialog==nil and $model.command($s,$s.selection)!=nil}},clear_button:{id:"clear",kind:"button",label:"Clear body",initial:"",properties:{text:"Clear body",style:"secondary",enabled:not $model.busy($s) and $s.dialog==nil}},traffic_hidden:not $s.dock_open}
