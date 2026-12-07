@@ -293,8 +293,9 @@ fn resolve_look(
 /// `settings.palette` (§5.2, ruling 1): the desktop context's look in both
 /// modes, or in `mode` alone, from `values` with the profile's pinned
 /// `embedded_source`, through `design::palette`. The geometry is the look's;
-/// the frosted inputs are `appearance.frosted.*` (the thickness is the blur
-/// step).
+/// frosted inputs are the fixed legacy defaults (thickness is the blur step).
+/// Built-in families supply the live tint; pinned custom sources keep their
+/// authored compilation.
 pub fn palette(
     values: &Values,
     embedded_source: &str,
