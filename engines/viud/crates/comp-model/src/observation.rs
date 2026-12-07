@@ -628,7 +628,8 @@ impl ObservationRecord {
                 "action": if *reveal { "reveal" } else { "conceal" }, "event_seq": event_seq,
             })
             .to_string(),
-            ,
+            Self::CornerClickedV2 {
+                seat,
                 output,
                 corner,
                 dwell_ms,
@@ -744,19 +745,22 @@ impl ObservationRecord {
                 "event_seq": event_seq,
             })
             .to_string(),
-            ,
+            Self::CornerEntered {
+                seat,
                 output,
                 corner,
                 dwell_ms,
                 event_seq,
             }
-            | ,
+            | Self::CornerLeft {
+                seat,
                 output,
                 corner,
                 dwell_ms,
                 event_seq,
             }
-            | ,
+            | Self::CornerClicked {
+                seat,
                 output,
                 corner,
                 dwell_ms,

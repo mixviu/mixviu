@@ -755,6 +755,41 @@ fn select_pointer_output<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn agent_dwell_and_corner_click_ownership_do_not_arm_the_human_detector() {
+        use surfaces::SeatKind;
+        let mut corners = Corners::default();
+        let mut config = corners.config();
+        config.dwell_ms = 0;
+        corners.set_config(config);
+        let agent = corners.for_seat_mut(SeatKind::Agent);
+        assert!(agent.sample("example", (1280.0, 720.0), (1.0, 1.0), (0.0, 0.0), false));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        corners.tick_seats();
+        assert!(corners.engaged().is_none());
+        assert!(corners.owned_buttons().is_empty());
+        assert!(corners.take_topics().is_empty());
+        for (button, name) in [(0x110, "left"), (0x111, "right")] {
+            let agent = corners.for_seat_mut(SeatKind::Agent);
+            assert_eq!(agent.engaged(), Some(Corner::TopLeft));
+            assert!(agent.press(button, vec![], false));
+            assert!(!corners.release(button), "human release cannot end an agent press");
+            let agent = corners.for_seat_mut(SeatKind::Agent);
+            assert_eq!(agent.owned_buttons(), [button]);
+            assert!(agent.release(button));
+            let clicks: Vec<_> = agent.take_topics().into_iter().filter(|topic| {
+                matches!(topic, CornerTopic::ClickedV2 { button, .. } if *button == name)
+            }).collect();
+            assert_eq!(clicks.len(), 1);
+            let event = clicks.into_iter().next().unwrap().into_record_on(7, SeatKind::Agent);
+            let body: serde_json::Value = serde_json::from_str(&event.wire().body).unwrap();
+            assert_eq!(body["seat"], "agent");
+            assert_eq!(body["button"], name);
+            assert_eq!(body["event_seq"], 7);
+        }
+        assert!(corners.engaged().is_none());
+        assert!(corners.owned_buttons().is_empty());
+    }
     fn output(name: &str, size: (i32, i32), scale: f64) -> smithay::output::Output {
         use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
         let output = Output::new(

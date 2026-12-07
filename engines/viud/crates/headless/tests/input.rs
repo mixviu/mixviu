@@ -133,6 +133,33 @@ fn target(row: &Value) -> Value {
 
 #[test]
 #[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
+    let bus = Bus::start("agent-chord");
+    let mut process = process::spawn(1, None, "agent-chord", Some(&bus.url));
+    let probe = Probe::start(&mut process, "headless-agent-chord");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-agent-chord");
+    assert_eq!(row["agent_seat"], true);
+    let before = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    bus.call(SERVICE, "comp.input.key", json!({
+        "seat":"agent", "window":target(&row), "key":"Left", "modifiers":["super"]
+    }));
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
+        if windows["windows"][0]["placement"] == "left" { break; }
+        assert!(Instant::now() < until, "agent binding did not tile its window: {windows}");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(after["human"], before["human"]);
+    assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"]);
+    probe.no_human_input();
+    assert!(!probe.text().contains("PROBE seat \"agent\" key 105 1"), "binding leaked to client");
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
 fn stop_binding_releases_agent_holds_and_preserves_human_pointer() {
     let bus = Bus::start("agent-stop");
     let mut process = process::spawn_agent_transitions("agent-stop", &bus.url);
