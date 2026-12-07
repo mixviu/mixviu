@@ -9,6 +9,16 @@ fn tier_rows($s,$rows,$tier)
   return filter($rows,fn($r)=($registry.definition($s,$r.key).tier==$tier) and len($registry.definition($s,$r.key).variants ?? [nil,nil])>1)
 end
 fn page($s,$p)
+  if $p.id=="accessibility" then
+    for $i=0 to len($p.sections)-1
+      $p.sections[$i].rows=filter($p.sections[$i].rows,fn($r)=$r.key!="appearance.contrast" or len(tier_rows($s,[$r],"accessibility"))==1)
+    end
+    return $p
+  end
+  if $p.id=="appearance_experimental" then
+    $p.sections[0].rows=tier_controls($s,"experimental")
+    return $p
+  end
   if $p.id!="appearance" then return $p end
   for $i=0 to len($p.drawers)-1
     $d=$p.drawers[$i]
@@ -16,18 +26,21 @@ fn page($s,$p)
       $p.drawers[$i].sections[0].rows=tier_rows($s,$d.sections[0].rows,"main")
       continue
     end
-    $rows=[]
-    for $meta in $s.catalog ?? []
-      if $meta.tier!=$d.id or not starts_with($meta.path,"appearance.") then continue end
-      if $meta.kind=="enum" and len($meta.variants ?? [])<2 then continue end
-      $id=replace($meta.path,"appearance.","")
-      $control=if $meta.kind=="enum" then {control:"choice",style:"radio"} elif $meta.kind=="bool" then {control:"toggle"} elif $id=="icon_theme" then {control:"pick",list:"icon_themes"} else {control:"spin",min:$meta.min,max:$meta.max,step:if ($meta.step ?? 0)>0 then $meta.step else 0.05 end} end
-      push($rows,{id:$id,key:$meta.path,title:replace($id,"_"," "),backend:nil,control:$control})
-    end
-    $p.drawers[$i].sections[0].rows=$rows
+    $p.drawers[$i].sections[0].rows=tier_controls($s,$d.id)
   end
   $p.sections[0].rows=filter($p.sections[0].rows,fn($r)=$r.id=="font" or len(tier_rows($s,[$r],"main"))==1)
   return $p
+end
+fn tier_controls($s,$tier)
+  $rows=[]
+  for $meta in $s.catalog ?? []
+    if $meta.tier!=$tier or not starts_with($meta.path,"appearance.") then continue end
+    if $meta.kind=="enum" and len($meta.variants ?? [])<2 then continue end
+    $id=replace($meta.path,"appearance.","")
+    $control=if $meta.kind=="enum" then {control:"choice",style:"radio"} elif $meta.kind=="bool" then {control:"toggle"} elif $id=="icon_theme" then {control:"pick",list:"icon_themes"} else {control:"spin",min:$meta.min,max:$meta.max,step:if ($meta.step ?? 0)>0 then $meta.step else 0.05 end} end
+    push($rows,{id:$id,key:$meta.path,title:replace($id,"_"," "),backend:nil,control:$control})
+  end
+  return $rows
 end
 $paths={scheme:"appearance.scheme",form:"appearance.form",mode:"appearance.mode",contrast:"appearance.contrast",decorations:"window.decorations",caption_side:"window.caption_side",window_style:"window.style",menu_style:"window.menu_style",menu_side:"window.menu_side",actions_place:"window.actions_place",actions_align:"window.actions_align",title_align:"window.title_align",font_family:"appearance.font_family",mono_family:"appearance.mono_family",text_scale:"accessibility.text_scale",density:"appearance.density",reduced_motion:"accessibility.reduced_motion"}
 fn definition($catalog,$axis)

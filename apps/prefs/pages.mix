@@ -170,7 +170,7 @@ fn browser_row($s,$p,$r)
     $c.min=$meta.min ?? $c.min;$c.max=$meta.max ?? $c.max
     $c.step=if ($meta.step ?? 0)>0 then $meta.step else $c.step ?? 0.05 end
   end
-  if $p.id=="appearance" and $r.id!="font" then $v.title=$n.labels["row-appearance-"..$r.id] ?? $v.title end
+  if contains(["appearance","appearance_experimental"],$p.id) and $r.id!="font" then $v.title=$n.labels["row-appearance-"..$r.id] ?? $v.title end
   $v.description=$n.translated("row-"..$p.id.."-"..$r.id.."-desc")
   if $r.key=="window.decorations" and ($s.decoration_outcome ?? nil)!=nil then
     $v.description=$n.text_for("look-titlebar-resolved-"..$s.decoration_outcome.decorations)
