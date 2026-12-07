@@ -401,7 +401,7 @@ pub fn derived_theme(context: &DesignContext) -> DerivedTheme {
 
 /// `colour` as an authored OKLCH primitive. Every 8-bit sRGB value
 /// round-trips through it.
-fn oklch(colour: SrgbColour) -> OklchSource {
+pub(crate) fn oklch(colour: SrgbColour) -> OklchSource {
     let (l, c, h) = crate::colour_model::derivation::linear_srgb_to_oklch(colour.to_linear());
     OklchSource {
         color_space: ColourSpace::Oklch,

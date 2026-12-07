@@ -45,6 +45,7 @@ mod context;
 pub mod cosmic_tables;
 pub mod decorations;
 pub mod derive;
+pub mod desktop_tint;
 mod design_model;
 mod diagnostic;
 mod equivalence;
@@ -80,7 +81,7 @@ pub use colour_model::{
     FocusRingProvenance, LinearRgba, NON_TEXT_NAMES, ResolvedColours, ResolvedNonTextColour,
     ResolvedPair, TEXT_PAIR_NAMES, contrast_ratio,
 };
-pub use compiler::{compile_design, compile_design_context};
+pub use compiler::{compile_design, compile_design_context, compile_desktop_context};
 
 /// Identity of source bytes for admission and runtime diagnostics.
 pub fn source_digest(source: &str) -> String {
