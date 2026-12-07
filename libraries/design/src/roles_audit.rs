@@ -4,7 +4,14 @@
 use super::*;
 use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
 
-type AuditRow<'a> = (&'a str, &'a str, LinearRgba, f64, Vec<LinearRgba>, Vec<Role>);
+type AuditRow<'a> = (
+    &'a str,
+    &'a str,
+    LinearRgba,
+    f64,
+    Vec<LinearRgba>,
+    Vec<Role>,
+);
 
 fn hex(c: LinearRgba) -> String {
     let [r, g, b, a] = c.to_srgba8();
