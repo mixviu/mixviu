@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- CBC-only release rehearsal: builds the release set, bundles and stages it.
+$release = load_data("tools/release-set.conf.mix")
+for $b in $release.binaries
+  print(run_argv_must(["cargo","build","--release","--locked","-p",$b.package,"--bin",$b.name], {timeout:7200, stdout:"inherit", stderr:"inherit", env:{CARGO_BUILD_JOBS:"2"}}))
+end
+$sha = trim(run_argv_must(["git","rev-parse","HEAD"]))
+$dest = "/build/release-stage/" .. $sha
+mkdir($dest,{parents:true})
+$store = if is_dir("/build") then "/build/mixviu-assets" else "/tmp/mixviu-assets" end
+print(run_argv_must(["target/release/mix","tools/apps_bundle.mix",$dest .. "/apps.tar","--mix","target/release/mix","--assets",$store], {timeout:1800, stdout:"inherit", stderr:"inherit"}))
+print(run_argv_must(["target/release/mix","tools/release_stage.mix","--version","1.0.0-preview.1","--bin","target/release","--apps",$dest .. "/apps.tar","--out",$dest .. "/assets"], {timeout:600, stdout:"inherit", stderr:"inherit"}))
