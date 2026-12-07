@@ -339,10 +339,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 178);
+    assert_eq!(desktop.len(), 179);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 163);
-    assert_eq!(keys().len(), 217);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 164);
+    assert_eq!(keys().len(), 218);
 }
 
 #[test]
