@@ -4,6 +4,8 @@
 use super::*;
 use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
 
+type AuditRow<'a> = (&'a str, &'a str, LinearRgba, f64, Vec<LinearRgba>, Vec<Role>);
+
 fn hex(c: LinearRgba) -> String {
     let [r, g, b, a] = c.to_srgba8();
     format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
@@ -74,8 +76,7 @@ fn every_non_selection_role_before_wiring() {
                     let hover = hover(surface, fg);
                     let soft_after = gamma(surface, accent, 0.12);
                     let ink_backgrounds = [surface, hover, soft_after];
-                    let mut rows: Vec<(&str, &str, LinearRgba, f64, Vec<LinearRgba>, Vec<Role>)> =
-                        Vec::new();
+                    let mut rows: Vec<AuditRow<'_>> = Vec::new();
                     let neutral = |start| {
                         (start..11)
                             .map(|i| Role::at(&tinted.neutral, i))

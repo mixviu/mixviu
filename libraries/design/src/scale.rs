@@ -37,19 +37,19 @@ impl Scale {
         let hue = linear_srgb_to_oklch(accent).2;
         self.accent[5] = accent;
         self.accent[6] = interpolate(accent, self.neutral[10], 0.15, hue);
-        for i in 0..5 {
+        for (i, step) in STEPS.iter().enumerate().take(5) {
             self.accent[i] = interpolate(
                 self.neutral[0],
                 accent,
-                f64::from(STEPS[i] - 50) / 450.0,
+                f64::from(*step - 50) / 450.0,
                 hue,
             );
         }
-        for i in 7..11 {
+        for (i, step) in STEPS.iter().enumerate().skip(7) {
             self.accent[i] = interpolate(
                 self.accent[6],
                 self.neutral[10],
-                f64::from(STEPS[i] - 600) / 350.0,
+                f64::from(*step - 600) / 350.0,
                 hue,
             );
         }
