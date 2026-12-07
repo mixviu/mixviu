@@ -2854,7 +2854,12 @@ mod handler_impls {
         }
     }
     impl ToplevelDragHost for Dispatch {
-        fn queue_toplevel_drag_move(&mut self, seat: surfaces::SeatKind, surface: WlSurface, location: Point<f64, Logical>) {
+        fn queue_toplevel_drag_move(
+            &mut self,
+            seat: surfaces::SeatKind,
+            surface: WlSurface,
+            location: Point<f64, Logical>,
+        ) {
             // Last write wins: the grab emits one of these per motion event, and
             // only the newest position is meaningful by the time the drain runs.
             if let Some(slot) = self
@@ -2872,7 +2877,11 @@ mod handler_impls {
     }
     impl DndGrabHandler for Dispatch {
         fn cancelled(&mut self, seat: Seat<Self>, _: Point<f64, Logical>) {
-            let kind = if seat == self.seat.seat { surfaces::SeatKind::Human } else { surfaces::SeatKind::Agent };
+            let kind = if seat == self.seat.seat {
+                surfaces::SeatKind::Human
+            } else {
+                surfaces::SeatKind::Agent
+            };
             self.dnd.for_seat_mut(kind).active = false;
             if let Some(icon) = self.dnd.for_seat_mut(kind).icon.take() {
                 self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
@@ -2886,7 +2895,9 @@ mod handler_impls {
             // Anything the grab queued on its last motion is now a position for a
             // drag that is over. The frame hook applies these, so leaving them
             // would move the window once more after the carry ended.
-            self.toplevel_drag.moves.retain(|(owner, _, _)| *owner != kind);
+            self.toplevel_drag
+                .moves
+                .retain(|(owner, _, _)| *owner != kind);
             self.toplevel_drag.deactivate_seat(kind);
             self.schedule_redraw(RedrawReason::Input);
         }
@@ -2897,7 +2908,11 @@ mod handler_impls {
             seat: Seat<Self>,
             _: Point<f64, Logical>,
         ) {
-            let kind = if seat == self.seat.seat { surfaces::SeatKind::Human } else { surfaces::SeatKind::Agent };
+            let kind = if seat == self.seat.seat {
+                surfaces::SeatKind::Human
+            } else {
+                surfaces::SeatKind::Agent
+            };
             self.dnd.for_seat_mut(kind).active = false;
             if let Some(icon) = self.dnd.for_seat_mut(kind).icon.take() {
                 self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
@@ -2968,7 +2983,11 @@ mod handler_impls {
                             },
                         );
                     }
-                    let kind = if seat == self.seat.seat { surfaces::SeatKind::Human } else { surfaces::SeatKind::Agent };
+                    let kind = if seat == self.seat.seat {
+                        surfaces::SeatKind::Human
+                    } else {
+                        surfaces::SeatKind::Agent
+                    };
                     self.dnd.for_seat_mut(kind).icon = icon;
                     self.dnd.for_seat_mut(kind).active = true;
                     let grab =

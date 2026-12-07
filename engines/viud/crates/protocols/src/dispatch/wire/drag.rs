@@ -217,7 +217,10 @@ impl ToplevelDragState {
     /// Needed wherever the carried window has to be re-anchored without a
     /// pointer motion to hang it off — a camera pan or zoom moves the world
     /// under a stationary cursor, and emits no motion event at all.
-    pub fn carried_with_offset(&self, seat: surfaces::SeatKind) -> Option<(WlSurface, Point<i32, Logical>)> {
+    pub fn carried_with_offset(
+        &self,
+        seat: surfaces::SeatKind,
+    ) -> Option<(WlSurface, Point<i32, Logical>)> {
         self.drags
             .values()
             .filter(|d| d.is_alive())
@@ -238,7 +241,9 @@ impl ToplevelDragState {
     /// grab teardown and the client's next request interleave.
     pub fn deactivate_seat(&mut self, seat: surfaces::SeatKind) {
         for drag in self.drags.values() {
-            if let Some(d) = drag.data::<ToplevelDragData>() && d.seat() == Some(seat) {
+            if let Some(d) = drag.data::<ToplevelDragData>()
+                && d.seat() == Some(seat)
+            {
                 d.set_active(false);
             }
         }
@@ -309,7 +314,12 @@ pub trait ToplevelDragHost {
     /// Move `surface`'s window to `location`, given in **world** logical
     /// coordinates — already the space `Space::map_element` stores, so no
     /// camera projection may be applied on the way.
-    fn queue_toplevel_drag_move(&mut self, seat: surfaces::SeatKind, surface: WlSurface, location: Point<f64, Logical>);
+    fn queue_toplevel_drag_move(
+        &mut self,
+        seat: surfaces::SeatKind,
+        surface: WlSurface,
+        location: Point<f64, Logical>,
+    );
 }
 
 pub fn create_global<W>(dh: &DisplayHandle)

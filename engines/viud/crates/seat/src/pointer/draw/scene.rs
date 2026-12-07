@@ -141,7 +141,9 @@ where
             1.0,
         );
 
-    if include_drag && let Some(icon_surface) = &state.state.dnd.for_seat(surfaces::SeatKind::Human).icon {
+    if include_drag
+        && let Some(icon_surface) = &state.state.dnd.for_seat(surfaces::SeatKind::Human).icon
+    {
         let dnd_element = render_elements_from_surface_tree::<_, PointerRenderElement<R>>(
             renderer,
             icon_surface,
