@@ -784,7 +784,10 @@ fn complete_family(
     let mut family = family.clone();
     for form in crate::form::Form::ALL {
         if family.schemes.values().any(|name| name == form.name()) {
-            family.styles.entry(form.name().into()).or_insert_with(|| form.tokens().clone());
+            family
+                .styles
+                .entry(form.name().into())
+                .or_insert_with(|| form.tokens().clone());
         }
     }
     let mut provenance = BTreeMap::new();
@@ -1456,23 +1459,38 @@ mod tests {
             let resolve = |scheme| {
                 let DesignCompileResult::Success(result) = crate::compile_design(
                     &document,
-                    DesignContext { scheme, mode, ..Default::default() },
-                ) else { panic!("{scheme:?}/{mode:?} must compile") };
+                    DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("{scheme:?}/{mode:?} must compile")
+                };
                 result.candidate.dictionary().clone()
             };
             let reference = resolve(Scheme::Adwaita);
             let mut colours = Vec::new();
-            for scheme in [Scheme::Ocean, Scheme::Crimson, Scheme::Stone,
-                Scheme::Forest, Scheme::Sunset, Scheme::Mono] {
+            for scheme in [
+                Scheme::Ocean,
+                Scheme::Crimson,
+                Scheme::Stone,
+                Scheme::Forest,
+                Scheme::Sunset,
+                Scheme::Mono,
+            ] {
                 let dictionary = resolve(scheme);
                 assert_eq!(dictionary.style, reference.style, "{scheme:?}/{mode:?}");
                 assert_eq!(dictionary.metrics, reference.metrics, "{scheme:?}/{mode:?}");
                 assert_eq!(dictionary.scales, reference.scales, "{scheme:?}/{mode:?}");
                 assert_eq!(dictionary.style.unwrap().widgets, Widgets::Chrome);
                 let chrome = dictionary.chrome.unwrap();
-                let palette = ["chrome", "accent", "primary_bg"].map(|role|
-                    chrome.get(role).unwrap().to_srgba8());
-                assert!(!colours.contains(&palette), "{scheme:?}/{mode:?} repeats a colour");
+                let palette = ["chrome", "accent", "primary_bg"]
+                    .map(|role| chrome.get(role).unwrap().to_srgba8());
+                assert!(
+                    !colours.contains(&palette),
+                    "{scheme:?}/{mode:?} repeats a colour"
+                );
                 colours.push(palette);
             }
         }
@@ -1486,8 +1504,19 @@ mod tests {
         probe.insert("title_bar_height".into(), StyleValueSource::Number(48.0));
         family.styles.insert("probe".into(), probe);
         family.schemes.insert("ocean".into(), "probe".into());
-        assert_eq!(compile(&document.v1, Scheme::Ocean, None).unwrap().unwrap().title_bar_height, 48.0);
-        assert_eq!(compile(&document.v1, Scheme::Crimson, None).unwrap().unwrap(), adwaita());
+        assert_eq!(
+            compile(&document.v1, Scheme::Ocean, None)
+                .unwrap()
+                .unwrap()
+                .title_bar_height,
+            48.0
+        );
+        assert_eq!(
+            compile(&document.v1, Scheme::Crimson, None)
+                .unwrap()
+                .unwrap(),
+            adwaita()
+        );
     }
 
     #[test]
@@ -1616,7 +1645,8 @@ mod tests {
                     if style.is_none() && !scheme.is_chrome_scheme() {
                         today_context.style = Some(Style::Plain);
                     }
-                    let DesignCompileResult::Success(new) = crate::compile_design(&today, today_context)
+                    let DesignCompileResult::Success(new) =
+                        crate::compile_design(&today, today_context)
                     else {
                         panic!("today's design compiles");
                     };
