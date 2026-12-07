@@ -5,7 +5,7 @@ fn checked($argv)
   $r = run_argv($argv, {timeout:1800, stdout:"inherit", stderr:"inherit"})
   if not $r.ok then exit($r.exit_code ?? 124) end
 end
-$packages = ["-p","viud","-p","comp-model","-p","policy","-p","policy-host","-p","world","-p","seat","-p","frames","-p","headless"]
+$packages = ["-p","viud","-p","comp-model","-p","policy","-p","policy-host","-p","world","-p","seat","-p","frames","-p","headless","-p","dispatcher"]
 $features = ["--no-default-features","--features","viud/backend-native,viud/test-support,headless/compositor-fixtures"]
 $mode = args()[0] ?? "test"
 if $mode == "fmt" then
