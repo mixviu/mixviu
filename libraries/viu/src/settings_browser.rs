@@ -2110,6 +2110,48 @@ fn scheme_swatch(name: &str, dark: bool) -> Option<(Color32, Option<Color32>)> {
     })
 }
 
+#[cfg(test)]
+mod colour_grid_tests {
+    use super::*;
+
+    #[test]
+    fn colour_choices_keep_two_columns_of_three_and_route_the_clicked_scheme() {
+        for mode in design::Mode::ALL {
+            let ctx=egui::Context::default();
+            let theme=toolkit::Theme::for_context(design::DesignContext {mode,..Default::default()});
+            crate::appearance::install_theme(&ctx,&theme).unwrap();
+            let look=Look::of(&theme,&Value::Null);
+            let row=json!({"id":"scheme","title":"Colour","kind":"choice","presentation":"colour-grid","value":"mono","blocked":null,
+                "grid":{"chip":{"height":12,"width":12},"item":{"height":28,"padding":5,"radius":6,"outline_width":1},"name":{"size":12},"layout":{"gap":6},"column":{"gap":4}},
+                "choices":[{"value":"ocean","label":"Ocean"},{"value":"crimson","label":"Crimson"},{"value":"stone","label":"Stone"},{"value":"forest","label":"Forest"},{"value":"sunset","label":"Sunset"},{"value":"mono","label":"Mono"}]});
+            let mut geometry=BTreeMap::new();
+            let mut events=Vec::new();
+            let mut output=ctx.run_ui(egui::RawInput {screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,vec2(400.0,200.0))),..Default::default()},|ui| {
+                draw_control(ui,"browser",&row,&look,&mut geometry,&mut events);
+            });
+            output.textures_delta.clear();
+            let rects:Vec<_>=(0..6).map(|i|geometry[&format!("browser.row.scheme.choice.{i}")]).collect();
+            for col in 0..2 {
+                for i in col*3..col*3+3 {
+                    assert_eq!(rects[i].height(),28.0);
+                    assert_eq!(rects[i].left(),rects[col*3].left());
+                    if i%3>0 {assert_eq!(rects[i].top()-rects[i-1].bottom(),4.0);}
+                }
+            }
+            assert_eq!(rects[3].left()-rects[0].right(),6.0);
+            let point=rects[3].center();
+            let mut edited=None;
+            for pressed in [true,false] {
+                let mut output=ctx.run_ui(egui::RawInput {screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,vec2(400.0,200.0))),events:vec![egui::Event::PointerMoved(point),egui::Event::PointerButton {pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}],..Default::default()},|ui| {
+                    edited=draw_control(ui,"browser",&row,&look,&mut geometry,&mut events).or(edited.take());
+                });
+                output.textures_delta.clear();
+            }
+            assert_eq!(edited,Some(json!("forest")));
+        }
+    }
+}
+
 fn cosmic_switch(ui: &mut Ui, on: bool, look: &Look, name: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(48.0, 24.0), Sense::click());
     let alpha = if ui.is_enabled() { 1.0 } else { 0.5 };
