@@ -119,3 +119,19 @@ fn corner_middle_click_does_nothing() {
         }
     }
 }
+
+#[test]
+fn panel_focus_report_retains_the_corner_seat_until_the_next_mode_transition() {
+    let state = fixture();
+    topic(&state, "comp", "comp.corner.clicked.v2", &json!({
+        "output":"example", "corner":"tl", "button":"left", "seat":"agent"
+    }));
+    modes(&state, "left", PanelMode::Pinned);
+    let key = ("example".to_string(), "left".to_string());
+    assert_eq!(state.lock().unwrap().panel_seats[&key], "agent");
+    state.lock().unwrap().input("example", "left", PanelInput::HolderReveal);
+    assert_eq!(state.lock().unwrap().panel_seats[&key], "agent");
+    click(&state, "tl", "right", &[]);
+    modes(&state, "left", PanelMode::Docked);
+    assert_eq!(state.lock().unwrap().panel_seats[&key], "human");
+}

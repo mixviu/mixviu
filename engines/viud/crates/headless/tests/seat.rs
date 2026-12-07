@@ -8,6 +8,28 @@ use smithay::wayland::seat::WaylandFocus;
 use testkit::Harness;
 
 #[test]
+fn an_agent_constraint_restoration_never_consumes_or_warps_the_human_pointer() {
+    use smithay::wayland::pointer_constraints::PointerConstraintsHandler;
+    let mut h = Harness::new();
+    let (surface, _, _) = h.mapped_toplevel(64, 48);
+    h.press(&surface, 0x110);
+    h.agent_press(&surface, 0x111);
+    let human = h.wire.state.seat.seat.get_pointer().unwrap();
+    let agent = h.wire.state.seat.agent.as_ref().unwrap().get_pointer().unwrap();
+    let server = agent.current_focus().unwrap();
+    let before = (human.current_location(), human.current_focus(), human.current_pressed(), human.is_grabbed());
+    let human_hint = (server.clone(), (17.0, 19.0).into());
+    h.wire.state.seat.unlock_restoration_location = Some(human_hint.clone());
+    h.wire.state.seat.agent_unlock_restoration_location = Some((server.clone(), (23.0, 29.0).into()));
+    h.wire.state.remove_constraint(&server, &agent, None);
+    assert_eq!(h.wire.state.seat.unlock_restoration_location, Some(human_hint.clone()));
+    h.roundtrip();
+    assert_eq!(h.wire.state.seat.unlock_restoration_location, Some(human_hint));
+    assert_eq!(before, (human.current_location(), human.current_focus(), human.current_pressed(), human.is_grabbed()));
+    assert_ne!(agent.current_location(), human.current_location());
+}
+
+#[test]
 fn agent_corner_and_binding_state_preserve_the_human_pointer_focus_and_holds() {
     use smithay::backend::input::KeyState;
     use smithay::input::keyboard::{FilterResult, Keycode};

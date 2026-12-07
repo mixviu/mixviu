@@ -1126,6 +1126,7 @@ fn agent_motion(
             focus = Some((surface, origin));
         }
     }
+    let previous_focus = pointer.current_focus();
     pointer.motion(
         &mut lp.state,
         focus,
@@ -1136,6 +1137,10 @@ fn agent_motion(
         },
     );
     pointer.frame(&mut lp.state);
+    let focus = pointer.current_focus();
+    if previous_focus != focus {
+        lp.state.reevaluate_pointer_constraints(&pointer, previous_focus.as_ref(), focus.as_ref());
+    }
 }
 
 /// Convert wlcs screen coordinates with the compositor's native camera transform.

@@ -2268,6 +2268,12 @@ fn run_user_fire_on(lp: &mut Loop, seat: surfaces::SeatKind, fire: &policy::user
             let _ = set(lp, &path, &value, generation);
         }
         Ok(Request::Input(op)) => {
+            // A keymap may name a seat for a Bus call; a binding always keeps
+            // the seat that pressed it, including an agent binding.
+            let op = match op {
+                comp_model::request::InputOp::OnSeat { op, .. } => *op,
+                op => op,
+            };
             let _ = crate::input::input(
                 lp,
                 &comp_model::request::InputOp::OnSeat {
@@ -2282,12 +2288,6 @@ fn run_user_fire_on(lp: &mut Loop, seat: surfaces::SeatKind, fire: &policy::user
         ),
         Err((rc, body)) => model::warn!("user key: {} refused ({rc}): {body}", fire.command),
     }
-}
-
-/// The window holding the human keyboard (its root, for a popup), as
-/// `{id, generation}`.
-fn focused_window(lp: &Loop) -> Option<(u64, u64)> {
-    world::comp::bindings::focused_window(lp)
 }
 
 /// The mapped, unminimised managed windows on the

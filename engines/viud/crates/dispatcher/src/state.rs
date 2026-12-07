@@ -451,9 +451,19 @@ impl Dispatch {
         if let Some(old) = previous {
             self.deactivate_constraint_for(old, pointer);
         }
+        let agent = self.seat.agent.as_ref().and_then(|seat| seat.get_pointer()).as_ref() == Some(pointer);
+        let keyboard_focused = |surface: &WlSurface| {
+            if agent {
+                self.seat.agent.as_ref().and_then(|seat| seat.get_keyboard())
+                    .and_then(|keyboard| keyboard.current_focus()).as_ref() == Some(surface)
+            } else {
+                self.seat.is_keyboard_focused(surface)
+            }
+        };
+        let suspended = if agent { self.seat.agent_corner_engaged } else { self.seat.constraints_suspended };
         if let Some(new_surface) = updated
-            && self.seat.is_keyboard_focused(new_surface)
-            && !self.seat.constraints_suspended
+            && keyboard_focused(new_surface)
+            && !suspended
         {
             with_pointer_constraint(new_surface, pointer, |c| {
                 if let Some(c) = c
@@ -769,7 +779,7 @@ impl Dispatch {
         // window maps, destroys and layer events on the floor because the user grabbed
         // the canvas. Only this variant is ours to discard.
         self.deferred
-            .retain(|d| !matches!(d, Deferred::PointerRestore { .. }));
+            .retain(|d| !matches!(d, Deferred::PointerRestore { seat: surfaces::SeatKind::Human, .. }));
         self.seat.unlock_restoration_location = None;
     }
 

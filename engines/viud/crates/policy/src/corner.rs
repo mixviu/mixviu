@@ -854,7 +854,7 @@ mod tests {
         assert_eq!(record.topic_suffix(), "corner.entered");
         assert_eq!(
             record.wire().body,
-            r#"{"corner":"tl","dwell_ms":200,"event_seq":9,"output":"o_dp_1"}"#
+            r#"{"corner":"tl","dwell_ms":200,"event_seq":9,"output":"o_dp_1","seat":"human"}"#
         );
     }
 }
