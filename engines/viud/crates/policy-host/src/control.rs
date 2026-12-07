@@ -2074,7 +2074,9 @@ fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> Con
         let Some((id, generation)) = target else {
             return policy::window::nothing_to_restore(&lp.inner.comp.registry);
         };
-        let Some(surface) = window_of(lp, SurfaceId(id)).and_then(|window| window.wl_surface().map(|s| s.into_owned())) else {
+        let Some(surface) = window_of(lp, SurfaceId(id))
+            .and_then(|window| window.wl_surface().map(|s| s.into_owned()))
+        else {
             return ControlReply::Busy;
         };
         if !crate::input::agent_seat_offered(lp, &surface) {
@@ -2082,7 +2084,15 @@ fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> Con
         }
         let reply = restore(lp, id, generation, false);
         if *activate && matches!(reply, ControlReply::Body(_)) {
-            let _ = binding_window(lp, seat, &WindowOp::Focus { id, generation, raise:true });
+            let _ = binding_window(
+                lp,
+                seat,
+                &WindowOp::Focus {
+                    id,
+                    generation,
+                    raise: true,
+                },
+            );
         }
         return reply;
     }

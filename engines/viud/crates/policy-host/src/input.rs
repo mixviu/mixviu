@@ -247,7 +247,10 @@ pub fn pointer_idle_deadline(lp: &Loop) -> Option<std::time::Instant> {
     let injection = &lp.inner.comp.injection;
     injection.agent_pointer?;
     let pointer = agent_pointer(lp)?;
-    injection.agent_pointer_deadline(!pointer.current_pressed().is_empty(), pointer.is_grabbed())
+    injection.agent_pointer_deadline(
+        !pointer.current_pressed().is_empty() || lp.inner.comp.corners.agent_pressed(),
+        pointer.is_grabbed(),
+    )
 }
 
 pub fn expire_agent_pointer(lp: &mut Loop) {
@@ -1102,49 +1105,14 @@ fn agent_hit(
 
 fn agent_motion(
     lp: &mut Loop,
-    mut focus: Option<(WlSurface, Point<f64, Logical>)>,
+    focus: Option<(WlSurface, Point<f64, Logical>)>,
     position: (f64, f64),
     time: u32,
 ) {
     lp.inner.comp.injection.agent_pointer = Some(position);
-    world::comp::corners::sample_agent(lp);
     lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
-    // The agent arrow is drawn at this position (seat `pointer::draw`).
-    lp.state
-        .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
-    let Some(pointer) = agent_pointer(lp) else {
-        return;
-    };
-    if let Some((surface, _)) = pointer.grab_start_data().and_then(|grab| grab.focus) {
-        if world::surface::interface::hit::grabbed_surface_suppressed(lp, &surface) {
-            pointer.unset_grab_without_focus_restore(
-                &mut lp.state,
-                SERIAL_COUNTER.next_serial(),
-                time,
-            );
-            focus = None;
-        } else if let Some(origin) =
-            world::surface::interface::hit::grabbed_surface_origin(lp, &surface, position.into())
-        {
-            focus = Some((surface, origin));
-        }
-    }
-    let previous_focus = pointer.current_focus();
-    pointer.motion(
-        &mut lp.state,
-        focus,
-        &MotionEvent {
-            location: Point::from(position),
-            serial: SERIAL_COUNTER.next_serial(),
-            time,
-        },
-    );
-    pointer.frame(&mut lp.state);
-    let focus = pointer.current_focus();
-    if previous_focus != focus {
-        lp.state
-            .reevaluate_pointer_constraints(&pointer, previous_focus.as_ref(), focus.as_ref());
-    }
+    lp.state.schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
+    seat::inject::pointer_at_on(lp, SeatKind::Agent, Point::from(position), focus, time);
 }
 
 /// Convert wlcs screen coordinates with the compositor's native camera transform.

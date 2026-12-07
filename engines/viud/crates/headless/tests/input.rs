@@ -170,7 +170,10 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
         !probe.text().contains("PROBE seat \"agent\" key 105 1"),
         "binding leaked to client"
     );
-    assert!(!probe.text().contains("PROBE seat \"agent\" key 105 0"), "Stop leaked an intercepted release");
+    assert!(
+        !probe.text().contains("PROBE seat \"agent\" key 105 0"),
+        "Stop leaked an intercepted release"
+    );
 }
 
 #[test]

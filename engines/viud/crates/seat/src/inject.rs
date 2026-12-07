@@ -216,6 +216,28 @@ pub fn pointer_by(lp: &mut Loop, dx: f64, dy: f64, time: u32) {
     crate::pointer::input::motion::relative::<Injected>(&Rel { time, dx, dy }, lp);
 }
 
+/// An admitted host-Space motion uses the native focus/grab/constraint path
+/// with the invoking seat's pointer. Coordinates and sharing are preflighted
+/// by the command adapter before this entry point is called.
+pub fn pointer_at_on(
+    lp: &mut Loop,
+    seat: surfaces::SeatKind,
+    position: Point<f64, smithay::utils::Logical>,
+    focus: Option<(smithay::reexports::wayland_server::protocol::wl_surface::WlSurface, Point<f64, smithay::utils::Logical>)>,
+    time: u32,
+) {
+    let Some(pointer) = world::comp::injection::seat(lp, seat).and_then(|seat| seat.get_pointer()) else {
+        return;
+    };
+    if seat == surfaces::SeatKind::Agent {
+        world::comp::corners::sample_agent(lp);
+    }
+    crate::pointer::input::native_motion::dispatch::dispatch_on(
+        lp, time, smithay::utils::SERIAL_COUNTER.next_serial(), pointer, position,
+        None, false, seat, Some(focus),
+    );
+}
+
 pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {
     button_on(lp, surfaces::SeatKind::Human, button, pressed, time);
 }
