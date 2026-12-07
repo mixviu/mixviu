@@ -240,8 +240,7 @@ fn components_in_the_pair_style() {
     for (id, mode) in [("plain_light", Mode::Light), ("plain_dark", Mode::Dark)] {
         // This fixture records the historical Plain pair style, rather than
         // the live desktop's family tint projection.
-        let document = design::parse_design_source(design::SourceIdentity::new("fixture"), design::EMBEDDED_DEFAULT_SOURCE).unwrap();
-        let theme = toolkit::Theme::compile(&document, design::DesignContext {
+        let theme = toolkit::Theme::from_source_in("historical-plain-fixture", design::EMBEDDED_DEFAULT_SOURCE, design::DesignContext {
             scheme: Scheme::Ocean,
             mode,
             ..Default::default()
