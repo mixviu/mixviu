@@ -850,7 +850,7 @@ impl BindingState {
         if locked && !matches!(action, BindingAction::SwitchVt(_)) {
             return KeyDisposition::Forward;
         }
-        if action == BindingAction::SendBusKey {
+        if matches!(action, BindingAction::SendBusKey | BindingAction::StopAgent) {
             self.bus_key_pressed = Some(keycode);
         }
         self.intercepted.insert(keycode);
