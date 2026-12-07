@@ -8,6 +8,67 @@ use smithay::wayland::seat::WaylandFocus;
 use testkit::Harness;
 
 #[test]
+fn ending_an_agent_drag_preserves_human_drag_artwork_focus_and_holds() {
+    use smithay::input::dnd::DndGrabHandler;
+    use world::comp::injection::SeatKind::{Agent, Human};
+    let mut h = Harness::new();
+    let (a, _, _) = h.mapped_toplevel(64, 48);
+    h.press(&a, 0x110);
+    let human = h.wire.state.seat.seat.clone();
+    let pointer = human.get_pointer().unwrap();
+    let keyboard = human.get_keyboard().unwrap();
+    let human_surface = pointer.current_focus().unwrap();
+    let (b, _, _) = h.mapped_toplevel(64, 48);
+    h.agent_press(&b, 0x111);
+    let agent = h.wire.state.seat.agent.clone().unwrap();
+    let agent_surface = agent.get_pointer().unwrap().current_focus().unwrap();
+    let before = (
+        pointer.current_location(),
+        pointer.current_focus(),
+        pointer.current_pressed(),
+        keyboard.current_focus(),
+        keyboard.pressed_keys(),
+    );
+    // Exercise the actual completion callbacks with simultaneous per-seat
+    // protocol state. Native start/drop/Stop coverage is separate.
+    for dropped in [false, true] {
+        h.wire.state.dnd.for_seat_mut(Human).active = true;
+        h.wire.state.dnd.for_seat_mut(Human).icon = Some(human_surface.clone());
+        h.wire.state.dnd.for_seat_mut(Agent).active = true;
+        h.wire.state.dnd.for_seat_mut(Agent).icon = Some(agent_surface.clone());
+        h.wire.state.toplevel_drag.moves = vec![
+            (Human, human_surface.clone(), (11.0, 17.0).into()),
+            (Agent, agent_surface.clone(), (23.0, 29.0).into()),
+        ];
+        if dropped {
+            h.wire
+                .state
+                .dropped(None, false, agent.clone(), (0.0, 0.0).into());
+        } else {
+            h.wire.state.cancelled(agent.clone(), (0.0, 0.0).into());
+            assert_eq!(h.wire.state.toplevel_drag.moves.len(), 1);
+        }
+        assert!(h.wire.state.dnd.for_seat(Human).active);
+        assert_eq!(
+            h.wire.state.dnd.for_seat(Human).icon,
+            Some(human_surface.clone())
+        );
+        assert!(!h.wire.state.dnd.for_seat(Agent).active);
+        assert!(h.wire.state.dnd.for_seat(Agent).icon.is_none());
+        assert_eq!(
+            before,
+            (
+                pointer.current_location(),
+                pointer.current_focus(),
+                pointer.current_pressed(),
+                keyboard.current_focus(),
+                keyboard.pressed_keys(),
+            )
+        );
+    }
+}
+
+#[test]
 fn human_delivery_yields_only_its_recipient_for_500_ms() {
     use smithay::backend::input::ButtonState;
     use smithay::input::pointer::ButtonEvent;

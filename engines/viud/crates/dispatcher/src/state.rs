@@ -873,7 +873,7 @@ impl SeatHandler for Dispatch {
         // `cursor_image` also runs inside pointer focus transitions while the
         // pointer's inner lock is held. last_enter uses the separate Wayland
         // serial lock; querying current_focus here would deadlock.
-        self.seat.pointer_status_enter = if self.dnd.active {
+        self.seat.pointer_status_enter = if self.dnd.for_seat(surfaces::SeatKind::Human).active {
             None
         } else {
             seat.get_pointer().and_then(|p| p.last_enter())
@@ -2854,50 +2854,67 @@ mod handler_impls {
         }
     }
     impl ToplevelDragHost for Dispatch {
-        fn queue_toplevel_drag_move(&mut self, surface: WlSurface, location: Point<f64, Logical>) {
+        fn queue_toplevel_drag_move(
+            &mut self,
+            seat: surfaces::SeatKind,
+            surface: WlSurface,
+            location: Point<f64, Logical>,
+        ) {
             // Last write wins: the grab emits one of these per motion event, and
             // only the newest position is meaningful by the time the drain runs.
             if let Some(slot) = self
                 .toplevel_drag
                 .moves
                 .iter_mut()
-                .find(|(s, _)| *s == surface)
+                .find(|(owner, s, _)| *owner == seat && *s == surface)
             {
-                slot.1 = location;
+                slot.2 = location;
             } else {
-                self.toplevel_drag.moves.push((surface, location));
+                self.toplevel_drag.moves.push((seat, surface, location));
             }
             self.schedule_redraw(RedrawReason::WindowState);
         }
     }
     impl DndGrabHandler for Dispatch {
-        fn cancelled(&mut self, _: Seat<Self>, _: Point<f64, Logical>) {
-            self.dnd.active = false;
-            if let Some(icon) = self.dnd.icon.take() {
+        fn cancelled(&mut self, seat: Seat<Self>, _: Point<f64, Logical>) {
+            let kind = if seat == self.seat.seat {
+                surfaces::SeatKind::Human
+            } else {
+                surfaces::SeatKind::Agent
+            };
+            self.dnd.for_seat_mut(kind).active = false;
+            if let Some(icon) = self.dnd.for_seat_mut(kind).icon.take() {
                 self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                     crate::wire::trait_::surface_event::SurfaceHandle::wl(&icon),
                 ));
             }
             self.toplevel_drag
                 .settled
-                .extend(self.toplevel_drag.carried_surface());
+                .extend(self.toplevel_drag.carried_surface(kind));
             self.arm_drain();
             // Anything the grab queued on its last motion is now a position for a
             // drag that is over. The frame hook applies these, so leaving them
             // would move the window once more after the carry ended.
-            self.toplevel_drag.moves.clear();
-            self.toplevel_drag.deactivate_all();
+            self.toplevel_drag
+                .moves
+                .retain(|(owner, _, _)| *owner != kind);
+            self.toplevel_drag.deactivate_seat(kind);
             self.schedule_redraw(RedrawReason::Input);
         }
         fn dropped(
             &mut self,
             _: Option<smithay::input::dnd::DndTarget<'_, Self>>,
             _: bool,
-            _: Seat<Self>,
+            seat: Seat<Self>,
             _: Point<f64, Logical>,
         ) {
-            self.dnd.active = false;
-            if let Some(icon) = self.dnd.icon.take() {
+            let kind = if seat == self.seat.seat {
+                surfaces::SeatKind::Human
+            } else {
+                surfaces::SeatKind::Agent
+            };
+            self.dnd.for_seat_mut(kind).active = false;
+            if let Some(icon) = self.dnd.for_seat_mut(kind).icon.take() {
                 self.push_surface_event(crate::wire::trait_::surface_event::SurfaceEvent::Dormant(
                     crate::wire::trait_::surface_event::SurfaceHandle::wl(&icon),
                 ));
@@ -2912,22 +2929,16 @@ mod handler_impls {
             // the wrapper's `unset` — which clears `active` — only runs afterwards.
             self.toplevel_drag
                 .settled
-                .extend(self.toplevel_drag.carried_surface());
+                .extend(self.toplevel_drag.carried_surface(kind));
             self.arm_drain();
-            self.toplevel_drag.deactivate_all();
+            self.toplevel_drag.deactivate_seat(kind);
             self.schedule_redraw(RedrawReason::Input);
         }
     }
     impl WaylandDndGrabHandler for Dispatch {
-        // The agent seat does not drag. A refusal
-        // here comes before smithay assigns the icon role or requests a grab, and
-        // cancels the client's source.
+        // Smithay validates the source's serial and implicit grab on this seat.
         fn can_start_drag(&mut self, seat: &Seat<Dispatch>) -> bool {
-            if *seat != self.seat.seat {
-                trace!("drag on a non-primary seat refused");
-                return false;
-            }
-            true
+            *seat == self.seat.seat || self.seat.agent.as_ref() == Some(seat)
         }
         fn dnd_requested<Src: Source>(
             &mut self,
@@ -2966,13 +2977,19 @@ mod handler_impls {
                             },
                         );
                     }
-                    self.dnd.icon = icon;
-                    self.dnd.active = true;
+                    let kind = if seat == self.seat.seat {
+                        surfaces::SeatKind::Human
+                    } else {
+                        surfaces::SeatKind::Agent
+                    };
+                    self.dnd.for_seat_mut(kind).icon = icon;
+                    self.dnd.for_seat_mut(kind).active = true;
                     let grab =
                         DnDGrab::new_pointer(&self.output.display_handle, start_data, source, seat);
                     match attached {
                         Some(drag) => {
                             if let Some(d) = drag.data::<ToplevelDragData>() {
+                                d.set_seat(kind);
                                 d.set_active(true);
                                 d.set_origin(origin.as_ref());
                             }
