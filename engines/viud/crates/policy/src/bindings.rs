@@ -213,6 +213,7 @@ pub enum BindingAction {
     ExitNestedCompositor,
     /// Turn normal interception off or back on. Always reserved.
     ToggleInterception,
+    /// Release and cancel agent input without affecting the human seat.
     StopAgent,
     /// Switch to one Linux VT (kms-live).
     SwitchVt(u8),
@@ -489,14 +490,23 @@ fn workspace_bindings() -> impl Iterator<Item = Binding> {
         })
 }
 
+fn stop_agent_binding() -> Binding {
+    Binding {
+        reserved: true,
+        ..binding(
+            "stop-agent",
+            keysym::ESCAPE,
+            "Escape",
+            ModifierSet::logo().with_ctrl(),
+            BindingAction::StopAgent,
+        )
+    }
+}
+
 /// Print Screen, in both profiles, as GNOME and KDE place it: Print
 /// selects a region, Shift+Print takes the whole output, Alt+Print the
 /// focused window. The matcher sees the level-0 symbol, so Alt+Print reads
 /// Print (not Sys_Req) here.
-fn stop_agent_binding() -> Binding {
-    Binding { reserved: true, ..binding("stop-agent", keysym::ESCAPE, "Escape", ModifierSet::logo().with_ctrl(), BindingAction::StopAgent) }
-}
-
 fn screenshot_bindings() -> [Binding; 3] {
     [
         binding(

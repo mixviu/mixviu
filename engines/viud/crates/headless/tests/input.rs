@@ -139,12 +139,28 @@ fn stop_binding_releases_agent_holds_and_preserves_human_pointer() {
     let mut probe = Probe::start(&mut process, "headless-agent-stop");
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "headless-agent-stop");
-    bus.call(SERVICE, "comp.input.pointer.move", json!({"window":target(&row),"x":40,"y":50}));
-    bus.call(SERVICE, "comp.input.key", json!({"window":target(&row),"key":"a","action":"press"}));
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"window":target(&row),"x":40,"y":50}),
+    );
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"window":target(&row),"key":"a","action":"press"}),
+    );
     probe.wait_for("PROBE seat \"agent\" key 30 1");
-    bus.call(SERVICE, "comp.input.pointer.button", json!({"button":"left","action":"press"}));
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.button",
+        json!({"button":"left","action":"press"}),
+    );
     let before = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
-    bus.call(SERVICE, "comp.input.key", json!({"seat":"human","key":"Escape","modifiers":["ctrl","super"]}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"human","key":"Escape","modifiers":["ctrl","super"]}),
+    );
     probe.wait_for("PROBE seat \"agent\" key 30 0");
     probe.wait_for("PROBE seat \"agent\" button 272 0 40 50");
     probe.wait_for("PROBE seat \"agent\" leave");

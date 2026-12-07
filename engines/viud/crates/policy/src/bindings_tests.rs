@@ -6,11 +6,25 @@ use super::*;
 
 #[test]
 fn stop_agent_is_reserved_in_every_profile_and_swallows_its_release() {
-    for profile in [BindingProfile::Nested, BindingProfile::KmsLive, BindingProfile::Headless] {
+    for profile in [
+        BindingProfile::Nested,
+        BindingProfile::KmsLive,
+        BindingProfile::Headless,
+    ] {
         let mut state = BindingState::for_profile(profile, false);
-        let modifiers = Modifiers { ctrl: true, logo: true, ..Modifiers::default() };
-        assert_eq!(state.dispatch(9, true, Some(keysym::ESCAPE), &modifiers), KeyDisposition::Act(BindingAction::StopAgent));
-        assert_eq!(state.dispatch(9, false, Some(keysym::ESCAPE), &Modifiers::default()), KeyDisposition::SwallowRelease);
+        let modifiers = Modifiers {
+            ctrl: true,
+            logo: true,
+            ..Modifiers::default()
+        };
+        assert_eq!(
+            state.dispatch(9, true, Some(keysym::ESCAPE), &modifiers),
+            KeyDisposition::Act(BindingAction::StopAgent)
+        );
+        assert_eq!(
+            state.dispatch(9, false, Some(keysym::ESCAPE), &Modifiers::default()),
+            KeyDisposition::SwallowRelease
+        );
     }
 }
 
