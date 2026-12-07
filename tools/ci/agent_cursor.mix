@@ -14,7 +14,10 @@ if $mode == "fmt" then
   checked(["git","checkout","-q","--","."])
 elif $mode == "clippy" then
   checked(concat(["cargo","clippy","--all-targets"], concat($packages, $features)))
-elif $mode == "test" then
+elif $mode == "test" or $mode == "verify" then
+  if $mode == "verify" then
+    checked(concat(["cargo","clippy","--all-targets"], concat($packages, $features)))
+  end
   -- Catch schema and binding faults before the GPU fixture binaries are built.
   checked(["cargo","test","--release","--locked","--no-default-features","-p","comp-model","-p","policy","--lib"])
   export MIX_TEST_REQUIRE_RECORD="1"
@@ -28,5 +31,5 @@ elif $mode == "test" then
   checked(concat(["cargo","test","--release","--locked","--all-targets"], concat($packages, concat($features,["--","--test-threads=1"])) ))
   checked(["cargo","test","--release","--locked","-p","headless","--features","headless/compositor-fixtures","--test","input","stop_binding_releases_agent_holds_and_preserves_human_pointer","--","--ignored","--exact","--test-threads=1"])
 else
-  raise("CURSOR_CHECK", "expected fmt, clippy or test")
+  raise("CURSOR_CHECK", "expected fmt, clippy, test or verify")
 end
