@@ -1,0 +1,13 @@
+[package]
+name = "fonts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+cosmic-text = ["dep:cosmic-text"]
+
+[dependencies]
+cosmic-text = { workspace = true, optional = true }
+epaint_default_fonts = { version = "=0.37.0", features = ["monochrome_emoji_fonts"] }
