@@ -164,6 +164,16 @@ impl Bindings {
             .is_some_and(|agent| std::mem::take(&mut agent.stop_agent));
         human || agent
     }
+
+    pub fn clear_agent(&mut self) {
+        if let Some(agent) = self.agent.as_mut() {
+            agent.reset_holds();
+            agent.pending.clear();
+            agent.comp_fires.clear();
+            agent.bus_fires.clear();
+            agent.launches.clear();
+        }
+    }
     /// Synthetic human-seat releases ended every held binding and repeat.
     pub fn reset_holds(&mut self) {
         self.user.reset();

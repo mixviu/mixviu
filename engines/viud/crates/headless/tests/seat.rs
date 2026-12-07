@@ -9,41 +9,85 @@ use testkit::Harness;
 
 #[test]
 fn agent_corner_and_binding_state_preserve_the_human_pointer_focus_and_holds() {
-    use world::comp::injection::SeatKind;
     use smithay::backend::input::KeyState;
     use smithay::input::keyboard::{FilterResult, Keycode};
+    use world::comp::injection::SeatKind;
     let mut h = Harness::new();
     let (surface, _, _) = h.mapped_toplevel(64, 48);
     h.press(&surface, 0x110);
     let primary = h.wire.state.seat.seat.clone();
     let pointer = primary.get_pointer().unwrap();
     let keyboard = primary.get_keyboard().unwrap();
-    keyboard.input::<(), _>(&mut h.wire.state, Keycode::new(38), KeyState::Pressed,
-        SERIAL_COUNTER.next_serial(), 1, |_, _, _| FilterResult::Forward);
-    let before = (pointer.current_location(), pointer.current_focus(), pointer.current_pressed(),
-        keyboard.current_focus(), keyboard.pressed_keys());
+    keyboard.input::<(), _>(
+        &mut h.wire.state,
+        Keycode::new(38),
+        KeyState::Pressed,
+        SERIAL_COUNTER.next_serial(),
+        1,
+        |_, _, _| FilterResult::Forward,
+    );
+    let before = (
+        pointer.current_location(),
+        pointer.current_focus(),
+        pointer.current_pressed(),
+        keyboard.current_focus(),
+        keyboard.pressed_keys(),
+    );
     h.agent_press(&surface, 0x111);
     let corners = &mut h.wire.inner.comp.corners;
     let mut config = corners.config();
     config.dwell_ms = 0;
     corners.set_config(config);
-    corners.for_seat_mut(SeatKind::Agent).sample("example", (1280.0,720.0), (1.0,1.0), (0.0,0.0), false);
+    corners.for_seat_mut(SeatKind::Agent).sample(
+        "example",
+        (1280.0, 720.0),
+        (1.0, 1.0),
+        (0.0, 0.0),
+        false,
+    );
     std::thread::sleep(std::time::Duration::from_millis(2));
     corners.tick_seats();
     assert!(corners.engaged().is_none());
-    assert!(corners.for_seat_mut(SeatKind::Agent).press(0x110, vec![], false));
+    assert!(
+        corners
+            .for_seat_mut(SeatKind::Agent)
+            .press(0x110, vec![], false)
+    );
     assert!(!corners.release(0x110));
     assert!(corners.for_seat_mut(SeatKind::Agent).release(0x110));
     let bindings = &mut h.wire.inner.comp.bindings;
     bindings.ensure("headless");
-    let modifier = policy::bindings::Modifiers { logo: true, ..Default::default() };
-    assert!(matches!(bindings.for_seat_mut(SeatKind::Agent).table_key(
-        113, true, Some(smithay::input::keyboard::keysyms::KEY_Left), &modifier, false),
-        policy::bindings::KeyDisposition::Act(_)));
-    assert_eq!(bindings.table_key(113, false, Some(smithay::input::keyboard::keysyms::KEY_Left),
-        &modifier, false), policy::bindings::KeyDisposition::Forward);
-    let after = (pointer.current_location(), pointer.current_focus(), pointer.current_pressed(),
-        keyboard.current_focus(), keyboard.pressed_keys());
+    let modifier = policy::bindings::Modifiers {
+        logo: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        bindings.for_seat_mut(SeatKind::Agent).table_key(
+            113,
+            true,
+            Some(smithay::input::keyboard::keysyms::KEY_Left),
+            &modifier,
+            false
+        ),
+        policy::bindings::KeyDisposition::Act(_)
+    ));
+    assert_eq!(
+        bindings.table_key(
+            113,
+            false,
+            Some(smithay::input::keyboard::keysyms::KEY_Left),
+            &modifier,
+            false
+        ),
+        policy::bindings::KeyDisposition::Forward
+    );
+    let after = (
+        pointer.current_location(),
+        pointer.current_focus(),
+        pointer.current_pressed(),
+        keyboard.current_focus(),
+        keyboard.pressed_keys(),
+    );
     assert_eq!(before, after);
 }
 
