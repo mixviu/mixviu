@@ -1083,4 +1083,6 @@ settings-appearance-accent-green = Green
 settings-appearance-accent-warm-grey = Warm grey
 settings-appearance-accent-auto = Automatic
 
+startup-restore = Restore saved window positions
+settings-apps-startup-restore = Restore saved window positions
 settings-appearance-mono-size = Monospace text size (Term and Ced)

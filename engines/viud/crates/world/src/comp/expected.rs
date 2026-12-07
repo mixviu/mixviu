@@ -18,8 +18,8 @@ pub struct Pending(Vec<(Instant, ExpectPlacement)>);
 impl Pending {
     pub fn admit(&mut self, spec: ExpectPlacement) -> ControlReply {
         self.0.retain(|(until, _)| *until > Instant::now());
-        if self.0.len() >= 32 {
-            return ControlReply::refused("resource_limit", serde_json::json!({"limit":32}));
+        if self.0.len() >= 512 {
+            return ControlReply::refused("resource_limit", serde_json::json!({"limit":512}));
         }
         self.0
             .push((Instant::now() + Duration::from_millis(spec.ttl_ms), spec));
@@ -28,15 +28,23 @@ impl Pending {
 
     pub fn take(&mut self, pid: Option<u32>, app_id: Option<&str>) -> Option<ExpectPlacement> {
         self.0.retain(|(until, _)| *until > Instant::now());
-        let index = self
+        let exact = self
             .0
             .iter()
-            .position(|(_, s)| pid.is_some() && s.pid == pid)
-            .or_else(|| {
-                self.0
-                    .iter()
-                    .position(|(_, s)| app_id.is_some() && s.app_id.as_deref() == app_id)
-            })?;
+            .position(|(_, s)| pid.is_some() && s.pid == pid && s.ordinal.unwrap_or(1) == 1);
+        let index = exact.or_else(|| {
+            self.0.iter().position(|(_, s)| {
+                app_id.is_some() && s.app_id.as_deref() == app_id && s.ordinal.unwrap_or(1) == 1
+            })
+        });
+        for (_, s) in &mut self.0 {
+            if (app_id.is_some() && s.app_id.as_deref() == app_id)
+                || (pid.is_some() && s.pid == pid)
+            {
+                s.ordinal = s.ordinal.map(|n| n.saturating_sub(1).max(1));
+            }
+        }
+        let index = index?;
         Some(self.0.remove(index).1)
     }
 }
@@ -65,6 +73,15 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
             o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
         })
     });
+    let output = output
+        .or_else(|| {
+            space.outputs().find(|o| {
+                comp.default_output.as_ref().is_some_and(|n| {
+                    o.name() == n.name || comp_model::snapshot::output_key(&o.name()) == n.key
+                })
+            })
+        })
+        .or_else(|| space.outputs().next());
     let Some(output) = output else {
         return;
     };
@@ -79,7 +96,32 @@ pub fn prepare(comp: &mut CompState, space: &Space<Window>, window: &Window, pid
         _ => Placement::Floating,
     };
     comp.set_placement(id, window, placement.clone());
-    if let Some(area) = super::geometry::placement_area(comp, space, id, window) {
+    let floating = spec.geometry.and_then(|g| {
+        let bounds = super::geometry::usable_area(
+            output,
+            space.output_geometry(output)?,
+            comp.reserved
+                .get(&output.name())
+                .copied()
+                .unwrap_or_default(),
+        );
+        let w = g.w.min(bounds.size.w).max(1);
+        let h = g.h.min(bounds.size.h).max(1);
+        Some(Rectangle::new(
+            (
+                g.x.clamp(bounds.loc.x, bounds.loc.x + (bounds.size.w - w).max(0)),
+                g.y.clamp(bounds.loc.y, bounds.loc.y + (bounds.size.h - h).max(0)),
+            )
+                .into(),
+            (w, h).into(),
+        ))
+    });
+    let area = if placement == Placement::Floating {
+        floating
+    } else {
+        super::geometry::placement_area(comp, space, id, window)
+    };
+    if let Some(area) = area {
         shell::stage(window, area.size, false);
         shell::set_maximized(window, placement.maximized());
         let marker = window
@@ -100,8 +142,44 @@ mod tests {
             placement: None,
             output: None,
             ttl_ms: 15000,
+            geometry: None,
+            ordinal: None,
         }
     }
+    #[test]
+    fn two_expects_for_one_app_both_restore() {
+        for pid in [None, Some(1)] {
+            let mut pending = Pending::default();
+            for workspace in [2, 3] {
+                let mut hint = spec();
+                hint.ordinal = Some(1);
+                hint.workspace = Some(workspace);
+                pending.admit(hint);
+            }
+            assert_eq!(pending.take(pid, Some("app")).unwrap().workspace, Some(2));
+            assert_eq!(pending.take(pid, Some("app")).unwrap().workspace, Some(3));
+            assert!(pending.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn later_ordinals_advance_to_the_next_window() {
+        let mut pending = Pending::default();
+        for ordinal in [1, 2, 3] {
+            let mut hint = spec();
+            hint.ordinal = Some(ordinal);
+            hint.workspace = Some(ordinal.into());
+            pending.admit(hint);
+        }
+        for workspace in [1, 2, 3] {
+            assert_eq!(
+                pending.take(None, Some("app")).unwrap().workspace,
+                Some(workspace)
+            );
+        }
+        assert!(pending.0.is_empty());
+    }
+
     #[test]
     fn expires_and_consumes_once() {
         let mut pending = Pending::default();
@@ -113,11 +191,11 @@ mod tests {
             .0
             .push((Instant::now() - Duration::from_secs(1), spec()));
         assert!(pending.take(Some(1), Some("app")).is_none());
-        for _ in 0..32 {
+        for _ in 0..512 {
             pending.admit(spec());
         }
-        assert_eq!(pending.0.len(), 32);
+        assert_eq!(pending.0.len(), 512);
         pending.admit(spec());
-        assert_eq!(pending.0.len(), 32);
+        assert_eq!(pending.0.len(), 512);
     }
 }
