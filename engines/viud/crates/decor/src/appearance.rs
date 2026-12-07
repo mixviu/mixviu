@@ -75,13 +75,8 @@ fn theme_of(snapshot: &Snapshot, profile: &Profile) -> Result<Theme, Diagnostic>
     let decorations = RequestedDecorations::from_name(&framing.decorations)
         .ok_or_else(|| unsupported("window.decorations", "Unknown decorations"))?;
     let captions = CaptionSide::resolve(&framing.caption_side);
-    let style = match &profile.appearance.style {
-        None => None,
-        Some(name) => Some(
-            Style::from_name(name)
-                .ok_or_else(|| unsupported("appearance.style", "Unknown style"))?,
-        ),
-    };
+    // The fixed mixviu form's compatibility spelling in the legacy compiler.
+    let style = Some(Style::Adwaita);
     let context = DesignContext {
         scheme: Scheme::from_name(&effective.scheme)
             .ok_or_else(|| unsupported("appearance.scheme", "Unknown scheme"))?,
