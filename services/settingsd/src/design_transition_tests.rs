@@ -169,7 +169,9 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         }
         assert_eq!(
             serde_json::to_vec(&stripped).unwrap(),
-            serde_json::to_vec(&record.effective_map).unwrap()
+            serde_json::to_vec(&settings::resolve::values::resolve(
+                &next.values, &next.embedded_source,
+            ).unwrap()).unwrap()
         );
         let mirror_root = tempfile::tempdir().unwrap();
         // Old mirror is discarded and fetched, never transformed in place.
