@@ -79,7 +79,7 @@ impl CursorThemeCache {
                 MemoryRenderBuffer::from_slice(
                     &bytes,
                     format,
-                    (width as i32, height as i32).into(),
+                    (width as i32, height as i32),
                     1,
                     Transform::Normal,
                     None,

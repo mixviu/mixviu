@@ -632,18 +632,36 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     thread::sleep(Duration::from_secs(11));
     assert_eq!(capture("expired"), fresh);
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
-    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-        let client = bus::native_client::NodedClient::connect_anonymous(&bus.url).await.unwrap();
-        let mut incoming = client.incoming_async().await.unwrap();
-        let headers = std::collections::BTreeMap::from([("name".into(), "comp-headless.agent.stopped".into())]);
-        client.call_with_headers("noded", "topic.subscribe", &headers, "").await.unwrap();
-        bus.call("comp.input.key", json!({"seat":"human","key":"Escape","modifiers":["super","shift"]}));
-        let event = tokio::time::timeout(Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
-        let body: Value = serde_json::from_str(&event.body).unwrap();
-        assert_eq!(body["seat"], "agent");
-        assert!(body["event_seq"].as_u64().unwrap() > 0);
-        client.close().await;
-    });
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let client = bus::native_client::NodedClient::connect_anonymous(&bus.url)
+                .await
+                .unwrap();
+            let mut incoming = client.incoming_async().await.unwrap();
+            let headers = std::collections::BTreeMap::from([(
+                "name".into(),
+                "comp-headless.agent.stopped".into(),
+            )]);
+            client
+                .call_with_headers("noded", "topic.subscribe", &headers, "")
+                .await
+                .unwrap();
+            bus.call(
+                "comp.input.key",
+                json!({"seat":"human","key":"Escape","modifiers":["super","ctrl"]}),
+            );
+            let event = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let body: Value = serde_json::from_str(&event.body).unwrap();
+            assert_eq!(body["seat"], "agent");
+            assert!(body["event_seq"].as_u64().unwrap() > 0);
+            client.close().await;
+        });
     assert_eq!(capture("stopped"), fresh);
     let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(seats["human"]["pointer"], human_pointer);
@@ -652,35 +670,70 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
 
 #[test]
 fn agent_cursor_fractional_scale_and_independent_output() {
-    if !process::record_available() { return; }
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("fractional-agent-cursor");
-    let process = process::spawn_preferences_size("fractional-agent-cursor", &bus.url, "3840x2160", json!({"_test_two_outputs":true}));
+    let process = process::spawn_preferences_size(
+        "fractional-agent-cursor",
+        &bus.url,
+        "3840x2160",
+        json!({"_test_two_outputs":true}),
+    );
     bus.ready();
     let capture = |output: &str, label: &str, cursor: bool| {
         let path = process.root.join(format!("{output}-{label}.ppm"));
-        bus.call("comp.capture.frame", json!({"output":output,"path":path,"format":"ppm","cursor":cursor}));
+        bus.call(
+            "comp.capture.frame",
+            json!({"output":output,"path":path,"format":"ppm","cursor":cursor}),
+        );
         fs::read(path).unwrap()
     };
     let blank0 = capture("headless-0", "blank", true);
     let blank1 = capture("headless-1", "blank", true);
     for output in ["headless-1", "headless-0"] {
-        bus.call("comp.input.pointer.move", json!({"output":output,"x":40,"y":50}));
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"output":output,"x":40,"y":50}),
+        );
         let on = capture(output, "on", true);
-        let blank = if output == "headless-0" { &blank0 } else { &blank1 };
+        let blank = if output == "headless-0" {
+            &blank0
+        } else {
+            &blank1
+        };
         let header = b"P6\n3840 2160\n255\n";
         assert!(on.starts_with(header));
         let mut changed = 0;
-        for (i, (a,b)) in blank[header.len()..].chunks_exact(3).zip(on[header.len()..].chunks_exact(3)).enumerate() {
+        for (i, (a, b)) in blank[header.len()..]
+            .chunks_exact(3)
+            .zip(on[header.len()..].chunks_exact(3))
+            .enumerate()
+        {
             if a != b {
-                let (x,y) = (i % 3840, i / 3840);
-                assert!((100..280).contains(&x) && (125..225).contains(&y), "scaled artwork at {x},{y}");
+                let (x, y) = (i % 3840, i / 3840);
+                assert!(
+                    (100..280).contains(&x) && (125..225).contains(&y),
+                    "scaled artwork at {x},{y}"
+                );
                 changed += 1;
             }
         }
         assert!(changed > 1000, "60px arrow plus scaled label");
         assert_eq!(capture(output, "cursorless", false), *blank);
-        let other = if output == "headless-0" { "headless-1" } else { "headless-0" };
-        assert_eq!(capture(other, "other", true), if other == "headless-0" { blank0.clone() } else { blank1.clone() });
+        let other = if output == "headless-0" {
+            "headless-1"
+        } else {
+            "headless-0"
+        };
+        assert_eq!(
+            capture(other, "other", true),
+            if other == "headless-0" {
+                blank0.clone()
+            } else {
+                blank1.clone()
+            }
+        );
     }
 }
 
@@ -4730,7 +4783,15 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
     );
     let mut changed = 0;
     let mut cyan = 0;
-    let label = decor::text::title_mask("Agent", &decor::layout::DecoFontFamily::SystemUi, 12.0, 600, 120.0, 1.0).unwrap();
+    let label = decor::text::title_mask(
+        "Agent",
+        &decor::layout::DecoFontFamily::SystemUi,
+        12.0,
+        600,
+        120.0,
+        1.0,
+    )
+    .unwrap();
     for y in 0..720 {
         for x in 0..1280 {
             let a = pixel(&off_pixels, 1280, x, y);
@@ -4739,11 +4800,22 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
                 assert_eq!(a, rgb(COLOURS[0]), "cursorless pixel");
                 changed += usize::from(a != b);
                 cyan += usize::from(b == [56, 189, 248]);
-            } else if (184..184 + label.width + 8).contains(&x) && (172..172 + label.height + 8).contains(&y) {
+            } else if (184..184 + label.width + 8).contains(&x)
+                && (172..172 + label.height + 8).contains(&y)
+            {
                 let (tx, ty) = (x - 184, y - 172);
-                let coverage = if tx >= 4 && ty >= 4 && tx < label.width + 4 && ty < label.height + 4 { label.at(tx-4, ty-4) as u32 } else { 0 };
+                let coverage =
+                    if tx >= 4 && ty >= 4 && tx < label.width + 4 && ty < label.height + 4 {
+                        label.at(tx - 4, ty - 4) as u32
+                    } else {
+                        0
+                    };
                 let blend = |v: u32| ((v * coverage + 16 * (255 - coverage)) / 255) as u8;
-                assert_eq!(b, [blend(56), blend(189), blend(248)], "complete label pixel {x},{y}");
+                assert_eq!(
+                    b,
+                    [blend(56), blend(189), blend(248)],
+                    "complete label pixel {x},{y}"
+                );
             } else {
                 assert_eq!(a, b, "unexpected difference at {x},{y}");
             }

@@ -12,7 +12,7 @@ Current Bus admission supplies credentials and session identifiers but no
 holder display name, so the label is `Agent`. Neither label nor colour is
 taken from client cursor surfaces or caller arguments.
 
-**Super+Shift+Escape** stops agent input, even with ordinary compositor
+**Ctrl+Super+Escape** stops agent input, even with ordinary compositor
 interception disabled. It releases agent keys and buttons, cancels queued
 agent work and removes the pointer, without clearing the human seat.
 The compositor publishes `comp.agent.stopped` with `seat: "agent"` and

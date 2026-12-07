@@ -493,6 +493,10 @@ fn workspace_bindings() -> impl Iterator<Item = Binding> {
 /// selects a region, Shift+Print takes the whole output, Alt+Print the
 /// focused window. The matcher sees the level-0 symbol, so Alt+Print reads
 /// Print (not Sys_Req) here.
+fn stop_agent_binding() -> Binding {
+    Binding { reserved: true, ..binding("stop-agent", keysym::ESCAPE, "Escape", ModifierSet::logo().with_ctrl(), BindingAction::StopAgent) }
+}
+
 fn screenshot_bindings() -> [Binding; 3] {
     [
         binding(
@@ -585,16 +589,6 @@ impl BindingTable {
     /// keyboard mechanism and drags in launcher policy.
     pub fn nested_defaults() -> Self {
         let mut bindings = vec![
-            Binding {
-                reserved: true,
-                ..binding(
-                    "stop-agent",
-                    keysym::ESCAPE,
-                    "Escape",
-                    ModifierSet::logo().with_shift(),
-                    BindingAction::StopAgent,
-                )
-            },
             binding(
                 "close-focused",
                 keysym::Q,
@@ -623,6 +617,7 @@ impl BindingTable {
                 )
             },
         ];
+        bindings.push(stop_agent_binding());
         bindings.extend(workspace_bindings());
         bindings.extend([workspace_step(false), workspace_step(true)]);
         bindings.extend(screenshot_bindings());
@@ -649,17 +644,8 @@ impl BindingTable {
             })
             .collect();
         bindings.push(restore_minimized());
-        bindings.push(Binding {
-            reserved: true,
-            ..binding(
-                "stop-agent",
-                keysym::ESCAPE,
-                "Escape",
-                ModifierSet::logo().with_shift(),
-                BindingAction::StopAgent,
-            )
-        });
         bindings.extend([cycle_window(false), cycle_window(true)]);
+        bindings.push(stop_agent_binding());
         bindings.extend(workspace_bindings());
         bindings.extend([workspace_step(false), workspace_step(true)]);
         bindings.extend(screenshot_bindings());

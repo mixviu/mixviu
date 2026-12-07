@@ -60,7 +60,6 @@ where
     }
 
     let Some(pointer) = state.state.seat.seat.get_pointer() else {
-
         return elements;
     };
     // The sprite belongs where the user's HAND is — which, under a displacing
@@ -223,23 +222,49 @@ where
     R::TextureId: Texture + Clone + Send + 'static,
 {
     let mut elements = Vec::new();
-    if world::comp::session_lock::active(state) { return elements; }
-    let Some((x, y)) = state.inner.comp.injection.agent_pointer else { return elements; };
+    if world::comp::session_lock::active(state) {
+        return elements;
+    }
+    let Some((x, y)) = state.inner.comp.injection.agent_pointer else {
+        return elements;
+    };
     let space = &state.inner.space_state().state;
     let Some((output, geometry)) = space.outputs().find_map(|output| {
         let geometry = space.output_geometry(output)?;
         let local = (x - geometry.loc.x as f64, y - geometry.loc.y as f64);
-        ((0.0..geometry.size.w as f64).contains(&local.0) && (0.0..geometry.size.h as f64).contains(&local.1)).then(|| (output.clone(), geometry))
-    }) else { return elements; };
-    if state.inner.render_output.as_deref().is_some_and(|key| key != world::state::output_key(&output)) { return elements; }
+        ((0.0..geometry.size.w as f64).contains(&local.0)
+            && (0.0..geometry.size.h as f64).contains(&local.1))
+        .then(|| (output.clone(), geometry))
+    }) else {
+        return elements;
+    };
+    if state
+        .inner
+        .render_output
+        .as_deref()
+        .is_some_and(|key| key != world::state::output_key(&output))
+    {
+        return elements;
+    }
     let scale = output.current_scale().fractional_scale();
-    let at = Point::<f64, Physical>::from(((x - geometry.loc.x as f64) * scale, (y - geometry.loc.y as f64) * scale));
+    let at = Point::<f64, Physical>::from((
+        (x - geometry.loc.x as f64) * scale,
+        (y - geometry.loc.y as f64) * scale,
+    ));
     let theme = std::sync::Arc::clone(&state.inner.pointer_mut().element.theme);
     let cursor = theme.agent_arrow(scale);
     let tag = theme.agent_tag(scale);
     let tag_at = at + Point::from((f64::from(theme.base_size()) * scale, 12.0 * scale));
     for (buffer, location) in [(&cursor.frames[0].buffer, at), (&tag, tag_at)] {
-        if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(renderer, location, buffer, None, None, None, Kind::Unspecified) {
+        if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            location,
+            buffer,
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        ) {
             elements.push(PointerRenderElement::from(element));
         }
     }

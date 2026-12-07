@@ -69,8 +69,12 @@ pub const TOPIC_SUFFIXES: [&str; 14] = [
     PLACEMENT_TOPIC_SUFFIX,
 ];
 /// Lab extensions; the frozen base catalogue remains byte-for-byte compatible.
-pub const EXTENSION_TOPIC_SUFFIXES: [&str; 4] =
-    ["corner.input", "chrome.action.hover", "record.state", "agent.stopped"];
+pub const EXTENSION_TOPIC_SUFFIXES: [&str; 4] = [
+    "corner.input",
+    "chrome.action.hover",
+    "record.state",
+    "agent.stopped",
+];
 
 pub fn topic_name(service: &str, suffix: &str) -> String {
     format!("{service}.{suffix}")
