@@ -598,8 +598,9 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         return;
     }
     let bus = Bus::start("pointer-draw-off");
-    let process = process::spawn(1, None, "pointer-draw-off", Some(&bus.url));
+    let process = process::spawn_preferences_size("pointer-draw-off", &bus.url, "1280x720", json!({"_test_human_pointer":true}));
     bus.ready();
+    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":300,"y":300}));
     let capture = |label: &str| {
         let path = process.root.join(format!("{label}.ppm"));
         bus.call(
@@ -609,6 +610,8 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         fs::read(path).unwrap()
     };
     let fresh = capture("fresh");
+    let human_at = b"P6\n1280 720\n255\n".len() + (306 * 1280 + 302) * 3;
+    assert_eq!(&fresh[human_at..human_at+3], &[255,255,255], "positive control: human arrow remains white");
     let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(seats["agent"]["colour"], "#38BDF8");
     assert_eq!(seats["agent"]["label"], "Agent");
@@ -629,6 +632,17 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     bus.call("comp.input.pointer.move", json!({"x":140,"y":150}));
     let second = capture("second-position");
     assert_ne!(first, second);
+    let header = b"P6\n1280 720\n255\n";
+    for (pixels, x, y) in [(&first, 42, 56), (&second, 142, 156)] {
+        let at = header.len() + (y * 1280 + x) * 3;
+        assert_eq!(&pixels[at..at+3], &[56,189,248], "cursor fill at injected position");
+    }
+    for pixels in [&first, &second] {
+        for y in 300..324 {
+            let start = header.len() + (y * 1280 + 300) * 3;
+            assert_eq!(&pixels[start..start+72], &fresh[start..start+72], "human cursor artwork stays unchanged");
+        }
+    }
     thread::sleep(Duration::from_secs(11));
     assert_eq!(capture("expired"), fresh);
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
