@@ -129,7 +129,7 @@ struct State<P> {
     fractional: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
     cursor_shapes: Option<CursorShapeManager>,
-    /// The pointer and the seat it belongs to.
+    /// The callback's seat context; other seats retain their own devices/state.
     input: SeatInput,
     active_seat: Option<wl_seat::WlSeat>,
     parked_inputs: Vec<(wl_seat::WlSeat, SeatInput)>,
@@ -1536,8 +1536,7 @@ impl<P: LayerProgram + 'static> SeatHandler for State<P> {
         capability: Capability,
     ) {
         self.select_seat(&seat);
-        // Only the seat that owns a device takes it away; another seat that
-        // has one then takes over.
+        // Only the seat that owns a device takes it away.
         if capability == Capability::Pointer {
             self.drop_pointer(&seat);
         }

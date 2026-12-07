@@ -3,6 +3,7 @@
 Source: the published `wayland-backend` 0.3.17 crate, upstream
 `Smithay/wayland-rs` commit `72f7fe0d9e99cb720ed57ade0c3077aec533b6ab`.
 MIT licence retained in LICENSE.txt. No dependency, feature or licence change.
+Published crate SHA256: `38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078`.
 
 The system server backend calls `wl_global_create` before adding the returned
 pointer to `known_globals`. libwayland advertises the global synchronously,

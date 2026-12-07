@@ -20,6 +20,8 @@ change, including output hit tests. There is no fallback to `seat0`.
 Shell surfaces need no executable opt-in: once a client creates a layer role,
 viud advertises the same agent Seat to it. App windows on that connection still
 follow executable policy. Layer-rooted popups and subsurfaces inherit shell access.
+The layer host binds each seat's devices, retaining separate focus, holds,
+modifiers and repeat timers for them.
 
 Both seats use the compositor's binding and hot-corner policy. Each has its own
 pressed keys, repeats, corner dwell detector and corner button ownership over
