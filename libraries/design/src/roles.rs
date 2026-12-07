@@ -97,6 +97,14 @@ mod tests {
             let scale = Scale::authored(&compiled.candidate.dictionary().colours).tinted(0.0);
             let hover = scale.neutral[1].to_srgba8();
             if hover != reference { failures.push(format!("Mono {mode:?}: pinned neutral 100 = {hover:?}, #483 hover = {reference:?}")); }
+            // Strength none must retain that hover, since only the selection
+            // roles are exempt. Check the paired solve against it as well.
+            let s = f64::from(reference[0]) / 255.0;
+            let channel = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
+            let fixed_hover = LinearRgba { red: channel, green: channel, blue: channel, alpha: 1.0 };
+            if let Err(error) = selection(&scale, mode, Contrast::Normal, fixed_hover) {
+                failures.push(format!("Mono {mode:?} Normal strength=0 with required #483 hover: {error}"));
+            }
         }
         assert!(failures.is_empty(), "none pixel identity contradicts hover = neutral 100:\n{}", failures.join("\n"));
     }
