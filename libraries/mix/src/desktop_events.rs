@@ -15,11 +15,9 @@
 //!   two versions, so linking one into the core interpreter would be heavier
 //!   than the parser below. `net_state()` answers the same questions from a
 //!   netlink dump, so a behaviour can re-read truth after any batch.
-//! * **Audio** is a managed `pactl subscribe` child (PipeWire's pulse server).
-//!   No native PipeWire client crate is in the workspace, and libpipewire
-//!   would bring a C library and its main loop into every Mix build. The child
-//!   is an event stream, not a poll: it writes one line per server change and
-//!   is otherwise blocked. Lines become `audio.changed` records; the volume
+//! * **Audio** is a managed `pw-dump --monitor` child. The child keeps
+//!   PipeWire and its C libraries outside Mix. Bounded JSON frames become
+//!   deduplicated `audio.changed` records; the volume
 //!   itself is read by `audio_state()` (one `wpctl get-volume` call), which a
 //!   behaviour runs once per delivered batch, so a burst costs one read.
 use crate::{error::MixResult, native_events::refusal, value::Value};
@@ -518,71 +516,7 @@ impl AudioOptions {
     }
 }
 
-/// `Event 'change' on sink #56` -> ("sink", "change", Some(56)).
-/// `Event 'change' on server` has no index.
-pub(crate) fn parse_pactl(line: &str) -> Option<(String, String, Option<u64>)> {
-    let rest = line.trim().strip_prefix("Event '")?;
-    let (kind, rest) = rest.split_once("' on ")?;
-    let (facility, index) = match rest.split_once(" #") {
-        Some((facility, index)) => (facility, Some(index.trim().parse().ok()?)),
-        None => (rest, None),
-    };
-    Some((facility.to_owned(), kind.to_owned(), index))
-}
-
-pub(crate) fn audio_change(
-    line: &str,
-    facilities: &[String],
-) -> Option<(String, serde_json::Value)> {
-    let (facility, kind, index) = parse_pactl(line)?;
-    if !facilities.contains(&facility) {
-        return None;
-    }
-    let key = match index {
-        Some(i) => format!("{facility}#{i}"),
-        None => facility.clone(),
-    };
-    Some((
-        key,
-        serde_json::json!({"facility": facility, "kind": kind, "index": index}),
-    ))
-}
-
-/// Splits a byte stream into complete lines. A line longer than the cap is
-/// discarded and reported as overflow rather than growing without bound.
-#[derive(Default)]
-pub(crate) struct LineBuffer {
-    pending: Vec<u8>,
-    discarding: bool,
-}
-
-const MAX_LINE: usize = 64 * 1024;
-
-impl LineBuffer {
-    pub fn push(&mut self, bytes: &[u8]) -> (Vec<String>, bool) {
-        let mut lines = Vec::new();
-        let mut overflow = false;
-        for &b in bytes {
-            if b == b'\n' {
-                if self.discarding {
-                    self.discarding = false;
-                } else {
-                    lines.push(String::from_utf8_lossy(&self.pending).into_owned());
-                }
-                self.pending.clear();
-            } else if !self.discarding {
-                if self.pending.len() >= MAX_LINE {
-                    self.pending.clear();
-                    self.discarding = true;
-                    overflow = true;
-                } else {
-                    self.pending.push(b);
-                }
-            }
-        }
-        (lines, overflow)
-    }
-}
+mod pipewire;
 
 /// `wpctl get-volume` output -> `audio_state()` map. A missing default sink
 /// is an ordinary state (`ok:false` with a reason), not an error.
@@ -1029,7 +963,7 @@ mod linux {
             refusal(
                 "AUDIO_UNAVAILABLE",
                 format!(
-                    "{program} not found on PATH (PipeWire's pulse tools provide pactl; WirePlumber provides wpctl)"
+                    "{program} not found on PATH (PipeWire provides pw-dump; WirePlumber provides wpctl)"
                 ),
             )
         } else {
@@ -1039,13 +973,13 @@ mod linux {
 
     impl AudioSource {
         pub fn new(queue: Arc<Queue>, handle: String, opts: AudioOptions) -> MixResult<Self> {
-            let mut command = command("pactl", &opts.runtime_dir);
-            command.arg("subscribe");
+            let mut command = command("pw-dump", &opts.runtime_dir);
+            command.args(["--monitor", "--no-colors"]);
             Self::start(queue, handle, opts.facilities, command)
         }
 
         /// Owns `command`'s child as the event stream (tests substitute a
-        /// fixture for pactl here, without touching PATH).
+        /// fixture for pw-dump here, without touching PATH).
         pub(crate) fn start(
             queue: Arc<Queue>,
             handle: String,
@@ -1058,7 +992,7 @@ mod linux {
                 .stderr(Stdio::null())
                 .process_group(0);
             arm_parent_death(&mut command);
-            let mut child = command.spawn().map_err(|e| spawn_error("pactl", e))?;
+            let mut child = command.spawn().map_err(|e| spawn_error("pw-dump", e))?;
             let pid = child.id() as i32;
             // Only this source reaps it; process_alive must not steal the status.
             crate::builtins::register_managed_pid(pid);
@@ -1066,7 +1000,7 @@ mod linux {
                 let _ = child.kill();
                 let _ = child.wait();
                 crate::builtins::unregister_managed_pid(pid);
-                return Err(refusal("AUDIO_WATCH_IO", "pactl stdout was not captured"));
+                return Err(refusal("AUDIO_WATCH_IO", "pw-dump stdout was not captured"));
             };
             let child = Arc::new(Mutex::new(Some(child)));
             let cancelled = Arc::new(AtomicBool::new(false));
@@ -1122,17 +1056,13 @@ mod linux {
         handle: String,
         facilities: Vec<String>,
     ) {
-        let mut lines = LineBuffer::default();
+        let mut monitor = super::pipewire::Monitor::default();
         let mut buf = [0u8; 4096];
         loop {
             match stdout.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    let (complete, overflow) = lines.push(&buf[..n]);
-                    let changes: Vec<_> = complete
-                        .iter()
-                        .filter_map(|line| audio_change(line, &facilities))
-                        .collect();
+                    let (changes, overflow) = monitor.push(&buf[..n], &facilities);
                     if !changes.is_empty() || overflow {
                         queue.source(&handle, changes, overflow);
                     }
@@ -1152,8 +1082,8 @@ mod linux {
         let status = child.wait();
         crate::builtins::unregister_managed_pid(pid);
         let (exit_code, message) = match status {
-            Ok(status) => (status.code(), format!("pactl subscribe exited ({status})")),
-            Err(e) => (None, format!("pactl subscribe could not be reaped: {e}")),
+            Ok(status) => (status.code(), format!("pw-dump --monitor exited ({status})")),
+            Err(e) => (None, format!("pw-dump --monitor could not be reaped: {e}")),
         };
         queue.source_closed(
             &handle,
@@ -1846,52 +1776,6 @@ mod tests {
     }
 
     #[test]
-    fn pactl_lines_filter_and_coalesce_keys() {
-        assert_eq!(
-            parse_pactl("Event 'change' on sink #56"),
-            Some(("sink".into(), "change".into(), Some(56)))
-        );
-        assert_eq!(
-            parse_pactl("Event 'change' on server"),
-            Some(("server".into(), "change".into(), None))
-        );
-        assert_eq!(
-            parse_pactl("Event 'remove' on sink-input #12\n"),
-            Some(("sink-input".into(), "remove".into(), Some(12)))
-        );
-        assert_eq!(parse_pactl("Connection failure: Connection refused"), None);
-        assert_eq!(parse_pactl("Event 'new' on sink #x"), None);
-        let defaults = AudioOptions::parse(None, true).unwrap().facilities;
-        assert!(audio_change("Event 'new' on client #2448", &defaults).is_none());
-        let (key, v) = audio_change("Event 'change' on sink #56", &defaults).unwrap();
-        assert_eq!(key, "sink#56");
-        assert_eq!(v["index"], 56);
-        let (key, v) = audio_change("Event 'change' on server", &defaults).unwrap();
-        assert_eq!(key, "server");
-        assert!(v["index"].is_null());
-    }
-
-    #[test]
-    fn line_buffer_joins_split_reads_and_caps_runaway_lines() {
-        let mut b = LineBuffer::default();
-        let (lines, overflow) = b.push(b"Event 'change' on si");
-        assert!(lines.is_empty() && !overflow);
-        let (lines, _) = b.push(b"nk #1\nEvent 'change' on card #43\n");
-        assert_eq!(
-            lines,
-            vec!["Event 'change' on sink #1", "Event 'change' on card #43"]
-        );
-        let (lines, overflow) = b.push(&vec![b'x'; MAX_LINE + 10]);
-        assert!(lines.is_empty() && overflow);
-        let (lines, _) = b.push(b"tail\nEvent 'change' on server\n");
-        assert_eq!(
-            lines,
-            vec!["Event 'change' on server"],
-            "the runaway line is dropped whole"
-        );
-    }
-
-    #[test]
     fn wpctl_output_and_missing_sink() {
         let v = parse_wpctl(true, "Volume: 0.40 [MUTED]\n", "");
         assert_eq!(v["ok"], true);
@@ -1912,7 +1796,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn fixture(script: &str) -> std::process::Command {
-        // A stand-in for `pactl subscribe`: the source owns whatever command
+        // A stand-in for `pw-dump --monitor`: the source owns whatever command
         // it is handed, so no PATH manipulation is needed.
         let mut c = std::process::Command::new("/bin/sh");
         c.args(["-c", script]);
@@ -1941,10 +1825,10 @@ mod tests {
             q.clone(),
             "audio:1".into(),
             AudioOptions::parse(None, true).unwrap().facilities,
-            // Two lines in one write, a client event to filter, then block
+            // A client to filter and repeated sink objects, then block
             // in a grandchild that must die with the group.
             fixture(
-                "printf \"Event 'new' on client #9\\nEvent 'change' on sink #5\\nEvent 'change' on sink #5\\n\"; sleep 3600",
+                r#"printf '%s\n' '[{"id":9,"type":"PipeWire:Interface:Client","info":{}},{"id":5,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink"}}},{"id":5,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink"}}}]'; sleep 3600"#,
             ),
         )
         .unwrap();
@@ -1961,7 +1845,7 @@ mod tests {
         assert!(body.get("closed").is_none());
         let pid = source.pid;
         drop(source);
-        assert!(reaped(pid), "unwatch kills and reaps the pactl stand-in");
+        assert!(reaped(pid), "unwatch kills and reaps the pw-dump stand-in");
         assert_audio_cancelled_without_terminal_batch(&q).await;
     }
 
@@ -2014,14 +1898,14 @@ mod tests {
         let source =
             linux::AudioSource::start(q.clone(), "audio:1".into(), vec!["sink".into()], command)
                 .unwrap();
-        pipe.write_all(b"Event 'change' on sink #5\n").unwrap();
+        pipe.write_all(br#"[{"id":5,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink"},"params":{"Props":[{"mute":false}]}}}]"#).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), q.next(None))
             .await
             .unwrap()
             .unwrap();
         // The first batch has been consumed. Force a separate read to enqueue
-        // the duplicate before dropping, reproducing the old empty-queue failure.
-        pipe.write_all(b"Event 'change' on sink #5\n").unwrap();
+        // another change before dropping, reproducing the old empty-queue failure.
+        pipe.write_all(br#"[{"id":5,"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Sink"},"params":{"Props":[{"mute":true}]}}}]"#).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while !q.source_ready_for_test("audio:1") {
                 tokio::task::yield_now().await;
