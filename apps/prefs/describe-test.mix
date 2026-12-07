@@ -15,6 +15,7 @@ $unavailable=$actions.described_surface({catalog:[]},$available)
 $arg=$unavailable.commands[0].args.caption_side
 if $arg.registry!=nil or any(["known_values","type","unknown"],fn($k)=contains(keys($arg),$k)) or json_encode($template)!=$before then raise("STALE_CATALOGUE","Unavailable catalogue retained option metadata or mutated the template") end
 $n=require("navigation.mix");$core=require("core.mix")
+$registry=require("catalog.mix")
 $state=$core.initial("example");$state.catalog=$catalog
 $appearance=$pages.page_view($state,"appearance")
 if not deep_eq(map($appearance.sections[0].rows,fn($r)=$r.title),["Colour","Mode","Density","Font","Text size"]) then raise("MAIN_ROWS","Appearance must have the five ordered main rows") end

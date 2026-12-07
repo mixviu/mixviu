@@ -7,6 +7,9 @@ $custom=require("custom.mix")
 $gallery=require("gallery.mix")
 $panel=require("panel.mix")
 $catalog=require("catalog.mix")
+fn page_definition($s,$id)
+  return $look.page($s,$n.page($id))
+end
 fn described_choices($s,$key)
   return $n.described_choices($s,$key)
 end
@@ -119,7 +122,7 @@ fn pages_view($s)
   return {pages:map($n.pages,fn($p)={id:$p.id,title:$p.title,parent:$p.parent,icon:$p.icon,kind:$p.kind,backend:$p.backend}),open:$s.nav.page}
 end
 fn open_page($s,$name,$row)
-  try $p=$n.page($name) catch $message raise("FAILED",$message) end
+  try $p=$look.page($s,$n.page($name)) catch $message raise("FAILED",$message) end
   $found=[]
   if $row!=nil then
     for $sec in $n.row_sections($p) $found=concat($found,filter($sec.rows,fn($r)=$r.id==$row)) end
@@ -146,7 +149,8 @@ fn row_for($p,$id)
   raise("ARGUMENT","Unknown page row")
 end
 fn control_for($s,$key)
-  for $p in $n.pages
+  for $template in $n.pages
+    $p=$look.page($s,$template)
     for $sec in $n.row_sections($p)
       for $r in $sec.rows
         if $r.key==$key or ($r.control.control=="gallery" and $r.control.colour==$key) then
@@ -166,6 +170,7 @@ fn browser_row($s,$p,$r)
     $c.min=$meta.min ?? $c.min;$c.max=$meta.max ?? $c.max
     $c.step=if ($meta.step ?? 0)>0 then $meta.step else $c.step ?? 0.05 end
   end
+  if $p.id=="appearance" and $r.id!="font" then $v.title=$n.labels["row-appearance-"..$r.id] ?? $v.title end
   $v.description=$n.translated("row-"..$p.id.."-"..$r.id.."-desc")
   if $r.key=="window.decorations" and ($s.decoration_outcome ?? nil)!=nil then
     $v.description=$n.text_for("look-titlebar-resolved-"..$s.decoration_outcome.decorations)
