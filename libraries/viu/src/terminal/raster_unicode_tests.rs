@@ -175,7 +175,7 @@ pub(super) fn paint_emoji_reference(
                     dst[at + c] = if raster.cursor == Cursor::Block {
                         255 - dst[at + c]
                     } else {
-                        220
+                        screen.cursor_colour[c]
                     };
                 }
             }
