@@ -605,7 +605,10 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     let mut ack = [0];
     control.recv(&mut ack).unwrap();
     assert_eq!(ack, *b"A");
-    bus.call("comp.input.pointer.move", json!({"seat":"human","output":"headless-0","x":300,"y":300}));
+    bus.call(
+        "comp.input.pointer.move",
+        json!({"seat":"human","output":"headless-0","x":300,"y":300}),
+    );
     let capture = |label: &str| {
         let path = process.root.join(format!("{label}.ppm"));
         bus.call(
@@ -616,7 +619,11 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     };
     let fresh = capture("fresh");
     let human_at = b"P6\n1280 720\n255\n".len() + (306 * 1280 + 302) * 3;
-    assert_eq!(&fresh[human_at..human_at+3], &[255,255,255], "positive control: human arrow remains white");
+    assert_eq!(
+        &fresh[human_at..human_at + 3],
+        &[255, 255, 255],
+        "positive control: human arrow remains white"
+    );
     let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(seats["agent"]["colour"], "#38BDF8");
     assert_eq!(seats["agent"]["label"], "Agent");
@@ -640,12 +647,20 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     let header = b"P6\n1280 720\n255\n";
     for (pixels, x, y) in [(&first, 42, 56), (&second, 142, 156)] {
         let at = header.len() + (y * 1280 + x) * 3;
-        assert_eq!(&pixels[at..at+3], &[56,189,248], "cursor fill at injected position");
+        assert_eq!(
+            &pixels[at..at + 3],
+            &[56, 189, 248],
+            "cursor fill at injected position"
+        );
     }
     for pixels in [&first, &second] {
         for y in 300..324 {
             let start = header.len() + (y * 1280 + 300) * 3;
-            assert_eq!(&pixels[start..start+72], &fresh[start..start+72], "human cursor artwork stays unchanged");
+            assert_eq!(
+                &pixels[start..start + 72],
+                &fresh[start..start + 72],
+                "human cursor artwork stays unchanged"
+            );
         }
     }
     thread::sleep(Duration::from_secs(11));
@@ -3054,7 +3069,7 @@ fn record_4k() {
         .flat_map(|y| (1000..1024).map(move |x| (x, y)))
         .filter(|(x, y)| {
             let p = at(*x, *y);
-            p[0] > 200 && p[1] > 90 && p[1] < 210 && p[2] < 80
+            p[2] > 200 && p[1] > 90 && p[1] < 210 && p[0] < 80
         })
         .count();
     assert!(
@@ -4823,12 +4838,15 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
                 && (172..172 + label.height as usize + 8).contains(&y)
             {
                 let (tx, ty) = (x - 184, y - 172);
-                let coverage =
-                    if tx >= 4 && ty >= 4 && tx < label.width as usize + 4 && ty < label.height as usize + 4 {
-                        label.at((tx - 4) as u32, (ty - 4) as u32) as u32
-                    } else {
-                        0
-                    };
+                let coverage = if tx >= 4
+                    && ty >= 4
+                    && tx < label.width as usize + 4
+                    && ty < label.height as usize + 4
+                {
+                    label.at((tx - 4) as u32, (ty - 4) as u32) as u32
+                } else {
+                    0
+                };
                 let blend = |v: u32| ((v * coverage + 16 * (255 - coverage)) / 255) as u8;
                 assert_eq!(
                     b,
