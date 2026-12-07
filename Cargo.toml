@@ -70,6 +70,7 @@ editor = { path = "libraries/editor" }
 icons = { path = "libraries/icons" }
 action = { path = "libraries/action" }
 theme = { path = "libraries/theme" }
+fonts = { path = "libraries/fonts" }
 ui-surface = { path = "engines/viud/crates/ui-surface" }
 async-stream = "0.3"
 async-trait = "0.1"
