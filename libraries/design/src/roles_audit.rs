@@ -214,7 +214,14 @@ fn every_non_selection_role_before_wiring() {
                             "panel.status",
                             status(source),
                             if high { 7.0 } else { 4.5 },
-                            vec![surface, gamma(surface, fg, 0.06), hover, soft_after, resolved.selection.fill.colour, resolved.selection.hover.colour],
+                            vec![
+                                surface,
+                                gamma(surface, fg, 0.06),
+                                hover,
+                                soft_after,
+                                resolved.selection.fill.colour,
+                                resolved.selection.hover.colour,
+                            ],
                             ramp,
                         ));
                     }
@@ -225,7 +232,8 @@ fn every_non_selection_role_before_wiring() {
                             .find(|r| minimum(r.colour, &backgrounds) >= floor);
                         let needs_walk = before_ratio < floor
                             || (name == "ink" && high && before != terminal(mode).colour);
-                        let needs_walk = needs_walk || ["danger", "warning", "success"].contains(&name);
+                        let needs_walk =
+                            needs_walk || ["danger", "warning", "success"].contains(&name);
                         let after = if needs_walk {
                             candidate.copied()
                         } else {

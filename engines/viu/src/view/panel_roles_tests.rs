@@ -313,69 +313,72 @@ fn furniture_ink_is_readable_on_every_shared_surface() {
     }
 }
 
-    #[test]
-    fn scheme_preview_matches_live_accent() {
+#[test]
+fn scheme_preview_matches_live_accent() {
+    for mode in [design::Mode::Light, design::Mode::Dark] {
+        let theme = toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::Ocean,
+            mode,
+            ..Default::default()
+        });
+        let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
+        assert_eq!(
+            scene_colour(&theme, "panel.accent.ocean"),
+            Some(Color32::from_rgb(r, g, b))
+        );
+        assert_eq!(
+            scene_colour(&theme, "panel.accent.ocean.#123456"),
+            scene_colour(&theme, "panel.accent.ocean")
+        );
+    }
+}
+
+#[test]
+fn unknown_scheme_preview_uses_snapshot_accent() {
+    let theme = toolkit::Theme::embedded();
+    assert_eq!(
+        scene_colour(&theme, "panel.accent.future-scheme.#123456"),
+        Some(Color32::from_rgb(0x12, 0x34, 0x56))
+    );
+    assert_eq!(scene_colour(&theme, "panel.accent.future-scheme"), None);
+}
+
+#[test]
+fn panel_and_editor_share_the_extreme_scheme_surface() {
+    for scheme in design::Scheme::ALL {
         for mode in [design::Mode::Light, design::Mode::Dark] {
             let theme = toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Ocean,
+                scheme,
                 mode,
                 ..Default::default()
             });
-            let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
+            let palette = editor::Palette::from_theme(&theme);
+            let (role, bg, _) = design::surface::shared(&theme.dictionary().colours, mode);
             assert_eq!(
-                scene_colour(&theme, "panel.accent.ocean"),
-                Some(Color32::from_rgb(r, g, b))
+                roles(&theme, 0.0).unwrap().panel("background").map(linear),
+                Some(palette.background)
             );
             assert_eq!(
-                scene_colour(&theme, "panel.accent.ocean.#123456"),
-                scene_colour(&theme, "panel.accent.ocean")
+                roles(&theme, 0.0).unwrap().panel("foreground").map(linear),
+                Some(palette.text)
             );
-        }
-    }
-
-    #[test]
-    fn unknown_scheme_preview_uses_snapshot_accent() {
-        let theme = toolkit::Theme::embedded();
-        assert_eq!(
-            scene_colour(&theme, "panel.accent.future-scheme.#123456"),
-            Some(Color32::from_rgb(0x12, 0x34, 0x56))
-        );
-        assert_eq!(scene_colour(&theme, "panel.accent.future-scheme"), None);
-    }
-
-    #[test]
-    fn panel_and_editor_share_the_extreme_scheme_surface() {
-        for scheme in design::Scheme::ALL {
-            for mode in [design::Mode::Light, design::Mode::Dark] {
-                let theme = toolkit::Theme::for_context(design::DesignContext {
-                    scheme,
-                    mode,
-                    ..Default::default()
-                });
-                let palette = editor::Palette::from_theme(&theme);
-                let (role, bg, _) = design::surface::shared(&theme.dictionary().colours, mode);
-                assert_eq!(
-                    roles(&theme, 0.0).unwrap().panel("background").map(linear),
-                    Some(palette.background)
-                );
-                assert_eq!(roles(&theme, 0.0).unwrap().panel("foreground").map(linear), Some(palette.text));
-                assert_eq!(palette.background.to_array(), bg.to_srgba8());
-                assert!(reference::contrast(palette.background, palette.text) >= 4.5);
-                assert!(reference::contrast(palette.background, palette.current_line) >= 1.1);
-                let luminance =
-                    |c: design::LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
-                for pair in theme.dictionary().colours.pairs.values() {
-                    let other = pair.rendered_surface.rendered();
-                    if mode == design::Mode::Dark {
-                        assert!(luminance(bg) <= luminance(other) + 1e-6);
-                    } else if other.to_srgba8() != [255; 4] {
-                        assert!(luminance(bg) + 1e-6 >= luminance(other));
-                    }
+            assert_eq!(palette.background.to_array(), bg.to_srgba8());
+            assert!(reference::contrast(palette.background, palette.text) >= 4.5);
+            assert!(reference::contrast(palette.background, palette.current_line) >= 1.1);
+            let luminance =
+                |c: design::LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
+            for pair in theme.dictionary().colours.pairs.values() {
+                let other = pair.rendered_surface.rendered();
+                if mode == design::Mode::Dark {
+                    assert!(luminance(bg) <= luminance(other) + 1e-6);
+                } else if other.to_srgba8() != [255; 4] {
+                    assert!(luminance(bg) + 1e-6 >= luminance(other));
                 }
-                println!(
-                    "SHARED_SURFACE {scheme:?} {mode:?}: {role} {:?}",
-                    bg.to_srgba8()
-                );
             }
+            println!(
+                "SHARED_SURFACE {scheme:?} {mode:?}: {role} {:?}",
+                bg.to_srgba8()
+            );
         }
     }
+}
