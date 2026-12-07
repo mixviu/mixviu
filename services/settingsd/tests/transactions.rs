@@ -15,7 +15,7 @@ fn authority(dir: &std::path::Path) -> Authority {
     let (store, data) = Store::create(dir, binding(), default_values()).unwrap();
     Authority::new(store, data).unwrap()
 }
-/// A profile on today's default scheme, as every migrated profile names it.
+/// A profile on today's default Mono scheme, omitted from sparse values.
 fn default_values() -> registry::Values {
     registry::Values::new()
 }
