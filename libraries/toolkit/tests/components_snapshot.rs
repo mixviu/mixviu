@@ -240,16 +240,21 @@ fn components_in_the_pair_style() {
     for (id, mode) in [("plain_light", Mode::Light), ("plain_dark", Mode::Dark)] {
         // This fixture records the historical Plain pair style, rather than
         // the live desktop's family tint projection.
-        let theme = toolkit::Theme::from_source_in("historical-plain-fixture", design::EMBEDDED_DEFAULT_SOURCE, design::DesignContext {
-            scheme: Scheme::Ocean,
-            mode,
-            ..Default::default()
-        }).unwrap()
-            .with_choice(&toolkit::theme::Choice {
-                style: Some(Some(design::Style::Plain)),
+        let theme = toolkit::Theme::from_source_in(
+            "historical-plain-fixture",
+            design::EMBEDDED_DEFAULT_SOURCE,
+            design::DesignContext {
+                scheme: Scheme::Ocean,
+                mode,
                 ..Default::default()
-            })
-            .unwrap();
+            },
+        )
+        .unwrap()
+        .with_choice(&toolkit::theme::Choice {
+            style: Some(Some(design::Style::Plain)),
+            ..Default::default()
+        })
+        .unwrap();
         let mut h = window_for(theme, false);
         results.add(h.try_snapshot(format!("components_{id}")));
     }
