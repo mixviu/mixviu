@@ -18,6 +18,8 @@ $n=require("navigation.mix");$core=require("core.mix")
 $registry=require("catalog.mix")
 $state=$core.initial("example");$state.catalog=$catalog
 $appearance=$pages.page_view($state,"appearance")
+$experimental=$pages.page_view($state,"appearance_experimental")
+if not all($experimental.sections[0].rows,fn($r)=$registry.definition($state,$r.key).tier=="experimental") or len($experimental.sections[0].rows)==0 then raise("TIER","Experimental page must draw its registry tier") end
 if not deep_eq(map($appearance.sections[0].rows,fn($r)=$r.title),["Colour","Mode","Density","Font","Text size"]) then raise("MAIN_ROWS","Appearance must have the five ordered main rows") end
 for $drawer in $appearance.drawers
   $tier=if $drawer.id=="font" then "main" else $drawer.id end
