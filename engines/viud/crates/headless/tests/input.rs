@@ -47,7 +47,13 @@ fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
     let mut confined_app = pattern::Pattern::sized(stream, "headless-agent-confinement", (180, 140), false);
     confined_app.wait_callback(0);
     let windows = bus.call(SERVICE, "comp.windows.list", json!({}));
-    let confined_row = windows["windows"].as_array().unwrap().iter()
+    let mut confined_row = windows["windows"].as_array().unwrap().iter()
+        .find(|row| row["app_id"] == "headless-agent-confinement").unwrap().clone();
+    let mut place = target(&confined_row);
+    place.as_object_mut().unwrap().extend(json!({"x":100,"y":100}).as_object().unwrap().clone());
+    bus.call(SERVICE,"comp.window.place",place);
+    let windows = bus.call(SERVICE,"comp.windows.list",json!({}));
+    confined_row = windows["windows"].as_array().unwrap().iter()
         .find(|row| row["app_id"] == "headless-agent-confinement").unwrap().clone();
     bus.call(
         SERVICE,
