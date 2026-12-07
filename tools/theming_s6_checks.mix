@@ -1,0 +1,29 @@
+#!/usr/bin/env mix
+-- Worker-only maintenance for the S6 registry snapshot and formatting.
+$actual = run_argv(["cargo", "test", "--locked", "-p", "settings", "--test", "registry", "describe_matches_the_golden", "--", "--nocapture"], {max_output: 4000000})
+print($actual.stdout)
+print($actual.stderr)
+$start = "--- registry_describe.golden ---\n"
+$i = index_of($actual.stdout, $start)
+if $i >= 0 then
+  $body = slice($actual.stdout, $i + len($start))
+  $end = index_of($body, "--- end ---")
+  if $end < 0 then raise("GOLDEN", "missing end marker") end
+  write_file("libraries/settings/tests/registry_describe.golden", slice($body, 0, $end))
+  $entries = filter(split(trim(slice($body, 0, $end)), "\n"), fn($s) = $s != "")
+  $keys = map($entries, fn($s) = json_parse($s))
+  $desktop = filter($keys, fn($k) = not starts_with($k.path, "apps.") and not starts_with($k.path, "tune.") and not starts_with($k.path, "terminal.") and not starts_with($k.path, "email.") and not starts_with($k.path, "ced."))
+  print({keys:len($keys), appearance:len(filter($keys,fn($k)=starts_with($k.path,"appearance."))), desktop:len($desktop)})
+  $p="libraries/settings/src/registry/tests.rs"
+  $s=read_file($p)
+  $n=len(filter($keys,fn($k)=starts_with($k.path,"appearance.")))
+  $s=replace($s,"(\"appearance\", (28, 0))","(\"appearance\", ("..to_string($n)..", 0))")
+  $s=replace($s,"assert_eq!(paths.len(), 28)","assert_eq!(paths.len(), "..to_string($n)..")")
+  $s=replace($s,"assert_eq!(desktop.len(), 178)","assert_eq!(desktop.len(), "..to_string(len($desktop))..")")
+  $s=replace($s,"assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 163)","assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), "..to_string(len(filter($desktop,fn($k)=$k.class!="live")))..")")
+  $s=replace($s,"assert_eq!(keys().len(), 217)","assert_eq!(keys().len(), "..to_string(len($keys))..")")
+  write_file($p,$s)
+end
+print(run_argv_must(["cargo", "fmt", "--all"]))
+print(run_argv_must(["git", "diff"]))
+print(run_argv_must(["git", "checkout", "-q", "--", "."]))

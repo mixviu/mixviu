@@ -186,7 +186,7 @@ fn browser_row($s,$p,$r)
     $v.kind="swatches";$v.custom_label=$n.text_for("accent-custom");$v.choices=accent_choices($s,$r.key)
   elif $kind=="colour" then
     $v.kind="colour";$v.auto_link=$c.auto_link;$v.auto_label=$n.text_for("colour-auto")
-    $v.colour_role={"appearance.window_bg":"window","appearance.container_bg":"card","appearance.text_tint":"text","appearance.control_tint":"control"}[$r.key] ?? "accent"
+    $v.colour_role="accent"
   elif $kind=="pick" then
     $v.kind="pick";$v.choices=$s.live.options[$c.list] ?? []
     $v.display_value=$v.value ?? $n.text_for("pick-default")

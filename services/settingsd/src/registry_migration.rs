@@ -56,7 +56,11 @@ fn plan_with_content(
         .map_err(anyhow::Error::msg)?;
     let steps = t::chain(record.registry_version, target, table).map_err(anyhow::Error::msg)?;
     let historical = t::historical(&record.values, &steps);
-    let old = crate::design_transition::compile(&historical, &record.embedded_source)?;
+    let old = if record.registry_version < 7 {
+        crate::design_transition::compile_historical(&historical, &record.embedded_source)?
+    } else {
+        crate::design_transition::compile(&historical, &record.embedded_source)?
+    };
     let source = record
         .values
         .get("appearance.source")

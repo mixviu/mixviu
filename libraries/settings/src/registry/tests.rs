@@ -381,12 +381,10 @@ fn every_path_is_unique_and_every_entry_is_well_formed() {
 
 #[test]
 fn names_and_defaults_agree_with_today_s_model_and_design() {
-    // The registry lists the derived scheme first, then the authored ones.
-    assert_eq!(appearance::SCHEMES[0], design::Scheme::Mixos.name());
-    let schemes: Vec<&str> = design::Scheme::AUTHORED.iter().map(|s| s.name()).collect();
-    assert_eq!(&appearance::SCHEMES[1..], schemes.as_slice());
-    let styles: Vec<&str> = design::Style::ALL.iter().map(|s| s.name()).collect();
-    assert_eq!(appearance::STYLES, styles.as_slice());
+    let schemes: Vec<&str> = design::Scheme::REVISION_ONE.iter().map(|s| s.name()).collect();
+    assert_eq!(appearance::SCHEMES, schemes.as_slice());
+    assert_eq!(design::Scheme::default(), design::Scheme::Mono);
+    assert_eq!(design::DesignContext::revision_one().scheme, design::Scheme::Mono);
     let today = crate::model::Appearance::default();
     // The format-4 model is frozen migration input; framing now follows the registry.
     assert_eq!(
@@ -454,14 +452,11 @@ fn domain_values_are_checked_by_their_modules() {
 #[test]
 fn values_are_normalised() {
     let values = set(&[
-        ("appearance.accent", json!("#A1B2C3")),
         ("window.gaps", json!(8.0)),
         ("wallpaper.color", json!("gradient:#AABBCC,#DDEEFF@45")),
-        ("appearance.frosted.opacity", json!(0.35)),
         ("keymaps.comp.spawn.term", json!({"command": ["term"]})),
     ])
     .unwrap();
-    assert_eq!(values["appearance.accent"], json!("#a1b2c3"));
     assert_eq!(values["window.gaps"], json!(8));
     assert_eq!(
         values["wallpaper.color"],
@@ -564,7 +559,6 @@ fn batches_are_bounded_all_or_nothing_and_prefix_resettable() {
     assert!(partial.is_err());
     let values = set(&[
         ("appearance.mode", json!("light")),
-        ("appearance.frosted.panel", json!(true)),
         ("window.gaps", json!(8)),
     ])
     .unwrap();
@@ -576,8 +570,7 @@ fn batches_are_bounded_all_or_nothing_and_prefix_resettable() {
     assert!(both.is_err(), "the same key set and reset");
     let page = apply(&values, &BTreeMap::new(), &["appearance.*".into()]).unwrap();
     assert_eq!(page, Values::from([("window.gaps".into(), json!(8))]));
-    let group = apply(&values, &BTreeMap::new(), &["appearance.frosted.*".into()]).unwrap();
-    assert_eq!(group.len(), 2);
+    assert!(apply(&values, &BTreeMap::new(), &["appearance.frosted.*".into()]).is_err());
     assert!(apply(&values, &BTreeMap::new(), &["nowhere.*".into()]).is_err());
 }
 
@@ -594,7 +587,6 @@ fn family_limits_hold() {
 #[test]
 fn c1_c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
     for (path, value) in [
-        ("appearance.frosted.panel", json!(true)),
         ("window.focus_delay_ms", json!(500)),
         (
             "wallpaper.outputs.HDMI-A-1.image",
@@ -881,21 +873,15 @@ fn describe_lists_every_key_and_filters_by_prefix() {
 }
 
 #[test]
-fn accent_swatches_are_described_with_both_modes() {
-    use design::cosmic_tables::{DARK_PALETTE, LIGHT_PALETTE, SWATCH_NAMES};
-    assert_eq!(appearance::ACCENT_WORDS[0], "auto");
-    assert_eq!(&appearance::ACCENT_WORDS[1..], SWATCH_NAMES.as_slice());
-    let accent = describe_key(lookup("appearance.accent").unwrap().def);
-    let swatches = accent["swatches"].as_array().unwrap();
-    assert_eq!(swatches.len(), 9);
-    for (swatch, name) in swatches.iter().zip(SWATCH_NAMES) {
-        assert_eq!(swatch["name"], name);
-        for (mode, palette) in [("dark", &DARK_PALETTE), ("light", &LIGHT_PALETTE)] {
-            let hex = palette.swatch(name).unwrap().to_hex()[..7].to_ascii_lowercase();
-            assert_eq!(swatch[mode], json!(hex), "{name} {mode}");
-        }
+fn removed_appearance_keys_are_not_writable_and_aliases_normalise() {
+    for key in theming::REMOVED {
+        assert!(lookup(key).is_err(), "{key}");
+        assert!(set(&[(key, json!("old"))]).is_err(), "{key}");
     }
-    assert_eq!(swatches[8]["dark"], "#cabab4");
+    for name in theming::LEGACY_SCHEMES {
+        assert_eq!(check_value("appearance.scheme", &json!(name)).unwrap(), json!("mono"));
+        assert_eq!(check_value("apps.example.scheme", &json!(name)).unwrap(), json!("mono"));
+    }
 }
 
 #[test]

@@ -115,6 +115,17 @@ pub fn declared() -> Vec<Transition> {
             remaps: vec![],
             retired: vec![],
         },
+        Transition {
+            from: 6,
+            defaults: vec![DefaultChange {
+                key: "appearance.scheme",
+                old: "mixos".into(),
+                new: "mono".into(),
+                policy: Policy::Adopt,
+            }],
+            remaps: vec![],
+            retired: vec![],
+        },
     ]
 }
 /// Require every intervening version, exactly once and in order.
@@ -170,6 +181,15 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
                 new,
             })
         };
+        if step.from == 6 {
+            let before = values.clone();
+            super::theming::migrate(values);
+            for key in before.keys().chain(values.keys()).collect::<std::collections::BTreeSet<_>>() {
+                if before.get(key) != values.get(key) {
+                    record("theming_v1", key, before.get(key).cloned().unwrap_or(Value::Null), values.get(key).cloned().unwrap_or(Value::Null));
+                }
+            }
+        }
         if step.from == 5
             && let Some((old, new)) = crate::migrate::shared_mono_size(values)
         {
