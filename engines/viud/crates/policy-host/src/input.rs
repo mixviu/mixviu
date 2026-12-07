@@ -13,7 +13,8 @@
 //!   The agent pointer has compositor-owned cursor artwork; its
 //!   position is what injection last put there. Refusals are policy
 //!   `agent`'s, fed the facts read here.
-//!   Clients opt in through settingsd's `agent_seat.*`; changes apply the next
+//!   App windows opt in through settingsd's `agent_seat.*`; shell layers are public.
+//!   Executable policy changes apply the next
 //!   time the app starts. A window without the advertised seat refuses
 //!   `seat_unavailable`, never falls back to seat0. Read `windows.*.agent_seat`.
 //!
@@ -1370,6 +1371,18 @@ pub(crate) fn agent_seat_offered(lp: &Loop, surface: &WlSurface) -> bool {
                 &client,
                 &lp.state.output.display_handle,
             );
+        }
+        if client
+            .get_data::<smithay::xwayland::XWaylandClientData>()
+            .is_some()
+        {
+            return false;
+        }
+        if record_of(lp, surface)
+            .and_then(|id| lp.inner.comp.registry.get(root_of(lp, id)))
+            .is_some_and(|record| matches!(record.role(), SurfaceRole::Layer))
+        {
+            return true;
         }
         lp.state
             .seat

@@ -32,6 +32,12 @@ pub struct Seat<Handler: SeatHandler> {
     /// First registry decision, fixed for this connection. Dead clients are pruned
     /// on disconnect; ClientId also distinguishes reconnects and PID reuse.
     pub agent_clients: AgentClients,
+    /// Late advertisements for shell clients not admitted by executable policy.
+    /// These refer to `agent`, not to additional input seats.
+    pub agent_shell_globals: std::collections::HashMap<
+        smithay::reexports::wayland_server::backend::ClientId,
+        smithay::reexports::wayland_server::backend::GlobalId,
+    >,
     pub pointer_status: CursorImageStatus,
     /// Enter epoch that authorised the pointer image. `None` is compositor or
     /// tablet state, never evidence of a client cursor for a listed take.

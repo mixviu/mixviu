@@ -479,6 +479,26 @@ impl<A: WireTrait + 'static> Wire<A> {
     }
 
     pub fn drain_protocol(&mut self) {
+        // Disconnect hooks run under the Wayland backend lock. Remove their late
+        // shell globals here, after dispatch, with no client-map lock held.
+        let disconnected: Vec<_> = {
+            let clients = self.state.seat.agent_clients.lock().unwrap();
+            self.state
+                .seat
+                .agent_shell_globals
+                .keys()
+                .filter(|id| !clients.contains_key(*id))
+                .cloned()
+                .collect()
+        };
+        for id in disconnected {
+            if let Some(global) = self.state.seat.agent_shell_globals.remove(&id) {
+                self.state
+                    .output
+                    .display_handle
+                    .remove_global::<crate::state::Dispatch>(global);
+            }
+        }
         // Consumed, not merely read: whoever drains satisfies the marker, so the loop's
         // end-of-iteration drain skips an iteration the syncobj flush already emptied.
         self.state.protocol_pending = false;
@@ -726,6 +746,36 @@ impl<A: WireTrait + 'static> Wire<A> {
                     layer,
                     namespace,
                 } => {
+                    // Registry visibility was decided before this client had a
+                    // layer role. Advertise the existing agent seat now; keep
+                    // app-window eligibility in the original decision map.
+                    use smithay::reexports::wayland_server::Resource;
+                    if let Some(client) = surface.wl_surface().client() {
+                        let id = client.id();
+                        let ordinary = client.get_data::<protocols::wayland::connection::record::WaylandClientSession>().is_some();
+                        let offered = self
+                            .state
+                            .seat
+                            .agent_clients
+                            .lock()
+                            .unwrap()
+                            .get(&id)
+                            .copied()
+                            .unwrap_or(false);
+                        if ordinary
+                            && !offered
+                            && !self.state.seat.agent_shell_globals.contains_key(&id)
+                        {
+                            if let Some(agent) = self.state.seat.agent.as_ref() {
+                                let target = id.clone();
+                                let global = agent.advertise_with_filter(
+                                    &self.state.output.display_handle,
+                                    move |candidate| candidate.id() == target,
+                                );
+                                self.state.seat.agent_shell_globals.insert(id, global);
+                            }
+                        }
+                    }
                     let current_output = self.inner.active_output();
                     crate::wayland::layershell::dispatch::wire::new_layer_surface(
                         self.inner.host_space(),
