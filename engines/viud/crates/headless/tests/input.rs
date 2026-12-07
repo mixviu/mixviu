@@ -78,7 +78,8 @@ fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human(
         }
     };
     pump(&mut source, &mut target_client);
-    let mut human = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
+    let mut human =
+        bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
     for end in ["drop", "stop", "off"] {
         bus.call(
             SERVICE,

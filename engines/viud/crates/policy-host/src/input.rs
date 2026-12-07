@@ -1052,7 +1052,8 @@ fn resolve_agent_motion(
             .and_then(|(focus, _)| record_of(lp, &focus))
             .map(|id| root_of(lp, id));
         if !lp.state.dnd.for_seat(SeatKind::Agent).active
-            && start.is_none_or(|start| root.is_some_and(|root| root != start)) {
+            && start.is_none_or(|start| root.is_some_and(|root| root != start))
+        {
             return Err(agent_refusal("pointer_grab"));
         }
     }
@@ -1149,11 +1150,20 @@ fn agent_hit(
     root: Option<SurfaceId>,
     position: (f64, f64),
 ) -> Result<Option<AgentHit>, ControlReply> {
-    let carried_root = lp.state.toplevel_drag.carried_surface(SeatKind::Agent)
-        .as_ref().and_then(|surface| record_of(lp, surface)).map(|id| root_of(lp, id));
+    let carried_root = lp
+        .state
+        .toplevel_drag
+        .carried_surface(SeatKind::Agent)
+        .as_ref()
+        .and_then(|surface| record_of(lp, surface))
+        .map(|id| root_of(lp, id));
     let hit = surface_under_filtered(lp, Point::from(position), &|hit| {
-        if carried_root.is_some_and(|carried| hit.surface().and_then(|s| record_of(lp, s))
-            .is_some_and(|id| root_of(lp, id) == carried)) || !visible_hit(lp, hit) {
+        if carried_root.is_some_and(|carried| {
+            hit.surface()
+                .and_then(|s| record_of(lp, s))
+                .is_some_and(|id| root_of(lp, id) == carried)
+        }) || !visible_hit(lp, hit)
+        {
             return false;
         }
         match root {
@@ -1346,7 +1356,8 @@ fn agent_seat_facts(lp: &Loop) -> AgentSeatFacts {
             .as_ref()
             .and_then(|pointer| {
                 pointer.with_grab(|_, grab| {
-                    !grab.is::<PopupPointerGrab<Dispatch>>() && !grab.is::<ClickGrab<Dispatch>>()
+                    !grab.is::<PopupPointerGrab<Dispatch>>()
+                        && !grab.is::<ClickGrab<Dispatch>>()
                         && !lp.state.dnd.for_seat(SeatKind::Agent).active
                 })
             })
