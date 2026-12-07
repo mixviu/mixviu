@@ -1,4 +1,5 @@
 #!/usr/bin/env mix
+-- version: 0.1.0
 -- Worker-only maintenance for the S6 registry snapshot and formatting.
 $actual = run_argv(["cargo", "test", "--locked", "-p", "settings", "--test", "registry", "describe_matches_the_golden", "--", "--nocapture"], {max_output: 4000000})
 print($actual.stdout)
