@@ -1,11 +1,11 @@
 {
   "schemes": {
-    "ocean": {"accent": "panel.accent.ocean", "background": "#00000000", "mark": "○"},
-    "crimson": {"accent": "panel.accent.crimson", "background": "#00000000", "mark": "○"},
-    "stone": {"accent": "panel.accent.stone", "background": "#00000000", "mark": "○"},
-    "forest": {"accent": "panel.accent.forest", "background": "panel.raised", "mark": "●"},
-    "sunset": {"accent": "panel.accent.sunset", "background": "#00000000", "mark": "○"},
-    "mono": {"accent": "panel.accent.mono", "background": "#00000000", "mark": "○"}
+    "ocean": {"accent": "panel.accent.ocean", "background": "#00000000", "border": 0},
+    "crimson": {"accent": "panel.accent.crimson", "background": "#00000000", "border": 0},
+    "stone": {"accent": "panel.accent.stone", "background": "#00000000", "border": 0},
+    "forest": {"accent": "panel.accent.forest", "background": "panel.raised", "border": 1},
+    "sunset": {"accent": "panel.accent.sunset", "background": "#00000000", "border": 0},
+    "mono": {"accent": "panel.accent.mono", "background": "#00000000", "border": 0}
   },
   "sizes": {"top": "260 px", "bottom": "53 px", "left": "200 px", "right": "240 px"},
   "fade_reason": "Fade needs renderer sibling\nstacking in one rectangle.\nOnly slide is available.",
