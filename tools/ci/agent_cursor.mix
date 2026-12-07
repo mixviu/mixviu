@@ -15,6 +15,8 @@ if $mode == "fmt" then
 elif $mode == "clippy" then
   checked(concat(["cargo","clippy","--all-targets"], concat($packages, $features)))
 elif $mode == "test" then
+  -- Catch schema and binding faults before the GPU fixture binaries are built.
+  checked(["cargo","test","--release","--locked","--no-default-features","-p","comp-model","-p","policy","--lib"])
   export MIX_TEST_REQUIRE_RECORD="1"
   export MIX_TEST_MIX_EXE=realpath(".") .. "/target/release/mix"
   export MIX_TEST_VIUD_EXE=realpath(".") .. "/target/release/viud"
