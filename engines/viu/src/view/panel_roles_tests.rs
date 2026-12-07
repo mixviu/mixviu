@@ -76,11 +76,14 @@ fn strength_none_preserves_every_unexempted_panel_pixel() {
         design::Scheme::Mono,
     ] {
         for mode in design::Mode::ALL {
-            let theme = toolkit::Theme::for_context(design::DesignContext {
+            // This is S2's historical, untinted DCS/Plain parity fixture.
+            // The live family projection has its own 72-case floor guard.
+            let theme = toolkit::Theme::from_source_in("untinted-panel-parity", design::EMBEDDED_DEFAULT_SOURCE, design::DesignContext {
                 scheme,
                 mode,
+                style:Some(design::Style::Plain),
                 ..Default::default()
-            });
+            }).unwrap();
             let roles = roles(&theme, 0.0).unwrap();
             assert_eq!(
                 linear(roles.panel("pressed").unwrap()),
