@@ -34,7 +34,7 @@ fn both_modes_by_default_one_when_asked_tagged_with_the_record() {
     for mode in ["dark", "light"] {
         let one = &both["palette"][mode];
         assert_eq!(one["mode"], mode);
-        assert_eq!(one["scheme"], "mixos", "a new profile starts on mixos (F5)");
+        assert_eq!(one["scheme"], "mono", "a new profile starts on Mono");
         assert_eq!(one["parity"], "exact");
         assert_eq!(one["roles"].as_object().unwrap().len(), 31);
         assert_eq!(one["swatches"].as_object().unwrap().len(), 9);
@@ -53,13 +53,13 @@ fn it_follows_the_authored_look() {
     let mut state = authority(
         dir.path(),
         registry::Values::from([
-            ("appearance.scheme".into(), json!("studio")),
+            ("appearance.scheme".into(), json!("forest")),
             ("appearance.contrast".into(), json!("high")),
         ]),
     );
     let answer = palette(&mut state, json!({"binding": binding(), "mode": "dark"})).unwrap();
     let dark = &answer["palette"]["dark"];
-    assert_eq!(dark["scheme"], "studio");
+    assert_eq!(dark["scheme"], "forest");
     assert_eq!(dark["contrast"], "high");
     assert_eq!(dark["parity"], "closest");
 
@@ -83,20 +83,16 @@ fn it_follows_the_authored_look() {
 
 /// The palette's accent in the resolved mode is the accent the toolkit
 /// draws: the one sealed in the desktop context's `Effective` (ruling 8),
-/// for the derived scheme and an authored one, auto and chosen accents; and
+/// for the default and each authored colour, in both modes; and
 /// each mode carries `flat`.
 #[test]
 fn the_accent_in_the_resolved_mode_is_the_sealed_accent() {
-    for values in [
-        registry::Values::new(),
-        registry::Values::from([("appearance.accent".into(), json!("purple"))]),
-        registry::Values::from([("appearance.scheme".into(), json!("studio"))]),
-        registry::Values::from([
-            ("appearance.scheme".into(), json!("breeze")),
-            ("appearance.mode".into(), json!("light")),
-            ("appearance.accent".into(), json!("#3a7bd5")),
-        ]),
-    ] {
+    for scheme in settings::registry::SCHEMES {
+      for mode in ["dark", "light"] {
+        let values = settingsd::store::canonical(registry::Values::from([
+            ("appearance.scheme".into(), json!(scheme)),
+            ("appearance.mode".into(), json!(mode)),
+        ]));
         let dir = tempfile::tempdir().unwrap();
         let mut state = authority(dir.path(), values.clone());
         let desktop = state.snapshot.effective["desktop"].clone();
@@ -115,6 +111,7 @@ fn the_accent_in_the_resolved_mode_is_the_sealed_accent() {
             let flat = answer["palette"][each]["flat"].as_object().unwrap();
             assert_eq!(flat.len(), 31, "{each}: every role flattened");
         }
+      }
     }
 }
 

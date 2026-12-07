@@ -108,7 +108,7 @@ fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
         expected_incarnation: authority.accepted.incarnation.clone(),
         expected_revision: authority.accepted.revision,
         operation_id: "after-axes".into(),
-        changes: BTreeMap::from([("appearance.style".into(), json!("classic"))]),
+        changes: BTreeMap::from([("appearance.roundness".into(), json!("round"))]),
         reset: vec![],
         request_digest: None,
     };
@@ -118,7 +118,7 @@ fn an_old_primary_and_backup_upgrade_on_open_and_accept_changes() {
     );
     drop(authority);
     let (_, reopened) = Store::open(dir.path(), &binding()).unwrap();
-    assert_eq!(reopened.values["appearance.style"], "classic");
+    assert_eq!(reopened.values["appearance.roundness"], "round");
 }
 
 /// The email group is authored and omitted at its defaults, so it needs no

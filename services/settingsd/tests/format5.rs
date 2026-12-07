@@ -219,6 +219,9 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
     let served = authority.accepted.clone();
     drop(authority);
     let five = read(dir.path(), PRIMARY);
+    // Exercise projection specifically; r3 otherwise restores the kept
+    // pre-migration record exactly, even after later edits.
+    std::fs::remove_file(dir.path().join(KEPT)).unwrap();
     let report =
         settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed).unwrap();
     assert_eq!(report["status"], "downgraded");
@@ -266,26 +269,19 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
 }
 
 #[test]
-fn a_v2_only_value_refuses_the_reverse_route_and_from_kept_restores_the_original() {
+fn a_new_roundness_restores_the_kept_record_and_reports_the_lost_edits() {
     let dir = tempfile::tempdir().unwrap();
     let (primary, _) = format4_profile(dir.path());
     let (store, accepted) = Store::open(dir.path(), &binding()).unwrap();
     let mut authority = Authority::new(store, accepted).unwrap();
     apply(
         &mut authority,
-        "accent",
-        json!({"appearance.accent":"#3584e4","appearance.mode":"light"}),
+        "roundness",
+        json!({"appearance.roundness":"square","appearance.mode":"light"}),
     );
     drop(authority);
-    let before = files(dir.path());
-    let refused = settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed)
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("appearance.accent"), "{refused}");
-    assert!(refused.contains("--from-kept"), "{refused}");
-    assert_eq!(files(dir.path()), before, "a refusal writes nothing");
     let report =
-        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, true, format4_seed).unwrap();
+        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed).unwrap();
     assert_eq!(report["route"], "from_kept");
     assert_eq!(
         read(dir.path(), PRIMARY),
@@ -300,19 +296,24 @@ fn a_v2_only_value_refuses_the_reverse_route_and_from_kept_restores_the_original
         .iter()
         .map(|entry| entry["path"].as_str().unwrap())
         .collect();
-    assert_eq!(lost, ["appearance.accent", "appearance.mode"]);
+    assert_eq!(lost, ["appearance.mode", "appearance.roundness"]);
 }
 
 #[test]
-fn the_derived_scheme_blocks_the_reverse_route() {
-    // A fresh format-5 profile draws `mixos`, which format 4 has not got.
+fn the_default_mono_scheme_projects_to_format4_without_a_kept_record() {
+    // Mono is one of the six DCS colours already understood by format 4.
     let dir = tempfile::tempdir().unwrap();
     drop(Store::create(dir.path(), binding(), Default::default()).unwrap());
-    let refused = settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed)
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("appearance.scheme"), "{refused}");
-    // With nothing kept there is no other route.
+    let report = settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed)
+        .unwrap();
+    assert_eq!(report["route"], "reverse");
+    format4_seed(dir.path(), &binding()).unwrap();
+    let projected: Record = strict::from_str(&read(dir.path(), PRIMARY)).unwrap();
+    assert_eq!(projected.desktop.appearance.scheme, "mono");
+    assert_eq!(projected.desktop.appearance.style.as_deref(), Some("adwaita"));
+    // Explicit --from-kept still needs a kept record.
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::create(dir.path(), binding(), Default::default()).unwrap());
     let refused = settingsd::downgrade::downgrade(dir.path(), &binding(), 4, true, format4_seed)
         .unwrap_err()
         .to_string();
@@ -727,16 +728,14 @@ fn the_staged_directory_is_one_the_format4_seed_opens() {
 
 #[test]
 fn from_kept_works_when_the_format5_primary_is_damaged() {
+  for from_kept in [false, true] {
     let dir = tempfile::tempdir().unwrap();
     let (primary, _) = format4_profile(dir.path());
     drop(Store::open(dir.path(), &binding()).unwrap());
     std::fs::write(dir.path().join(PRIMARY), "{ broken").unwrap();
-    // The reverse route needs the record; the kept route does not.
-    assert!(
-        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed).is_err()
-    );
+    // A kept record wins automatically, including with a damaged primary.
     let report =
-        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, true, format4_seed).unwrap();
+        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, from_kept, format4_seed).unwrap();
     assert_eq!(report["status"], "downgraded");
     assert_eq!(report["lost"], "unavailable");
     assert_eq!(read(dir.path(), PRIMARY), primary);
@@ -753,6 +752,7 @@ fn from_kept_works_when_the_format5_primary_is_damaged() {
         settingsd::downgrade::downgrade(dir.path(), &binding(), 4, true, format4_seed).unwrap();
     assert_eq!(report["lost"], "unavailable");
     assert_eq!(read(dir.path(), PRIMARY), primary);
+  }
 }
 
 #[test]
@@ -763,8 +763,8 @@ fn an_interrupted_from_kept_downgrade_resumes_to_the_same_record() {
     let mut authority = Authority::new(store, accepted).unwrap();
     apply(
         &mut authority,
-        "accent",
-        json!({"appearance.accent":"#3584e4"}),
+        "roundness",
+        json!({"appearance.roundness":"square"}),
     );
     drop(authority);
     let whole = tempfile::tempdir().unwrap();
