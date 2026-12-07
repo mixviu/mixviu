@@ -150,21 +150,6 @@ pub fn readable_on(background: Color32, foreground: Color32) -> Color32 {
     ))
 }
 
-/// Scale the interface's text to the session's font size, when it names one.
-/// Every style but the monospace one moves by the same ratio, so the headings
-/// keep their place above the body. The design's own size changes nothing.
-fn apply_interface_size(style: &mut Style, theme: &Theme) {
-    let ratio = theme.interface_size_scale();
-    if (ratio - 1.0).abs() < f32::EPSILON {
-        return;
-    }
-    for (text, font) in style.text_styles.iter_mut() {
-        if *text != TextStyle::Monospace {
-            font.size *= ratio;
-        }
-    }
-}
-
 /// The pair-based style of the table above, for any scheme. The chrome
 /// palette of a hue scheme is read back from it, and a chrome scheme falls
 /// back on it for any role its design leaves out.
