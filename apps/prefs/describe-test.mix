@@ -21,6 +21,9 @@ $appearance=$pages.page_view($state,"appearance")
 $experimental=$pages.page_view($state,"appearance_experimental")
 if not all($experimental.sections[0].rows,fn($r)=$registry.definition($state,$r.key).tier=="experimental") or len($experimental.sections[0].rows)==0 then raise("TIER","Experimental page must draw its registry tier") end
 if not deep_eq(map($appearance.sections[0].rows,fn($r)=$r.title),["Colour","Mode","Density","Font","Text size"]) then raise("MAIN_ROWS","Appearance must have the five ordered main rows") end
+$grid=$pages.browser_row($state,$appearance,$appearance.sections[0].rows[0])
+if $grid.presentation!="colour-grid" or not deep_eq(map($grid.choices,fn($c)=$c.label),["Ocean","Crimson","Stone","Forest","Sunset","Mono"]) then raise("COLOUR_GRID","The six named colours must be the first Appearance control, in column order") end
+if not deep_eq($grid.grid,{chip:{height:12,width:12},item:{height:28,padding:5,radius:6,outline_width:1},name:{size:12},layout:{gap:6},column:{gap:4}}) then raise("COLOUR_GRID","Match the right-hand Settings panel's chip, item, name, gap and selected outline sizes") end
 for $drawer in $appearance.drawers
   $tier=if $drawer.id=="font" then "main" else $drawer.id end
   for $section in $drawer.sections
