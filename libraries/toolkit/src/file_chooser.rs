@@ -1274,7 +1274,7 @@ mod tests {
                     None,
                 ),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(5);
         assert!(h.get_by_label("File name").is_focused());
         h.event(egui::Event::Text("typed.md".into()));
@@ -1378,7 +1378,7 @@ mod tests {
                 },
                 save_fixture(),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(5);
         h.snapshot("file_chooser_save");
     }
@@ -1394,7 +1394,7 @@ mod tests {
                 },
                 save_fixture(),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(4);
         h.snapshot("minimum_window_file_chooser");
         // A chooser already open during a quarter-tile configure must keep
@@ -1422,7 +1422,7 @@ mod tests {
                 },
                 (save_fixture(), None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(5);
         let path = PathBuf::from("/home/user/Documents/message.md");
         let (tx, rx) = mpsc::channel();
@@ -1559,7 +1559,7 @@ mod tests {
                 },
                 chooser,
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(5);
         h.get_by_label("Path").focus();
         h.run();
@@ -1614,7 +1614,7 @@ mod tests {
                 },
                 (chooser, None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(5);
         let (tx, rx) = mpsc::channel();
         h.state_mut().0.pending = Some(rx);
@@ -1643,7 +1643,7 @@ mod tests {
                 },
                 (chooser, None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(5);
         h.get_by_label("Cancel").focus();
         h.run();
@@ -1679,7 +1679,7 @@ mod tests {
                 },
                 (chooser, false, None),
             );
-        crate::install(&h.ctx, &crate::Theme::embedded());
+        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
         h.run_steps(5);
         let _ = h.get_by_label("Path");
         let _ = h.get_by_label("report.txt");

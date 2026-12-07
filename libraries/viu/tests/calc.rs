@@ -1005,14 +1005,13 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
         )
         .unwrap()
     };
-    for scheme in ["breeze", "studio"] {
-        for mode in ["light", "dark"] {
-            let mut previous = None;
-            for accent in ["auto", "green", "purple"] {
+    for mode in ["light", "dark"] {
+        let mut previous = None;
+        for scheme in ["ocean", "forest", "crimson"] {
                 viu::appearance::install_session(
                     &ctx,
                     &json!({"state":{"values":{
-                        "appearance.scheme":scheme,"appearance.mode":mode,"appearance.accent":accent
+                        "appearance.scheme":scheme,"appearance.mode":mode
                     }}}),
                     "calc",
                     &toolkit::Theme::embedded(),
@@ -1024,7 +1023,7 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
                 assert_eq!(bg.to_array(), source.to_srgba8());
                 let ink = resolve(&view.model()["keys"]["equals"]["ink"]);
                 let border = resolve(&view.model()["keys"]["clear"]["border"]);
-                assert_eq!(bg, border, "{scheme} {mode} {accent}");
+                assert_eq!(bg, border, "{scheme} {mode}");
                 assert_eq!(view.model()["keys"]["clear"]["background"], "design.card");
                 let card = viu::appearance::colour(&ctx, "card").unwrap();
                 assert!((0..3).any(|c| border[c].abs_diff(card[c]) >= 12));
@@ -1035,16 +1034,11 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
                 let (a, b) = (luminance(bg), luminance(ink));
                 assert!(
                     (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,
-                    "{scheme} {mode} {accent}: {bg:?} {ink:?}"
+                    "{scheme} {mode}: {bg:?} {ink:?}"
                 );
-                if accent == "auto" {
-                    eprintln!("CALC_AUTO {scheme} {mode} background={bg:?} text={ink:?}");
-                } else {
-                    if let Some(previous) = previous {
-                        assert_ne!(bg, previous);
-                    }
-                    previous = Some(bg);
-                }
+                eprintln!("CALC_SCHEME {scheme} {mode} background={bg:?} text={ink:?}");
+                if let Some(previous) = previous { assert_ne!(bg, previous); }
+                previous = Some(bg);
                 // Verify scene wiring and the real painted stroke, not just model roles.
                 let mut painted = false;
                 for _ in 0..6 {
@@ -1064,8 +1058,7 @@ fn accent_drives_equals_and_focus_border_in_both_modes() {
                         if rect.rect == view.geometry["ringclear"].shrink(0.5) && rect.stroke.color == border && rect.stroke.width == 2.));
                     output.drop_without_applying_deltas();
                 }
-                assert!(painted, "missing accent border: {scheme} {mode} {accent}");
-            }
+                assert!(painted, "missing accent border: {scheme} {mode}");
         }
     }
 }
