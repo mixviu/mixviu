@@ -684,11 +684,11 @@ pub fn agent_position(
             f64::from(geometry.size.h) * scale,
         );
         return (
-            ((
-                f64::from(geometry.loc.x) + entry.x / scale,
-                f64::from(geometry.loc.y) + entry.y / scale,
+            (
+                f64::from(geometry.loc.x) + (entry.x / scale).clamp(0.0, f64::from(geometry.size.w - 1).max(0.0)),
+                f64::from(geometry.loc.y) + (entry.y / scale).clamp(0.0, f64::from(geometry.size.h - 1).max(0.0)),
             )
-                .into()),
+                .into(),
             Some(neighbor.id),
         );
     }

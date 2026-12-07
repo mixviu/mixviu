@@ -26,7 +26,6 @@ use std::{
     rc::Rc,
 };
 use world::state::{Loop, StateDRMBinding};
-use dispatcher::wire::trait_::wire_trait::WireTrait;
 
 struct Seat {
     output: Output,
@@ -114,7 +113,9 @@ pub fn install(
                 return Ok(PostAction::Continue);
             }
             match command[0] {
+                #[cfg(feature = "test-support")]
                 b'T' => {
+                    use dispatcher::wire::trait_::wire_trait::WireTrait;
                     // Existing inherited-fd fixture: real output layout, including
                     // a duplicate zone to exercise each seat's placement ownership.
                     use drivers::output::base::{
