@@ -90,7 +90,7 @@ fn finalize_non_hand(cx: &mut SystemCx, button: u32) {
         release_held_keys(dispatch);
 
         if let Some(keyboard) = dispatch.seat.seat.get_keyboard() {
-            dispatch.focus_keyboard(&keyboard, Option::<WlSurface>::None, serial);
+            keyboard.set_focus(dispatch, Option::<WlSurface>::None, serial);
         }
 
         if let Some(pointer) = dispatch.seat.seat.get_pointer() {

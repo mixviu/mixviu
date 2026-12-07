@@ -1697,51 +1697,6 @@ mod tests {
         }
     }
 
-    /// Programs print "white" (ANSI 7) and "bright white" (15) expecting it
-    /// to read; on a light terminal background those slots must be dark.
-    #[test]
-    fn light_terminal_backgrounds_keep_ansi_whites_legible() {
-        use crate::SrgbColour;
-        use crate::derive::primitives::contrast;
-        let document = embedded();
-        let mut light = 0;
-        for scheme in Scheme::ALL {
-            for mode in Mode::ALL {
-                let context = DesignContext {
-                    scheme,
-                    mode,
-                    ..Default::default()
-                };
-                let crate::DesignCompileResult::Success(compiled) =
-                    crate::compile_design(&document, context)
-                else {
-                    panic!("{scheme:?}/{mode:?} must compile");
-                };
-                let Some(terminal) = compiled.candidate.dictionary().terminal.clone() else {
-                    continue;
-                };
-                let hex = |text: &str| SrgbColour::from_hex(text).expect("terminal hex");
-                let background = hex(&terminal.background);
-                let white = SrgbColour::from_hex("#ffffff").unwrap();
-                let black = SrgbColour::from_hex("#000000").unwrap();
-                if contrast(background, black) < contrast(background, white) {
-                    continue;
-                }
-                light += 1;
-                for index in [7, 15] {
-                    let ratio = contrast(hex(&terminal.ansi[index]), background);
-                    assert!(
-                        ratio >= 4.5,
-                        "{scheme:?}/{mode:?}: ANSI {index} {} on {}: {ratio:.2}",
-                        terminal.ansi[index],
-                        terminal.background
-                    );
-                }
-            }
-        }
-        assert!(light >= 2, "Breeze and Adwaita light have light terminals");
-    }
-
     #[test]
     fn an_authored_modern_binding_keeps_its_palette() {
         let mut document = embedded();

@@ -220,6 +220,35 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
+            Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+            Err(error) => {
+                ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+            }
+        }),
+        WindowOp::RememberedWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                saved = serde_json::json!({(id): saved.get(id).cloned().unwrap_or(serde_json::json!([]))});
+            }
+            Some(ControlReply::Body(serde_json::json!({"apps":saved})))
+        }
+        WindowOp::ForgetWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                if let Some(apps) = saved.as_object_mut() {
+                    apps.remove(id);
+                }
+            } else {
+                saved = serde_json::json!({});
+            }
+            Some(match crate::remember::store(saved) {
+                Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+                }
+            })
+        }
         WindowOp::Expect(spec) => {
             if spec
                 .workspace
@@ -230,7 +259,10 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                     serde_json::json!({"argument":"workspace"}),
                 ));
             }
+            // Saved geometry can name an unplugged output; prepare clamps it
+            // onto an available output. Explicit launch hints stay strict.
             if let Some(name) = &spec.output
+                && spec.geometry.is_none()
                 && !lp.inner.space_state().state.outputs().any(|o| {
                     o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
                 })
@@ -697,8 +729,7 @@ fn focus_keyboard(lp: &mut Loop, id: SurfaceId) {
         return;
     };
     if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-        let serial = SERIAL_COUNTER.next_serial();
-        lp.state.focus_keyboard(&keyboard, Some(surface), serial);
+        keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
     }
 }
 
@@ -2400,8 +2431,7 @@ fn settle_with_origin(lp: &mut Loop, prefer: Option<SurfaceId>, origin: Activati
         None => {
             lp.inner.set_activated_exclusive(None);
             if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-                lp.state
-                    .focus_keyboard(&keyboard, None, SERIAL_COUNTER.next_serial());
+                keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
             }
         }
     }

@@ -12,7 +12,7 @@
 //! this for tablet-aware apps.
 
 use slots::input::event::base::{InputEvent, InputFlow};
-use smithay::utils::{Logical, Physical, Point};
+use smithay::utils::{Logical, Physical, Point, SERIAL_COUNTER};
 use world::state::CoordinateTrait;
 use world::state::Loop;
 
@@ -45,14 +45,8 @@ pub fn follow(
     let Some(pointer) = _loop.state.seat.seat.get_pointer() else {
         return;
     };
-    let serial = world::comp::panels::input::serial();
+    let serial = SERIAL_COUNTER.next_serial();
     crate::pointer::input::native_motion::dispatch::dispatch(
-        _loop,
-        time,
-        Some(serial),
-        pointer,
-        world,
-        None,
-        false,
+        _loop, time, serial, pointer, world, None, false,
     );
 }

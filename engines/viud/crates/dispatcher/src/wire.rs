@@ -189,8 +189,6 @@ pub fn new_dispatch(
         protocol_pending: false,
         committed: vec![],
         surface_events: vec![],
-        keyboard_focus_serial: None,
-        guarded_focus: false,
         deferred: vec![],
         pending_info_done: vec![],
         pending_dmabuf: vec![],
@@ -199,7 +197,7 @@ pub fn new_dispatch(
         exclusive_latch: None,
         geometries: std::collections::HashMap::new(),
         outputs_snapshot: vec![],
-        popup_grab: None,
+        in_popup_grab: false,
         agent_popup_grab: None,
         pending_constraint_activation: None,
         pending_blockers: vec![],
@@ -415,7 +413,7 @@ impl<A: WireTrait + 'static> Wire<A> {
         // to clear focus when it has no live remembered window.
         let focus = self.inner.restore_focus_for_current_world();
         let serial = SERIAL_COUNTER.next_serial();
-        self.state.focus_keyboard(&keyboard, focus, serial);
+        keyboard.set_focus(&mut self.state, focus, serial);
     }
 
     pub fn apply_constraint_restoration(&mut self, token: (WlSurface, Point<f64, Logical>)) {
@@ -459,8 +457,7 @@ impl<A: WireTrait + 'static> Wire<A> {
     /// This is the bridge that lets the wayland handlers stay world-free —
     ///
     /// Hand the queued registry events to the host, in arrival order.
-    /// Apply native model events after synchronous world input has returned.
-    pub fn flush_surface_events(&mut self) {
+    fn flush_surface_events(&mut self) {
         for event in std::mem::take(&mut self.state.surface_events) {
             self.inner.surface_event(event);
         }

@@ -970,9 +970,9 @@ design: {
     },
     families: {
       terminal: {
-        "breeze.light": {"ansi":["#393a3d","#ff1261","#2ad947","#fcba28","#2d9aff","#dd30ff","#17d5df","#5a6068","#6b6b6b","#c55555","#aac474","#feca88","#82b8c8","#c28cb8","#93d3c3","#21252a"],"background":"#dbdee2","cursor":"invert","foreground":"#21252a"},
+        "breeze.light": {"ansi":["#393a3d","#ff1261","#2ad947","#fcba28","#2d9aff","#dd30ff","#17d5df","#e7e7e7","#6b6b6b","#c55555","#aac474","#feca88","#82b8c8","#c28cb8","#93d3c3","#f8f8f8"],"background":"#dbdee2","cursor":"invert","foreground":"#21252a"},
         "breeze.dark": {"ansi":["#393a3d","#ff1261","#2ad947","#fcba28","#2d9aff","#dd30ff","#17d5df","#e7e7e7","#6b6b6b","#c55555","#aac474","#feca88","#82b8c8","#c28cb8","#93d3c3","#f8f8f8"],"background":"#111418","cursor":"invert","foreground":"#fafbfd"},
-        "adwaita.light": {"ansi":["#393a3d","#ff1261","#2ad947","#fcba28","#2d9aff","#dd30ff","#17d5df","#5e5e66","#6b6b6b","#c55555","#aac474","#feca88","#82b8c8","#c28cb8","#93d3c3","#303036"],"background":"#dedee0","cursor":"invert","foreground":"#303036"},
+        "adwaita.light": {"ansi":["#393a3d","#ff1261","#2ad947","#fcba28","#2d9aff","#dd30ff","#17d5df","#e7e7e7","#6b6b6b","#c55555","#aac474","#feca88","#82b8c8","#c28cb8","#93d3c3","#f8f8f8"],"background":"#dedee0","cursor":"invert","foreground":"#303036"},
         "adwaita.dark": {"ansi":["#393a3d","#ff1261","#2ad947","#fcba28","#2d9aff","#dd30ff","#17d5df","#e7e7e7","#6b6b6b","#c55555","#aac474","#feca88","#82b8c8","#c28cb8","#93d3c3","#f8f8f8"],"background":"#1d1d20","cursor":"invert","foreground":"#ffffff"},
   "ocean.light": {
     "ansi": [

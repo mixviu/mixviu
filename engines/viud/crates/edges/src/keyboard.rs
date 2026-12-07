@@ -58,18 +58,6 @@ pub enum FocusDirective {
     Release,
 }
 
-impl FocusDirective {
-    /// One-shot native layer request for this edge. Hosts feed observed
-    /// focus back to ShellModel, which ends the directive after it lands.
-    pub fn keyboard_request(self, edge: Edge) -> Option<bool> {
-        match self {
-            Self::Panel(target) if target == edge => Some(true),
-            Self::Release => Some(false),
-            _ => None,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

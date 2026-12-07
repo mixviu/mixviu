@@ -177,7 +177,6 @@ pub fn resolve(value: &Value) -> Result<crate::appearance::ResolvedAppearance, S
                 .map(|(name, value)| (name.to_owned(), colour(value))),
         );
     }
-    crate::appearance::terminal_colours(&mut colours, dictionary.terminal.as_ref());
     for role in ["chrome", "canvas", "card", "field", "dock", "tab_strip"] {
         colours.insert(role.into(), colour(background));
     }

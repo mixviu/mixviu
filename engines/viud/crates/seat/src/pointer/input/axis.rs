@@ -5,10 +5,6 @@ use smithay::backend::input::{AxisSource, InputBackend, PointerAxisEvent as _};
 use world::state::Loop;
 
 pub fn axis<I: InputBackend>(event: &<I as InputBackend>::PointerAxisEvent, _loop: &mut Loop) {
-    let _input = world::comp::panels::input::Scope::begin(
-        &mut _loop.inner.comp,
-        world::comp::panels::input::Kind::Revoke,
-    );
     {
         let location = _loop
             .state

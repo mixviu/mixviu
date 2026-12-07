@@ -215,50 +215,6 @@ pub(crate) fn checked_session_choice(
     });
     Ok(ui)
 }
-/// The scheme's own terminal palette (`families.terminal.<scheme>.<mode>`) as
-/// `terminal.background`, `terminal.foreground` and `terminal.ansi.0`..`15`.
-/// A scheme without one adds nothing, and the terminal keeps its fallbacks.
-pub(crate) fn terminal_colours(
-    colours: &mut std::collections::BTreeMap<String, Color32>,
-    terminal: Option<&design::compat::Terminal>,
-) {
-    let Some(terminal) = terminal else { return };
-    let hex = |text: &str| {
-        design::Colour8::from_hex(text).map(|c| Color32::from_rgb(c.0[0], c.0[1], c.0[2]))
-    };
-    for (name, text) in [
-        ("terminal.background", &terminal.background),
-        ("terminal.foreground", &terminal.foreground),
-    ] {
-        if let Some(colour) = hex(text) {
-            colours.insert(name.into(), colour);
-        }
-    }
-    for (index, text) in terminal.ansi.iter().enumerate() {
-        if let Some(colour) = hex(text) {
-            colours.insert(format!("terminal.ansi.{index}"), colour);
-        }
-    }
-}
-
-/// Foreground, background and the sixteen ANSI colours, as RGB.
-pub(crate) type TerminalPalette = ([u8; 3], [u8; 3], [[u8; 3]; 16]);
-
-/// The terminal palette from the installed design, or `None` when the
-/// scheme has none.
-pub(crate) fn terminal_palette(ctx: &egui::Context) -> Option<TerminalPalette> {
-    let rgb = |name: &str| colour(ctx, name).map(|c| [c.r(), c.g(), c.b()]);
-    let mut ansi = [[0; 3]; 16];
-    for (index, slot) in ansi.iter_mut().enumerate() {
-        *slot = rgb(&format!("terminal.ansi.{index}"))?;
-    }
-    Some((
-        rgb("terminal.foreground")?,
-        rgb("terminal.background")?,
-        ansi,
-    ))
-}
-
 pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), String> {
     crate::design_validation::observe(ctx, theme);
     toolkit::install(ctx, theme);
@@ -278,7 +234,6 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
         }
     }
     accent_button_colours(&mut colours, theme);
-    terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -352,7 +307,6 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
     accent_button_colours(&mut colours, &theme);
-    terminal_colours(&mut colours, theme.dictionary().terminal.as_ref());
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),

@@ -11,7 +11,6 @@ pub mod exit_capture;
 pub mod frame;
 pub mod idle;
 pub mod idle_inhibit;
-pub mod protocol_input;
 pub mod state;
 pub mod wayland;
 pub mod wire;
