@@ -63,7 +63,10 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
             );
         } else {
             let bbox = bounds(&before, &shown, width, region).unwrap();
-            assert!(bbox[3] - bbox[1] > 45, "large title must have large glyphs: {bbox:?}");
+            assert!(
+                bbox[3] - bbox[1] > 45,
+                "large title must have large glyphs: {bbox:?}"
+            );
             // Default 960x160 bounds may exceed this small output. Centred
             // text must still sit at the output centre without hand sizing.
             assert!(
