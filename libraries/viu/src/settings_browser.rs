@@ -1655,7 +1655,7 @@ fn draw_control(
             let outline = length("item", "outline_width", 1.0);
             let theme = crate::appearance::session_theme(ui.ctx());
             let (raised, accent) =
-                design::desktop_tint::grid_treatment(theme.dictionary(), theme.mode());
+                design::desktop_tint::grid_treatment(theme.dictionary(), theme.context());
             let (raised, accent) = (
                 toolkit::style::colour(raised),
                 toolkit::style::colour(accent),
