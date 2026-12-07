@@ -65,7 +65,7 @@ pub fn send_frames(state: &Loop, output: &Output) {
     }
     // The drag icon is the same shape of surface with the same gap: compositor-drawn,
     // in no Space, and equally able to stall waiting for a callback.
-    if let Some(icon) = &state.state.dnd.for_seat(surfaces::SeatKind::Human).icon {
+    if let Some(icon) = &state.state.dnd.for_seat(world::comp::injection::SeatKind::Human).icon {
         send(icon);
     }
 }

@@ -150,7 +150,7 @@ fn drawn_surfaces(state: &Loop) -> Vec<WlSurface> {
     {
         out.push(surface.clone());
     }
-    if let Some(icon) = &state.state.dnd.for_seat(surfaces::SeatKind::Human).icon {
+    if let Some(icon) = &state.state.dnd.for_seat(world::comp::injection::SeatKind::Human).icon {
         out.push(icon.clone());
     }
     out.retain(surface_awaits_frame);

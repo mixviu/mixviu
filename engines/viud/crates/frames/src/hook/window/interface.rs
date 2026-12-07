@@ -312,7 +312,7 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     let carried = state
         .state
         .toplevel_drag
-        .carried_with_offset(surfaces::SeatKind::Human)
+        .carried_with_offset(world::comp::injection::SeatKind::Human)
         .filter(|(surface, _)| find::is_surface(&window, surface))
         .and_then(|(_, offset)| {
             let pointer = state.state.seat.seat.get_pointer()?;
