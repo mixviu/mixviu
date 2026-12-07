@@ -51,9 +51,8 @@ $vars = merge($pb.client_env($bus), {MIX_NODED_URL:env("MIX_NODED_URL"),HOME:$ro
   SCENES_TEMPLATES:$repo .. "/share/scenes",SCENES_FIRST_RUN:"0",SCENES_EDITOR_APP:"0"})
 if $config.case == "output-context" then
   write_file($root .. "/two-outputs", "fixture")
-  $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
 end
-if $config.case == "agent-seat" then $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu" end
+if contains(["agent-seat","output-context"], $config.case) then $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "" end
 chmod($root, 0o700)
 if contains(["side-percent","mode","mode-echo"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
@@ -114,7 +113,7 @@ fn agent_seat_case()
     check(monotonic() < $until, "shell did not adopt its settings snapshot")
     sleep(0.025)
   end
-  $source = "---\nscene: 1\nname: agent-corner-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Fixture}\n```\n"
+  $source = "---\nscene: 1\nname: agent-corner-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Fixture, width: 1280, on_click: 'context.received'}\n```\n"
   rpc("shell", "shell.scene.load", {source:$source})
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"hidden"})
   $before = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
@@ -141,9 +140,20 @@ fn agent_seat_case()
     check(monotonic() < $until, "agent corner right click did not dock panel")
     sleep(0.025)
   end
+  check(($agent_corner.value ?? {}).seat == "agent" and $agent_corner.value.button == "right", "dock event omitted agent identity")
+  $until = monotonic() + 5
+  while $context_event.value == nil
+    check(monotonic() < $until, "agent click did not reach the public panel item")
+    $panels = filter(values(rpc("comp-headless", "comp.props.get", {path:"surfaces"})), fn($s) = $s.role == "layer" and $s.mapped == true and $s.width == 1280)
+    for each $panel in $panels
+      rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",x:$panel.x + 640,y:$panel.y + $panel.height / 2})
+      rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+    end
+    sleep(0.05)
+  end
   $after = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
   check(deep_eq($before.human, $after.human), "agent input changed the human seat")
-  print("AGENT_CORNER_PIN_DOCK_PASSED")
+  print("AGENT_CORNER_PIN_DOCK_AND_PUBLIC_PANEL_CLICK_PASSED")
 end
 
 fn output_context_case()

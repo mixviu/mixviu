@@ -25,9 +25,9 @@ use crate::state::DispatchWire;
 /// Named `seat0` on the wire.
 pub const PRIMARY_SEAT: &str = "seat0";
 
-/// The independent agent input lane. Advertised only to settingsd opt-ins
-/// (and in-process testkit clients), never Xwayland. Settings changes apply
-/// the next time the app starts; seat0 remains unchanged.
+/// The independent agent input lane. Executable opt-ins receive it at connection;
+/// shell clients receive a late advertisement when their layer role is known.
+/// Never advertised to Xwayland; seat0 remains unchanged.
 pub const AGENT_SEAT: &str = "agent";
 
 /// One named `wl_seat` on `seat_state`, with a keyboard (the saved layout, NumLock
@@ -176,6 +176,7 @@ where
         agent_constraint_deferred: false,
         agent_unlock_restoration_location: None,
         agent_clients,
+        agent_shell_globals: Default::default(),
         pointer_status: CursorImageStatus::default_named(),
         pointer_status_enter: None,
         relative_pointer_manager_state,
