@@ -9,7 +9,7 @@ fn checked($argv)
   print($r.stderr)
   if not $r.ok then $failed=true end
 end
-if len(argv()) > 0 and argv()[0] == "quick" then
+if len(args()) > 0 and args()[0] == "quick" then
   checked(["cargo","test","--locked","--all-targets","-p","settings"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","theming_"])
   checked(["cargo","test","--locked","-p","settingsd","--lib","same_batch_gate"])
