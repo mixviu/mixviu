@@ -42,7 +42,8 @@ use world::state::Loop;
 ///
 /// A window on two outputs is still fired by both, and should be: it is in both drawn
 /// sets, so it is paced by the faster of the monitors actually showing it. There is only
-/// ever one cursor and one drag icon, on one monitor, so there is no equivalent claim.
+/// one client cursor per seat; each drag icon follows its own seat's output, so
+/// there is no equivalent claim.
 ///
 /// Not a throttle. Rate-limiting the one surface the eye is tracking is the wrong
 /// instrument, and the extra sends were nearly free anyway (callbacks are consumed by the

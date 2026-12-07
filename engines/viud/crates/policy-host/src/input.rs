@@ -1045,7 +1045,8 @@ fn resolve_agent_motion(
             return Err(agent_refusal("pointer_grab"));
         }
         // Click and popup grabs keep routing on this seat. An explicitly
-        // named window must still belong to the grab's original root.
+        // named window must still belong to the grab's original root. A DnD
+        // grab may cross to another admitted target instead.
         let start = pointer
             .grab_start_data()
             .and_then(|start| start.focus)

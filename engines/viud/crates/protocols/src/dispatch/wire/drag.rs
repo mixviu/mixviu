@@ -230,7 +230,7 @@ impl ToplevelDragState {
             .find_map(|d| d.live().map(|a| (a.surface, a.offset)))
     }
 
-    /// Mark every registered drag as finished.
+    /// Mark this seat's registered drags as finished.
     ///
     /// Called the moment the DnD ends (drop or cancel), not just when the
     /// pointer grab is torn down. A client is told the drag ended via
