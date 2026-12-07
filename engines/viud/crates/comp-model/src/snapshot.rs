@@ -1385,6 +1385,16 @@ pub static DESCRIPTORS: &[DescribeEntry] = &[
         "Advertised wl_seat name"
     ),
     volatile!(
+        [L("input"), L("seats"), K, L("colour")],
+        String,
+        "Compositor-assigned cursor colour, or null for the human theme"
+    ),
+    volatile!(
+        [L("input"), L("seats"), K, L("label")],
+        String,
+        "Compositor-owned participant label, or null for the human theme"
+    ),
+    volatile!(
         [L("input"), L("seats"), K, L("keyboard_focus")],
         Object,
         "Keyboard focus identity and generation, or null"
