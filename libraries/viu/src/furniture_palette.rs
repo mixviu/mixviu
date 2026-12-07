@@ -6,8 +6,13 @@ static RESOLVER: std::sync::OnceLock<Resolver> = std::sync::OnceLock::new();
 pub fn register(resolver: Resolver) {
     let _ = RESOLVER.set(resolver);
 }
-pub(crate) fn resolve(scheme: &str, mode: &str, strength:f64, contrast:design::Contrast) -> Result<serde_json::Value, String> {
+pub(crate) fn resolve(
+    scheme: &str,
+    mode: &str,
+    strength: f64,
+    contrast: design::Contrast,
+) -> Result<serde_json::Value, String> {
     RESOLVER
         .get()
-        .ok_or("furniture resolver unavailable in this host")?(scheme, mode, strength,contrast)
+        .ok_or("furniture resolver unavailable in this host")?(scheme, mode, strength, contrast)
 }

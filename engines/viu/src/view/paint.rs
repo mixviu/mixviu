@@ -21,32 +21,59 @@ use super::{
 use crate::templates::text as port_text;
 
 pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::roles::Roles, String> {
-    let accent = theme.accent().map(|c| design::roles::from_bytes(c.to_srgba8()))
+    let accent = theme
+        .accent()
+        .map(|c| design::roles::from_bytes(c.to_srgba8()))
         .unwrap_or(theme.dictionary().colours.primitives["palette.accent.default"]);
-    let override_accent = theme.context().accent.resolve(theme.mode())
+    let override_accent = theme
+        .context()
+        .accent
+        .resolve(theme.mode())
         .map(|c| design::roles::from_bytes(c.to_srgba8()));
-    design::roles::Roles::resolve_with_override(theme.dictionary(), theme.mode(), theme.contrast(), strength, accent, override_accent)
-        .map_err(str::to_owned)
+    design::roles::Roles::resolve_with_override(
+        theme.dictionary(),
+        theme.mode(),
+        theme.contrast(),
+        strength,
+        accent,
+        override_accent,
+    )
+    .map_err(str::to_owned)
 }
 
 // Semantic aliases resolve at paint time, so cached task/tray models recolour
 // on a session update. The cache belongs to the theme, never a scene model.
 pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
-    if !role.starts_with("panel.") { return hex(role); }
+    if !role.starts_with("panel.") {
+        return hex(role);
+    }
     if let Some(name) = role.strip_prefix("panel.accent.") {
         let scheme = design::Scheme::ALL.into_iter().find(|s| s.name() == name)?;
-        let preview = toolkit::Theme::for_context(design::DesignContext {scheme, mode: theme.mode(), ..Default::default()});
-        return Some(colour(crate::appearance::page(&preview, false).primary.surface));
+        let preview = toolkit::Theme::for_context(design::DesignContext {
+            scheme,
+            mode: theme.mode(),
+            ..Default::default()
+        });
+        return Some(colour(
+            crate::appearance::page(&preview, false).primary.surface,
+        ));
     }
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };
     }
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(key,_)| key != theme) {
-            *cache = Some((theme.clone(), roles(theme, design::scale::DEFAULT_STRENGTH).ok()?));
+        if cache.as_ref().is_none_or(|(key, _)| key != theme) {
+            *cache = Some((
+                theme.clone(),
+                roles(theme, design::scale::DEFAULT_STRENGTH).ok()?,
+            ));
         }
-        cache.as_ref()?.1.panel(role.strip_prefix("panel.")?).map(linear)
+        cache
+            .as_ref()?
+            .1
+            .panel(role.strip_prefix("panel.")?)
+            .map(linear)
     })
 }
 
@@ -438,14 +465,26 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             background_rect.max = background_rect.max.max(background_rect.min);
                         }
                         painter.rect_filled(background_rect, radius, fill);
-                        let selected = port_text(&node,"background") == "panel.selected";
+                        let selected = port_text(&node, "background") == "panel.selected";
                         let border = if selected {
-                            scene_colour(&scene.theme(), if hovered {"panel.selected-hover-border"}else{"panel.selected-border"})
+                            scene_colour(
+                                &scene.theme(),
+                                if hovered {
+                                    "panel.selected-hover-border"
+                                } else {
+                                    "panel.selected-border"
+                                },
+                            )
                         } else {
-                            scene_colour(&scene.theme(),port_text(&node,"border"))
+                            scene_colour(&scene.theme(), port_text(&node, "border"))
                         };
                         if let Some(border) = border {
-                            painter.rect_stroke(background_rect,radius,Stroke::new(1.0,border),StrokeKind::Inside);
+                            painter.rect_stroke(
+                                background_rect,
+                                radius,
+                                Stroke::new(1.0, border),
+                                StrokeKind::Inside,
+                            );
                         }
                     }
                 }
@@ -874,4 +913,3 @@ fn paint_image(
     painter.image(texture, rect, uv, tint);
     Some(cache)
 }
-

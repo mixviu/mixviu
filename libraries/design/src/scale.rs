@@ -33,12 +33,26 @@ fn interpolate(a: LinearRgba, b: LinearRgba, t: f64, hue: f64) -> LinearRgba {
 
 impl Scale {
     /// Explicit accent overrides remain supported until the S6 migration.
-    pub fn with_accent(mut self,accent:LinearRgba) -> Self {
-        let hue=linear_srgb_to_oklch(accent).2;
-        self.accent[5]=accent;
-        self.accent[6]=interpolate(accent,self.neutral[10],0.15,hue);
-        for i in 0..5 {self.accent[i]=interpolate(self.neutral[0],accent,f64::from(STEPS[i]-50)/450.0,hue);}
-        for i in 7..11 {self.accent[i]=interpolate(self.accent[6],self.neutral[10],f64::from(STEPS[i]-600)/350.0,hue);}
+    pub fn with_accent(mut self, accent: LinearRgba) -> Self {
+        let hue = linear_srgb_to_oklch(accent).2;
+        self.accent[5] = accent;
+        self.accent[6] = interpolate(accent, self.neutral[10], 0.15, hue);
+        for i in 0..5 {
+            self.accent[i] = interpolate(
+                self.neutral[0],
+                accent,
+                f64::from(STEPS[i] - 50) / 450.0,
+                hue,
+            );
+        }
+        for i in 7..11 {
+            self.accent[i] = interpolate(
+                self.accent[6],
+                self.neutral[10],
+                f64::from(STEPS[i] - 600) / 350.0,
+                hue,
+            );
+        }
         self
     }
     /// Anchor pins apply before tinting; a zero-strength projection is exact.
@@ -98,10 +112,20 @@ impl Scale {
 
 /// Fixed status hue, walked towards the mode's ink endpoint. The source is
 /// pinned at 500; later steps shed chroma as they approach black or white.
-pub(crate) fn status_ramp(seed:LinearRgba,mode:crate::Mode) -> [LinearRgba;11] {
-    let end=if mode==crate::Mode::Dark {LinearRgba::WHITE}else{LinearRgba::BLACK};
-    let hue=linear_srgb_to_oklch(seed).2;
-    std::array::from_fn(|i| if i<=5 {seed}else{interpolate(seed,end,f64::from(STEPS[i]-500)/450.0,hue)})
+pub(crate) fn status_ramp(seed: LinearRgba, mode: crate::Mode) -> [LinearRgba; 11] {
+    let end = if mode == crate::Mode::Dark {
+        LinearRgba::WHITE
+    } else {
+        LinearRgba::BLACK
+    };
+    let hue = linear_srgb_to_oklch(seed).2;
+    std::array::from_fn(|i| {
+        if i <= 5 {
+            seed
+        } else {
+            interpolate(seed, end, f64::from(STEPS[i] - 500) / 450.0, hue)
+        }
+    })
 }
 
 #[cfg(test)]

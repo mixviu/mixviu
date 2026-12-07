@@ -53,7 +53,8 @@ fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() 
             furniture::view::panel_palette_preview(
                 choice["scheme"].as_str().unwrap(),
                 choice["mode"].as_str().unwrap(),
-                model["strength"].as_f64().unwrap(),design::Contrast::Normal
+                model["strength"].as_f64().unwrap(),
+                design::Contrast::Normal
             )
             .unwrap()
         );
@@ -80,7 +81,14 @@ fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() 
             }
         }
         for id in [
-            "normal-profile", "high-profile", "primary", "field", "list.0", "list.1", "error", "link",
+            "normal-profile",
+            "high-profile",
+            "primary",
+            "field",
+            "list.0",
+            "list.1",
+            "error",
+            "link",
         ] {
             assert!(
                 view.geometry.contains_key(id),

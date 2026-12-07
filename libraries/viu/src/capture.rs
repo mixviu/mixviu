@@ -153,11 +153,13 @@ impl Drop for Capture {
 /// Assemble twelve equal native readbacks without rescaling their pixels.
 /// Mix owns ordering (scheme, then mode), capture and destination policy.
 pub(crate) fn contact_sheet(paths: &[String], destination: &Path) -> Result<Value, String> {
-    if ![12,36].contains(&paths.len()) || !destination.is_absolute() {
-        return Err("contact sheet requires twelve or thirty-six paths and an absolute destination".into());
+    if ![12, 36].contains(&paths.len()) || !destination.is_absolute() {
+        return Err(
+            "contact sheet requires twelve or thirty-six paths and an absolute destination".into(),
+        );
     }
-    let columns=if paths.len()==12 {4}else{6};
-    let rows=paths.len()/columns;
+    let columns = if paths.len() == 12 { 4 } else { 6 };
+    let rows = paths.len() / columns;
     let mut sheet: Option<ColorImage> = None;
     let mut tile_size = [0, 0];
     for (index, path) in paths.iter().enumerate() {
@@ -168,8 +170,12 @@ pub(crate) fn contact_sheet(paths: &[String], destination: &Path) -> Result<Valu
             .ok_or("contact sheet source refused by image budgets")?;
         if index == 0 {
             tile_size = image.size;
-            let width = tile_size[0].checked_mul(columns).ok_or("sheet width overflow")?;
-            let height = tile_size[1].checked_mul(rows).ok_or("sheet height overflow")?;
+            let width = tile_size[0]
+                .checked_mul(columns)
+                .ok_or("sheet width overflow")?;
+            let height = tile_size[1]
+                .checked_mul(rows)
+                .ok_or("sheet height overflow")?;
             if width.checked_mul(height).is_none_or(|n| n > 16_777_216) {
                 return Err("contact sheet exceeds sixteen megapixels".into());
             }
@@ -183,7 +189,8 @@ pub(crate) fn contact_sheet(paths: &[String], destination: &Path) -> Result<Valu
         }
         let sheet = sheet.as_mut().ok_or("missing contact sheet")?;
         for y in 0..tile_size[1] {
-            let start = (index / columns * tile_size[1] + y) * sheet.size[0] + index % columns * tile_size[0];
+            let start = (index / columns * tile_size[1] + y) * sheet.size[0]
+                + index % columns * tile_size[0];
             sheet.pixels[start..start + tile_size[0]]
                 .copy_from_slice(&image.pixels[y * tile_size[0]..(y + 1) * tile_size[0]]);
         }
@@ -298,16 +305,22 @@ mod tests {
         assert!(contact_sheet(&paths, &out).is_err());
         assert!(contact_sheet(&paths[..11], &dir.path().join("short.png")).is_err());
         for i in 12..36 {
-            let path=dir.path().join(format!("{i}.png"));
-            write_png(&path,&ColorImage::filled([2,3],Color32::from_rgb(i,50,100))).unwrap();
+            let path = dir.path().join(format!("{i}.png"));
+            write_png(
+                &path,
+                &ColorImage::filled([2, 3], Color32::from_rgb(i, 50, 100)),
+            )
+            .unwrap();
             paths.push(path.to_str().unwrap().to_owned());
         }
-        let extended=dir.path().join("strengths.png");
-        let receipt=contact_sheet(&paths,&extended).unwrap();
-        assert_eq!(receipt["tiles"],36);
-        let image=crate::image_view::decode_surface(&extended).unwrap();
-        assert_eq!(image.size,[12,18]);
-        for i in 0..36 {assert_eq!(image.pixels[(i/6*3)*12+i%6*2].r(),i as u8);}
+        let extended = dir.path().join("strengths.png");
+        let receipt = contact_sheet(&paths, &extended).unwrap();
+        assert_eq!(receipt["tiles"], 36);
+        let image = crate::image_view::decode_surface(&extended).unwrap();
+        assert_eq!(image.size, [12, 18]);
+        for i in 0..36 {
+            assert_eq!(image.pixels[(i / 6 * 3) * 12 + i % 6 * 2].r(), i as u8);
+        }
         let changed = dir.path().join("changed.png");
         write_png(&changed, &ColorImage::filled([3, 3], Color32::RED)).unwrap();
         paths[11] = changed.to_str().unwrap().to_owned();

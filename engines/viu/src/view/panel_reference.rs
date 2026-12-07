@@ -159,4 +159,3 @@ pub(super) fn legacy_colour(theme: &toolkit::Theme, role: &str) -> Option<Color3
         _ => None,
     }
 }
-
