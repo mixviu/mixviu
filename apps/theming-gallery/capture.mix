@@ -10,7 +10,7 @@ end
 on job.run
   $a=$event.args;$paths=[];$frames=[];$receipt=nil
   try
-    for $index=0 to 11
+    for $index=0 to 35
       if viu_cancelled() then raise("CANCELLED","capture cancelled") end
       $tile=request($a.service,"theming-gallery.select",{index:$index})
       request($a.service,"viu.ui.hover",{id:"list.1"})

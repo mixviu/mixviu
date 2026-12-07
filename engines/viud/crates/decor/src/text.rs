@@ -16,7 +16,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::layout::DecoFontFamily;
 use cosmic_text::{
     Attrs, Buffer, Color, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping,
-    SwashCache, Weight, Wrap, fontdb,
+    SwashCache, Weight, Wrap,
 };
 
 type WidthEntry = (String, DecoFontFamily, u32, u16, f32);
@@ -70,16 +70,7 @@ pub fn title_width(title: &str, family: &DecoFontFamily, size: f32, weight: u16)
 /// The process-wide font system: the embedded faces only.
 fn font_system() -> &'static Mutex<FontSystem> {
     static FONTS: OnceLock<Mutex<FontSystem>> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        let mut db = fontdb::Database::new();
-        for &weight in theme::fonts::INTER_WEIGHTS {
-            db.load_font_data(theme::fonts::inter_face(weight).1.to_vec());
-        }
-        db.load_font_data(theme::fonts::mono_face().1.to_vec());
-        db.set_sans_serif_family("Inter");
-        db.set_monospace_family("JetBrains Mono");
-        Mutex::new(FontSystem::new_with_locale_and_db("en-US".into(), db))
-    })
+    FONTS.get_or_init(|| Mutex::new(fonts::cosmic::desktop()))
 }
 
 /// An 8-bit coverage mask, row-major from the top-left.
