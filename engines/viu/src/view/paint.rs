@@ -21,10 +21,7 @@ use super::{
 use crate::templates::text as port_text;
 
 pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::roles::Roles, String> {
-    let accent = theme
-        .accent()
-        .map(|c| design::roles::from_bytes(c.to_srgba8()))
-        .unwrap_or(theme.dictionary().colours.primitives["palette.accent.default"]);
+    let accent = design::roles::from_bytes(scheme_accent(theme).to_array());
     let override_accent = theme
         .context()
         .accent
@@ -41,22 +38,32 @@ pub(super) fn roles(theme: &toolkit::Theme, strength: f64) -> Result<design::rol
     .map_err(str::to_owned)
 }
 
-// Semantic aliases resolve at paint time, so cached task/tray models recolour
+fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
+    theme.accent().map_or_else(
+        || colour(crate::appearance::page(theme, false).primary.surface),
+        |c| {
+            let [r, g, b, _] = c.to_srgba8();
+            Color32::from_rgb(r, g, b)
+        },
+    )
+}
+\n// Semantic aliases resolve at paint time, so cached task/tray models recolour
 // on a session update. The cache belongs to the theme, never a scene model.
 pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {
         return hex(role);
     }
     if let Some(name) = role.strip_prefix("panel.accent.") {
-        let scheme = design::Scheme::ALL.into_iter().find(|s| s.name() == name)?;
+        let (name, fallback) = name.split_once('.').unwrap_or((name, ""));
+        let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
+            return hex(fallback);
+        };
         let preview = toolkit::Theme::for_context(design::DesignContext {
             scheme,
             mode: theme.mode(),
             ..Default::default()
         });
-        return Some(colour(
-            crate::appearance::page(&preview, false).primary.surface,
-        ));
+        return Some(scheme_accent(&preview));
     }
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };

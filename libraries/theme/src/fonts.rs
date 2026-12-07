@@ -6,30 +6,9 @@ use design::TypographyRole;
 pub const CHROME_WEIGHT: u16 = 400;
 
 /// Static Inter weights available to interface controls and title renderers.
-pub const INTER_WEIGHTS: &[u16] = &[300, 400, 500, 600, 700];
-
-const INTER_LIGHT: &[u8] = include_bytes!("../../toolkit/assets/fonts/Inter-Light.ttf");
-const INTER_REGULAR: &[u8] = include_bytes!("../../toolkit/assets/fonts/Inter-Regular.ttf");
-const INTER_MEDIUM: &[u8] = include_bytes!("../../toolkit/assets/fonts/Inter-Medium.ttf");
-const INTER_SEMIBOLD: &[u8] = include_bytes!("../../toolkit/assets/fonts/Inter-SemiBold.ttf");
-const INTER_BOLD: &[u8] = include_bytes!("../../toolkit/assets/fonts/Inter-Bold.ttf");
-
-/// The embedded static Inter face nearest `weight` (CSS numbers): 300, 400,
-/// 500, 600 or 700, with lighter requests taking Light and heavier Bold.
-pub fn inter_face(weight: u16) -> (&'static str, &'static [u8]) {
-    match weight {
-        0..=349 => ("Inter-Light", INTER_LIGHT),
-        350..=449 => ("Inter-Regular", INTER_REGULAR),
-        450..=549 => ("Inter-Medium", INTER_MEDIUM),
-        550..=649 => ("Inter-SemiBold", INTER_SEMIBOLD),
-        _ => ("Inter-Bold", INTER_BOLD),
-    }
-}
-
-/// The embedded monospace face (JetBrains Mono Regular), for consumers that
-/// shape text themselves, such as the compositor's window titles.
+pub use fonts::{INTER_WEIGHTS, inter_face};
 pub fn mono_face() -> (&'static str, &'static [u8]) {
-    assets::mix::mono_face(400)
+    fonts::mono_face(400)
 }
 
 /// Body and display weights, with the session override preserving the
@@ -51,4 +30,54 @@ pub fn weights(theme: &Theme) -> (u16, u16) {
         display = (i32::from(weight) + offset).clamp(300, 700) as u16;
     }
     (ui, display)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Body,
+    Heading,
+    Caption,
+    Mono,
+    Title,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextStyle {
+    pub family: String,
+    pub weight: u16,
+    pub size: f32,
+    pub line_height: Option<f32>,
+}
+
+/// Logical sizes: design × interface scale × accessibility text scale.
+/// Backends retain their existing family and monospace policies in slice 1.
+pub fn resolve(theme: &Theme, role: Role, text_scale: f32) -> TextStyle {
+    let design_role = match role {
+        Role::Body => TypographyRole::Ui,
+        Role::Heading | Role::Title => TypographyRole::UiDisplay,
+        Role::Caption => TypographyRole::Small,
+        Role::Mono => TypographyRole::Mono,
+    };
+    let record = design::active_typography(Some(theme.typography()), design_role);
+    let (body, heading) = weights(theme);
+    let weight = match role {
+        Role::Body => body,
+        Role::Heading => heading,
+        Role::Title if theme.overlay().weight.is_some() => heading,
+        _ => record.weight,
+    };
+    let family = if role == Role::Mono {
+        theme.overlay().mono.as_ref()
+    } else {
+        theme.overlay().family.as_ref()
+    }
+    .unwrap_or(&record.family)
+    .clone();
+    let scale = theme.interface_size_scale() * text_scale;
+    TextStyle {
+        family,
+        weight,
+        size: record.font_size as f32 * scale,
+        line_height: record.line_height.map(|h| h as f32 * scale),
+    }
 }
