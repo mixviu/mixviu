@@ -1,6 +1,8 @@
 # Shell panel modes
 
 `shell.panel.mode {edge:"right", mode:"docked"}` changes a panel immediately.
+Panels, launcher, topbar and other layer-shell scenes receive the independent
+agent seat without an executable opt-in. App windows retain their sharing setting.
 Managed bottom, left and right modes persist through settingsd under their owning record's ID.
 
 | Host mode | Stored `mode` | Stored `autohide` |

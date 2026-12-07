@@ -170,6 +170,8 @@ fn external_clients_only_see_the_opted_in_seat() {
             "SEATS=seat0"
         };
         assert!(text.contains(&format!("{expected}\n")), "{text}");
+        assert_eq!(harness.client.state.globals.iter().filter(|(_, interface, _)| interface == "wl_seat").count(), 2,
+            "another client's late seat must not be announced to this registry");
         // Pump EOF without fetching another registry: disconnect itself must
         // retire the cached decision, even if no more clients ever connect.
         while decisions.lock().unwrap().len() != initial_clients {

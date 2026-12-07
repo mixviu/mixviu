@@ -493,7 +493,6 @@ impl<A: WireTrait + 'static> Wire<A> {
         };
         for id in disconnected {
             if let Some(global) = self.state.seat.agent_shell_globals.remove(&id) {
-                eprintln!("SHELL_AGENT_PRUNE {id:?} {global:?}");
                 self.state
                     .output
                     .display_handle
@@ -773,7 +772,6 @@ impl<A: WireTrait + 'static> Wire<A> {
                                     &self.state.output.display_handle,
                                     move |candidate| candidate.id() == target,
                                 );
-                                eprintln!("SHELL_AGENT_ADD {id:?} {global:?}");
                                 self.state.seat.agent_shell_globals.insert(id, global);
                             }
                         }
