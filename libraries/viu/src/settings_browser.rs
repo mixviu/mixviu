@@ -1628,6 +1628,92 @@ fn draw_control(
                 }
             });
         }
+        "choice" if row["presentation"] == "colour-grid" => {
+            let grid = &row["grid"];
+            let length = |group: &str, name: &str, default: f32| {
+                grid[group][name]
+                    .as_f64()
+                    .filter(|n| n.is_finite() && *n > 0.0 && *n <= 64.0)
+                    .map_or(default, |n| n as f32)
+            };
+            let chip = length("chip", "height", 12.0);
+            let height = length("item", "height", 28.0);
+            let padding = length("item", "padding", 5.0);
+            let radius = length("item", "radius", 6.0);
+            let gap = length("layout", "gap", 6.0);
+            let row_gap = length("column", "gap", 4.0);
+            let font_size = length("name", "size", 12.0);
+            let outline = length("item", "outline_width", 1.0);
+            let theme = crate::appearance::session_theme(ui.ctx());
+            let (raised, accent) =
+                design::desktop_tint::grid_treatment(theme.dictionary(), theme.mode());
+            let (raised, accent) = (
+                toolkit::style::colour(raised),
+                toolkit::style::colour(accent),
+            );
+            let choices = array(&row["choices"]).collect::<Vec<_>>();
+            let each = ((ui.available_width() - gap) / 2.0).max(1.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for col in 0..2 {
+                    ui.vertical(|ui| {
+                        ui.set_width(each);
+                        ui.spacing_mut().item_spacing.y = row_gap;
+                        for (index, choice) in choices.iter().enumerate().skip(col * 3).take(3) {
+                            let selected = choice["value"] == row["value"];
+                            let (rect, r) =
+                                ui.allocate_exact_size(vec2(each, height), Sense::click());
+                            if selected || r.hovered() {
+                                ui.painter().rect_filled(
+                                    rect,
+                                    Look::radius(radius),
+                                    if selected { raised } else { look.card_hover },
+                                );
+                            }
+                            if let Some((fill, _)) = scheme_swatch(
+                                text(choice, "value"),
+                                row["resolved_dark"].as_bool().unwrap_or(look.dark),
+                            ) {
+                                let chip_rect = Rect::from_center_size(
+                                    pos2(rect.left() + padding + chip / 2.0, rect.center().y),
+                                    vec2(chip, chip),
+                                );
+                                ui.painter()
+                                    .rect_filled(chip_rect, Look::radius(radius), fill);
+                            }
+                            ui.painter().text(
+                                pos2(rect.left() + padding + chip + gap, rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                text(choice, "label"),
+                                egui::FontId::proportional(font_size),
+                                look.text,
+                            );
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    Look::radius(radius),
+                                    Stroke::new(outline, accent),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                            r.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::Role::RadioButton,
+                                    ui.is_enabled(),
+                                    selected,
+                                    text(choice, "label"),
+                                )
+                            });
+                            focus_ring(ui, &r, rect, radius, look);
+                            record(geometry, id, &format!("row.{key}.choice.{index}"), &r);
+                            if r.clicked() && !selected {
+                                edit = Some(choice["value"].clone());
+                            }
+                        }
+                    });
+                }
+            });
+        }
         "choice" if row["presentation"] == "schemes" => {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(look.xs, look.xs);
@@ -2067,6 +2153,81 @@ fn scheme_swatch(name: &str, dark: bool) -> Option<(Color32, Option<Color32>)> {
             )
         })
     })
+}
+
+#[cfg(test)]
+mod colour_grid_tests {
+    use super::*;
+
+    #[test]
+    fn colour_choices_keep_two_columns_of_three_and_route_the_clicked_scheme() {
+        for mode in design::Mode::ALL {
+            let ctx = egui::Context::default();
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                mode,
+                ..Default::default()
+            });
+            crate::appearance::install_theme(&ctx, &theme).unwrap();
+            let look = Look::of(&theme, &Value::Null);
+            let row = json!({"id":"scheme","title":"Colour","kind":"choice","presentation":"colour-grid","value":"mono","blocked":null,
+                "grid":{"chip":{"height":12,"width":12},"item":{"height":28,"padding":5,"radius":6,"outline_width":1},"name":{"size":12},"layout":{"gap":6},"column":{"gap":4}},
+                "choices":[{"value":"ocean","label":"Ocean"},{"value":"crimson","label":"Crimson"},{"value":"stone","label":"Stone"},{"value":"forest","label":"Forest"},{"value":"sunset","label":"Sunset"},{"value":"mono","label":"Mono"}]});
+            let mut geometry = BTreeMap::new();
+            let mut events = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    draw_control(ui, "browser", &row, &look, &mut geometry, &mut events);
+                },
+            );
+            output.textures_delta.clear();
+            let rects: Vec<_> = (0..6)
+                .map(|i| geometry[&format!("browser.row.scheme.choice.{i}")])
+                .collect();
+            for col in 0..2 {
+                for i in col * 3..col * 3 + 3 {
+                    assert_eq!(rects[i].height(), 28.0);
+                    assert_eq!(rects[i].left(), rects[col * 3].left());
+                    if i % 3 > 0 {
+                        assert_eq!(rects[i].top() - rects[i - 1].bottom(), 4.0);
+                    }
+                }
+            }
+            assert_eq!(rects[3].left() - rects[0].right(), 6.0);
+            let point = rects[3].center();
+            let mut edited = None;
+            for pressed in [true, false] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(400.0, 200.0),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(point),
+                            egui::Event::PointerButton {
+                                pos: point,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        edited =
+                            draw_control(ui, "browser", &row, &look, &mut geometry, &mut events)
+                                .or(edited.take());
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            assert_eq!(edited, Some(json!("forest")));
+        }
+    }
 }
 
 fn cosmic_switch(ui: &mut Ui, on: bool, look: &Look, name: &str) -> Response {

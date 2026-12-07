@@ -194,6 +194,7 @@ pub struct Theme {
     band: design::title_band::Settings,
     overlay: Overlay,
     overlay_style: Option<ResolvedStyle>,
+    desktop_tint: bool,
 }
 
 /// The selection a selection-only file or a full document's legacy record
@@ -224,8 +225,9 @@ impl Theme {
     /// failure here is a broken build, not a runtime condition.
     pub fn for_context(context: DesignContext) -> Self {
         let document = embedded_document();
-        let mut theme =
-            Self::compile(&document, context).expect("the embedded default design compiles");
+        let context = design::desktop_tint::context(&document, context);
+        let mut theme = Self::compile_inner(&document, context, true)
+            .expect("the embedded default design compiles");
         theme.source_digest = design::source_digest(design::EMBEDDED_DEFAULT_SOURCE);
         theme
     }
@@ -378,7 +380,20 @@ impl Theme {
     }
 
     pub fn compile(document: &DesignSourceDocument, context: DesignContext) -> Result<Self, Error> {
-        match design::compile_design_context(document, context.clone()) {
+        Self::compile_inner(document, context, false)
+    }
+
+    fn compile_inner(
+        document: &DesignSourceDocument,
+        context: DesignContext,
+        desktop_tint: bool,
+    ) -> Result<Self, Error> {
+        let compiled = if desktop_tint {
+            design::compile_desktop_context(document, context.clone())
+        } else {
+            design::compile_design_context(document, context.clone())
+        };
+        match compiled {
             DesignCompileResult::Success(success) => {
                 // Old custom sources without a style family retain pair
                 // geometry derived from their own metrics. Moving the shipped
@@ -410,6 +425,7 @@ impl Theme {
                     band: Default::default(),
                     overlay: Overlay::default(),
                     overlay_style: None,
+                    desktop_tint,
                 })
             }
             DesignCompileResult::Fatal(failure) => Err(Error::Compile(failure.diagnostics)),
@@ -462,10 +478,17 @@ impl Theme {
                     })?;
                     Self::from_source_in(&path.display().to_string(), &source, context)?
                 } else {
-                    Self::compile(&self.document, context).map_err(|error| Error::Validation {
-                        digest: self.source_digest.clone(),
-                        error: Box::new(error),
-                    })?
+                    let context = if self.desktop_tint {
+                        design::desktop_tint::context(&self.document, context)
+                    } else {
+                        context
+                    };
+                    Self::compile_inner(&self.document, context, self.desktop_tint).map_err(
+                        |error| Error::Validation {
+                            digest: self.source_digest.clone(),
+                            error: Box::new(error),
+                        },
+                    )?
                 };
                 if self.source_path.is_none() {
                     theme.source_digest = self.source_digest.clone();

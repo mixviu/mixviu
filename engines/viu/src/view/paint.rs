@@ -38,14 +38,17 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     // Settings scheme previews resolve the named scheme in the current mode.
     if let Some(name) = role.strip_prefix("panel.accent.") {
         let scheme = design::Scheme::ALL.into_iter().find(|s| s.name() == name)?;
-        let preview = toolkit::Theme::for_context(design::DesignContext {
-            scheme,
-            mode: theme.mode(),
-            ..Default::default()
-        });
-        return Some(colour(
-            crate::appearance::page(&preview, false).primary.surface,
-        ));
+        type Previews = std::collections::BTreeMap<(&'static str, &'static str), Color32>;
+        static PREVIEWS: std::sync::OnceLock<std::sync::Mutex<Previews>> = std::sync::OnceLock::new();
+        let mut previews = PREVIEWS.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        return Some(*previews.entry((scheme.name(),theme.mode().name())).or_insert_with(|| {
+            let preview = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode: theme.mode(),
+                ..Default::default()
+            });
+            colour(crate::appearance::page(&preview, false).primary.surface)
+        }));
     }
     // The same surface app pages use (`page(theme, false)`: base is the
     // secondary pair), so every piece of furniture and every app agree:
@@ -95,9 +98,13 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     };
     match role {
         "panel.background" => Some(background),
-        "panel.raised" => Some(raised),
+        "panel.raised" => Some(linear(
+            design::desktop_tint::grid_treatment(theme.dictionary(), theme.mode()).0,
+        )),
         "panel.border" => Some(colour(palette.border)),
-        "panel.accent" => Some(status("accent", selected)),
+        "panel.accent" => Some(linear(
+            design::desktop_tint::grid_treatment(theme.dictionary(), theme.mode()).1,
+        )),
         "panel.accent-soft" => Some(accent_soft),
         "panel.warning" => Some(status("warning", foreground)),
         "panel.danger" => Some(status("danger", colour(palette.destructive.surface))),

@@ -31,6 +31,31 @@ pub fn compile_design_context(
     compile_selected(document, context, false)
 }
 
+/// The shipped desktop's current colour projection. Keep this explicit so
+/// seal verification and custom sources retain historical design semantics.
+pub fn compile_desktop_context(
+    document: &DesignSourceDocument,
+    context: DesignContext,
+) -> DesignCompileResult {
+    let result = compile_design_context(document, context.clone());
+    if !crate::desktop_tint::is_family(context.scheme) {
+        return result;
+    }
+    let DesignCompileResult::Success(baseline) = result else {
+        return result;
+    };
+    let mut flattened = flatten_source(&document.v1, context.clone());
+    crate::desktop_tint::complete(
+        &mut flattened.source,
+        baseline.candidate.dictionary(),
+        &context,
+    );
+    flattened
+        .runtime_colours
+        .extend(crate::seeds::ROLE_MAP.map(|(role, _)| format!("chrome.{role}")));
+    compile_flat_source(&document.identity, &flattened, context)
+}
+
 fn compile_selected(
     document: &DesignSourceDocument,
     context: DesignContext,
@@ -264,6 +289,7 @@ fn compile_flat_source_at(
 ) -> DesignCompileResult {
     let mut completed_source = flattened.source.clone();
     let mut authored_colors = flattened.authored_colours();
+    authored_colors.extend(flattened.runtime_colours.iter().cloned());
     let mut palette_origins = BTreeMap::new();
     let mut palette_pair_origins = BTreeMap::new();
     // Only absent, post-freeze scheme bindings take the compatibility
@@ -325,12 +351,22 @@ fn compile_flat_source_at(
     }
     // The colour axes: the derived scheme's roles, or an authored scheme's
     // chosen semantic accent, as authored primitives.
-    let derived_origins = crate::seeds::complete_source(
+    let mut derived_origins = crate::seeds::complete_source(
         &mut completed_source,
         &mut authored_colors,
         &context,
         semantics,
     );
+    derived_origins.extend(flattened.runtime_colours.iter().map(|name| {
+        (
+            name.clone(),
+            format!(
+                "derive.desktop.{}.{}.{name}",
+                context.scheme.name(),
+                context.mode.name()
+            ),
+        )
+    }));
     let source = &completed_source;
     let origins = &flattened.origins;
     let colours = match compile_colour_tokens(source, context.clone()) {
@@ -362,9 +398,11 @@ fn compile_flat_source_at(
     };
 
     if let Some(chrome) = chrome.as_mut() {
-        crate::seeds::apply_accent(chrome, &context);
-        if context.contrast == crate::Contrast::High {
-            crate::family::chrome::high_contrast(chrome, context.mode);
+        if flattened.runtime_colours.is_empty() {
+            crate::seeds::apply_accent(chrome, &context);
+            if context.contrast == crate::Contrast::High {
+                crate::family::chrome::high_contrast(chrome, context.mode);
+            }
         }
     }
 
@@ -1094,6 +1132,7 @@ impl SourceOrigins {
 struct FlattenedSource {
     source: DesignV1Source,
     origins: SourceOrigins,
+    runtime_colours: BTreeSet<String>,
 }
 
 impl FlattenedSource {
@@ -1238,6 +1277,7 @@ fn flatten_source(source: &DesignV1Source, context: DesignContext) -> FlattenedS
     FlattenedSource {
         source: flattened,
         origins,
+        runtime_colours: BTreeSet::new(),
     }
 }
 
