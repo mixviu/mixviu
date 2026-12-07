@@ -142,9 +142,8 @@ fn roundness_from_a_null_style_takes_the_schemes_own_style() {
     }
 }
 
-/// The format-4 table keeps its old Plain roundness when importing a hue
-/// scheme. The live binding now uses MixViu; importing old choices must not
-/// reinterpret their roundness. Only the authored schemes: format 4 cannot hold
+/// The table is the embedded design's own binding, read from the design, so
+/// it cannot drift from it. Only the authored schemes: format 4 cannot hold
 /// the derived `mixos`, so a migrated record never names it.
 #[test]
 fn scheme_style_follows_the_embedded_binding() {
