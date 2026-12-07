@@ -339,7 +339,7 @@ pub fn input_received_on<I: InputBackend>(
 
     let forward = if seat == surfaces::SeatKind::Agent {
         // Layer-shell focus is seat-local; compositor UI remains in its owning
-        // seat's registry. Agent shell advertisement is a separate stage.
+        // seat's registry. Public shell layers advertise the agent seat too.
         if let Some(surface) = exclusive_layer(_loop) {
             keyboard.set_focus(
                 &mut _loop.state,
