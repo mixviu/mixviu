@@ -1571,14 +1571,7 @@ impl Views {
             )
         });
         let body = crate::editor::native_palette(ui, widget);
-        terminal.set_default_colours(
-            [body.text.r(), body.text.g(), body.text.b()],
-            [
-                body.background.r(),
-                body.background.g(),
-                body.background.b(),
-            ],
-        );
+        terminal.set_text_palette(&body);
         let mut snapshot = super::view_search::snapshot(
             &mut surface.search,
             widget,

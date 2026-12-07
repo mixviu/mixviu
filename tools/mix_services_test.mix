@@ -9,6 +9,7 @@ if $g.opts.service != nil and not contains(["agentd", "streamd", "peersd", "rele
 end
 $mix = realpath($g.opts.mix)
 $bin = realpath($g.opts.bin)
+print(run_argv_must([$mix, "tools/release_stage_test.mix"], {timeout:30, env:{MIX_TEST_MIX_EXE:$mix}}))
 $lifetime = run_argv([$mix, "tests/private_bus_parent_death_test.mix"], {timeout:15,
   env:{MIX_TEST_MIX_EXE:$mix, MIX_TEST_NODED_EXE:$bin .. "/noded"},
   stdout:"inherit"})

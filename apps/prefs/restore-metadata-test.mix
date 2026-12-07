@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$root=dirname(script_path())
+$actions=json_parse(read_file(path_join($root,"actions.json")))
+$forget=filter($actions,fn($a)=$a.id=="windows.forget")[0]
+if not deep_eq(sort(keys($forget)),sort(keys($actions[0]))) or $forget.class!="intent" or $forget.schema!=nil or $forget.menu!=nil then raise("RESTORE","forget action must have the uniform metadata shape") end
+if not contains(read_file(path_join($root,"strings.ftl")),"\nsettings-apps-startup-restore = Restore saved window positions\n") then raise("RESTORE","restore registry label must be translated") end
+print("PASS restore action metadata and registry label")

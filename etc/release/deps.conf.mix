@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Generated from release binaries: readelf DT_NEEDED, resolved by ldd, then
+-- pacman -Qo ownership; glibc excluded; transitive libraries are pacman's job.
+{
+  "desktop": [
+    "libgcc",
+    "libinput",
+    "libpipewire",
+    "libpulse",
+    "libstdc++",
+    "libxkbcommon",
+    "mesa",
+    "pixman",
+    "seatd",
+    "systemd-libs"
+  ],
+  "schema": 1,
+  "server": [
+    "libgcc"
+  ]
+}
