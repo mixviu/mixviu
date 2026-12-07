@@ -864,7 +864,9 @@ fn settings($snap)
   $schemes = {}
   for each $s in $snap.schemes
     $on = $s.name == $snap.scheme
-    $schemes[$s.name] = {accent: "panel.accent." .. $s.name, background: $on ? "panel.raised" : "#00000000", mark: $on ? "●" : "○"}
+    -- 2x3 swatch grid (Mark, 2026-12-07): the selected colour is raised with a
+    -- 1 px panel.accent outline (theming ruling 7: a border for selected).
+    $schemes[$s.name] = {accent: "panel.accent." .. $s.name, background: $on ? "panel.raised" : "#00000000", border: $on ? 1 : 0}
   end
   $sizes = {}
   for each $edge in ["top", "bottom", "left", "right"]
