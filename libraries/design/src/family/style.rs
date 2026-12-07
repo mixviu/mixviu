@@ -11,12 +11,12 @@
 //!
 //! ```text
 //! style: {
-//!   schemes: { ocean: "plain", ..., pro: "pro" },
+//!   schemes: { ocean: "mixviu", ..., pro: "pro" },
 //!   styles: { plain: { toggle: "switch", title_bar_height: 30.0, ... }, pro: { ... } }
 //! }
 //! ```
 //!
-//! `styles` names token sets; `schemes` binds every scheme to one of them,
+//! `styles` names token sets (including built-in forms); `schemes` binds every scheme to one of them,
 //! its own style. A context's style axis ([`crate::DesignContext::style`])
 //! selects any authored style instead, so any scheme can take any style.
 //! Every style authors every token: a missing, unknown or ill-typed token is
@@ -1385,7 +1385,7 @@ mod tests {
         }
     }
 
-    /// The hue schemes: today's derived look, as data.
+    /// The legacy pair-based look, retained for explicit style selections.
     fn plain() -> ResolvedStyle {
         ResolvedStyle {
             item_spacing_x: 4.0,
@@ -1474,6 +1474,18 @@ mod tests {
                 colours.push(palette);
             }
         }
+    }
+
+    #[test]
+    fn a_probe_form_changes_geometry_without_changing_colours() {
+        let mut document = embedded();
+        let family = document.v1.families.style.as_mut().unwrap();
+        let mut probe = crate::form::Form::Mixviu.tokens().clone();
+        probe.insert("title_bar_height".into(), StyleValueSource::Number(48.0));
+        family.styles.insert("probe".into(), probe);
+        family.schemes.insert("ocean".into(), "probe".into());
+        assert_eq!(compile(&document.v1, Scheme::Ocean, None).unwrap().unwrap().title_bar_height, 48.0);
+        assert_eq!(compile(&document.v1, Scheme::Crimson, None).unwrap().unwrap(), adwaita());
     }
 
     #[test]
