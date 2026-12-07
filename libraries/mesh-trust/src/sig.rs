@@ -163,7 +163,11 @@ mod tests {
     use rand::rngs::OsRng;
 
     fn fresh_keypair() -> (SigningKey, [u8; 32]) {
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let pk = sk.verifying_key().to_bytes();
         (sk, pk)
     }
@@ -227,7 +231,11 @@ mod tests {
     #[test]
     fn sign_then_verify_round_trips() {
         // sign_ed25519 (prover) and verify_ed25519 (broker) agree byte-for-byte.
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let pk = sk.verifying_key().to_bytes();
         let seed = sk.to_bytes(); // 32-byte private seed
         let msg = b"canonical admission transcript bytes";
@@ -347,7 +355,11 @@ mod tests {
         // Produce a real signature, look up the key via the same
         // selector the producer claimed, and verify.
         let now = Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).unwrap();
-        let sk = SigningKey::generate(&mut OsRng);
+        let sk = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let pk = sk.verifying_key().to_bytes();
         let trusted = trusted_with(pk, "2026q3", now);
 

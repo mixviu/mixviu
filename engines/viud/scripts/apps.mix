@@ -23,6 +23,28 @@
 -- property mutation are local-only. Mesh callers can flood refused-history
 -- rows: a known limit.
 $a = require("lib/apps.mix")
+$desk_pair = require("lib/desk_pair.mix")
+
+fn pair_rpc($command,$body)
+  send comp $command body=$body timeout=12
+  if $rc!=0 then raise("PAIR",$command..": "..json_encode($result)) end
+  return $result
+end
+
+on desk.pair desc "Term left, Ced right on the current output and workspace; focus Ced"
+  if not local_origin() then
+    reply(10,json_encode({error:"forbidden"}))
+  else
+    try
+      $paired=$desk_pair.pair(fn($cmd,$body)=pair_rpc($cmd,$body),fn($request)=start_app($request))
+      reply(0,json_encode($paired))
+    catch $why
+      eprint("desk.pair: "..$why)
+      send notify notify.send body={summary:"Term and Ced pair failed",body:$why,app:"apps",level:"error",timeout_ms:8000} timeout=3
+      reply(10,json_encode({error:"pair_failed",message:$why}))
+    end
+  end
+end
 
 $apps = $a.scan_apps($a.application_dirs(), $a.locale_id(), "MIXOS")
 $icon_ctx = $a.icon_ctx()

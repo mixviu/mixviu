@@ -43,6 +43,68 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 #[cfg(test)]
 #[path = "conformance.rs"]
 mod conformance;
+#[test]
+fn pending_input_cap_order_agent_refusal_and_notice_boundaries() {
+    Terminal::assert_pending_input_and_notice();
+}
+#[test]
+fn pending_input_flushes_through_metered_pty_before_later_input_and_latest_size_wins() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::empty(80, 24, 100);
+    terminal.hold_launch();
+    terminal
+        .listener
+        .key(Key::Char('a'), Instant::now())
+        .unwrap();
+    terminal.paste("bc\n").unwrap();
+    terminal.resize(90, 30, 0, 0);
+    terminal.resize(100, 40, 0, 0);
+    terminal
+        .launch_with(
+            crate::terminal::config::Settings {
+                config: Default::default(),
+                term: "xterm-256color".into(),
+            },
+            None,
+            1,
+            LaunchSettings {
+                program: "/usr/bin/cat",
+                home: None,
+                cwd: Some(home.path().to_string_lossy().into_owned()),
+                environment: Vec::new(),
+            },
+        )
+        .unwrap();
+    terminal.paste("later\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snapshot = terminal.snapshot();
+        if snapshot.contains("abc") && snapshot.contains("later") {
+            assert!(snapshot.find("abc") < snapshot.find("later"));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{snapshot}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // input_written counts timestamped keys; paste has no key timestamp.
+    // bytes_written is the actual MeteredPty write count for both lanes.
+    assert_eq!(terminal.stats.lock().unwrap().bytes_written, 10);
+    let writes = terminal.listener.writes.lock().unwrap();
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    assert_eq!(
+        unsafe {
+            libc::ioctl(
+                writes.pty.as_ref().unwrap().as_raw_fd(),
+                libc::TIOCGWINSZ,
+                &mut size,
+            )
+        },
+        0
+    );
+    assert_eq!((size.ws_col, size.ws_row), (100, 40));
+    drop(writes);
+    terminal.shutdown();
+}
 pub type Stats = Arc<Mutex<Metrics>>;
 type Grid = Arc<FairMutex<Crosswords<Listener>>>;
 type WeakGrid = std::sync::Weak<FairMutex<Crosswords<Listener>>>;
@@ -90,6 +152,10 @@ struct Pending {
 }
 #[derive(Default)]
 struct Writes {
+    bell_until: Option<Instant>,
+    launching: bool,
+    launch_bytes: VecDeque<(Vec<u8>, Option<Instant>)>,
+    launch_size: usize,
     #[cfg(test)]
     block_control: bool,
     pty: Option<OwnedFd>,
@@ -252,6 +318,21 @@ impl Listener {
             return Err("terminal closing".into());
         }
         let control = control || permit.is_some();
+        if writes.launching {
+            if control {
+                return Err("pending: Bus session launch unresolved".into());
+            }
+            if bytes.len() > 65536_usize.saturating_sub(writes.launch_size) {
+                writes.bell_until = Some(Instant::now() + Duration::from_millis(200));
+                // Visible bell, with an error for paste callers. Refuse the
+                // whole event; never admit a prefix of a key/paste sequence.
+                self.dirty();
+                return Err("pending input queue full (64 KiB)".into());
+            }
+            writes.launch_size += bytes.len();
+            writes.launch_bytes.push_back((bytes, key));
+            return Ok(());
+        }
         if control && bytes.len() > 65536_usize.saturating_sub(writes.control_bytes) {
             return Err("PTY input queue full".into());
         }
@@ -285,6 +366,9 @@ impl Listener {
         self.type_text_in_lane(text, true)
     }
     fn type_text_in_lane(&self, text: &str, control: bool) -> Result<(), String> {
+        if control && self.writes.lock().unwrap().launching {
+            return Err("pending: Bus session launch unresolved".into());
+        }
         let bytes = encode_text(text)?;
         if bytes.is_empty() {
             return Ok(());
@@ -352,6 +436,9 @@ impl Listener {
         let bytes = encode_text(text).map_err(|_| "INVALID_ARGUMENT")?;
         let sends_bytes = !bytes.is_empty();
         let mut writes = self.writes.lock().unwrap();
+        if writes.launching {
+            return Err("pending");
+        }
         if !Self::check_foreground(&mut writes) {
             return Err("FORBIDDEN");
         }
@@ -695,6 +782,9 @@ pub enum ScrollRequest {
 }
 
 pub struct Terminal {
+    pub(crate) pending_owner: Option<(crate::terminal::session_actor::NativeSession, u64)>,
+    pub(crate) launch_notice: Option<String>,
+    pub(crate) launch_created: Option<Instant>,
     #[cfg(test)]
     pub before_pty_cleanup: Option<Box<dyn FnMut() + Send>>,
     session: Option<crate::terminal::native_session::PaneSession>,
@@ -838,10 +928,63 @@ impl TextSnapshot {
 }
 
 impl Terminal {
+    #[cfg(test)]
+    fn assert_pending_input_and_notice() {
+        let mut terminal = Self::empty(80, 24, 100);
+        let now = Instant::now();
+        terminal.launch_created = Some(now);
+        terminal.hold_launch();
+        terminal.listener.key(Key::Char('a'), now).unwrap();
+        terminal.paste("bc").unwrap();
+        assert!(
+            terminal
+                .listener
+                .bus_text("agent")
+                .unwrap_err()
+                .contains("pending")
+        );
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_millis(299)),
+            None
+        );
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_millis(300)),
+            Some("Attaching Bus session…")
+        );
+        {
+            let writes = terminal.listener.writes.lock().unwrap();
+            let bytes: Vec<_> = writes
+                .launch_bytes
+                .iter()
+                .flat_map(|(bytes, _)| bytes.clone())
+                .collect();
+            assert_eq!(bytes, b"abc");
+        }
+        terminal.paste(&"x".repeat(65533)).unwrap();
+        assert!(terminal.paste("z").unwrap_err().contains("64 KiB"));
+        assert_eq!(terminal.listener.writes.lock().unwrap().launch_size, 65536);
+        assert!(terminal.input_bell(Instant::now()));
+        terminal.failed_launch();
+        terminal.launch_notice = Some("mint floor".into());
+        assert_eq!(
+            terminal.launch_label(now + Duration::from_secs(60)),
+            Some("no Bus session")
+        );
+        terminal.retire();
+        assert!(
+            terminal
+                .listener
+                .writes
+                .lock()
+                .unwrap()
+                .launch_bytes
+                .is_empty()
+        );
+    }
+
     /// A synchronous VT fixture with no PTY, child process or reader thread.
     /// Frontend tests opt in through their dev-dependency's `test-support` feature.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_test_vt(cols: usize, rows: usize, bytes: &[u8]) -> Self {
+    pub(crate) fn empty(cols: usize, rows: usize, scrollback: usize) -> Self {
         let stats = Arc::new(Mutex::new(Metrics::default()));
         let (damage, rx) = mpsc::sync_channel(1);
         let listener = Listener {
@@ -855,18 +998,20 @@ impl Terminal {
             title_changed: Arc::new(OnceLock::new()),
             clipboard: Arc::default(),
         };
-        let mut grid = Crosswords::new(
+        let grid = Crosswords::new(
             CrosswordsSize::new(cols, rows),
             CursorShape::Block,
             listener.clone(),
             WindowId::from(0),
             0,
-            1000,
+            scrollback,
         );
-        rio_vt::performer::handler::Processor::default().advance(&mut grid, bytes);
         let grid = Arc::new(FairMutex::new(grid));
         let _ = listener.grid.set(Arc::downgrade(&grid));
         Self {
+            launch_notice: None,
+            launch_created: None,
+            pending_owner: None,
             #[cfg(test)]
             before_pty_cleanup: None,
             session: None,
@@ -883,6 +1028,47 @@ impl Terminal {
             clusters: Mutex::new(ClusterInterner::default()),
             pid: 0,
             thread: None,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_test_vt(cols: usize, rows: usize, bytes: &[u8]) -> Self {
+        let terminal = Self::empty(cols, rows, 1000);
+        rio_vt::performer::handler::Processor::default().advance(&mut *terminal.grid.lock(), bytes);
+        terminal
+    }
+
+    pub(crate) fn hold_launch(&self) {
+        self.listener.writes.lock().unwrap().launching = true;
+    }
+
+    pub(crate) fn launching(&self) -> bool {
+        self.listener.writes.lock().unwrap().launching
+    }
+
+    pub(crate) fn input_bell(&self, now: Instant) -> bool {
+        self.listener
+            .writes
+            .lock()
+            .unwrap()
+            .bell_until
+            .is_some_and(|until| now < until)
+    }
+
+    pub(crate) fn failed_launch(&self) {
+        let mut writes = self.listener.writes.lock().unwrap();
+        writes.launching = false;
+        writes.launch_bytes.clear();
+        writes.launch_size = 0;
+    }
+
+    pub(crate) fn launch_label(&self, now: Instant) -> Option<&str> {
+        if self.launching() {
+            self.launch_created
+                .filter(|start| now.saturating_duration_since(*start) >= Duration::from_millis(300))
+                .map(|_| "Attaching Bus session…")
+        } else {
+            self.launch_notice.as_deref().map(|_| "no Bus session")
         }
     }
 
@@ -905,6 +1091,18 @@ impl Terminal {
         pane_id: u64,
         cwd: Option<String>,
     ) -> Result<Self, String> {
+        let mut terminal = Self::empty(80, 24, settings.config.scrollback);
+        terminal.launch_in(settings, native, pane_id, cwd)?;
+        Ok(terminal)
+    }
+
+    pub(crate) fn launch_in(
+        &mut self,
+        settings: crate::terminal::config::Settings,
+        native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
+        pane_id: u64,
+        cwd: Option<String>,
+    ) -> Result<(), String> {
         if let Some(cwd) = &cwd {
             validate_cwd(cwd)?;
         }
@@ -913,7 +1111,7 @@ impl Terminal {
         let program = ::paths::bin("mix");
         #[cfg(test)]
         let program = crate::test_binaries::binary("mix", env!("CARGO_MANIFEST_DIR"));
-        Self::start_session_with_launch(
+        self.launch_with(
             settings,
             native,
             pane_id,
@@ -967,36 +1165,31 @@ impl Terminal {
         )
     }
 
+    #[cfg(test)]
     fn start_session_with_launch(
         settings: crate::terminal::config::Settings,
         native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
         pane_id: u64,
         launch_settings: LaunchSettings<'_>,
     ) -> Result<Self, String> {
+        let mut terminal = Self::empty(80, 24, settings.config.scrollback);
+        terminal.launch_with(settings, native, pane_id, launch_settings)?;
+        Ok(terminal)
+    }
+
+    fn launch_with(
+        &mut self,
+        settings: crate::terminal::config::Settings,
+        native: Option<&dyn crate::terminal::native_session::SessionIssuer>,
+        pane_id: u64,
+        launch_settings: LaunchSettings<'_>,
+    ) -> Result<(), String> {
         if std::path::Path::new("/.flatpak-info").exists() {
             return Err("spike requires native session (controlling PTY)".into());
         }
-        let stats = Arc::new(Mutex::new(Metrics::default()));
-        let (tx, rx) = mpsc::sync_channel(1);
-        let listener = Listener {
-            grid: Arc::new(OnceLock::new()),
-            damage: tx,
-            wake: Arc::new(OnceLock::new()),
-            writes: Arc::new(Mutex::new(Writes::default())),
-            stats: stats.clone(),
-            quit: Arc::new(AtomicBool::new(false)),
-            title: Arc::new(Mutex::new(String::new())),
-            title_changed: Arc::new(OnceLock::new()),
-            clipboard: Arc::default(),
-        };
-        let grid = Arc::new(FairMutex::new(Crosswords::new(
-            CrosswordsSize::new(80, 24),
-            CursorShape::Block,
-            listener.clone(),
-            WindowId::from(0),
-            0,
-            settings.config.scrollback,
-        )));
+        let listener = self.listener.clone();
+        let grid = self.grid.clone();
+        let (cols, rows) = self.dimensions();
         // "Open here": a valid TERM_CWD directory is the child shell's working
         // directory (the desktop launcher / `mix --gui` stamps it from the
         // invoking cwd). Absent or invalid, fall back to HOME so a bare
@@ -1062,8 +1255,8 @@ impl Terminal {
                 args,
                 &Some(dir),
                 Some(env),
-                80,
-                24,
+                cols as u16,
+                rows as u16,
                 800,
                 480,
                 fd.as_ref()
@@ -1095,7 +1288,6 @@ impl Terminal {
             writes.pty = Some(unsafe { OwnedFd::from_raw_fd(fd) });
             Listener::check_foreground(&mut writes);
         }
-        let _ = listener.grid.set(Arc::downgrade(&grid));
         let machine = Machine::new(
             grid.clone(),
             MeteredPty {
@@ -1110,7 +1302,16 @@ impl Terminal {
             0,
         )
         .map_err(|e| e.to_string())?;
-        listener.writes.lock().unwrap().sender = Some(machine.channel());
+        {
+            let mut writes = listener.writes.lock().unwrap();
+            writes.sender = Some(machine.channel());
+            writes.launching = false;
+            // Under the writer lock, before any later input can be admitted.
+            while let Some((bytes, key)) = writes.launch_bytes.pop_front() {
+                listener.enqueue(&mut writes, bytes, key, None, false)?;
+            }
+            writes.launch_size = 0;
+        }
         // machine.spawn() delegates to std::thread::Builder::spawn().expect(),
         // which panics under thread exhaustion. If it does, the child we just
         // created is dropped together with the Machine — Child::drop sends
@@ -1125,24 +1326,10 @@ impl Terminal {
                 }
             };
         listener.dirty();
-        Ok(Self {
-            #[cfg(test)]
-            before_pty_cleanup: None,
-            session,
-            listener,
-            stats,
-            grid,
-            captured_offset: Mutex::new(0),
-            default_colours: Mutex::new(None),
-            captured_colours: Mutex::new(None),
-            damage: Mutex::new(rx),
-            captured_cursor: Mutex::new(None),
-            captured_selection: Mutex::new(None),
-            captured_search: Mutex::new(None),
-            clusters: Mutex::new(ClusterInterner::default()),
-            pid,
-            thread: Some(thread),
-        })
+        self.session = session;
+        self.pid = pid;
+        self.thread = Some(thread);
+        Ok(())
     }
     /// Install the change callback. Once only: a second call is ignored
     /// (debug builds assert), so wrap a changing target inside one callback.
@@ -1640,6 +1827,18 @@ impl Terminal {
     /// Invalidate borrowed input owners before a removed pane leaves the
     /// behaviour lane. Remote acknowledgement and PTY reaping happen later.
     pub(crate) fn retire(&self) {
+        if let Some((native, id)) = &self.pending_owner {
+            native.revoke_pane(*id);
+        }
+        {
+            let mut writes = self
+                .listener
+                .writes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            writes.launch_bytes.clear();
+            writes.launch_size = 0;
+        }
         self.listener.revoke_control();
         self.listener.quit.store(true, Ordering::Release);
         if let Some(session) = &self.session {
@@ -1647,6 +1846,7 @@ impl Terminal {
         }
     }
     pub fn shutdown(&mut self) {
+        self.retire();
         if let Some(session) = self.session.take() {
             session.revoke_before_cleanup();
         }
@@ -1984,6 +2184,9 @@ mod tests {
             listener.writes.lock().unwrap().sender = Some(channel.clone());
             let thread = machine.spawn();
             let terminal = Terminal {
+                launch_created: None,
+                launch_notice: None,
+                pending_owner: None,
                 before_pty_cleanup: None,
                 session: None,
                 listener,

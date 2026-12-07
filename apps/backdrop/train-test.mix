@@ -45,3 +45,10 @@ $custom=$v.choose_view($live,{view:"train",args:{train_service:"train.example.bu
 $reset=$v.choose_view($custom,{view:"wallpaper"})
 check($reset.train_service=="train" and $reset.buildd_service=="buildd" and $reset.hours==168 and $reset.renderer=="2d","view set resets service names but preserves zoom and renderer")
 print("train: bounded scenes/history, stale gate fence, retained alerts, strict view state and independent read deadlines pass")
+
+$absent=$v.availability($v.fresh(),{})
+check(deep_eq(map($v.offered($absent),fn($a)=$a.name),["wallpaper"]),"absent services omitted")
+$present=$v.availability($v.fresh(),{train:true,buildd:true})
+check(len($v.offered($present))==2,"both services offer train")
+check($v.reconcile("train",$absent).view=="wallpaper","departure demotes train")
+check(len($t.model($t.fresh(),"3d",0).nodes)==0,"no data leaves a quiet wallpaper")

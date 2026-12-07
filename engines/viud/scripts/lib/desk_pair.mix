@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Application policy owned by apps; comp alone owns placement geometry.
+fn pair($rpc,$launch)
+  $windows=$rpc("comp.windows.list",{}).windows
+  $focused=filter($windows,fn($w)=$w.focused)
+  $workspace=$rpc("comp.workspaces.list",{}).current
+  $output=nil
+  if len($focused)>0 then $workspace=$focused[0].workspace;$output=$focused[0].output end
+  $placed=[]
+  for $spec in [{app:"mixviu.term",slot:"left"},{app:"mixviu.ced",slot:"right"}]
+    $matches=filter($windows,fn($w)=$w.app_id==$spec.app)
+    $here=filter($matches,fn($w)=$w.workspace==$workspace and ($output==nil or $w.output==$output))
+    if len($here)>0 then $matches=$here end
+    if len($matches)==0 then
+      $child=$launch({id:$spec.app})
+      if $child.rc!=0 then raise("PAIR","Launch failed for "..$spec.app..": "..json_encode($child.body)) end
+      $ready=$rpc("comp.window.wait",{match:{app_id:$spec.app,pid:$child.body.pid},until:"mapped",timeout_ms:10000})
+      $windows=$rpc("comp.windows.list",{}).windows
+      $matches=filter($windows,fn($w)=$w.app_id==$spec.app and $w.pid==$child.body.pid)
+      if len($matches)==0 then raise("PAIR","Registered window disappeared: "..$spec.app) end
+    end
+    $w=$matches[0];$target={id:$w.id,generation:$w.generation}
+    if $w.workspace!=$workspace then $moved=$rpc("comp.window.send_to_workspace",merge($target,{index:$workspace})) end
+    $placement=merge($target,{placement:"tiled",slot:$spec.slot})
+    if $output!=nil then $placement.output=$output end
+    $result=$rpc("comp.window.place_as",$placement)
+    push($placed,$target)
+  end
+  $result=$rpc("comp.window.focus",$placed[1])
+  return {windows:$placed,workspace:$workspace,output:$output,focus:"ced"}
+end

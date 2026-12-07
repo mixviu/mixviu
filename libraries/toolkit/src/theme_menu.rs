@@ -334,7 +334,7 @@ mod tests {
                 Some("Classic"),
                 Some("Breeze"),
                 Some("Adwaita"),
-                Some("MixOS"),
+                Some("MixViu"),
                 None,
                 Some("Session theme"),
                 None,
