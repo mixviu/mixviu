@@ -141,7 +141,9 @@ fn stage_test($mix)
   for $case in sort(glob("apps/term/*-test.mix"))
     run_step([$mix, $case])
   end
-  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "tools/ci/scene_literals_test.mix"]
+  -- Standalone Mix tests, listed before the PR that adds them lands
+  -- (provision before you require): a missing path is skipped.
+  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "engines/viud/scripts/lib/restore-test.mix", "tools/ci/scene_literals_test.mix"]
     if exists($case) then
       run_step([$mix, $case])
     end
