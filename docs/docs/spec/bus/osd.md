@@ -72,11 +72,11 @@ The canonical `fade` enter and exit duration is 1,000 ms; callers and tests
 must wait for the preset duration before expecting an exiting item to clear.
 
 `highlight` requires `rect:{x,y,w,h}` and accepts `dim` (boolean, default false).
-It draws a 4-pixel amber (#ffc440) ring with 8-pixel rounded corners inside
-the rectangle. `dim:true` covers the rest of the output in black at alpha 144/255,
+It draws a 4-pixel attention ring with 8-pixel rounded corners inside
+the rectangle. `dim:true` covers the rest of the output in black at alpha 144/255 in dark mode and 80/255 in light mode,
 leaving the rectangular interior clear. `arrow` requires distinct `from:{x,y}`
-and `to:{x,y}` points. It draws a straight 4-pixel amber shaft and head, with
-optional white 22-pixel `text` at the tail (at most 128 characters).
+and `to:{x,y}` points. It draws a straight 4-pixel attention shaft and head, with
+optional panel-foreground 22-pixel `text` at the tail (at most 128 characters).
 For both kinds coordinates are output-logical for output anchors (edge and
 margin do not move them), or window-local plus the anchor offset for window
 anchors. x/y must be finite numbers in -32768..32768; w/h in 1..32768.
@@ -85,11 +85,31 @@ including dimmed areas and exits; `pointer_input:true` or `backing:"card"`
 explicitly supplied with them refuses. They default to `pointer_input:false`
 and `backing:"none"`. Geometry fields on other kinds refuse `INVALID_SCENE`.
 
-`step` requires `text` of 1–3 decimal digits. It draws a 64-pixel amber circle
-with centred dark (#141820) 28-pixel digits. Any anchor places its 64×64 bounds;
+`step` requires `text` of 1–3 decimal digits. It draws a 64-pixel attention circle
+with centred on-attention 28-pixel digits. Any anchor places its 64×64 bounds;
 width, height and size are validated but do not change the badge. It uses the
 usual backing/input policy. All new kinds share the existing enter/exit presets,
 owner, quotas, rates and expiry. Shapes and the dim veil animate together.
+
+OSD follows the session's light/dark mode live, including items already shown.
+The card is opaque `panel.background`; card, caption, title and arrow label ink
+use `panel.foreground`. The reviewed Mix scene names these semantic roles,
+never literal colours. Main at the implementation baseline (`5d10f140`) does
+not yet include S2's `design::roles` or the scene literal ratchet. These aliases
+therefore resolve through main's existing `design::surface::shared`, the same
+shared surface/ink pair used by the scene engine's panel aliases.
+
+Until S2 supplies dedicated attention and scrim roles, attention aliases panel
+foreground and on-attention aliases panel background. Their quantised contrast
+is at least 4.5:1 (exceeding the 3:1 annotation floor and meeting the badge
+digit floor). Rings and arrows have a contrasting surface keyline, and badges
+a 2-pixel surface rim, so arbitrary app pixels cannot erase the attention edge.
+No single flat colour can contrast with every arbitrary desktop image: the
+two-tone edge retains the tested contrast between its own two theme roles.
+The black scrim alphas above are per-mode constants; the attention-to-dimmed
+theme-surface contrast is tested at 3:1 or better in both modes. Accepted
+appearance is retained while settingsd is unavailable. Theme changes repaint
+all OSD outputs without replacing the items or restarting their motion.
 
 Example tutorial (replace the illustrative window reference with the gallery's
 current id/generation, and the rect with a button from `gallery.widgets`):

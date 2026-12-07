@@ -189,7 +189,9 @@ impl LayerProgram for Program {
     }
 
     fn wake_deadline(&self) -> Option<Instant> {
-        self.host.as_ref().and_then(|host| host.timers.deadline())
+        let host = self.host.as_ref()?;
+        [host.timers.deadline(), host.session.as_ref().and_then(crate::session::Session::deadline)]
+            .into_iter().flatten().min()
     }
 
     fn service(&mut self) {
@@ -488,11 +490,15 @@ mod tests {
 
     #[test]
     fn osd_colours_follow_mode_and_meet_quantised_contrast() {
+        let ctx = egui::Context::default();
         for scheme in design::Scheme::ALL {
             let mut fills = Vec::new();
             for mode in [design::Mode::Dark, design::Mode::Light] {
                 let theme = toolkit::Theme::for_context(design::DesignContext {scheme,mode,..Default::default()});
                 let c = Colours::resolve(&theme);
+                crate::appearance::install_theme(&ctx,&theme).unwrap();
+                assert_eq!(crate::appearance::colour(&ctx,"panel.foreground"),Some(c.ink));
+                assert_eq!(crate::appearance::colour(&ctx,"panel.background"),Some(c.fill));
                 assert_eq!(Some(c.fill), crate::appearance::scene_colour(&theme,"panel.background"));
                 assert_eq!(Some(c.ink), crate::appearance::scene_colour(&theme,"panel.foreground"));
                 assert!(contrast(c.fill,c.ink) >= 4.5);
@@ -519,6 +525,7 @@ mod tests {
         let mut bundle = Bundle::load(&root, &[]).unwrap();
         bundle.manifest.bus = false;
         bundle.manifest.require_bus = false;
+        bundle.manifest.follow_settings = false;
         let mut program = Program {
             scene_source: bundle.scene.clone(),
             bundle: Some(bundle),
@@ -633,7 +640,7 @@ mod tests {
             )
             .expect("shipped scene accepts item model");
             let context = egui::Context::default();
-            toolkit::install(&context, &toolkit::Theme::embedded());
+            crate::appearance::install_theme(&context, &toolkit::Theme::embedded()).unwrap();
             let output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(

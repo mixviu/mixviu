@@ -83,6 +83,7 @@ pub fn session_theme(ctx: &egui::Context) -> toolkit::Theme {
 /// Panel aliases shared with the scene engine on the pre-S2 baseline.
 /// Keep these paint-time lookups: cached scene text must follow live mode.
 pub fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+    if !matches!(role, "panel.background" | "panel.foreground") { return None; }
     let (_, background, foreground) = design::surface::shared(&theme.dictionary().colours, theme.mode());
     let value = match role {
         "panel.background" => background,
@@ -246,6 +247,7 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
         }
     }
     accent_button_colours(&mut colours, theme);
+    for role in ["panel.background", "panel.foreground"] { colours.insert(role.into(), scene_colour(theme, role).unwrap()); }
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -319,6 +321,7 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
     accent_button_colours(&mut colours, &theme);
+    for role in ["panel.background", "panel.foreground"] { colours.insert(role.into(), scene_colour(&theme, role).unwrap()); }
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),

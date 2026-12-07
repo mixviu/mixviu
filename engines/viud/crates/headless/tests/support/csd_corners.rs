@@ -3,7 +3,7 @@
 use super::*;
 use std::os::unix::process::CommandExt;
 
-struct Child(std::process::Child);
+pub(super) struct Child(std::process::Child);
 impl Drop for Child {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -26,7 +26,7 @@ fn request(bus: &Bus, command: &str, args: Value) -> Value {
     }
 }
 
-fn apply(bus: &Bus, changes: Value) {
+pub(super) fn apply(bus: &Bus, changes: Value) {
     let binding = json!({"instance":"headless-test","profile":"default"});
     let snapshot = request(
         bus,
@@ -44,7 +44,7 @@ fn apply(bus: &Bus, changes: Value) {
     assert_eq!(reply["status"], "changed", "{reply}");
 }
 
-fn settings(bus: &Bus) -> Child {
+pub(super) fn settings(bus: &Bus) -> Child {
     let root = bus.root.join("profile");
     drop(
         settingsd::store::Store::create(

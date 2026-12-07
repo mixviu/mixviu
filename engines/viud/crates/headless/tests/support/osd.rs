@@ -2,12 +2,36 @@
 //! OSD acceptance through the real Bus, scene host, compositor and VFL reader.
 use super::*;
 
+// Expected pixels from the independent settings read projection: main's
+// shared-surface contract selects the darkest/lightest non-white pair.
+fn mode_colours(mode: &str) -> ([u8;3], [u8;3]) {
+    let values = settings::registry::Values::from([
+        ("appearance.mode".into(),json!(mode)),
+        ("appearance.scheme".into(),json!("breeze")),
+    ]);
+    let resolved = settings::resolve::values::resolve(&values,settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+    let luminance = |c:[f64;4]| 0.2126*c[0]+0.7152*c[1]+0.0722*c[2];
+    let ratio = |a:[f64;4],b:[f64;4]| {let (a,b)=(luminance(a),luminance(b));(a.max(b)+0.05)/(a.min(b)+0.05)};
+    let srgb = |c:[f64;4]| {let channel = |v:f64| ((if v<=0.0031308 {12.92*v} else {1.055*v.powf(1./2.4)-0.055}).clamp(0.,1.)*255.).round() as u8;[channel(c[0]),channel(c[1]),channel(c[2])]};
+    let pair = resolved["desktop"].design.pairs.values()
+        .filter(|p| mode=="dark" || srgb(p.rendered_surface)!=[255;3])
+        .min_by(|a,b| {let order=luminance(a.rendered_surface).total_cmp(&luminance(b.rendered_surface));if mode=="dark" {order} else {order.reverse()}}).unwrap();
+    let bg=pair.rendered_surface;
+    let mut fg=pair.rendered_foreground;
+    if ratio(bg,fg)<4.5 {fg=if ratio(bg,[0.,0.,0.,1.])>=ratio(bg,[1.;4]) {[0.,0.,0.,1.]} else {[1.;4]};}
+    (srgb(bg),srgb(fg))
+}
+fn close_pixel(actual: &[u8], expected: [u8;3]) -> bool {
+    actual.iter().copied().zip(expected).all(|(a,b)| a.abs_diff(b)<=3)
+}
+
 #[test]
 fn annotations_and_centered_large_title_click_through_and_clear() {
     if !process::record_available() {
         return;
     }
     let bus = Bus::start("osd-annotations");
+    let _settings = super::csd_corners::settings(&bus);
     let mut process = process::spawn_osd("osd-annotations", &bus.url, "640x360");
     let mut pattern = Pattern::new(connect(&mut process));
     pattern.state.size = (640, 360);
@@ -16,6 +40,32 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
     pattern.wait_callback(0);
     bus.ready();
     ready(&bus);
+    // Keep both items mapped across a real settingsd mode change: no show or
+    // update call can accidentally supply the repaint or replace the epoch.
+    call(&bus,"osd.show",json!({"id":"live-ring","scene":{"kind":"highlight","rect":{"x":100,"y":100,"w":120,"h":60}},"anchor":{"output":"headless-0","edge":"center"}}));
+    call(&bus,"osd.show",json!({"id":"live-card","scene":{"kind":"card","text":"Mode","width":160,"height":80},"anchor":{"output":"headless-0","edge":"bottom-right","margin":24}}));
+    let epochs = call(&bus,"osd.list",json!({}))["items"].as_array().unwrap().iter().map(|i|i["epoch"].clone()).collect::<Vec<_>>();
+    for mode in ["dark","light"] {
+        super::csd_corners::apply(&bus,json!({"appearance.mode":mode}));
+        let (fill,ink) = mode_colours(mode);
+        let deadline = Instant::now()+Duration::from_secs(10);
+        loop {
+            wait(&mut pattern,Duration::from_millis(30));
+            let (w,_,pixels) = ppm(&bus,&process,&format!("live-mode-{mode}"),None);
+            let text_repainted = (476..604).any(|x|(272..325).any(|y|close_pixel(rgb(&pixels,w,x,y),ink)));
+            if close_pixel(rgb(&pixels,w,102,130),ink) && close_pixel(rgb(&pixels,w,460,300),fill) && text_repainted {break;}
+            assert!(Instant::now()<deadline,"live {mode}: ring={:?} card={:?} expected={ink:?}/{fill:?}",rgb(&pixels,w,102,130),rgb(&pixels,w,460,300));
+        }
+        let listed = call(&bus,"osd.list",json!({}));
+        assert_eq!(epochs,listed["items"].as_array().unwrap().iter().map(|i|i["epoch"].clone()).collect::<Vec<_>>());
+    }
+    call(&bus,"osd.hide",json!({"id":"live-ring","exit":null}));
+    call(&bus,"osd.hide",json!({"id":"live-card","exit":null}));
+    wait(&mut pattern,Duration::from_millis(100));
+    for mode in ["dark","light"] {
+    super::csd_corners::apply(&bus,json!({"appearance.mode":mode}));
+    wait(&mut pattern,Duration::from_millis(200));
+    let (fill,ink) = mode_colours(mode);
     let (width, _, before) = ppm(&bus, &process, "annotations-before", None);
     let fade = motion::presets()
         .into_iter()
@@ -23,8 +73,8 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
         .unwrap();
     // The canonical fade lasts 1s; the old 850ms wait asserted before expiry.
     let settled = Duration::from_secs_f64(fade.timing.duration + 0.25);
-    let path = process.root.join("annotations.vfl");
-    let record = bus.call("comp.record.start", json!({"request_id":"annotations","target":{"output":"headless-0"},"path":path,"fps":10,"cursor":false,"max_seconds":20}));
+    let path = process.root.join(format!("annotations-{mode}.vfl"));
+    let record = bus.call("comp.record.start", json!({"request_id":format!("annotations-{mode}"),"target":{"output":"headless-0"},"path":path,"fps":10,"cursor":false,"max_seconds":20}));
     for (index, scene, region, sample) in [
         (
             0,
@@ -61,6 +111,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
                 rgb(&shown, width, sample[0], sample[1]),
                 rgb(&before, width, sample[0], sample[1])
             );
+            assert!(close_pixel(rgb(&shown,width,sample[0],sample[1]),ink),"{mode} annotation colour");
         } else {
             let bbox = bounds(&before, &shown, width, region).unwrap();
             assert!(
@@ -111,6 +162,18 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
         final_pixels = decoded_rgb(frame.pixels);
     }
     assert_eq!(final_pixels, before);
+    // An opaque card must use the panel fill, not a translucent dark literal;
+    // also positively find theme ink in the card's text region.
+    call(&bus,"osd.show",json!({"id":"mode-card","scene":{"kind":"card","text":"Mode","width":240,"height":100},"anchor":{"output":"headless-0","edge":"center"}}));
+    wait(&mut pattern,Duration::from_millis(150));
+    let (w,_,pixels) = ppm(&bus,&process,&format!("mode-card-{mode}"),None);
+    assert!(close_pixel(rgb(&pixels,w,206,180),fill),"{mode} card fill");
+    assert!((220..410).any(|x|(150..215).any(|y|close_pixel(rgb(&pixels,w,x,y),ink))),"{mode} card text ink");
+    call(&bus,"osd.hide",json!({"id":"mode-card"}));
+    wait(&mut pattern,Duration::from_millis(100));
+    let (_,_,hidden) = ppm(&bus,&process,&format!("mode-card-hidden-{mode}"),None);
+    assert_eq!(hidden,before);
+    }
 }
 
 fn osd_helper(action: &str, root: &Path, rest: &[&str], _url: Option<&str>) -> Output {
