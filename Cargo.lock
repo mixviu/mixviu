@@ -3245,6 +3245,9 @@ version = "0.1.2"
 dependencies = [
  "cosmic-text",
  "epaint_default_fonts",
+ "fontdb",
+ "log",
+ "ttf-parser",
 ]
 
 [[package]]
