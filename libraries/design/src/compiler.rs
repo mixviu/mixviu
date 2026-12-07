@@ -183,6 +183,7 @@ mod context_validation_tests {
                 compile_design_context(
                     &document,
                     DesignContext {
+                        scheme: crate::Scheme::Studio,
                         mode: Mode::Light,
                         ..Default::default()
                     }
