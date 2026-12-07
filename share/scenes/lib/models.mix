@@ -864,7 +864,7 @@ fn settings($snap)
   $schemes = {}
   for each $s in $snap.schemes
     $on = $s.name == $snap.scheme
-    $schemes[$s.name] = {accent: "panel.accent." .. $s.name, background: $on ? "panel.raised" : "#00000000", mark: $on ? "●" : "○"}
+    $schemes[$s.name] = {accent: "panel.accent." .. $s.name .. "." .. $s.accent, background: $on ? "panel.raised" : "#00000000", mark: $on ? "●" : "○"}
   end
   $sizes = {}
   for each $edge in ["top", "bottom", "left", "right"]
