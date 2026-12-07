@@ -366,6 +366,15 @@ impl Bus {
         }
         self.context.clear_agent();
         self.sequences.clear_agent(lp);
+        let mut remaining = Vec::with_capacity(self.motions.len());
+        for run in std::mem::take(&mut self.motions) {
+            if matches!(run.kind, MotionKind::Pointer { .. }) {
+                run.reply.send(motion_cancelled("agent_stopped"));
+            } else {
+                remaining.push(run);
+            }
+        }
+        self.motions = remaining;
         policy_host::input::clear_agent(lp);
         self.producer
             .offer_next(|event_seq| ObservationRecord::AgentStopped { event_seq });
