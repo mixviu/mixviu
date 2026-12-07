@@ -1,8 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
 -- Standalone bootstrap: no repository imports or installed Mix required.
-$g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, remove:{}, yes:{}})
-if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--remove] [--extra photocraft] [--yes]") end
+$g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, remove:{}, yes:{}})
+if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--remove] [--extra photocraft] [--yes]") end
+$insecure = $g.opts["insecure-no-sig"] ?? false
+if $insecure then
+  if $g.opts.from == nil then raise("SIGNATURE", "--insecure-no-sig requires --from DIR; never allowed for network installs") end
+  print("WARNING: INSECURE OFFLINE REHEARSAL: signature verification DISABLED")
+end
 $p = $g.opts.prefix ?? "/opt/mix"
 if not starts_with($p,"/") or contains(split($p,"/"),"..") or ends_with($p,"/") or $p == "/" then raise("PREFIX", "use an absolute prefix without .. or trailing slash") end
 $versions = $p .. ".versions"
@@ -23,7 +28,8 @@ fn fetch($url, $dest)
 end
 fn checked($dir, $name, $sums)
   $matches = filter(lines($sums), fn($l) = ends_with($l,"  " .. $name) or ends_with($l," *" .. $name))
-  if len($matches) != 1 or substr($matches[0],0,64) != hash_file($dir .. "/" .. $name,"sha256") then raise("CHECKSUM", "SHA256SUMS mismatch: " .. $name) end
+  if not is_file($dir .. "/" .. $name) or len($matches) != 1 then raise("CHECKSUM", "asset missing or checksum entry absent/duplicated: " .. $name) end
+  if not re_match($matches[0], '^[0-9a-f]{64} [ *]') or substr($matches[0],66) != $name or substr($matches[0],0,64) != hash_file($dir .. "/" .. $name,"sha256") then raise("CHECKSUM", "SHA256SUMS mismatch: " .. $name) end
 end
 fn link_target($p)
   if not exists($p,{follow_symlinks:false}) or not stat($p,{follow_symlinks:false}).is_symlink then return nil end
@@ -69,11 +75,23 @@ confirm_change("Install " .. $profile .. " " .. $v .. " at " .. $p .. "; keep pr
 $tmp = trim(run_argv_must(["mktemp","-d"]))
 try
   $local = $g.opts.from
+  $beside = dirname(script_path())
+  $allowed = $g.opts.trust ?? ($beside .. "/allowed_signers")
+  $revoked = $beside .. "/revoked_signers"
+  if not $insecure then
+    if which("ssh-keygen") == nil then raise("SIGNATURE", "ssh-keygen is required; install it with: pacman -S openssh") end
+    if not is_file($allowed) or not is_file($revoked) then raise("SIGNATURE", "pinned allowed_signers and revoked_signers must be beside install.mix (or use --trust FILE for allowed_signers); never fetched from the network") end
+  end
   $base = if $v == "latest" then "https://github.com/mixviu/mixviu/releases/latest/download/" else "https://github.com/mixviu/mixviu/releases/download/v" .. $v .. "/" end
-  for $name in ["SHA256SUMS","MANIFEST.conf.mix"]
+  $metadata = if $insecure then ["SHA256SUMS","MANIFEST.conf.mix"] else ["SHA256SUMS","SHA256SUMS.sig","MANIFEST.conf.mix"] end
+  for $name in $metadata
     if $local != nil then copy($local .. "/" .. $name, $tmp .. "/" .. $name) else fetch($base .. $name, $tmp .. "/" .. $name) end
   end
   $sums = read_file($tmp .. "/SHA256SUMS")
+  if not $insecure then
+    $verified = run_argv(["ssh-keygen","-Y","verify","-f",$allowed,"-r",$revoked,"-I","release@mixviu","-n","mixviu-release","-s",$tmp .. "/SHA256SUMS.sig"], {stdin:$sums, timeout:5})
+    if not $verified.ok then raise("SIGNATURE", "release signature verification failed: " .. $verified.stdout .. $verified.stderr) end
+  end
   checked($tmp,"MANIFEST.conf.mix",$sums)
   $manifest = load_data($tmp .. "/MANIFEST.conf.mix")
   if $v != "latest" and $v != $manifest.version then raise("VERSION", "manifest version differs") end
@@ -84,6 +102,10 @@ try
     $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
     if $local != nil then copy($local .. "/" .. $name, $tmp .. "/" .. $name) else fetch($base .. $name, $tmp .. "/" .. $name) end
     checked($tmp,$name,$sums)
+  end
+  -- No extraction until the signature and every selected archive check pass.
+  for $pr in $profiles
+    $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
     tar_unpack($tmp .. "/" .. $name, $tmp .. "/" .. $pr, {numeric_owner:false})
   end
   mkdir($versions, {parents:true})

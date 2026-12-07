@@ -60,12 +60,17 @@ try
   place($out, $desktop .. "/" .. $notices, "THIRD-PARTY-LICENSES")
   if is_file("share/wallpapers/ATTRIBUTION.md") then place($out, "share/wallpapers/ATTRIBUTION.md", "ATTRIBUTION.md") end
   place($out, "tools/install.mix", "install.mix")
+  for $name in ["allowed_signers", "revoked_signers"] place($out, "etc/release/" .. $name, $name) end
   place($out, $bin .. "/mix", "mix-" .. $v .. "-x86_64-linux")
   chmod($out .. "/mix-" .. $v .. "-x86_64-linux", 0o755)
   $rows = []
   for $profile in ["server", "desktop"]
     $root = $work .. "/" .. $profile
     place($root, "tools/install.mix", "install.mix")
+    for $name in ["allowed_signers", "revoked_signers"]
+      place($root, "etc/release/" .. $name, $name)
+      place($root, "etc/release/" .. $name, "etc/release/" .. $name)
+    end
     place($root, "etc/extras.conf.mix", "etc/extras.conf.mix")
     $asset = "mixviu-" .. $profile .. "-" .. $v .. "-x86_64.tar.zst"
     for $f in sort(walk($root))
@@ -86,7 +91,10 @@ try
   $sums = []
   for $f in sort(glob($out .. "/*")) push($sums, hash_file($f,"sha256") .. "  " .. basename($f)) end
   write_file($out .. "/SHA256SUMS", join($sums,"\n") .. "\n")
-  if $g.opts["sign-cmd"] != nil then run_argv_must([$g.opts["sign-cmd"], $out .. "/SHA256SUMS"], {timeout:120}) end
+  if $g.opts["sign-cmd"] != nil then
+    run_argv_must([$g.opts["sign-cmd"], $out .. "/SHA256SUMS"], {timeout:120})
+    if not is_file($out .. "/SHA256SUMS.sig") then raise("SIGNATURE", "sign command must write SHA256SUMS.sig") end
+  end
   for $f in sort(glob($out .. "/*")) print({asset:basename($f), bytes:stat($f).size}) end
 catch $message, $error
   remove_dir($work)

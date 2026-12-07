@@ -1,0 +1,2 @@
+# Pinned release trust root; maintainer adds release@mixviu Ed25519 keys here.
+# Every key line must carry namespaces="mixviu-release"; no release key exists yet.
