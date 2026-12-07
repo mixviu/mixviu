@@ -707,11 +707,12 @@ fn agent_cursor_fractional_scale_and_independent_output() {
     if !process::record_available() {
         return;
     }
-    let bus = Bus::start("fractional-agent-cursor");
-    let process = process::spawn_preferences_size(
-        "fractional-agent-cursor",
+    let bus = Bus::start("agent-cursor-fractional");
+    let process = process::spawn_scaled_preferences_size(
+        "agent-cursor-fractional",
         &bus.url,
         "3840x2160",
+        2.5,
         json!({"_test_two_outputs":true}),
     );
     bus.ready();

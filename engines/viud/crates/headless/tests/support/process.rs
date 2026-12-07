@@ -652,6 +652,24 @@ pub fn spawn_preferences_size(
 }
 
 #[allow(dead_code)]
+pub fn spawn_scaled_preferences_size(
+    label: &str,
+    bus: &str,
+    size: &str,
+    scale: f64,
+    preferences: serde_json::Value,
+) -> Process {
+    spawn_options(Options {
+        label,
+        bus: Some(bus),
+        size,
+        scale,
+        preferences: Some(preferences),
+        ..Options::default()
+    })
+}
+
+#[allow(dead_code)]
 pub fn spawn_osd(label: &str, bus: &str, size: &str) -> Process {
     spawn_options(Options {
         label,
