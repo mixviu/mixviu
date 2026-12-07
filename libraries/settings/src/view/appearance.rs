@@ -134,7 +134,10 @@ impl View for Appearance {
             scheme: crate::registry::theming::scheme(&r.text("appearance.scheme")).into(),
             // The v1 house form is today's Adwaita token bundle. Keep the
             // legacy compiler spelling at this boundary until S8 removes it.
-            style: { r.text("appearance.form"); Some("adwaita".into()) },
+            style: {
+                r.text("appearance.form");
+                Some("adwaita".into())
+            },
             accent: Accent::Auto,
             window_bg: None,
             container_bg: None,

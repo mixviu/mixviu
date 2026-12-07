@@ -6,11 +6,18 @@ use serde_json::{Value, json};
 
 // Frozen pre-S6 interpretation. Current writes are tested separately.
 fn values(changes: &[(&str, Value)]) -> Values {
-    changes.iter().map(|(path, value)| {
-        let historic = registry::theming::REMOVED.contains(path) || path.ends_with(".scheme");
-        let value = if historic { value.clone() } else { registry::check_value(path, value).unwrap() };
-        ((*path).to_owned(), value)
-    }).collect()
+    changes
+        .iter()
+        .map(|(path, value)| {
+            let historic = registry::theming::REMOVED.contains(path) || path.ends_with(".scheme");
+            let value = if historic {
+                value.clone()
+            } else {
+                registry::check_value(path, value).unwrap()
+            };
+            ((*path).to_owned(), value)
+        })
+        .collect()
 }
 
 fn resolved(values: &Values) -> BTreeMap<String, Effective> {
@@ -22,7 +29,10 @@ fn saved_mixos_scheme_still_loads_and_applies() {
     let record: Values =
         serde_json::from_str(r#"{"appearance.scheme":"ocean","apps.term.scheme":"mixos"}"#)
             .unwrap();
-    assert!(registry::validate(&record).is_err(), "current writes reject historical aliases until migration");
+    assert!(
+        registry::validate(&record).is_err(),
+        "current writes reject historical aliases until migration"
+    );
     let applied = record;
     let look = Look::of(&applied);
     assert_eq!(look.appearance.scheme, "ocean");

@@ -5,15 +5,27 @@ use serde_json::Value;
 
 pub const LEGACY_SCHEMES: &[&str] = &["adwaita", "breeze", "pro", "studio", "classic", "mixos"];
 pub const REMOVED: &[&str] = &[
-    "appearance.style", "appearance.accent", "appearance.accent_palette",
-    "appearance.window_bg", "appearance.container_bg", "appearance.control_tint",
-    "appearance.text_tint", "appearance.frosted.thickness", "appearance.frosted.opacity",
-    "appearance.frosted.panel", "appearance.frosted.applets", "appearance.frosted.system",
+    "appearance.style",
+    "appearance.accent",
+    "appearance.accent_palette",
+    "appearance.window_bg",
+    "appearance.container_bg",
+    "appearance.control_tint",
+    "appearance.text_tint",
+    "appearance.frosted.thickness",
+    "appearance.frosted.opacity",
+    "appearance.frosted.panel",
+    "appearance.frosted.applets",
+    "appearance.frosted.system",
     "appearance.frosted.windows",
 ];
 
 pub fn scheme(name: &str) -> &str {
-    if LEGACY_SCHEMES.contains(&name) { "mono" } else { name }
+    if LEGACY_SCHEMES.contains(&name) {
+        "mono"
+    } else {
+        name
+    }
 }
 
 /// Preserve an explicit radius choice; older profiles derived it from style.
@@ -31,13 +43,17 @@ pub fn migrate(values: &mut Values) {
     }
     for (key, value) in values.iter_mut() {
         if (key == "appearance.scheme"
-            || (key.starts_with("apps.") && key.ends_with(".scheme") && key.split('.').count() == 3))
+            || (key.starts_with("apps.")
+                && key.ends_with(".scheme")
+                && key.split('.').count() == 3))
             && let Some(name) = value.as_str()
         {
             *value = scheme(name).into();
         }
     }
-    for key in REMOVED { values.remove(*key); }
+    for key in REMOVED {
+        values.remove(*key);
+    }
     values.insert("appearance.form".into(), "mixviu".into());
 }
 
@@ -49,13 +65,18 @@ mod tests {
     #[test]
     fn legacy_roundness_precedes_style_removal_and_is_idempotent() {
         for (style, expected) in [
-            ("classic", "square"), ("plain", "square"),
-            ("breeze", "slightly_round"), ("pro", "slightly_round"),
-            ("studio", "round"), ("adwaita", "round"),
+            ("classic", "square"),
+            ("plain", "square"),
+            ("breeze", "slightly_round"),
+            ("pro", "slightly_round"),
+            ("studio", "round"),
+            ("adwaita", "round"),
         ] {
             for stored in [None, Some("slightly_round")] {
                 let mut values = Values::from([("appearance.style".into(), style.into())]);
-                if let Some(stored) = stored { values.insert("appearance.roundness".into(), stored.into()); }
+                if let Some(stored) = stored {
+                    values.insert("appearance.roundness".into(), stored.into());
+                }
                 migrate(&mut values);
                 assert_eq!(values["appearance.roundness"], stored.unwrap_or(expected));
                 assert!(!values.contains_key("appearance.style"));
@@ -68,11 +89,17 @@ mod tests {
 
     #[test]
     fn every_table_row_and_source_bytes_survive_a_second_run() {
-        for name in super::super::appearance::SCHEMES.iter().chain(LEGACY_SCHEMES) {
+        for name in super::super::appearance::SCHEMES
+            .iter()
+            .chain(LEGACY_SCHEMES)
+        {
             let mut values = Values::from([
                 ("appearance.scheme".into(), json!(name)),
                 ("apps.example.scheme".into(), json!(name)),
-                ("appearance.source".into(), json!("# opaque\n\t source bytes \n")),
+                (
+                    "appearance.source".into(),
+                    json!("# opaque\n\t source bytes \n"),
+                ),
                 ("appearance.mode".into(), json!("light")),
                 ("appearance.density".into(), json!("compact")),
                 ("appearance.roundness".into(), json!("square")),
@@ -88,15 +115,22 @@ mod tests {
                 ("appearance.export_toolkits".into(), json!(false)),
                 ("appearance.export_desktop".into(), json!(false)),
             ]);
-            for key in REMOVED { values.insert((*key).into(), json!("legacy")); }
+            for key in REMOVED {
+                values.insert((*key).into(), json!("legacy"));
+            }
             let before = values.clone();
             migrate(&mut values);
             assert_eq!(values["appearance.scheme"], scheme(name));
             assert_eq!(values["apps.example.scheme"], scheme(name));
             assert_eq!(values["appearance.form"], "mixviu");
-            for key in REMOVED { assert!(!values.contains_key(*key), "{key}"); }
+            for key in REMOVED {
+                assert!(!values.contains_key(*key), "{key}");
+            }
             for (key, value) in &before {
-                if !REMOVED.contains(&key.as_str()) && key != "appearance.scheme" && key != "apps.example.scheme" {
+                if !REMOVED.contains(&key.as_str())
+                    && key != "appearance.scheme"
+                    && key != "apps.example.scheme"
+                {
                     assert_eq!(values.get(key), Some(value), "{key}");
                 }
             }

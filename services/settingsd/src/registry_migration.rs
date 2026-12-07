@@ -279,7 +279,10 @@ mod tests {
     #[test]
     fn theming_old_profile_loads_keeps_source_and_record_and_reopens_unchanged() {
         use settings::registry::theming;
-        for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono", "adwaita", "breeze", "pro", "studio", "classic", "mixos"] {
+        for scheme in [
+            "ocean", "crimson", "stone", "forest", "sunset", "mono", "adwaita", "breeze", "pro",
+            "studio", "classic", "mixos",
+        ] {
             let root = tempfile::tempdir().unwrap();
             let mut record = old(registry::Values::new());
             record.format = FORMAT;
@@ -290,7 +293,10 @@ mod tests {
                 ("apps.example.scheme".into(), json!(scheme)),
                 ("appearance.style".into(), json!("adwaita")),
                 ("appearance.accent".into(), json!("#3584e4")),
-                ("appearance.accent_palette".into(), json!(vec!["#000000"; 9])),
+                (
+                    "appearance.accent_palette".into(),
+                    json!(vec!["#000000"; 9]),
+                ),
                 ("appearance.window_bg".into(), json!("#202020")),
                 ("appearance.container_bg".into(), json!("#303030")),
                 ("appearance.control_tint".into(), json!("#405060")),
@@ -301,7 +307,13 @@ mod tests {
                 ("appearance.frosted.applets".into(), json!(true)),
                 ("appearance.frosted.system".into(), json!(true)),
                 ("appearance.frosted.windows".into(), json!(true)),
-                ("appearance.source".into(), json!(format!("# pinned source stays byte-identical\n{}\n", settings::EMBEDDED_DEFAULT_SOURCE))),
+                (
+                    "appearance.source".into(),
+                    json!(format!(
+                        "# pinned source stays byte-identical\n{}\n",
+                        settings::EMBEDDED_DEFAULT_SOURCE
+                    )),
+                ),
             ]);
             record.effective_map = record.resolve().unwrap().0;
             record.effective_digest = settings::digest(&record.effective_map).unwrap();
@@ -311,11 +323,27 @@ mod tests {
             std::fs::write(root.path().join(PRIMARY), &original).unwrap();
             let (store, migrated) = Store::open(root.path(), &record.binding).unwrap();
             assert_eq!(migrated.registry_version, 7);
-            assert!(theming::REMOVED.iter().all(|key| !migrated.values.contains_key(*key)));
-            assert_eq!(registry::effective(&migrated.values, "appearance.scheme").unwrap(), theming::scheme(scheme));
-            assert_eq!(migrated.values["apps.example.scheme"], theming::scheme(scheme));
-            assert_eq!(migrated.values["appearance.source"], record.values["appearance.source"]);
-            assert_eq!(store.read("desktop.format6.registry6.conf.mix").unwrap(), original.as_bytes());
+            assert!(
+                theming::REMOVED
+                    .iter()
+                    .all(|key| !migrated.values.contains_key(*key))
+            );
+            assert_eq!(
+                registry::effective(&migrated.values, "appearance.scheme").unwrap(),
+                theming::scheme(scheme)
+            );
+            assert_eq!(
+                migrated.values["apps.example.scheme"],
+                theming::scheme(scheme)
+            );
+            assert_eq!(
+                migrated.values["appearance.source"],
+                record.values["appearance.source"]
+            );
+            assert_eq!(
+                store.read("desktop.format6.registry6.conf.mix").unwrap(),
+                original.as_bytes()
+            );
             let once = store.read(PRIMARY).unwrap();
             drop(store);
             let (store, reopened) = Store::open(root.path(), &record.binding).unwrap();
@@ -331,21 +359,46 @@ mod tests {
         let mut after = before.clone();
         registry::theming::migrate(&mut after);
         let render = |scheme, style, mode| {
-            let doc = design::parse_design_source(design::SourceIdentity::new("gate"), settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
-            let design::DesignCompileResult::Success(result) = design::compile_design(&doc, design::DesignContext {
-                scheme, style, mode, ..Default::default()
-            }) else { panic!("form must compile") };
+            let doc = design::parse_design_source(
+                design::SourceIdentity::new("gate"),
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let design::DesignCompileResult::Success(result) = design::compile_design(
+                &doc,
+                design::DesignContext {
+                    scheme,
+                    style,
+                    mode,
+                    ..Default::default()
+                },
+            ) else {
+                panic!("form must compile")
+            };
             result.candidate.dictionary().clone()
         };
         let look = Look::of(&after);
         for mode in design::Mode::ALL {
             let old = render(design::Scheme::Adwaita, None, mode);
-            let new = render(design::Scheme::Mono, look.appearance.style.as_deref().and_then(design::Style::from_name), mode);
-            assert_eq!(new.style, old.style, "S4 and S6 must ship the same house token set");
+            let new = render(
+                design::Scheme::Mono,
+                look.appearance
+                    .style
+                    .as_deref()
+                    .and_then(design::Style::from_name),
+                mode,
+            );
+            assert_eq!(
+                new.style, old.style,
+                "S4 and S6 must ship the same house token set"
+            );
             // The renderers use the shared surface, rather than the raw
             // authored chrome colour (which they replace during painting).
-            assert_eq!(design::surface::shared(&new.colours, mode).1.to_srgba8(),
-                design::surface::shared(&old.colours, mode).1.to_srgba8(), "{mode:?}");
+            assert_eq!(
+                design::surface::shared(&new.colours, mode).1.to_srgba8(),
+                design::surface::shared(&old.colours, mode).1.to_srgba8(),
+                "{mode:?}"
+            );
         }
     }
     use super::*;

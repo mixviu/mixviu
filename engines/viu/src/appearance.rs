@@ -115,8 +115,16 @@ mod tests {
         let mut snapshot = snapshot_of(settings::Desktop::default());
         for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
             snapshot.values.remove("appearance.scheme");
-            if scheme != "mono" { snapshot.values.insert("appearance.scheme".into(), scheme.into()); }
-            snapshot.effective = settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+            if scheme != "mono" {
+                snapshot
+                    .values
+                    .insert("appearance.scheme".into(), scheme.into());
+            }
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
             let look = build(&snapshot).unwrap();
             assert_eq!(look.theme.accent(), snapshot.effective["desktop"].accent);
         }

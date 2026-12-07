@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
 //! §2.2 `appearance.*` (Desktop › Appearance).
-use super::{ DefaultValue as D, Domain, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
+use super::{DefaultValue as D, Domain, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};
 
 const PAGE: &str = "desktop/appearance";
 const EXPERIMENTAL: &str = "desktop/appearance/experimental";
@@ -21,19 +21,27 @@ pub(super) const KEYS: &[K] = &[
         LOOK,
     ),
     k("appearance.scheme", Enum(SCHEMES), D::Text("mono"), LOOK),
-    k("appearance.form", Enum(&["mixviu"]), D::Text("mixviu"), LOOK).tier("internal"),
+    k(
+        "appearance.form",
+        Enum(&["mixviu"]),
+        D::Text("mixviu"),
+        LOOK,
+    )
+    .tier("internal"),
     k(
         "appearance.contrast",
         Enum(&["normal", "high"]),
         D::Text("normal"),
         &[Paint],
-    ).tier("accessibility"),
+    )
+    .tier("accessibility"),
     k(
         "appearance.roundness",
         Enum(&["round", "slightly_round", "square"]),
         D::Text("round"),
         &[Layout, Paint],
-    ).tier("advanced"),
+    )
+    .tier("advanced"),
     k(
         "appearance.density",
         Enum(&["compact", "comfortable", "spacious"]),
@@ -56,7 +64,8 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
         &[Text, Layout, Resources],
     )
-    .page(EXPERIMENTAL).tier("experimental")
+    .page(EXPERIMENTAL)
+    .tier("experimental")
     .mixos(),
     k(
         "appearance.font_size",
@@ -68,7 +77,8 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
         &[Text, Layout, Resources],
     )
-    .page(EXPERIMENTAL).tier("experimental")
+    .page(EXPERIMENTAL)
+    .tier("experimental")
     .mixos(),
     k(
         "appearance.mono_family",
@@ -87,7 +97,8 @@ pub(super) const KEYS: &[K] = &[
         &[Text, Layout, Resources],
     )
     .used_when("Drawing Term and Ced text; per-window zoom is added afterwards")
-    .page(EXPERIMENTAL).tier("experimental"),
+    .page(EXPERIMENTAL)
+    .tier("experimental"),
     k(
         "appearance.icon_stroke",
         Number {
@@ -98,7 +109,8 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
         &[Paint],
     )
-    .page(EXPERIMENTAL).tier("experimental")
+    .page(EXPERIMENTAL)
+    .tier("experimental")
     .mixos(),
     k(
         "appearance.icon_theme",
@@ -106,7 +118,8 @@ pub(super) const KEYS: &[K] = &[
         D::Text("breeze"),
         &[Export],
     )
-    .export_only().tier("export"),
+    .export_only()
+    .tier("export"),
     k("appearance.export_toolkits", Bool, D::Bool(true), &[Export]).tier("export"),
     k("appearance.export_desktop", Bool, D::Bool(true), &[Export]).tier("export"),
     k(
@@ -115,5 +128,6 @@ pub(super) const KEYS: &[K] = &[
         D::Null,
         LOOK,
     )
-    .mixos().tier("internal"),
+    .mixos()
+    .tier("internal"),
 ];

@@ -54,7 +54,8 @@ pub(super) const KEYS: &[K] = &[
         },
         D::Number(1.0),
         &[Text, Layout],
-    ).tier("main"),
+    )
+    .tier("main"),
     magnifier("accessibility.magnifier.enabled", Bool, D::Bool(false)),
     magnifier("accessibility.magnifier.mouse_zoom", Bool, D::Bool(true)),
     magnifier("accessibility.magnifier.overlay", Bool, D::Bool(true)),

@@ -441,7 +441,9 @@ pub fn canonical(values: Values) -> Values {
                 return (path, integral(value));
             }
             if path == "appearance.frosted.opacity" {
-                let value = value.as_f64().map_or(value.clone(), |n| serde_json::json!(n));
+                let value = value
+                    .as_f64()
+                    .map_or(value.clone(), |n| serde_json::json!(n));
                 return (path, value);
             }
             let domain = registry::lookup(&path)

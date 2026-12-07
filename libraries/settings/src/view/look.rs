@@ -47,10 +47,12 @@ impl Look {
     #[doc(hidden)]
     pub fn historical(values: &crate::registry::Values) -> Self {
         let mut values = values.clone();
-        for (key, value) in [("appearance.scheme", serde_json::json!("mixos")),
+        for (key, value) in [
+            ("appearance.scheme", serde_json::json!("mixos")),
             ("appearance.accent", serde_json::json!("auto")),
             ("appearance.frosted.thickness", serde_json::json!(6)),
-            ("appearance.frosted.opacity", serde_json::json!(0.5))] {
+            ("appearance.frosted.opacity", serde_json::json!(0.5)),
+        ] {
             values.entry(key.into()).or_insert(value);
         }
         let reader = Reader::new(&values);

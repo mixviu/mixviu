@@ -739,17 +739,27 @@ mod tests {
     #[test]
     fn the_family_accent_and_mode_reach_the_theme() {
         for mode in [Mode::Dark, Mode::Light] {
-            let theme = look(&look_of(&[
-                ("appearance.scheme", "forest".into()),
-                ("appearance.mode", mode.name().into()),
-            ]), None).unwrap();
+            let theme = look(
+                &look_of(&[
+                    ("appearance.scheme", "forest".into()),
+                    ("appearance.mode", mode.name().into()),
+                ]),
+                None,
+            )
+            .unwrap();
             let expected = Theme::for_context(DesignContext {
-                scheme: Scheme::Forest, mode, style: Some(Style::Adwaita), ..Default::default()
+                scheme: Scheme::Forest,
+                mode,
+                style: Some(Style::Adwaita),
+                ..Default::default()
             });
             assert_eq!(theme.mode(), mode);
             assert_eq!(theme.accent(), expected.accent());
         }
-        let auto = look_of(&[("appearance.mode", "auto".into()), ("state.appearance.daylight", true.into())]);
+        let auto = look_of(&[
+            ("appearance.mode", "auto".into()),
+            ("state.appearance.daylight", true.into()),
+        ]);
         assert_eq!(look(&auto, None).unwrap().mode(), Mode::Light);
     }
 
@@ -761,7 +771,10 @@ mod tests {
             old_wire.appearance.window_bg = Some("#203040".into());
             old_wire.appearance.accent = settings::view::Accent::Colour("#ff0000".into());
             old_wire.appearance.style = Some("classic".into());
-            assert_eq!(look(&base, None).unwrap().dictionary(), look(&old_wire, None).unwrap().dictionary());
+            assert_eq!(
+                look(&base, None).unwrap().dictionary(),
+                look(&old_wire, None).unwrap().dictionary()
+            );
         }
     }
 

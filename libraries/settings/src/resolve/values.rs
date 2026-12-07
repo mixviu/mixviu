@@ -168,11 +168,17 @@ pub fn resolve_interpreted(
 
 /// Authenticated historical records only: preserve retired inputs for seal verification.
 #[doc(hidden)]
-pub fn resolve_historical(values: &Values, embedded_source: &str) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
+pub fn resolve_historical(
+    values: &Values,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     resolve_look(Look::historical(values), embedded_source)
 }
 
-fn resolve_look(look: Look, embedded_source: &str) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
+fn resolve_look(
+    look: Look,
+    embedded_source: &str,
+) -> Result<BTreeMap<String, Effective>, Vec<Diagnostic>> {
     let appearance = &look.appearance;
     let (mode, mode_from) = effective_mode(&appearance.mode, &look.state).map_err(|e| vec![e])?;
 
@@ -347,6 +353,6 @@ pub fn palette(
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod historical_tests;
+#[cfg(test)]
+mod tests;

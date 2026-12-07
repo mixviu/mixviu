@@ -184,9 +184,18 @@ pub fn apply(values: &mut Values, steps: &[&Transition]) -> Vec<Entry> {
         if step.from == 6 {
             let before = values.clone();
             super::theming::migrate(values);
-            for key in before.keys().chain(values.keys()).collect::<std::collections::BTreeSet<_>>() {
+            for key in before
+                .keys()
+                .chain(values.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
                 if before.get(key) != values.get(key) {
-                    record("theming_v1", key, before.get(key).cloned().unwrap_or(Value::Null), values.get(key).cloned().unwrap_or(Value::Null));
+                    record(
+                        "theming_v1",
+                        key,
+                        before.get(key).cloned().unwrap_or(Value::Null),
+                        values.get(key).cloned().unwrap_or(Value::Null),
+                    );
                 }
             }
         }

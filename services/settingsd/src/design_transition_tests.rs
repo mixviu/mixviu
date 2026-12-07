@@ -144,8 +144,11 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         let size = expected_values.remove("terminal.font.size").unwrap();
         expected_values.insert("appearance.mono_size".into(), size);
         expected_values.remove("appearance.style");
-        if expected_values.get("appearance.scheme").and_then(Value::as_str)
-            .is_some_and(|name| settings::registry::theming::scheme(name) == "mono") {
+        if expected_values
+            .get("appearance.scheme")
+            .and_then(Value::as_str)
+            .is_some_and(|name| settings::registry::theming::scheme(name) == "mono")
+        {
             expected_values.remove("appearance.scheme");
         }
         assert_eq!(next.values, expected_values);
@@ -169,9 +172,10 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         }
         assert_eq!(
             serde_json::to_vec(&stripped).unwrap(),
-            serde_json::to_vec(&settings::resolve::values::resolve(
-                &next.values, &next.embedded_source,
-            ).unwrap()).unwrap()
+            serde_json::to_vec(
+                &settings::resolve::values::resolve(&next.values, &next.embedded_source,).unwrap()
+            )
+            .unwrap()
         );
         let mirror_root = tempfile::tempdir().unwrap();
         // Old mirror is discarded and fetched, never transformed in place.
@@ -312,7 +316,9 @@ fn mixed_registry_backup_recovery(backup_registry: u32) {
     record.seal().unwrap();
     let mut backup_record = record.clone();
     let table = settings::registry::transitions::declared();
-    let steps = settings::registry::transitions::chain(record.registry_version, backup_registry, &table).unwrap();
+    let steps =
+        settings::registry::transitions::chain(record.registry_version, backup_registry, &table)
+            .unwrap();
     settings::registry::transitions::apply(&mut backup_record.values, &steps);
     backup_record.registry_version = backup_registry;
     backup_record.effective_map = backup_record.resolve().unwrap().0;
