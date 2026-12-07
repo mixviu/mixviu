@@ -5,7 +5,7 @@
 /// `studio`: Studio and Studio Light; `classic`: Classic in both; Breeze and
 /// Adwaita each have light and dark palettes), and `mixos`, the one derived
 /// scheme: authored as seeds, its roles computed by [`crate::derive`]
-/// ([`crate::seeds`]). The default is `studio`.
+/// ([`crate::seeds`]). The default is `mono`.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Scheme {
     Ocean,

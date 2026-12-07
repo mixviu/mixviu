@@ -194,7 +194,11 @@ fn every_stored_registry_path_is_settable_and_resettable() {
         let changes: BTreeMap<String, Value> = batch.iter().cloned().collect();
         let written = apply(&Values::new(), &changes, &[])
             .unwrap_or_else(|e| panic!("{path} = {:?}: {e:?}", changes[&path]));
-        assert!(written.contains_key(&path), "{path}: stored");
+        if matches!(def.kind, Kind::Enum(names) if names.len() == 1) {
+            assert!(!written.contains_key(&path), "{path}: sole default is elided");
+        } else {
+            assert!(written.contains_key(&path), "{path}: stored");
+        }
         validate(&written).unwrap();
         let companions: Values = written
             .iter()
@@ -884,6 +888,19 @@ fn removed_appearance_keys_are_not_writable_and_aliases_normalise() {
         assert_eq!(check_value("appearance.scheme", &json!(name)).unwrap(), json!("mono"));
         assert_eq!(check_value("apps.example.scheme", &json!(name)).unwrap(), json!("mono"));
     }
+}
+
+#[test]
+fn appearance_tiers_are_closed_and_form_has_no_user_choice() {
+    for def in keys().iter().filter(|d| d.path.starts_with("appearance.")) {
+        assert!(matches!(def.tier, Some("main" | "advanced" | "accessibility" | "experimental" | "export" | "internal")), "{}", def.path);
+    }
+    let form = describe_key(lookup("appearance.form").unwrap().def);
+    assert_eq!(form["variants"], json!(["mixviu"]));
+    assert_eq!(form["tier"], "internal");
+    assert_eq!(describe_key(lookup("appearance.roundness").unwrap().def)["tier"], "advanced");
+    assert_eq!(describe_key(lookup("appearance.contrast").unwrap().def)["tier"], "accessibility");
+    assert_eq!(describe_key(lookup("accessibility.text_scale").unwrap().def)["tier"], "main");
 }
 
 #[test]

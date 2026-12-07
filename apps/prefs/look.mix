@@ -60,9 +60,8 @@ fn checked_axes($args,$catalog)
     if not contains(keys($args),$axis) then continue end
     $v=$args[$axis]
     $meta=definition($catalog,$axis)
-    if ($meta.kind=="enum" and $axis!="density") or $axis=="scheme" or $axis=="style" then
+    if ($meta.kind=="enum" and $axis!="density") or $axis=="scheme" or $axis=="form" then
       if not contains(options($catalog,$axis),$v) then raise("ARGUMENT","unknown "..$axis.." "..json_encode($v)) end
-      if $axis=="style" and $v=="own" then $v=nil end
     elif contains(["font_family","mono_family"],$axis) then
       if $v!=nil and not plain_name($v,128) then raise("ARGUMENT",$axis.." must be a family name or null") end
     elif contains(["text_scale","density"],$axis) then

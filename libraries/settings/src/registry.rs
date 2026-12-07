@@ -784,7 +784,7 @@ pub fn apply(
             next.remove(path);
             continue;
         }
-        match kind::check(&m.def.kind, path, value) {
+        match check_value(path, value) {
             Ok(value) if is_default(&m, path, &value) => {
                 next.remove(path);
             }

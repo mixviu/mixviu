@@ -348,3 +348,5 @@ pub fn palette(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod historical_tests;
