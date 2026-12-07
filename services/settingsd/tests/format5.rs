@@ -261,7 +261,11 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
     let projected = read(dir.path(), PRIMARY);
     let (_, reopened) = Store::open(dir.path(), &binding()).unwrap();
     assert_eq!(reopened.values["appearance.mode"], "light");
-    assert_eq!(read(dir.path(), KEPT), projected, "the projection is kept exactly");
+    assert_eq!(
+        read(dir.path(), KEPT),
+        projected,
+        "the projection is kept exactly"
+    );
 }
 
 #[test]
