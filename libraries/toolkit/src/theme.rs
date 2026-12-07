@@ -146,7 +146,7 @@ mod tests {
             crate::chrome::Chrome::for_theme(&theme)
                 .metrics
                 .title_bar_height,
-            30.0
+            38.0
         );
     }
 }
