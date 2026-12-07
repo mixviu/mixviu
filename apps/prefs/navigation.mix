@@ -23,6 +23,7 @@ for $side in ["left","right"]
   push($pages,$p)
 end
 $catalog=require("catalog.mix")
+$look=require("look.mix")
 $labels={}
 $last=nil
 for $line in split(read_file(path_join(dirname(script_path()),"strings.ftl")),"\n")
@@ -82,7 +83,6 @@ fn row_sections($p)
   return $all
 end
 fn shown($s,$p,$r)
-  if $p.id=="appearance" and $r.id=="hint_colour" then return ($s.values["window.hint_colour"] ?? "accent")!="accent" end
   if $p.id=="wallpaper" then
     if $r.id=="slideshow" then return $s.values["wallpaper.color"]==nil end
     if contains(["interval","shuffle"],$r.id) then return $s.values["wallpaper.slideshow.enabled"] ?? false end
@@ -94,14 +94,15 @@ fn search_view($s,$query)
   if type($query)!="string" then raise("ARGUMENT","query must be a string") end
   $q=lower(trim($query));$hits=[]
   if $q=="" then return {query:$query,hits:$hits} end
-  for $p in $pages
+  for $template in $pages
+    $p=$look.page($s,$template)
     $page_hit=contains(lower(translated("page-"..$p.id).."\n"..translated("page-"..$p.id.."-desc")),$q)
     $rows=[]
     for $sec in row_sections($p)
       for $r in $sec.rows
         $text=translated("row-"..$p.id.."-"..$r.id).."\n"..translated("row-"..$p.id.."-"..$r.id.."-desc")
         if $sec.title!=nil then $text=$text.."\n"..$sec.title end
-        if contains(["choice","mode","scheme","accent"],$r.control.control) then
+        if contains(["choice","mode","scheme"],$r.control.control) then
           for $o in $r.control.options ?? []
             $text=$text.."\n"..translated($o.label)
             if $o.description!=nil then $text=$text.."\n"..translated($o.description) end
