@@ -250,7 +250,11 @@ impl Roles {
         let authored = Scale::authored(&d.colours).with_shared_surface(shared_surface, shared_ink);
         // S6 has already applied the measured family tint through the retained
         // derivation. Solve its roles without adding S2's tint a second time.
-        let strength = if crate::desktop_tint::is_projected(d) { 0.0 } else { strength };
+        let strength = if crate::desktop_tint::is_projected(d) {
+            0.0
+        } else {
+            strength
+        };
         let scale = override_accent
             .map_or_else(|| authored.clone(), |a| authored.clone().with_accent(a))
             .tinted(strength);
