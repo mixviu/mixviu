@@ -2143,11 +2143,11 @@ fn scheme_swatch(name: &str, dark: bool) -> Option<(Color32, Option<Color32>)> {
             mode,
             ..Default::default()
         });
-        theme.accent().map(|fill| {
+        theme.dictionary().colours.pairs.get("primary").map(|pair| {
             (
-                rgba(fill),
-                theme.dictionary().colours.pairs.get("accent").map(|p| {
-                    let [r, g, b, a] = p.rendered_foreground.to_srgba8();
+                toolkit::style::colour(pair.rendered_surface),
+                Some({
+                    let [r, g, b, a] = pair.rendered_foreground.to_srgba8();
                     Color32::from_rgba_unmultiplied(r, g, b, a)
                 }),
             )
