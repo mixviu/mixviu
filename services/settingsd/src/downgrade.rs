@@ -478,7 +478,12 @@ mod tests {
             )
             .unwrap();
             let family = doc.v1.families.style.as_ref().unwrap();
-            assert!(family.schemes.values().all(|name| family.styles.contains_key(name)));
+            assert!(
+                family
+                    .schemes
+                    .values()
+                    .all(|name| family.styles.contains_key(name))
+            );
             assert_eq!(
                 projected.desktop.appearance.style.as_deref(),
                 Some("adwaita")
