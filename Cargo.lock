@@ -11199,6 +11199,7 @@ dependencies = [
  "protocols",
  "render-gles",
  "scenegraph",
+ "seat",
  "serde_json",
  "slots",
  "smithay",
