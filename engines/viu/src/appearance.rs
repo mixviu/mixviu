@@ -111,33 +111,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_accent_reaches_scene_host_and_returns_to_design_default() {
+    fn snapshot_colour_family_supplies_the_scene_host_accent() {
         let mut snapshot = snapshot_of(settings::Desktop::default());
-        let default = build(&snapshot).unwrap();
-        assert_eq!(default.theme.accent(), Theme::embedded().accent());
-        let design_accent = default.theme.accent().map(|a| a.to_hex());
-        for accent in ["#e04080", "#40b080", "auto"] {
-            if accent == "auto" {
-                snapshot.values.remove("appearance.accent");
-            } else {
-                snapshot
-                    .values
-                    .insert("appearance.accent".into(), accent.into());
-            }
-            snapshot.effective = settings::resolve::values::resolve(
-                &snapshot.values,
-                settings::EMBEDDED_DEFAULT_SOURCE,
-            )
-            .unwrap();
+        for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+            snapshot.values.remove("appearance.scheme");
+            if scheme != "mono" { snapshot.values.insert("appearance.scheme".into(), scheme.into()); }
+            snapshot.effective = settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
             let look = build(&snapshot).unwrap();
-            assert_eq!(
-                look.theme.accent().map(|a| a.to_hex()),
-                if accent == "auto" {
-                    design_accent.clone()
-                } else {
-                    Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
-                }
-            );
+            assert_eq!(look.theme.accent(), snapshot.effective["desktop"].accent);
         }
     }
 }
