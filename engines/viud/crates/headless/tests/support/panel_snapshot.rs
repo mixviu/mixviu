@@ -274,7 +274,8 @@ fn run_case(case: &str) {
                 // Shell layers are public even when the host executable's app
                 // windows are explicitly denied agent-seat sharing.
                 settings::registry::Values::from([(
-                    "agent_seat.deny".into(), serde_json::json!(["viu"]),
+                    "agent_seat.deny".into(),
+                    serde_json::json!(["viu"]),
                 )])
             } else {
                 Default::default()

@@ -1372,11 +1372,16 @@ pub(crate) fn agent_seat_offered(lp: &Loop, surface: &WlSurface) -> bool {
                 &lp.state.output.display_handle,
             );
         }
-        if client.get_data::<smithay::xwayland::XWaylandClientData>().is_some() {
+        if client
+            .get_data::<smithay::xwayland::XWaylandClientData>()
+            .is_some()
+        {
             return false;
         }
-        if record_of(lp, surface).and_then(|id| lp.inner.comp.registry.get(root_of(lp, id)))
-            .is_some_and(|record| matches!(record.role(), SurfaceRole::Layer)) {
+        if record_of(lp, surface)
+            .and_then(|id| lp.inner.comp.registry.get(root_of(lp, id)))
+            .is_some_and(|record| matches!(record.role(), SurfaceRole::Layer))
+        {
             return true;
         }
         lp.state
