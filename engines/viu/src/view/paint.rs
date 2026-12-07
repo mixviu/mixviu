@@ -59,12 +59,19 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
         let Some(scheme) = design::Scheme::ALL.into_iter().find(|s| s.name() == name) else {
             return hex(fallback);
         };
-        let preview = toolkit::Theme::for_context(design::DesignContext {
-            scheme,
-            mode: theme.mode(),
-            ..Default::default()
-        });
-        return Some(scheme_accent(&preview));
+        thread_local! {
+            static PREVIEWS: std::cell::RefCell<std::collections::BTreeMap<(design::Scheme, design::Mode), Color32>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+        }
+        return Some(PREVIEWS.with(|cache| {
+            *cache.borrow_mut().entry((scheme, theme.mode())).or_insert_with(|| {
+                let preview = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode: theme.mode(),
+                    ..Default::default()
+                });
+                scheme_accent(&preview)
+            })
+        }));
     }
     thread_local! {
         static CACHE: std::cell::RefCell<Option<(toolkit::Theme, design::roles::Roles)>> = const { std::cell::RefCell::new(None) };
