@@ -26,7 +26,7 @@ fn calls($command)
 end
 fn counted_write($path,$value,$opts)
   record("write_atomic", {})
-  write_atomic($path,$value,$opts)
+  return write_atomic($path,$value,$opts)
 end
 fn record($command, $body)
   append_file($log, json_encode({command:$command, body:$body}) .. "\n")
