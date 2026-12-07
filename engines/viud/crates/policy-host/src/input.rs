@@ -206,10 +206,6 @@ pub fn pointer_off(lp: &mut Loop) {
     });
     // Popup grabs need protocol dismissal before removing their pointer and
     // keyboard halves. Cancel a live drag before releases can authorise a drop.
-    if let Some(carried) = lp.state.toplevel_drag.carried_surface(SeatKind::Agent) {
-        lp.state.toplevel_drag.settled.push(carried);
-        lp.state.arm_drain();
-    }
     dismiss_agent_popups(lp);
     let time = now_ms(lp);
     if let Some(pointer) = agent_pointer(lp)
@@ -1155,7 +1151,7 @@ fn agent_hit(
 ) -> Result<Option<AgentHit>, ControlReply> {
     let hit = surface_under_filtered(lp, Point::from(position), &|hit| {
         if hit.surface().is_some_and(|surface| {
-            lp.state.toplevel_drag.carried_surface(SeatKind::Agent).as_ref() == Some(surface)
+            lp.state.toplevel_drag.carried_surface(SeatKind::Agent).as_ref().is_some_and(|carried| record_of(lp, surface).zip(record_of(lp, carried)).is_some_and(|(surface, carried)| root_of(lp, surface) == root_of(lp, carried)))
         }) || !visible_hit(lp, hit) {
             return false;
         }

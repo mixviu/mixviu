@@ -407,8 +407,11 @@ sends a surface leave and redraws without the arrow. Repeating it succeeds.
 It preserves keyboard focus, pressed keys and the running input sequence.
 An explicit off dismisses agent popup grabs with `xdg_popup.popup_done`,
 removes both grab halves and returns keyboard focus to the parent window.
-Agent-seat Wayland drag-and-drop is refused before a grab starts; the source
-receives `cancelled`, so there is no agent drag for off to terminate.
+Wayland drag-and-drop uses the invoking seat's source, targets and grab. App
+windows at both ends must offer the agent seat. Pointer-off, `clear_agent` and
+the human Stop key cancel an agent drag before releasing its buttons; they
+never turn cancellation into a drop or cancel the human seat's drag. Drag
+icons follow their own seat's pointer and receive that output's frame callbacks.
 The optional `seat` argument accepts only `agent`; other fields are refused.
 `comp.actions` derives discovery rows from the command catalogue and includes
 the closed argument schema for this command.

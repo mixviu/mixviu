@@ -309,17 +309,23 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     //
     // Resolved BEFORE the restore below, because it decides whether the restore's
     // verdict may be honoured at all.
-    let carried = [world::comp::injection::SeatKind::Human, world::comp::injection::SeatKind::Agent]
-        .into_iter().find_map(|kind| {
-            let (surface, offset) = state.state.toplevel_drag.carried_with_offset(kind)?;
-            if !find::is_surface(&window, &surface) { return None; }
-            let seat = match kind {
-                world::comp::injection::SeatKind::Human => Some(&state.state.seat.seat),
-                world::comp::injection::SeatKind::Agent => state.state.seat.agent.as_ref(),
-            }?;
-            let at = seat.get_pointer()?.current_location() - offset.to_f64();
-            Some((at.x, at.y))
-        });
+    let carried = [
+        world::comp::injection::SeatKind::Human,
+        world::comp::injection::SeatKind::Agent,
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        let (surface, offset) = state.state.toplevel_drag.carried_with_offset(kind)?;
+        if !find::is_surface(&window, &surface) {
+            return None;
+        }
+        let seat = match kind {
+            world::comp::injection::SeatKind::Human => Some(&state.state.seat.seat),
+            world::comp::injection::SeatKind::Agent => state.state.seat.agent.as_ref(),
+        }?;
+        let at = seat.get_pointer()?.current_location() - offset.to_f64();
+        Some((at.x, at.y))
+    });
 
     // The slot we lock the window to. For X11 this is its CONFIGURE size, not its
     // `geometry`: smithay subtracts `_GTK_FRAME_EXTENTS` from the latter, so locking

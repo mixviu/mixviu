@@ -154,10 +154,25 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    pub fn drag_device(&mut self, name: &str) -> wayland_client::protocol::wl_data_device::WlDataDevice {
+    pub fn drag_device(
+        &mut self,
+        name: &str,
+    ) -> wayland_client::protocol::wl_data_device::WlDataDevice {
         use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
-        let global = self.state.globals.iter().find(|(_, i, _)| i == "wl_data_device_manager").unwrap().0;
-        let seat = &self.state.seats.iter().find(|(_, n)| n == name).expect("seat advertised").0;
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
+        let seat = &self
+            .state
+            .seats
+            .iter()
+            .find(|(_, n)| n == name)
+            .expect("seat advertised")
+            .0;
         let qh = self.queue.handle();
         let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
         let device = manager.get_data_device(seat, &qh, name.to_owned());
@@ -165,9 +180,18 @@ impl Pattern {
         device
     }
 
-    pub fn start_drag(&mut self, device: &wayland_client::protocol::wl_data_device::WlDataDevice) -> WlSurface {
-        use wayland_client::protocol::wl_data_device_manager::{WlDataDeviceManager, DndAction};
-        let global = self.state.globals.iter().find(|(_, i, _)| i == "wl_data_device_manager").unwrap().0;
+    pub fn start_drag(
+        &mut self,
+        device: &wayland_client::protocol::wl_data_device::WlDataDevice,
+    ) -> WlSurface {
+        use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
+        let global = self
+            .state
+            .globals
+            .iter()
+            .find(|(_, i, _)| i == "wl_data_device_manager")
+            .unwrap()
+            .0;
         let qh = self.queue.handle();
         let manager: WlDataDeviceManager = self.registry.bind(global, 3, &qh, ());
         let source = manager.create_data_source(&qh, ());
@@ -189,9 +213,16 @@ impl Pattern {
         let (read, write) = std::io::pipe().unwrap();
         unsafe {
             let flags = libc::fcntl(read.as_raw_fd(), libc::F_GETFL);
-            assert_ne!(libc::fcntl(read.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK), -1);
+            assert_ne!(
+                libc::fcntl(read.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK),
+                -1
+            );
         }
-        self.state.dnd_offer.as_ref().unwrap().receive("text/plain;charset=utf-8".into(), write.as_fd());
+        self.state
+            .dnd_offer
+            .as_ref()
+            .unwrap()
+            .receive("text/plain;charset=utf-8".into(), write.as_fd());
         self.conn.flush().unwrap();
         read
     }
@@ -1118,11 +1149,21 @@ delegate_noop!(State: ignore wayland_protocols::wp::cursor_shape::v1::client::wp
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager);
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_device::WlDataDevice);
 impl Dispatch<wayland_client::protocol::wl_data_device::WlDataDevice, String> for State {
-    fn event(state: &mut Self, _: &wayland_client::protocol::wl_data_device::WlDataDevice,
-        event: wayland_client::protocol::wl_data_device::Event, seat: &String, _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
+        event: wayland_client::protocol::wl_data_device::Event,
+        seat: &String,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         use wayland_client::protocol::{wl_data_device::Event, wl_data_device_manager::DndAction};
         match event {
-            Event::Enter { serial, id: Some(offer), .. } => {
+            Event::Enter {
+                serial,
+                id: Some(offer),
+                ..
+            } => {
                 offer.accept(serial, Some("text/plain;charset=utf-8".into()));
                 offer.set_actions(DndAction::Copy, DndAction::Copy);
                 state.dnd_offer = Some(offer);
@@ -1138,12 +1179,20 @@ impl Dispatch<wayland_client::protocol::wl_data_device::WlDataDevice, String> fo
 }
 delegate_noop!(State: ignore wayland_client::protocol::wl_data_offer::WlDataOffer);
 impl Dispatch<wayland_client::protocol::wl_data_source::WlDataSource, ()> for State {
-    fn event(state: &mut Self, _: &wayland_client::protocol::wl_data_source::WlDataSource,
-        event: wayland_client::protocol::wl_data_source::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        use wayland_client::protocol::wl_data_source::Event;
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_data_source::WlDataSource,
+        event: wayland_client::protocol::wl_data_source::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         use std::io::Write;
+        use wayland_client::protocol::wl_data_source::Event;
         match event {
-            Event::Send { fd, .. } => std::fs::File::from(fd).write_all(b"agent drag payload").unwrap(),
+            Event::Send { fd, .. } => std::fs::File::from(fd)
+                .write_all(b"agent drag payload")
+                .unwrap(),
             Event::Cancelled => state.dnd_cancelled += 1,
             Event::DndFinished => state.dnd_finished += 1,
             Event::DndDropPerformed => state.dnd_performed += 1,

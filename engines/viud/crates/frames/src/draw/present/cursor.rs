@@ -56,26 +56,35 @@ pub fn send_frames(state: &Loop, output: &Output) {
             Some(output.clone())
         });
     };
-    if human_output && let smithay::input::pointer::CursorImageStatus::Surface(surface) =
-        &state.state.seat.pointer_status
+    if human_output
+        && let smithay::input::pointer::CursorImageStatus::Surface(surface) =
+            &state.state.seat.pointer_status
     {
         send(surface);
     }
     // The drag icon is the same shape of surface with the same gap: compositor-drawn,
     // in no Space, and equally able to stall waiting for a callback.
-    if human_output && let Some(icon) = &state
-        .state
-        .dnd
-        .for_seat(world::comp::injection::SeatKind::Human)
-        .icon
+    if human_output
+        && let Some(icon) = &state
+            .state
+            .dnd
+            .for_seat(world::comp::injection::SeatKind::Human)
+            .icon
     {
         send(icon);
     }
-    if let Some((x,y)) = state.inner.comp.injection.agent_pointer
+    if let Some((x, y)) = state.inner.comp.injection.agent_pointer
         && let Some(geometry) = state.inner.space_state().state.output_geometry(output)
-        && x >= geometry.loc.x as f64 && x < (geometry.loc.x + geometry.size.w) as f64
-        && y >= geometry.loc.y as f64 && y < (geometry.loc.y + geometry.size.h) as f64
-        && let Some(icon) = &state.state.dnd.for_seat(world::comp::injection::SeatKind::Agent).icon
-    { send(icon); }
+        && x >= geometry.loc.x as f64
+        && x < (geometry.loc.x + geometry.size.w) as f64
+        && y >= geometry.loc.y as f64
+        && y < (geometry.loc.y + geometry.size.h) as f64
+        && let Some(icon) = &state
+            .state
+            .dnd
+            .for_seat(world::comp::injection::SeatKind::Agent)
+            .icon
+    {
+        send(icon);
+    }
 }
-

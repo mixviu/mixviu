@@ -226,15 +226,9 @@ impl<D: DragHost + 'static, S: Source> PointerGrab<D> for ToplevelDragGrab<D, S>
     }
 
     fn unset(&mut self, data: &mut D) {
-        // Clearing `active` here (rather than only in `dropped`/`cancelled`)
-        // means the client's `destroy` stops being an `ongoing_drag` error the
-        // moment the grab really ends, however it ended.
-        //
-        // On a physical drop this runs AFTER `dropped`: the inner `DnDGrab` passes
-        // itself to `unset_grab`, so its own `unset` (and the drop) happen first,
-        // and only then does the pointer unset the installed grab — this. Anything
-        // that must observe the carry therefore reads it from the handler, not
-        // from here.
+        // Completion observes the live carry before the wrapper retires it.
+        // DnDGrab makes completion idempotent when a physical drop already ran.
+        self.inner.unset(data);
         if let Some(d) = self
             .drag
             .data::<ToplevelDragData>()
@@ -242,6 +236,5 @@ impl<D: DragHost + 'static, S: Source> PointerGrab<D> for ToplevelDragGrab<D, S>
         {
             d.set_active(false);
         }
-        self.inner.unset(data);
     }
 }
