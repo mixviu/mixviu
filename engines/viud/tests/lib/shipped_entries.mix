@@ -17,8 +17,11 @@ fn verify($root, $tmp, $parser)
   $expected_apps = []
   for $f in $contracts
     $host = load_data($root .. "/" .. $f).host ?? {}
-    if ($host.surface ?? "window") == "window" then push($expected_apps, split($f, "/")[1]) end
+    -- The comparison specimen is opened explicitly with viu run, not a launcher.
+    if ($host.surface ?? "window") == "window" and split($f, "/")[1] != "theming-gallery" then push($expected_apps, split($f, "/")[1]) end
   end
+  -- Viewer is a client launcher; its window contract belongs to Dopus.
+  push($expected_apps, "viewer")
   $entry_apps = map($files, fn($f) = split($f, "/")[1])
   -- Absolute floor: the roster and the entries both come from `git ls-files
   -- apps`, so a dropped app directory shrinks both together. Raise or lower
@@ -54,7 +57,8 @@ fn verify($root, $tmp, $parser)
     check(len($parts) == 3, $f .. ": entry must live at apps/<app>/<id>.desktop")
     -- Match libraries/viu/src/launch.rs:213, launch::app_id precedence.
     -- This Rust function is not exported to Mix; #311 keeps authored IDs intact.
-    $host = load_data($root .. "/apps/" .. $app .. "/contract.json").host
+    $contract = if $app == "viewer" then "apps/dopus/viewer/contract.json" else "apps/" .. $app .. "/contract.json" end
+    $host = load_data($root .. "/" .. $contract).host
     $bus_id = get_or($host.bus_surface ?? {}, "app_id", nil)
     $fallback = if $host.command_namespace != nil then $host.service else $host.app ?? $host.service end
     $expected_id = $host.app_id ?? $host.window_app_id ?? $bus_id ?? ("mixviu." .. $fallback)
@@ -68,8 +72,9 @@ fn verify($root, $tmp, $parser)
     $installed = $stage .. "/share/applications/" .. basename($f)
     $entry = $parser.parse_entry($installed, $id, "", "MIXOS")
     check($entry != nil, $f .. ": shipped entry must parse")
-    check($entry.exec == "/opt/mix/bin/" .. $app, $f .. ": Exec must name bundle launcher")
-    check($entry.try_exec == "" or $entry.try_exec == $entry.exec, $f .. ": TryExec must name bundle launcher when present")
+    $launcher = "/opt/mix/bin/" .. $app
+    check(contains([$launcher, $launcher .. " %f"], $entry.exec), $f .. ": Exec must name bundle launcher")
+    check($entry.try_exec == "" or $entry.try_exec == $launcher, $f .. ": TryExec must name bundle launcher when present")
     check(read_file($installed) == read_file($root .. "/" .. $f), $f .. ": bundle changed desktop entry")
     check(is_file($stage .. "/bin/" .. $app), $f .. ": bundle did not produce launcher")
   end
