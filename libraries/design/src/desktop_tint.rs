@@ -45,7 +45,8 @@ fn floor(colour: SrgbColour, backgrounds: &[SrgbColour], minimum: f64) -> SrgbCo
         .map(|l| {
             let [red,green,blue]=gamut_map_oklch(l,c,h,64);
             SrgbColour::from_linear(LinearRgba {red,green,blue,alpha:1.0})
-        }).find(|c| clears(*c)).expect("a neutral ramp reaches its contrast floor")
+        }).chain([SrgbColour::from_linear(LinearRgba::BLACK),SrgbColour::from_linear(LinearRgba::WHITE)])
+        .find(|c| clears(*c)).expect("a neutral ramp reaches its contrast floor")
 }
 
 pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDictionary, context: &DesignContext) {
