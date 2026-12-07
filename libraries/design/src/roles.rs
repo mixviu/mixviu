@@ -108,6 +108,27 @@ pub fn selection(scale: &Scale, mode: Mode, contrast: Contrast, hover: LinearRgb
 mod tests {
     use super::*;
     #[test]
+    fn pinned_non_selection_border_meets_normal_floor() {
+        // panel.border in #483 is the dictionary's non-text border. It is
+        // covered by pixel identity (only the four selection roles differ).
+        let doc = crate::parse_design_source(crate::SourceIdentity::new("panel-border-reference"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let mut failures = Vec::new();
+        for scheme in [crate::Scheme::Ocean,crate::Scheme::Crimson,crate::Scheme::Stone,
+            crate::Scheme::Forest,crate::Scheme::Sunset,crate::Scheme::Mono] {
+            for mode in [Mode::Light,Mode::Dark] {
+                let crate::DesignCompileResult::Success(compiled) = crate::compile_design(&doc,
+                    crate::DesignContext {scheme,mode,..Default::default()}) else {panic!("compile");};
+                let colours = &compiled.candidate.dictionary().colours;
+                let (_,surface,_) = crate::surface::shared(colours,mode);
+                let border = colours.non_text["border"].value;
+                let measured = ratio(surface,border);
+                println!("PINNED_BORDER {scheme:?} {mode:?} surface={:?} border={:?} ratio={measured:.6} floor=1.3",surface.to_srgba8(),border.to_srgba8());
+                if measured < 1.3 {failures.push(format!("{scheme:?} {mode:?}: {measured:.6}:1"));}
+            }
+        }
+        assert!(failures.is_empty(),"strength-none border pixels cannot also meet the plan floor:\n{}",failures.join("\n"));
+    }
+    #[test]
     fn selection_floor_table() {
         let doc = crate::parse_design_source(crate::SourceIdentity::new("selection-floor"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
         let mut failures = Vec::new();
