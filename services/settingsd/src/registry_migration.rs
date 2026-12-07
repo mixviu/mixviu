@@ -330,18 +330,23 @@ mod tests {
         let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         let mut after = before.clone();
         registry::theming::migrate(&mut after);
-        let render = |scheme, style| {
+        let render = |scheme, style, mode| {
             let doc = design::parse_design_source(design::SourceIdentity::new("gate"), settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
             let design::DesignCompileResult::Success(result) = design::compile_design(&doc, design::DesignContext {
-                scheme, style, ..Default::default()
+                scheme, style, mode, ..Default::default()
             }) else { panic!("form must compile") };
             result.candidate.dictionary().clone()
         };
-        let old = render(design::Scheme::Adwaita, None);
         let look = Look::of(&after);
-        let new = render(design::Scheme::Mono, look.appearance.style.as_deref().and_then(design::Style::from_name));
-        assert_eq!(new.style, old.style, "S4 and S6 must ship the same house token set");
-        assert_eq!(new.chrome.as_ref().unwrap().get("chrome"), old.chrome.as_ref().unwrap().get("chrome"));
+        for mode in design::Mode::ALL {
+            let old = render(design::Scheme::Adwaita, None, mode);
+            let new = render(design::Scheme::Mono, look.appearance.style.as_deref().and_then(design::Style::from_name), mode);
+            assert_eq!(new.style, old.style, "S4 and S6 must ship the same house token set");
+            // The renderers use the shared surface, rather than the raw
+            // authored chrome colour (which they replace during painting).
+            assert_eq!(design::surface::shared(&new.colours, mode).1.to_srgba8(),
+                design::surface::shared(&old.colours, mode).1.to_srgba8(), "{mode:?}");
+        }
     }
     use super::*;
     use crate::store::{BACKUP, Stored};
