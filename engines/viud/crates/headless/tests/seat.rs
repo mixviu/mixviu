@@ -15,17 +15,45 @@ fn an_agent_constraint_restoration_never_consumes_or_warps_the_human_pointer() {
     h.press(&surface, 0x110);
     h.agent_press(&surface, 0x111);
     let human = h.wire.state.seat.seat.get_pointer().unwrap();
-    let agent = h.wire.state.seat.agent.as_ref().unwrap().get_pointer().unwrap();
+    let agent = h
+        .wire
+        .state
+        .seat
+        .agent
+        .as_ref()
+        .unwrap()
+        .get_pointer()
+        .unwrap();
     let server = agent.current_focus().unwrap();
-    let before = (human.current_location(), human.current_focus(), human.current_pressed(), human.is_grabbed());
+    let before = (
+        human.current_location(),
+        human.current_focus(),
+        human.current_pressed(),
+        human.is_grabbed(),
+    );
     let human_hint = (server.clone(), (17.0, 19.0).into());
     h.wire.state.seat.unlock_restoration_location = Some(human_hint.clone());
-    h.wire.state.seat.agent_unlock_restoration_location = Some((server.clone(), (23.0, 29.0).into()));
+    h.wire.state.seat.agent_unlock_restoration_location =
+        Some((server.clone(), (23.0, 29.0).into()));
     h.wire.state.remove_constraint(&server, &agent, None);
-    assert_eq!(h.wire.state.seat.unlock_restoration_location, Some(human_hint.clone()));
+    assert_eq!(
+        h.wire.state.seat.unlock_restoration_location,
+        Some(human_hint.clone())
+    );
     h.roundtrip();
-    assert_eq!(h.wire.state.seat.unlock_restoration_location, Some(human_hint));
-    assert_eq!(before, (human.current_location(), human.current_focus(), human.current_pressed(), human.is_grabbed()));
+    assert_eq!(
+        h.wire.state.seat.unlock_restoration_location,
+        Some(human_hint)
+    );
+    assert_eq!(
+        before,
+        (
+            human.current_location(),
+            human.current_focus(),
+            human.current_pressed(),
+            human.is_grabbed()
+        )
+    );
     assert_ne!(agent.current_location(), human.current_location());
 }
 

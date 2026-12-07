@@ -2064,6 +2064,29 @@ pub fn apply_client_requests(lp: &mut Loop) {
 /// mirror. A refusal is a no-op: a key press has nobody to reply to.
 fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> ControlReply {
     if seat == surfaces::SeatKind::Agent
+        && let WindowOp::Restore { target, activate } = op
+    {
+        let target = target.or_else(|| {
+            let comp = &lp.inner.comp;
+            let record = comp.registry.get(comp.lifo_restore_candidate()?)?;
+            Some((record.id().0, record.generation()))
+        });
+        let Some((id, generation)) = target else {
+            return policy::window::nothing_to_restore(&lp.inner.comp.registry);
+        };
+        let Some(surface) = window_of(lp, SurfaceId(id)).and_then(|window| window.wl_surface().map(|s| s.into_owned())) else {
+            return ControlReply::Busy;
+        };
+        if !crate::input::agent_seat_offered(lp, &surface) {
+            return ControlReply::refused("seat_unavailable", serde_json::json!({"seat":"agent"}));
+        }
+        let reply = restore(lp, id, generation, false);
+        if *activate && matches!(reply, ControlReply::Body(_)) {
+            let _ = binding_window(lp, seat, &WindowOp::Focus { id, generation, raise:true });
+        }
+        return reply;
+    }
+    if seat == surfaces::SeatKind::Agent
         && let WindowOp::Focus {
             id,
             generation,

@@ -136,7 +136,7 @@ fn target(row: &Value) -> Value {
 fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
     let bus = Bus::start("agent-chord");
     let mut process = process::spawn(1, None, "agent-chord", Some(&bus.url));
-    let probe = Probe::start(&mut process, "headless-agent-chord");
+    let mut probe = Probe::start(&mut process, "headless-agent-chord");
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "headless-agent-chord");
     assert_eq!(row["agent_seat"], true);
@@ -145,7 +145,7 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
         SERVICE,
         "comp.input.key",
         json!({
-            "seat":"agent", "window":target(&row), "key":"Left", "modifiers":["super"]
+            "seat":"agent", "window":target(&row), "key":"Left", "action":"press", "modifiers":["super"]
         }),
     );
     let until = Instant::now() + Duration::from_secs(5);
@@ -164,10 +164,13 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
     assert_eq!(after["human"], before["human"]);
     assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"]);
     probe.no_human_input();
+    bus.call(SERVICE, "comp.agent.stop", json!({}));
+    probe.wait_for("PROBE seat \"agent\" key 125 0");
     assert!(
         !probe.text().contains("PROBE seat \"agent\" key 105 1"),
         "binding leaked to client"
     );
+    assert!(!probe.text().contains("PROBE seat \"agent\" key 105 0"), "Stop leaked an intercepted release");
 }
 
 #[test]

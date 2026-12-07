@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright 2026 Mark Constable <mc@mixos.dev>
-//! Bus-injected HUMAN input (`comp.input.*` on the human seat).
+//! Bus-injected input (`comp.input.*`), with explicit seat ownership.
 //!
 //! An injected human event is delivered exactly as a device event, so it
 //! meets the same bindings, grabs, corners and focus policy. The path is a

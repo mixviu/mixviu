@@ -20,9 +20,8 @@ pub type AgentClients = std::sync::Arc<
 pub struct Seat<Handler: SeatHandler> {
     pub state: SeatState<Handler>,
     pub seat: smithay::input::Seat<Handler>,
-    /// The `agent` seat, created beside the
-    /// primary one and routed nowhere yet. Input and every `self.seat.seat` user
-    /// stay on the primary seat; the `SeatHandler` callbacks ignore this one.
+    /// The independent `agent` seat. Input policy selects it explicitly;
+    /// primary-seat lifecycle callbacks never substitute it for `seat`.
     pub agent: Option<smithay::input::Seat<Handler>>,
     pub agent_corner_engaged: bool,
     pub agent_constraint_deferred: bool,

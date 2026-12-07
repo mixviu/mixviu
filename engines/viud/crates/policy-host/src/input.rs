@@ -136,7 +136,6 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
 pub fn clear_agent(lp: &mut Loop) {
     dismiss_agent_popups(lp);
     lp.inner.comp.corners.clear_agent();
-    lp.inner.comp.bindings.clear_agent();
     lp.state.seat.agent_corner_engaged = false;
     lp.state.seat.agent_constraint_deferred = false;
     lp.state.seat.agent_unlock_restoration_location = None;
@@ -155,24 +154,29 @@ pub fn clear_agent(lp: &mut Loop) {
         .focus_owed
         .retain(|_, claim| claim.2 != SeatKind::Agent);
     let Some(agent) = lp.state.seat.agent.clone() else {
+        lp.inner.comp.bindings.clear_agent();
         return;
     };
     let time = now_ms(lp);
     if let Some(keyboard) = agent.get_keyboard() {
         keyboard.unset_grab(&mut lp.state);
         for key in keyboard.pressed_keys() {
+            let bindings = lp.inner.comp.bindings.for_seat_mut(SeatKind::Agent);
+            let swallowed = bindings.user.is_swallowed(key.raw())
+                || bindings.state().is_some_and(|state| state.is_intercepted(key.raw()));
             keyboard.input::<(), _>(
                 &mut lp.state,
                 key,
                 KeyState::Released,
                 SERIAL_COUNTER.next_serial(),
                 time,
-                |_, _, _| FilterResult::Forward,
+                |_, _, _| if swallowed { FilterResult::Intercept(()) } else { FilterResult::Forward },
             );
         }
         keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
     }
     pointer_off(lp);
+    lp.inner.comp.bindings.clear_agent();
     lp.inner.comp.injection.agent = Default::default();
 }
 
@@ -201,6 +205,9 @@ pub fn pointer_off(lp: &mut Loop) {
             || !pointer.current_pressed().is_empty()
             || pointer.is_grabbed())
     {
+        if let Some(surface) = pointer.current_focus() {
+            lp.state.deactivate_constraint_for(&surface, &pointer);
+        }
         pointer.unset_grab_without_focus_restore(&mut lp.state, SERIAL_COUNTER.next_serial(), time);
         for button in pointer.current_pressed() {
             pointer.button(
@@ -1056,13 +1063,9 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
     })
 }
 
-/// What the agent pointer reaches at `position` (host Space): a client
-/// surface and its origin, or nothing. Over compositor chrome (SSD bars, UI:
-/// the backdrop, panels, toasts) the agent pointer moves with no focus, as
-/// over an empty spot: chrome takes its input from the human seat only, so an
-/// agent press there reaches nothing, and a glide may cross the wallpaper or
-/// rest on a panel without stranding the pointer. A named root still counts
-/// only that root's surfaces (`chrome_target` when none is under the point).
+/// Resolve the Wayland surface at a host-Space point. Compositor pixels
+/// without a Wayland surface yield no client focus. A named root restricts
+/// the hit to that root (or refuses `chrome_target`).
 /// The agent seat's hit: the surface under the point and its surface-local position.
 type AgentHit = (WlSurface, Point<f64, Logical>);
 /// Where an agent move lands (host Space) and what it hits there.
@@ -1139,7 +1142,8 @@ fn agent_motion(
     pointer.frame(&mut lp.state);
     let focus = pointer.current_focus();
     if previous_focus != focus {
-        lp.state.reevaluate_pointer_constraints(&pointer, previous_focus.as_ref(), focus.as_ref());
+        lp.state
+            .reevaluate_pointer_constraints(&pointer, previous_focus.as_ref(), focus.as_ref());
     }
 }
 

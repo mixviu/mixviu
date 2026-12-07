@@ -75,12 +75,12 @@ pub struct Bindings {
     /// Actions fired since start, and the last one (`viud.truth`).
     pub fired: u64,
     pub last: Option<&'static str>,
-    /// The last human key edge [`key`] saw (the `key_handled` inputs for
+    /// The last key edge on this seat [`key`] saw (the `key_handled` inputs for
     /// an injected key). Cleared by the injector before each edge.
     pub last_edge: Option<KeyEdge>,
 }
 
-/// One human key edge as the filter saw it.
+/// One key edge as the filter saw it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeyEdge {
     /// A binding took it (its press acted, or its release was swallowed).
@@ -457,7 +457,7 @@ fn arm_repeat(lp: &mut Loop, seat: surfaces::SeatKind, token: u64) {
     }
 }
 
-/// One human key edge, after xkb. `keysym` is the layout-agnostic symbol
+/// One key edge, after xkb. `keysym` is the layout-agnostic symbol
 /// (`raw_latin_sym_or_raw_current_sym`); `modifiers` the shortcut view
 /// (nested: Right Ctrl stands in for Super). Returns whether viud took the
 /// key (the client must not see it).

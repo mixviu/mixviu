@@ -600,7 +600,7 @@ impl Harness {
     }
 
     /// Give the AGENT seat's keyboard to `surface` (the main client) — what an
-    /// agent input lane would do. Nothing in viud routes this seat yet.
+    /// agent input lane does, retaining independent human focus.
     pub fn focus_agent_keyboard(&mut self, surface: &WlSurface) {
         use smithay::utils::SERIAL_COUNTER;
         let server: ServerSurface = self
