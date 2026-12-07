@@ -231,8 +231,15 @@ const KNOWN_MIX_FLAGS: &[&str] = &[
     "-V",
 ];
 
-fn warn_trailing_flag_args(script_args: &[String]) {
+/// A script whose header declares `-- version-flag: script` owns
+/// `--version`/`-V` (docs/mix/invocation.md), so those two are its own
+/// arguments and get no warning; the other mix flags still warn.
+fn warn_trailing_flag_args(script_args: &[String], source: &str) {
+    let owns_version = mix::parse_script_header(source).version_flag_script;
     for a in script_args {
+        if owns_version && (a == "--version" || a == "-V") {
+            continue;
+        }
         if KNOWN_MIX_FLAGS.contains(&a.as_str()) {
             eprintln!(
                 "mix: warning: '{a}' after the source is a script argument, not a flag — \
@@ -2671,7 +2678,7 @@ fn real_main() -> i32 {
                 }
                 let code = &args[i];
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(&script_args, code);
                 if let Some(exit) = exec_lint_gate(code, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2835,7 +2842,7 @@ fn real_main() -> i32 {
                     return 1;
                 };
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(&script_args, &source);
                 if let Some(exit) = exec_lint_gate(&source, no_lint, agent_mode) {
                     return exit;
                 }
@@ -2917,7 +2924,7 @@ fn real_main() -> i32 {
                     return code;
                 }
                 let script_args: Vec<String> = args[i + 1..].to_vec();
-                warn_trailing_flag_args(&script_args);
+                warn_trailing_flag_args(&script_args, &source);
                 return run_source(
                     &source,
                     Some(filename),

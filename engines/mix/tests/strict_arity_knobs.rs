@@ -105,6 +105,47 @@ fn trailing_mix_flag_is_warned_not_silently_ignored() {
 }
 
 #[test]
+fn version_flag_script_header_owns_trailing_version() {
+    // tools/install.mix declares `-- version-flag: script` and takes
+    // `--version V`; mix must not warn about it (clean-room, 2026-12-07).
+    // Other mix flags after the source still warn, and a script without
+    // the header still warns on --version.
+    let dir = std::env::temp_dir().join(format!("mix-vflag-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let owns = dir.join("owns.mix");
+    std::fs::write(&owns, "-- version-flag: script\nprint(join(args(), \",\"))\n").unwrap();
+    let plain = dir.join("plain.mix");
+    std::fs::write(&plain, "print(join(args(), \",\"))\n").unwrap();
+
+    let out = mix_bin()
+        .arg(&owns)
+        .args(["--version", "1.2.3", "-V"])
+        .output()
+        .expect("run mix");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "--version,1.2.3,-V");
+    assert!(!stderr.contains("script argument, not a flag"), "no warning expected: {stderr}");
+
+    let out = mix_bin()
+        .arg(&owns)
+        .args(["--strict-arity"])
+        .output()
+        .expect("run mix");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("'--strict-arity' after the source"), "{stderr}");
+
+    let out = mix_bin()
+        .arg(&plain)
+        .args(["x", "--version"])
+        .output()
+        .expect("run mix");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("'--version' after the source"), "{stderr}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn surplus_builtin_args_warn_once_in_compat_mode() {
     // A1 step 2: the compatible mode (--compat-arity) warns — once per
     // (builtin, count) per process — instead of silently ignoring a

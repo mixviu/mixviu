@@ -1,15 +1,21 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
 -- Standalone bootstrap: no repository imports or installed Mix required.
+-- A refusal prints one line and exits 1; a Mix traceback is for bugs, not
+-- for a newcomer told to install a package or fix a flag.
+fn stop($code, $message)
+  eprint("install.mix: " .. $code .. ": " .. $message)
+  exit(1)
+end
 $g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, "skip-deps":{}, remove:{}, yes:{}})
-if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--skip-deps] [--remove] [--extra photocraft] [--yes]") end
+if len($g.errors) != 0 or len($g.rest) != 0 then stop("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--skip-deps] [--remove] [--extra photocraft] [--yes]") end
 $insecure = $g.opts["insecure-no-sig"] ?? false
 if $insecure then
-  if $g.opts.from == nil then raise("SIGNATURE", "--insecure-no-sig requires --from DIR; never allowed for network installs") end
+  if $g.opts.from == nil then stop("SIGNATURE", "--insecure-no-sig requires --from DIR; never allowed for network installs") end
   print("WARNING: INSECURE OFFLINE REHEARSAL: signature verification DISABLED")
 end
 $p = $g.opts.prefix ?? "/opt/mix"
-if not starts_with($p,"/") or contains(split($p,"/"),"..") or ends_with($p,"/") or $p == "/" then raise("PREFIX", "use an absolute prefix without .. or trailing slash") end
+if not starts_with($p,"/") or contains(split($p,"/"),"..") or ends_with($p,"/") or $p == "/" then stop("PREFIX", "use an absolute prefix without .. or trailing slash") end
 $versions = $p .. ".versions"
 fn confirm_change($text, $yes)
   print($text)
@@ -38,122 +44,126 @@ end
 fn managed($p)
   return link_target($p) != nil and starts_with(link_target($p), $p .. ".versions/") and is_file($p .. "/.mixviu-install")
 end
-if $g.opts.remove then
-  if not managed($p) then raise("PREFIX", "refusing to remove an unmanaged prefix") end
-  confirm_change("Remove " .. $p .. " and retained versions in " .. $versions, $g.opts.yes ?? false)
-  if $p == "/opt/mix" and uid() == 0 and link_target("/usr/local/bin/mix") == "/opt/mix/bin/mix" then remove("/usr/local/bin/mix") end
-  remove($p)
-  remove_dir($versions)
-  exit(0)
-end
-if $g.opts.extra != nil then
-  if $g.opts.extra != "photocraft" then raise("EXTRA", "unknown extra") end
-  if not is_file("/etc/arch-release") or trim(run_argv_must(["uname","-m"])) != "x86_64" then raise("EXTRA", "PhotoCraft requires Arch Linux x86_64; no AUR fallback") end
-  -- In a checkout or an installed prefix; the standalone asset can use --prefix.
-  $conf = if is_file($p .. "/etc/extras.conf.mix") then $p .. "/etc/extras.conf.mix" else "etc/extras.conf.mix" end
-  $pin = load_data($conf).photocraft
-  confirm_change("Install PhotoCraft " .. $pin.version .. " via pacman -U (system package; outside MixViu)", $g.opts.yes ?? false)
+try
+  if $g.opts.remove then
+    if not managed($p) then raise("PREFIX", "refusing to remove an unmanaged prefix") end
+    confirm_change("Remove " .. $p .. " and retained versions in " .. $versions, $g.opts.yes ?? false)
+    if $p == "/opt/mix" and uid() == 0 and link_target("/usr/local/bin/mix") == "/opt/mix/bin/mix" then remove("/usr/local/bin/mix") end
+    remove($p)
+    remove_dir($versions)
+    exit(0)
+  end
+  if $g.opts.extra != nil then
+    if $g.opts.extra != "photocraft" then raise("EXTRA", "unknown extra") end
+    if not is_file("/etc/arch-release") or trim(run_argv_must(["uname","-m"])) != "x86_64" then raise("EXTRA", "PhotoCraft requires Arch Linux x86_64; no AUR fallback") end
+    -- In a checkout or an installed prefix; the standalone asset can use --prefix.
+    $conf = if is_file($p .. "/etc/extras.conf.mix") then $p .. "/etc/extras.conf.mix" else "etc/extras.conf.mix" end
+    $pin = load_data($conf).photocraft
+    confirm_change("Install PhotoCraft " .. $pin.version .. " via pacman -U (system package; outside MixViu)", $g.opts.yes ?? false)
+    $tmp = trim(run_argv_must(["mktemp","-d"]))
+    try
+      $base = "https://github.com/" .. $pin.repository .. "/releases/download/" .. $pin.tag .. "/"
+      fetch($base .. "SHA256SUMS.txt", $tmp .. "/SHA256SUMS.txt")
+      fetch($base .. $pin.asset, $tmp .. "/" .. $pin.asset)
+      checked($tmp, $pin.asset, read_file($tmp .. "/SHA256SUMS.txt"))
+      if hash_file($tmp .. "/" .. $pin.asset,"sha256") != $pin.sha256 then raise("CHECKSUM", "PhotoCraft differs from repository pin") end
+      run_argv_must(["pacman","-U","--noconfirm",$tmp .. "/" .. $pin.asset], {timeout:600, stdout:"inherit", stderr:"inherit"})
+    catch $message, $error
+      remove_dir($tmp); raise($error.code,$message)
+    end
+    remove_dir($tmp); exit(0)
+  end
+  $profile = $g.opts.profile ?? "server"
+  if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
+  $v = $g.opts.version ?? "latest"
+  if $v != "latest" and not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
+  if (is_dir($p) or is_file($p) or link_target($p) != nil) and not managed($p) then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
+  confirm_change("Install " .. $profile .. " " .. $v .. " at " .. $p .. "; keep previous versions in " .. $versions, $g.opts.yes ?? false)
   $tmp = trim(run_argv_must(["mktemp","-d"]))
   try
-    $base = "https://github.com/" .. $pin.repository .. "/releases/download/" .. $pin.tag .. "/"
-    fetch($base .. "SHA256SUMS.txt", $tmp .. "/SHA256SUMS.txt")
-    fetch($base .. $pin.asset, $tmp .. "/" .. $pin.asset)
-    checked($tmp, $pin.asset, read_file($tmp .. "/SHA256SUMS.txt"))
-    if hash_file($tmp .. "/" .. $pin.asset,"sha256") != $pin.sha256 then raise("CHECKSUM", "PhotoCraft differs from repository pin") end
-    run_argv_must(["pacman","-U","--noconfirm",$tmp .. "/" .. $pin.asset], {timeout:600, stdout:"inherit", stderr:"inherit"})
+    $local = $g.opts.from
+    $beside = dirname(script_path())
+    $allowed = $g.opts.trust ?? ($beside .. "/allowed_signers")
+    $revoked = $beside .. "/revoked_signers"
+    if not $insecure then
+      if which("ssh-keygen") == nil then raise("SIGNATURE", "ssh-keygen is required; install it with: pacman -S openssh") end
+      if not is_file($allowed) or not is_file($revoked) then raise("SIGNATURE", "pinned allowed_signers and revoked_signers must be beside install.mix (or use --trust FILE for allowed_signers); never fetched from the network") end
+    end
+    $base = if $v == "latest" then "https://github.com/mixviu/mixviu/releases/latest/download/" else "https://github.com/mixviu/mixviu/releases/download/v" .. $v .. "/" end
+    $metadata = if $insecure then ["SHA256SUMS","MANIFEST.conf.mix"] else ["SHA256SUMS","SHA256SUMS.sig","MANIFEST.conf.mix"] end
+    for $name in $metadata
+      if $local != nil then copy($local .. "/" .. $name, $tmp .. "/" .. $name) else fetch($base .. $name, $tmp .. "/" .. $name) end
+    end
+    $sums = read_file($tmp .. "/SHA256SUMS")
+    if not $insecure then
+      $verified = run_argv(["ssh-keygen","-Y","verify","-f",$allowed,"-r",$revoked,"-I","release@mixviu","-n","mixviu-release","-s",$tmp .. "/SHA256SUMS.sig"], {stdin:$sums, timeout:5})
+      if not $verified.ok then raise("SIGNATURE", "release signature verification failed: " .. $verified.stdout .. $verified.stderr) end
+    end
+    checked($tmp,"MANIFEST.conf.mix",$sums)
+    $manifest = load_data($tmp .. "/MANIFEST.conf.mix")
+    if $v != "latest" and $v != $manifest.version then raise("VERSION", "manifest version differs") end
+    $v = $manifest.version
+    if not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid manifest version") end
+    $profiles = if $profile == "desktop" then ["server","desktop"] else ["server"] end
+    for $pr in $profiles
+      $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
+      if $local != nil then copy($local .. "/" .. $name, $tmp .. "/" .. $name) else fetch($base .. $name, $tmp .. "/" .. $name) end
+      checked($tmp,$name,$sums)
+    end
+    -- No extraction until the signature and every selected archive check pass.
+    for $pr in $profiles
+      $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
+      tar_unpack($tmp .. "/" .. $name, $tmp .. "/" .. $pr, {numeric_owner:false})
+    end
+    if $g.opts["skip-deps"] ?? false then
+      print("WARNING: system package checks skipped (--skip-deps); required libraries may be missing")
+    else
+      $deps = load_data($tmp .. "/server/etc/release/deps.conf.mix")
+      $packages = $deps.server
+      if $profile == "desktop" then $packages = concat($packages, $deps.desktop) end
+      $packages = sort(unique($packages))
+      for $pkg in $packages
+        if not re_match($pkg,'^[a-z0-9][a-z0-9@._+-]*$') then raise("DEPS", "invalid system package name") end
+      end
+      if which("pacman") == nil then raise("DEPS", "Arch pacman is required to check system packages; use --skip-deps only when managing them yourself") end
+      if len($packages) > 0 then
+        $check = run_argv(concat(["pacman","-T"], $packages))
+        if not $check.ok then
+          $missing = filter(lines(trim($check.stdout)),fn($l)=$l!="")
+          if $check.exit_code != 127 or len($missing) == 0 or not all($missing,fn($pkg)=contains($packages,$pkg)) then raise("DEPS", "pacman -T failed: " .. $check.stdout .. $check.stderr) end
+          $command = "sudo pacman -S --needed " .. join($missing," ")
+          print("Missing system packages: " .. join($missing," "))
+          if uid() != 0 then
+            print($command)
+            raise("DEPS", "install the system packages with the command above, then re-run; --skip-deps bypasses this check")
+          end
+          confirm_change("Install system packages: pacman -S --needed " .. join($missing," "), $g.opts.yes ?? false)
+          run_argv_must(concat(["pacman","-S","--needed","--noconfirm"],$missing), {timeout:600,stdout:"inherit",stderr:"inherit"})
+          run_argv_must(concat(["pacman","-T"],$packages))
+        end
+      end
+    end
+    mkdir($versions, {parents:true})
+    $dest = $versions .. "/" .. $v .. "-" .. $profile .. "-" .. to_string(pid())
+    mkdir($dest)
+    for $pr in $profiles run_argv_must(["cp","-a",$tmp .. "/" .. $pr .. "/.",$dest]) end
+    for $name in $manifest.personalities
+      if not re_match($name,'^[a-z][a-z0-9-]*$') or $name == "mixd" then raise("PERSONALITY", "invalid personality") end
+      remove($dest .. "/bin/" .. $name)
+      symlink("mixd",$dest .. "/bin/" .. $name)
+    end
+    write_file($dest .. "/.mixviu-install", data_encode({version:$v,profile:$profile},true))
+    symlink($dest,$p .. ".new-" .. to_string(pid()))
+    run_argv_must(["mv","-Tf",$p .. ".new-" .. to_string(pid()),$p])
+    if $p == "/opt/mix" and uid() == 0 then
+      if is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
+      if link_target("/usr/local/bin/mix") == nil then symlink("/opt/mix/bin/mix","/usr/local/bin/mix") end
+    end
+    print("Installed " .. $v .. ". Set PATH=" .. $p .. "/bin:$PATH and MIX_PREFIX=" .. $p)
   catch $message, $error
     remove_dir($tmp); raise($error.code,$message)
   end
-  remove_dir($tmp); exit(0)
-end
-$profile = $g.opts.profile ?? "server"
-if not contains(["server","desktop"],$profile) then raise("PROFILE", "use server or desktop") end
-$v = $g.opts.version ?? "latest"
-if $v != "latest" and not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid version") end
-if (is_dir($p) or is_file($p) or link_target($p) != nil) and not managed($p) then raise("PREFIX", "existing prefix is unmanaged; choose a new prefix") end
-confirm_change("Install " .. $profile .. " " .. $v .. " at " .. $p .. "; keep previous versions in " .. $versions, $g.opts.yes ?? false)
-$tmp = trim(run_argv_must(["mktemp","-d"]))
-try
-  $local = $g.opts.from
-  $beside = dirname(script_path())
-  $allowed = $g.opts.trust ?? ($beside .. "/allowed_signers")
-  $revoked = $beside .. "/revoked_signers"
-  if not $insecure then
-    if which("ssh-keygen") == nil then raise("SIGNATURE", "ssh-keygen is required; install it with: pacman -S openssh") end
-    if not is_file($allowed) or not is_file($revoked) then raise("SIGNATURE", "pinned allowed_signers and revoked_signers must be beside install.mix (or use --trust FILE for allowed_signers); never fetched from the network") end
-  end
-  $base = if $v == "latest" then "https://github.com/mixviu/mixviu/releases/latest/download/" else "https://github.com/mixviu/mixviu/releases/download/v" .. $v .. "/" end
-  $metadata = if $insecure then ["SHA256SUMS","MANIFEST.conf.mix"] else ["SHA256SUMS","SHA256SUMS.sig","MANIFEST.conf.mix"] end
-  for $name in $metadata
-    if $local != nil then copy($local .. "/" .. $name, $tmp .. "/" .. $name) else fetch($base .. $name, $tmp .. "/" .. $name) end
-  end
-  $sums = read_file($tmp .. "/SHA256SUMS")
-  if not $insecure then
-    $verified = run_argv(["ssh-keygen","-Y","verify","-f",$allowed,"-r",$revoked,"-I","release@mixviu","-n","mixviu-release","-s",$tmp .. "/SHA256SUMS.sig"], {stdin:$sums, timeout:5})
-    if not $verified.ok then raise("SIGNATURE", "release signature verification failed: " .. $verified.stdout .. $verified.stderr) end
-  end
-  checked($tmp,"MANIFEST.conf.mix",$sums)
-  $manifest = load_data($tmp .. "/MANIFEST.conf.mix")
-  if $v != "latest" and $v != $manifest.version then raise("VERSION", "manifest version differs") end
-  $v = $manifest.version
-  if not re_match($v,'^[0-9][A-Za-z0-9.+-]*$') then raise("VERSION", "invalid manifest version") end
-  $profiles = if $profile == "desktop" then ["server","desktop"] else ["server"] end
-  for $pr in $profiles
-    $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
-    if $local != nil then copy($local .. "/" .. $name, $tmp .. "/" .. $name) else fetch($base .. $name, $tmp .. "/" .. $name) end
-    checked($tmp,$name,$sums)
-  end
-  -- No extraction until the signature and every selected archive check pass.
-  for $pr in $profiles
-    $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
-    tar_unpack($tmp .. "/" .. $name, $tmp .. "/" .. $pr, {numeric_owner:false})
-  end
-  if $g.opts["skip-deps"] ?? false then
-    print("WARNING: system package checks skipped (--skip-deps); required libraries may be missing")
-  else
-    $deps = load_data($tmp .. "/server/etc/release/deps.conf.mix")
-    $packages = $deps.server
-    if $profile == "desktop" then $packages = concat($packages, $deps.desktop) end
-    $packages = sort(unique($packages))
-    for $pkg in $packages
-      if not re_match($pkg,'^[a-z0-9][a-z0-9@._+-]*$') then raise("DEPS", "invalid system package name") end
-    end
-    if which("pacman") == nil then raise("DEPS", "Arch pacman is required to check system packages; use --skip-deps only when managing them yourself") end
-    if len($packages) > 0 then
-      $check = run_argv(concat(["pacman","-T"], $packages))
-      if not $check.ok then
-        $missing = filter(lines(trim($check.stdout)),fn($l)=$l!="")
-        if $check.exit_code != 127 or len($missing) == 0 or not all($missing,fn($pkg)=contains($packages,$pkg)) then raise("DEPS", "pacman -T failed: " .. $check.stdout .. $check.stderr) end
-        $command = "sudo pacman -S --needed " .. join($missing," ")
-        print("Missing system packages: " .. join($missing," "))
-        if uid() != 0 then
-          print($command)
-          raise("DEPS", "install the system packages with the command above, then re-run; --skip-deps bypasses this check")
-        end
-        confirm_change("Install system packages: pacman -S --needed " .. join($missing," "), $g.opts.yes ?? false)
-        run_argv_must(concat(["pacman","-S","--needed","--noconfirm"],$missing), {timeout:600,stdout:"inherit",stderr:"inherit"})
-        run_argv_must(concat(["pacman","-T"],$packages))
-      end
-    end
-  end
-  mkdir($versions, {parents:true})
-  $dest = $versions .. "/" .. $v .. "-" .. $profile .. "-" .. to_string(pid())
-  mkdir($dest)
-  for $pr in $profiles run_argv_must(["cp","-a",$tmp .. "/" .. $pr .. "/.",$dest]) end
-  for $name in $manifest.personalities
-    if not re_match($name,'^[a-z][a-z0-9-]*$') or $name == "mixd" then raise("PERSONALITY", "invalid personality") end
-    remove($dest .. "/bin/" .. $name)
-    symlink("mixd",$dest .. "/bin/" .. $name)
-  end
-  write_file($dest .. "/.mixviu-install", data_encode({version:$v,profile:$profile},true))
-  symlink($dest,$p .. ".new-" .. to_string(pid()))
-  run_argv_must(["mv","-Tf",$p .. ".new-" .. to_string(pid()),$p])
-  if $p == "/opt/mix" and uid() == 0 then
-    if is_file("/usr/local/bin/mix") and link_target("/usr/local/bin/mix") != "/opt/mix/bin/mix" then raise("LINK", "refusing to replace unrelated /usr/local/bin/mix") end
-    if link_target("/usr/local/bin/mix") == nil then symlink("/opt/mix/bin/mix","/usr/local/bin/mix") end
-  end
-  print("Installed " .. $v .. ". Set PATH=" .. $p .. "/bin:$PATH and MIX_PREFIX=" .. $p)
+  remove_dir($tmp)
 catch $message, $error
-  remove_dir($tmp); raise($error.code,$message)
+  stop($error.code ?? "ERROR", $message)
 end
-remove_dir($tmp)
