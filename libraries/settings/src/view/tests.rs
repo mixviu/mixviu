@@ -4,6 +4,27 @@ use super::*;
 use crate::registry::tests::{concrete, sample_batch};
 use crate::registry::{KeyDef, keys};
 
+#[test]
+fn an_old_profile_with_every_removed_key_still_decodes_the_fixed_form() {
+    let mut values = Values::new();
+    for key in registry::theming::REMOVED {
+        values.insert((*key).into(), serde_json::json!("old value"));
+    }
+    values.insert("appearance.scheme".into(), "adwaita".into());
+    let appearance = Appearance::of(&values);
+    assert_eq!(appearance.scheme, "mono");
+    assert_eq!(appearance.style.as_deref(), Some("adwaita"));
+    assert_eq!(appearance.accent, Accent::Auto);
+    assert_eq!(appearance.window_bg, None);
+    assert_eq!(appearance.container_bg, None);
+    assert_eq!(appearance.text_tint, None);
+    assert_eq!(appearance.control_tint, None);
+    assert_eq!(appearance.accent_palette, None);
+    assert_eq!(appearance.frosted.thickness, 6);
+    assert_eq!(appearance.frosted.opacity, 0.5);
+    assert!(!appearance.frosted.panel && !appearance.frosted.applets && !appearance.frosted.system && !appearance.frosted.windows);
+}
+
 /// Each view, decoded with a recording reader, by name: what it read and a
 /// debug rendering of what it decoded.
 fn each_view(values: &Values) -> Vec<(&'static str, BTreeSet<&'static str>, String)> {
