@@ -1082,7 +1082,10 @@ mod linux {
         let status = child.wait();
         crate::builtins::unregister_managed_pid(pid);
         let (exit_code, message) = match status {
-            Ok(status) => (status.code(), format!("pw-dump --monitor exited ({status})")),
+            Ok(status) => (
+                status.code(),
+                format!("pw-dump --monitor exited ({status})"),
+            ),
             Err(e) => (None, format!("pw-dump --monitor could not be reaped: {e}")),
         };
         queue.source_closed(
