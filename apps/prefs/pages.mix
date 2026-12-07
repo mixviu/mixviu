@@ -195,7 +195,7 @@ fn browser_row($s,$p,$r)
     -- Match quoin-settings (#536): Mark's 2x3 colour grid. None of these
     -- lengths has a design token yet (the eleven tokens are chrome metrics).
     $v.kind="choice";$v.presentation="colour-grid";$v.choices=described_choices($s,$r.key)
-    $v.grid={chip:{height:12,width:12},item:{height:28,padding:5,radius:6,outline_width:1},name:{size:12},layout:{gap:6},column:{gap:4}}
+    $v.grid={chip:{height:12,width:12},item:{height:28,padding:5,radius:6,outline_width:1},name:{size:12},layout:{columns:2,gap:6},column:{rows:3,gap:4}}
   elif $kind=="colour" then
     $v.kind="colour";$v.auto_link=$c.auto_link;$v.auto_label=$n.text_for("colour-auto")
     $v.colour_role="accent"
