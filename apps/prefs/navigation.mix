@@ -95,7 +95,7 @@ fn search_view($s,$query)
   $q=lower(trim($query));$hits=[]
   if $q=="" then return {query:$query,hits:$hits} end
   for $template in $pages
-    $p=$look.page($s,$template)
+    $p=if len($s.catalog ?? [])==0 then $template else $look.page($s,$template) end
     $page_hit=contains(lower(translated("page-"..$p.id).."\n"..translated("page-"..$p.id.."-desc")),$q)
     $rows=[]
     for $sec in row_sections($p)
