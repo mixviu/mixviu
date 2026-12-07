@@ -346,16 +346,25 @@ impl<A: WireTrait + 'static> Wire<A> {
     /// only by a physical button release. This path therefore lands on `cancel()`
     /// and can never emit `dnd_drop_performed`, which is owed to real drops alone.
     fn abort_toplevel_drag(&mut self) {
+        self.state.toplevel_drag.abandoned.clear();
+        for kind in [surfaces::SeatKind::Human, surfaces::SeatKind::Agent] {
+            self.abort_seat_toplevel_drag(kind);
+        }
+    }
+
+    fn abort_seat_toplevel_drag(&mut self, kind: surfaces::SeatKind) {
         let Some(carried) = self
             .state
             .toplevel_drag
-            .carried_surface(surfaces::SeatKind::Human)
+            .carried_surface(kind)
         else {
             return;
         };
-        let Some(pointer) = self.state.seat.seat.get_pointer() else {
-            return;
+        let seat = match kind {
+            surfaces::SeatKind::Human => Some(&self.state.seat.seat),
+            surfaces::SeatKind::Agent => self.state.seat.agent.as_ref(),
         };
+        let Some(pointer) = seat.and_then(|s| s.get_pointer()) else { return; };
         let serial = SERIAL_COUNTER.next_serial();
         let time = self.state.compositor.clock.now().as_millis();
         info!("toplevel drag: world switched mid-carry — cancelling the drag");
@@ -373,7 +382,6 @@ impl<A: WireTrait + 'static> Wire<A> {
         // The abandon verdict is for a client that does the usual thing instead
         // and deletes the toplevel: the destroy then arrives after the carry has
         // ended, too late to ask whether it was being carried.
-        self.state.toplevel_drag.abandoned.clear();
         self.state.toplevel_drag.abandoned.push(carried);
         pointer.unset_grab(&mut self.state, serial, time);
     }

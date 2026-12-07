@@ -2936,15 +2936,9 @@ mod handler_impls {
         }
     }
     impl WaylandDndGrabHandler for Dispatch {
-        // The agent seat does not drag. A refusal
-        // here comes before smithay assigns the icon role or requests a grab, and
-        // cancels the client's source.
+        // Smithay validates the source's serial and implicit grab on this seat.
         fn can_start_drag(&mut self, seat: &Seat<Dispatch>) -> bool {
-            if *seat != self.seat.seat {
-                trace!("drag on a non-primary seat refused");
-                return false;
-            }
-            true
+            *seat == self.seat.seat || self.seat.agent.as_ref() == Some(seat)
         }
         fn dnd_requested<Src: Source>(
             &mut self,

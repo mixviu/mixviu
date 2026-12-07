@@ -205,7 +205,11 @@ pub fn pointer_off(lp: &mut Loop) {
         )
     });
     // Popup grabs need protocol dismissal before removing their pointer and
-    // keyboard halves. Agent-seat DnD is refused by can_start_drag.
+    // keyboard halves. Cancel a live drag before releases can authorise a drop.
+    if let Some(carried) = lp.state.toplevel_drag.carried_surface(SeatKind::Agent) {
+        lp.state.toplevel_drag.settled.push(carried);
+        lp.state.arm_drain();
+    }
     dismiss_agent_popups(lp);
     let time = now_ms(lp);
     if let Some(pointer) = agent_pointer(lp)
@@ -1041,7 +1045,7 @@ fn resolve_agent_motion(
         if let Some((surface, _)) = pointer.grab_start_data().and_then(|start| start.focus) {
             agent_yield(lp, &surface)?;
         }
-        if !click_grab && !popup_grab {
+        if !click_grab && !popup_grab && !lp.state.dnd.for_seat(SeatKind::Agent).active {
             return Err(agent_refusal("pointer_grab"));
         }
         // Click and popup grabs keep routing on this seat. An explicitly
@@ -1051,7 +1055,8 @@ fn resolve_agent_motion(
             .and_then(|start| start.focus)
             .and_then(|(focus, _)| record_of(lp, &focus))
             .map(|id| root_of(lp, id));
-        if start.is_none_or(|start| root.is_some_and(|root| root != start)) {
+        if !lp.state.dnd.for_seat(SeatKind::Agent).active
+            && start.is_none_or(|start| root.is_some_and(|root| root != start)) {
             return Err(agent_refusal("pointer_grab"));
         }
     }
@@ -1149,7 +1154,9 @@ fn agent_hit(
     position: (f64, f64),
 ) -> Result<Option<AgentHit>, ControlReply> {
     let hit = surface_under_filtered(lp, Point::from(position), &|hit| {
-        if !visible_hit(lp, hit) {
+        if hit.surface().is_some_and(|surface| {
+            lp.state.toplevel_drag.carried_surface(SeatKind::Agent).as_ref() == Some(surface)
+        }) || !visible_hit(lp, hit) {
             return false;
         }
         match root {
@@ -1343,6 +1350,7 @@ fn agent_seat_facts(lp: &Loop) -> AgentSeatFacts {
             .and_then(|pointer| {
                 pointer.with_grab(|_, grab| {
                     !grab.is::<PopupPointerGrab<Dispatch>>() && !grab.is::<ClickGrab<Dispatch>>()
+                        && !lp.state.dnd.for_seat(SeatKind::Agent).active
                 })
             })
             .unwrap_or(false),

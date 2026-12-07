@@ -49,23 +49,21 @@ use world::state::Loop;
 /// first sender, leaving the rest a no-op tree walk). What this fixes is which output's
 /// cadence the client is paced by.
 pub fn send_frames(state: &Loop, output: &Output) {
-    if world::state::output_key(output) != state.inner.active_output_key() {
-        return;
-    }
+    let human_output = world::state::output_key(output) == state.inner.active_output_key();
     let frame_time = state.inner.start_time.elapsed();
     let send = |surface: &WlSurface| {
         send_frames_surface_tree(surface, output, frame_time, Some(Duration::ZERO), |_, _| {
             Some(output.clone())
         });
     };
-    if let smithay::input::pointer::CursorImageStatus::Surface(surface) =
+    if human_output && let smithay::input::pointer::CursorImageStatus::Surface(surface) =
         &state.state.seat.pointer_status
     {
         send(surface);
     }
     // The drag icon is the same shape of surface with the same gap: compositor-drawn,
     // in no Space, and equally able to stall waiting for a callback.
-    if let Some(icon) = &state
+    if human_output && let Some(icon) = &state
         .state
         .dnd
         .for_seat(world::comp::injection::SeatKind::Human)
@@ -73,4 +71,11 @@ pub fn send_frames(state: &Loop, output: &Output) {
     {
         send(icon);
     }
+    if let Some((x,y)) = state.inner.comp.injection.agent_pointer
+        && let Some(geometry) = state.inner.space_state().state.output_geometry(output)
+        && x >= geometry.loc.x as f64 && x < (geometry.loc.x + geometry.size.w) as f64
+        && y >= geometry.loc.y as f64 && y < (geometry.loc.y + geometry.size.h) as f64
+        && let Some(icon) = &state.state.dnd.for_seat(world::comp::injection::SeatKind::Agent).icon
+    { send(icon); }
 }
+
