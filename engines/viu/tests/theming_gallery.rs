@@ -7,8 +7,8 @@ use std::{
 };
 use viu::{bundle::Bundle, runtime::Runtime};
 
-#[test]
-fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
+fn specimens(first:usize) {
+    let started=std::time::Instant::now();
     viu::furniture_palette::register(furniture::view::panel_palette_preview);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/theming-gallery");
     let bundle = Bundle::load(&root, &[]).unwrap();
@@ -25,7 +25,7 @@ fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() 
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let boot = runtime.try_completion().unwrap();
     assert!(boot.error.is_none(), "{:?}", boot.error);
-    for index in 0..36 {
+    for index in first..first+3 {
         runtime
             .event("theming-gallery.select".into(), json!({"index":index}))
             .unwrap();
@@ -116,4 +116,21 @@ fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() 
         assert!(error.is_positive() && error.right() <= 520. && error.bottom() <= 800.);
         assert!(error.left() >= view.geometry["list.0"].right());
     }
+    println!("THEMING_FIXTURE first={first} seconds={:.3}",started.elapsed().as_secs_f64());
 }
+
+macro_rules! fixture {
+    ($name:ident,$first:expr)=> {#[test] fn $name(){specimens($first);}};
+}
+fixture!(ocean_light,0);
+fixture!(ocean_dark,3);
+fixture!(crimson_light,6);
+fixture!(crimson_dark,9);
+fixture!(stone_light,12);
+fixture!(stone_dark,15);
+fixture!(forest_light,18);
+fixture!(forest_dark,21);
+fixture!(sunset_light,24);
+fixture!(sunset_dark,27);
+fixture!(mono_light,30);
+fixture!(mono_dark,33);

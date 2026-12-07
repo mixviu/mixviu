@@ -369,6 +369,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         (|| {
             match node.family.as_str() {
                 "column" | "row" => {
+                    let selected=port_text(&node,"background")=="panel.selected";
                     let normal = scene_colour(&scene.theme(), port_text(&node, "background"));
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
@@ -388,7 +389,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                         .ports
                         .get("tooltip")
                         .and_then(super::tip::Tip::from_port);
-                    let hovered = if clickable || hover != normal || tip.is_some() {
+                    let hovered = if clickable || selected || hover != normal || tip.is_some() {
                         let response = ui.interact(
                             visible,
                             id,
@@ -465,7 +466,6 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                             background_rect.max = background_rect.max.max(background_rect.min);
                         }
                         painter.rect_filled(background_rect, radius, fill);
-                        let selected = port_text(&node, "background") == "panel.selected";
                         let border = if selected {
                             scene_colour(
                                 &scene.theme(),
