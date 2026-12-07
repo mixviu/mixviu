@@ -131,7 +131,9 @@ fn agent_seat_case()
     check(monotonic() < $until, "agent corner dwell timer did not publish its seat: " .. json_encode($truth.corners))
     sleep(0.025)
   end
-  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  print("AGENT_BEFORE_CLICK " .. json_encode(rpc("comp-headless", "viud.truth")))
+  print("AGENT_CLICK_REPLY " .. json_encode(rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})))
+  print("AGENT_AFTER_CLICK " .. json_encode(rpc("comp-headless", "viud.truth")))
   $until = monotonic() + 5
   while rpc("shell", "shell.props.get").panels.bottom.mode != "pinned"
     check(monotonic() < $until, "agent corner left click did not pin panel")
