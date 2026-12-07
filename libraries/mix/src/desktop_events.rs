@@ -1930,7 +1930,7 @@ mod tests {
             q.clone(),
             "audio:1".into(),
             vec!["server".into()],
-            fixture("echo \"Event 'change' on server\"; exit 3"),
+            fixture(r#"printf '%s\n' '[{"id":40,"type":"PipeWire:Interface:Metadata","props":{"metadata.name":"default"},"metadata":[{"key":"default.audio.sink","value":{"name":"virtual"}}]}]'; exit 3"#),
         )
         .unwrap();
         let mut closed = None;
