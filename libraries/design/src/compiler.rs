@@ -31,6 +31,17 @@ pub fn compile_design_context(
     compile_selected(document, context, false)
 }
 
+/// The shipped desktop's current colour projection. Keep this explicit so
+/// seal verification and custom sources retain historical design semantics.
+pub fn compile_desktop_context(document: &DesignSourceDocument, context: DesignContext) -> DesignCompileResult {
+    let result = compile_design_context(document, context.clone());
+    if !crate::desktop_tint::is_family(context.scheme) { return result; }
+    let DesignCompileResult::Success(baseline) = result else { return result; };
+    let mut flattened = flatten_source(&document.v1, context.clone());
+    crate::desktop_tint::complete(&mut flattened.source, baseline.candidate.dictionary(), &context);
+    compile_flat_source(&document.identity, &flattened, context)
+}
+
 fn compile_selected(
     document: &DesignSourceDocument,
     context: DesignContext,
