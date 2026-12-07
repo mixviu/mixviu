@@ -1336,7 +1336,7 @@ impl SceneView {
                     }
                     "text" => {
 
-                        let colour=color(text(node,"color")).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
+                        let colour=color(text(node,"color")).or_else(||text(node,"color").starts_with("panel.").then(||crate::appearance::colour(ui.ctx(),text(node,"color"))).flatten()).or_else(||text(node,"color").strip_prefix("design.").and_then(|role|crate::appearance::colour(ui.ctx(),role))).unwrap_or(if node.ports.get("bold")==Some(&Value::Bool(true)){ui.visuals().strong_text_color()}else{ui.visuals().text_color()});
                         let number = rendered_number(ui, node, &mut self.numbers);
                         let width=num(node,"max_width").unwrap_or(ui.available_width()).min(ui.available_width()).max(0.);
                             let cache=natural_size_key(node).with(("paint",if node.ports.get("wrap")==Some(&Value::Bool(true)){width.to_bits()}else{0},self.frame_palette,ui.pixels_per_point().to_bits(),font_state_key(ui),colour.to_array(),number.as_deref()));

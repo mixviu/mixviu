@@ -97,3 +97,45 @@ try $invalid=$c.anchor({output:repeat("x",129),edge:"top"})
 catch $message,$error assert(contains($message,"length"),"length diagnostic");$caught=true end
 assert($caught,"overlong output must refuse")
 print("OSD round 2 mutation and identity tests passed")
+
+assert_eq($c.anchor({output:"HEADLESS-1",edge:"center",margin:99}).edge,"center")
+for $kind in ["title","caption","card"]
+  assert_eq($c.scene({kind:$kind,text:"Large",size:"large"}).text_size,if $kind=="title" then 90 else 44 end)
+  assert_eq($c.scene({kind:$kind,text:"Normal"}).size,"normal")
+end
+$highlight={kind:"highlight",rect:{x:100,y:120,w:80,h:40},dim:true}
+$arrow={kind:"arrow",from:{x:10,y:20},to:{x:100,y:140},text:"Button"}
+for $scene in [$highlight,$arrow,{kind:"step",text:"123"}]
+  $request=merge($a,{scene:$scene})
+  $new=$c.apply($c.fresh(),"show",$request,100,$presets,"test")
+  assert_eq($new.items.caption.scene.kind,$scene.kind)
+  assert_eq($new.items.caption.motion,"up")
+  if $scene.kind!="step" then assert_eq($new.items.caption.pointer_input,false);assert_eq($new.items.caption.backing,"none") end
+  $new=$c.apply($new,"hide",{id:"caption"},100.1,$presets,"test")
+  assert_eq($new.items.caption.motion,"fade")
+  assert_eq(len(keys($c.finish($new,102).items)),0)
+end
+for $bad in [
+  {kind:"title",text:"x",size:"huge"},{kind:"title",text:"x",size:90},
+  {kind:"title",text:"x",rect:{x:0,y:0,w:10,h:10}},
+  merge($highlight,{rect:{x:0,y:0,w:0,h:10}}),merge($highlight,{rect:{x:0,y:0,w:10,h:32769}}),
+  merge($highlight,{rect:{x:32769,y:0,w:10,h:10}}),merge($highlight,{rect:{x:0,y:0,w:10}}),
+  merge($highlight,{dim:1}),merge($highlight,{rect:"code"}),
+  merge($arrow,{from:{x:0}}),merge($arrow,{to:{x:0,y:32769}}),
+  merge($arrow,{from:{x:0,y:0},to:{x:0,y:0}}),merge($arrow,{text:repeat("x",129)}),
+  {kind:"step",text:""},{kind:"step",text:"1234"},{kind:"step",text:"abc"}
+]
+  expect_refusal("INVALID_SCENE","show",merge($a,{scene:$bad}),$c.fresh())
+end
+for $field in ["from","to"]
+  for $bad in [nil,"point",{x:"0",y:0},{x:0,y:0,z:1}]
+    $scene=$arrow;$scene[$field]=$bad
+    expect_refusal("INVALID_SCENE","show",merge($a,{scene:$scene}),$c.fresh())
+  end
+end
+for $anchor in [{output:"HEADLESS-1",edge:"center"},{window:{id:1,generation:1},offset:{x:12,y:24}}]
+  $new=$c.apply($c.fresh(),"show",merge($a,{scene:$highlight,anchor:$anchor}),100,$presets,"test")
+  assert_eq($new.items.caption.scene.rect,$highlight.rect)
+end
+expect_refusal("INVALID_ARGS","show",merge($a,{scene:$highlight,pointer_input:true}),$c.fresh())
+print("OSD shapes, size and center tests passed")

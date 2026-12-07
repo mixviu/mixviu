@@ -19,6 +19,7 @@ ignore = [
   { id = "RUSTSEC-2026-0368", reason = "zip symlink escape on extract; inherited debt" },
   { id = "RUSTSEC-2026-0369", reason = "zip permissions through symlinks; inherited debt" },
   { id = "RUSTSEC-2026-0429", reason = "zip symlink large size abort; inherited debt" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained, no vulnerability; direct dep of libraries/fonts and transitive via egui; replacement tracked in TODO-fonts" },
   # Not affected (not debt): the vulnerable code path cannot be built here.
 ]
 

@@ -1,0 +1,265 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Static occurrence inventory, not an evaluator. Identity contains file,
+-- function/handler, structural node path and port, plus a duplicate ordinal.
+-- Named map keys survive reordering/line edits; anonymous records/array items
+-- use local ordinals. Moving those may conservatively require baseline review.
+-- Never execute app code or scene expressions to discover literals.
+
+fn length_keys()
+  -- schema.rs: padding_x/y and four sides; no directional margin ports exist.
+  -- Retain margin and its conventional directional aliases conservatively.
+  return split("height width padding gap radius size max_width min_width icon_size spacing margin w h min_height max_height row_height padding_x padding_y padding_top padding_right padding_bottom padding_left margin_x margin_y margin_top margin_right margin_bottom margin_left"," ")
+end
+
+fn eligible($path)
+  return (starts_with($path,"apps/") or starts_with($path,"share/scenes/")) and (ends_with($path,".mix") or ends_with($path,".json")) and not re_match($path,'(^|/)(tests?|fixtures)(/|$)|[_-]test\.(mix|json)$')
+end
+
+fn quoted($t)
+  return starts_with($t,'"') or starts_with($t,"'")
+end
+
+fn interior($t)
+  if not quoted($t) then return $t end
+  if starts_with($t,'"') then
+    try; return json_parse($t); catch $err; return substr($t,1,len($t)-2); end
+  end
+  return substr($t,1,len($t)-2)
+end
+
+fn numeric($t)
+  return re_match($t,'^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$')
+end
+
+fn tokenize($source,$json)
+  $pattern = '"(?:\\\\.|[^"\\\\])*"|\x27(?:\\\\.|[^\x27\\\\])*\x27|--[^\n]*|#[^\n]*|[a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|\n|[^\s]'
+  $out = []; $lines=[]; $line=0
+  for $m in re_find($source,$pattern)
+    if $m.match=="\n" then $line=$line+1; continue end
+    if not $json and (starts_with($m.match,"--") or starts_with($m.match,"#")) then continue end
+    push($out,$m.match); push($lines,$line)
+    if contains($m.match,"\n") then $line=$line+len(re_find($m.match,'\n')) end
+  end
+  return {tokens:$out,lines:$lines}
+end
+
+fn owners($ts,$lines)
+  $out = []; $blocks = []; $owner = "scene"; $depth=0; $terse=nil
+  for $i = 0 to len($ts)-1
+    $t = $ts[$i]; $next = $ts[$i+1] ?? ""
+    if $terse!=nil and len($blocks)==$terse.level and $depth==$terse.depth and ($lines[$i]>$terse.line or $t==";") then
+      $owner=$blocks[len($blocks)-1].owner; $blocks=take($blocks,len($blocks)-1); $terse=nil
+    end
+    if $next != ":" and ($ts[$i-1] ?? "") != "." then
+      if contains(["fn","function"],$t) and re_match($next,'^[a-zA-Z_]\w*$') then
+        push($blocks,{owner:$owner}); $owner = "function:" .. $next
+        $j=$i+3; $parens=1
+        while $j<len($ts) and $parens>0
+          if $ts[$j]=="(" then $parens=$parens+1 elif $ts[$j]==")" then $parens=$parens-1 end
+          $j=$j+1
+        end
+        if ($ts[$j] ?? "")=="=" then $terse={level:len($blocks),depth:$depth,line:$lines[$i]} end
+      elif contains(["fn","function"],$t) and $next=="(" then
+        $j=$i+2; $depth=1
+        while $j<len($ts) and $depth>0
+          if $ts[$j]=="(" then $depth=$depth+1 elif $ts[$j]==")" then $depth=$depth-1 end
+          $j=$j+1
+        end
+        if ($ts[$j] ?? "")!="=" then push($blocks,{owner:$owner}) end
+      elif $t == "on" then
+        $event=interior($next); $j=$i+2
+        while ($ts[$j] ?? "")=="." and re_match($ts[$j+1] ?? "",'^[a-zA-Z_]\w*$')
+          $event=$event .. "." .. $ts[$j+1]; $j=$j+2
+        end
+        push($blocks,{owner:$owner}); $owner = "handler:" .. $event
+      elif contains(["if","for","while","try","address"],$t) then
+        push($blocks,{owner:$owner})
+      elif $t == "end" and len($blocks)>0 then
+        $owner = $blocks[len($blocks)-1].owner
+        $blocks = take($blocks,len($blocks)-1)
+      end
+    end
+    push($out,$owner)
+    if contains(["{","[","("],$t) then $depth=$depth+1
+    elif contains(["}","]",")"],$t) then $depth=$depth-1 end
+  end
+  return $out
+end
+
+fn occurrence($file,$owner,$path,$port,$kind,$value,$ordinal)
+  return {id:json_encode([$file,$owner,$path,$port,$kind,$ordinal]),file:$file,owner:$owner,node:$path,port:$port,kind:$kind,value:$value,zero:$kind=="length" and numeric(to_string($value)) and to_number($value)==0}
+end
+
+fn record_ids($ts)
+  $stack=[]; $ids={}
+  for $i=0 to len($ts)-1
+    $t=$ts[$i]
+    if contains(["{","[","("],$t) then push($stack,{token:$t,start:$i})
+    elif contains(["}","]",")"],$t) and len($stack)>0 then $stack=take($stack,len($stack)-1)
+    elif interior($t)=="id" and ($ts[$i+1] ?? "")==":" and quoted($ts[$i+2] ?? "") and len($stack)>0 and $stack[len($stack)-1].token=="{" then
+      $ids[to_string($stack[len($stack)-1].start)]="id:" .. interior($ts[$i+2])
+    end
+  end
+  return $ids
+end
+
+fn scan($source,$file = "fixture.mix",$json = false,$prefix = [],$bound_port="")
+  $lexed=tokenize($source,$json); $ts=$lexed.tokens; $os=owners($ts,$lexed.lines)
+  $record_ids=record_ids($ts)
+  $frames = []; $path = $prefix; $out = []; $seen = {}; $anonymous = {}
+  for $i = 0 to len($ts)-1
+    $t = $ts[$i]; $prev = $ts[$i-1] ?? ""; $next = $ts[$i+1] ?? ""
+    -- Each nested container inherits its enclosing key or assignment target.
+    if contains(["{","[","("],$t) then
+      $label = ""
+      if $prev == ":" then $label = interior($ts[$i-2])
+      elif $prev == "=" and ($ts[$i-3] ?? "") == "$" then $label = "$" .. $ts[$i-2]
+      end
+      $container = json_encode([$os[$i],$path,$t])
+      if $label == "" then
+        $n = $anonymous[$container] ?? 0; $anonymous[$container] = $n+1
+        $label = $record_ids[to_string($i)] ?? ($t .. to_string($n))
+      end
+      push($frames,{path:$path,close:if $t=="{" then "}" elif $t=="[" then "]" else ")" end})
+      -- The document's outer map is not a node. Function calls/parentheses
+      -- also do not change node identity; their anonymous maps still do.
+      if $t != "(" and not ($t=="{" and len($frames)==1 and $prev!="=" and $prev!=":" and $os[$i]=="scene") then $path=concat($path,[$label]) end
+    elif contains(["}","]",")"],$t) and len($frames)>0 then
+      $frame = $frames[len($frames)-1]
+      if $frame.close != $t then raise("SCENE_SCAN","unbalanced container in " .. $file) end
+      $path = $frame.path; $frames=take($frames,len($frames)-1)
+    end
+    $port = ""; $kind = ""; $value = nil
+    if $prev == ":" and re_match(interior($ts[$i-2]),'^[a-zA-Z_][a-zA-Z0-9_.-]*$') then
+      $port = interior($ts[$i-2])
+      if contains(length_keys(),$port) and numeric($t) then $kind="length"; $value=to_number($t)
+      elif contains(length_keys(),$port) and quoted($t) and starts_with(interior($t),"design.") then $kind="token"; $value=interior($t) end
+    end
+    -- Behaviour assignments are scene policy too: $node.height = 28.
+    if $prev == "=" and ($ts[$i-3] ?? "") == "." then
+      $port = interior($ts[$i-2])
+      if contains(length_keys(),$port) and numeric($t) then $kind="length"; $value=to_number($t)
+      elif contains(length_keys(),$port) and quoted($t) and starts_with(interior($t),"design.") then $kind="token"; $value=interior($t) end
+    end
+    if quoted($t) then
+      $v=interior($t)
+      if re_match($v,'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$') then
+        $kind="colour"; $value=$v
+        if $port=="" then $port=if $bound_port!="" then $bound_port elif $next==":" then "map-key" else "value" end end
+      elif starts_with($v,"design.") and $kind=="" then
+        $kind="token"; $value=$v
+        $port=if ($prev==":" or $prev=="=") and re_match(interior($ts[$i-2]),'^[a-zA-Z_]\w*$') then interior($ts[$i-2]) else "value" end
+      elif starts_with($v,"=") then
+        $inner = scan(substr($v,1),$file,false,concat($path,["expression:" .. $port]),$port)
+        for $r in $inner; $r.owner=$os[$i]; $r.id=json_encode([$r.file,$r.owner,$r.node,$r.port,$r.kind,0]); push($out,$r); end
+      end
+    end
+    if $kind!="" then
+      $identity=json_encode([$os[$i],$path,$port,$kind]); $n=$seen[$identity] ?? 0; $seen[$identity]=$n+1
+      push($out,occurrence($file,$os[$i],$path,$port,$kind,$value,$n))
+    end
+  end
+  -- Embedded expression scans share their surrounding function; allocate all
+  -- duplicate ordinals together, including nested expressions.
+  $ordinals={}; $normal=[]
+  for $r in $out
+    $key=json_encode([$r.owner,$r.node,$r.port,$r.kind]); $n=$ordinals[$key] ?? 0; $ordinals[$key]=$n+1
+    $r.id=json_encode([$r.file,$r.owner,$r.node,$r.port,$r.kind,$n]); push($normal,$r)
+  end
+  return $normal
+end
+
+fn inventory($root,$allow)
+  $all=[]; $rules={}; $hits={}
+  for $entry in $allow
+    if trim($entry.reason)=="" or has_key($rules,$entry.id) then raise("SCENE_ALLOWLIST","missing reason or duplicate occurrence") end
+    $rules[$entry.id]=$entry
+  end
+  for $row in split(run_argv_must(["git","-C",$root,"ls-files","-s","-z","--","apps","share/scenes"]),"\0")
+    if $row=="" then continue end
+    $p=split($row,"\t")[1]
+    if not eligible($p) or starts_with($row,"120000 ") then continue end
+    if not starts_with($row,"100644 ") and not starts_with($row,"100755 ") then raise("SCENE_FILE","not regular: " .. $p) end
+    $source=read_file(path_join($root,$p))
+    if ends_with($p,".json") and not re_match($source,'"widget"\s*:') then continue end
+    for $r in scan($source,$p,ends_with($p,".json"))
+      $r.allowed=false
+      if has_key($rules,$r.id) and $rules[$r.id].value==$r.value then $r.allowed=true; $hits[$r.id]=true end
+      push($all,$r)
+    end
+  end
+  for $id in keys($rules)
+    if not has_key($hits,$id) then print("::warning::stale scene literal exemption " .. $id) end
+  end
+  return sort_by($all,fn($r)=$r.id)
+end
+
+fn compare_occurrences($now,$base)
+  $before={}; $after={}; $lines=[]; $bad=0; $better=0; $new_exempt=0
+  for $r in $base
+    if has_key($before,$r.id) then raise("SCENE_BASELINE","duplicate identity " .. $r.id) end
+    $before[$r.id]=$r
+  end
+  for $r in $now
+    if $r.kind=="token" then continue end
+    if has_key($after,$r.id) then raise("SCENE_SCAN","duplicate identity " .. $r.id) end
+    $after[$r.id]=$r
+    if not $r.allowed and (not has_key($before,$r.id) or $before[$r.id].allowed) then
+      push($lines,"::error::scene literal regression +1 " .. $r.id); $bad=$bad+1
+    elif $r.allowed and not has_key($before,$r.id) then
+      push($lines,"scene literal exempt occurrence +1 " .. $r.id); $new_exempt=$new_exempt+1
+    end
+  end
+  for $r in $base
+    if not has_key($after,$r.id) then push($lines,"scene literal improvement -1 " .. $r.id); $better=$better+1 end
+  end
+  if $better>0 or $new_exempt>0 then push($lines,"Regenerate the baseline in the same PR: mix tools/ci/scene_literals.mix --baseline") end
+  return {rc:if $bad>0 then 1 else 0 end,lines:$lines}
+end
+
+fn report($rows)
+  print("Scope: Git-tracked regular .mix files in share/scenes and apps (including calc and volume-lab), plus JSON containing widget records; tests/fixtures and symlink aliases excluded.")
+  print("Scope: exported deck JSON examples and generator/helper code are included, so totals exceed scene-body-only surveys. No file-wide exemptions.")
+  print("Scope: all static records/behaviour returns and field assignments, scene header window.w/h, embedded = expressions; scalar numeric values (including zero), exact 6/8-digit hex colour strings. Numeric expression prefixes count. Arrays are not scalar lengths. Every size counts, including spacers.")
+  print("Scope: schema padding_x/y/top/right/bottom/left, plus legacy margin_x/y/top/right/bottom/left; design.* strings are on tokens. Sample exemptions are exact occurrence + value + reason; gallery chrome remains guarded.")
+  print("Length keys: " .. join(length_keys()," "))
+  print("Identity: file + function/handler + node map path/record ID + port + duplicate ordinal. Named nodes and slide IDs survive reordering; moving anonymous records/array items may conservatively flag a new occurrence.")
+  $files={}; $file_allow={}; $file_zero={}; $key_allow={}; $kinds={colour:0,length:0,token:0}; $guarded={colour:0,length:0,token:0}; $hist={}; $zeros={}; $zero=0; $allowed=0; $length_files={}; $guard_files={}
+  for $k in length_keys(); $hist["length." .. $k]=0; end
+  for $r in $rows
+    $kinds[$r.kind]=$kinds[$r.kind]+1
+    $fk=json_encode([$r.file,$r.kind]); $files[$fk]=($files[$fk] ?? 0)+1
+    $hk=$r.kind .. "." .. $r.port; $hist[$hk]=($hist[$hk] ?? 0)+1
+    if $r.zero then $zero=$zero+1; $zeros[$hk]=($zeros[$hk] ?? 0)+1; $file_zero[$fk]=($file_zero[$fk] ?? 0)+1 end
+    if $r.allowed then
+      $allowed=$allowed+1; $file_allow[$fk]=($file_allow[$fk] ?? 0)+1; $key_allow[$hk]=($key_allow[$hk] ?? 0)+1
+    else
+      $guarded[$r.kind]=$guarded[$r.kind]+1
+      if $r.kind=="length" then $guard_files[$r.file]=true end
+    end
+    if $r.kind=="length" then $length_files[$r.file]=true end
+  end
+  for $k in sort(keys($files)); print("file " .. $k .. ": " .. to_string($files[$k]) .. " (zero=" .. to_string($file_zero[$k] ?? 0) .. " allowlisted=" .. to_string($file_allow[$k] ?? 0) .. ")"); end
+  for $k in sort(keys($hist)); print("key " .. $k .. ": " .. to_string($hist[$k]) .. " (zero=" .. to_string($zeros[$k] ?? 0) .. " allowlisted=" .. to_string($key_allow[$k] ?? 0) .. ")"); end
+  print("Totals: colours=" .. to_string($kinds.colour) .. " lengths=" .. to_string($kinds.length) .. " in " .. to_string(len(keys($length_files))) .. " files; zero=" .. to_string($zero) .. " nonzero=" .. to_string($kinds.length-$zero) .. " on tokens=" .. to_string($kinds.token) .. " allowlisted=" .. to_string($allowed))
+  print("Guarded: colours=" .. to_string($guarded.colour) .. " lengths=" .. to_string($guarded.length) .. " in " .. to_string(len(keys($guard_files))) .. " files")
+end
+
+fn main($argv,$root=".")
+  $mode=$argv[0] ?? ""
+  if len($argv)!=1 or not contains(["--check","--report","--baseline"],$mode) then eprint("Usage: mix tools/ci/scene_literals.mix --check|--report|--baseline"); return 2 end
+  $rows=inventory($root,load_data(path_join($root,"tools/ci/scene-literals.conf.mix")).allow)
+  $p=path_join($root,"tools/ci/scene-literals-baseline.json")
+  if $mode=="--report" then report($rows)
+  elif $mode=="--baseline" then
+    -- One occurrence per line keeps baseline diffs reviewable.
+    write_file($p,"[\n" .. join(map(filter($rows,fn($r)=$r.kind!="token"),fn($r)="  " .. json_encode($r)),",\n") .. "\n]\n"); print("Wrote " .. $p)
+  else
+    $r=compare_occurrences($rows,json_parse(read_file($p)))
+    for $line in $r.lines; print($line); end
+    print("scene literals: occurrence baseline only shrinks"); return $r.rc
+  end
+  return 0
+end
+
+if ends_with(script_path() ?? "","/scene_literals.mix") then exit(main(args())) end

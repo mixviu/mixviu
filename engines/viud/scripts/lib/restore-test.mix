@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$runner=require("startup.mix")
+$calls=[]
+$saved={app:[{workspace:3,placement:"floating",float_geometry:{x:10,y:20,w:400,h:300},output:"gone"},{workspace:2,placement:"maximized",float_geometry:{x:0,y:0,w:500,h:400},output:"DP-1"}]}
+$count=4
+$topology_rc=0
+$expect_rc=0
+fn rpc($target,$command,$body)
+  global $calls,$saved,$count,$topology_rc,$expect_rc
+  push($calls,{command:$command,body:$body})
+  if $command=="comp.windows.list" then return {rc:0,body:{windows:[]}} end
+  if $command=="comp.windows.remembered" then return {rc:0,body:{apps:$saved}} end
+  if $command=="comp.workspaces.list" then return {rc:$topology_rc,body:{count:$count}} end
+  if $command=="comp.props.get" then return {rc:$topology_rc,body:{o_dp_1:{name:"DP-1"}}} end
+  if $command=="comp.window.expect" then return {rc:$expect_rc,body:{}} end
+  if $command=="apps.get" then return {rc:0,body:{startup_wm_class:"app"}} end
+  return {rc:0,body:{}}
+end
+fn launch_place()
+  global $calls
+  return filter($calls,fn($c)=$c.command=="apps.launch")[0].body.place
+end
+$hint={workspace:1,placement:"tiled",slot:"left"}
+$values={"apps_startup.entries":["app.desktop"],"apps_startup.place.app.desktop":$hint}
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+$extra=filter($calls,fn($c)=$c.command=="comp.window.expect")[0].body
+if not deep_eq(launch_place(),$hint) or $extra.ordinal!=2 or $extra.workspace!=2 or $extra.output!="DP-1" then raise("RESTORE","explicit hint wins; extra window still armed") end
+$calls=[];$values["apps_startup.place.app.desktop"]=nil
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if launch_place().workspace!=3 or launch_place().geometry.w!=400 or launch_place().ordinal!=1 or launch_place().output!=nil then raise("RESTORE","restore without hint drops stale output") end
+$calls=[];$count=1
+$results=$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if launch_place()!=nil or any($calls,fn($c)=$c.command=="comp.window.expect") or $results[0].status!="launched" then raise("RESTORE","stale workspaces must not prevent launch") end
+$calls=[];$values["apps_startup.place.app.desktop"]=$hint
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if not deep_eq(launch_place(),$hint) then raise("RESTORE","stale state uses configured hint") end
+$calls=[];$count=4;$expect_rc=10
+$results=$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if $results[0].status!="launched" then raise("RESTORE","extra expect refusal is traced, launch continues") end
+$calls=[];$topology_rc=10;$values["apps_startup.place.app.desktop"]=nil
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if launch_place()!=nil then raise("RESTORE","unavailable topology falls back to no place") end
+$calls=[];$saved={};$values["apps_startup.place.app.desktop"]=$hint
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if not deep_eq(launch_place(),$hint) then raise("RESTORE","no state uses configured placement") end
+$calls=[];$values["apps_startup.restore"]=false
+$runner.launch_entries($values,fn($t,$c,$b)=rpc($t,$c,$b))
+if any($calls,fn($c)=$c.command=="comp.windows.remembered") or not deep_eq(launch_place(),$hint) then raise("RESTORE","disabled restore uses configured placement") end
+print("PASS restore precedence, stale topology, refusal, disabled restore and ordinal 2")
