@@ -1149,10 +1149,11 @@ fn agent_hit(
     root: Option<SurfaceId>,
     position: (f64, f64),
 ) -> Result<Option<AgentHit>, ControlReply> {
+    let carried_root = lp.state.toplevel_drag.carried_surface(SeatKind::Agent)
+        .as_ref().and_then(|surface| record_of(lp, surface)).map(|id| root_of(lp, id));
     let hit = surface_under_filtered(lp, Point::from(position), &|hit| {
-        if hit.surface().is_some_and(|surface| {
-            lp.state.toplevel_drag.carried_surface(SeatKind::Agent).as_ref().is_some_and(|carried| record_of(lp, surface).zip(record_of(lp, carried)).is_some_and(|(surface, carried)| root_of(lp, surface) == root_of(lp, carried)))
-        }) || !visible_hit(lp, hit) {
+        if carried_root.is_some_and(|carried| hit.surface().and_then(|s| record_of(lp, s))
+            .is_some_and(|id| root_of(lp, id) == carried)) || !visible_hit(lp, hit) {
             return false;
         }
         match root {

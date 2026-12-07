@@ -47,7 +47,15 @@ fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human(
     target_client.wait_callback(0);
     let rows = bus.call(SERVICE, "comp.windows.list", json!({}));
     assert_eq!(rows["windows"].as_array().unwrap().len(), 2);
-    let row = |app: &str| rows["windows"].as_array().unwrap().iter().find(|row| row["app_id"] == app).unwrap().clone();
+    let row = |app: &str| {
+        rows["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["app_id"] == app)
+            .unwrap()
+            .clone()
+    };
     let a = row("agent-drag-source");
     let b = row("agent-drag-target");
     assert_eq!(a["agent_seat"], true);
@@ -70,7 +78,7 @@ fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human(
         }
     };
     pump(&mut source, &mut target_client);
-    let human = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
+    let mut human = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
     for end in ["drop", "stop", "off"] {
         bus.call(
             SERVICE,
@@ -153,6 +161,13 @@ fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human(
             assert!(seats["agent"]["pointer"].is_null());
         }
         let seats = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+        if end == "stop" {
+            // The real human Stop chord counts as human input. Its timestamp
+            // advances; pointer, focus and the rest of the seat must stay put.
+            assert!(seats["human"]["last_input_us"].is_number());
+            assert_ne!(seats["human"]["last_input_us"], human["last_input_us"]);
+            human["last_input_us"] = seats["human"]["last_input_us"].clone();
+        }
         assert_eq!(seats["human"], human);
     }
 }
