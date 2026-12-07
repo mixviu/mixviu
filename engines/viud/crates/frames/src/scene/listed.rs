@@ -41,7 +41,12 @@ pub fn service(state: &mut Loop, renderer: &mut GlesRenderer, output: &Output) {
         }
         let mut plan = Plan::new();
         if !locked && spec.cursor {
-            plan.extend(layer::POINTER, seat::pointer::draw::scene::agent_arrow(state, renderer).into_iter().map(DrawNode::Pointer));
+            plan.extend(
+                layer::POINTER,
+                seat::pointer::draw::scene::agent_arrow(state, renderer)
+                    .into_iter()
+                    .map(DrawNode::Pointer),
+            );
         }
         if !locked
             && world::comp::recording::cursor_on_output(

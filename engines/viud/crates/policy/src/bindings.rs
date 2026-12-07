@@ -585,7 +585,16 @@ impl BindingTable {
     /// keyboard mechanism and drags in launcher policy.
     pub fn nested_defaults() -> Self {
         let mut bindings = vec![
-            Binding { reserved: true, ..binding("stop-agent", keysym::ESCAPE, "Escape", ModifierSet::logo().with_shift(), BindingAction::StopAgent) },
+            Binding {
+                reserved: true,
+                ..binding(
+                    "stop-agent",
+                    keysym::ESCAPE,
+                    "Escape",
+                    ModifierSet::logo().with_shift(),
+                    BindingAction::StopAgent,
+                )
+            },
             binding(
                 "close-focused",
                 keysym::Q,
@@ -640,7 +649,16 @@ impl BindingTable {
             })
             .collect();
         bindings.push(restore_minimized());
-        bindings.push(Binding { reserved: true, ..binding("stop-agent", keysym::ESCAPE, "Escape", ModifierSet::logo().with_shift(), BindingAction::StopAgent) });
+        bindings.push(Binding {
+            reserved: true,
+            ..binding(
+                "stop-agent",
+                keysym::ESCAPE,
+                "Escape",
+                ModifierSet::logo().with_shift(),
+                BindingAction::StopAgent,
+            )
+        });
         bindings.extend([cycle_window(false), cycle_window(true)]);
         bindings.extend(workspace_bindings());
         bindings.extend([workspace_step(false), workspace_step(true)]);

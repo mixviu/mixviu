@@ -367,7 +367,8 @@ impl Bus {
         self.context.clear_agent();
         self.sequences.clear_agent(lp);
         policy_host::input::clear_agent(lp);
-        self.producer.offer_next(|event_seq| ObservationRecord::AgentStopped { event_seq });
+        self.producer
+            .offer_next(|event_seq| ObservationRecord::AgentStopped { event_seq });
     }
     /// Prepare the port, register its wake source on the loop and start the
     /// worker thread. The broker connection is the worker's: a missing noded

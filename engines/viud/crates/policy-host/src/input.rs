@@ -2001,7 +2001,8 @@ pub(crate) fn project_seats(lp: &Loop) -> BTreeMap<&'static str, SeatSnapshot> {
         Some((
             kind.name(),
             SeatSnapshot {
-                colour: (kind == SeatKind::Agent).then_some(world::seat::pointer::texture::pointer_load::AGENT_COLOUR),
+                colour: (kind == SeatKind::Agent)
+                    .then_some(world::seat::pointer::texture::pointer_load::AGENT_COLOUR),
                 label: (kind == SeatKind::Agent).then_some("Agent"),
                 name,
                 keyboard_focus: focus(

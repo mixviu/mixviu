@@ -237,7 +237,7 @@ where
     let theme = std::sync::Arc::clone(&state.inner.pointer_mut().element.theme);
     let cursor = theme.agent_arrow(scale);
     let tag = theme.agent_tag(scale);
-    let tag_at = at + Point::from((20.0 * scale, 12.0 * scale));
+    let tag_at = at + Point::from((f64::from(theme.base_size()) * scale, 12.0 * scale));
     for (buffer, location) in [(&cursor.frames[0].buffer, at), (&tag, tag_at)] {
         if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(renderer, location, buffer, None, None, None, Kind::Unspecified) {
             elements.push(PointerRenderElement::from(element));

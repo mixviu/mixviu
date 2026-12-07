@@ -37,22 +37,55 @@ impl CursorThemeCache {
     pub fn agent_tag(&self, scale: f64) -> MemoryRenderBuffer {
         let key = (scale.clamp(0.1, 16.0) * 1000.0).round() as u32;
         let scale = key as f32 / 1000.0;
-        self.tags.lock().unwrap().entry(key).or_insert_with(|| {
-            let mask = decor::text::title_mask("Agent", &decor::layout::DecoFontFamily::SystemUi, 12.0, 600, 120.0 * scale, scale).expect("embedded agent label font");
-            let pad = (4.0 * scale).ceil() as u32;
-            let width = mask.width + 2 * pad;
-            let height = mask.height + 2 * pad;
-            let mut bytes = Vec::with_capacity((width * height * 4) as usize);
-            for y in 0..height {
-                for x in 0..width {
-                    let alpha = if x >= pad && y >= pad && x < pad + mask.width && y < pad + mask.height { mask.at(x-pad, y-pad) } else { 0 };
-                    let blend = |c: u8| ((u32::from(c) * u32::from(alpha) + 16 * (255-u32::from(alpha))) / 255) as u8;
-                    bytes.extend_from_slice(&[blend(0xF8), blend(0xBD), blend(0x38), 255]);
+        self.tags
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_insert_with(|| {
+                let mask = decor::text::title_mask(
+                    "Agent",
+                    &decor::layout::DecoFontFamily::SystemUi,
+                    12.0,
+                    600,
+                    120.0 * scale,
+                    scale,
+                )
+                .expect("embedded agent label font");
+                let pad = (4.0 * scale).ceil() as u32;
+                let width = mask.width + 2 * pad;
+                let height = mask.height + 2 * pad;
+                let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+                for y in 0..height {
+                    for x in 0..width {
+                        let alpha = if x >= pad
+                            && y >= pad
+                            && x < pad + mask.width
+                            && y < pad + mask.height
+                        {
+                            mask.at(x - pad, y - pad)
+                        } else {
+                            0
+                        };
+                        let blend = |c: u8| {
+                            ((u32::from(c) * u32::from(alpha) + 16 * (255 - u32::from(alpha)))
+                                / 255) as u8
+                        };
+                        bytes.extend_from_slice(&[blend(0xF8), blend(0xBD), blend(0x38), 255]);
+                    }
                 }
-            }
-            let (format, _) = render_gles::format::answer::constant(render_gles::format::answer::Consumer::CursorImage);
-            MemoryRenderBuffer::from_slice(&bytes, format, (width as i32, height as i32).into(), 1, Transform::Normal, None)
-        }).clone()
+                let (format, _) = render_gles::format::answer::constant(
+                    render_gles::format::answer::Consumer::CursorImage,
+                );
+                MemoryRenderBuffer::from_slice(
+                    &bytes,
+                    format,
+                    (width as i32, height as i32).into(),
+                    1,
+                    Transform::Normal,
+                    None,
+                )
+            })
+            .clone()
     }
     pub fn new(theme_name: &str, size: u32) -> Self {
         let theme = CursorTheme::load(theme_name);

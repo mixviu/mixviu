@@ -69,8 +69,8 @@ pub const TOPIC_SUFFIXES: [&str; 14] = [
     PLACEMENT_TOPIC_SUFFIX,
 ];
 /// Lab extensions; the frozen base catalogue remains byte-for-byte compatible.
-pub const EXTENSION_TOPIC_SUFFIXES: [&str; 3] =
-    ["corner.input", "chrome.action.hover", "record.state"];
+pub const EXTENSION_TOPIC_SUFFIXES: [&str; 4] =
+    ["corner.input", "chrome.action.hover", "record.state", "agent.stopped"];
 
 pub fn topic_name(service: &str, suffix: &str) -> String {
     format!("{service}.{suffix}")
@@ -395,7 +395,9 @@ impl TopicMessage {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ObservationRecord {
-    AgentStopped { event_seq: u64 },
+    AgentStopped {
+        event_seq: u64,
+    },
     RecordState {
         state: Value,
         event_seq: u64,
