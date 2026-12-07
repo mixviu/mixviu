@@ -356,11 +356,13 @@ fn panel_and_editor_share_the_extreme_scheme_surface() {
             let (role, bg, _) = design::surface::shared(&theme.dictionary().colours, mode);
             assert_eq!(
                 roles(&theme, 0.0).unwrap().panel("background").map(linear),
-                Some(palette.background)
+                Some(palette.background),
+                "{scheme:?} {mode:?} background"
             );
             assert_eq!(
                 roles(&theme, 0.0).unwrap().panel("foreground").map(linear),
-                Some(palette.text)
+                Some(palette.text),
+                "{scheme:?} {mode:?} foreground"
             );
             assert_eq!(palette.background.to_array(), bg.to_srgba8());
             assert!(reference::contrast(palette.background, palette.text) >= 4.5);
