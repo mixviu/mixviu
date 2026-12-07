@@ -62,6 +62,23 @@ fn floor(colour: SrgbColour, backgrounds: &[SrgbColour], minimum: f64) -> SrgbCo
         .find(|c| clears(*c)).expect("a neutral ramp reaches its contrast floor")
 }
 
+/// Shared selected-colour treatment for the Preferences and Settings grids.
+/// This is the existing panel raised/accent projection, measured after sRGB8
+/// interpolation, shared here so the two grids cannot drift.
+pub fn grid_treatment(dictionary: &ResolvedDictionary, mode: Mode) -> (LinearRgba, LinearRgba) {
+    let (_,background,foreground)=crate::surface::shared(&dictionary.colours,mode);
+    let gamma=|a:LinearRgba,b:LinearRgba,t:f32| {
+        let (a,b)=(a.to_srgba8(),b.to_srgba8());
+        crate::Colour8(std::array::from_fn(|i| ((1.0-t)*f32::from(a[i])+t*f32::from(b[i])).round() as u8)).srgb().to_linear()
+    };
+    let selected=dictionary.colours.pairs["primary"].rendered_surface;
+    let raised=gamma(background,foreground,0.06);
+    let hover=gamma(background,foreground,0.16);
+    let soft=gamma(background,selected,0.12);
+    let accent=(0..=100).map(|i|gamma(selected,foreground,i as f32/100.0)).find(|ink|[background,raised,hover,soft].into_iter().all(|bg|crate::contrast_ratio(ink.rendered(),bg.rendered())>=4.5)).unwrap_or(foreground);
+    (raised,accent)
+}
+
 pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDictionary, context: &DesignContext) {
     let t = theme(dictionary, context);
     for (name, from) in crate::seeds::ROLE_MAP {
@@ -83,10 +100,31 @@ pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDiction
         let backgrounds=[t.background.base,t.primary.base,SrgbColour::from_linear(surface)];
         let achievable=[LinearRgba::BLACK,LinearRgba::WHITE].into_iter().map(|ink| backgrounds.iter().map(|bg| crate::contrast_ratio(ink,bg.to_linear().rendered())).fold(f64::INFINITY,f64::min)).fold(0.0,f64::max);
         let ink=floor(t.background.on,&backgrounds,7.0_f64.min(achievable-0.01));
-        source.primitives.colors.insert("chrome.accent_text".into(),crate::seeds::oklch(ink));
+        source.primitives.colors.insert("desktop.control.ink".into(),crate::seeds::oklch(ink));
         if let Some(crate::source::PairSource::Derived {derive})=source.semantics.pairs.get_mut("accent") {
-            derive.args[3]=crate::source::RecipeArgumentSource::Colour {value:"chrome.accent_text".into()};
+            derive.args[3]=crate::source::RecipeArgumentSource::Colour {value:"desktop.control.ink".into()};
         }
+    }
+    let high=context.contrast==crate::Contrast::High;
+    let surfaces=[t.background.base,t.primary.base,t.primary.component.base,t.background.component.base,t.background.component.hover];
+    let terminal=SrgbColour::from_linear(if context.mode==Mode::Dark {LinearRgba::WHITE} else {LinearRgba::BLACK});
+    let text=if high {terminal} else {floor(t.background.on,&surfaces,7.0)};
+    source.primitives.colors.insert("palette.foreground.default".into(),crate::seeds::oklch(text));
+    for (name,colour,minimum) in [
+        ("text",text,7.0),
+        ("text_dim",t.background.component.on,if high {7.0} else {4.5}),
+        ("text_faint",t.background.component.on,if high {4.5} else {3.0}),
+        ("icon",t.icon_button.on,if high {7.0} else {4.5}),
+        ("accent_text",t.accent_text_colour(),if high {7.0} else {4.5}),
+        ("separator",t.background.divider,if high {3.0} else {1.3}),
+        ("field_border",t.primary.divider,3.0),
+        ("danger",t.destructive.base,if high {7.0} else {4.5}),
+        ("warning",t.warning.base,if high {7.0} else {4.5}),
+    ] {
+        source.primitives.colors.insert(format!("chrome.{name}"),crate::seeds::oklch(floor(colour,&surfaces,minimum)));
+    }
+    for name in ["border","input"] {
+        if let Some(role)=source.semantics.non_text.get_mut(name) {role.value="chrome.field_border".into();}
     }
 }
 
@@ -110,6 +148,11 @@ mod tests {
                     println!("DESKTOP_TINT {scheme:?} {mode:?} {contrast:?} surface={:?} ink={:?} icon={:?} body_ratio={:.6} icon_ratio={:.6}",bg.to_srgba8(),fg.to_srgba8(),icon.to_srgba8(),ratio(fg),ratio(icon));
                     assert!(ratio(fg)>=7.0,"body");
                     assert!(ratio(icon)>=if contrast==crate::Contrast::High {7.0} else {4.5},"icon");
+                    let chrome=d.chrome.as_ref().unwrap();
+                    for (role,minimum) in [("text",7.0),("text_dim",if contrast==crate::Contrast::High {7.0} else {4.5}),("text_faint",if contrast==crate::Contrast::High {4.5} else {3.0}),("separator",if contrast==crate::Contrast::High {3.0} else {1.3}),("accent",3.0),("accent_text",if contrast==crate::Contrast::High {7.0} else {4.5}),("danger",4.5),("warning",4.5)] {
+                        let actual=ratio(chrome.get(role).unwrap().rendered());
+                        assert!(actual>=minimum,"{scheme:?} {mode:?} {contrast:?}: {role} {actual:.6} < {minimum}");
+                    }
                 }
             }
         }

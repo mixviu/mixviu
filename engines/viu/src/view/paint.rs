@@ -95,9 +95,9 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
     };
     match role {
         "panel.background" => Some(background),
-        "panel.raised" => Some(raised),
+        "panel.raised" => Some(linear(design::desktop_tint::grid_treatment(theme.dictionary(), theme.mode()).0)),
         "panel.border" => Some(colour(palette.border)),
-        "panel.accent" => Some(status("accent", selected)),
+        "panel.accent" => Some(linear(design::desktop_tint::grid_treatment(theme.dictionary(), theme.mode()).1)),
         "panel.accent-soft" => Some(accent_soft),
         "panel.warning" => Some(status("warning", foreground)),
         "panel.danger" => Some(status("danger", colour(palette.destructive.surface))),
