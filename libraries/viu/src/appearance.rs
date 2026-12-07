@@ -124,6 +124,22 @@ pub fn session_theme(ctx: &egui::Context) -> toolkit::Theme {
     ctx.data(|d| d.get_temp::<toolkit::Theme>(egui::Id::unique("viu-session-theme")))
         .unwrap_or_else(toolkit::Theme::embedded)
 }
+/// Panel aliases shared with the scene engine on the pre-S2 baseline.
+/// Keep these paint-time lookups: cached scene text must follow live mode.
+pub fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
+    if !matches!(role, "panel.background" | "panel.foreground") {
+        return None;
+    }
+    let (_, background, foreground) =
+        design::surface::shared(&theme.dictionary().colours, theme.mode());
+    let value = match role {
+        "panel.background" => background,
+        "panel.foreground" => foreground,
+        _ => return None,
+    };
+    let [r, g, b, a] = value.to_srgba8();
+    Some(Color32::from_rgba_unmultiplied(r, g, b, a))
+}
 /// Report the installed mode axis, which can differ from a style's chrome
 /// luminance. For example, Pro chrome can stay dark in light mode.
 pub fn session_update(ctx: &egui::Context, snapshot: &Value) -> Value {
