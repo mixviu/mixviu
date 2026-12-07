@@ -270,11 +270,19 @@ where
         if tag_at.x + tag_width > f64::from(mode.size.w) {
             tag_at.x = at.x - tag_width - 4.0 * scale;
         }
-        tag_at.x = tag_at.x.clamp(0.0, (f64::from(mode.size.w) - tag_width).max(0.0));
-        tag_at.y = tag_at.y.clamp(0.0, (f64::from(mode.size.h) - tag_height).max(0.0));
+        tag_at.x = tag_at
+            .x
+            .clamp(0.0, (f64::from(mode.size.w) - tag_width).max(0.0));
+        tag_at.y = tag_at
+            .y
+            .clamp(0.0, (f64::from(mode.size.h) - tag_height).max(0.0));
     }
-    for (buffer, location, pixels) in [(&cursor.frames[0].buffer, at, cursor.size), (&tag, tag_at, tag_size)] {
-        let src = Rectangle::<f64, Logical>::from_size((f64::from(pixels.w), f64::from(pixels.h)).into());
+    for (buffer, location, pixels) in [
+        (&cursor.frames[0].buffer, at, cursor.size),
+        (&tag, tag_at, tag_size),
+    ] {
+        let src =
+            Rectangle::<f64, Logical>::from_size((f64::from(pixels.w), f64::from(pixels.h)).into());
         if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             location,
