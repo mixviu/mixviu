@@ -168,6 +168,14 @@ fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human(
             assert!(seats["human"]["last_input_us"].is_number());
             assert_ne!(seats["human"]["last_input_us"], human["last_input_us"]);
             human["last_input_us"] = seats["human"]["last_input_us"].clone();
+            let yielded = bus.request(
+                SERVICE,
+                "comp.input.pointer.move",
+                json!({"seat":"agent","window":target(&b),"x":60,"y":60}),
+            );
+            assert_ne!(yielded["rc"], 0);
+            assert!(yielded.to_string().contains("human_input"), "{yielded}");
+            thread::sleep(Duration::from_millis(510));
         }
         assert_eq!(seats["human"], human);
     }
