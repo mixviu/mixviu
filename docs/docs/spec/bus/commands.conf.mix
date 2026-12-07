@@ -68,6 +68,14 @@
     {name:"agent.op.cancel", owner:"agentd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"agent.await.list", owner:"agentd", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
     {name:"agent.await.cancel", owner:"agentd", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"stream.list", owner:"streamd", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
+    {name:"stream.new", owner:"streamd", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"stream.status", owner:"streamd", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
+    {name:"stream.agent", owner:"streamd", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"stream.prompt", owner:"streamd", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"stream.build", owner:"streamd", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"stream.close", owner:"streamd", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"stream.read", owner:"streamd", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
     {name:"exportd.kde.status", owner:"exportd", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
     {name:"exportd.kde.plan", owner:"exportd", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
     {name:"exportd.kde.reconcile", owner:"exportd", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
@@ -257,6 +265,14 @@
     {name:"workshop.macros.remove", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"workshop.macros.move", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"workshop.macros.copy", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
+    {name:"workshop.streams", owner:"workshop", version:"0.1.0", status:"accepted", class:"query", schema:"none"},
+    {name:"workshop.streams.select", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"workshop.streams.refresh", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"workshop.streams.new", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"workshop.streams.agent", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"workshop.streams.prompt", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"workshop.streams.build", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
+    {name:"workshop.streams.close", owner:"workshop", version:"0.1.0", status:"accepted", class:"intent", schema:"none"},
     {name:"monitor.ping", owner:"monitor", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
     {name:"monitor.info", owner:"monitor", version:"0.1.0", status:"draft", class:"query", schema:"pending"},
     {name:"monitor.show", owner:"monitor", version:"0.1.0", status:"draft", class:"system", schema:"none"},
@@ -693,6 +709,7 @@
     {name:"comp.window.menu", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.action", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.place", owner:"viud", version:"0.1.12", status:"accepted", class:"intent", schema:"pending"},
+    {name:"comp.window.expect", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.place_as", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.window.tile_key", owner:"viud", version:"0.1.0", status:"accepted", class:"intent", schema:"pending"},
     {name:"comp.tiles.get", owner:"viud", version:"0.1.0", status:"accepted", class:"query", schema:"pending"},
@@ -753,6 +770,7 @@
     {name:"shell.ui.stats", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.props.get", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
     {name:"shell.panel.state", owner:"viu", version:"0.2.0", status:"accepted", class:"query", schema:"none"},
+    {name:"shell.panel.hold", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.mode", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.page.set", owner:"viu", version:"0.2.0", status:"accepted", class:"intent", schema:"none"},
     {name:"shell.panel.order", owner:"viu", version:"0.2.0", status:"draft", class:"intent", schema:"none"},
@@ -994,7 +1012,7 @@
       "output_generation?": "u64; requires named output"
     },
     "reply": "{path,width,height,scale,output,source,window?:{id,generation}}; max bounds are logical; image dimensions are physical with the real output scale",
-    "refusals": "existing target errors; max adds not_visible for minimised/hidden windows and busy with retry_after_ms; no file or queued capture on refusal",
+    "refusals": "existing target errors; max adds not_visible when visual policy hides the window (minimised and other-workspace windows are captured from their last frame, for task previews) and busy with retry_after_ms; identity and visibility are checked again when the frame is rendered, after admission; no file or queued capture on refusal",
     "limits": "max only: one capture in flight globally, minimum 250 ms per (id,generation); admission unchanged",
     "source": "engines/viud/crates/comp-model/src/capture.rs"
   },
@@ -1015,6 +1033,11 @@
     },
     "reply": "{edge:string,mode:string,mapped:bool,fraction:number}",
     "source": "engines/viu/src/runtime.rs:878"
+  },
+  "shell.panel.hold": {
+    "params": {"edge":"left|right|top|bottom","output?":"string","owner":"string","held":"boolean","page?":"string"},
+    "reply": "panel snapshot and row including held:boolean, hold_owner:string|null",
+    "source": "engines/viu/src/runtime.rs"
   },
   "shell.panel.mode": {
     "params": {
@@ -1481,7 +1504,8 @@
 -- nearest-neighbour pixel centres, logical max converted to physical bounds; replies retain the output scale.
 -- Reply includes window:{id,generation}, width and height. No max retains
 -- existing capture/encoding semantics. Admission and window ownership unchanged.
--- max refuses current minimised/hidden-workspace targets with not_visible;
+-- max captures minimised and other-workspace targets from their last frame
+-- (task previews); it refuses with not_visible only when visual policy hides the window;
 -- closed/reused targets retain unknown_window/not_mapped/stale_target errors.
 -- Global limit: one max capture in flight across all callers, 250 ms minimum
 -- between admissions for each (id,generation). Extra requests: busy with

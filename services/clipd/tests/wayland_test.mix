@@ -1,9 +1,10 @@
+$test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Private headless compositor; never connects to a live desktop.
 -- MIX_TEST_VIUD_EXE can name a CBC-built viud. Requires wl-clipboard.
 $pb = require("../../../tests/lib/private_bus.mix")
-$mix = env("MIX_TEST_MIX_EXE", mix_path("prefix") .. "/bin/mix")
+$mix = $test_bins.binary("mix")
 $blobd = env("MIX_TEST_BLOBD_EXE", mix_path("prefix") .. "/bin/blobd")
 $viud = env("MIX_TEST_VIUD_EXE", mix_path("prefix") .. "/bin/viud")
 if not is_file($viud) or which("wl-copy") == nil or which("wl-paste") == nil then

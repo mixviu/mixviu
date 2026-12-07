@@ -1,0 +1,10 @@
+#!/opt/mix/bin/mix
+-- host: viu
+-- version: 0.1.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+$client=require("client.mix")
+if contains(args(),"--help") then print("viewer [--fullscreen] FILE|FOLDER — uses the running Dopus files provider");exit(0) end
+$request=$client.request(args(),cwd())
+send "files" "files.view" body=$request timeout=10
+if $rc!=0 then raise("VIEW_UNAVAILABLE","Dopus image provider is unavailable: "..to_string($result)) end
+print(json_encode($reply))
