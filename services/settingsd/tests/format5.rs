@@ -255,17 +255,13 @@ fn a_migrated_profile_serves_then_downgrades_by_the_reverse_conversion() {
         settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed).unwrap();
     assert_eq!(again["status"], "unchanged");
     assert_eq!(files(dir.path()), before);
-    // A format-5 build opens it again: a second migration, the first kept
-    // record kept aside as superseded.
+    // A current build migrates the projection again. This test deliberately
+    // removed the original kept record, so the projection becomes the kept
+    // record rather than superseding an earlier one.
+    let projected = read(dir.path(), PRIMARY);
     let (_, reopened) = Store::open(dir.path(), &binding()).unwrap();
     assert_eq!(reopened.values["appearance.mode"], "light");
-    assert!(
-        files(dir.path())
-            .keys()
-            .any(|name| name.starts_with("desktop.superseded-") || name.contains(".superseded-")),
-        "{:?}",
-        files(dir.path()).keys().collect::<Vec<_>>()
-    );
+    assert_eq!(read(dir.path(), KEPT), projected, "the projection is kept exactly");
 }
 
 #[test]
