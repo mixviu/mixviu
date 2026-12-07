@@ -227,13 +227,25 @@ pub fn pointer_at_on(
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
         Point<f64, smithay::utils::Logical>,
     )>,
+    relative: Option<Point<f64, smithay::utils::Logical>>,
     time: u32,
 ) {
     let Some(pointer) = world::comp::injection::seat(lp, seat).and_then(|seat| seat.get_pointer())
     else {
         return;
     };
+    let previous = pointer.current_location();
+    let (position, constrained) = if relative.is_some() {
+        crate::pointer::input::constraint::apply_pointer_constraint_on(lp, seat, previous, position)
+    } else { (position, false) };
+    let focus = if constrained {
+        pointer.current_focus().and_then(|surface| {
+            world::surface::interface::hit::grabbed_surface_origin(lp, &surface, position)
+                .map(|origin| (surface, origin))
+        })
+    } else { focus };
     if seat == surfaces::SeatKind::Agent {
+        lp.inner.comp.injection.agent_pointer = Some((position.x, position.y));
         world::comp::corners::sample_agent(lp);
     }
     crate::pointer::input::native_motion::dispatch::dispatch_on(
@@ -242,8 +254,8 @@ pub fn pointer_at_on(
         smithay::utils::SERIAL_COUNTER.next_serial(),
         pointer,
         position,
-        None,
-        false,
+        relative.map(|delta| (delta, delta)),
+        constrained && position == previous,
         seat,
         Some(focus),
     );

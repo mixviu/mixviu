@@ -70,12 +70,22 @@ pub fn apply_pointer_constraint(
     previous_pointer_location: Point<f64, Logical>,
     candidate: Point<f64, Logical>,
 ) -> (Point<f64, Logical>, bool) {
-    if sync(_loop) {
+    apply_pointer_constraint_on(_loop, surfaces::SeatKind::Human, previous_pointer_location, candidate)
+}
+
+pub fn apply_pointer_constraint_on(
+    _loop: &mut Loop,
+    seat: surfaces::SeatKind,
+    previous_pointer_location: Point<f64, Logical>,
+    candidate: Point<f64, Logical>,
+) -> (Point<f64, Logical>, bool) {
+    if seat == surfaces::SeatKind::Human && sync(_loop) {
         return (candidate, false);
     }
-    let candidate =
-        world::comp::fullscreen::reveal::release_confine(_loop, candidate).unwrap_or(candidate);
-    let Some(pointer) = _loop.state.seat.seat.get_pointer() else {
+    let candidate = if seat == surfaces::SeatKind::Human {
+        world::comp::fullscreen::reveal::release_confine(_loop, candidate).unwrap_or(candidate)
+    } else { candidate };
+    let Some(pointer) = world::comp::injection::seat(_loop, seat).and_then(|seat| seat.get_pointer()) else {
         return (candidate, false);
     };
 
