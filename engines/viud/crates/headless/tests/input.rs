@@ -164,7 +164,11 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
     assert_eq!(after["human"], before["human"]);
     assert_eq!(after["agent"]["keyboard_focus"]["id"], row["id"]);
     probe.no_human_input();
-    bus.call(SERVICE, "comp.agent.stop", json!({}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","key":"Escape","modifiers":["ctrl","super"]}),
+    );
     probe.wait_for("PROBE seat \"agent\" key 125 0");
     assert!(
         !probe.text().contains("PROBE seat \"agent\" key 105 1"),
@@ -174,6 +178,9 @@ fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
         !probe.text().contains("PROBE seat \"agent\" key 105 0"),
         "Stop leaked an intercepted release"
     );
+    let stopped = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(stopped["human"], before["human"]);
+    probe.no_human_input();
 }
 
 #[test]
