@@ -322,7 +322,7 @@ fn the_counts_match_the_design() {
         ("agent_seat", (3, 0)),
         ("appearance", (16, 0)),
         ("apps", (4, 0)),
-        ("apps_default+", (7, 0)),
+        ("apps_default+", (8, 0)),
         ("ced", (4, 0)),
         ("displays", (7, 0)),
         ("email", (15, 0)),
@@ -351,10 +351,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 166);
+    assert_eq!(desktop.len(), 167);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 151);
-    assert_eq!(keys().len(), 205);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 152);
+    assert_eq!(keys().len(), 206);
 }
 
 #[test]
