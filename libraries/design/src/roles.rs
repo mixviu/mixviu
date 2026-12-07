@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Role {
     pub colour: LinearRgba,
-    /// None denotes a pinned shipped value or the explicit black/white terminal.
+    /// None denotes a value solved outside the eleven-step ramps.
     pub step: Option<u16>,
 }
 
@@ -246,7 +246,8 @@ impl Roles {
         accent: LinearRgba,
         override_accent: Option<LinearRgba>,
     ) -> Result<Self, &'static str> {
-        let authored = Scale::authored(&d.colours);
+        let (_, shared_surface, shared_ink) = crate::surface::shared(&d.colours, mode);
+        let authored = Scale::authored(&d.colours).with_shared_surface(shared_surface, shared_ink);
         let scale = override_accent
             .map_or_else(|| authored.clone(), |a| authored.clone().with_accent(a))
             .tinted(strength);

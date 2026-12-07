@@ -32,6 +32,29 @@ fn interpolate(a: LinearRgba, b: LinearRgba, t: f64, hue: f64) -> LinearRgba {
 }
 
 impl Scale {
+    /// Legacy forms can name a secondary pair as their extreme surface.
+    /// Keep their shared page/editor endpoints when projecting panel roles;
+    /// the six authored S2 schemes already have these exact endpoints.
+    pub(crate) fn with_shared_surface(mut self, surface: LinearRgba, ink: LinearRgba) -> Self {
+        if self.neutral[0].to_srgba8() == surface.to_srgba8()
+            && self.neutral[10].to_srgba8() == ink.to_srgba8()
+        {
+            return self;
+        }
+        self.neutral[0] = surface;
+        self.neutral[10] = ink;
+        let hue = linear_srgb_to_oklch(self.accent[5]).2;
+        for i in 8..10 {
+            self.neutral[i] = interpolate(self.neutral[7], ink, f64::from(STEPS[i] - 700) / 250.0, hue);
+        }
+        for i in 0..5 {
+            self.accent[i] = interpolate(surface, self.accent[5], f64::from(STEPS[i] - 50) / 450.0, hue);
+        }
+        for i in 7..11 {
+            self.accent[i] = interpolate(self.accent[6], ink, f64::from(STEPS[i] - 600) / 350.0, hue);
+        }
+        self
+    }
     /// Explicit accent overrides remain supported until the S6 migration.
     pub fn with_accent(mut self, accent: LinearRgba) -> Self {
         let hue = linear_srgb_to_oklch(accent).2;
