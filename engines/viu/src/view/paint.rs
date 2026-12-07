@@ -1124,6 +1124,42 @@ mod panel_mode_tests {
     }
 
     #[test]
+    fn panel_and_editor_share_the_extreme_scheme_surface() {
+        for scheme in design::Scheme::ALL {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
+                let palette = editor::Palette::from_theme(&theme);
+                let (role, bg, _) = design::surface::shared(&theme.dictionary().colours, mode);
+                assert_eq!(
+                    scene_colour(&theme, "panel.background"),
+                    Some(palette.background)
+                );
+                assert_eq!(scene_colour(&theme, "panel.foreground"), Some(palette.text));
+                assert_eq!(palette.background.to_array(), bg.to_srgba8());
+                assert!(contrast(palette.background, palette.text) >= 4.5);
+                assert!(contrast(palette.background, palette.current_line) >= 1.1);
+                let luminance =
+                    |c: design::LinearRgba| 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
+                for pair in theme.dictionary().colours.pairs.values() {
+                    let other = pair.rendered_surface.rendered();
+                    if mode == design::Mode::Dark {
+                        assert!(luminance(bg) <= luminance(other) + 1e-6);
+                    } else if other.to_srgba8() != [255; 4] {
+                        assert!(luminance(bg) + 1e-6 >= luminance(other));
+                    }
+                }
+                println!(
+                    "SHARED_SURFACE {scheme:?} {mode:?}: {role} {:?}",
+                    bg.to_srgba8()
+                );
+            }
+        }
+    }
+    #[test]
     fn panel_selection_follows_user_accent() {
         for mode in [design::Mode::Light, design::Mode::Dark] {
             let make = |name| {
