@@ -157,7 +157,9 @@ fn scheme_style_follows_the_embedded_binding() {
         let name = scheme.name();
         assert_eq!(
             scheme_style(name),
-            binding.get(name).map(String::as_str),
+            // S4 replaces the live binding, while format-4 imports must
+            // retain the old pair-based form's roundness conversion.
+            binding.get(name).map(String::as_str).map(|style| if style == "mixviu" { "plain" } else { style }),
             "scheme {name}"
         );
     }
