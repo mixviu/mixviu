@@ -81,7 +81,10 @@ fn sample_string(grammar: Grammar) -> Value {
 /// A valid value of `kind` that differs from `default`.
 fn sample(kind: &Kind, default: Option<&Value>) -> Value {
     let differs = |candidates: Vec<Value>| {
-        candidates.iter().find(|c| Some(*c) != default).cloned()
+        candidates
+            .iter()
+            .find(|c| Some(*c) != default)
+            .cloned()
             .unwrap_or_else(|| candidates[0].clone())
     };
     match *kind {
@@ -313,7 +316,7 @@ fn the_counts_match_the_design() {
     }
     let expected = BTreeMap::from([
         ("wallpaper", (13, 0)),
-        ("appearance", (28, 0)),
+        ("appearance", (16, 0)),
         ("window", (22, 0)),
         ("menu", (1, 0)),
         ("shell", (16, 0)),
@@ -345,10 +348,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 178);
+    assert_eq!(desktop.len(), 166);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 163);
-    assert_eq!(keys().len(), 217);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 151);
+    assert_eq!(keys().len(), 205);
 }
 
 #[test]
@@ -387,10 +390,16 @@ fn every_path_is_unique_and_every_entry_is_well_formed() {
 
 #[test]
 fn names_and_defaults_agree_with_today_s_model_and_design() {
-    let schemes: Vec<&str> = design::Scheme::REVISION_ONE.iter().map(|s| s.name()).collect();
+    let schemes: Vec<&str> = design::Scheme::REVISION_ONE
+        .iter()
+        .map(|s| s.name())
+        .collect();
     assert_eq!(appearance::SCHEMES, schemes.as_slice());
     assert_eq!(design::Scheme::default(), design::Scheme::Mono);
-    assert_eq!(design::DesignContext::revision_one().scheme, design::Scheme::Mono);
+    assert_eq!(
+        design::DesignContext::revision_one().scheme,
+        design::Scheme::Mono
+    );
     let today = crate::model::Appearance::default();
     // The format-4 model is frozen migration input; framing now follows the registry.
     assert_eq!(
@@ -591,7 +600,7 @@ fn family_limits_hold() {
 }
 
 #[test]
-fn c1_c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
+fn c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
     for (path, value) in [
         ("window.focus_delay_ms", json!(500)),
         (
@@ -605,7 +614,7 @@ fn c1_c2_c4_record_when_a_key_takes_effect_and_refuse_nothing() {
         let described = describe_key(def);
         assert!(described["used_when"].is_string(), "{path}");
     }
-    for id in ["C1", "C2", "C4", "C7"] {
+    for id in ["C2", "C4", "C7"] {
         let c = constraint::CONSTRAINTS.iter().find(|c| c.id == id).unwrap();
         assert!(c.check.is_none(), "{id}");
     }
@@ -868,7 +877,7 @@ fn describe_lists_every_key_and_filters_by_prefix() {
         .iter()
         .map(|k| k["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths.len(), 28);
+    assert_eq!(paths.len(), 16);
     assert!(paths.iter().all(|p| p.starts_with("appearance.")));
     assert!(page.get("tunables").is_none());
     let hostname = describe_key(lookup("system.hostname").unwrap().def);
@@ -885,8 +894,14 @@ fn removed_appearance_keys_are_not_writable_and_aliases_normalise() {
         assert!(set(&[(key, json!("old"))]).is_err(), "{key}");
     }
     for name in theming::LEGACY_SCHEMES {
-        assert_eq!(check_value("appearance.scheme", &json!(name)).unwrap(), json!("mono"));
-        assert_eq!(check_value("apps.example.scheme", &json!(name)).unwrap(), json!("mono"));
+        assert_eq!(
+            check_value("appearance.scheme", &json!(name)).unwrap(),
+            json!("mono")
+        );
+        assert_eq!(
+            check_value("apps.example.scheme", &json!(name)).unwrap(),
+            json!("mono")
+        );
     }
 }
 

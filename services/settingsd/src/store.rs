@@ -152,7 +152,8 @@ impl Accepted {
             incarnation: uuid::Uuid::now_v7().to_string(),
             revision: Revision(1),
             design_revision: Revision(1),
-            values: canonical(values),
+            values: registry::apply(&Values::new(), &canonical(values), &[])
+                .map_err(|e| anyhow::anyhow!("invalid initial values: {e:?}"))?,
             embedded_source: settings::EMBEDDED_DEFAULT_SOURCE.into(),
             effective_digest: String::new(),
             receipts: Vec::new(),
