@@ -22,6 +22,10 @@
 //! from `chrome`, container background from `card`, the scheme's hue
 //! ([`accent_seed`]), text tint from `text`, control tint from `field`.
 
+//! The rules above describe historical compilation. The live desktop's six
+//! families now feed this same derivation through [`crate::desktop_tint`].
+//! Retiring the four user keys does not retire this colour plumbing.
+
 #[cfg(test)]
 mod tests;
 
