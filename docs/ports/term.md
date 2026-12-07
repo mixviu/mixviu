@@ -3148,3 +3148,20 @@ The independent whole-specimen91-file survey and subsequent focused repair revie
 All58 unique owned PIDs across final native.V0oidW/fBWuI9/9TZBmk/PQD80F stop. Failed earlier runs, cleanup receipts and raw evidence are preserved. The private acceptance index links current source/profile/hash, complete log review, action readbacks, original captures, visual provenance and closure. No native harness, build job or reviewer remains running. This closes the Term parity brief and startup slice within the charter; no installation, desk/VT restart or merge was performed.
 
 branch: lab/parity-term; tested head SHA:9ed90bebba8b1520317cf30246d251fc4ab9a700 (receipt HEAD documentation only); ACCEPTED isolated lab parity — frame/features/Bus/live Prefs and inspected regional visuals complete with recorded C1/mandated/raster differences; CBC job ids:term-action-geometry-release-9ed90beb-a1 (green507tests/11ignored, empty patch), term-repairs-release-7ad19a25-a1 (green507tests/11ignored, empty patch).
+
+### Pending-pane on-demand mint (2026-12-06, PR #510)
+
+Mark’s 2026-12-06 decision fixes case (b): under user presence, a pending
+pane whose look-ahead grant has less than the 12-second launch margin and
+whose key remains under the 60-second floor gets one on-demand mint with a
+fresh key for its own slot. The old child is withdrawn first. Reservations
+remain FIFO in the one-slot pool; each key retains its floor. An uncertain
+on-demand ACK cannot trigger another fresh-key mint for that pane.
+
+The three-second deadline still starts at create. Timeout launches the
+unbound shell with the existing visible no Bus session mark and deadline
+reason; late grants are withdrawn and their children closed, never consumed.
+A slot without user presence falls back immediately without minting.
+The sealed descriptor, one-time consumption, presence duration, grant lifetime
+and launch margin are unchanged. Startup without a look-ahead slot still
+allows physical input to establish presence inside its pending window.

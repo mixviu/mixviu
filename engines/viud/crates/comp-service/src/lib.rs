@@ -26,6 +26,7 @@
 //!   publisher task frames them as Bus messages with gap recovery.
 
 pub mod callers;
+pub mod capture_admission;
 pub mod channel;
 pub mod chrome;
 pub mod outbox;
