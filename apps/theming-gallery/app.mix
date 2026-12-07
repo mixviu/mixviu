@@ -4,11 +4,21 @@
 $core=require("core.mix")
 $frame=require("../../libraries/viu/mix/gold-frame.mix")
 $ctx=viu_context()
-$state={index:0,busy:false,status:"Choose a tile through theming-gallery.select, or capture all twelve.",sheet:nil,sheet_handle:nil,serial:0,values:{field:"Text field",list:0},datasets:{rows:[["Selected row"],["Hovered row"]]}}
+$state={index:0,busy:false,status:"Choose a tile through theming-gallery.select, or capture all thirty-six.",sheet:nil,sheet_handle:nil,serial:0,values:{field:"Text field",list:0},datasets:{rows:[["Selected row"],["Hovered row"]]}}
+fn annotate_palette($palette)
+  for $i=0 to len($palette.changes)-1
+    $row=$palette.changes[$i]
+    $before=if ends_with($row.before,"00") then "none" else substr($row.before,0,7) end
+    $after=if ends_with($row.after,"00") then "none" else substr($row.after,0,7) end
+    $palette.changes[$i].label=$row.role..": "..$before.." → "..$after
+  end
+  return $palette
+end
 fn publish_model()
   $tile=$core.tile($state.index)
-  $panel=viu_palette($tile.scheme,$tile.mode,"panel")
-  $model=merge($state,{label:$tile.label,panel:$panel,theme_values:{},theme_choice:{scheme:$tile.scheme,mode:$tile.mode,style:"own"},native_focus:{id:"field",serial:$state.serial}})
+  $panel=annotate_palette(viu_palette($tile.scheme,$tile.mode,"panel",$tile.strength,"normal"))
+  $high=annotate_palette(viu_palette($tile.scheme,$tile.mode,"panel",$tile.strength,"high"))
+  $model=merge($state,{label:$tile.label,strength:$tile.strength,panel:$panel,high:$high,theme_values:{},theme_choice:{scheme:$tile.scheme,mode:$tile.mode,style:"own"},native_focus:{id:"field",serial:$state.serial}})
   $model=$frame.apply($model,{icon:"palette",title:$tile.label,menus:[],toolbar:[],status:nil})
   send "viu-local" "scenes.model" body={generation:$ctx.generation,value:$model}
   if $rc!=0 then raise("MODEL",to_string($result)) end
@@ -31,7 +41,7 @@ on theming-gallery.contact_sheet
     $job=path_join(dirname(script_path()),"capture.mix")
     send "viu-local" "jobs.start" body={id:"contact-sheet",owner:$state.serial,path:$job,source:read_file($job),command:"job.run",args:{service:$ctx.citizen,path:$path,restore:$state.index},timeout:120}
     if $rc!=0 then raise("JOB",to_string($result)) end
-    $state.busy=true;$state.status="Capturing twelve native tiles…";publish_model()
+    $state.busy=true;$state.status="Capturing thirty-six native tiles…";publish_model()
     reply(0,json_encode({started:true,path:$path}))
   catch $message
     reply(10,json_encode({message:$message}))
@@ -53,7 +63,7 @@ on theming-gallery.state
   reply(0,json_encode(merge($state,{tiles:$core.tiles()})))
 end
 on theming-gallery.actions
-  reply(0,json_encode({actions:[{id:"contact_sheet",label:"Capture twelve colours",enabled:not $state.busy}]}))
+  reply(0,json_encode({actions:[{id:"contact_sheet",label:"Capture thirty-six colours",enabled:not $state.busy}]}))
 end
 on app.describe
   reply(0,json_encode({app:"theming-gallery",commands:["theming-gallery.select","theming-gallery.contact_sheet","theming-gallery.state"],tiles:$core.tiles()}))
