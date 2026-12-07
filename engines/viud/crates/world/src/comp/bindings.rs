@@ -159,6 +159,10 @@ impl Bindings {
         self.user_fired = self.user_fired.saturating_add(1);
         self.user_last = Some(fire.command);
         if fire.is_comp() {
+            if fire.command == "comp.agent.stop" {
+                self.stop_agent = true;
+                return;
+            }
             self.comp_fires.push(fire);
             return;
         }

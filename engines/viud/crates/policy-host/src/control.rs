@@ -2066,11 +2066,7 @@ pub fn apply_bindings(lp: &mut Loop) {
     use comp_model::request::WorkspaceIndex;
     use policy::bindings::BindingAction;
     for fire in lp.inner.comp.bindings.take_comp_fires() {
-        if fire.command == "comp.agent.stop" {
-            lp.inner.comp.bindings.stop_agent = true;
-        } else {
-            run_user_fire(lp, &fire);
-        }
+        run_user_fire(lp, &fire);
     }
     for action in lp.inner.comp.bindings.take_pending() {
         match action {
