@@ -505,17 +505,19 @@ impl Config {
 
     /// Load from an explicit `--config <path>` (`.conf.mix`).
     pub fn load(path: &str) -> Result<Self> {
-        let raw: serde_json::Value = ::config::load_conf_mix_path(std::path::Path::new(path))?;
-        let config = Self::from_config_value(raw)?;
+        let raw = ::config::parse_file(std::path::Path::new(path))?;
+        let config = Self::from_config_value(&raw)?;
         config
             .validate_tls()
             .map_err(|e| anyhow::anyhow!("invalid tls.identity in config {path}: {e}"))?;
         config.resolve_paths()
     }
 
-    fn from_config_value(raw: serde_json::Value) -> Result<Self> {
+    fn from_config_value(raw: &::config::Value) -> Result<Self> {
         let defaulted = raw.get("smtp_inbound").is_none();
-        let mut config: Self = serde_json::from_value(raw)?;
+        // Keep the native strict tree: a JSON bridge turns its numbers into
+        // floats, which serde_json refuses for integer config fields.
+        let mut config: Self = ::config::from_conf_value(raw)?;
         config.smtp_inbound_defaulted = defaulted;
         Ok(config)
     }
@@ -584,9 +586,9 @@ impl Config {
         };
         // Parse the strict-data `.conf.mix`. A found-but-broken config is
         // a hard error, never a silent fall-through to a different file.
-        let raw: serde_json::Value = ::config::from_conf_mix_str(&contents)
+        let raw = ::config::parse(&contents)
             .map_err(|e| anyhow::anyhow!("failed to parse config {}: {e}", path.display()))?;
-        let config = Self::from_config_value(raw)
+        let config = Self::from_config_value(&raw)
             .map_err(|e| anyhow::anyhow!("failed to parse config {}: {e}", path.display()))?;
         config.validate_tls().map_err(|e| {
             anyhow::anyhow!("invalid tls.identity in config {}: {e}", path.display())
@@ -922,6 +924,61 @@ hostname: "mail.example.test"
         assert!(cfg.tls.identity[0].default);
         assert!(cfg.tls.identity[0].no_sni_fallback);
         assert!(!cfg.tls.identity[1].default);
+    }
+
+    #[test]
+    fn load_preserves_integers_and_listener_provenance() {
+        assert_file_loader_preserves_integers_and_listener(|path| {
+            Config::load(path.to_str().expect("UTF-8 temp path"))
+        });
+    }
+
+    #[test]
+    fn try_load_optional_preserves_integers_and_listener_provenance() {
+        assert_file_loader_preserves_integers_and_listener(|path| {
+            Config::try_load_optional(path).map(|cfg| cfg.expect("existing file"))
+        });
+    }
+
+    fn assert_file_loader_preserves_integers_and_listener(
+        load: impl Fn(&std::path::Path) -> Result<Config>,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("maild.conf.mix");
+        for (listener, expected, defaulted) in [
+            ("", Some(vec!["127.0.0.1:2525"]), true),
+            (
+                "smtp_inbound: \"192.0.2.4:25\"\n",
+                Some(vec!["192.0.2.4:25"]),
+                false,
+            ),
+            (
+                "smtp_inbound: [\"192.0.2.4:25\", \"198.51.100.2:25\"]\n",
+                Some(vec!["192.0.2.4:25", "198.51.100.2:25"]),
+                false,
+            ),
+            // Explicit nil disables inbound SMTP; it is not omission.
+            ("smtp_inbound: nil\n", None, false),
+        ] {
+            let source = format!(
+                "{listener}\
+                 max_message_size: 52428800\n\
+                 delivery_retention_days: 45\n\
+                 imap_max_literal_bytes: 4294967297\n\
+                 rule_stats_flush_interval_secs: 30\n"
+            );
+            std::fs::write(&path, source).expect("write config");
+            let cfg = load(&path).expect("load numeric config");
+            assert_eq!(cfg.max_message_size, Some(52_428_800));
+            assert_eq!(cfg.delivery_retention_days, Some(45));
+            assert_eq!(cfg.imap_max_literal_bytes, Some(4_294_967_297));
+            assert_eq!(cfg.rule_stats_flush_interval_secs, Some(30));
+            let expected = expected.map(|addresses| {
+                addresses.into_iter().map(str::to_owned).collect::<Vec<_>>()
+            });
+            assert_eq!(cfg.smtp_inbound.as_ref().map(ListenSpec::to_vec), expected);
+            assert_eq!(cfg.smtp_inbound_defaulted, defaulted);
+        }
     }
 
     #[test]
