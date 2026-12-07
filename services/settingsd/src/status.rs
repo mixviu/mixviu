@@ -231,7 +231,7 @@ mod tests {
         accepted.seal().unwrap();
         std::fs::write(root.join(BACKUP), encode(&accepted).unwrap()).unwrap();
         let report = prove(root, &binding, "missing", 4);
-        assert_eq!(report["backup"]["can_open"], true);
+        assert_eq!(report["backup"]["can_open"], true, "{report}");
         write(&accepted);
         accepted.content_digest = "damaged".into();
         write(&accepted);

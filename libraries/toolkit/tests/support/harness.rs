@@ -36,3 +36,12 @@ impl egui::plugin::Plugin for MotionPreference {
         });
     }
 }
+
+/// UI contract snapshots pin their original Studio geometry and colours.
+/// They test the dialogs, not the user's current default selection.
+pub fn studio_fixture() -> crate::Theme {
+    crate::Theme::for_context(design::DesignContext {
+        scheme: design::Scheme::Studio,
+        ..Default::default()
+    })
+}

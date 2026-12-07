@@ -208,7 +208,7 @@ struct Selection {
 }
 
 impl Theme {
-    /// The embedded default design in the default selection: studio, dark,
+    /// The embedded default design in the default selection: mono, dark,
     /// normal contrast, the scheme's own style; automatic decorations with
     /// the captions at the right.
     pub fn embedded() -> Self {
@@ -735,7 +735,7 @@ mod startup_fallback_tests {
         std::fs::write(&path, &bad).unwrap();
         assert!(Theme::read(&path).is_err());
         let fallback = Theme::load_from(&path);
-        assert_eq!(fallback.scheme(), Scheme::Studio);
+        assert_eq!(fallback.scheme(), Scheme::Mono);
         assert_eq!(fallback.mode(), Mode::Dark);
         assert!(
             fallback
@@ -854,9 +854,9 @@ mod tests {
     }
 
     #[test]
-    fn embedded_theme_is_studio_dark() {
+    fn embedded_theme_is_mono_dark() {
         let theme = Theme::embedded();
-        assert_eq!(theme.scheme(), Scheme::Studio);
+        assert_eq!(theme.scheme(), Scheme::Mono);
         assert_eq!(theme.mode(), Mode::Dark);
         assert_eq!(theme.contrast(), Contrast::Normal);
         assert_eq!(theme.context().app, None);
@@ -1061,7 +1061,7 @@ mod tests {
         let partial = Theme::from_source("test", "mode: \"light\"\n").unwrap();
         assert_eq!(
             (partial.scheme(), partial.mode()),
-            (Scheme::Studio, Mode::Light),
+            (Scheme::Mono, Mode::Light),
             "an absent axis takes the default"
         );
     }
