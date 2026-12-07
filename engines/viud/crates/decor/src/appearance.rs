@@ -249,27 +249,12 @@ mod tests {
             look.theme.accent(),
             Theme::for_context(look.theme.context().clone()).accent()
         );
-        let design_accent = look.theme.accent().map(|a| a.to_hex());
-        for accent in ["#e04080", "#40b080", "auto"] {
-            if accent == "auto" {
-                snapshot.values.remove("appearance.accent");
-            } else {
-                snapshot
-                    .values
-                    .insert("appearance.accent".into(), accent.into());
-            }
-            snapshot.effective = settings::resolve::values::resolve(
-                &snapshot.values,
-                settings::EMBEDDED_DEFAULT_SOURCE,
-            )
-            .unwrap();
+        for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+            snapshot.values.remove("appearance.scheme");
+            if scheme != "mono" { snapshot.values.insert("appearance.scheme".into(), scheme.into()); }
+            snapshot.effective = settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
             let updated = build(&snapshot).unwrap();
-            let expected = if accent == "auto" {
-                design_accent.clone()
-            } else {
-                Some(design::Colour8::from_hex(accent).unwrap().srgb().to_hex())
-            };
-            assert_eq!(updated.theme.accent().map(|a| a.to_hex()), expected);
+            assert_eq!(updated.theme.accent(), snapshot.effective["desktop"].accent);
         }
         for style in ChromeStyle::ALL {
             let chrome = look.chrome(style);
