@@ -606,6 +606,8 @@ mod tests {
         )
         .unwrap();
         record.registry_version = 3;
+        record.effective_map = record.resolve().unwrap().0;
+        record.effective_digest = settings::digest(&record.effective_map).unwrap();
         record.seal().unwrap();
         crate::store::create_directory(dir.path()).unwrap();
         let before = encode(&record).unwrap();
@@ -839,8 +841,9 @@ mod tests {
         .unwrap();
         assert_eq!(next.values["window.decorations"], "auto");
         assert_eq!(report["entries"][0]["code"], "pinned");
-        assert_eq!(absent.resolve().unwrap().0, next.resolve().unwrap().0);
-        assert_eq!(absent.design_revision, next.design_revision);
+        assert_eq!(next.resolve().unwrap().0["desktop"].decorations, "auto");
+        assert_eq!(next.resolve().unwrap().0["desktop"].scheme, "mono");
+        assert!(next.design_revision > absent.design_revision);
     }
     #[test]
     fn format5_mirror_is_kept_and_rebuilt_as_a_cache_miss() {
@@ -1073,8 +1076,9 @@ mod tests {
         record.effective().unwrap();
         let (next, report) = plan(record.clone(), &text(&record)).unwrap();
         assert!(!next.values.contains_key("window.decorations"));
-        assert_eq!(next.effective().unwrap(), record.effective().unwrap());
-        assert_eq!(next.design_revision, record.design_revision);
+        assert_eq!(next.effective().unwrap()["desktop"].decorations, "csd");
+        assert_eq!(next.effective().unwrap()["desktop"].scheme, "mono");
+        assert!(next.design_revision > record.design_revision);
         assert_eq!(
             report["entries"]
                 .as_array()

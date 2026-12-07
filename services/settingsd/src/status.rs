@@ -201,8 +201,10 @@ mod tests {
         crate::test_design::revision_two(|| {
             prove(root, &binding, "needs_open", 2);
         });
+        accepted = crate::test_design::fixture();
         accepted.format = 5;
         accepted.registry_version = 2;
+        accepted.effective_digest = settings::digest(&accepted.resolve().unwrap().0).unwrap();
         accepted.seal().unwrap();
         write(&accepted);
         prove(root, &binding, "needs_open", 2);

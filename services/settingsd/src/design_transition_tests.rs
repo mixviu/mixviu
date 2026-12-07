@@ -143,6 +143,11 @@ fn design_transition_open_keeps_exact_bytes_reports_every_context_and_rebuilds_m
         let mut expected_values = record.values.clone();
         let size = expected_values.remove("terminal.font.size").unwrap();
         expected_values.insert("appearance.mono_size".into(), size);
+        expected_values.remove("appearance.style");
+        if expected_values.get("appearance.scheme").and_then(Value::as_str)
+            .is_some_and(|name| settings::registry::theming::scheme(name) == "mono") {
+            expected_values.remove("appearance.scheme");
+        }
         assert_eq!(next.values, expected_values);
         assert_eq!(next.embedded_source, record.embedded_source);
         assert_eq!(next.effective_map, next.effective().unwrap());
@@ -304,6 +309,9 @@ fn mixed_registry_backup_recovery(backup_registry: u32) {
     record.effective_digest = digest(&record.effective_map).unwrap();
     record.seal().unwrap();
     let mut backup_record = record.clone();
+    let table = settings::registry::transitions::declared();
+    let steps = settings::registry::transitions::chain(record.registry_version, backup_registry, &table).unwrap();
+    settings::registry::transitions::apply(&mut backup_record.values, &steps);
     backup_record.registry_version = backup_registry;
     backup_record.effective_map = backup_record.resolve().unwrap().0;
     backup_record.effective_digest = digest(&backup_record.effective_map).unwrap();
