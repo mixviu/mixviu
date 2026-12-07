@@ -82,12 +82,11 @@ fn it_follows_the_authored_look() {
     assert_eq!(after["palette"]["dark"]["contrast"], "normal");
 }
 
-/// The palette's accent in the resolved mode is the accent the toolkit
-/// draws: the one sealed in the desktop context's `Effective` (ruling 8),
-/// for the default and each authored colour, in both modes; and
-/// each mode carries `flat`.
+/// Live exports use the family's accent seed, as native painting does under
+/// ruling 11. The historical sealed interpretation remains authenticated;
+/// each current mode still carries all 31 flattened roles.
 #[test]
-fn the_accent_in_the_resolved_mode_is_the_sealed_accent() {
+fn the_live_accent_follows_the_family_and_keeps_the_sealed_interpretation() {
     let key = registry::keys()
         .iter()
         .find(|key| key.path == "appearance.scheme")
@@ -110,9 +109,13 @@ fn the_accent_in_the_resolved_mode_is_the_sealed_accent() {
                 accent
             );
             let answer = palette(&mut state, json!({"binding": binding()})).unwrap();
+            let document=design::parse_design_source(design::SourceIdentity::new("export-family-input"),design::EMBEDDED_DEFAULT_SOURCE).unwrap();
+            let context=design::DesignContext {scheme:design::Scheme::from_name(scheme).unwrap(),mode:design::Mode::from_name(mode).unwrap(),..Default::default()};
+            let design::DesignCompileResult::Success(authored)=design::compile_design_context(&document,context) else {panic!("authored family")};
+            let painted:design::SrgbColour=serde_json::from_value(answer["palette"][desktop.mode.as_str()]["accent"].clone()).unwrap();
             assert_eq!(
-                answer["palette"][desktop.mode.as_str()]["accent"],
-                serde_json::to_value(accent).unwrap(),
+                painted.to_srgba8(),
+                authored.candidate.dictionary().colours.primitives["palette.accent.default"].to_srgba8(),
                 "{values:?}"
             );
             for each in ["dark", "light"] {
