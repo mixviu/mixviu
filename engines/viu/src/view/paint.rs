@@ -100,7 +100,11 @@ pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32
         .find(|fill| contrast(background, *fill) >= 1.25)
         .unwrap_or_else(|| background.lerp_to_gamma(foreground, hover_strength));
     let (selection_accent, tint, _) = selection_tint(
-        background, foreground, hover, accent, theme.mode() == design::Mode::Light,
+        background,
+        foreground,
+        hover,
+        accent,
+        theme.mode() == design::Mode::Light,
     );
     let selected = background.lerp_to_gamma(selection_accent, tint);
     let selected_hover = background.lerp_to_gamma(selection_accent, (tint + 0.04).min(1.0));
@@ -1179,7 +1183,10 @@ mod panel_mode_tests {
         let hover = scene_colour(&theme, "panel.hover").unwrap();
         let (adjusted, tint, step) = selection_tint(bg, fg, hover, accent, true);
         assert_eq!(selected, bg.lerp_to_gamma(adjusted, tint));
-        assert!(tint > 0.20, "strong hover needs more than the old fixed tint");
+        assert!(
+            tint > 0.20,
+            "strong hover needs more than the old fixed tint"
+        );
         // Independently check every earlier offered tint and hue adjustment.
         for earlier in 200..(tint * 1000.0).round() as u32 {
             for adjustment in 0..=100 {
@@ -1187,9 +1194,11 @@ mod panel_mode_tests {
                     accent.lerp_to_gamma(fg, adjustment as f32 / 100.0),
                     earlier as f32 / 1000.0,
                 );
-                assert!(contrast(bg, fill) < 1.2
-                    || contrast(bg, fill) <= contrast(bg, hover)
-                    || contrast(hover, fill) < 1.1);
+                assert!(
+                    contrast(bg, fill) < 1.2
+                        || contrast(bg, fill) <= contrast(bg, hover)
+                        || contrast(hover, fill) < 1.1
+                );
             }
         }
         assert_eq!(selected.a(), 255);
@@ -1299,11 +1308,12 @@ mod panel_mode_tests {
                 let [r, g, b, _] = theme.accent().unwrap().to_srgba8();
                 let accent = Color32::from_rgb(r, g, b);
                 let foreground = scene_colour(&theme, "panel.foreground").unwrap();
-                let (adjusted, tint, adjustment) = selection_tint(
-                    bg, foreground, hover, accent, mode == design::Mode::Light,
-                );
+                let (adjusted, tint, adjustment) =
+                    selection_tint(bg, foreground, hover, accent, mode == design::Mode::Light);
                 assert_eq!(selected, bg.lerp_to_gamma(adjusted, tint));
-                println!("SELECTION_TINT {scheme:?} {mode:?} tint={tint} adjustment={adjustment}% fill={selected:?}");
+                println!(
+                    "SELECTION_TINT {scheme:?} {mode:?} tint={tint} adjustment={adjustment}% fill={selected:?}"
+                );
                 if scheme == design::Scheme::Adwaita {
                     println!(
                         "PANEL_COLOURS {mode:?} background={bg:?} selected={selected:?} selected_hover={selected_hover:?} hover={hover:?} ink={:?}",
