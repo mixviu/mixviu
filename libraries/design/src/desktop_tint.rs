@@ -114,20 +114,41 @@ fn floor(colour: SrgbColour, backgrounds: &[SrgbColour], minimum: f64) -> SrgbCo
         .expect("a neutral ramp reaches its contrast floor")
 }
 
-/// Shared selected-colour treatment for the Preferences and Settings grids.
-/// This is the existing panel raised/accent projection, measured after sRGB8
-/// interpolation, shared here so the two grids cannot drift.
 pub(crate) fn is_projected(dictionary: &ResolvedDictionary) -> bool {
     // This primitive is emitted only by the live compiler, never persisted.
-    dictionary.colours.primitives.contains_key("desktop.control.ink")
+    dictionary
+        .colours
+        .primitives
+        .contains_key("desktop.control.ink")
 }
 
-pub fn grid_treatment(dictionary: &ResolvedDictionary, context: &DesignContext) -> (LinearRgba, LinearRgba) {
-    let mode=context.mode;
+/// The selected colour uses S2's raised surface and independent selection
+/// border. Historical custom sources retain their existing panel projection.
+pub fn grid_treatment(
+    dictionary: &ResolvedDictionary,
+    context: &DesignContext,
+) -> (LinearRgba, LinearRgba) {
+    let mode = context.mode;
     if is_projected(dictionary) {
-        let accent=context.accent.resolve(mode).or_else(|| crate::resolved_accent_of(dictionary)).expect("desktop family accent").to_linear();
-        let roles=crate::roles::Roles::resolve_with_override(dictionary,mode,context.contrast,crate::scale::DEFAULT_STRENGTH,accent,Some(accent)).expect("validated desktop family selection roles");
-        return (roles.colour("raised").unwrap(),roles.selection.border.colour);
+        let accent = context
+            .accent
+            .resolve(mode)
+            .or_else(|| crate::resolved_accent_of(dictionary))
+            .expect("desktop family accent")
+            .to_linear();
+        let roles = crate::roles::Roles::resolve_with_override(
+            dictionary,
+            mode,
+            context.contrast,
+            crate::scale::DEFAULT_STRENGTH,
+            accent,
+            Some(accent),
+        )
+        .expect("validated desktop family selection roles");
+        return (
+            roles.colour("raised").unwrap(),
+            roles.selection.border.colour,
+        );
     }
     let (_, background, foreground) = crate::surface::shared(&dictionary.colours, mode);
     let gamma = |a: LinearRgba, b: LinearRgba, t: f32| {
@@ -333,11 +354,31 @@ mod tests {
                     let d = compiled.candidate.dictionary();
                     let (_, bg, fg) = crate::surface::shared(&d.colours, mode);
                     for strength in crate::scale::STRENGTHS {
-                        let accent=crate::resolved_accent_of(d).unwrap().to_linear();
-                        let roles=crate::roles::Roles::resolve(d,mode,contrast,strength,accent).expect("desktop S2 roles");
-                        assert_eq!(roles.colour("surface").unwrap().to_srgba8(),bg.to_srgba8(),"the measured tint is applied once: {scheme:?} {mode:?} {contrast:?} strength={strength}");
-                        assert!(crate::contrast_ratio(roles.selection.border.colour.rendered(),bg.rendered())>=3.0);
-                        assert!(crate::contrast_ratio(roles.selection.ink.colour.rendered(),roles.selection.fill.colour.rendered())>=if contrast==crate::Contrast::High {7.0} else {4.5});
+                        let accent = crate::resolved_accent_of(d).unwrap().to_linear();
+                        let roles =
+                            crate::roles::Roles::resolve(d, mode, contrast, strength, accent)
+                                .expect("desktop S2 roles");
+                        assert_eq!(
+                            roles.colour("surface").unwrap().to_srgba8(),
+                            bg.to_srgba8(),
+                            "the measured tint is applied once: {scheme:?} {mode:?} {contrast:?} strength={strength}"
+                        );
+                        assert!(
+                            crate::contrast_ratio(
+                                roles.selection.border.colour.rendered(),
+                                bg.rendered()
+                            ) >= 3.0
+                        );
+                        assert!(
+                            crate::contrast_ratio(
+                                roles.selection.ink.colour.rendered(),
+                                roles.selection.fill.colour.rendered()
+                            ) >= if contrast == crate::Contrast::High {
+                                7.0
+                            } else {
+                                4.5
+                            }
+                        );
                     }
                     let icon = d.chrome.as_ref().unwrap().get("icon").unwrap();
                     let ratio = |ink| crate::contrast_ratio(bg.rendered(), ink);
