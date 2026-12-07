@@ -45,6 +45,8 @@ pub(super) const KEYS: &[K] = &[
         LOOK,
     ),
     k("appearance.scheme", Enum(SCHEMES), D::Text("mixos"), LOOK).mixos(),
+    K::new("appearance.form", Enum(design::form::Form::NAMES), D::Text("mixviu"))
+        .on("", LOOK),
     k("appearance.style", Enum(STYLES), D::Null, LOOK).mixos(),
     k(
         "appearance.accent",
