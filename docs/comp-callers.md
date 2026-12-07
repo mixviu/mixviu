@@ -383,11 +383,12 @@ output, thumbnail and recording paths use the same rule.
 ### Agent pointer resting state
 
 Human-seat events pause agent input to their receiving surface for 500 ms.
-Shell layers, including their popups and subsurfaces, accept agent-seat input
-without an executable opt-in. App windows still require `agent_seat.*` sharing.
 The recipient is recorded after grab and popup routing; an unrelated keyboard
 or pointer focus does not pause. Refused agent calls report `human_input` with
 `yield_ms: 500`. Cleanup releases, pointer-off and Stop remain available.
+
+Shell layers, including their popups and subsurfaces, accept agent-seat input
+without an executable opt-in. App windows still require `agent_seat.*` sharing.
 
 Agent keys, motion and buttons select their seat explicitly in the engine's
 binding, corner, focus and grab handlers. Each seat owns its pressed state and
