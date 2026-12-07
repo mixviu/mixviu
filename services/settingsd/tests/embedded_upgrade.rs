@@ -96,20 +96,17 @@ fn installed_authored_source_keeps_its_source_settings_and_revisions() {
         after.design_revision,
         Revision(before.design_revision.0 + 1)
     );
-    // Resolve v2 gives the authored source's look exactly as format 4 did;
-    // only the provenance names the keys by their v2 names, and v2 seals
-    // the accent each context draws (format 4 kept it beside the map).
-    let without_provenance = |mut map: std::collections::BTreeMap<String, settings::Effective>| {
-        for effective in map.values_mut() {
-            effective.provenance.clear();
-            effective.accent = None;
-        }
-        map
-    };
+    // S6 maps the fixture's retired Pro colour to Mono. The source bytes
+    // remain authored, and current resolution uses the migrated selection.
+    assert_eq!(effective["desktop"].scheme, "pro");
+    assert_eq!(after.effective().unwrap()["desktop"].scheme, "mono");
     assert_eq!(
-        without_provenance(after.effective().unwrap()),
-        without_provenance(effective)
+        after.effective().unwrap(),
+        settings::resolve::values::resolve(&migrated(&before), &before.embedded_source).unwrap()
     );
+    // Rollback still has the original source and its original interpretation.
+    let kept = read(dir.path(), settingsd::migration::KEPT);
+    assert_eq!(kept.effective().unwrap(), effective);
     drop(store);
     let bytes = std::fs::read(dir.path().join(FILES[0])).unwrap();
     let (_store, _) = Store::open(dir.path(), &binding()).unwrap();
