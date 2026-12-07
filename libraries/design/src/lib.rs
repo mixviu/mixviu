@@ -58,6 +58,8 @@ mod projection;
 mod recipe;
 mod recipe_compiler;
 pub mod seeds;
+pub mod scale;
+pub mod roles;
 mod source;
 mod state;
 pub mod surface;
