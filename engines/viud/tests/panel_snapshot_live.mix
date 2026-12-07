@@ -53,6 +53,8 @@ if $config.case == "output-context" then
   write_file($root .. "/two-outputs", "fixture")
 end
 if contains(["agent-seat","output-context"], $config.case) then $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "" end
+-- Keep the human pointer present: the shell must bind both seats' devices.
+if $config.case == "agent-seat" then $vars.MIX_TEST_RECORD_FIXTURE = $root end
 chmod($root, 0o700)
 if contains(["side-percent","mode","mode-echo"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
