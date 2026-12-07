@@ -356,9 +356,15 @@ mod tests {
                     let (_, bg, fg) = crate::surface::shared(&d.colours, mode);
                     for strength in crate::scale::STRENGTHS {
                         let accent = live.accent.resolve(mode).unwrap().to_linear();
-                        let roles =
-                            crate::roles::Roles::resolve_with_override(d, mode, contrast, strength, accent, Some(accent))
-                                .expect("desktop S2 roles");
+                        let roles = crate::roles::Roles::resolve_with_override(
+                            d,
+                            mode,
+                            contrast,
+                            strength,
+                            accent,
+                            Some(accent),
+                        )
+                        .expect("desktop S2 roles");
                         assert_eq!(
                             roles.colour("surface").unwrap().to_srgba8(),
                             bg.to_srgba8(),
@@ -380,18 +386,46 @@ mod tests {
                                 4.5
                             }
                         );
-                        let high=contrast==crate::Contrast::High;
-                        let c=|n|roles.colour(n).unwrap();
-                        let ratio=|a,b|crate::roles::ratio(c(a),c(b));
-                        for (role,minimum) in [("ink",7.0),("ink.muted",if high {7.0} else {4.5}),("ink.faint",if high {4.5} else {3.0}),("border",if high {3.0} else {1.3}),("focus",3.0),("accent",3.0),("accent.hover",3.0)] {
-                            assert!(ratio(role,"surface")>=minimum,"{scheme:?} {mode:?} {contrast:?} {role}");
+                        let high = contrast == crate::Contrast::High;
+                        let c = |n| roles.colour(n).unwrap();
+                        let ratio = |a, b| crate::roles::ratio(c(a), c(b));
+                        for (role, minimum) in [
+                            ("ink", 7.0),
+                            ("ink.muted", if high { 7.0 } else { 4.5 }),
+                            ("ink.faint", if high { 4.5 } else { 3.0 }),
+                            ("border", if high { 3.0 } else { 1.3 }),
+                            ("focus", 3.0),
+                            ("accent", 3.0),
+                            ("accent.hover", 3.0),
+                        ] {
+                            assert!(
+                                ratio(role, "surface") >= minimum,
+                                "{scheme:?} {mode:?} {contrast:?} {role}"
+                            );
                         }
-                        for role in ["accent.ink","link"] {for surface in ["surface","hover","accent.soft"] {
-                            assert!(ratio(role,surface)>=if high {7.0} else {4.5},"{scheme:?} {mode:?} {contrast:?} {role}/{surface}");
-                        }}
-                        for role in ["danger","warning","success"] {for surface in ["surface","raised","hover","accent.soft","selected","selected.hover"] {
-                            assert!(ratio(role,surface)>=if high {7.0} else {4.5},"{scheme:?} {mode:?} {contrast:?} {role}/{surface}");
-                        }}
+                        for role in ["accent.ink", "link"] {
+                            for surface in ["surface", "hover", "accent.soft"] {
+                                assert!(
+                                    ratio(role, surface) >= if high { 7.0 } else { 4.5 },
+                                    "{scheme:?} {mode:?} {contrast:?} {role}/{surface}"
+                                );
+                            }
+                        }
+                        for role in ["danger", "warning", "success"] {
+                            for surface in [
+                                "surface",
+                                "raised",
+                                "hover",
+                                "accent.soft",
+                                "selected",
+                                "selected.hover",
+                            ] {
+                                assert!(
+                                    ratio(role, surface) >= if high { 7.0 } else { 4.5 },
+                                    "{scheme:?} {mode:?} {contrast:?} {role}/{surface}"
+                                );
+                            }
+                        }
                     }
                     let icon = d.chrome.as_ref().unwrap().get("icon").unwrap();
                     let ratio = |ink| crate::contrast_ratio(bg.rendered(), ink);
