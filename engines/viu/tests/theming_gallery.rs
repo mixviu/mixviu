@@ -48,9 +48,9 @@ fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() 
             "THEMING_TILE={}",
             json!({"label":model["label"],"panel":model["panel"],"selection":hex(visuals.selection.bg_fill),"focus":hex(visuals.selection.stroke.color),"link":hex(visuals.hyperlink_color),"primary":hex(chrome.palette.primary_bg),"danger":hex(visuals.error_fg_color),"hover":hex(visuals.widgets.hovered.weak_bg_fill)})
         );
-        let mut actual=model["panel"].clone();
+        let mut actual = model["panel"].clone();
         for row in actual["changes"].as_array_mut().unwrap() {
-            let label=row.as_object_mut().unwrap().remove("label").unwrap();
+            let label = row.as_object_mut().unwrap().remove("label").unwrap();
             assert!(label.as_str().unwrap().contains(" → "));
         }
         assert_eq!(
@@ -100,11 +100,14 @@ fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() 
                 "missing {id} in tile {index}"
             );
         }
-        for prefix in ["normal-profile","high-profile"] {
-            for ramp in ["neutral","accent-ramp"] {
+        for prefix in ["normal-profile", "high-profile"] {
+            for ramp in ["neutral", "accent-ramp"] {
                 for step in 0..11 {
-                    let rect=view.geometry[&format!("{prefix}-{ramp}{step}")];
-                    assert!((rect.width()-20.0).abs()<0.1 && rect.height()>=14.0,"{prefix} {ramp} {step}: {rect:?}");
+                    let rect = view.geometry[&format!("{prefix}-{ramp}{step}")];
+                    assert!(
+                        (rect.width() - 20.0).abs() < 0.1 && rect.height() >= 14.0,
+                        "{prefix} {ramp} {step}: {rect:?}"
+                    );
                 }
             }
         }
