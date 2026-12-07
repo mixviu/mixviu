@@ -106,6 +106,8 @@ fn installed_authored_source_keeps_its_source_settings_and_revisions() {
     );
     // Rollback still has the original source and its original interpretation.
     let kept = read(dir.path(), settingsd::migration::KEPT);
+    kept.check(&binding()).unwrap();
+    let (kept, _) = kept.upgrade().unwrap();
     assert_eq!(kept.effective().unwrap(), effective);
     drop(store);
     let bytes = std::fs::read(dir.path().join(FILES[0])).unwrap();
