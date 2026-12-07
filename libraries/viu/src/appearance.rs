@@ -294,6 +294,9 @@ pub fn install_theme(ctx: &egui::Context, theme: &toolkit::Theme) -> Result<(), 
         }
     }
     accent_button_colours(&mut colours, theme);
+    for role in ["panel.background", "panel.foreground"] {
+        colours.insert(role.into(), scene_colour(theme, role).unwrap());
+    }
     colours.insert("editor.background".into(), editor_palette.background);
     colours.insert(
         "editor.light-background".into(),
@@ -367,6 +370,9 @@ pub fn local_choice(ctx: &egui::Context, value: &Value) -> Result<(), String> {
         .filter_map(|role| chrome.palette.get(role).map(|c| (role.clone(), c)))
         .collect::<std::collections::BTreeMap<_, _>>();
     accent_button_colours(&mut colours, &theme);
+    for role in ["panel.background", "panel.foreground"] {
+        colours.insert(role.into(), scene_colour(&theme, role).unwrap());
+    }
     colours.insert("editor.background".into(), palette.background);
     colours.insert(
         "editor.light-background".into(),
