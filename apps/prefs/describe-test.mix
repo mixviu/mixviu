@@ -97,8 +97,10 @@ end
 $mode_rows=[]
 for $sec in $n.row_sections($n.page("appearance")) $mode_rows=concat($mode_rows,filter($sec.rows,fn($r)=$r.key=="appearance.mode")) end
 if len($mode_rows)!=1 or $mode_rows[0].control.control!="mode" then raise("PREVIEWS","Automatic mode must have exactly one control") end
-$accent=$n.choice_definition($state,"appearance.accent")
-if $accent.kind!="colour_or" or not deep_eq(map($pages.accent_choices($state,"appearance.accent"),fn($c)=$c.value),$accent.words) then raise("ACCENT","Accent membership must come from colour_or.words") end
+$scheme=$n.choice_definition($state,"appearance.scheme")
+if not deep_eq($scheme.variants,["ocean","crimson","stone","forest","sunset","mono"]) then raise("COLOUR","Six colour families must come from the registry") end
+$form=$n.choice_definition($state,"appearance.form")
+if not deep_eq($form.variants,["mixviu"]) or $form.tier!="internal" then raise("FORM","The single form has no UI choice") end
 $bottom="shell.panels.bottom.edge"
 $state.catalog_all=$catalog
 $bottom_checked=false
@@ -128,7 +130,6 @@ for $axis in keys($look.paths)
   if $axis=="density" and type($expected)=="string" then $expected=if $expected=="compact" then 0.85 elif $expected=="spacious" then 1.2 else 1 end end
   if not deep_eq($current[$axis],$expected) then raise("DEFAULT",$axis.." differs from describe") end
   $expected=$meta.variants ?? $meta.known_values ?? []
-  if $axis=="style" then $expected=concat(["own"],$expected) end
   if not deep_eq($look.options($catalog,$axis),$expected) then raise("OPTIONS",$axis.." differs from describe") end
 end
 if not contains($look.options($catalog,"mode"),"auto") then raise("MODE","Automatic mode missing") end
@@ -141,10 +142,10 @@ end
 $choices=$pages.described_choices({catalog:$catalog},"appearance.mode")
 if not any($choices,fn($c)=$c.value=="future-mode" and $c.label=="future-mode") then raise("LABEL","Unknown value must retain its raw name") end
 if not any($pages.mode_choices({catalog:$catalog},"appearance.mode"),fn($c)=$c.value=="future-mode" and $c.colour=="#888888") then raise("PREVIEWS","Future modes need a defined neutral swatch") end
-$future_accent={path:"appearance.accent",kind:"colour_or",words:["untranslated-accent"],label:"settings-appearance-accent"}
-if $pages.accent_choices({catalog:[$future_accent]},"appearance.accent")[0].label!="untranslated-accent" then raise("ACCENT","Future accent words need raw labels") end
+$future_accent={path:"example.colour",kind:"colour_or",words:["untranslated-accent"],label:"settings-appearance-accent"}
+if $pages.accent_choices({catalog:[$future_accent]},"example.colour")[0].label!="untranslated-accent" then raise("ACCENT","Future accent words need raw labels") end
 $l=$look.initial();$l.catalog=$catalog
 $l=$look.observe($l,{values:{},incarnation:"inc",revision:"1"})
-$l=$look.edit($l,{mode:"future-mode",style:"own"})
-if $l.edited.mode!="future-mode" or $l.edited.style!=nil then raise("CHOOSE","Registry value or scheme style lost") end
+$l=$look.edit($l,{mode:"future-mode",form:"mixviu"})
+if $l.edited.mode!="future-mode" or $look.shown($l).form!="mixviu" then raise("CHOOSE","Registry value or scheme style lost") end
 print("prefs describe: defaults, options, auto, unknown label and choice pass")
