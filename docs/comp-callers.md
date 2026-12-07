@@ -401,6 +401,15 @@ while text still needs an eligible keyboard target. Targeted calls honour
 that seat through the shell's mode report and the compositor's delayed panel
 focus. Neither a corner click nor a binding substitutes the human seat handle.
 
+Relative pointer motion uses the device extent policy and configured monitor
+teleport layout. Each seat retains its own zone, including repeated placements
+of one monitor. No neighbour means clamp; the agent stays on its last logical
+pixel so its labelled cursor remains visible. Extent previews precede sharing
+and 500 ms yield checks; refused moves update neither seat's zone. Crossing or
+clamping is an ordering barrier for relative-motion coalescing. Camera edge-pan
+is disabled for both seats while the engine's camera is fixed at identity;
+the saved edge-pan preference does not enable camera movement.
+
 The agent pointer starts off, without an arrow or surface hover.
 `comp.input.pointer.off {}` releases its buttons, drops its pointer grab,
 sends a surface leave and redraws without the arrow. Repeating it succeeds.

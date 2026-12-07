@@ -14,6 +14,9 @@
 //!   position is what injection last put there. Refusals are policy
 //!   `agent`'s, fed the facts read here.
 //!   App windows opt in through settingsd's `agent_seat.*`; shell layers are public.
+//!   Extents use the device policy and teleport geometry before hit admission,
+//!   retaining the agent's own zone. Camera edge-pan is disabled for both seats
+//!   while the engine's camera is pinned to identity; edges cross or clamp.
 //!   Executable policy changes apply the next
 //!   time the app starts. A window without the advertised seat refuses
 //!   `seat_unavailable`, never falls back to seat0. Read `windows.*.agent_seat`.
@@ -244,6 +247,7 @@ pub fn pointer_off(lp: &mut Loop) {
     let injection = &mut lp.inner.comp.injection;
     injection.agent.take_kind(false);
     injection.agent_pointer_input_at = None;
+    injection.agent_placement = None;
     // A drawn agent arrow goes with it.
     if injection.agent_pointer.take().is_some() {
         lp.state
@@ -961,13 +965,14 @@ fn move_agent_pointer(
     target: &PointerMoveTarget,
     time: u32,
 ) -> Result<(), ControlReply> {
-    let (hit, position) = resolve_agent_motion(lp, target)?;
+    let (hit, position, placement) = resolve_agent_motion(lp, target)?;
     match target {
         PointerMoveTarget::Relative { dx, dy } => {
             agent_motion_delta(lp, hit, position, time, Some((*dx, *dy)))
         }
         _ => agent_motion(lp, hit, position, time),
     }
+    lp.inner.comp.injection.agent_placement = if lp.inner.comp.injection.agent_pointer == Some(position) { placement } else { None };
     injected(lp, SeatKind::Agent);
     Ok(())
 }
@@ -1031,6 +1036,10 @@ fn resolve_agent_motion(
             (None, (f64::from(row.x) + x, f64::from(row.y) + y))
         }
     };
+    let (extent_position, placement) = seat::pointer::input::extent::agent_position(
+        lp, Point::from(position), matches!(target, PointerMoveTarget::Relative { .. }),
+    );
+    let position = (extent_position.x, extent_position.y);
     let click_grab = pointer
         .with_grab(|_, grab| grab.is::<ClickGrab<Dispatch>>())
         .unwrap_or(false);
@@ -1065,7 +1074,7 @@ fn resolve_agent_motion(
     if let Some((surface, _)) = &hit {
         policy::agent::validate_agent_surface(agent_target(lp, surface), false, false)?;
     }
-    Ok((hit, position))
+    Ok((hit, position, placement))
 }
 
 /// Two adjacent agent moves with the same
@@ -1124,8 +1133,12 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
         ) if output == next_output => next.clone(),
         _ => return None,
     };
-    let (before, _) = resolve_agent_motion(lp, &previous).ok()?;
-    let (after, _) = resolve_agent_motion(lp, &combined).ok()?;
+    let (before, before_position, _) = resolve_agent_motion(lp, &previous).ok()?;
+    let (after, after_position, _) = resolve_agent_motion(lp, &combined).ok()?;
+    if let (PointerMoveTarget::Relative { dx, dy }, PointerMoveTarget::Relative { dx: cx, dy: cy }) = (&previous, &combined) {
+        let (x, y) = lp.inner.comp.injection.agent_pointer?;
+        if before_position != (x + dx, y + dy) || after_position != (x + cx, y + cy) { return None; }
+    }
     if before.as_ref()?.0 != after.as_ref()?.0 {
         return None;
     }
@@ -1144,7 +1157,7 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
 /// The agent seat's hit: the surface under the point and its surface-local position.
 type AgentHit = (WlSurface, Point<f64, Logical>);
 /// Where an agent move lands (host Space) and what it hits there.
-type AgentMotion = (Option<AgentHit>, (f64, f64));
+type AgentMotion = (Option<AgentHit>, (f64, f64), Option<u64>);
 
 fn agent_hit(
     lp: &Loop,
@@ -1232,7 +1245,7 @@ fn agent_motion_delta(
     time: u32,
     relative: Option<(f64, f64)>,
 ) {
-    lp.inner.comp.injection.agent_pointer = Some(position);
+    if relative.is_none() { lp.inner.comp.injection.agent_placement = None; }
     lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     lp.state
         .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);

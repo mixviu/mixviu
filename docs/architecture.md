@@ -29,6 +29,12 @@ the same configuration. Corner events include `seat: "human"|"agent"`.
 Binding actions retain the invoking seat; pinning from a corner focuses the
 panel on that seat. Agent input never substitutes the human seat handle.
 
+Both seats resolve output edges through the same extent policy and teleport
+geometry. Monitor-zone ownership is per seat, so an agent crossing cannot
+change the human pointer's output or next crossing. Camera edge-panning is
+currently disabled for both seats because the engine pins its camera to
+identity; the active edge behaviour is monitor crossing or clamping.
+
 Prefs → Applications → Agent seat offers the global switch and per-executable
 Allowed, Denied or Follow the default choices. Add a basename in the text field;
 remove clears both list overrides. Refused drafts stay available for retry or

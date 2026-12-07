@@ -27,6 +27,61 @@ use world::comp::injection::BackendInput;
 const SERVICE: &str = "comp-headless";
 
 #[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn agent_extents_cross_own_zones_and_clamp_without_moving_human() {
+    let bus = Bus::start("agent-extents");
+    let mut process = process::spawn_agent_extents("agent-extents", &bus.url);
+    for command in [b'A', b'T'] {
+        let control = process.control.as_ref().unwrap();
+        control.send(&[command]).unwrap();
+        let mut ack = [0]; control.recv(&mut ack).unwrap(); assert_eq!(ack, [command]);
+    }
+    let mut probe = Probe::start(&mut process, "headless-agent-extents");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-agent-extents");
+    bus.call(SERVICE, "comp.input.pointer.move", json!({"seat":"human","window":target(&row),"x":40,"y":50}));
+    bus.call(SERVICE, "comp.input.pointer.button", json!({"seat":"human","button":"left","action":"press"}));
+    bus.call(SERVICE, "comp.input.key", json!({"seat":"human","window":target(&row),"key":"a","action":"press"}));
+    probe.wait_for("PROBE seat \"seat0\" key 30 1");
+    thread::sleep(Duration::from_millis(510));
+    let human = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}))["human"].clone();
+    // Right: first zone of output0 -> output1 -> second zone of output0.
+    // Left from that duplicate must return to output1, not clamp at zone1.
+    for (from, x, dx, to, expected_x) in [
+        ("headless-0",1279,20,"headless-1",1),
+        ("headless-1",1279,20,"headless-0",1),
+        ("headless-0",0,-20,"headless-1",1279),
+    ] {
+        bus.call(SERVICE,"comp.input.pointer.move",json!({"seat":"agent","output":from,"x":x,"y":360}));
+        bus.call(SERVICE,"comp.input.pointer.move",json!({"seat":"agent","dx":dx,"dy":0}));
+        let seats = bus.call(SERVICE,"comp.props.get",json!({"path":"input.seats"}));
+        assert_eq!(seats["agent"]["pointer"]["output"],to);
+        assert_eq!(seats["agent"]["pointer"]["x"],expected_x);
+        assert_eq!(seats["human"],human);
+    }
+    // No neighbour above either zone: both absolute and relative agent input
+    // stay on the output, without an invisible off-output cursor or camera pan.
+    bus.call(SERVICE,"comp.input.pointer.move",json!({"seat":"agent","output":"headless-1","x":500,"y":0}));
+    bus.call(SERVICE,"comp.input.pointer.move",json!({"seat":"agent","dx":0,"dy":-100}));
+    let seats = bus.call(SERVICE,"comp.props.get",json!({"path":"input.seats"}));
+    assert_eq!(seats["agent"]["pointer"]["y"],0);
+    assert_eq!(seats["human"],human);
+    let agent = seats["agent"].clone();
+    // The human's first crossing still starts at its own first zone. Agent
+    // crossings must never have written the human CURSOR_PLACEMENT token.
+    bus.call(SERVICE,"comp.input.pointer.move",json!({"seat":"human","dx":2000,"dy":0}));
+    let seats = bus.call(SERVICE,"comp.props.get",json!({"path":"input.seats"}));
+    assert_eq!(seats["human"]["pointer"]["output"],"headless-1");
+    assert_eq!(seats["agent"],agent);
+    // The held human key/button survive all agent extent events.
+    assert!(!probe.text().contains("PROBE seat \"seat0\" key 30 0"));
+    assert!(!probe.text().contains("PROBE seat \"seat0\" button 272 0"));
+    bus.call(SERVICE,"comp.input.pointer.off",json!({"seat":"agent"}));
+    let seats = bus.call(SERVICE,"comp.props.get",json!({"path":"input.seats"}));
+    assert!(seats["agent"]["pointer"].is_null());
+}
+
+#[test]
 #[ignore = "needs a GPU render node and built viud and mixd"]
 fn agent_drag_transfers_between_clients_and_stop_cancels_without_touching_human() {
     use std::io::{ErrorKind, Read};

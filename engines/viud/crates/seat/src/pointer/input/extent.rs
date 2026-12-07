@@ -111,15 +111,20 @@ pub enum Extent {
 /// (`position_updating`) even though it arms no [`CanvasGrab`], so pushing out of
 /// the screen mid-pan keeps panning instead of teleporting away from the drag.
 pub fn resolve(state: &Loop) -> Extent {
+    resolve_on(state, surfaces::SeatKind::Human)
+}
+
+pub fn resolve_on(state: &Loop, seat: surfaces::SeatKind) -> Extent {
     if !pans(state) {
         return Extent::Teleport;
     }
     let canvas = state.inner.canvas();
-    if canvas.select_box() {
+    if seat == surfaces::SeatKind::Human && canvas.select_box() {
         return Extent::Clamp;
     }
-    let grabbed = canvas.active_grab() || canvas.position_updating;
-    if !grabbed && super_held(state) {
+    let grabbed = seat == surfaces::SeatKind::Human
+        && (canvas.active_grab() || canvas.position_updating);
+    if !grabbed && super_held(state, seat) {
         return Extent::Teleport;
     }
     Extent::Pan
@@ -557,12 +562,83 @@ fn overflow(v: f64, max: f64) -> f64 {
 /// the canvas tool flags can't stand in for it: `finger_pan` is Super-held-ALONE
 /// and is cleared by any other key in the combo, whereas crossing monitors must
 /// work regardless of what else is down.
-fn super_held(state: &Loop) -> bool {
-    state
-        .state
-        .seat
-        .seat
-        .get_keyboard()
+fn super_held(state: &Loop, seat: surfaces::SeatKind) -> bool {
+    world::comp::injection::seat(state, seat)
+        .and_then(|seat| seat.get_keyboard())
         .map(|k| k.modifier_state().logo)
         .unwrap_or(false)
+}
+
+/// Shared crossing geometry for device and synthetic seats. No seat is moved.
+pub fn crossed_edge(mx: f64, my: f64, pw: f64, ph: f64) -> Option<(drivers::output::base::Edge, f32)> {
+    use drivers::output::base::Edge;
+    if mx < 0.0 { Some((Edge::Left, (my / ph) as f32)) }
+    else if mx > pw { Some((Edge::Right, (my / ph) as f32)) }
+    else if my < 0.0 { Some((Edge::Top, (mx / pw) as f32)) }
+    else if my > ph { Some((Edge::Bottom, (mx / pw) as f32)) }
+    else { None }
+}
+
+pub fn entry_point(edge: drivers::output::base::Edge, fraction: f32, pw: f64, ph: f64) -> Point<f64, Physical> {
+    use drivers::output::base::Edge;
+    let f = f64::from(fraction);
+    match edge {
+        Edge::Left => (1.0, f * ph).into(),
+        Edge::Right => (pw - 1.0, f * ph).into(),
+        Edge::Top => (f * pw, 1.0).into(),
+        Edge::Bottom => (f * pw, ph - 1.0).into(),
+    }
+}
+
+/// Agent extent preview, before hit-testing/sharing/yield admission. Placement
+/// ownership is committed only after delivery; a refused preview changes nothing.
+/// The camera is fixed for BOTH seats (`pans`), so the active policy is crossing
+/// or clamping. No dormant camera-pan timer is armed on either path.
+pub fn agent_position(
+    state: &Loop,
+    requested: Point<f64, smithay::utils::Logical>,
+    relative: bool,
+) -> (Point<f64, smithay::utils::Logical>, Option<u64>) {
+    use drivers::output::base::TELEPORT_LAYOUT;
+    let space = &state.inner.host_space().state;
+    let origin = if relative {
+        state.inner.comp.injection.agent_pointer.map(Point::from).unwrap_or(requested)
+    } else { requested };
+    let Some((output, geometry)) = space.outputs().find_map(|output| {
+        let geometry = space.output_geometry(output)?;
+        geometry.to_f64().contains(origin).then_some((output, geometry))
+    }).or_else(|| space.outputs().find_map(|output| space.output_geometry(output).map(|g| (output, g)))) else {
+        return (requested, None);
+    };
+    let key = world::state::output_key(output);
+    let layout = state.inner.kernel.get(&TELEPORT_LAYOUT);
+    let placement = state.inner.comp.injection.agent_placement
+        .filter(|id| layout.get(*id).is_some_and(|p| p.key == key))
+        .or_else(|| layout.first_of(&key).map(|p| p.id));
+    let scale = output.current_scale().fractional_scale();
+    let (pw, ph) = (f64::from(geometry.size.w) * scale, f64::from(geometry.size.h) * scale);
+    let local = ((requested.x - f64::from(geometry.loc.x)) * scale,
+        (requested.y - f64::from(geometry.loc.y)) * scale);
+    let policy = resolve_on(state, surfaces::SeatKind::Agent);
+    if relative && policy == Extent::Teleport && !state.inner.teleport_suppressed()
+        && let Some((edge, fraction)) = crossed_edge(local.0, local.1, pw, ph)
+        && let Some(neighbor) = placement.and_then(|id| layout.neighbor(id, edge, fraction))
+        && let Some((next, geometry)) = space.outputs().find_map(|output| {
+            (world::state::output_key(output) == neighbor.key)
+                .then(|| space.output_geometry(output).map(|g| (output, g))).flatten()
+        })
+    {
+        let scale = next.current_scale().fractional_scale();
+        let entry = entry_point(neighbor.entry_edge, neighbor.entry_frac,
+            f64::from(geometry.size.w) * scale, f64::from(geometry.size.h) * scale);
+        return (((f64::from(geometry.loc.x) + entry.x / scale,
+            f64::from(geometry.loc.y) + entry.y / scale).into()), Some(neighbor.id));
+    }
+    // Same no-neighbour policy as the device path. Absolute API coordinates
+    // occupy a half-open output; keep the labelled cursor on its last pixel.
+    let policy = if policy == Extent::Teleport { fallback(state) } else { policy };
+    debug_assert_eq!(policy, Extent::Clamp, "camera edge-pan is disabled for both seats");
+    let x = (requested.x - f64::from(geometry.loc.x)).clamp(0.0, f64::from(geometry.size.w - 1).max(0.0));
+    let y = (requested.y - f64::from(geometry.loc.y)).clamp(0.0, f64::from(geometry.size.h - 1).max(0.0));
+    ((f64::from(geometry.loc.x) + x, f64::from(geometry.loc.y) + y).into(), placement)
 }

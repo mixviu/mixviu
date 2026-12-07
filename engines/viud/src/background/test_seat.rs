@@ -113,6 +113,21 @@ pub fn install(
                 return Ok(PostAction::Continue);
             }
             match command[0] {
+                b'T' => {
+                    // Existing inherited-fd fixture: real output layout, including
+                    // a duplicate zone to exercise each seat's placement ownership.
+                    use drivers::output::base::{Placement, TeleportLayout, TELEPORT_LAYOUT_MUT, CURSOR_PLACEMENT_MUT};
+                    let mut keys: Vec<_> = state.inner.host_space().state.outputs()
+                        .map(world::state::output_key).collect();
+                    keys.sort();
+                    assert_eq!(keys.len(), 2);
+                    *state.inner.kernel.get_mut(&TELEPORT_LAYOUT_MUT) = TeleportLayout::new(
+                        [keys[0].clone(), keys[1].clone(), keys[0].clone()].into_iter()
+                            .enumerate().map(|(i, key)| Placement { id: i as u64 + 1, key,
+                                x: i as f32, y: 0.0, w: 1.0, h: 1.0 }).collect(), false);
+                    *state.inner.kernel.get_mut(&CURSOR_PLACEMENT_MUT) = None;
+                    state.inner.comp.injection.agent_placement = None;
+                }
                 b'H' => {
                     let _ = socket.send(&[seat.borrow().handovers]);
                     return Ok(PostAction::Continue);
