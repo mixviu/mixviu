@@ -566,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn bad_context_refuses_and_studio_projects_the_authored_chrome() {
+    fn bad_context_refuses_and_default_projects_the_live_family() {
         for value in [
             json!(null),
             json!([]),
@@ -589,7 +589,7 @@ mod tests {
         )
         .unwrap();
         let DesignCompileResult::Success(compiled) =
-            design::compile_design(&document, DesignContext::default())
+            design::compile_desktop_context(&document, DesignContext::default())
         else {
             panic!("default design");
         };
