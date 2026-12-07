@@ -36,6 +36,7 @@ pub const EMBEDDED_DEFAULT_SOURCE: &str = include_str!("defaults/revision-1.them
 pub const EMBEDDED_DEFAULT_REVISION: DesignRevision = DesignRevision::FIRST;
 
 mod accent;
+pub mod form;
 mod axis;
 mod colour;
 mod colour_model;

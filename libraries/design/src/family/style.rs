@@ -782,6 +782,11 @@ fn complete_family(
     table: &crate::compat::Table,
 ) -> (StyleFamilySource, BTreeMap<String, String>) {
     let mut family = family.clone();
+    for form in crate::form::Form::ALL {
+        if family.schemes.values().any(|name| name == form.name()) {
+            family.styles.entry(form.name().into()).or_insert_with(|| form.tokens().clone());
+        }
+    }
     let mut provenance = BTreeMap::new();
     for (version, entries) in &table.versions {
         for (name, tokens) in &entries.styles {
@@ -1419,7 +1424,7 @@ mod tests {
                 Scheme::Classic => classic(),
                 Scheme::Breeze => breeze(),
                 Scheme::Adwaita | Scheme::Mixos => adwaita(),
-                _ => plain(),
+                _ => adwaita(),
             };
             for mode in Mode::ALL {
                 let context = DesignContext {
@@ -1437,6 +1442,36 @@ mod tests {
                     Some(want),
                     "{scheme:?}/{mode:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn look_diff_six_colours_keep_every_house_form_token() {
+        let document = embedded();
+        let tokens = crate::form::Form::Mixviu.tokens();
+        assert_eq!(tokens.len(), TOKENS.len(), "the form authors every token");
+        assert!(TOKENS.iter().all(|token| tokens.contains_key(*token)));
+        for mode in Mode::ALL {
+            let resolve = |scheme| {
+                let DesignCompileResult::Success(result) = crate::compile_design(
+                    &document,
+                    DesignContext { scheme, mode, ..Default::default() },
+                ) else { panic!("{scheme:?}/{mode:?} must compile") };
+                result.candidate.dictionary().clone()
+            };
+            let reference = resolve(Scheme::Adwaita);
+            let mut colours = Vec::new();
+            for scheme in [Scheme::Ocean, Scheme::Crimson, Scheme::Stone,
+                Scheme::Forest, Scheme::Sunset, Scheme::Mono] {
+                let dictionary = resolve(scheme);
+                assert_eq!(dictionary.style, reference.style, "{scheme:?}/{mode:?}");
+                assert_eq!(dictionary.style.unwrap().widgets, Widgets::Chrome);
+                let chrome = dictionary.chrome.unwrap();
+                let palette = ["chrome", "accent", "primary_bg"].map(|role|
+                    chrome.get(role).unwrap().to_srgba8());
+                assert!(!colours.contains(&palette), "{scheme:?}/{mode:?} repeats a colour");
+                colours.push(palette);
             }
         }
     }
