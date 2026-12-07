@@ -2,11 +2,12 @@
 //! Scale roles and the paired selection solve (Fable, 2026-12-07).
 use crate::scale::{STEPS, Scale};
 use crate::{Contrast, LinearRgba, Mode, contrast_ratio};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Role {
     pub colour: LinearRgba,
-    /// None denotes the explicit high-contrast black/white terminal.
+    /// None denotes a pinned shipped value or the explicit black/white terminal.
     pub step: Option<u16>,
 }
 
@@ -93,6 +94,96 @@ pub fn hover(surface: LinearRgba, ink: LinearRgba) -> LinearRgba {
         .unwrap_or_else(|| gamma(surface, ink, 0.16))
 }
 
+fn fixed(colour: LinearRgba) -> Role { Role {colour, step:None} }
+
+fn walk(ramp: &[LinearRgba;11], start:usize, backgrounds:&[LinearRgba], floor:f64, end:Option<Role>) -> Result<Role,&'static str> {
+    (start..11).map(|i|Role::at(ramp,i)).chain(end)
+        .find(|r|backgrounds.iter().all(|bg|ratio(r.colour,*bg)>=floor))
+        .ok_or("role exhausted its ramp before meeting its floor")
+}
+
+/// The complete S2 projection. Shipped normal-contrast panel values that
+/// already pass retain their arithmetic; r6 authorises failed roles to walk.
+/// Hover and pressed always keep their original ink input, even in high
+/// contrast: repairing body ink must not change these transient fills.
+#[derive(Clone,Debug)]
+pub struct Roles {
+    pub scale: Scale,
+    pub values: BTreeMap<&'static str,Role>,
+    pub selection: Selection,
+}
+
+impl Roles {
+    pub fn resolve(d:&crate::ResolvedDictionary,mode:Mode,contrast:Contrast,strength:f64,accent:LinearRgba) -> Result<Self,&'static str> {
+        Self::resolve_with_override(d,mode,contrast,strength,accent,None)
+    }
+
+    pub fn resolve_with_override(d:&crate::ResolvedDictionary,mode:Mode,contrast:Contrast,strength:f64,accent:LinearRgba,override_accent:Option<LinearRgba>) -> Result<Self,&'static str> {
+        let authored=Scale::authored(&d.colours);
+        let scale=override_accent.map_or_else(||authored.clone(),|a|authored.clone().with_accent(a)).tinted(strength);
+        let surface=scale.neutral[0];
+        let original_ink=scale.neutral[10].rendered();
+        let high=contrast==Contrast::High;
+        let ink=if high {terminal(mode)} else {walk(&scale.neutral,10,&[surface],7.0,None)?};
+        let over=hover(surface,original_ink);
+        let pressed=gamma(surface,original_ink,0.16);
+        let raised=gamma(surface,original_ink,0.06);
+        let soft=gamma(surface,accent,0.12);
+        let surfaces=[surface,raised,over,soft];
+        let status=|source| (0..=100).map(|i|gamma(source,original_ink,i as f32/100.0))
+            .find(|c|surfaces.iter().all(|bg|ratio(*c,*bg)>=4.5)).unwrap_or(original_ink);
+        let old_muted=[0.25,0.2,0.15,0.1,0.05].into_iter().map(|t|gamma(original_ink,surface,t))
+            .find(|c|surfaces.iter().all(|bg|ratio(*c,*bg)>=4.5)).unwrap_or(original_ink);
+        let repair=|old:LinearRgba,ramp:&[LinearRgba;11],start,bgs:&[LinearRgba],floor,end| {
+            if bgs.iter().all(|bg|ratio(old,*bg)>=floor) {Ok(fixed(old))}
+            else {walk(ramp,start,bgs,floor,end)}
+        };
+        let muted=repair(old_muted,&scale.neutral,7,&[surface],if high {7.0}else{4.5},high.then(||terminal(mode)))?;
+        let faint=walk(&scale.neutral,6,&[surface],if high {4.5}else{3.0},high.then(||terminal(mode)))?;
+        let border=walk(&scale.neutral,3,&[surface],if high {3.0}else{1.3},None)?;
+        let primary=walk(&scale.accent,5,&[surface],3.0,None)?;
+        let primary_hover=walk(&scale.accent,6,&[surface],3.0,None)?;
+        let accent_ink=repair(status(accent),&scale.accent,5,&[surface,over,soft],if high {7.0}else{4.5},high.then(||terminal(mode)))?;
+        // Link is a new panel alias: its scale step gives it a cue distinct
+        // from body ink even where legacy accent ink had collapsed to it.
+        let link=walk(&scale.accent,5,&[surface,over,soft],if high {7.0}else{4.5},high.then(||terminal(mode)))?;
+        let knockout=if ratio(primary.colour,LinearRgba::BLACK)>=ratio(primary.colour,LinearRgba::WHITE) {fixed(LinearRgba::BLACK)}else{fixed(LinearRgba::WHITE)};
+        let selected=selection(&scale,mode,contrast,over)?;
+        let mut values=BTreeMap::from([
+            ("surface",Role::at(&scale.neutral,0)),("ink",ink),("ink.muted",muted),("ink.faint",faint),
+            ("hover",fixed(over)),("pressed",fixed(pressed)),("raised",fixed(raised)),("border",border),
+            ("accent",primary),("accent.hover",primary_hover),("accent.soft",fixed(soft)),("accent.ink",accent_ink),
+            ("link",link),("on.accent",knockout),("focus",primary),
+            ("selected",selected.fill),("selected.hover",selected.hover),("selected.ink",selected.ink),
+            ("selected.border",selected.border),("selected.hover.border",selected.hover_border),
+            ("hover.border",fixed(LinearRgba{alpha:0.0,..LinearRgba::BLACK})),
+        ]);
+        for name in ["danger","warning","success"] {
+            let seed=d.colours.primitives[&format!("status.{name}")];
+            let source=if name=="success" {seed} else {d.chrome.as_ref().and_then(|c|c.get(name)).unwrap_or(if name=="danger" {d.colours.pairs["destructive"].rendered_surface}else{original_ink})};
+            let ramp=crate::scale::status_ramp(seed,mode);
+            values.insert(name,repair(status(source),&ramp,5,&surfaces,4.5,None)?);
+        }
+        for (name,key) in [("shadow","chrome.shade.shadow"),("scrim","chrome.shade.scrim")] {
+            values.insert(name,fixed(d.colours.primitives[key]));
+        }
+        Ok(Self {scale,values,selection:selected})
+    }
+
+    pub fn colour(&self,name:&str) -> Option<LinearRgba> {self.values.get(name).map(|r|r.colour)}
+
+    /// Renderer vocabulary is a pure lookup; no paint adapter mixes colours.
+    pub fn panel(&self,name:&str) -> Option<LinearRgba> {
+        self.colour(match name {
+            "background"=>"surface","foreground"=>"ink","muted"=>"ink.muted","faint"=>"ink.faint",
+            "accent"=>"accent.ink","accent-fill"=>"accent","accent-hover"=>"accent.hover","accent-soft"=>"accent.soft",
+            "selected-hover"=>"selected.hover","selected-foreground"=>"selected.ink","selected-border"=>"selected.border",
+            "selected-hover-border"=>"selected.hover.border","hover-border"=>"hover.border","on-accent"=>"on.accent",
+            other=>other,
+        })
+    }
+}
+
 /// The four selection roles are solved together; the border is independent
 /// and is never allowed to soften with the fill. No normal-contrast fallback.
 pub fn selection(
@@ -160,6 +251,49 @@ mod audit;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_role_meets_its_floor_at_every_offered_strength() {
+        let doc=crate::parse_design_source(crate::SourceIdentity::new("all-role-floors"),crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        for scheme in [crate::Scheme::Ocean,crate::Scheme::Crimson,crate::Scheme::Stone,crate::Scheme::Forest,crate::Scheme::Sunset,crate::Scheme::Mono] {
+            for mode in Mode::ALL {
+                for contrast in [Contrast::Normal,Contrast::High] {
+                    let crate::DesignCompileResult::Success(compiled)=crate::compile_design(&doc,crate::DesignContext{scheme,mode,contrast,..Default::default()}) else {panic!("compile")};
+                    let d=compiled.candidate.dictionary();
+                    let accent=from_bytes(crate::resolved_accent_of(d).unwrap().to_srgba8());
+                    for strength in crate::scale::STRENGTHS {
+                        let roles=Roles::resolve(d,mode,contrast,strength,accent).unwrap_or_else(|e|panic!("{scheme:?} {mode:?} {contrast:?} {strength}: {e}"));
+                        let c=|name|roles.values[name].colour;
+                        let high=contrast==Contrast::High;
+                        assert_eq!(c("surface"),roles.scale.neutral[0]);
+                        if high {assert_eq!(c("ink"),terminal(mode).colour);}
+                        for (name,floor) in [("ink",7.0),("ink.muted",if high {7.0}else{4.5}),("ink.faint",if high {4.5}else{3.0}),("border",if high {3.0}else{1.3}),("accent",3.0),("accent.hover",3.0),("focus",3.0),("danger",4.5),("warning",4.5),("success",4.5)] {
+                            assert!(ratio(c(name),c("surface"))>=floor,"{scheme:?} {mode:?} {contrast:?} {strength} {name}");
+                        }
+                        for name in ["accent.ink","link"] {
+                            for bg in ["surface","hover","accent.soft"] {
+                                assert!(ratio(c(name),c(bg))>=if high {7.0}else{4.5},"{scheme:?} {mode:?} {contrast:?} {strength} {name} on {bg}");
+                            }
+                        }
+                        assert!([LinearRgba::BLACK,LinearRgba::WHITE].contains(&c("on.accent")));
+                        assert!(ratio(c("on.accent"),c("accent"))>=4.5);
+                        assert_ne!(c("ink.muted").to_srgba8(),c("ink").to_srgba8());
+                        assert_ne!(c("link").to_srgba8(),c("ink").to_srgba8());
+                        assert_eq!(c("focus"),c("accent"));
+                        let s=roles.selection;
+                        assert!(ratio(c("surface"),s.fill.colour)>=1.2);
+                        assert!(ratio(c("surface"),s.border.colour)>=3.0 && ratio(c("hover"),s.border.colour)>=3.0);
+                        assert!(ratio(s.ink.colour,s.fill.colour)>=if high {7.0}else{4.5});
+                        assert!(ratio(s.ink.colour,s.hover.colour)>=if high {7.0}else{4.5});
+                        assert!(ratio(s.fill.colour,s.hover.colour)>=1.1 || (high&&s.fallback));
+                        assert!(["outranks","differs","border-only"].contains(&s.relation));
+                        for (name,role) in &roles.values {
+                            println!("ROLE_RESOLVED {scheme:?} {mode:?} {contrast:?} strength={strength} role={name} colour={:?} step={:?} surface_ratio={:.6}",role.colour.to_srgba8(),role.step,ratio(role.colour,c("surface")));
+                        }
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn selection_floor_table() {
         let doc = crate::parse_design_source(
