@@ -10,7 +10,7 @@ use testkit::Harness;
 #[test]
 fn ending_an_agent_drag_preserves_human_drag_artwork_focus_and_holds() {
     use smithay::input::dnd::DndGrabHandler;
-    use surfaces::SeatKind::{Agent, Human};
+    use world::comp::injection::SeatKind::{Agent, Human};
     let mut h = Harness::new();
     let (a, _, _) = h.mapped_toplevel(64, 48);
     h.press(&a, 0x110);
