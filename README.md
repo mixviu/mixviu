@@ -185,6 +185,7 @@ The systemd unit templates land in `/opt/mix/share/mixviu/units/`. Start with
 `mix man overview` explains the model, and `mix builtins` lists all ~400
 built-in functions.
 For a user-only build and a real Bus call, follow the [headless quickstart](docs/quickstart.md).
+Before starting more services, check the [laptop services safety map](docs/services.md).
 
 **The desktop** runs one session per virtual terminal, as systemd units:
 `viud@N` (the compositor on VT N, which needs `seatd`) plus `apps@N`,
