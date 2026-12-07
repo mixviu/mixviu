@@ -114,7 +114,7 @@ for $c in $modes
 end
 $mode_rows=[]
 for $sec in $n.row_sections($n.page("appearance")) $mode_rows=concat($mode_rows,filter($sec.rows,fn($r)=$r.key=="appearance.mode")) end
-if len($mode_rows)!=1 or $mode_rows[0].control.control!="mode" then raise("PREVIEWS","Automatic mode must have exactly one control") end
+if len($mode_rows)!=1 or $mode_rows[0].control.control!="choice" then raise("PREVIEWS","Automatic mode must have exactly one control") end
 $scheme=$n.choice_definition($state,"appearance.scheme")
 if not deep_eq($scheme.variants,["ocean","crimson","stone","forest","sunset","mono"]) then raise("COLOUR","Six colour families must come from the registry") end
 $form=$n.choice_definition($state,"appearance.form")
