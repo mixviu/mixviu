@@ -46,10 +46,13 @@ fn painted_history_and_hover_readout() {
             test_harness::reduced_motion(ctx);
             // Pin the graph contract's historical fixture, independently of
             // the user's current default colour/form selection.
-            toolkit::install(ctx, &toolkit::Theme::for_context(design::DesignContext {
-                scheme: design::Scheme::Studio,
-                ..Default::default()
-            }));
+            toolkit::install(
+                ctx,
+                &toolkit::Theme::for_context(design::DesignContext {
+                    scheme: design::Scheme::Studio,
+                    ..Default::default()
+                }),
+            );
         })
         .with_size(vec2(480.0, 240.0))
         .wgpu()
