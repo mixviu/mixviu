@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Shared immutable font catalogue. No discovery, settings or GUI dependency.
+//! Shared embedded faces and opt-in asynchronous installed-family discovery.
+
+#[cfg(feature = "discovery")]
+pub mod installed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
