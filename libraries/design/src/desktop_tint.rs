@@ -240,7 +240,14 @@ pub(crate) fn complete(
         "palette.foreground.default".into(),
         crate::seeds::oklch(text),
     );
-    let derived_role = |name: &str| crate::seeds::ROLE_MAP.iter().find(|(role, _)| *role == name).expect("retained derivation role").1.pick(&t);
+    let derived_role = |name: &str| {
+        crate::seeds::ROLE_MAP
+            .iter()
+            .find(|(role, _)| *role == name)
+            .expect("retained derivation role")
+            .1
+            .pick(&t)
+    };
     for (name, colour, minimum) in [
         ("text", text, 7.0),
         (

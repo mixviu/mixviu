@@ -61,17 +61,26 @@ fn live_palette_uses_family_tints_without_rewriting_custom_sources() {
         let mut backgrounds = std::collections::BTreeSet::new();
         for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
             let mut values = crate::registry::Values::new();
-            if scheme != "mono" { values.insert("appearance.scheme".into(), scheme.into()); }
-            if mode == super::Mode::Light { values.insert("appearance.mode".into(), "light".into()); }
+            if scheme != "mono" {
+                values.insert("appearance.scheme".into(), scheme.into());
+            }
+            if mode == super::Mode::Light {
+                values.insert("appearance.mode".into(), "light".into());
+            }
             let current = super::palette(&values, source, Some(mode)).unwrap();
             let rendered = &current[mode.name()];
-            assert_eq!(rendered["roles"]["chrome"], rendered["cosmic"]["builder"]["bg_color"]);
+            assert_eq!(
+                rendered["roles"]["chrome"],
+                rendered["cosmic"]["builder"]["bg_color"]
+            );
             assert!(backgrounds.insert(rendered["roles"]["chrome"].as_str().unwrap().to_owned()));
             values.insert("appearance.source".into(), source.into());
             let custom = super::palette(&values, source, Some(mode)).unwrap();
-            assert_ne!(current[mode.name()]["roles"]["chrome"], custom[mode.name()]["roles"]["chrome"]);
+            assert_ne!(
+                current[mode.name()]["roles"]["chrome"],
+                custom[mode.name()]["roles"]["chrome"]
+            );
             assert_eq!(values["appearance.source"], source);
         }
     }
 }
-

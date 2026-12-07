@@ -333,15 +333,14 @@ pub fn palette(
         } else {
             design::palette::mode_palette(&doc, &context, &look.geometry(), &frosted)
         };
-        let mut palette = palette
-            .map_err(|diagnostics| {
-                diagnostics
-                    .into_iter()
-                    .map(|d| {
-                        Diagnostic::new(d.code, &format!("appearance.source.{}", d.path), d.message)
-                    })
-                    .collect::<Vec<_>>()
-            })?;
+        let mut palette = palette.map_err(|diagnostics| {
+            diagnostics
+                .into_iter()
+                .map(|d| {
+                    Diagnostic::new(d.code, &format!("appearance.source.{}", d.path), d.message)
+                })
+                .collect::<Vec<_>>()
+        })?;
         // The session's font choices over the design's, as the toolkit
         // draws them.
         palette.fonts = palette.fonts.with_choices(

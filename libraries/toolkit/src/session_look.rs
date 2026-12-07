@@ -141,8 +141,8 @@ pub fn look(look: &Look, app: Option<&str>) -> Option<Theme> {
     };
     // mixviu's v1 form is the Adwaita token bundle in the legacy compiler.
     let style = Some(Style::Adwaita);
-    // Step 2: the compile, with the accent and, under the derived scheme
-    // only, the tints (an authored scheme has no slot for them, A3).
+    // Step 2: resolve the family, then compile its live tint in for_context.
+    // Retired wire tint/accent fields cannot override the family's seeds.
     let context = DesignContext {
         scheme,
         mode,

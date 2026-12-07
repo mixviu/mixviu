@@ -129,15 +129,24 @@ mod tests {
             let document = design::parse_design_source(
                 design::SourceIdentity::new("scene-family-accent-input"),
                 settings::EMBEDDED_DEFAULT_SOURCE,
-            ).unwrap();
+            )
+            .unwrap();
             let context = design::DesignContext {
-                scheme:design::Scheme::from_name(scheme).unwrap(),
-                mode:design::Mode::from_name(&snapshot.effective["desktop"].mode).unwrap(),
+                scheme: design::Scheme::from_name(scheme).unwrap(),
+                mode: design::Mode::from_name(&snapshot.effective["desktop"].mode).unwrap(),
                 ..Default::default()
             };
-            let design::DesignCompileResult::Success(authored) = design::compile_design_context(&document,context) else {panic!("authored family")};
-            assert_eq!(look.theme.scheme().name(),scheme);
-            assert_eq!(look.theme.accent().unwrap().to_srgba8(),authored.candidate.dictionary().colours.primitives["palette.accent.default"].to_srgba8());
+            let design::DesignCompileResult::Success(authored) =
+                design::compile_design_context(&document, context)
+            else {
+                panic!("authored family")
+            };
+            assert_eq!(look.theme.scheme().name(), scheme);
+            assert_eq!(
+                look.theme.accent().unwrap().to_srgba8(),
+                authored.candidate.dictionary().colours.primitives["palette.accent.default"]
+                    .to_srgba8()
+            );
         }
     }
 }

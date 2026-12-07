@@ -1638,7 +1638,12 @@ fn draw_control(
             };
             let chip = length("chip", "height", 12.0);
             let chip_width = length("chip", "width", 12.0);
-            let count = |group: &str, name: &str, default: usize| grid[group][name].as_u64().filter(|n| (1..=8).contains(n)).map_or(default, |n| n as usize);
+            let count = |group: &str, name: &str, default: usize| {
+                grid[group][name]
+                    .as_u64()
+                    .filter(|n| (1..=8).contains(n))
+                    .map_or(default, |n| n as usize)
+            };
             let columns = count("layout", "columns", 2);
             let rows = count("column", "rows", 3);
             let height = length("item", "height", 28.0);
@@ -1656,14 +1661,18 @@ fn draw_control(
                 toolkit::style::colour(accent),
             );
             let choices = array(&row["choices"]).collect::<Vec<_>>();
-            let each = ((ui.available_width() - gap * columns.saturating_sub(1) as f32) / columns as f32).max(1.0);
+            let each = ((ui.available_width() - gap * columns.saturating_sub(1) as f32)
+                / columns as f32)
+                .max(1.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for col in 0..columns {
                     ui.vertical(|ui| {
                         ui.set_width(each);
                         ui.spacing_mut().item_spacing.y = row_gap;
-                        for (index, choice) in choices.iter().enumerate().skip(col * rows).take(rows) {
+                        for (index, choice) in
+                            choices.iter().enumerate().skip(col * rows).take(rows)
+                        {
                             let selected = choice["value"] == row["value"];
                             let (rect, r) =
                                 ui.allocate_exact_size(vec2(each, height), Sense::click());
