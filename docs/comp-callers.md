@@ -382,6 +382,11 @@ output, thumbnail and recording paths use the same rule.
 
 ### Agent pointer resting state
 
+Human-seat events pause agent input to their receiving surface for 500 ms.
+The recipient is recorded after grab and popup routing; an unrelated keyboard
+or pointer focus does not pause. Refused agent calls report `human_input` with
+`yield_ms: 500`. Cleanup releases, pointer-off and Stop remain available.
+
 Agent keys, motion and buttons select their seat explicitly in the engine's
 binding, corner, focus and grab handlers. Each seat owns its pressed state and
 corner dwell; configuration is shared. Bindings can fire without an app focus,

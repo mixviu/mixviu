@@ -275,6 +275,19 @@ fn payload(
     op: &InputOp,
     target_window: Option<(u64, u64)>,
 ) -> ControlReply {
+    let previous = lp.state.seat.human_input_dispatch;
+    lp.state.seat.human_input_dispatch = seat == SeatKind::Human;
+    let reply = payload_inner(lp, seat, op, target_window);
+    lp.state.seat.human_input_dispatch = previous;
+    reply
+}
+
+fn payload_inner(
+    lp: &mut Loop,
+    seat: SeatKind,
+    op: &InputOp,
+    target_window: Option<(u64, u64)>,
+) -> ControlReply {
     if matches!(op, InputOp::PointerOff) {
         if seat != SeatKind::Agent {
             return ControlReply::refused("seat_unavailable", json!({"reason":"agent_only"}));
@@ -301,6 +314,24 @@ fn payload(
         return ControlReply::refused("seat_unavailable", json!({"reason":"no_sources"}));
     }
     if seat == SeatKind::Agent {
+        let cleanup = cleanup_input(op);
+        if !cleanup {
+            let handle = seat_of(lp, seat);
+            let recipient = match op {
+                InputOp::Key { .. } | InputOp::Text(_) => handle
+                    .and_then(|s| s.get_keyboard())
+                    .and_then(|k| k.current_focus()),
+                InputOp::PointerButton { .. } | InputOp::PointerScroll { .. } => handle
+                    .and_then(|s| s.get_pointer())
+                    .and_then(|p| p.current_focus()),
+                _ => None,
+            };
+            if let Some(surface) = recipient
+                && let Err(reply) = agent_yield(lp, &surface)
+            {
+                return reply;
+            }
+        }
         let window = match op {
             InputOp::Targeted { id, generation, .. }
             | InputOp::PointerMove {
@@ -314,6 +345,15 @@ fn payload(
             && let Some(window) = crate::control::window_of(lp, sid)
             && let Some(surface) = window.wl_surface()
             && let Err(reply) = require_agent_seat(lp, &surface)
+        {
+            return reply;
+        }
+        if !cleanup
+            && let Some((id, generation)) = window
+            && let Some(sid) = window_record(lp, id, generation)
+            && let Some(window) = crate::control::window_of(lp, sid)
+            && let Some(surface) = window.wl_surface()
+            && let Err(reply) = agent_yield(lp, &surface)
         {
             return reply;
         }
@@ -997,6 +1037,9 @@ fn resolve_agent_motion(
         .with_grab(|_, grab| grab.is::<PopupPointerGrab<Dispatch>>())
         .unwrap_or(false);
     if pointer.is_grabbed() {
+        if let Some((surface, _)) = pointer.grab_start_data().and_then(|start| start.focus) {
+            agent_yield(lp, &surface)?;
+        }
         if !click_grab && !popup_grab {
             return Err(agent_refusal("pointer_grab"));
         }
@@ -1121,10 +1164,39 @@ fn agent_hit(
         Some(hit) => match (hit.surface(), hit.position_motion()) {
             (Some(surface), Some(origin)) => {
                 require_agent_seat(lp, surface)?;
+                agent_yield(lp, surface)?;
                 Ok(Some((surface.clone(), origin)))
             }
             _ => Ok(None),
         },
+    }
+}
+
+fn agent_yield(lp: &Loop, surface: &WlSurface) -> Result<(), ControlReply> {
+    if lp.state.seat.agent_yielded(surface) {
+        Err(ControlReply::refused(
+            "human_input",
+            json!({"seat":"agent","yield_ms":500}),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn cleanup_input(op: &InputOp) -> bool {
+    match op {
+        InputOp::ReleaseAll
+        | InputOp::PointerOff
+        | InputOp::Key {
+            action: PressAction::Release,
+            ..
+        }
+        | InputOp::PointerButton {
+            action: PressAction::Release,
+            ..
+        } => true,
+        InputOp::Targeted { op, .. } | InputOp::OnSeat { op, .. } => cleanup_input(op),
+        _ => false,
     }
 }
 

@@ -1,8 +1,7 @@
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 
 use portable_atomic::AtomicF64;
 use wayland_server::{
-    Client, DisplayHandle, Resource, Weak,
     backend::{ClientId, ObjectId},
     protocol::{
         wl_pointer::{
@@ -11,23 +10,25 @@ use wayland_server::{
         },
         wl_surface::WlSurface,
     },
+    Client, DisplayHandle, Resource, Weak,
 };
 
 use crate::{
     backend::input::{Axis, AxisSource, ButtonState},
     input::{
-        Seat,
         pointer::{
             AxisFrame, ButtonEvent, CursorImageAttributes, CursorImageStatus, GestureHoldBeginEvent,
             GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
             PointerHandle, PointerTarget, RelativeMotionEvent,
         },
+        Seat,
     },
-    utils::{Client as ClientCoords, Point, Serial, iter::new_locked_obj_iter_from_vec},
+    utils::{iter::new_locked_obj_iter_from_vec, Client as ClientCoords, Point, Serial},
     wayland::{
-        Dispatch2, compositor,
-        pointer_constraints::{PointerConstraintsHandler, with_pointer_constraint},
+        compositor,
+        pointer_constraints::{with_pointer_constraint, PointerConstraintsHandler},
+        Dispatch2,
     },
 };
 
@@ -262,12 +263,14 @@ where
     D: 'static,
 {
     fn enter(&self, seat: &Seat<D>, _data: &mut D, event: &MotionEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wl_pointer.enter::<D>(self, event);
         }
     }
 
     fn leave(&self, seat: &Seat<D>, data: &mut D, serial: Serial, time: u32) {
+        data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.leave::<D>(self, serial, time);
             pointer.wl_pointer.leave(self, serial, time);
@@ -287,24 +290,28 @@ where
     }
 
     fn motion(&self, seat: &Seat<D>, _data: &mut D, event: &MotionEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wl_pointer.motion::<D>(self, event);
         }
     }
 
     fn relative_motion(&self, seat: &Seat<D>, _data: &mut D, event: &RelativeMotionEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_relative.relative_motion::<D>(self, event);
         }
     }
 
     fn button(&self, seat: &Seat<D>, _data: &mut D, event: &ButtonEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wl_pointer.button(self, event);
         }
     }
 
     fn axis(&self, seat: &Seat<D>, _data: &mut D, details: AxisFrame) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wl_pointer.axis::<D>(self, details);
         }
@@ -317,48 +324,56 @@ where
     }
 
     fn gesture_swipe_begin(&self, seat: &Seat<D>, _data: &mut D, event: &GestureSwipeBeginEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_swipe_begin::<D>(self, event);
         }
     }
 
     fn gesture_swipe_update(&self, seat: &Seat<D>, _data: &mut D, event: &GestureSwipeUpdateEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_swipe_update::<D>(self, event);
         }
     }
 
     fn gesture_swipe_end(&self, seat: &Seat<D>, _data: &mut D, event: &GestureSwipeEndEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_swipe_end::<D>(self, event);
         }
     }
 
     fn gesture_pinch_begin(&self, seat: &Seat<D>, _data: &mut D, event: &GesturePinchBeginEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_pinch_begin::<D>(self, event);
         }
     }
 
     fn gesture_pinch_update(&self, seat: &Seat<D>, _data: &mut D, event: &GesturePinchUpdateEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_pinch_update::<D>(self, event);
         }
     }
 
     fn gesture_pinch_end(&self, seat: &Seat<D>, _data: &mut D, event: &GesturePinchEndEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_pinch_end::<D>(self, event);
         }
     }
 
     fn gesture_hold_begin(&self, seat: &Seat<D>, _data: &mut D, event: &GestureHoldBeginEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_hold_begin::<D>(self, event);
         }
     }
 
     fn gesture_hold_end(&self, seat: &Seat<D>, _data: &mut D, event: &GestureHoldEndEvent) {
+        _data.surface_input(seat, self);
         if let Some(pointer) = seat.get_pointer() {
             pointer.wp_pointer_gestures.gesture_hold_end::<D>(self, event);
         }
