@@ -63,14 +63,16 @@ fn check($ok, $why)
   if not $ok then raise("PANEL_LIVE", $why) end
 end
 
-on "comp-headless.corner.clicked.v2"
+on "corner.clicked.v2"
   global $agent_corner
+  if $event.headers.topic != "comp-headless.corner.clicked.v2" then return end
   print("AGENT_CORNER_EVENT " .. json_encode($event.args))
   $agent_corner.value = $event.args
 end
 
-on "comp-headless.corner.entered"
+on "corner.entered"
   global $agent_dwell
+  if $event.headers.topic != "comp-headless.corner.entered" then return end
   print("AGENT_DWELL_EVENT " .. json_encode($event.args))
   $agent_dwell.value = $event.args
 end
