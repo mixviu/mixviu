@@ -49,6 +49,7 @@ const WORKSPACE_TARGETS: &[&str] = &[
     "mixd",
     "viu_engine",
     "furniture",
+    "fonts",
     "viu",
     "lib_mix",
     "lib_viu",
