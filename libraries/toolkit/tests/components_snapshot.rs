@@ -238,7 +238,14 @@ fn components_in_every_chrome_theme() {
 fn components_in_the_pair_style() {
     let mut results = egui_kittest::SnapshotResults::new();
     for (id, mode) in [("plain_light", Mode::Light), ("plain_dark", Mode::Dark)] {
-        let theme = fixture::theme(Scheme::Ocean, mode)
+        // This fixture records the historical Plain pair style, rather than
+        // the live desktop's family tint projection.
+        let document = design::parse_design_source(design::SourceIdentity::new("fixture"), design::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let theme = toolkit::Theme::compile(&document, design::DesignContext {
+            scheme: Scheme::Ocean,
+            mode,
+            ..Default::default()
+        }).unwrap()
             .with_choice(&toolkit::theme::Choice {
                 style: Some(Some(design::Style::Plain)),
                 ..Default::default()

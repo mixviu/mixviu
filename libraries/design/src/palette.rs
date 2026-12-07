@@ -242,7 +242,9 @@ fn mode_palette_inner(
     let fonts = Fonts::of(&design);
     let dictionary = design.dictionary();
     let roles = roles_of(dictionary);
-    let builder = if context.scheme.is_derived() || (desktop && crate::desktop_tint::is_family(context.scheme)) {
+    let builder = if context.scheme.is_derived()
+        || (desktop && crate::desktop_tint::is_family(context.scheme))
+    {
         crate::seeds::seeds_for(context)
     } else {
         crate::seeds::seeds_of(dictionary).unwrap_or_else(|| crate::seeds::seeds_for(context))
