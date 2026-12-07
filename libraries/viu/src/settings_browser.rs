@@ -1637,6 +1637,10 @@ fn draw_control(
                     .map_or(default, |n| n as f32)
             };
             let chip = length("chip", "height", 12.0);
+            let chip_width = length("chip", "width", 12.0);
+            let count = |group: &str, name: &str, default: usize| grid[group][name].as_u64().filter(|n| (1..=8).contains(n)).map_or(default, |n| n as usize);
+            let columns = count("layout", "columns", 2);
+            let rows = count("column", "rows", 3);
             let height = length("item", "height", 28.0);
             let padding = length("item", "padding", 5.0);
             let radius = length("item", "radius", 6.0);
@@ -1652,14 +1656,14 @@ fn draw_control(
                 toolkit::style::colour(accent),
             );
             let choices = array(&row["choices"]).collect::<Vec<_>>();
-            let each = ((ui.available_width() - gap) / 2.0).max(1.0);
+            let each = ((ui.available_width() - gap * columns.saturating_sub(1) as f32) / columns as f32).max(1.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for col in 0..2 {
+                for col in 0..columns {
                     ui.vertical(|ui| {
                         ui.set_width(each);
                         ui.spacing_mut().item_spacing.y = row_gap;
-                        for (index, choice) in choices.iter().enumerate().skip(col * 3).take(3) {
+                        for (index, choice) in choices.iter().enumerate().skip(col * rows).take(rows) {
                             let selected = choice["value"] == row["value"];
                             let (rect, r) =
                                 ui.allocate_exact_size(vec2(each, height), Sense::click());
@@ -1675,14 +1679,14 @@ fn draw_control(
                                 row["resolved_dark"].as_bool().unwrap_or(look.dark),
                             ) {
                                 let chip_rect = Rect::from_center_size(
-                                    pos2(rect.left() + padding + chip / 2.0, rect.center().y),
-                                    vec2(chip, chip),
+                                    pos2(rect.left() + padding + chip_width / 2.0, rect.center().y),
+                                    vec2(chip_width, chip),
                                 );
                                 ui.painter()
                                     .rect_filled(chip_rect, Look::radius(radius), fill);
                             }
                             ui.painter().text(
-                                pos2(rect.left() + padding + chip + gap, rect.center().y),
+                                pos2(rect.left() + padding + chip_width + gap, rect.center().y),
                                 egui::Align2::LEFT_CENTER,
                                 text(choice, "label"),
                                 egui::FontId::proportional(font_size),
@@ -2170,7 +2174,7 @@ mod colour_grid_tests {
             crate::appearance::install_theme(&ctx, &theme).unwrap();
             let look = Look::of(&theme, &Value::Null);
             let row = json!({"id":"scheme","title":"Colour","kind":"choice","presentation":"colour-grid","value":"mono","blocked":null,
-                "grid":{"chip":{"height":12,"width":12},"item":{"height":28,"padding":5,"radius":6,"outline_width":1},"name":{"size":12},"layout":{"gap":6},"column":{"gap":4}},
+                "grid":{"chip":{"height":12,"width":12},"item":{"height":28,"padding":5,"radius":6,"outline_width":1},"name":{"size":12},"layout":{"columns":2,"gap":6},"column":{"rows":3,"gap":4}},
                 "choices":[{"value":"ocean","label":"Ocean"},{"value":"crimson","label":"Crimson"},{"value":"stone","label":"Stone"},{"value":"forest","label":"Forest"},{"value":"sunset","label":"Sunset"},{"value":"mono","label":"Mono"}]});
             let mut geometry = BTreeMap::new();
             let mut events = Vec::new();
