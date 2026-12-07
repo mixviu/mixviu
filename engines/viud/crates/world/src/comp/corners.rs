@@ -97,6 +97,13 @@ impl Default for Corners {
 }
 
 impl Corners {
+    pub fn for_seat(&self, seat: surfaces::SeatKind) -> Option<&Self> {
+        match seat {
+            surfaces::SeatKind::Human => Some(self),
+            surfaces::SeatKind::Agent => self.agent.as_deref(),
+        }
+    }
+
     pub fn agent_pressed(&self) -> bool {
         self.agent
             .as_ref()
