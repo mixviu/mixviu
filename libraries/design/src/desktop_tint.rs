@@ -63,7 +63,12 @@ pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDiction
         let original=if name.ends_with("muted") {t.background.component.base} else {t.secondary.base};
         source.primitives.colors.insert(name.into(),crate::seeds::oklch(floor(original,&[t.background.base],1.25)));
     }
-    source.primitives.colors.insert("palette.accent.default".into(), crate::seeds::oklch(crate::seeds::ring_safe_accent(&t)));
+    let ring=crate::seeds::ring_safe_accent(&t);
+    source.primitives.colors.insert("palette.accent.default".into(), crate::seeds::oklch(ring));
+    if let Ok(surface)=crate::colour_model::derivation::control_pair_surface(t.primary.component.base.to_linear(),ring.to_linear(),t.background.base.to_linear()) {
+        let ink=floor(t.background.on,&[t.background.base,t.primary.base,SrgbColour::from_linear(surface)],4.5);
+        source.primitives.colors.insert("palette.foreground.default".into(),crate::seeds::oklch(ink));
+    }
 }
 
 #[cfg(test)]
