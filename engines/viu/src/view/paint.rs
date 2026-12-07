@@ -369,7 +369,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
         (|| {
             match node.family.as_str() {
                 "column" | "row" => {
-                    let selected=port_text(&node,"background")=="panel.selected";
+                    let selected = port_text(&node, "background") == "panel.selected";
                     let normal = scene_colour(&scene.theme(), port_text(&node, "background"));
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
