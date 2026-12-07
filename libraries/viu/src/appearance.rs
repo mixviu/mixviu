@@ -31,21 +31,40 @@ mod clear_tests {
         let file = toolkit::Theme::embedded();
         let ui = settings::model::CommonUi::default();
         for mode in ["dark", "light"] {
-            let snapshot = |scheme: &str| serde_json::json!({"state":{"values":{
-                "appearance.scheme":scheme,"appearance.mode":mode
-            }}});
-            install_session_choice(&ctx, &snapshot("adwaita"), "prefs", &file, &ui,
-                &serde_json::json!({})).unwrap();
+            let snapshot = |scheme: &str| {
+                serde_json::json!({"state":{"values":{
+                    "appearance.scheme":scheme,"appearance.mode":mode
+                }}})
+            };
+            install_session_choice(
+                &ctx,
+                &snapshot("adwaita"),
+                "prefs",
+                &file,
+                &ui,
+                &serde_json::json!({}),
+            )
+            .unwrap();
             let reference = session_theme(&ctx).style();
             let spacing = ctx.global_style().spacing.clone();
             assert_eq!(reference.title_bar_height, 38.0);
             assert_eq!(spacing.item_spacing, egui::vec2(8.0, 6.0));
             for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
-                install_session_choice(&ctx, &snapshot(scheme), "prefs", &file, &ui,
-                    &serde_json::json!({})).unwrap();
+                install_session_choice(
+                    &ctx,
+                    &snapshot(scheme),
+                    "prefs",
+                    &file,
+                    &ui,
+                    &serde_json::json!({}),
+                )
+                .unwrap();
                 assert_eq!(session_theme(&ctx).style(), reference, "{scheme}/{mode}");
                 assert_eq!(ctx.global_style().spacing, spacing, "{scheme}/{mode}");
-                assert_eq!(toolkit::chrome::Chrome::of(&ctx).metrics.title_bar_height, 38.0);
+                assert_eq!(
+                    toolkit::chrome::Chrome::of(&ctx).metrics.title_bar_height,
+                    38.0
+                );
             }
         }
     }
