@@ -65,6 +65,10 @@ fn every_key_is_read_by_exactly_one_view() {
             assert!(readers.is_empty(), "{path}: live, read by {readers:?}");
             continue;
         }
+        if matches!(def.kind, registry::Kind::Enum(names) if names.len() == 1) {
+            assert_eq!(defaults.iter().filter(|(_, seen, _)| seen.contains(def.path)).count(), 1, "{path}");
+            continue;
+        }
         let values = sampled(def);
         let views = each_view(&values);
         let readers: Vec<&str> = views
@@ -101,7 +105,7 @@ fn defaults_decode_as_the_registry_and_today_s_model_have_them() {
     let v = Views::of(&Values::new());
     assert_eq!(
         (v.appearance.mode.as_str(), v.appearance.scheme.as_str()),
-        ("dark", "mixos")
+        ("dark", "mono")
     );
     assert_eq!(v.appearance.accent, Accent::Auto);
     assert_eq!(v.appearance.density, Density::Standard);
@@ -138,7 +142,7 @@ fn the_look_is_composed_of_the_look_views() {
     let changes = [
         ("appearance.mode", serde_json::json!("auto")),
         ("state.appearance.daylight", true.into()),
-        ("appearance.accent", "purple".into()),
+        ("appearance.scheme", "forest".into()),
         ("appearance.roundness", "square".into()),
         ("appearance.density", "compact".into()),
         ("window.style", "win11".into()),

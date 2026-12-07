@@ -339,6 +339,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn theming_downgrade_prefers_kept_record_byte_for_byte() {
+        let original = include_bytes!("../tests/fixtures/before-axes/desktop.conf.mix");
+        let Stored::Format4(kept) = Stored::parse(std::str::from_utf8(original).unwrap()).unwrap() else { panic!("format 4 fixture") };
+        let root = tempfile::tempdir().unwrap();
+        let accepted = Accepted::initial(kept.binding.clone(), registry::Values::new()).unwrap();
+        std::fs::write(root.path().join(PRIMARY), encode(&accepted).unwrap()).unwrap();
+        std::fs::write(root.path().join(KEPT), original).unwrap();
+        downgrade(root.path(), &kept.binding, 4, false, |stage, binding| {
+            let bytes = std::fs::read(stage.join(PRIMARY))?;
+            anyhow::ensure!(bytes == original, "kept bytes changed");
+            check_candidate(&bytes, binding)
+        }).unwrap();
+        assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), original);
+        assert_eq!(std::fs::read(root.path().join(BACKUP)).unwrap(), original);
+    }
+
+    #[test]
+    fn theming_without_kept_projects_adwaita_and_all_six_known_schemes() {
+        for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
+            assert!(design::Scheme::AUTHORED.iter().any(|s| s.name() == scheme));
+            let values = registry::apply(&registry::Values::new(), &registry::Values::from([
+                ("appearance.scheme".into(), json!(scheme)),
+            ]), &[]).unwrap();
+            let source = Accepted::initial(Binding { instance: "example".into(), profile: "default".into() }, values).unwrap();
+            let (bytes, _) = reverse(&source, "example").unwrap();
+            check_candidate(&bytes, &source.binding).unwrap();
+            let Stored::Format4(projected) = Stored::parse(std::str::from_utf8(&bytes).unwrap()).unwrap() else { panic!("format 4 projection") };
+            assert_eq!(projected.desktop.appearance.scheme, scheme);
+            assert_eq!(projected.desktop.appearance.style.as_deref(), Some("adwaita"));
+            projected.effective().unwrap();
+        }
+    }
+
+    #[test]
     fn kept_legacy_candidate_uses_the_targets_upgrade_before_effective_check() {
         let bytes = include_bytes!("../tests/fixtures/before-axes/desktop.conf.mix");
         let binding = Binding {
