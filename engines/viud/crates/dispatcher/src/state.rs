@@ -849,7 +849,8 @@ impl SeatHandler for Dispatch {
         use smithay::reexports::wayland_server::Resource;
         let now = std::time::Instant::now();
         self.seat.human_surface_input.retain(|(target, at)| {
-            target.alive() && now.duration_since(*at) < std::time::Duration::from_millis(500)
+            target.alive()
+                && now.duration_since(*at) < std::time::Duration::from_millis(500)
                 && target != surface
         });
         self.seat.human_surface_input.push((surface.clone(), now));

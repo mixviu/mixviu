@@ -318,11 +318,17 @@ fn payload_inner(
         if !cleanup {
             let handle = seat_of(lp, seat);
             let recipient = match op {
-                InputOp::Key { .. } | InputOp::Text(_) => handle.and_then(|s| s.get_keyboard()).and_then(|k| k.current_focus()),
-                InputOp::PointerButton { .. } | InputOp::PointerScroll { .. } => handle.and_then(|s| s.get_pointer()).and_then(|p| p.current_focus()),
+                InputOp::Key { .. } | InputOp::Text(_) => handle
+                    .and_then(|s| s.get_keyboard())
+                    .and_then(|k| k.current_focus()),
+                InputOp::PointerButton { .. } | InputOp::PointerScroll { .. } => handle
+                    .and_then(|s| s.get_pointer())
+                    .and_then(|p| p.current_focus()),
                 _ => None,
             };
-            if let Some(surface) = recipient && let Err(reply) = agent_yield(lp, &surface) {
+            if let Some(surface) = recipient
+                && let Err(reply) = agent_yield(lp, &surface)
+            {
                 return reply;
             }
         }
@@ -342,7 +348,8 @@ fn payload_inner(
         {
             return reply;
         }
-        if !cleanup && let Some((id, generation)) = window
+        if !cleanup
+            && let Some((id, generation)) = window
             && let Some(sid) = window_record(lp, id, generation)
             && let Some(window) = crate::control::window_of(lp, sid)
             && let Some(surface) = window.wl_surface()
@@ -1167,7 +1174,10 @@ fn agent_hit(
 
 fn agent_yield(lp: &Loop, surface: &WlSurface) -> Result<(), ControlReply> {
     if lp.state.seat.agent_yielded(surface) {
-        Err(ControlReply::refused("human_input", json!({"seat":"agent","yield_ms":500})))
+        Err(ControlReply::refused(
+            "human_input",
+            json!({"seat":"agent","yield_ms":500}),
+        ))
     } else {
         Ok(())
     }
@@ -1175,9 +1185,16 @@ fn agent_yield(lp: &Loop, surface: &WlSurface) -> Result<(), ControlReply> {
 
 fn cleanup_input(op: &InputOp) -> bool {
     match op {
-        InputOp::ReleaseAll | InputOp::PointerOff
-        | InputOp::Key { action: PressAction::Release, .. }
-        | InputOp::PointerButton { action: PressAction::Release, .. } => true,
+        InputOp::ReleaseAll
+        | InputOp::PointerOff
+        | InputOp::Key {
+            action: PressAction::Release,
+            ..
+        }
+        | InputOp::PointerButton {
+            action: PressAction::Release,
+            ..
+        } => true,
         InputOp::Targeted { op, .. } | InputOp::OnSeat { op, .. } => cleanup_input(op),
         _ => false,
     }

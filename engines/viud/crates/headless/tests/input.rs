@@ -144,15 +144,31 @@ fn human_input_yields_agent_injection_for_500_ms() {
     let mut probe = Probe::start(&mut process, "headless-agent-yield");
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "headless-agent-yield");
-    bus.call(SERVICE, "comp.input.key", json!({"seat":"human","window":target(&row),"key":"a"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"human","window":target(&row),"key":"a"}),
+    );
     probe.wait_for("PROBE seat \"seat0\" key 30 0");
     let before = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
-    let refused = bus.request(SERVICE, "comp.input.key", json!({"seat":"agent","window":target(&row),"key":"b"}));
+    let refused = bus.request(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","window":target(&row),"key":"b"}),
+    );
     assert_ne!(refused["rc"], 0, "{refused}");
     assert!(refused.to_string().contains("human_input"), "{refused}");
-    bus.call(SERVICE, "comp.input.key", json!({"seat":"agent","window":target(&row),"key":"b","action":"release"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","window":target(&row),"key":"b","action":"release"}),
+    );
     thread::sleep(Duration::from_millis(510));
-    bus.call(SERVICE, "comp.input.key", json!({"seat":"agent","window":target(&row),"key":"b"}));
+    bus.call(
+        SERVICE,
+        "comp.input.key",
+        json!({"seat":"agent","window":target(&row),"key":"b"}),
+    );
     probe.wait_for("PROBE seat \"agent\" key 48 0");
     let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
     assert_eq!(after["human"], before["human"]);

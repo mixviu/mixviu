@@ -443,7 +443,8 @@ fn arm_repeat(lp: &mut Loop, seat: surfaces::SeatKind, token: u64) {
                 return TimeoutAction::Drop;
             }
             if seat == surfaces::SeatKind::Agent
-                && super::injection::seat(lp, seat).and_then(|s| s.get_keyboard())
+                && super::injection::seat(lp, seat)
+                    .and_then(|s| s.get_keyboard())
                     .and_then(|k| k.current_focus())
                     .is_some_and(|surface| lp.state.seat.agent_yielded(&surface))
             {

@@ -18,20 +18,61 @@ fn human_delivery_yields_only_its_recipient_for_500_ms() {
     let recipient = pointer.current_focus().unwrap();
     let (b, _, _) = h.mapped_toplevel(64, 48);
     h.agent_press(&b, 0x111);
-    let other = h.wire.state.seat.agent.as_ref().unwrap().get_pointer().unwrap().current_focus().unwrap();
+    let other = h
+        .wire
+        .state
+        .seat
+        .agent
+        .as_ref()
+        .unwrap()
+        .get_pointer()
+        .unwrap()
+        .current_focus()
+        .unwrap();
     let keyboard = h.wire.state.seat.seat.get_keyboard().unwrap();
-    keyboard.set_focus(&mut h.wire.state, Some(other.clone()), SERIAL_COUNTER.next_serial());
+    keyboard.set_focus(
+        &mut h.wire.state,
+        Some(other.clone()),
+        SERIAL_COUNTER.next_serial(),
+    );
     h.wire.state.seat.human_surface_input.clear();
     h.wire.state.seat.human_input_dispatch = true;
-    pointer.button(&mut h.wire.state, &ButtonEvent { serial: SERIAL_COUNTER.next_serial(), time: 1, button: 0x111, state: ButtonState::Pressed });
+    pointer.button(
+        &mut h.wire.state,
+        &ButtonEvent {
+            serial: SERIAL_COUNTER.next_serial(),
+            time: 1,
+            button: 0x111,
+            state: ButtonState::Pressed,
+        },
+    );
     h.wire.state.seat.human_input_dispatch = false;
-    let before = (pointer.current_location(), pointer.current_focus(), pointer.current_pressed(), keyboard.current_focus(), keyboard.pressed_keys());
+    let before = (
+        pointer.current_location(),
+        pointer.current_focus(),
+        pointer.current_pressed(),
+        keyboard.current_focus(),
+        keyboard.pressed_keys(),
+    );
     assert!(h.wire.state.seat.agent_yielded(&recipient));
-    assert!(!h.wire.state.seat.agent_yielded(&other), "the unrelated keyboard focus must not yield");
-    h.wire.state.seat.human_surface_input[0].1 = std::time::Instant::now() - std::time::Duration::from_millis(501);
+    assert!(
+        !h.wire.state.seat.agent_yielded(&other),
+        "the unrelated keyboard focus must not yield"
+    );
+    h.wire.state.seat.human_surface_input[0].1 =
+        std::time::Instant::now() - std::time::Duration::from_millis(501);
     assert!(!h.wire.state.seat.agent_yielded(&recipient));
     // The yield check itself never changes human input state.
-    assert_eq!(before, (pointer.current_location(), pointer.current_focus(), pointer.current_pressed(), keyboard.current_focus(), keyboard.pressed_keys()));
+    assert_eq!(
+        before,
+        (
+            pointer.current_location(),
+            pointer.current_focus(),
+            pointer.current_pressed(),
+            keyboard.current_focus(),
+            keyboard.pressed_keys()
+        )
+    );
 }
 
 #[test]
