@@ -89,30 +89,30 @@ fn it_follows_the_authored_look() {
 #[test]
 fn the_accent_in_the_resolved_mode_is_the_sealed_accent() {
     for scheme in settings::registry::SCHEMES {
-      for mode in ["dark", "light"] {
-        let values = settingsd::store::canonical(registry::Values::from([
-            ("appearance.scheme".into(), json!(scheme)),
-            ("appearance.mode".into(), json!(mode)),
-        ]));
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = authority(dir.path(), values.clone());
-        let desktop = state.snapshot.effective["desktop"].clone();
-        let accent = desktop.accent.expect("sealed accent");
-        assert_eq!(
-            settings::resolve::accents_of(&state.snapshot.effective)["desktop"],
-            accent
-        );
-        let answer = palette(&mut state, json!({"binding": binding()})).unwrap();
-        assert_eq!(
-            answer["palette"][desktop.mode.as_str()]["accent"],
-            serde_json::to_value(accent).unwrap(),
-            "{values:?}"
-        );
-        for each in ["dark", "light"] {
-            let flat = answer["palette"][each]["flat"].as_object().unwrap();
-            assert_eq!(flat.len(), 31, "{each}: every role flattened");
+        for mode in ["dark", "light"] {
+            let values = settingsd::store::canonical(registry::Values::from([
+                ("appearance.scheme".into(), json!(scheme)),
+                ("appearance.mode".into(), json!(mode)),
+            ]));
+            let dir = tempfile::tempdir().unwrap();
+            let mut state = authority(dir.path(), values.clone());
+            let desktop = state.snapshot.effective["desktop"].clone();
+            let accent = desktop.accent.expect("sealed accent");
+            assert_eq!(
+                settings::resolve::accents_of(&state.snapshot.effective)["desktop"],
+                accent
+            );
+            let answer = palette(&mut state, json!({"binding": binding()})).unwrap();
+            assert_eq!(
+                answer["palette"][desktop.mode.as_str()]["accent"],
+                serde_json::to_value(accent).unwrap(),
+                "{values:?}"
+            );
+            for each in ["dark", "light"] {
+                let flat = answer["palette"][each]["flat"].as_object().unwrap();
+                assert_eq!(flat.len(), 31, "{each}: every role flattened");
+            }
         }
-      }
     }
 }
 
