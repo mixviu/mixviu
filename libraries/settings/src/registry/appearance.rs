@@ -86,7 +86,8 @@ pub(super) const KEYS: &[K] = &[
         D::TextPaneSize,
         &[Text, Layout, Resources],
     )
-    .used_when("Drawing Term and Ced text; per-window zoom is added afterwards"),
+    .used_when("Drawing Term and Ced text; per-window zoom is added afterwards")
+    .page(EXPERIMENTAL).tier("experimental"),
     k(
         "appearance.icon_stroke",
         Number {
