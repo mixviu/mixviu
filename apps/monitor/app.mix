@@ -117,6 +117,7 @@ on monitor.select
   if busy_monitor($state) then return end
   if not contains(keys($event.args),"pid") then reply(10,json_encode({error_code:"ARGUMENT",message:"pid is required"}));return end
   $pid=$event.args.pid
+  if $pid==1 then reply(10,json_encode({error_code:"PROTECTED",message:"Select a process other than PID 1"}));return end
   if $pid!=nil and (type($pid)!="number" or $pid<0 or $pid>4294967295 or floor($pid)!=$pid) then reply(10,json_encode({error_code:"ARGUMENT",message:"pid must be a process id or null"}));return end
   if $pid!=nil and not any($state.processes,fn($p)=$p.pid==$pid) then reply(10,json_encode({error_code:"ARGUMENT",message:"No such process in the table"}));return end
   $state.selected=$pid;publish_monitor($state);reply(0,json_encode({selected:$pid}))

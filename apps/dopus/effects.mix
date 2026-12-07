@@ -2,6 +2,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
 -- Pure edge argument preparation; event handlers stay in effect-job.mix.
+$viewer=require("viewer/core.mix")
+fn dopus_image($path)
+  return type($path)=="string" and $viewer.supported($path)
+end
 fn dopus_open_argv($path)
   if type($path)!="string" then raise("INVALID_ARGUMENT","Open requires a local absolute path") end
   -- Reuse the byte-preserving local-path codec. Raw names remain file URIs

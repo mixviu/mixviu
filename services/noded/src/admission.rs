@@ -293,7 +293,11 @@ mod tests {
         use rand::rngs::OsRng;
 
         // A provisioned d2 keypair (the seed + the pubkey in the member record).
-        let signing = SigningKey::generate(&mut OsRng);
+        let signing = {
+            let mut seed = [0u8; 32];
+            rand::RngCore::fill_bytes(&mut OsRng, &mut seed);
+            SigningKey::from_bytes(&seed)
+        };
         let seed = signing.to_bytes();
         let pubkey_b64 = B64.encode(signing.verifying_key().to_bytes());
         let member = serde_json::json!({

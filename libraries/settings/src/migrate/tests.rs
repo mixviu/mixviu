@@ -488,7 +488,7 @@ fn keymaps_and_the_app_domains_are_copied_leaf_by_leaf() {
         stored(&m, "keymaps.dopus.nav.parent"),
         Some(&json!(["Ctrl+U"]))
     );
-    assert_eq!(stored(&m, "terminal.font.size"), Some(&json!(13.5)));
+    assert_eq!(stored(&m, "appearance.mono_size"), Some(&json!(13.5)));
     assert_eq!(stored(&m, "terminal.padding"), Some(&json!(2)));
     assert_eq!(stored(&m, "email.mail.page_size"), Some(&json!(75)));
     assert_eq!(stored(&m, "ced.editor.padding"), Some(&json!(4)));
@@ -540,8 +540,8 @@ fn email_accounts_are_one_array_leaf() {
 #[test]
 fn an_empty_record_keeps_its_scheme_and_frozen_auto_decorations() {
     // The format-4 record always serialises `scheme` (model.rs), and today's
-    // default scheme is studio, not the v2 default mixos (§2.2): so the one
-    // value an empty record carries is that scheme, copied explicitly.
+    // default scheme is studio, not the v2 default mixos (§2.2). Two values
+    // survive: that explicit scheme and the frozen auto decorations.
     let m = migrated(&Desktop::default());
     assert_eq!(m.values.len(), 2, "{:?}", m.values);
     assert_eq!(stored(&m, "window.decorations"), Some(&json!("auto")));
@@ -593,7 +593,7 @@ fn the_rich_record_maps_every_row_exactly() {
         ("shell.panels.bottom.mode", json!("overlay")),
         ("shell.panels.bottom.thickness", json!(56)),
         ("keymaps.dopus.nav.parent", json!(["Ctrl+U"])),
-        ("terminal.font.size", json!(13.5)),
+        ("appearance.mono_size", json!(13.5)),
         ("ced.editor.padding", json!(4)),
         ("email.mail.page_size", json!(75)),
         ("apps.term.scheme", json!("ocean")),
@@ -605,7 +605,12 @@ fn the_rich_record_maps_every_row_exactly() {
     .collect();
     assert_eq!(m.values, expected);
     assert!(m.report.dropped.is_empty());
-    assert!(m.report.changed.is_empty());
+    assert_eq!(m.report.changed.len(), 1);
+    assert_eq!(m.report.changed[0].from, "terminal.font.size");
+    assert_eq!(
+        m.report.changed[0].to.as_deref(),
+        Some("appearance.mono_size")
+    );
 }
 
 #[test]

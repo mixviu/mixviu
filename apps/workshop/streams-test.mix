@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Streams model and view, headless (no viu, no Bus).
+$m=require("model.mix");$st=require("streams.mix");$ui=require("streams-ui.mix");$tree=require("tree.mix");$counter=require("counter.mix")
+fn check($v,$why) if not $v then raise("STREAMS_TEST",$why) end end
+fn reply_of($rc,$value) return {rc:0,body:{rc:$rc,body:json_encode($value)}} end
+$svc=$st.svc();$s=$m.initial()
+check($s.streams.available==nil and len($s.streams.rows)==0,"initial state")
+-- list answered: two streams, one building, one closed
+$s=$st.refresh($s);$ticket=$s.streams.list_ticket;check($ticket!=nil,"refresh issues a list")
+$rows=[{id:"s-a",title:"Fix tab cells",branch:"ws/fix-tab-cells",path:"/home/user/Projects/mixviu-ws-fix-tab-cells",base:"origin/main",state:"open",session:nil,build:{op:"job-1",ended:nil,state:nil,rc:nil}},
+       {id:"s-b",title:"Old work",branch:"ws/old-work",path:"/home/user/Projects/mixviu-ws-old-work",base:"origin/main",state:"closed",session:nil,build:{op:"job-0",ended:1,state:"done",rc:0}}]
+$s=$st.received($s,{owner:"streams",command:$svc..".list",ticket:$ticket,acting:false},reply_of(0,{streams:$rows}))
+check($s.streams.available==true and len($s.streams.rows)==2,"list taken")
+check($st.badge($rows[0])=="building" and $st.badge($rows[1])=="closed","badges")
+check($st.badge({state:"open",build:{ended:5,state:"done",rc:101}})=="red 101" and $st.badge({state:"open",build:{ended:5,state:"cancelled"}})=="cancelled","red and cancelled badges")
+-- a stale list reply (old ticket) is ignored
+$s2=$st.received($s,{owner:"streams",command:$svc..".list",ticket:-1,acting:false},reply_of(0,{streams:[]}))
+check(len($s2.streams.rows)==2,"stale list ignored")
+-- tree: Streams branch with New, the open stream, and a Closed group
+$t=$st.tree($s);check($t.key=="streams" and $t.kind=="streams","tree root")
+$keys=map($t.children,fn($c)=$c.key)
+check(contains($keys,"streams:new") and contains($keys,"stream:s-a") and contains($keys,"streams:closed"),"tree rows "..json_encode($keys))
+check(any($tree.rows($s),fn($r)=$r.key=="streams"),"Streams appears in the Workshop tree")
+-- service absent: a clear row, no error spam
+$s3=$m.initial();$s3=$st.refresh($s3)
+$s3=$st.received($s3,{owner:"streams",command:$svc..".list",ticket:$s3.streams.list_ticket,acting:false},{rc:0,body:{rc:10,body:"Service 'stream-lab' not found"}})
+check($s3.streams.available==false and $s3.streams.error==nil,"absent service is a state, not an error")
+check(any($st.tree($s3).children,fn($c)=$c.kind=="streams_down"),"absent service row")
+-- select reads events and status; events append in seq order
+$s=$st.pick($s,"s-a");check($s.streams.read_ticket!=nil and $s.streams.status_ticket!=nil,"select reads")
+$ev=[{stream:"s-a",seq:1,kind:"created",branch:"ws/fix-tab-cells",base_sha:"3278d2edd6574c26",at:1796204568},{stream:"s-a",seq:2,kind:"build.started",op:"job-1",sha:"3278d2edd6574c26",build_kind:"fmt",at:1796204570}]
+$s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$s.streams.read_ticket,acting:false},reply_of(0,{events:$ev}))
+check($s.streams.seq==2 and len($s.streams.events)==2,"events read")
+-- stream.updated is only a wake-up: its body is never shown, a read is
+$s=$st.topic($s,{stream:"s-a",seq:3,kind:"build.done",op:"job-1",state:"done",rc:0,ok:true,log:"/forged",at:1796204600})
+check($s.streams.seq==2 and $s.streams.read_ticket!=nil,"a topic reads from streamd and shows nothing of its own body")
+$t1=$s.streams.read_ticket
+-- a second wake-up while that read is out is kept, not lost
+$s=$st.topic($s,{stream:"s-a",seq:4,kind:"closed",at:1796204700})
+check($s.streams.read_again==true and $s.streams.read_ticket==$t1,"a wake-up during a read is remembered")
+$s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$t1,acting:false},reply_of(0,{events:[{stream:"s-a",seq:3,kind:"build.done",op:"job-1",state:"done",rc:0,ok:true,log:"/var/log/buildd/job-1.log",at:1796204600}],next:3,more:false}))
+check($s.streams.seq==3 and $s.streams.read_ticket!=nil and $s.streams.read_ticket!=$t1 and not $s.streams.read_again,"and read once the first read answers")
+-- more:true reads on
+$t2=$s.streams.read_ticket
+$s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$t2,acting:false},reply_of(0,{events:[],next:3,more:true}))
+check($s.streams.read_ticket!=nil and $s.streams.read_ticket!=$t2,"more means read again")
+$s=$st.received($s,{owner:"streams",command:$svc..".read",ticket:$s.streams.read_ticket,acting:false},reply_of(0,{events:[],next:3,more:false}))
+check($s.streams.read_ticket==nil,"and stops when streamd has no more")
+check($st.badge({state:"closing",build:nil})=="closing","a closing stream says so")
+$q0=len($s.queue);$s.row_key="stream:s-a";$s=$ui.intent($s,{id:"stream-force-close"},{})
+$fc=filter($s.queue,fn($t)=$t.owner=="streams" and $t.command=="stream.close")
+check(len($fc)>=1 and $fc[len($fc)-1].body.force==true,"force close asks streamd with force")
+check(deep_eq($ui.argv("cargo test -p \"a b\" --x 'c d' \"\""),["cargo","test","-p","a b","--x","c d",""]),"the build field splits like a shell, keeping quoted spaces and empty quotes")
+check(deep_eq($ui.argv("  cargo   check  "),["cargo","check"]),"repeated spaces are one gap")
+-- another stream's event only refreshes the list
+$before=$s.streams.seq;$s=$st.topic($s,{stream:"s-b",seq:1,kind:"x"});check($s.streams.seq==$before,"other stream ignored")
+-- projection
+$s.row_key="stream:s-a";$p=$ui.project($s)
+check($p.show_streams and $p.stream_view and not $p.stream_new,"stream panel shown")
+check($p.stream_build.properties.enabled==false,"no second build while one runs")
+check(any($p.stream_events.initial,fn($b)=contains($b.text ?? "","job-1 green")),"build.done rendered")
+check(any($p.stream_events.initial,fn($b)=contains($b.text ?? "","/var/log/buildd/job-1.log")),"its log path is shown")
+check(any($p.stream_events.initial,fn($b)=contains($b.text ?? "","(fmt) queued")),"the build kind is shown, not the event kind")
+$s.row_key="streams:new";$p=$ui.project($s);check($p.stream_new and not $p.stream_create.properties.enabled,"create needs a title")
+$s=$ui.intent($s,{id:"stream-new-title",value:"Retry scope"},{});$p=$ui.project($s);check($p.stream_create.properties.enabled,"title enables create")
+-- Bus surface
+$out=$st.request($s,{command:"workshop.streams",args:{},headers:{}});check($out.rc==0 and len($out.body.streams)==2,"workshop.streams lists")
+$out=$st.request($s,{command:"workshop.streams.select",args:{stream:"nope"},headers:{}});check($out.rc==14,"unknown stream refused")
+$out=$st.request($s,{command:"workshop.streams.explode",args:{},headers:{}});check($out.rc==10,"unknown verb refused")
+-- acting reply: error surfaces, success of new selects the stream
+$s=$st.received($s,{owner:"streams",command:$svc..".close",ticket:99,acting:true,reply:nil},reply_of(15,{error_code:"UNPUSHED",message:"1 commit(s) exist only in this worktree"}))
+check(starts_with($s.streams.error,"UNPUSHED"),"refusal shown: "..to_string($s.streams.error))
+$s=$st.received($s,{owner:"streams",command:$svc..".new",ticket:100,acting:true,reply:nil},reply_of(0,{stream:"s-c",branch:"ws/retry-scope",path:"/home/user/Projects/mixviu-ws-retry-scope"}))
+check($s.row_key=="stream:s-c" and $s.streams.selected=="s-c" and $s.streams.error==nil,"new stream selected")
+print("streams-test ok")

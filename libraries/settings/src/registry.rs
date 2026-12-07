@@ -53,7 +53,7 @@ pub use shell::{PANEL_THICKNESS_STEPS, snap_panel_thickness};
 pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
-pub const REGISTRY_VERSION: u32 = 5;
+pub const REGISTRY_VERSION: u32 = 6;
 pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
@@ -254,6 +254,8 @@ pub enum DefaultValue {
     Bool(bool),
     Int(i64),
     Number(f64),
+    /// The shared text-pane profile owns this default.
+    TextPaneSize,
     Text(&'static str),
     /// A JSON literal (lists).
     Json(&'static str),
@@ -409,6 +411,7 @@ fn default_json(default: DefaultValue, captures: &[(&'static str, String)]) -> O
         DefaultValue::Bool(b) => Some(Value::Bool(b)),
         DefaultValue::Int(n) => Some(n.into()),
         DefaultValue::Number(n) => Some(n.into()),
+        DefaultValue::TextPaneSize => Some(design::text_pane::profile().size.into()),
         DefaultValue::Text(s) => Some(s.into()),
         DefaultValue::Json(text) => {
             Some(serde_json::from_str(text).expect("registry JSON default"))

@@ -47,7 +47,8 @@ fn assert_face(primary: &Primary, raster: &Raster, family: &str, weight: u16) {
             .ceil()
             .max(1.0) as u32
     );
-    assert_eq!(raster.baseline, metrics.ascent.ceil() as i32);
+    let grid = design::text_pane::grid(metrics.ascent, metrics.descent, metrics.leading);
+    assert_eq!(raster.baseline, grid.baseline_px);
 }
 
 fn raster(primary: &Primary) -> Raster {
