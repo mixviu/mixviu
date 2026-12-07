@@ -218,6 +218,38 @@ pub(crate) fn prepare(
     })
 }
 
+// The installed manifest is the ownership boundary, including its context.
+// Third-party same-named icons and the four caption originals stay untouched.
+fn owned_icon(path: &Path) -> Option<viu::icons::Icon> {
+    let context = path.parent()?;
+    if context.parent()?.file_name()? != "scalable"
+        || context.parent()?.parent()?.file_name()? != "mixos"
+        || context.parent()?.parent()?.parent()?.file_name()? != "icons"
+    {
+        return None;
+    }
+    static ALIASES: OnceLock<serde_json::Value> = OnceLock::new();
+    let manifest = ALIASES.get_or_init(|| {
+        let source = include_str!("../../../share/icons/manifest.conf.mix")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        serde_json::from_str(&source).expect("icon manifest")
+    });
+    let name = path.file_stem()?.to_str()?;
+    manifest["icons"].as_array()?.iter().find_map(|alias| {
+        (alias["name"].as_str() == Some(name)
+            && alias["context"].as_str() == context.file_name()?.to_str())
+        .then(|| {
+            alias["source"]
+                .as_str()
+                .and_then(viu::icons::Icon::from_name)
+        })
+        .flatten()
+    })
+}
+
 fn prepare_with(
     tree: &scene::ResolvedScene,
     lists: &crate::templates::PreparedLists,
@@ -226,6 +258,10 @@ fn prepare_with(
     resolve: impl Fn(&str, u32, Option<&str>) -> Option<PathBuf>,
 ) -> Prepared {
     let mut prepared = Prepared::new();
+    cache
+        .lock()
+        .unwrap()
+        .retain(|key, _| key.3.is_none_or(|old| old == stroke.to_bits()));
     let mut insert = |key, id: &str, node: &scene::Node, app: Option<&str>| {
         if node.family != "image" || crate::view::flag(node, "hidden") {
             return;
@@ -248,13 +284,18 @@ fn prepare_with(
                 .unwrap_or(16.0)
         });
         let size = size[0].max(size[1]).ceil() as u32;
+        // Resolve theme precedence before recognising one of our installed aliases.
+        let path = (!source.starts_with("icon:") && source != "brand:cyclops")
+            .then(|| resolve(source, size, app))
+            .flatten();
+        let owned = path.as_deref().and_then(owned_icon);
         let cache_key = (
             source.to_owned(),
             size,
             app.map(str::to_owned),
-            source.starts_with("icon:").then(|| stroke.to_bits()),
+            (source.starts_with("icon:") || owned.is_some()).then(|| stroke.to_bits()),
         );
-        if !Path::new(source).is_absolute()
+        if (source.starts_with("icon:") || source == "brand:cyclops" || owned.is_some())
             && let Some(asset) = cache.lock().ok().and_then(|mut cache| {
                 cache
                     .get(&cache_key)
@@ -271,9 +312,12 @@ fn prepare_with(
         let embedded: Option<(Arc<[u8]>, bool)> = if source == "brand:cyclops" {
             Some((BRAND.into(), false))
         } else {
-            source
-                .strip_prefix("icon:")
-                .and_then(viu::icons::Icon::from_name)
+            owned
+                .or_else(|| {
+                    source
+                        .strip_prefix("icon:")
+                        .and_then(viu::icons::Icon::from_name)
+                })
                 .map(|icon| {
                     (
                         viu::icons::source_at(icon, stroke).into_bytes().into(),
@@ -290,9 +334,9 @@ fn prepare_with(
             let mut cache = cache.lock().unwrap();
             cache.insert(cache_key, (asset.clone(), None));
             prepared.insert(key, asset);
-        } else if let Some(path) = resolve(source, size, app) {
-            // Explicit sources must be resolved each preparation: a new file
-            // must replace a cached fallback. Still reuse unchanged decoded
+        } else if let Some(path) = path {
+            // File sources, including names, resolve each preparation: a new
+            // theme's file must replace a cached fallback. Reuse unchanged decoded
             // bytes once the resolver has confirmed which path now wins.
             if let Some(asset) = cache.lock().ok().and_then(|mut cache| {
                 cache
@@ -444,6 +488,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn theme_switch_same_stroke_resolves_new_file_in_shared_cache() {
+        let root = tempfile::tempdir().unwrap();
+        for (theme, colour) in [("First", "red"), ("Second", "blue")] {
+            let path = root
+                .path()
+                .join(format!("icons/{theme}/scalable/apps/example.svg"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="{colour}"/></svg>"#)).unwrap();
+        }
+        let tree = scene::resolve(&scene::parse("---\nscene: 1\nname: theme\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"example\", w: 20, h: 20}\n```\n").unwrap()).unwrap();
+        let lists = crate::templates::validate_templates(&tree).unwrap();
+        let cache = Mutex::new(AssetCache::default());
+        let mut ids = Vec::new();
+        for theme in ["First", "Second", "Second"] {
+            let resolver = crate::freedesktop::Resolver::new(
+                crate::freedesktop::Lookup::in_data_dirs(theme, [root.path().into()]),
+            );
+            let images = prepare_with(&tree, &lists, &cache, 1.5, |source, size, app| {
+                resolver.resolve(source, size, app)
+            });
+            let Asset::Svg(svg) = &images[&key("root", None)] else {
+                panic!("SVG")
+            };
+            assert!(
+                String::from_utf8_lossy(&svg.bytes).contains(if theme == "First" {
+                    "red"
+                } else {
+                    "blue"
+                })
+            );
+            ids.push(svg.id);
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!(ids[1], ids[2]);
+    }
+
+    #[test]
     fn golden_embedded_sources_match_other_consumers() {
         for name in ["bell", "volume-2", "globe", "x"] {
             let icon = viu::icons::Icon::from_name(name).unwrap();
@@ -498,8 +579,30 @@ mod tests {
         };
         let light = prepare(1.5);
         assert_ne!(light, prepare(2.0));
-        assert_eq!(light, prepare(1.5));
-        assert_eq!(cache.lock().unwrap().len(), 2);
+        assert_ne!(light, prepare(1.5));
+        assert_eq!(cache.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn only_owned_manifest_aliases_take_stroke() {
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/mixos/scalable/status/notifications-symbolic.svg"
+            )),
+            Some(viu::icons::Icon::Bell)
+        );
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/breeze/scalable/status/notifications-symbolic.svg"
+            )),
+            None
+        );
+        assert_eq!(
+            owned_icon(Path::new(
+                "/usr/share/icons/mixos/scalable/actions/window-close-symbolic.svg"
+            )),
+            None
+        );
     }
 
     #[test]
@@ -641,9 +744,7 @@ shown: {widget: "image", src: "visible", w: 20, h: 20}
             Some(path.clone())
         });
         assert_eq!(first.len(), 1);
-        let second = prepare_with(&tree, &lists, &cache, 1.5, |_, _, _| {
-            panic!("unchanged inputs must reuse the asset")
-        });
+        let second = prepare_with(&tree, &lists, &cache, 1.5, |_, _, _| Some(path.clone()));
         let Some(Asset::Svg(a)) = first.get(&key("shown", None)) else {
             panic!("SVG");
         };
@@ -758,9 +859,9 @@ icon: {widget: "image", src: "", w: 31, h: 31}
         });
         assert!(matches!(rasters.get(&root), Some(Asset::Raster(_))));
         assert!(matches!(svgs.get(&root), Some(Asset::Svg(_))));
-        // Reusing a cache bypasses resolution and keeps the same decoded handle.
+        // Re-resolve precedence while reusing the unchanged decoded handle.
         let cached = prepare_with(&tree, &lists, &raster_cache, 1.5, |_, _, _| {
-            panic!("cached asset must bypass lookup")
+            Some(fixtures.join("icon.png"))
         });
         let (Some(Asset::Raster(first)), Some(Asset::Raster(second))) =
             (rasters.get(&root), cached.get(&root))

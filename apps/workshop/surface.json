@@ -278,6 +278,86 @@
       "name": "workshop.agents.answer",
       "read_only": false,
       "version": "0.2.0"
+    },
+    {
+      "args": {},
+      "description": "The Streams branch: streamd's work streams as Workshop shows them ({available, error, selected, streams:[{id, repo, title, branch, path, state, session, build}]}); available is null until streamd has answered",
+      "name": "workshop.streams",
+      "read_only": true,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "stream": "stream id (s-...)"
+      },
+      "description": "Select a stream; its events are read back from streamd's journal, then followed live on stream.updated. An unknown id is refused (UNKNOWN_STREAM, rc 14)",
+      "name": "workshop.streams.select",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {},
+      "description": "List the streams again from streamd; answers {refreshing:true}",
+      "name": "workshop.streams.refresh",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "base": "optional base ref (default the repo's, e.g. origin/main)",
+        "id": "optional idempotency id",
+        "repo": "optional repo (default the only one configured)",
+        "title": "what the stream is for (its branch is ws/<slug>)"
+      },
+      "description": "Create a stream through streamd: a fresh worktree on its own branch from a freshly fetched base; answers streamd's reply {stream, branch, path, base_sha}",
+      "name": "workshop.streams.new",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "agent": "optional agentd agent (default streamd's)",
+        "id": "optional idempotency id",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Start the stream's agent session in its worktree, or reuse its live one; answers {stream, session, existing?}",
+      "name": "workshop.streams.agent",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "content": "the prompt text",
+        "id": "optional idempotency id",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Prompt the stream's agent session; its turn's end arrives as the stream's turn.done event",
+      "name": "workshop.streams.prompt",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "command": "argv list, e.g. [\"cargo\",\"check\",\"-p\",\"buildinfo\"]",
+        "id": "optional idempotency id",
+        "kind": "optional check|fmt|gate (default check)",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Build the stream's HEAD on the farm through buildd (unpushed commits are pushed first); answers {stream, op, sha}. UNAVAILABLE (rc 16) when buildd is not on this node's Bus",
+      "name": "workshop.streams.build",
+      "read_only": false,
+      "version": "0.1.0"
+    },
+    {
+      "args": {
+        "force": "optional bool: discard uncommitted files (never unpushed commits)",
+        "id": "optional idempotency id",
+        "stream": "optional stream (default the selected one)"
+      },
+      "description": "Close the stream: end its agent session, remove the worktree, keep the branch. Refuses unpushed commits, and dirty files unless force",
+      "name": "workshop.streams.close",
+      "read_only": false,
+      "version": "0.1.0"
     }
   ],
   "schema": "workshop.v1"

@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- One snapshot, ordered launches, no watches or retry loop.
+fn launch_entries($values, $rpc)
+  $snapshot = $rpc("comp", "comp.windows.list", {})
+  if $snapshot.rc != 0 then raise("STARTUP", "Cannot read windows") end
+  $seen = map($snapshot.body.windows, fn($w) = $w.app_id)
+  $results = []
+  for $id in $values["apps_startup.entries"] ?? []
+    $entry = $rpc("apps", "apps.get", {id: $id})
+    if $entry.rc != 0 then push($results, {id: $id, status: "not_found"});continue end
+    $app_id = $entry.body.startup_wm_class ?? ""
+    if $app_id == "" then $app_id = re_replace($id, "\\.desktop$", "") end
+    if contains($seen, $app_id) then push($results, {id: $id, status: "running"});continue end
+    $request = {id: $id}
+    $place = $values["apps_startup.place." .. $id]
+    if $place != nil then $request.place = $place end
+    $launch = $rpc("apps", "apps.launch", $request)
+    push($results, {id: $id, status: $launch.rc == 0 ? "launched" : "failed", rc: $launch.rc})
+    if $launch.rc == 0 then push($seen, $app_id) end
+  end
+  return $results
+end

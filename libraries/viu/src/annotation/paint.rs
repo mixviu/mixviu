@@ -283,6 +283,48 @@ fn paint_marker(pixmap: &mut Pixmap, shape: &Shape, face: &Face) -> Result<(), S
     paint_text(pixmap, shape, face, Some(ink))
 }
 
+/// Fit all text using the same embedded face and wrapping as the raster path.
+pub fn fit_text(mut shape: Shape, face: &Face) -> Result<Shape, String> {
+    shape.validate()?;
+    if shape.kind != Kind::Text {
+        return Ok(shape);
+    }
+    let size = shape.size.ok_or("missing text size")?;
+    let (left, top, right, bottom) = shape.bounds();
+    let mut guard = face.fonts.lock().map_err(|_| "text shaper poisoned")?;
+    let (fonts, _) = &mut *guard;
+    let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.25));
+    {
+        let mut b = buffer.borrow_with(fonts);
+        b.set_size(Some(right - left), None);
+        b.set_wrap(cosmic_text::Wrap::WordOrGlyph);
+        b.set_text(
+            shape.text.as_deref().ok_or("missing text")?,
+            &Attrs::new().family(Family::Name(&face.family)),
+            Shaping::Advanced,
+            None,
+        );
+        b.shape_until_scroll(false);
+    }
+    let mut height = bottom - top;
+    let width = right - left;
+    for run in buffer.layout_runs() {
+        height = height.max(run.line_top + run.line_height);
+        if run.line_w > width + 0.01 {
+            return Err("text box is too narrow for a glyph; widen it".into());
+        }
+    }
+    shape.points = vec![
+        super::document::Point { x: left, y: top },
+        super::document::Point {
+            x: left + width.ceil(),
+            y: top + height.ceil(),
+        },
+    ];
+    shape.validate()?;
+    Ok(shape)
+}
+
 /// Text inside the object's box, clipped to it and to the image, so hit
 /// bounds, selection and export agree. A marker's number is centred.
 fn paint_text(
@@ -305,6 +347,7 @@ fn paint_text(
     {
         let mut buffer = buffer.borrow_with(fonts);
         buffer.set_size(Some(right - left), Some(bottom - top));
+        buffer.set_wrap(cosmic_text::Wrap::WordOrGlyph);
         buffer.set_text(&content, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(false);
     }
@@ -389,6 +432,56 @@ mod tests {
             s.number = Some(1);
         }
         s
+    }
+
+    #[test]
+    fn text_box_grows_to_keep_wrapped_text_in_canvas_and_png() {
+        let face = face();
+        let mut d = Document::new(RgbaImage::from_pixel(
+            3840,
+            2160,
+            Rgba([255, 255, 255, 255]),
+        ))
+        .unwrap();
+        let mut s = Shape::new(
+            Kind::Text,
+            vec![
+                Point {
+                    x: 2350.0,
+                    y: 1560.0,
+                },
+                Point {
+                    x: 3500.0,
+                    y: 1700.0,
+                },
+            ],
+            [0, 0, 0, 255],
+            1.0,
+        );
+        s.size = Some(96.0);
+        s.text = Some("Annotated by a Mix script".into());
+        let id = d.add(s).unwrap();
+        let (_, _, right, bottom) = d.object(id).unwrap().shape.bounds();
+        assert!(bottom > 1700.0 && right <= 3500.0);
+        let canvas = d.render(&face).unwrap();
+        assert!(
+            (1700..bottom as u32)
+                .any(|y| (2350..3500).any(|x| canvas.get_pixel(x, y).0 != [255, 255, 255, 255]))
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wrapped.png");
+        d.export(&path, &face).unwrap();
+        assert_eq!(image::open(path).unwrap().to_rgba8(), canvas);
+        assert!(d.undo());
+        assert!(d.redo());
+        assert_eq!(d.object(id).unwrap().shape.bounds().3, bottom);
+        let mut narrow = d.object(id).unwrap().shape.clone();
+        narrow.points[1].x = narrow.points[0].x + 1.0;
+        assert!(d.add(narrow).unwrap_err().contains("too narrow"));
+        let mut outside = d.object(id).unwrap().shape.clone();
+        outside.points[0].y = 2100.0;
+        outside.points[1].y = 2110.0;
+        assert!(d.add(outside).unwrap_err().contains("exceeds image bounds"));
     }
 
     #[test]

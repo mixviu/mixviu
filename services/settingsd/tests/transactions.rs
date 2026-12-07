@@ -418,6 +418,24 @@ fn missing_primary_with_backup_requires_visible_recovery() {
     drop(state);
     let path = dir.path().join("desktop.conf.mix");
     std::fs::remove_file(&path).unwrap();
+    let files = || {
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name(),
+                    (
+                        std::fs::read(entry.path()).unwrap(),
+                        entry.metadata().unwrap().modified().unwrap(),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let before = files();
+    let root_mtime = std::fs::metadata(dir.path()).unwrap().modified().unwrap();
+    let backup = std::fs::read(dir.path().join("desktop.previous.conf.mix")).unwrap();
     let error = Store::open(dir.path(), &binding())
         .err()
         .unwrap()
@@ -428,7 +446,19 @@ fn missing_primary_with_backup_requires_visible_recovery() {
         "lost-primary diagnostic: {error}"
     );
     assert!(!path.exists());
-    assert!(dir.path().join("desktop.previous.conf.mix").exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("desktop.previous.conf.mix")).unwrap(),
+        backup
+    );
+    assert_eq!(
+        files(),
+        before,
+        "lost-primary refusal, including check_root, writes nothing"
+    );
+    assert_eq!(
+        std::fs::metadata(dir.path()).unwrap().modified().unwrap(),
+        root_mtime
+    );
 }
 #[test]
 fn session_seed_is_idempotent_and_never_recreates_lost_or_foreign_state() {

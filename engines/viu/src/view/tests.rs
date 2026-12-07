@@ -300,7 +300,7 @@ fn long_toast() -> String {
     include_str!("../../../../share/scenes/toast/scene.mix")
         // Exercise the original single title too: the behaviour guard must
         // not mask the renderer regression.
-        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
+        .replace("t_sum: {\"children\":[\"s_l0\",\"s_l1\",\"s_l2\"],\"gap\":2,\"hidden\":\"= not $model.summary_shown[0]\",\"widget\":\"column\"}", "t_sum: {\"bold\":true,\"elide\":true,\"fill\":true,\"size\":14,\"text\":\"= $model.summary\",\"widget\":\"text\"}")
         .replace("\"summary\":\"\"", &format!("\"summary\":\"{}\"", "W".repeat(120)))
         .replace("\"app\":\"\"", &format!("\"app\":\"{}\"", "W".repeat(120)))
         .replace("\"shown\":[false,false,false,false]", "\"shown\":[true,false,false,false]")
@@ -344,6 +344,79 @@ fn guarded_toast_fits_the_behaviour_seat_height() {
             placed.id,
             placed.rect
         );
+    }
+}
+
+#[test]
+fn toast_content_has_exact_bottom_padding_and_square_close() {
+    let svg = crate::images::Svg {
+        id: 0,
+        bytes: toolkit::icons::source(toolkit::Icon::X, 1.5)
+            .into_bytes()
+            .into(),
+        symbolic: true,
+    };
+    let glyph = crate::images::rasterise(&svg, 16, 16).unwrap();
+    let mut min = egui::pos2(16.0, 16.0);
+    let mut max = egui::Pos2::ZERO;
+    for (i, pixel) in glyph.pixels.iter().enumerate() {
+        if pixel.a() > 0 {
+            min.x = min.x.min((i % 16) as f32);
+            min.y = min.y.min((i / 16) as f32);
+            max.x = max.x.max((i % 16 + 1) as f32);
+            max.y = max.y.max((i / 16 + 1) as f32);
+        }
+    }
+    assert!((egui::Rect::from_min_max(min, max).center() - egui::pos2(8.0, 8.0)).length() <= 1.0);
+    for mode in ["light", "dark"] {
+        let look = crate::appearance::fixture(mode, 1.0);
+        let tree = scene::resolve(
+            &scene::parse(include_str!("../../../../share/scenes/toast/scene.mix")).unwrap(),
+        )
+        .unwrap();
+        for state in [
+            InteractionState::Resting,
+            InteractionState::Hovered,
+            InteractionState::Pressed,
+        ] {
+            let pair = &look
+                .theme
+                .design()
+                .tables()
+                .button
+                .cell(button_key(&tree.nodes["t_close"], state))
+                .pair;
+            assert!(
+                design::contrast_ratio(pair.surface, pair.foreground) >= 3.0,
+                "{mode} {state:?}"
+            );
+        }
+    }
+    for lines in [1, 3, 6] {
+        let mut model = json!({
+            "app":"Example", "summary_lines":["Notice","",""],
+            "summary_shown":[true,false,false], "has_body":true,
+            "lines":["one","two","three","four","five","six"],
+            "line_shown":[false,false,false,false,false,false],
+            "labels":["OK","","",""], "shown":[true,false,false,false]
+        });
+        for i in 0..lines {
+            model["line_shown"][i] = json!(true);
+        }
+        let original = include_str!("../../../../share/scenes/toast/scene.mix");
+        let old_model = original.lines().find(|s| s.starts_with("model: ")).unwrap();
+        let source = original.replace(old_model, &format!("model: {model}"));
+        // The behaviour's exact line boxes, gaps and two 14px insets.
+        let height = 28 + 24 + 6 + 20 + 6 + 18 * lines + 2 * (lines - 1) + 6 + 24;
+        let rt = runtime(&source, (360, height as u32));
+        let action = rect_of(&rt, "t_actions");
+        assert!(
+            (height as f32 - action.bottom() - 14.0).abs() <= 1.0,
+            "lines={lines} height={height} action={action:?}"
+        );
+        let close = rect_of(&rt, "t_close");
+        assert_eq!(close.size(), egui::vec2(24.0, 24.0));
+        assert_eq!(rect_of(&rt, "head").center().y, close.center().y);
     }
 }
 
@@ -674,6 +747,77 @@ fn text_in_row(rt: &UiRuntime<SceneUi>, list: &str, item: &str, id: &str) -> egu
         })
         .map(|placed| placed.rect)
         .unwrap_or_else(|| panic!("{list}/{item}/{id} not drawn"))
+}
+
+#[test]
+fn theme_switch_same_stroke_refreshes_all_open_scenes() {
+    // A theme selection changes the winning file without changing scene content.
+    // Use a local link instead of mutating process-wide XDG settings in tests.
+    let root = tempfile::tempdir().unwrap();
+    let selected = root.path().join("selected.svg");
+    let first = root.path().join("first.svg");
+    let second = root.path().join("second.svg");
+    for (path, colour) in [(&first, "red"), (&second, "blue")] {
+        std::fs::write(path, format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="{colour}"/></svg>"#)).unwrap();
+    }
+    std::os::unix::fs::symlink(&first, &selected).unwrap();
+    let source = format!(
+        "---\nscene: 1\nname: theme\ncitizen: test\n---\n```mix\nroot: {{widget: \"image\", src: {}, w: 20, h: 20}}\n```\n",
+        serde_json::to_string(&selected).unwrap()
+    );
+    let mut scenes: Vec<_> = (0..2)
+        .map(|_| SceneUi::new(content(&source, None, true)))
+        .collect();
+    let look = crate::appearance::fixture("light", 1.0);
+    for scene in &mut scenes {
+        scene.apply_appearance(look.clone());
+    }
+    std::fs::remove_file(&selected).unwrap();
+    std::os::unix::fs::symlink(&second, &selected).unwrap();
+    for scene in &mut scenes {
+        scene.apply_appearance(look.clone());
+        let crate::images::Asset::Svg(svg) = &scene.images[&crate::images::key("root", None)]
+        else {
+            panic!("SVG")
+        };
+        assert!(String::from_utf8_lossy(&svg.bytes).contains("blue"));
+    }
+}
+
+#[test]
+fn stroke_refresh_replaces_images_and_releases_old_textures_only_when_changed() {
+    let mut ui = SceneUi::new(content(
+        "---\nscene: 1\nname: stroke\ncitizen: test\n---\n```mix\nroot: {widget: \"image\", src: \"icon:bell\", w: 20, h: 20}\n```\n",
+        None,
+        true,
+    ));
+    let id = |ui: &SceneUi| match &ui.images[&crate::images::key("root", None)] {
+        crate::images::Asset::Svg(svg) => svg.id,
+        _ => panic!("SVG"),
+    };
+    let before = id(&ui);
+    let ctx = egui::Context::default();
+    ui.textures.insert(
+        (before, 20, 20),
+        ctx.load_texture(
+            "old",
+            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+            Default::default(),
+        ),
+    );
+    ui.apply_appearance(crate::appearance::fixture("light", 1.0));
+    assert_eq!(before, id(&ui));
+    assert_eq!(ui.textures.len(), 1);
+    let mut desktop = settings::Desktop::default();
+    desktop.appearance.icon_stroke = Some(2.5);
+    let look =
+        Arc::new(crate::appearance::build(&crate::appearance::snapshot_of(desktop)).unwrap());
+    ui.apply_appearance(look.clone());
+    assert_ne!(before, id(&ui));
+    assert!(ui.textures.is_empty());
+    let after = id(&ui);
+    ui.apply_appearance(look);
+    assert_eq!(after, id(&ui));
 }
 
 #[test]
@@ -1122,8 +1266,8 @@ fn edges_draw_on_the_dark_panel_pair_and_dialogs_on_the_base_pair() {
     let dark = crate::appearance::page(&embedded(false), true);
     assert_eq!(
         edge.page(),
-        colour(dark.secondary.surface),
-        "edge: the secondary pair, dark"
+        colour(dark.base.surface),
+        "edge: the shared scheme surface"
     );
     assert_eq!(
         dialog.page(),
@@ -1327,9 +1471,10 @@ fn native_topbar_press_hover_leave_and_visit_policy() {
     }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../share/scenes/lib/popup-menu-test.mix");
-    let out = std::process::Command::new(
-        std::env::var("MIX_TEST_MIX_EXE").unwrap_or_else(|_| "mix".into()),
-    )
+    let out = std::process::Command::new(crate::test_binaries::binary(
+        "mix",
+        env!("CARGO_MANIFEST_DIR"),
+    ))
     .arg(path)
     .output()
     .unwrap();

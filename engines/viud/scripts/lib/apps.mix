@@ -49,7 +49,8 @@ fn token_valid($token)
 end
 
 fn start_valid($r)
-  $allowed = has_key($r, "id") ? ["id", "uris"] : ["argv", "name", "cwd"]
+  if has_key($r, "place") and not place_valid($r.place) then return false end
+  $allowed = has_key($r, "id") ? ["id", "uris", "place"] : ["argv", "name", "cwd"]
   if len(filter(keys($r), fn($k) = not contains($allowed, $k))) > 0 then return false end
   if has_key($r, "id") == has_key($r, "argv") or has_key($r, "env") then return false end
   if has_key($r, "id") then
@@ -78,6 +79,16 @@ fn start_valid($r)
     end
   end
   return true
+end
+
+fn place_valid($p)
+  if type($p) != "map" then return false end
+  if len(filter(keys($p), fn($k) = not contains(["workspace", "placement", "slot", "output"], $k))) > 0 then return false end
+  if has_key($p, "workspace") and (not is_int($p.workspace) or $p.workspace < 1 or $p.workspace > 16) then return false end
+  if has_key($p, "output") and (type($p.output) != "string" or $p.output == "") then return false end
+  if has_key($p, "placement") and not contains(["floating", "maximized", "tiled"], $p.placement) then return false end
+  if $p.placement == "tiled" then return contains(["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"], $p.slot) end
+  return not has_key($p, "slot")
 end
 
 fn stop_valid($r)
@@ -400,6 +411,7 @@ fn parse_entry($path, $id, $locale, $desktop_name)
     categories: split_semis(get_or($g, "Categories", "")),
     mime_types: split_semis(get_or($g, "MimeType", "")),
     exec: $exec,
+    startup_wm_class: get_or($g, "StartupWMClass", ""),
     try_exec: $try_exec,
     terminal: to_bool(get_or($g, "Terminal", "false")),
     no_display: to_bool(get_or($g, "NoDisplay", "false")),
@@ -436,10 +448,50 @@ fn scan_apps($dirs, $locale, $desktop_name)
 end
 
 fn find_app($apps, $id)
-  for each $entry in $apps
-    if $entry.id == $id then return $entry end
+  for $candidate in app_id_candidates($id)
+    for each $entry in $apps
+      if $entry.id == $candidate then return $entry end
+    end
   end
   return nil
+end
+
+-- Keep in step with config::app_id: identity aliases, never launch policy.
+fn canonical_app_id($id)
+  -- The reference gallery's mixviu.gallery.<mode> is a different application.
+  if starts_with($id, "mixviu.gallery.") and not contains(["desktop", "svg", "png"], substr($id, 15)) then return $id end
+  if starts_with($id, "dev.mixos.") then return "dev.mix." .. substr($id, 10) end
+  if starts_with($id, "mixviu.") then
+    $rest = substr($id, 7)
+    for $app in ["term-mix", "gallery-mix", "ced", "term", "deck", "bustap", "gallery"]
+      if starts_with($rest, $app) then
+        $tail = substr($rest, len($app))
+        if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then
+          $service = ends_with($app, "-mix") ? substr($app, 0, len($app)-4) : $app
+          return "dev.mix." .. $service .. $tail
+        end
+      end
+    end
+  end
+  return $id
+end
+
+fn app_id_candidates($id)
+  $key = canonical_app_id($id)
+  $out = [$key]
+  if starts_with($key, "dev.mix.") then
+    $rest = substr($key, 8)
+    push($out, "dev.mixos." .. $rest)
+    $mixed = "mixviu." .. $rest
+    if canonical_app_id($mixed) == $key then push($out, $mixed) end
+    for $app in ["term", "gallery"]
+      if starts_with($rest, $app) then
+        $tail = substr($rest, len($app))
+        if $tail == "" or starts_with($tail, ".") or starts_with($tail, "-symbolic") then push($out, "mixviu." .. $app .. "-mix" .. $tail) end
+      end
+    end
+  end
+  return $out
 end
 
 fn mimeapps_paths()
@@ -993,6 +1045,15 @@ fn theme_chain($ctx, $theme)
 end
 
 fn resolve_icon($ctx, $name, $size, $scale, $theme)
+  for $candidate in app_id_candidates($name)
+    $result = resolve_icon_exact($ctx, $candidate, $size, $scale, $theme)
+    $ctx = $result.ctx
+    if $result.hit != nil then return $result end
+  end
+  return {hit: nil, ctx: $ctx}
+end
+
+fn resolve_icon_exact($ctx, $name, $size, $scale, $theme)
   -- Resolve an icon name to a file. $name may be an absolute path (Icon=
   -- allows it): it is returned verbatim when it exists. That is a plain
   -- existence check outside the theme tree -- intentional (WONTFIX): the
@@ -1007,6 +1068,19 @@ fn resolve_icon($ctx, $name, $size, $scale, $theme)
       return {hit: {path: $name, size: $size, scale: $scale, theme: $theme, kind: $kind}, ctx: $ctx}
     end
     return {hit: nil, ctx: $ctx}
+  end
+  -- A selected theme can replace an app's artwork with a symbolic glyph.
+  -- Search this theme only: inherited/fallback aliases must not take over
+  -- an app that the selected theme has not explicitly aliased.
+  if not ends_with($name, "-symbolic") then
+    $loaded = load_theme($ctx, $theme)
+    $ctx = $loaded.ctx
+    if $loaded.meta != nil then
+      $hit = lookup_theme($ctx, $loaded.meta, $name .. "-symbolic", $size, $scale)
+      if $hit != nil then
+        return {hit: {path: $hit.path, size: $size, scale: $scale, theme: $theme, kind: $hit.kind}, ctx: $ctx}
+      end
+    end
   end
   $r = theme_chain($ctx, $theme)
   $ctx = $r.ctx

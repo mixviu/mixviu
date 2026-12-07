@@ -200,8 +200,7 @@ impl Look {
             .clone()
     }
 
-    /// The scene palette: the theme's, with an edge page on the secondary
-    /// pair (Quoin's PANEL token); a dialog keeps the base pair.
+    /// The scene palette with the shared scheme surface for pages and dialogs.
     pub fn palette(&self, dialog: bool) -> Palette {
         page(&self.theme, dialog)
     }
@@ -213,6 +212,10 @@ pub(crate) fn page(theme: &Theme, dialog: bool) -> Palette {
     if !dialog {
         palette.base = palette.secondary;
     }
+    let (_, background, foreground) =
+        design::surface::shared(&theme.dictionary().colours, theme.mode());
+    palette.base.surface = crate::theme::srgba(background);
+    palette.base.foreground = crate::theme::srgba(foreground);
     palette
 }
 

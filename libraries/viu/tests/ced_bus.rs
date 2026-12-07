@@ -843,7 +843,7 @@ fn conflict_choices_reinsert_retained_text_or_dismiss_without_changing_it() {
 }
 
 #[test]
-fn bus_mail_header_edits_arm_session_persistence_and_keep_header_undo() {
+fn bus_mail_header_edits_save_session_and_keep_header_undo() {
     let mut app = App::new();
     let headers = json!({"from":"","to":"recipient@example.org","cc":"","bcc":"","reply_to":"","subject":"Before","in_reply_to":null,"references":[],"attachments":[]});
     app.runtime.event("test.mail".into(),json!({"path":"/tmp/message.md","disk":"---\nmail-subject: Before\n---\nBody","headers":headers,"saved_headers":headers,"body_hash":"same","saved_body_hash":"same","hash_gen":1,"saving":false,"sending":false,"parked":false,"notice":null,"undo":[],"redo":[]})).unwrap();
@@ -861,7 +861,7 @@ fn bus_mail_header_edits_arm_session_persistence_and_keep_header_undo() {
         0
     );
     let (_, state) = app.answered("ced.specimen", json!({}));
-    assert_eq!(state["session_dirty"], true);
+    assert_eq!(state["session_dirty"], false);
     assert_eq!(
         state["session_seen"]["tabs"][0]["mail"]["headers"]["subject"],
         "After"
@@ -908,5 +908,151 @@ fn reusable_header_form_keeps_all_rows_in_its_allocated_height() {
     assert!(
         height > 100.0 && height < 300.0,
         "six headers must not be clipped to a one-row options bar: {height}"
+    );
+}
+
+#[test]
+fn close_session_child() {
+    let Ok(root) = std::env::var("CED_CLOSE_TEST_ROOT") else {
+        return;
+    };
+    let path = PathBuf::from(&root).join("session.json");
+    let mut app = App::new();
+    let mut bundle = Bundle::load(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/ced"),
+        &[],
+    )
+    .unwrap();
+    bundle.program.source.push_str("\n$state.tabs=[viu_document(\"state\",\"1\",{})]\n$state.next_tab=1\n$state.classified={\"1\":true}\n");
+    bundle.program.source.push_str(&format!(
+        r#"
+$session=require("session.mix")
+on test.session
+  $state.session_loaded=true;$state.session_path={}
+  $state.session_seen=nil
+  $state=$session.session_changed($state)
+end
+on test.restore
+  $state.tabs=[]
+  $state=$session.restore_session($state,{{path:{},value:json_parse(read_file({}))}})
+  reply(0,json_encode($state.queue))
+end
+"#,
+        json!(path),
+        json!(path),
+        json!(path)
+    ));
+    app.runtime.load(bundle.program).unwrap();
+    app.ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(app.runtime.try_completion().unwrap().error.is_none());
+    if std::env::var("CED_CLOSE_RESTORE").is_ok() {
+        let (rc, jobs) = app.answered("test.restore", json!({}));
+        assert_eq!(rc, 0);
+        assert!(jobs.as_array().unwrap().iter().all(|j| j["kind"] != "open"));
+        return;
+    }
+    app.answered("test.session", json!({}));
+    let refuse = std::env::var("CED_CLOSE_REFUSE").is_ok();
+    if refuse {
+        let saved = PathBuf::from(&root).join("saved.json");
+        std::fs::rename(&path, &saved).unwrap();
+        std::os::unix::fs::symlink(saved, &path).unwrap();
+    }
+    let mut close = app.command(
+        "ced.execute",
+        json!({"id":"file.close","params":{"args":{"force":true}}}),
+    );
+    let (_, state) = app.answered("ced.specimen", json!({}));
+    let job = state["running"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|j| j["kind"] == "close")
+        .unwrap();
+    app.answered(
+        "viu.job.completed",
+        json!({"tag":{"owner":job},"rc":0,"body":{}}),
+    );
+    let (rc, body) = close.try_recv().expect("close answers after completion");
+    if refuse {
+        assert_eq!(rc, 10);
+        assert_eq!(body["reason"], "session_save");
+        app.answered("viu.frame.close", json!({}));
+        let (_, state) = app.answered("ced.specimen", json!({}));
+        assert_eq!(state["session_dirty"], true);
+        assert_eq!(state["window_close"], false);
+        return;
+    }
+    assert_eq!(rc, 0);
+    std::fs::write(PathBuf::from(root).join("answered"), "ready").unwrap();
+    // No timer dispatch or orderly runtime teardown before the parent kills us.
+    loop {
+        std::thread::park();
+    }
+}
+
+#[test]
+fn failed_session_write_refuses_close_success_and_window_exit() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "close_session_child", "--nocapture"])
+            .env("CED_CLOSE_TEST_ROOT", root.path())
+            .env("CED_CLOSE_REFUSE", "1")
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn close_answer_survives_immediate_sigterm_and_relaunch() {
+    use std::os::unix::process::ExitStatusExt;
+    let root = tempfile::tempdir().unwrap();
+    // The old saved session must contain the tab, so failure cannot look like
+    // a successful empty first launch.
+    std::fs::write(root.path().join("session.json"), r#"{"version":1,"active":0,"tabs":[{"path":"/tmp/contract.rs","caret":0,"first_line":1}],"recent":[]}"#).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "close_session_child", "--nocapture"])
+        .env("CED_CLOSE_TEST_ROOT", root.path())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !root.path().join("answered").exists() {
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "child failed before close answered"
+        );
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("close did not answer");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(child.wait().unwrap().signal(), Some(15));
+    let session: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.path().join("session.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        session["tabs"],
+        json!([]),
+        "close must be durable before its answer"
+    );
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "close_session_child", "--nocapture"])
+            .env("CED_CLOSE_TEST_ROOT", root.path())
+            .env("CED_CLOSE_RESTORE", "1")
+            .status()
+            .unwrap()
+            .success()
     );
 }
