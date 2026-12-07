@@ -151,7 +151,7 @@ mod tests {
                     let chrome=d.chrome.as_ref().unwrap();
                     for (role,minimum) in [("text",7.0),("text_dim",if contrast==crate::Contrast::High {7.0} else {4.5}),("text_faint",if contrast==crate::Contrast::High {4.5} else {3.0}),("separator",if contrast==crate::Contrast::High {3.0} else {1.3}),("accent",3.0),("accent_text",if contrast==crate::Contrast::High {7.0} else {4.5}),("danger",4.5),("warning",4.5)] {
                         let actual=ratio(chrome.get(role).unwrap().rendered());
-                        assert!(actual>=minimum,"{scheme:?} {mode:?} {contrast:?}: {role} {actual:.6} < {minimum}");
+                        if actual<minimum {failures.push(format!("{scheme:?} {mode:?} {contrast:?}: {role} {actual:.6} < {minimum}"));}
                     }
                 }
             }
