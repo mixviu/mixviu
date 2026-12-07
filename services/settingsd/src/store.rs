@@ -435,6 +435,15 @@ pub fn canonical(values: Values) -> Values {
             if !has_number(&value) {
                 return (path, value);
             }
+            // Strict-data numbers must regain their historical wire type
+            // before checking an older seal, even after the key is retired.
+            if path == "appearance.frosted.thickness" {
+                return (path, integral(value));
+            }
+            if path == "appearance.frosted.opacity" {
+                let value = value.as_f64().map_or(value.clone(), |n| serde_json::json!(n));
+                return (path, value);
+            }
             let domain = registry::lookup(&path)
                 .is_ok_and(|m| matches!(m.def.kind, registry::Kind::AppDomain));
             let value = if domain {
