@@ -481,6 +481,8 @@ pub struct HostInputSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SeatSnapshot {
+    pub colour: Option<&'static str>,
+    pub label: Option<&'static str>,
     /// The advertised `wl_seat` name (`surfaces::SeatKind::seat_name`).
     pub name: &'static str,
     pub keyboard_focus: Option<SeatFocusSnapshot>,

@@ -213,6 +213,7 @@ pub enum BindingAction {
     ExitNestedCompositor,
     /// Turn normal interception off or back on. Always reserved.
     ToggleInterception,
+    StopAgent,
     /// Switch to one Linux VT (kms-live).
     SwitchVt(u8),
     /// The opt-in F9 Bus key.
@@ -307,6 +308,7 @@ impl BindingAction {
             Self::CycleWindow { reverse: false } => "CycleWindowForward",
             Self::CycleWindow { reverse: true } => "CycleWindowBackward",
             Self::ExitNestedCompositor => "ExitNestedCompositor",
+            Self::StopAgent => "StopAgent",
             Self::ToggleInterception => "ToggleInterception",
             Self::SwitchVt(_) => "SwitchVt",
             Self::SendBusKey => "SendBusKey",
@@ -583,6 +585,7 @@ impl BindingTable {
     /// keyboard mechanism and drags in launcher policy.
     pub fn nested_defaults() -> Self {
         let mut bindings = vec![
+            Binding { reserved: true, ..binding("stop-agent", keysym::ESCAPE, "Escape", ModifierSet::logo().with_shift(), BindingAction::StopAgent) },
             binding(
                 "close-focused",
                 keysym::Q,
@@ -637,6 +640,7 @@ impl BindingTable {
             })
             .collect();
         bindings.push(restore_minimized());
+        bindings.push(Binding { reserved: true, ..binding("stop-agent", keysym::ESCAPE, "Escape", ModifierSet::logo().with_shift(), BindingAction::StopAgent) });
         bindings.extend([cycle_window(false), cycle_window(true)]);
         bindings.extend(workspace_bindings());
         bindings.extend([workspace_step(false), workspace_step(true)]);

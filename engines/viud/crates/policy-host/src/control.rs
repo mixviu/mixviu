@@ -2066,7 +2066,11 @@ pub fn apply_bindings(lp: &mut Loop) {
     use comp_model::request::WorkspaceIndex;
     use policy::bindings::BindingAction;
     for fire in lp.inner.comp.bindings.take_comp_fires() {
-        run_user_fire(lp, &fire);
+        if fire.command == "comp.agent.stop" {
+            lp.inner.comp.bindings.stop_agent = true;
+        } else {
+            run_user_fire(lp, &fire);
+        }
     }
     for action in lp.inner.comp.bindings.take_pending() {
         match action {
@@ -2184,7 +2188,8 @@ pub fn apply_bindings(lp: &mut Loop) {
             }
             BindingAction::CycleWindow { reverse } => cycle_window(lp, reverse),
             // Run where they were decided (`world::comp::bindings::key`).
-            BindingAction::Screenshot(_)
+            BindingAction::StopAgent
+            | BindingAction::Screenshot(_)
             | BindingAction::ToggleInterception
             | BindingAction::SwitchVt(_)
             | BindingAction::ExitNestedCompositor

@@ -291,7 +291,7 @@ fn fixture() -> CompSnapshot {
             seats: Some(BTreeMap::from([
                 (
                     "human",
-                    SeatSnapshot {
+                    SeatSnapshot { colour: None, label: None,
                         name: HUMAN_SEAT_NAME,
                         keyboard_focus: Some(SeatFocusSnapshot {
                             id: 2,
@@ -311,7 +311,7 @@ fn fixture() -> CompSnapshot {
                 ),
                 (
                     "agent",
-                    SeatSnapshot {
+                    SeatSnapshot { colour: None, label: None,
                         name: AGENT_SEAT_NAME,
                         keyboard_focus: None,
                         pointer_focus: None,

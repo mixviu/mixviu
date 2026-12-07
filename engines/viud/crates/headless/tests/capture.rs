@@ -609,6 +609,10 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
         fs::read(path).unwrap()
     };
     let fresh = capture("fresh");
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["agent"]["colour"], "#38BDF8");
+    assert_eq!(seats["agent"]["label"], "Agent");
+    let human_pointer = seats["human"]["pointer"].clone();
     bus.call("comp.input.pointer.off", json!({}));
     assert_eq!(capture("already-off"), fresh);
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
@@ -621,6 +625,29 @@ fn fresh_and_off_agent_pointer_draw_nothing_and_move_draws_again() {
     assert_eq!(capture("off"), fresh, "off must redraw without an arrow");
     bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
     assert_ne!(capture("on-again"), fresh);
+    let first = capture("first-position");
+    bus.call("comp.input.pointer.move", json!({"x":140,"y":150}));
+    let second = capture("second-position");
+    assert_ne!(first, second);
+    thread::sleep(Duration::from_secs(11));
+    assert_eq!(capture("expired"), fresh);
+    bus.call("comp.input.pointer.move", json!({"x":40,"y":50}));
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        let client = bus::native_client::NodedClient::connect_anonymous(&bus.url).await.unwrap();
+        let mut incoming = client.incoming_async().await.unwrap();
+        let headers = std::collections::BTreeMap::from([("name".into(), "comp-headless.agent.stopped".into())]);
+        client.call_with_headers("noded", "topic.subscribe", &headers, "").await.unwrap();
+        bus.call("comp.input.key", json!({"seat":"human","key":"Escape","modifiers":["super","shift"]}));
+        let event = tokio::time::timeout(Duration::from_secs(5), incoming.recv()).await.unwrap().unwrap();
+        let body: Value = serde_json::from_str(&event.body).unwrap();
+        assert_eq!(body["seat"], "agent");
+        assert!(body["event_seq"].as_u64().unwrap() > 0);
+        client.close().await;
+    });
+    assert_eq!(capture("stopped"), fresh);
+    let seats = bus.call("comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(seats["human"]["pointer"], human_pointer);
+    assert!(seats["agent"]["pointer"].is_null());
 }
 
 fn spawn_scale_probe(label: &str, bus: &str) -> process::Process {
@@ -2917,7 +2944,7 @@ fn record_4k() {
             assert!((i16::from(*actual) - i16::from(expected)).abs() < 20);
         }
     }
-    let amber = (500..524)
+    let cyan = (500..524)
         .flat_map(|y| (1000..1024).map(move |x| (x, y)))
         .filter(|(x, y)| {
             let p = at(*x, *y);
@@ -2925,8 +2952,8 @@ fn record_4k() {
         })
         .count();
     assert!(
-        amber > 20,
-        "the encoded output must include the pointer ({amber} amber pixels)"
+        cyan > 20,
+        "the encoded output must include the pointer ({cyan} cyan pixels)"
     );
     let frames: Vec<Value> = fs::read_to_string(start["frames_path"].as_str().unwrap())
         .unwrap()
@@ -4622,7 +4649,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
     let wall_start = monotonic_ns();
     let mut pattern = Pattern::new(stream);
     pattern.wait_callback(0);
-    // Headless has no human sources. Move the fixed built-in 24px amber
+    // Headless has no human sources. Move the fixed built-in 24px cyan
     // agent arrow; no host cursor theme or animation enters the test.
     bus.call(
         "comp.input.pointer.move",
@@ -4668,7 +4695,8 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "negative colour control"
     );
     let mut changed = 0;
-    let mut amber = 0;
+    let mut cyan = 0;
+    let label = decor::text::title_mask("Agent", &decor::layout::DecoFontFamily::SystemUi, 12.0, 600, 120.0, 1.0).unwrap();
     for y in 0..720 {
         for x in 0..1280 {
             let a = pixel(&off_pixels, 1280, x, y);
@@ -4676,7 +4704,12 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
             if (160..184).contains(&x) && (160..184).contains(&y) {
                 assert_eq!(a, rgb(COLOURS[0]), "cursorless pixel");
                 changed += usize::from(a != b);
-                amber += usize::from(b == [255, 159, 28]);
+                cyan += usize::from(b == [56, 189, 248]);
+            } else if (180..180 + label.width + 8).contains(&x) && (172..172 + label.height + 8).contains(&y) {
+                let (tx, ty) = (x - 180, y - 172);
+                let coverage = if tx >= 4 && ty >= 4 && tx < label.width + 4 && ty < label.height + 4 { label.at(tx-4, ty-4) as u32 } else { 0 };
+                let blend = |v: u32| ((v * coverage + 16 * (255 - coverage)) / 255) as u8;
+                assert_eq!(b, [blend(56), blend(189), blend(248)], "complete label pixel {x},{y}");
             } else {
                 assert_eq!(a, b, "unexpected difference at {x},{y}");
             }
@@ -4689,7 +4722,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         "complete agent arrow must be captured"
     );
     assert_eq!(
-        amber, fill_pixels,
+        cyan, fill_pixels,
         "complete agent arrow fill must be captured"
     );
     // Also exercise the shipped screenshot client against the same pattern.
@@ -4716,7 +4749,7 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
         assert_eq!(&ppm[at..at + 3], &rgb(colour));
     }
     println!(
-        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {amber} amber pixels"
+        "four pattern points + negative control; screenshot; mixed cursor frame: {changed} changed pixels confined to [160,160,24,24], {cyan} cyan pixels"
     );
 
     let before = bus.window(&mut pattern)["presentation"]["presented"]
