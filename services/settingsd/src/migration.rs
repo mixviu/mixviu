@@ -57,6 +57,7 @@ pub struct Planned {
 /// by one and a [`RECEIPT`] receipt records the step.
 pub fn plan(record: Record, text: &str) -> anyhow::Result<Planned> {
     store::legacy_fence(record.format)?;
+    crate::registry_migration::require_house_form(settings::EMBEDDED_DEFAULT_SOURCE)?;
     let from_format = record.format;
     let (record, _) = record.upgrade()?;
     record.effective()?;

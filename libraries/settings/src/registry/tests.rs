@@ -92,7 +92,6 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::Int { min, step, .. } => differs(vec![min.into(), (min + step).into()]),
         Kind::OneOf(set) => differs(set.iter().map(|n| json!(n)).collect()),
         Kind::Number { min, max, .. } => differs(vec![min.into(), max.into()]),
-        Kind::Enum([name]) => json!(name),
         Kind::Enum(names) | Kind::Known(names) => differs(names.iter().map(|n| json!(n)).collect()),
         Kind::Colour(_) | Kind::ColourOr(..) => "#123456".into(),
         Kind::ConnectorOr(_) => "DP-2".into(),
@@ -198,8 +197,11 @@ fn every_stored_registry_path_is_settable_and_resettable() {
         let changes: BTreeMap<String, Value> = batch.iter().cloned().collect();
         let written = apply(&Values::new(), &changes, &[])
             .unwrap_or_else(|e| panic!("{path} = {:?}: {e:?}", changes[&path]));
-        if matches!(def.kind, Kind::Enum([_])) {
-            assert!(written.is_empty(), "{path}: its sole value is the default");
+        if matches!(def.kind, Kind::Enum(names) if names.len() == 1) {
+            assert!(
+                !written.contains_key(&path),
+                "{path}: sole default is elided"
+            );
         } else {
             assert!(written.contains_key(&path), "{path}: stored");
         }
@@ -318,7 +320,7 @@ fn the_counts_match_the_design() {
     let expected = BTreeMap::from([
         ("accessibility", (16, 0)),
         ("agent_seat", (3, 0)),
-        ("appearance", (29, 0)),
+        ("appearance", (16, 0)),
         ("apps", (4, 0)),
         ("apps_default+", (8, 0)),
         ("ced", (4, 0)),
@@ -349,10 +351,10 @@ fn the_counts_match_the_design() {
                 .any(|p| d.path.starts_with(p))
         })
         .collect();
-    assert_eq!(desktop.len(), 179);
+    assert_eq!(desktop.len(), 167);
     assert_eq!(desktop.iter().filter(|d| d.is_live()).count(), 15);
-    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 164);
-    assert_eq!(keys().len(), 218);
+    assert_eq!(desktop.iter().filter(|d| !d.is_live()).count(), 152);
+    assert_eq!(keys().len(), 206);
 }
 
 #[test]
@@ -878,7 +880,7 @@ fn describe_lists_every_key_and_filters_by_prefix() {
         .iter()
         .map(|k| k["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths.len(), 29);
+    assert_eq!(paths.len(), 16);
     assert!(paths.iter().all(|p| p.starts_with("appearance.")));
     assert!(page.get("tunables").is_none());
     let hostname = describe_key(lookup("system.hostname").unwrap().def);

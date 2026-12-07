@@ -21,12 +21,12 @@ pub(super) const KEYS: &[K] = &[
         LOOK,
     ),
     k("appearance.scheme", Enum(SCHEMES), D::Text("mono"), LOOK),
-    k(
+    K::new(
         "appearance.form",
-        Enum(&["mixviu"]),
+        Enum(design::form::Form::NAMES),
         D::Text("mixviu"),
-        LOOK,
     )
+    .on("", LOOK)
     .tier("internal"),
     k(
         "appearance.contrast",
