@@ -12,10 +12,19 @@ fn page($s,$p)
   if $p.id!="appearance" then return $p end
   for $i=0 to len($p.drawers)-1
     $d=$p.drawers[$i]
-    for $j=0 to len($d.sections)-1
-      $tier=if $d.id=="font" then "main" else $d.id end
-      $p.drawers[$i].sections[$j].rows=tier_rows($s,$d.sections[$j].rows,$tier)
+    if $d.id=="font" then
+      $p.drawers[$i].sections[0].rows=tier_rows($s,$d.sections[0].rows,"main")
+      continue
     end
+    $rows=[]
+    for $meta in $s.catalog ?? []
+      if $meta.tier!=$d.id or not starts_with($meta.path,"appearance.") then continue end
+      if $meta.kind=="enum" and len($meta.variants ?? [])<2 then continue end
+      $id=replace($meta.path,"appearance.","")
+      $control=if $meta.kind=="enum" then {control:"choice",style:"radio"} elif $meta.kind=="bool" then {control:"toggle"} elif $id=="icon_theme" then {control:"pick",list:"icon_themes"} else {control:"spin",min:$meta.min,max:$meta.max,step:if ($meta.step ?? 0)>0 then $meta.step else 0.05 end} end
+      push($rows,{id:$id,key:$meta.path,title:replace($id,"_"," "),backend:nil,control:$control})
+    end
+    $p.drawers[$i].sections[0].rows=$rows
   end
   $p.sections[0].rows=filter($p.sections[0].rows,fn($r)=$r.id=="font" or len(tier_rows($s,[$r],"main"))==1)
   return $p
