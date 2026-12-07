@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Typed node and broker configuration over strict data. NodeConfigSearch
 //! supplies the same file search and read for URL, socket and account readers.
 pub use crate::webd::*;
@@ -240,7 +240,7 @@ pub struct TlsIdentityConfig {
 }
 
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 /// SPEC 13 §9a D2 broker-admission posture (slice 2-c-1). Per-node operator
 /// policy, set in `node.conf.mix` `[noded] admission`. **Default `off`** — a
@@ -447,7 +447,7 @@ pub struct ObserveConfig {
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 const ENV_VAR: &str = "MIX_NODE_CONFIG";
 

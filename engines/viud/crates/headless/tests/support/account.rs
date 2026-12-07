@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The fixture broker runs as the test's effective uid, not the system noded.
 pub fn broker_account() -> String {
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();

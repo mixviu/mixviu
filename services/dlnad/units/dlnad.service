@@ -2,7 +2,7 @@
 [Unit]
 RequiresMountsFor=@{var}/dlnad
 Description=MixViu DLNA media server
-Documentation=https://mixos.dev/dlnad/
+Documentation=https://mixviu.ai/dlnad/
 Wants=noded.service network-online.target
 After=noded.service network-online.target
 

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- agent_listener: a test citizen that records agentd's topics, one line per
 -- delivery in $AGENT_EVENTS:
 --   updated <session> <seq> <kind> <detail>   detail: text (or len=N), stop,

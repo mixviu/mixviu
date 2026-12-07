@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Strict-source regression through the real protocol and service, without a GPU.
 use smithay::backend::renderer::{Bind, pixman::PixmanRenderer};
 use smithay::reexports::pixman::{FormatCode, Image};

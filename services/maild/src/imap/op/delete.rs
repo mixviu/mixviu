@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! DELETE removes the mailbox and its memberships atomically, retaining
 //! messages that also belong to another mailbox. INBOX and mailboxes with

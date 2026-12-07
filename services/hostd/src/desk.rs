@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Desk power: restart or stop one desk instance, a systemd-nspawn machine on
 //! this host. A typed request names the desk. Every local caller may act on
 //! any desk; the host itself is never powered.

@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- agentd_resume_test: agent.session.resume over a real Bus, against the
 -- fake ACP agent in its resume, load and refuse modes.
 -- - Resume keeps the session id and continues its seq; the agent gets its

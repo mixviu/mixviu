@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! One supervisor for VT notifications, watcher recovery and seat-open backoff.
 use super::Handles;
 use smithay::output::Output;

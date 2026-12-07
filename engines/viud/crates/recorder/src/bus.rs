@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Overlay-free recording core. The host owns target validation and scheduling.
 use graphics::capture::encode::VideoEncoder;
 use serde_json::{Value, json};

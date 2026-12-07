@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! RENAME preserves mailbox identity and renames descendants through their
 //! parent links. RENAME INBOX atomically moves its messages to a fresh

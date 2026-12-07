@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The look's authored inputs: `appearance.*`, the `state.*` keys the mode
 //! resolves from, the per-app overrides `apps.<app>.*` and `tune.*`. These
 //! are the values as authored (the mode may be `auto`); [`super::Look`]

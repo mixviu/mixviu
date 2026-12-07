@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Status and execution on the enrolled connection for every Bus caller.
 use crate::session_state::{self, Source, View};
 use ::bus::native_client::session::boottime_ms;

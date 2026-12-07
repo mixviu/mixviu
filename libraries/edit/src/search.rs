@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Literal/regex search (plan §3.7).
 //!
 //! Literal = `regex::escape`; `RegexBuilder` with `multi_line(true)`,

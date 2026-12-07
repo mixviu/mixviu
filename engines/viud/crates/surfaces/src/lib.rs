@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! surfaces: viud's all-role surface registry.
 //!
 //! Every `wl_surface` that takes a role gets one [`SurfaceRecord`]: a numeric

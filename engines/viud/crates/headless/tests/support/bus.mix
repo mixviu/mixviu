@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- The same owned, throwaway broker used by the compositor's Mix gates.
 $a = args()
 if $a[0] == "discover" then

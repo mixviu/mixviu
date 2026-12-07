@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Phase 1a: container-lifecycle integration tests.
 //!
 //! Every test runs against a real on-disk SqliteCasMds rooted in a

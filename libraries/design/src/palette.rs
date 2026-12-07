@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The answer of `settings.palette`: for one resolved look and each mode,
 //! everything an exporter writes, so exporters name colours and compute
 //! nothing (the decision's ruling 1).

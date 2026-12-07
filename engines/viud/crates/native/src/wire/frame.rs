@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Frame pacing wiring: the redraw ping source, the DRM vblank source, and
 //! the idle kickstart. (Ex wire.rs `start()` — ping, vblank closure, idle.)
 //!

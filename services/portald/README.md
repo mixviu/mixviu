@@ -13,7 +13,7 @@ the contract's temporary five-second list/result check.
 `cargo test -p portald` runs mapping, lifecycle and private D-Bus/noded tests,
 including early outcomes, timeout, Close, token reuse and provider loss.
 
-Documentation: <https://mixos.dev/portald/> — source [`docs/portald/README.md`](../../docs/portald/README.md).
+Documentation: <https://mixviu.ai/portald/> — source [`docs/portald/README.md`](../../docs/portald/README.md).
 
 portald writes no toolkit files. GTK and Qt follow settingsd through
 [`services/exportd`](../exportd/gtkqt.md); with

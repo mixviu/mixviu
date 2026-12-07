@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Damped spring in closed form. The compositor evaluates it from the
 //! retarget instant, never by Euler stepping, so the result does not depend
 //! on frame rate. Position is measured from the target: `x = pos - target`.

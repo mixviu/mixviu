@@ -14,4 +14,4 @@ activation within five seconds answers. The changed label also settles for
 keyboard activation share this guard; there is no default confirmation key.
 This is a surface guard: `notify.action` itself retains its existing contract.
 
-Documentation: <https://mixos.dev/notifyd/> — source the component manual (not included in this source tree).
+Documentation: <https://mixviu.ai/notifyd/> — source the component manual (not included in this source tree).

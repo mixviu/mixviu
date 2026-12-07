@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Semantic desktop tools are translations of existing owning-service Bus
 //! contracts. Explicit service targets are never resolved by caption or focus.

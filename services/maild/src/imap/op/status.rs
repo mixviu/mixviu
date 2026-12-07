@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! STATUS reports mailbox counters, UID identity, SIZE, DELETED and the
 //! configured APPENDLIMIT. SIZE and DELETED use membership metadata without

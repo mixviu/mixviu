@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! DNSBL wrapper integration tests — exercises [`Dnsbl<R>`] cache +
 //! single-flight against a counting fake resolver. The hickory-backed

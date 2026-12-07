@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Request and session object paths. Both are derived from the caller's unique
 //! name and a caller-chosen token, as the portal specification requires, so a
 //! client can subscribe to `Response` before it makes the call.

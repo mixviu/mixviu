@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `webd.session.*` — cookie-path session revocation (2026-07 audit).
 //!
 //! One command: `webd.session.revoke email=<account>` bumps the account's

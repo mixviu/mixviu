@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Compare the native renderer with the project's frozen renderer writers.
 
 pub use toolkit::{bars, fonts, icons, theme};

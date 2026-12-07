@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 // Embed build provenance (git sha, dirty bit, build time, and the
 // MIXOS-BUILDINFO:1 marker) for `viud --version`.
 fn main() {

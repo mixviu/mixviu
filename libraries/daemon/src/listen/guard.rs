@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Connection guard primitives — protocol-agnostic (TCP-level), so
 //! they apply equally to HTTPS / SMTP / IMAP. All default-off; a

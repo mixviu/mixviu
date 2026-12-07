@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.14 `accessibility.*`. `reduced_motion` and `text_scale` moved here
 //! from `ui.*`.
 use super::{DefaultValue as D, Domain, Domain::*, KeyDef as K, Kind, Kind::*};

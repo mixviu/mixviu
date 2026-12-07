@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The menu group, title, Action Bar and captions share the design title band
 //! layout with SSD. The mark stays with the menu. Registered SSD apps may
 //! expose their Action Bar through the drive for viud to host.

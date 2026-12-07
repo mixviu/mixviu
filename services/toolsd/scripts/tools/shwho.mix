@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version: 0.1.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- shwho.mix — toolsd's IMMUTABLE, root-owned copy of the shwho tool.
 --
 -- Deployed to /opt/mix/lib/toolsd/tools/shwho.mix as root:root 0444, under

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Daemon identity reporting and routed mesh-versus-LAN bind validation.
 //! Sysusers and systemd enforce UID/GID 506; the runtime check is advisory.
 //! Missing node identity retains the standalone explicit-flag bind policy.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Phase 0 spike for the headless backend: can viud render a client's shm
 //! buffer offscreen on a render node with no DRM master, and read it back?
 //!

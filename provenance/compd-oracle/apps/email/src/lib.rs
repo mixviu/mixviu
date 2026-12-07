@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! email: the reserved MixOS mail client — a pure JMAP client (mail,
 //! calendar, contacts) over HTTPS to any RFC 8620/8621-shaped server.
 //!

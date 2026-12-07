@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Typed per-program controls. The compositor registry itself is never shared.
 use crate::{HandleId, UiInstance, UiProgram, UiRuntime};
 use std::cell::{Ref, RefCell, RefMut};

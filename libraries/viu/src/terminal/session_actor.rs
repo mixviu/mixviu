@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Term-owned identity actor and verified recipient lane. Protected controls
 //! share its attachment, ordered lifecycle stream and reconnect lifetime.
 //! Socket candidates, broker URL and account resolve together through libs/bus.

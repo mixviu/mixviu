@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! monitord on the Bus: the read commands, and `monitord.summary` as a
 //! retained topic every few seconds. The broker is optional: monitord keeps
 //! sampling and recording while noded is down, and joins when it appears.

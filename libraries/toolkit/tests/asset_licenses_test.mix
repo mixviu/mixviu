@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- version: 0.1.0
 -- Native distribution proof: install, drift, fail-before-write and archive.
 $repo = dirname(dirname(dirname(dirname(realpath($0)))))

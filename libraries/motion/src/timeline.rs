@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! One motion as a function of elapsed time. The caller supplies `now` in
 //! seconds on any monotone clock. A timeline never goes backwards: if `now`
 //! jitters below the last value it returned, the last value is kept.

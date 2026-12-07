@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Named TCP fields from procfs, following the kernel's
 //! Documentation/networking/snmp_counter.rst and proc_net(5). Sockstat's
 //! TCP mem value is pages, not bytes. No positional SNMP field assumptions.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `let i = 0` and a bareword `i = …` were already parse errors, but ones that
 //! named the token after the habit (`expected end of statement, got
 //! String("i")`). The parser now names the fix (TODO-mix 2026-10-17).
