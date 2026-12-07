@@ -80,8 +80,10 @@ fn sample_string(grammar: Grammar) -> Value {
 
 /// A valid value of `kind` that differs from `default`.
 fn sample(kind: &Kind, default: Option<&Value>) -> Value {
-    let differs =
-        |candidates: Vec<Value>| candidates.into_iter().find(|c| Some(c) != default).unwrap();
+    let differs = |candidates: Vec<Value>| {
+        candidates.iter().find(|c| Some(*c) != default).cloned()
+            .unwrap_or_else(|| candidates[0].clone())
+    };
     match *kind {
         Kind::Bool => (default != Some(&json!(true))).into(),
         Kind::Int { min, step, .. } => differs(vec![min.into(), (min + step).into()]),

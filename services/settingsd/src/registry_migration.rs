@@ -276,6 +276,73 @@ fn preserve_interval_with(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn theming_old_profile_loads_keeps_source_and_record_and_reopens_unchanged() {
+        use settings::registry::theming;
+        for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono", "adwaita", "breeze", "pro", "studio", "classic", "mixos"] {
+            let root = tempfile::tempdir().unwrap();
+            let mut record = old(registry::Values::new());
+            record.format = FORMAT;
+            record.registry_version = 6;
+            record.interpretation_revision = 1;
+            record.values = registry::Values::from([
+                ("appearance.scheme".into(), json!(scheme)),
+                ("apps.example.scheme".into(), json!(scheme)),
+                ("appearance.style".into(), json!("adwaita")),
+                ("appearance.accent".into(), json!("#3584e4")),
+                ("appearance.accent_palette".into(), json!(vec!["#000000"; 9])),
+                ("appearance.window_bg".into(), json!("#202020")),
+                ("appearance.container_bg".into(), json!("#303030")),
+                ("appearance.control_tint".into(), json!("#405060")),
+                ("appearance.text_tint".into(), json!("#ffffff")),
+                ("appearance.frosted.thickness".into(), json!(10)),
+                ("appearance.frosted.opacity".into(), json!(0.75)),
+                ("appearance.frosted.panel".into(), json!(true)),
+                ("appearance.frosted.applets".into(), json!(true)),
+                ("appearance.frosted.system".into(), json!(true)),
+                ("appearance.frosted.windows".into(), json!(true)),
+                ("appearance.source".into(), json!(format!("# pinned source stays byte-identical\n{}\n", settings::EMBEDDED_DEFAULT_SOURCE))),
+            ]);
+            record.effective_map = record.resolve().unwrap().0;
+            record.effective_digest = settings::digest(&record.effective_map).unwrap();
+            record.seal().unwrap();
+            let original = String::from_utf8(encode(&record).unwrap()).unwrap();
+            crate::store::create_directory(root.path()).unwrap();
+            std::fs::write(root.path().join(PRIMARY), &original).unwrap();
+            let (store, migrated) = Store::open(root.path(), &record.binding).unwrap();
+            assert_eq!(migrated.registry_version, 7);
+            assert!(theming::REMOVED.iter().all(|key| !migrated.values.contains_key(*key)));
+            assert_eq!(registry::effective(&migrated.values, "appearance.scheme").unwrap(), theming::scheme(scheme));
+            assert_eq!(migrated.values["apps.example.scheme"], theming::scheme(scheme));
+            assert_eq!(migrated.values["appearance.source"], record.values["appearance.source"]);
+            assert_eq!(store.read("desktop.format6.registry6.conf.mix").unwrap(), original.as_bytes());
+            let once = store.read(PRIMARY).unwrap();
+            drop(store);
+            let (store, reopened) = Store::open(root.path(), &record.binding).unwrap();
+            assert_eq!(store.read(PRIMARY).unwrap(), once);
+            assert_eq!(reopened.revision, migrated.revision);
+        }
+    }
+
+    #[test]
+    fn same_batch_gate_keeps_desk4_layout_and_surface() {
+        use settings::view::{Look, View};
+        let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
+        let mut after = before.clone();
+        registry::theming::migrate(&mut after);
+        let render = |scheme, style| {
+            let doc = design::parse_design_source(design::SourceIdentity::new("gate"), settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+            let design::DesignCompileResult::Success(result) = design::compile_design(&doc, design::DesignContext {
+                scheme, style, ..Default::default()
+            }) else { panic!("form must compile") };
+            result.candidate.dictionary().clone()
+        };
+        let old = render(design::Scheme::Adwaita, None);
+        let look = Look::of(&after);
+        let new = render(design::Scheme::Mono, look.appearance.style.as_deref().and_then(design::Style::from_name));
+        assert_eq!(new.style, old.style, "S4 and S6 must ship the same house token set");
+        assert_eq!(new.chrome.as_ref().unwrap().get("chrome"), old.chrome.as_ref().unwrap().get("chrome"));
+    }
     use super::*;
     use crate::store::{BACKUP, Stored};
     use std::path::Path;
