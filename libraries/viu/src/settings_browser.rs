@@ -2175,11 +2175,31 @@ mod colour_grid_tests {
 
     #[test]
     fn colour_chips_use_the_family_seed_as_the_panel_previews_do() {
-        let document=design::parse_design_source(design::SourceIdentity::new("colour-chip-input"),design::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let document = design::parse_design_source(
+            design::SourceIdentity::new("colour-chip-input"),
+            design::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
         for scheme in design::Scheme::REVISION_ONE {
             for mode in design::Mode::ALL {
-                let design::DesignCompileResult::Success(authored)=design::compile_design_context(&document,design::DesignContext{scheme,mode,..Default::default()}) else {panic!("authored family")};
-                assert_eq!(scheme_swatch(scheme.name(),mode==design::Mode::Dark).unwrap().0.to_array(),authored.candidate.dictionary().colours.primitives["palette.accent.default"].to_srgba8());
+                let design::DesignCompileResult::Success(authored) = design::compile_design_context(
+                    &document,
+                    design::DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("authored family")
+                };
+                assert_eq!(
+                    scheme_swatch(scheme.name(), mode == design::Mode::Dark)
+                        .unwrap()
+                        .0
+                        .to_array(),
+                    authored.candidate.dictionary().colours.primitives["palette.accent.default"]
+                        .to_srgba8()
+                );
             }
         }
     }
