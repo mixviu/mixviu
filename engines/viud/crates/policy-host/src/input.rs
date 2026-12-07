@@ -135,7 +135,17 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
 pub fn clear_agent(lp: &mut Loop) {
     dismiss_agent_popups(lp);
     lp.inner.comp.corners.clear_agent();
-    lp.inner.comp.bindings.for_seat_mut(SeatKind::Agent).reset_holds();
+    lp.inner
+        .comp
+        .bindings
+        .for_seat_mut(SeatKind::Agent)
+        .reset_holds();
+    lp.state.seat.agent_corner_engaged = false;
+    lp.state.seat.agent_constraint_deferred = false;
+    lp.state.seat.agent_unlock_restoration_location = None;
+    lp.state.deferred.retain(|event| !matches!(event,
+        dispatcher::state::deferred::Deferred::PointerRestore { seat: SeatKind::Agent, .. }));
+    lp.inner.comp.panels.focus_owed.retain(|_, claim| claim.2 != SeatKind::Agent);
     let Some(agent) = lp.state.seat.agent.clone() else {
         return;
     };
@@ -289,7 +299,13 @@ fn payload(
         // Client delivery retains the existing opt-in and binding checks.
         let policy_target = matches!(op, InputOp::Key { .. }) && facts.keyboard_target.is_none()
             || matches!(op, InputOp::PointerButton { .. })
-                && lp.inner.comp.corners.for_seat_mut(SeatKind::Agent).contact().is_some();
+                && lp
+                    .inner
+                    .comp
+                    .corners
+                    .for_seat_mut(SeatKind::Agent)
+                    .contact()
+                    .is_some();
         if !policy_target && let Err(reply) = agent_preflight(op, &facts) {
             return reply;
         }
@@ -1482,9 +1498,18 @@ fn inject_key(
     if let Some(edge) = lp.inner.comp.bindings.for_seat_mut(seat).last_edge
         && (edge.took || edge.modifier)
     {
-        return (true, if edge.took { None } else { delivery_target(lp, seat, true) });
+        return (
+            true,
+            if edge.took {
+                None
+            } else {
+                delivery_target(lp, seat, true)
+            },
+        );
     }
-    if ui_held { return (true, scene_keyboard_target(lp)); }
+    if ui_held {
+        return (true, scene_keyboard_target(lp));
+    }
     let focused = seat_of(lp, seat)
         .and_then(|handle| handle.get_keyboard())
         .is_some_and(|keyboard| keyboard.current_focus().is_some());

@@ -25,6 +25,7 @@
 //! Not here yet: the hover/flash affordance, with the furniture drawing work.
 
 use std::time::Instant;
+use dispatcher::wire::trait_::wire_trait::WireTrait;
 
 pub use policy::corner::{CORNER_CLICK_SLOP_PX, CORNER_DEFAULT_DEADZONE_PX};
 use policy::corner::{
@@ -580,6 +581,7 @@ fn sync_seat_constraint(lp: &mut Loop, seat: surfaces::SeatKind, was_engaged: bo
         return;
     }
     let engaged = lp.inner.comp.corners.for_seat_mut(seat).engaged().is_some();
+    lp.state.seat.agent_corner_engaged = engaged;
     let Some(handle) = super::injection::seat(lp, seat) else {
         return;
     };
@@ -591,14 +593,16 @@ fn sync_seat_constraint(lp: &mut Loop, seat: surfaces::SeatKind, was_engaged: bo
     };
     if engaged && !was_engaged {
         lp.state.deactivate_constraint_for(&surface, &pointer);
+        lp.state.seat.agent_constraint_deferred = true;
     } else if !engaged
-        && was_engaged
+        && lp.state.seat.agent_constraint_deferred
         && handle
             .get_keyboard()
             .and_then(|k| k.current_focus())
             .as_ref()
             == Some(&surface)
     {
+        lp.state.seat.agent_constraint_deferred = false;
         with_pointer_constraint(&surface, &pointer, |constraint| {
             if let Some(constraint) = constraint
                 && !constraint.is_active()
@@ -607,6 +611,14 @@ fn sync_seat_constraint(lp: &mut Loop, seat: surfaces::SeatKind, was_engaged: bo
             }
         });
     }
+}
+
+pub fn tick_seats(lp: &mut Loop) {
+    let human = lp.inner.comp.corners.engaged().is_some();
+    let agent = lp.inner.comp.corners.for_seat_mut(surfaces::SeatKind::Agent).engaged().is_some();
+    lp.inner.comp.corners.tick_seats();
+    sync_constraint_state(lp, human);
+    sync_seat_constraint(lp, surfaces::SeatKind::Agent, agent);
 }
 
 fn button_pointer(

@@ -581,7 +581,7 @@ impl Bus {
         }
         self.dwell
             .rearm(&self.handle, lp.inner.comp.corners.seats_deadline(), |lp| {
-                lp.inner.comp.corners.tick_seats()
+                world::comp::corners::tick_seats(lp)
             });
         let (context, binding_profile) = (&self.context, self.binding_profile);
         for record in self.edges.pass(lp, || identity(context, binding_profile)) {

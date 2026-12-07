@@ -81,6 +81,7 @@ pub fn topic_name(service: &str, suffix: &str) -> String {
 }
 
 pub const PANEL_ARGS: &[&str] = &[
+    "seat",
     "output",
     "edge",
     "surface",
@@ -93,6 +94,8 @@ pub const PANEL_ARGS: &[&str] = &[
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PanelRequest {
+    /// Seat that initiated a mode transition; omitted by older human callers.
+    pub seat: Option<String>,
     pub output: String,
     pub edge: String,
     pub surface: String,
@@ -127,7 +130,8 @@ impl PanelRequest {
         }
         // A missing required field or a wrong JSON type names that field too.
         type Check = (&'static str, bool, fn(&Value) -> bool);
-        let typed: [Check; 7] = [
+        let typed: [Check; 8] = [
+            ("seat", false, Value::is_string),
             ("output", true, Value::is_string),
             ("edge", true, Value::is_string),
             ("surface", true, Value::is_string),
@@ -149,6 +153,7 @@ impl PanelRequest {
         let hold = command_name == "comp.panel.hold";
         let bounded = |value: &str| !value.is_empty() && value.len() <= 256;
         let checks = [
+            ("seat", request.seat.as_deref().is_none_or(|seat| matches!(seat, "human" | "agent"))),
             ("output", bounded(&request.output)),
             ("surface", bounded(&request.surface)),
             (

@@ -24,6 +24,9 @@ pub struct Seat<Handler: SeatHandler> {
     /// primary one and routed nowhere yet. Input and every `self.seat.seat` user
     /// stay on the primary seat; the `SeatHandler` callbacks ignore this one.
     pub agent: Option<smithay::input::Seat<Handler>>,
+    pub agent_corner_engaged: bool,
+    pub agent_constraint_deferred: bool,
+    pub agent_unlock_restoration_location: Option<(WlSurface, Point<f64, Logical>)>,
     /// First registry decision, fixed for this connection. Dead clients are pruned
     /// on disconnect; ClientId also distinguishes reconnects and PID reuse.
     pub agent_clients: AgentClients,

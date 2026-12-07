@@ -1834,6 +1834,23 @@ mod handler_impls {
 
     impl PointerConstraintsHandler for Dispatch {
         fn new_constraint(&mut self, surface: &WlSurface, pointer: &PointerHandle<Self>) {
+            if self.seat.agent.as_ref().and_then(|seat| seat.get_pointer()).as_ref() == Some(pointer) {
+                let keyboard_focused = self.seat.agent.as_ref().and_then(|seat| seat.get_keyboard())
+                    .and_then(|keyboard| keyboard.current_focus()).as_ref() == Some(surface);
+                if !keyboard_focused || pointer.current_focus().as_ref() != Some(surface) {
+                    return;
+                }
+                if self.seat.agent_corner_engaged {
+                    self.seat.agent_constraint_deferred = true;
+                    return;
+                }
+                with_pointer_constraint(surface, pointer, |constraint| {
+                    if let Some(constraint) = constraint && !constraint.is_active() {
+                        constraint.activate();
+                    }
+                });
+                return;
+            }
             let pointer_focused = pointer
                 .current_focus()
                 .map(|f| &f == surface)
@@ -1870,11 +1887,25 @@ mod handler_impls {
         fn remove_constraint(
             &mut self,
             surface: &WlSurface,
-            _pointer: &PointerHandle<Self>,
+            pointer: &PointerHandle<Self>,
             _constraint: Option<&smithay::wayland::pointer_constraints::PointerConstraint>,
         ) {
+            if self.seat.agent.as_ref().and_then(|seat| seat.get_pointer()).as_ref() == Some(pointer) {
+                if let Some((hint_surface, at)) = self.seat.agent_unlock_restoration_location.take() {
+                    if &hint_surface == surface {
+                        self.deferred.push(Deferred::PointerRestore {
+                            seat: surfaces::SeatKind::Agent, surface: hint_surface, at,
+                        });
+                        self.arm_drain();
+                    } else {
+                        self.seat.agent_unlock_restoration_location = Some((hint_surface, at));
+                    }
+                }
+                return;
+            }
             if let Some(token) = self.take_restoration_for(surface) {
                 self.deferred.push(Deferred::PointerRestore {
+                    seat: surfaces::SeatKind::Human,
                     surface: token.0,
                     at: token.1,
                 });
@@ -1889,7 +1920,11 @@ mod handler_impls {
         ) {
             with_pointer_constraint(surface, pointer, |c| {
                 if c.is_some() {
-                    self.seat.unlock_restoration_location = Some((surface.clone(), location));
+                    if self.seat.agent.as_ref().and_then(|seat| seat.get_pointer()).as_ref() == Some(pointer) {
+                        self.seat.agent_unlock_restoration_location = Some((surface.clone(), location));
+                    } else {
+                        self.seat.unlock_restoration_location = Some((surface.clone(), location));
+                    }
                 }
             });
         }

@@ -2064,25 +2064,45 @@ pub fn apply_client_requests(lp: &mut Loop) {
 /// mirror. A refusal is a no-op: a key press has nobody to reply to.
 fn binding_window(lp: &mut Loop, seat: surfaces::SeatKind, op: &WindowOp) -> ControlReply {
     if seat == surfaces::SeatKind::Agent
-        && let WindowOp::Focus { id, generation, raise } = op
+        && let WindowOp::Focus {
+            id,
+            generation,
+            raise,
+        } = op
     {
-        let sid = match lp.inner.comp.registry.resolve_window_target(*id, Some(*generation)) {
+        let sid = match lp
+            .inner
+            .comp
+            .registry
+            .resolve_window_target(*id, Some(*generation))
+        {
             Ok(record) => record.id(),
             Err(error) => return ControlReply::WindowTarget { id: *id, error },
         };
-        let Some(target) = window_of(lp, sid) else { return ControlReply::Busy };
-        let Some(surface) = target.wl_surface().map(|s| s.into_owned()) else { return ControlReply::Busy };
+        let Some(target) = window_of(lp, sid) else {
+            return ControlReply::Busy;
+        };
+        let Some(surface) = target.wl_surface().map(|s| s.into_owned()) else {
+            return ControlReply::Busy;
+        };
         if !crate::input::agent_seat_offered(lp, &surface) || !lp.inner.comp.visual(sid).visible {
             return ControlReply::refused("seat_unavailable", serde_json::json!({"seat":"agent"}));
         }
-        let Some(keyboard) = world::comp::injection::seat(lp, seat).and_then(|s| s.get_keyboard()) else {
+        let Some(keyboard) = world::comp::injection::seat(lp, seat).and_then(|s| s.get_keyboard())
+        else {
             return ControlReply::Busy;
         };
         if keyboard.is_grabbed() {
             return ControlReply::refused("keyboard_grab", serde_json::json!({"seat":"agent"}));
         }
         if *raise {
-            let _ = window(lp, &WindowOp::Raise { id: *id, generation: *generation });
+            let _ = window(
+                lp,
+                &WindowOp::Raise {
+                    id: *id,
+                    generation: *generation,
+                },
+            );
         }
         keyboard.set_focus(&mut lp.state, Some(surface), SERIAL_COUNTER.next_serial());
         return ControlReply::Body(serde_json::json!({"seat":"agent", "focused":true}));
@@ -2100,7 +2120,9 @@ pub fn apply_bindings(lp: &mut Loop) {
         match action {
             BindingAction::TileFocused(direction) => {
                 if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat) {
-                    let _ = binding_window(lp, seat,
+                    let _ = binding_window(
+                        lp,
+                        seat,
                         &WindowOp::TileKey {
                             id,
                             generation,
@@ -2141,7 +2163,9 @@ pub fn apply_bindings(lp: &mut Loop) {
                     ) {
                         let _ = binding_window(lp, seat, &op);
                     }
-                    let _ = binding_window(lp, seat,
+                    let _ = binding_window(
+                        lp,
+                        seat,
                         &WindowOp::Focus {
                             id,
                             generation,
@@ -2156,7 +2180,9 @@ pub fn apply_bindings(lp: &mut Loop) {
                 }
             }
             BindingAction::RestoreMostRecentlyMinimized => {
-                let _ = binding_window(lp, seat,
+                let _ = binding_window(
+                    lp,
+                    seat,
                     &WindowOp::Restore {
                         target: None,
                         activate: true,
@@ -2165,7 +2191,9 @@ pub fn apply_bindings(lp: &mut Loop) {
             }
             BindingAction::WorkspaceJump(n) => {
                 let index = WorkspaceIndex::Absolute(u32::from(n));
-                let _ = binding_window(lp, seat,
+                let _ = binding_window(
+                    lp,
+                    seat,
                     &WindowOp::SwitchWorkspace {
                         output: None,
                         index,
@@ -2179,7 +2207,9 @@ pub fn apply_bindings(lp: &mut Loop) {
                 } else {
                     WorkspaceIndex::Next
                 };
-                let _ = binding_window(lp, seat,
+                let _ = binding_window(
+                    lp,
+                    seat,
                     &WindowOp::SwitchWorkspace {
                         output: None,
                         index,
@@ -2194,7 +2224,9 @@ pub fn apply_bindings(lp: &mut Loop) {
                     && !crate::input::exclusive_layer(lp)
                 {
                     let index = WorkspaceIndex::Absolute(u32::from(n));
-                    let _ = binding_window(lp, seat,
+                    let _ = binding_window(
+                        lp,
+                        seat,
                         &WindowOp::SendToWorkspace {
                             id,
                             generation,
@@ -2236,7 +2268,13 @@ fn run_user_fire_on(lp: &mut Loop, seat: surfaces::SeatKind, fire: &policy::user
             let _ = set(lp, &path, &value, generation);
         }
         Ok(Request::Input(op)) => {
-            let _ = crate::input::input(lp, &comp_model::request::InputOp::OnSeat { seat, op: Box::new(op) });
+            let _ = crate::input::input(
+                lp,
+                &comp_model::request::InputOp::OnSeat {
+                    seat,
+                    op: Box::new(op),
+                },
+            );
         }
         Ok(_) => model::warn!(
             "user key: {} is not a one-shot comp command; not run",
@@ -2288,7 +2326,15 @@ fn cycle_window_on(lp: &mut Loop, seat: surfaces::SeatKind, reverse: bool) {
         (None, false) => 0,
     };
     let (id, generation) = candidates[index];
-    let _ = binding_window(lp, seat, &WindowOp::Focus { id, generation, raise: true });
+    let _ = binding_window(
+        lp,
+        seat,
+        &WindowOp::Focus {
+            id,
+            generation,
+            raise: true,
+        },
+    );
 }
 
 /// What a force-close kill took: the client's pid (when known) and the ids

@@ -91,6 +91,14 @@ pub struct KeyEdge {
 }
 
 impl Bindings {
+    fn sync_interception(&mut self, enabled: bool) {
+        if let Some(state) = self.state.as_mut() && state.enabled() != enabled {
+            state.toggle_interception();
+        }
+        if let Some(agent) = self.agent.as_mut() {
+            agent.sync_interception(enabled);
+        }
+    }
     pub fn for_seat_mut(&mut self, seat: surfaces::SeatKind) -> &mut Self {
         if seat == surfaces::SeatKind::Human {
             return self;
@@ -534,6 +542,7 @@ pub fn key_on(
                 .as_mut()
                 .expect("matched table")
                 .toggle_interception();
+            lp.inner.comp.bindings.sync_interception(enabled);
             info!("compositor key interception toggled: enabled={enabled}");
             // `bindings.enabled` moved.
             lp.inner.comp.settings_changed("bindings", "binding.toggle");

@@ -209,7 +209,8 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
     if focus {
         panels
             .focus_owed
-            .insert(key.clone(), (request.sender.clone(), request.generation));
+            .insert(key.clone(), (request.sender.clone(), request.generation,
+                if request.seat.as_deref() == Some("agent") { surfaces::SeatKind::Agent } else { surfaces::SeatKind::Human }));
     } else if reporting && request.mode.as_deref() != Some("pinned") {
         panels.focus_owed.remove(&key);
     }
@@ -337,8 +338,13 @@ fn service_panel_focus(lp: &mut Loop) {
         if world::comp::panels::concealed(&surface) || world::comp::latch::active(lp) {
             continue;
         }
-        if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
-            if keyboard.is_grabbed() || lp.state.seat.seat.input_method().keyboard_grabbed() {
+        if claim.2 == surfaces::SeatKind::Agent && lp.inner.comp.injection.agent_pointer.is_none() {
+            continue;
+        }
+        if let Some(seat) = world::comp::injection::seat(lp, claim.2)
+            && let Some(keyboard) = seat.get_keyboard()
+        {
+            if keyboard.is_grabbed() || seat.input_method().keyboard_grabbed() {
                 continue;
             }
             keyboard.set_focus(
