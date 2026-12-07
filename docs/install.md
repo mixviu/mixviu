@@ -5,9 +5,9 @@ desktop preview, proven in Proxmox CTs.** Binaries use the Arch glibc runtime;
 other distributions and older glibc versions are not supported.
 
 OpenSSH is a prerequisite: install `openssh` (`pacman -S openssh`) before
-bootstrapping. No production release key exists yet: the signer files are
-comment-only placeholders, so signed installation will fail closed until
-the maintainer adds the key and publishes its fingerprint.
+bootstrapping. Releases are signed with one Ed25519 key, fingerprint
+`SHA256:tUxpB9HCtW8K7kQTEfhS1iutkxk5u8X3drw8igQd5gs`, published independently
+of GitHub at https://mixviu.ai/release-key/.
 
 Fetch `allowed_signers` and `revoked_signers` **once**, from the release,
 and keep them beside `install.mix`. Every allowed key line must name
