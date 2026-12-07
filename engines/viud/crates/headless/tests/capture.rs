@@ -4800,13 +4800,13 @@ fn pattern_mixed_cursor_captures_and_presentation_ledger() {
                 assert_eq!(a, rgb(COLOURS[0]), "cursorless pixel");
                 changed += usize::from(a != b);
                 cyan += usize::from(b == [56, 189, 248]);
-            } else if (184..184 + label.width + 8).contains(&x)
-                && (172..172 + label.height + 8).contains(&y)
+            } else if (184..184 + label.width as usize + 8).contains(&x)
+                && (172..172 + label.height as usize + 8).contains(&y)
             {
                 let (tx, ty) = (x - 184, y - 172);
                 let coverage =
-                    if tx >= 4 && ty >= 4 && tx < label.width + 4 && ty < label.height + 4 {
-                        label.at(tx - 4, ty - 4) as u32
+                    if tx >= 4 && ty >= 4 && tx < label.width as usize + 4 && ty < label.height as usize + 4 {
+                        label.at((tx - 4) as u32, (ty - 4) as u32) as u32
                     } else {
                         0
                     };
