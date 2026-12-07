@@ -304,13 +304,16 @@ fn the_default_mono_scheme_projects_to_format4_without_a_kept_record() {
     // Mono is one of the six DCS colours already understood by format 4.
     let dir = tempfile::tempdir().unwrap();
     drop(Store::create(dir.path(), binding(), Default::default()).unwrap());
-    let report = settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed)
-        .unwrap();
+    let report =
+        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, false, format4_seed).unwrap();
     assert_eq!(report["route"], "reverse");
     format4_seed(dir.path(), &binding()).unwrap();
     let projected: Record = strict::from_str(&read(dir.path(), PRIMARY)).unwrap();
     assert_eq!(projected.desktop.appearance.scheme, "mono");
-    assert_eq!(projected.desktop.appearance.style.as_deref(), Some("adwaita"));
+    assert_eq!(
+        projected.desktop.appearance.style.as_deref(),
+        Some("adwaita")
+    );
     // Explicit --from-kept still needs a kept record.
     let dir = tempfile::tempdir().unwrap();
     drop(Store::create(dir.path(), binding(), Default::default()).unwrap());
@@ -728,31 +731,32 @@ fn the_staged_directory_is_one_the_format4_seed_opens() {
 
 #[test]
 fn from_kept_works_when_the_format5_primary_is_damaged() {
-  for from_kept in [false, true] {
-    let dir = tempfile::tempdir().unwrap();
-    let (primary, _) = format4_profile(dir.path());
-    drop(Store::open(dir.path(), &binding()).unwrap());
-    std::fs::write(dir.path().join(PRIMARY), "{ broken").unwrap();
-    // A kept record wins automatically, including with a damaged primary.
-    let report =
-        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, from_kept, format4_seed).unwrap();
-    assert_eq!(report["status"], "downgraded");
-    assert_eq!(report["lost"], "unavailable");
-    assert_eq!(read(dir.path(), PRIMARY), primary);
-    format4_seed(dir.path(), &binding()).unwrap();
-    assert!(
-        files(dir.path())
-            .iter()
-            .any(|(name, bytes)| name.starts_with("corrupt-") && bytes == b"{ broken"),
-        "the damaged primary is kept"
-    );
-    // With the primary gone altogether, the kept record still serves.
-    std::fs::remove_file(dir.path().join(PRIMARY)).unwrap();
-    let report =
-        settingsd::downgrade::downgrade(dir.path(), &binding(), 4, true, format4_seed).unwrap();
-    assert_eq!(report["lost"], "unavailable");
-    assert_eq!(read(dir.path(), PRIMARY), primary);
-  }
+    for from_kept in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (primary, _) = format4_profile(dir.path());
+        drop(Store::open(dir.path(), &binding()).unwrap());
+        std::fs::write(dir.path().join(PRIMARY), "{ broken").unwrap();
+        // A kept record wins automatically, including with a damaged primary.
+        let report =
+            settingsd::downgrade::downgrade(dir.path(), &binding(), 4, from_kept, format4_seed)
+                .unwrap();
+        assert_eq!(report["status"], "downgraded");
+        assert_eq!(report["lost"], "unavailable");
+        assert_eq!(read(dir.path(), PRIMARY), primary);
+        format4_seed(dir.path(), &binding()).unwrap();
+        assert!(
+            files(dir.path())
+                .iter()
+                .any(|(name, bytes)| name.starts_with("corrupt-") && bytes == b"{ broken"),
+            "the damaged primary is kept"
+        );
+        // With the primary gone altogether, the kept record still serves.
+        std::fs::remove_file(dir.path().join(PRIMARY)).unwrap();
+        let report =
+            settingsd::downgrade::downgrade(dir.path(), &binding(), 4, true, format4_seed).unwrap();
+        assert_eq!(report["lost"], "unavailable");
+        assert_eq!(read(dir.path(), PRIMARY), primary);
+    }
 }
 
 #[test]
