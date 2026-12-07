@@ -98,7 +98,9 @@ impl Default for Corners {
 
 impl Corners {
     pub fn agent_pressed(&self) -> bool {
-        self.agent.as_ref().is_some_and(|agent| !agent.presses.is_empty())
+        self.agent
+            .as_ref()
+            .is_some_and(|agent| !agent.presses.is_empty())
     }
     /// The same configuration, with independent detector and press ownership.
     pub fn for_seat_mut(&mut self, seat: surfaces::SeatKind) -> &mut Self {

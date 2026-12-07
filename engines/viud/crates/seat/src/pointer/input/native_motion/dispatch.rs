@@ -19,8 +19,17 @@ pub fn dispatch(
     delta: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
     was_constrain_locked: bool,
 ) {
-    dispatch_on(_loop, event_time, serial, pointer, position_normalized, delta,
-        was_constrain_locked, surfaces::SeatKind::Human, None);
+    dispatch_on(
+        _loop,
+        event_time,
+        serial,
+        pointer,
+        position_normalized,
+        delta,
+        was_constrain_locked,
+        surfaces::SeatKind::Human,
+        None,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -33,14 +42,20 @@ pub fn dispatch_on(
     delta: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
     was_constrain_locked: bool,
     seat: surfaces::SeatKind,
-    admitted_focus: Option<Option<(smithay::reexports::wayland_server::protocol::wl_surface::WlSurface, Point<f64, Logical>)>>,
+    admitted_focus: Option<
+        Option<(
+            smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+            Point<f64, Logical>,
+        )>,
+    >,
 ) {
     // A window carried by `xdg_toplevel_drag_v1` is excluded from the hit test:
     // it tracks the cursor, so it would otherwise be the answer to every hit and
     // the drop target underneath would never be reached. Computed before the
     // filter so the closure does not also borrow `_loop`.
     let carried = (seat == surfaces::SeatKind::Human)
-        .then(|| _loop.state.toplevel_drag.carried_surface()).flatten();
+        .then(|| _loop.state.toplevel_drag.carried_surface())
+        .flatten();
     let under = surface_under_filtered(_loop, position_normalized, &|hit| {
         if let (Some(carried), Some(window)) = (carried.as_ref(), hit.window())
             && find::is_surface(window, carried)
@@ -112,7 +127,9 @@ pub fn dispatch_on(
         }
     }
 
-    if seat == surfaces::SeatKind::Human && let Some(registry) = _loop.inner.surface_mut().registry.as_mut() {
+    if seat == surfaces::SeatKind::Human
+        && let Some(registry) = _loop.inner.surface_mut().registry.as_mut()
+    {
         registry.route_pointer_to(ui_target, ui_screen_point, &ui_transform, ui_output_size);
     }
 
@@ -125,7 +142,8 @@ pub fn dispatch_on(
     // it gets `leave` when the tool engages and `enter` when it is released, the
     // same shape as a compositor grab, and consistent with the withheld button
     // and relative motion. Compositor UI above keeps its hover.
-    let hand = seat == surfaces::SeatKind::Human && crate::pointer::input::constraint::hand_active(_loop);
+    let hand =
+        seat == surfaces::SeatKind::Human && crate::pointer::input::constraint::hand_active(_loop);
     // BEFORE the enter goes out. If the surface the pointer is moving onto belongs to an
     // X11 window, that window has to be top of the X STACK first: the X server hit-tests
     // its own tree at the coordinate Xwayland derives, so a raise that lands after the

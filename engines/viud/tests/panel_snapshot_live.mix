@@ -99,7 +99,8 @@ on scenes.install
 end
 
 fn agent_seat_case()
-  $source = "---\nscene: 1\nname: agent-corner-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: label, label: Fixture}\n```\n"
+  ready("shell", "shell.props.get")
+  $source = "---\nscene: 1\nname: agent-corner-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Fixture}\n```\n"
   rpc("shell", "shell.scene.load", {source:$source})
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"hidden"})
   $before = rpc("comp-headless", "comp.props.get", {path:"input.seats"})

@@ -223,18 +223,29 @@ pub fn pointer_at_on(
     lp: &mut Loop,
     seat: surfaces::SeatKind,
     position: Point<f64, smithay::utils::Logical>,
-    focus: Option<(smithay::reexports::wayland_server::protocol::wl_surface::WlSurface, Point<f64, smithay::utils::Logical>)>,
+    focus: Option<(
+        smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        Point<f64, smithay::utils::Logical>,
+    )>,
     time: u32,
 ) {
-    let Some(pointer) = world::comp::injection::seat(lp, seat).and_then(|seat| seat.get_pointer()) else {
+    let Some(pointer) = world::comp::injection::seat(lp, seat).and_then(|seat| seat.get_pointer())
+    else {
         return;
     };
     if seat == surfaces::SeatKind::Agent {
         world::comp::corners::sample_agent(lp);
     }
     crate::pointer::input::native_motion::dispatch::dispatch_on(
-        lp, time, smithay::utils::SERIAL_COUNTER.next_serial(), pointer, position,
-        None, false, seat, Some(focus),
+        lp,
+        time,
+        smithay::utils::SERIAL_COUNTER.next_serial(),
+        pointer,
+        position,
+        None,
+        false,
+        seat,
+        Some(focus),
     );
 }
 

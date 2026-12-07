@@ -163,14 +163,22 @@ pub fn clear_agent(lp: &mut Loop) {
         for key in keyboard.pressed_keys() {
             let bindings = lp.inner.comp.bindings.for_seat_mut(SeatKind::Agent);
             let swallowed = bindings.user.is_swallowed(key.raw())
-                || bindings.state().is_some_and(|state| state.is_intercepted(key.raw()));
+                || bindings
+                    .state()
+                    .is_some_and(|state| state.is_intercepted(key.raw()));
             keyboard.input::<(), _>(
                 &mut lp.state,
                 key,
                 KeyState::Released,
                 SERIAL_COUNTER.next_serial(),
                 time,
-                |_, _, _| if swallowed { FilterResult::Intercept(()) } else { FilterResult::Forward },
+                |_, _, _| {
+                    if swallowed {
+                        FilterResult::Intercept(())
+                    } else {
+                        FilterResult::Forward
+                    }
+                },
             );
         }
         keyboard.set_focus(&mut lp.state, None, SERIAL_COUNTER.next_serial());
@@ -417,8 +425,8 @@ fn payload(
                 }
                 button_delivery = delivery_target(lp, seat, false);
                 match (seat, target_window) {
-                    (SeatKind::Human, Some((id, generation))) => {
-                        targeted_human_button(lp, id, generation, *button, *pressed, time);
+                    (seat, Some((id, generation))) => {
+                        targeted_button(lp, seat, id, generation, *button, *pressed, time);
                         button_delivery = delivery_target(lp, seat, false);
                     }
                     _ => inject_button(lp, seat, *button, *pressed, time),
@@ -644,8 +652,9 @@ fn human_targeted(
 
 /// The button goes to the named window
 /// without the device hit-test (which would raise it regardless of `raise`).
-fn targeted_human_button(
+fn targeted_button(
     lp: &mut Loop,
+    seat: SeatKind,
     id: u64,
     generation: u64,
     button: u32,
@@ -654,15 +663,15 @@ fn targeted_human_button(
 ) {
     if swallow_blank(
         lp,
-        SeatKind::Human,
+        seat,
         world::comp::blank::Edge::injected_button(button, pressed),
     ) {
         return;
     }
-    let Some(pointer) = lp.state.seat.seat.get_pointer() else {
+    let Some(pointer) = seat_of(lp, seat).and_then(|handle| handle.get_pointer()) else {
         return;
     };
-    if !pointer.is_grabbed() {
+    if pressed && !pointer.is_grabbed() {
         let Some(sid) = window_record(lp, id, generation) else {
             return;
         };
@@ -687,8 +696,8 @@ fn targeted_human_button(
         );
         pointer.frame(&mut lp.state);
     }
-    note_hold(lp, SeatKind::Human, Hold::Button(button), pressed);
-    injected(lp, SeatKind::Human);
+    note_hold(lp, seat, Hold::Button(button), pressed);
+    injected(lp, seat);
     pointer.button(
         &mut lp.state,
         &ButtonEvent {
@@ -885,6 +894,13 @@ fn agent_targeted(
             focus_keyboard,
             move_pointer,
         }) => {
+            if raise {
+                match crate::control::window(lp, &WindowOp::Raise { id, generation }) {
+                    Some(ControlReply::Body(_)) => {},
+                    Some(reply) => return reply,
+                    None => return ControlReply::Busy,
+                }
+            }
             if focus_keyboard
                 && let (Some(keyboard), Some(surface)) = (agent.get_keyboard(), surface)
             {
@@ -1111,7 +1127,8 @@ fn agent_motion(
 ) {
     lp.inner.comp.injection.agent_pointer = Some(position);
     lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
-    lp.state.schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
+    lp.state
+        .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
     seat::inject::pointer_at_on(lp, SeatKind::Agent, Point::from(position), focus, time);
 }
 
