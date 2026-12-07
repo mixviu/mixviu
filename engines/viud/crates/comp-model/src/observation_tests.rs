@@ -407,7 +407,7 @@ fn corner_clicked_v2_wire_has_press_modifiers_even_when_empty() {
         assert_eq!(
             serde_json::from_str::<Value>(&wire.body).unwrap(),
             json!({
-                "output": "o_nested", "corner": "br", "dwell_ms": 217,
+                "seat": "human", "output": "o_nested", "corner": "br", "dwell_ms": 217,
                 "button": button, "kind": "brief", "modifiers": modifiers,
                 "event_seq": 42,
             })
@@ -431,7 +431,7 @@ fn corner_clicked_wire_matches_entered_and_left() {
     assert_eq!(
         body,
         json!({
-            "output": "o_nested", "corner": "br", "dwell_ms": 217, "event_seq": 42,
+            "seat": "human", "output": "o_nested", "corner": "br", "dwell_ms": 217, "event_seq": 42,
         })
     );
     for record in [

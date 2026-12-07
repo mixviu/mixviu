@@ -369,10 +369,12 @@ fn service_panel_focus(lp: &mut Loop) {
 /// earliest deadline.
 fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
     let agent = lp.state.seat.agent.as_ref();
-    let agent_pointer = agent.and_then(|seat| seat.get_pointer())
+    let agent_pointer = agent
+        .and_then(|seat| seat.get_pointer())
         .and_then(|pointer| pointer.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
-    let agent_keyboard = agent.and_then(|seat| seat.get_keyboard())
+    let agent_keyboard = agent
+        .and_then(|seat| seat.get_keyboard())
         .and_then(|keyboard| keyboard.current_focus())
         .and_then(|surface| lp.inner.comp.id_for_surface(&surface));
     let pointer = lp
@@ -401,10 +403,15 @@ fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
                 corners.engaged() == Some(corner),
             )
         });
-    let agent = lp.inner.comp.corners.for_seat_mut(surfaces::SeatKind::Agent);
-    let agent_corner = agent.output().zip(agent.contact()).map(|(output, corner)| {
-        (output.to_string(), corner, agent.engaged() == Some(corner))
-    });
+    let agent = lp
+        .inner
+        .comp
+        .corners
+        .for_seat_mut(surfaces::SeatKind::Agent);
+    let agent_corner = agent
+        .output()
+        .zip(agent.contact())
+        .map(|(output, corner)| (output.to_string(), corner, agent.engaged() == Some(corner)));
     let corners: Vec<_> = corner.into_iter().chain(agent_corner).collect();
     // Every layer the holder state names, looked up once: `None` once gone.
     let ids: BTreeSet<SurfaceId> = lp
@@ -467,9 +474,12 @@ fn track(lp: &mut Loop, now: Instant) -> Option<Instant> {
             panel.probe = None;
             panel.stall();
         }
-        let on_hotspot: Vec<_> = corners.iter().filter(|(corner_output, corner, _)| {
-            corner.summoned_edge() == edge.as_str() && corner_output == output
-        }).collect();
+        let on_hotspot: Vec<_> = corners
+            .iter()
+            .filter(|(corner_output, corner, _)| {
+                corner.summoned_edge() == edge.as_str() && corner_output == output
+            })
+            .collect();
         let over = |target: Option<SurfaceId>| {
             target.is_some_and(|target| {
                 panel.id == Some(target) || panel.held.values().any(|(_, id)| *id == target)

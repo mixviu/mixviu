@@ -182,8 +182,15 @@ pub fn pointer_off(lp: &mut Loop) {
     lp.state.seat.agent_corner_engaged = false;
     lp.state.seat.agent_constraint_deferred = false;
     lp.state.seat.agent_unlock_restoration_location = None;
-    lp.state.deferred.retain(|event| !matches!(event,
-        dispatcher::state::deferred::Deferred::PointerRestore { seat: SeatKind::Agent, .. }));
+    lp.state.deferred.retain(|event| {
+        !matches!(
+            event,
+            dispatcher::state::deferred::Deferred::PointerRestore {
+                seat: SeatKind::Agent,
+                ..
+            }
+        )
+    });
     // Popup grabs need protocol dismissal before removing their pointer and
     // keyboard halves. Agent-seat DnD is refused by can_start_drag.
     dismiss_agent_popups(lp);
@@ -364,9 +371,17 @@ fn payload(
         InputOp::PointerMove { target, corners } => {
             let moved = match seat {
                 SeatKind::Agent => {
-                    lp.inner.comp.corners.for_seat_mut(seat).set_suppressed(!corners);
+                    lp.inner
+                        .comp
+                        .corners
+                        .for_seat_mut(seat)
+                        .set_suppressed(!corners);
                     let moved = move_agent_pointer(lp, target, time);
-                    lp.inner.comp.corners.for_seat_mut(seat).set_suppressed(false);
+                    lp.inner
+                        .comp
+                        .corners
+                        .for_seat_mut(seat)
+                        .set_suppressed(false);
                     moved
                 }
                 SeatKind::Human => move_human_pointer(lp, target, *corners, time),
@@ -986,7 +1001,10 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
         } => match op.as_ref() {
             // Corner velocity and press slop need every sample. Only a caller
             // explicitly suppressing corners permits motion coalescing.
-            InputOp::PointerMove { target, corners: false } => Some(target.clone()),
+            InputOp::PointerMove {
+                target,
+                corners: false,
+            } => Some(target.clone()),
             _ => None,
         },
         _ => None,
