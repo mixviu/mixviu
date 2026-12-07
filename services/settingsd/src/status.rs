@@ -218,8 +218,9 @@ mod tests {
             );
             assert_eq!(report["primary"]["content_check"], true);
         });
-        accepted.format = FORMAT;
-        accepted.registry_version = registry::REGISTRY_VERSION;
+        // Future-header controls need genuinely current values, not legacy
+        // values merely relabelled with the new registry version.
+        accepted = crate::test_design::current_fixture();
         accepted.interpretation_revision = 2;
         accepted.seal().unwrap();
         write(&accepted);

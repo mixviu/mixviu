@@ -1858,7 +1858,7 @@ mod tests {
                     },
                     state,
                 );
-            crate::install(&h.ctx, &crate::test_harness::studio_fixture());
+            crate::install(&h.ctx, &crate::historical_snapshot_theme());
             h.run_steps(5);
             let editor = h
                 .get_by_role(egui::accesskit::Role::MultilineTextInput)
@@ -1897,7 +1897,7 @@ mod tests {
                 },
                 state,
             );
-        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(40);
         h.snapshot("macros_editor");
     }
@@ -1920,7 +1920,7 @@ mod tests {
                 },
                 state,
             );
-        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(4);
         h.snapshot("minimum_window_macro_editor");
     }
@@ -1990,7 +1990,7 @@ mod tests {
         let mut h = crate::test_harness::configure(egui_kittest::Harness::builder())
             .with_size(egui::vec2(1275.0, 700.0))
             .build_ui_state(|ui, state: &mut State| state.show(ui.ctx()), state);
-        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         h
     }
@@ -2391,7 +2391,7 @@ mod tests {
             },
             AppMenu::default(),
         );
-        crate::install(&h.ctx, &crate::test_harness::studio_fixture());
+        crate::install(&h.ctx, &crate::historical_snapshot_theme());
         h.run_steps(5);
         h
     }

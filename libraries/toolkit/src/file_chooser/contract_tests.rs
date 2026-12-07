@@ -11,7 +11,7 @@ fn opening_from_a_still_recorded_menu_raises_above_the_parent_dialog() {
     let mut h = crate::test_harness::configure(Harness::builder())
         .with_size(egui::vec2(900.0, 700.0))
         .with_context_setup(|ctx| {
-            crate::install(ctx, &crate::test_harness::studio_fixture());
+            crate::install(ctx, &crate::historical_snapshot_theme());
             crate::test_harness::reduced_motion(ctx);
         })
         .build_ui_state(
@@ -72,7 +72,7 @@ fn harness(mut chooser: FileChooser) -> Harness<'static, State> {
     let mut harness = crate::test_harness::configure(Harness::builder())
         .with_size(egui::vec2(900.0, 700.0))
         .with_context_setup(|ctx| {
-            crate::install(ctx, &crate::test_harness::studio_fixture());
+            crate::install(ctx, &crate::historical_snapshot_theme());
             crate::test_harness::reduced_motion(ctx);
         })
         .build_ui_state(
