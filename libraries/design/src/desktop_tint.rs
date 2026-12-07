@@ -230,7 +230,11 @@ pub(crate) fn complete(
         // Keep the family's neutral-950 endpoint available to S2's
         // selection solver. The swatch derivation's body ink is an
         // intermediate step, not the end of that ramp.
-        floor(SrgbColour::from_linear(dictionary.colours.primitives["palette.foreground.default"]), &surfaces, 7.0)
+        floor(
+            SrgbColour::from_linear(dictionary.colours.primitives["palette.foreground.default"]),
+            &surfaces,
+            7.0,
+        )
     };
     source.primitives.colors.insert(
         "palette.foreground.default".into(),
