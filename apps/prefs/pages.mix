@@ -2,6 +2,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 $n=require("navigation.mix")
+$look=require("look.mix")
 $custom=require("custom.mix")
 $gallery=require("gallery.mix")
 $panel=require("panel.mix")
@@ -13,9 +14,6 @@ end
 $mode_swatches={dark:"#262626",light:"#dddddd"}
 fn mode_choices($s,$key)
   return map(described_choices($s,$key),fn($c)=merge($c,{colour:$mode_swatches[$c.value] ?? "#888888"}))
-end
-fn accent_choices($s,$key)
-  return map(described_choices($s,$key),fn($c)=merge($c,{palette:$c.value,colour:"#888888"}))
 end
 fn check_params($params,$allowed,$required)
   if type($params)!="map" then raise("ARGUMENT","parameters must be an object") end
@@ -114,7 +112,7 @@ fn sections_view($s,$p,$sections)
   return $out
 end
 fn page_view($s,$name)
-  $p=$n.page($name ?? $s.nav.page)
+  $p=$look.page($s,$n.page($name ?? $s.nav.page))
   return {page:$p.id,title:$p.title,parent:$p.parent,kind:$p.kind,backend:if $p.backend!=nil then $n.text_for($p.backend) else nil end,children:map(filter($n.pages,fn($x)=$x.parent==$p.id),fn($x)=$x.id),sections:sections_view($s,$p,$p.sections),drawers:map($p.drawers,fn($d)={id:$d.id,sections:sections_view($s,$p,$d.sections)}),open:$s.nav.page==$p.id,drawer:$s.nav.drawer,store:store_view($s)}
 end
 fn pages_view($s)
@@ -163,6 +161,11 @@ fn control_for($s,$key)
 end
 fn browser_row($s,$p,$r)
   $v=row_view($s,$p,$r);$c=$r.control;$kind=$c.control
+  $meta=$catalog.definition($s,$r.key)
+  if contains(["slider","spin"],$kind) then
+    $c.min=$meta.min ?? $c.min;$c.max=$meta.max ?? $c.max
+    $c.step=if ($meta.step ?? 0)>0 then $meta.step else $c.step ?? 0.05 end
+  end
   $v.description=$n.translated("row-"..$p.id.."-"..$r.id.."-desc")
   if $r.key=="window.decorations" and ($s.decoration_outcome ?? nil)!=nil then
     $v.description=$n.text_for("look-titlebar-resolved-"..$s.decoration_outcome.decorations)
@@ -182,8 +185,6 @@ fn browser_row($s,$p,$r)
     if len($v.choices)==0 and $c.options!=nil then $v.choices=map(filter($c.options,fn($o)=$o.listed),fn($o)={value:$o.value,label:$n.text_for($o.label)}) end
   elif $kind=="scheme" then
     $v.kind="choice";$v.presentation="schemes";$v.choices=described_choices($s,$r.key)
-  elif $kind=="accent" then
-    $v.kind="swatches";$v.custom_label=$n.text_for("accent-custom");$v.choices=accent_choices($s,$r.key)
   elif $kind=="colour" then
     $v.kind="colour";$v.auto_link=$c.auto_link;$v.auto_label=$n.text_for("colour-auto")
     $v.colour_role="accent"
@@ -262,7 +263,7 @@ fn search_groups($s)
   return $out
 end
 fn browser($s)
-  $p=$n.page($s.nav.page);$root=$p
+  $p=$look.page($s,$n.page($s.nav.page));$root=$p
   while $root.parent!=nil $root=$n.page($root.parent) end
   $drawer=nil
   if $p.id=="wallpaper" and $s.nav.drawer=="gallery.colour" then
@@ -278,7 +279,7 @@ fn browser($s)
         $pick.choices=filter($pick.choices,fn($o)=$o.value!=nil)
         if $meta.default==nil then $pick.choices=concat([{value:nil,label:$n.text_for("pick-default")}],$pick.choices) end
         $drawer={title:$r.title,scroll:false,sections:[{id:"pick",plain:true,shown:true,rows:[$pick]}]}
-      elif contains(["colour","accent"],$r.control.control) then
+      elif $r.control.control=="colour" then
         $colour=browser_row($s,$p,$r);$colour.id="pick:"..$r.id;$colour.kind="colour-editor";$colour.choices=nil
         $colour.hex_label=$n.text_for("colour-hex");$colour.invalid_label=$n.text_for("colour-hex-invalid")
         $colour.auto_value=if $r.key=="window.hint_colour" then "accent" else "auto" end
@@ -292,7 +293,7 @@ fn browser($s)
   for $key in keys($s.values) if starts_with($key,"appearance.") or starts_with($key,"window.") then $visual[$key]=stored($s,$key) end end
   $sections=$custom.sections($s,$p.id) ?? browser_sections($s,$p,$p.sections)
   if $p.id=="wallpaper" then $sections=wallpaper_sections($s,$sections) end
-  $extras=if $p.id=="appearance" then [{label:$n.text_for("extra-appearance-import"),enabled:false},{label:$n.text_for("extra-appearance-export"),enabled:false}] elif $p.id=="wifi" then [{label:$n.text_for("extra-wifi-add_network"),enabled:false,link:true}] else [] end
+  $extras=if $p.id=="wifi" then [{label:$n.text_for("extra-wifi-add_network"),enabled:false,link:true}] else [] end
   $notices=if ($s.store_error ?? nil)==nil then [] else [$s.store_error] end
   if ($s.panel_error ?? nil)!=nil then push($notices,$s.panel_error) end
   return {search_groups:if $s.nav.searching then search_groups($s) else [] end,search_empty:$n.text_for("search-none"),search_clear:$n.text_for("search-clear"),notices:$notices,focus_row:if $s.nav.focus!=nil then $s.nav.focus[1] else nil end,end_space:$p.kind!="custom",scroll_content:$p.id!="software",title:$p.title,page:$p.id,root:$root.id,parent:$p.parent,parent_title:if $p.parent!=nil then $n.page($p.parent).title else "" end,query:$s.nav.query,query_epoch:$s.query_epoch ?? 0,search_hint:$n.text_for("search-hint"),searching:$s.nav.searching,search_focus:$s.ui.search_focus,sidebar_open:$s.nav.sidebar,results_title:$n.text_for("search-results"),hits:$n.search_view($s,$s.nav.query).hits,pages:map($n.pages,fn($p)={id:$p.id,title:$p.title,parent:$p.parent,icon:$p.icon}),sections:$sections,children:if $p.kind=="list" then map(filter($n.pages,fn($x)=$x.parent==$p.id),fn($x)={id:$x.id,title:$x.title,icon:$x.icon,description:$n.translated("page-"..$x.id.."-desc")}) else [] end,drawer:$drawer,drawer_close:$n.text_for("drawer-close"),notice:$notice,settings:$visual,extras:$extras,pending:if $p.kind=="pending" then {title:$n.text_for("page-pending"),description:$n.text_for("page-pending-desc")} else nil end}
