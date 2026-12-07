@@ -66,7 +66,9 @@ pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDiction
     let ring=crate::seeds::ring_safe_accent(&t);
     source.primitives.colors.insert("palette.accent.default".into(), crate::seeds::oklch(ring));
     if let Ok(surface)=crate::colour_model::derivation::control_pair_surface(t.primary.component.base.to_linear(),ring.to_linear(),t.background.base.to_linear()) {
-        let ink=floor(t.background.on,&[t.background.base,t.primary.base,SrgbColour::from_linear(surface)],4.5);
+        let backgrounds=[t.background.base,t.primary.base,SrgbColour::from_linear(surface)];
+        let achievable=[LinearRgba::BLACK,LinearRgba::WHITE].into_iter().map(|ink| backgrounds.iter().map(|bg| crate::contrast_ratio(ink,bg.to_linear().rendered())).fold(f64::INFINITY,f64::min)).fold(0.0,f64::max);
+        let ink=floor(t.background.on,&backgrounds,7.0_f64.min(achievable-0.01));
         source.primitives.colors.insert("palette.foreground.default".into(),crate::seeds::oklch(ink));
     }
 }
@@ -77,12 +79,13 @@ mod tests {
     #[test]
     fn all_six_tints_compile_and_body_and_icon_keep_their_floors() {
         let doc = crate::parse_design_source(crate::SourceIdentity::new("desktop-tints"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let mut failures=Vec::new();
         for mode in Mode::ALL {
             for contrast in [crate::Contrast::Normal, crate::Contrast::High] {
                 for scheme in [Scheme::Ocean, Scheme::Crimson, Scheme::Stone, Scheme::Forest, Scheme::Sunset, Scheme::Mono] {
                     let context = DesignContext {scheme,mode,contrast,..Default::default()};
                     let result = crate::compile_desktop_context(&doc,context);
-                    let crate::DesignCompileResult::Success(compiled) = result else {panic!("{scheme:?} {mode:?} {contrast:?}: {result:?}")};
+                    let crate::DesignCompileResult::Success(compiled) = result else {failures.push(format!("{scheme:?} {mode:?} {contrast:?}: {result:?}")); continue;};
                     let d = compiled.candidate.dictionary();
                     let (_, bg, fg) = crate::surface::shared(&d.colours,mode);
                     let icon = d.chrome.as_ref().unwrap().get("icon").unwrap();
@@ -93,5 +96,6 @@ mod tests {
                 }
             }
         }
+        assert!(failures.is_empty(),"{}",failures.join("\n"));
     }
 }
