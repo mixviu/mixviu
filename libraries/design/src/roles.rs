@@ -85,6 +85,22 @@ pub fn selection(scale: &Scale, mode: Mode, contrast: Contrast, hover: LinearRgb
 mod tests {
     use super::*;
     #[test]
+    fn none_hover_preserves_panel_reference() {
+        // #483 eaadb1cd4, CBC 20261207-101519-60763ab9-a1:
+        // PANEL_HOVER Mono Light #d4d4d4; Mono Dark #292929.
+        // Hover is not one of the four selection-role identity exemptions.
+        let doc = crate::parse_design_source(crate::SourceIdentity::new("panel-reference"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let mut failures = Vec::new();
+        for (mode, reference) in [(Mode::Light, [212,212,212,255]), (Mode::Dark, [41,41,41,255])] {
+            let crate::DesignCompileResult::Success(compiled) = crate::compile_design(&doc,
+                crate::DesignContext { scheme: crate::Scheme::Mono, mode, ..Default::default() }) else { panic!("compile"); };
+            let scale = Scale::authored(&compiled.candidate.dictionary().colours).tinted(0.0);
+            let hover = scale.neutral[1].to_srgba8();
+            if hover != reference { failures.push(format!("Mono {mode:?}: pinned neutral 100 = {hover:?}, #483 hover = {reference:?}")); }
+        }
+        assert!(failures.is_empty(), "none pixel identity contradicts hover = neutral 100:\n{}", failures.join("\n"));
+    }
+    #[test]
     fn selection_floor_table() {
         let doc = crate::parse_design_source(crate::SourceIdentity::new("selection-floor"), crate::EMBEDDED_DEFAULT_SOURCE).unwrap();
         let mut failures = Vec::new();
