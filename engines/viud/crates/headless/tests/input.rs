@@ -270,6 +270,14 @@ fn agent_pointer_off_dismisses_popup_and_restores_parent_keyboard() {
         before["agent"]["keyboard_focus"]["id"], row["id"],
         "popup must hold keyboard grab"
     );
+    bus.call(
+        SERVICE,
+        "comp.input.pointer.move",
+        json!({"seat":"agent","window":target(&row),"x":45,"y":55}),
+    );
+    let moved = seats();
+    assert_eq!(moved["human"], before["human"]);
+    assert_eq!(moved["agent"]["keyboard_focus"], before["agent"]["keyboard_focus"]);
     bus.call(SERVICE, "comp.input.pointer.off", json!({}));
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.state.popup_done == 0 || app.state.keyboard_focus.as_ref() != Some(&app.surface) {

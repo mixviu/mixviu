@@ -105,7 +105,11 @@ on scenes.install
 end
 
 fn agent_seat_case()
-  ready("shell", "shell.props.get")
+  $until = monotonic() + 5
+  while ready("shell", "shell.props.get").panels.bottom.settings_revision == nil
+    check(monotonic() < $until, "shell did not adopt its settings snapshot")
+    sleep(0.025)
+  end
   $source = "---\nscene: 1\nname: agent-corner-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: button, label: Fixture}\n```\n"
   rpc("shell", "shell.scene.load", {source:$source})
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"hidden"})
@@ -846,7 +850,7 @@ on snapshot.run async
       $outcome.value = {ok:true}
       return
     end
-    if contains(["normal","publication","output-context"],$config.case) then
+    if contains(["normal","publication","output-context","agent-seat"],$config.case) then
       $vars["MIX_SETTINGS_INSTANCE"]="side-percent"
       start_child("settingsd",[$config.settingsd,"serve","--instance","side-percent","--root",$root.."/profile"])
       ready("settingsd","HELP")

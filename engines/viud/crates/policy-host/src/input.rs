@@ -991,11 +991,15 @@ fn resolve_agent_motion(
     let click_grab = pointer
         .with_grab(|_, grab| grab.is::<ClickGrab<Dispatch>>())
         .unwrap_or(false);
+    let popup_grab = pointer
+        .with_grab(|_, grab| grab.is::<PopupPointerGrab<Dispatch>>())
+        .unwrap_or(false);
     if pointer.is_grabbed() {
-        if !click_grab {
+        if !click_grab && !popup_grab {
             return Err(agent_refusal("pointer_grab"));
         }
-        // The implicit button grab may continue within its own root.
+        // Click and popup grabs keep routing on this seat. An explicitly
+        // named window must still belong to the grab's original root.
         let start = pointer
             .grab_start_data()
             .and_then(|start| start.focus)
