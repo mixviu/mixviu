@@ -254,22 +254,34 @@ where
     let theme = std::sync::Arc::clone(&state.inner.pointer_mut().element.theme);
     let cursor = theme.agent_arrow(scale);
     let (tag, tag_size) = theme.agent_tag(scale);
+    // Buffers contain physical-density pixels; Smithay scales the logical
+    // destination once more when composing the output. Sample the full buffer.
+    let logical_size = |size: Size<i32, Physical>| {
+        Size::<i32, Logical>::from((
+            (f64::from(size.w) / scale).round().max(1.0) as i32,
+            (f64::from(size.h) / scale).round().max(1.0) as i32,
+        ))
+    };
+    let tag_logical = logical_size(tag_size);
+    let tag_width = f64::from(tag_logical.w) * scale;
+    let tag_height = f64::from(tag_logical.h) * scale;
     let mut tag_at = at + Point::from((f64::from(theme.base_size()) * scale, 12.0 * scale));
     if let Some(mode) = output.current_mode() {
-        if tag_at.x + f64::from(tag_size.w) > f64::from(mode.size.w) {
-            tag_at.x = at.x - f64::from(tag_size.w) - 4.0 * scale;
+        if tag_at.x + tag_width > f64::from(mode.size.w) {
+            tag_at.x = at.x - tag_width - 4.0 * scale;
         }
-        tag_at.x = tag_at.x.clamp(0.0, f64::from((mode.size.w - tag_size.w).max(0)));
-        tag_at.y = tag_at.y.clamp(0.0, f64::from((mode.size.h - tag_size.h).max(0)));
+        tag_at.x = tag_at.x.clamp(0.0, (f64::from(mode.size.w) - tag_width).max(0.0));
+        tag_at.y = tag_at.y.clamp(0.0, (f64::from(mode.size.h) - tag_height).max(0.0));
     }
-    for (buffer, location) in [(&cursor.frames[0].buffer, at), (&tag, tag_at)] {
+    for (buffer, location, pixels) in [(&cursor.frames[0].buffer, at, cursor.size), (&tag, tag_at, tag_size)] {
+        let src = Rectangle::<f64, Logical>::from_size((f64::from(pixels.w), f64::from(pixels.h)).into());
         if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             location,
             buffer,
             None,
-            None,
-            None,
+            Some(src),
+            Some(logical_size(pixels)),
             Kind::Unspecified,
         ) {
             elements.push(PointerRenderElement::from(element));

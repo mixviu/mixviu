@@ -16,6 +16,9 @@ elif $mode == "clippy" then
   checked(concat(["cargo","clippy","--all-targets"], concat($packages, $features)))
 elif $mode == "test" or $mode == "verify" then
   if $mode == "verify" then
+    checked(["cargo","fmt","--all"])
+    checked(["git","diff"])
+    checked(["git","checkout","-q","--","."])
     checked(concat(["cargo","clippy","--all-targets"], concat($packages, $features)))
   end
   -- Catch schema and binding faults before the GPU fixture binaries are built.
