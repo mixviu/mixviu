@@ -5770,6 +5770,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-out"
+version = "0.1.2"
+dependencies = [
+ "anyhow",
+ "pipewire",
+]
+
+[[package]]
 name = "media-quality"
 version = "0.1.2"
 dependencies = [
