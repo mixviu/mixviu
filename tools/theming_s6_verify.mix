@@ -16,7 +16,11 @@ if len(args()) > 0 and args()[0] == "quick" then
   if $failed then exit(1) end
   exit(0)
 end
-for $crate in ["settings","design","theme","toolkit","decor","lib-viu","viu","settingsd"]
+$crates=["settings","design","theme","toolkit","decor","lib-viu","viu","settingsd"]
+if len(args()) > 0 and args()[0] == "runtime" then
+  $crates=["settings","design","theme","toolkit","decor","lib-viu","viu"]
+end
+for $crate in $crates
   checked(["cargo","test","--locked","--all-targets","-p",$crate])
 end
 checked(["cargo","build","--locked","-p","mix","--bin","mix"])

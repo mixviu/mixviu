@@ -54,8 +54,8 @@ pub type Values = BTreeMap<String, Value>;
 
 /// The registry's own version, reported by [`describe`].
 pub const REGISTRY_VERSION: u32 = 7;
-pub mod transitions;
 pub mod theming;
+pub mod transitions;
 /// The contract version a key first shipped in, for every v2 key.
 pub const SINCE: &str = "1.0.0";
 /// Changes plus resets in one batch, all or nothing.
@@ -338,7 +338,10 @@ impl KeyDef {
         }
     }
     pub const fn tier(self, tier: &'static str) -> Self {
-        Self { tier: Some(tier), ..self }
+        Self {
+            tier: Some(tier),
+            ..self
+        }
     }
     pub const fn page(self, page: &'static str) -> Self {
         Self {
@@ -698,9 +701,16 @@ pub fn check_value(path: &str, value: &Value) -> Result<Value, Diagnostic> {
     if m.def.is_live() {
         return Err(live_refusal(m.def, path));
     }
-    let value = if path == "appearance.scheme" || (path.starts_with("apps.") && path.ends_with(".scheme")) {
-        value.as_str().map(|name| Value::from(theming::scheme(name))).unwrap_or_else(|| value.clone())
-    } else { value.clone() };
+    let value = if path == "appearance.scheme"
+        || (path.starts_with("apps.") && path.ends_with(".scheme"))
+    {
+        value
+            .as_str()
+            .map(|name| Value::from(theming::scheme(name)))
+            .unwrap_or_else(|| value.clone())
+    } else {
+        value.clone()
+    };
     kind::check(&m.def.kind, path, &value)
 }
 

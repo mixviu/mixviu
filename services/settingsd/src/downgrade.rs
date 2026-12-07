@@ -104,7 +104,11 @@ pub fn downgrade(
     let store = Store::lock(root, false)?;
     // Restoring the immediately preceding registry wins over reconstructing
     // an older format. The target binary proves that it can read those bytes.
-    let kept_name = if store.root().join(THEMING_KEPT).exists() { THEMING_KEPT } else { KEPT };
+    let kept_name = if store.root().join(THEMING_KEPT).exists() {
+        THEMING_KEPT
+    } else {
+        KEPT
+    };
     let source = format5_source(&store, binding);
     // The format-5 text to keep, None when it is already kept (a resumed run)
     // or there is none to keep.
@@ -204,9 +208,13 @@ fn format5_source(store: &Store, binding: &Binding) -> anyhow::Result<(Accepted,
                 && store.root().join(KEPT5).exists()
             {
                 let kept = store.read_text(KEPT5)?;
-                let Stored::Current(original) = Stored::parse(&kept)? else { anyhow::bail!("{KEPT5} is not an accepted record"); };
+                let Stored::Current(original) = Stored::parse(&kept)? else {
+                    anyhow::bail!("{KEPT5} is not an accepted record");
+                };
                 (original, kept, true)
-            } else { (accepted, primary, false) }
+            } else {
+                (accepted, primary, false)
+            }
         }
         Stored::Format4(_) => {
             let kept = store.read_text(KEPT5).map_err(|e| {
@@ -321,7 +329,10 @@ fn from_kept_record(
         Stored::Format4(kept) => kept,
         Stored::Current(kept) => {
             check_candidate(text.as_bytes(), binding)?;
-            return Ok((text.into_bytes(), json!({"route":"from_kept", "kept_record":name, "revision":kept.revision, "registry":kept.registry_version})));
+            return Ok((
+                text.into_bytes(),
+                json!({"route":"from_kept", "kept_record":name, "revision":kept.revision, "registry":kept.registry_version}),
+            ));
         }
     };
     kept.check(binding)
@@ -373,7 +384,10 @@ mod tests {
     #[test]
     fn theming_kept_registry_six_restores_exact_bytes_and_is_repeatable() {
         let root = tempfile::tempdir().unwrap();
-        let binding = Binding { instance:"example".into(), profile:"default".into() };
+        let binding = Binding {
+            instance: "example".into(),
+            profile: "default".into(),
+        };
         let mut before = Accepted::initial(binding.clone(), registry::Values::new()).unwrap();
         before.registry_version = 6;
         before.values = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
@@ -381,7 +395,9 @@ mod tests {
         before.effective_digest = settings::digest(&before.effective_map).unwrap();
         before.seal().unwrap();
         let original = encode(&before).unwrap();
-        let (after, _) = crate::registry_migration::plan(before, std::str::from_utf8(&original).unwrap()).unwrap();
+        let (after, _) =
+            crate::registry_migration::plan(before, std::str::from_utf8(&original).unwrap())
+                .unwrap();
         let migrated = encode(&after).unwrap();
         std::fs::write(root.path().join(PRIMARY), &migrated).unwrap();
         std::fs::write(root.path().join(BACKUP), &migrated).unwrap();
@@ -391,7 +407,8 @@ mod tests {
                 let bytes = std::fs::read(stage.join(PRIMARY))?;
                 anyhow::ensure!(bytes == original, "pre-S6 bytes changed");
                 check_candidate(&bytes, binding)
-            }).unwrap();
+            })
+            .unwrap();
             assert_eq!(report["to"], 6);
             assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), original);
             assert_eq!(std::fs::read(root.path().join(BACKUP)).unwrap(), original);
@@ -401,7 +418,10 @@ mod tests {
     #[test]
     fn theming_downgrade_prefers_kept_record_byte_for_byte() {
         let original = include_bytes!("../tests/fixtures/before-axes/desktop.conf.mix");
-        let Stored::Format4(kept) = Stored::parse(std::str::from_utf8(original).unwrap()).unwrap() else { panic!("format 4 fixture") };
+        let Stored::Format4(kept) = Stored::parse(std::str::from_utf8(original).unwrap()).unwrap()
+        else {
+            panic!("format 4 fixture")
+        };
         let root = tempfile::tempdir().unwrap();
         let accepted = Accepted::initial(kept.binding.clone(), registry::Values::new()).unwrap();
         std::fs::write(root.path().join(PRIMARY), encode(&accepted).unwrap()).unwrap();
@@ -410,7 +430,8 @@ mod tests {
             let bytes = std::fs::read(stage.join(PRIMARY))?;
             anyhow::ensure!(bytes == original, "kept bytes changed");
             check_candidate(&bytes, binding)
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(std::fs::read(root.path().join(PRIMARY)).unwrap(), original);
         assert_eq!(std::fs::read(root.path().join(BACKUP)).unwrap(), original);
     }
@@ -419,15 +440,32 @@ mod tests {
     fn theming_without_kept_projects_adwaita_and_all_six_known_schemes() {
         for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
             assert!(design::Scheme::AUTHORED.iter().any(|s| s.name() == scheme));
-            let values = registry::apply(&registry::Values::new(), &registry::Values::from([
-                ("appearance.scheme".into(), json!(scheme)),
-            ]), &[]).unwrap();
-            let source = Accepted::initial(Binding { instance: "example".into(), profile: "default".into() }, values).unwrap();
+            let values = registry::apply(
+                &registry::Values::new(),
+                &registry::Values::from([("appearance.scheme".into(), json!(scheme))]),
+                &[],
+            )
+            .unwrap();
+            let source = Accepted::initial(
+                Binding {
+                    instance: "example".into(),
+                    profile: "default".into(),
+                },
+                values,
+            )
+            .unwrap();
             let (bytes, _) = reverse(&source, "example").unwrap();
             check_candidate(&bytes, &source.binding).unwrap();
-            let Stored::Format4(projected) = Stored::parse(std::str::from_utf8(&bytes).unwrap()).unwrap() else { panic!("format 4 projection") };
+            let Stored::Format4(projected) =
+                Stored::parse(std::str::from_utf8(&bytes).unwrap()).unwrap()
+            else {
+                panic!("format 4 projection")
+            };
             assert_eq!(projected.desktop.appearance.scheme, scheme);
-            assert_eq!(projected.desktop.appearance.style.as_deref(), Some("adwaita"));
+            assert_eq!(
+                projected.desktop.appearance.style.as_deref(),
+                Some("adwaita")
+            );
             projected.effective().unwrap();
         }
     }

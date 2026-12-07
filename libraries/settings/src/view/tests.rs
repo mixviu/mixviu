@@ -22,7 +22,12 @@ fn an_old_profile_with_every_removed_key_still_decodes_the_fixed_form() {
     assert_eq!(appearance.accent_palette, None);
     assert_eq!(appearance.frosted.thickness, 6);
     assert_eq!(appearance.frosted.opacity, 0.5);
-    assert!(!appearance.frosted.panel && !appearance.frosted.applets && !appearance.frosted.system && !appearance.frosted.windows);
+    assert!(
+        !appearance.frosted.panel
+            && !appearance.frosted.applets
+            && !appearance.frosted.system
+            && !appearance.frosted.windows
+    );
 }
 
 /// Each view, decoded with a recording reader, by name: what it read and a
@@ -87,7 +92,14 @@ fn every_key_is_read_by_exactly_one_view() {
             continue;
         }
         if matches!(def.kind, registry::Kind::Enum(names) if names.len() == 1) {
-            assert_eq!(defaults.iter().filter(|(_, seen, _)| seen.contains(def.path)).count(), 1, "{path}");
+            assert_eq!(
+                defaults
+                    .iter()
+                    .filter(|(_, seen, _)| seen.contains(def.path))
+                    .count(),
+                1,
+                "{path}"
+            );
             continue;
         }
         let values = sampled(def);

@@ -262,8 +262,16 @@ mod tests {
         );
         for scheme in ["ocean", "crimson", "stone", "forest", "sunset", "mono"] {
             snapshot.values.remove("appearance.scheme");
-            if scheme != "mono" { snapshot.values.insert("appearance.scheme".into(), scheme.into()); }
-            snapshot.effective = settings::resolve::values::resolve(&snapshot.values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+            if scheme != "mono" {
+                snapshot
+                    .values
+                    .insert("appearance.scheme".into(), scheme.into());
+            }
+            snapshot.effective = settings::resolve::values::resolve(
+                &snapshot.values,
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
             let updated = build(&snapshot).unwrap();
             assert_eq!(updated.theme.accent(), snapshot.effective["desktop"].accent);
         }
