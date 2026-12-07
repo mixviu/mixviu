@@ -732,7 +732,7 @@ on prefs.intent
         $v=$a.value.value
         if $r.control.control=="flag" then $v=if $v then $r.control.on else $r.control.off end
         elif $r.control.control=="auto_mode" then $v=if $v then "auto" else "dark" end
-        elif $r.control.control=="hint_accent" then $v=if $v then "accent" else "#63cddd" end end
+        end
         if $r.control.control=="append" then
           $list=$pages.stored($state,$r.key) ?? []
           if not contains($list,$v) then $v=concat($list,[$v]) else $v=$list end
