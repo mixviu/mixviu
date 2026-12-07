@@ -903,13 +903,14 @@ async fn report(
             let _ = writeln!(log, "{edge}:{mode}");
         }
     }
-    let result = tokio::time::timeout(
+    matches!(
+        tokio::time::timeout(
             Duration::from_secs(1),
             client.call(comp, "comp.panel.mode", args),
         )
-        .await;
-    eprintln!("PANEL_REPORT {output} {edge} {result:?}");
-    matches!(result, Ok(Ok(_)))
+        .await,
+        Ok(Ok(_))
+    )
 }
 // Keep this projection aligned with decor::appearance::{build, theme_of} and
 // theme::Overlay::from_appearance: authored framing/source, resolved context,
