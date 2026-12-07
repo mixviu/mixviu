@@ -44,6 +44,7 @@ fn strength_none_preserves_every_unexempted_panel_pixel() {
                 ..Default::default()
             });
             let roles = roles(&theme, 0.0).unwrap();
+            assert_eq!(linear(roles.panel("pressed").unwrap()),toolkit::style::visuals(&theme).widgets.active.weak_bg_fill,"{scheme:?} {mode:?} pressed");
             for name in [
                 "background",
                 "raised",

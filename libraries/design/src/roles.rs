@@ -94,6 +94,16 @@ pub fn hover(surface: LinearRgba, ink: LinearRgba) -> LinearRgba {
         .unwrap_or_else(|| gamma(surface, ink, 0.16))
 }
 
+/// Pinned pair-control pressed maths. Unlike ecolor's gamma lerp this
+/// renderer uses x + (y - x) * t; preserve its inputs and rounding too.
+pub fn pressed(d:&crate::ResolvedDictionary) -> LinearRgba {
+    let pair=&d.colours.pairs["secondary"];
+    let a=pair.rendered_surface.to_srgba8();
+    let b=pair.rendered_foreground.to_srgba8();
+    let t=d.style.map_or(0.16,|s|s.pair_active_mix) as f32;
+    from_bytes(std::array::from_fn(|i| (f32::from(a[i])+(f32::from(b[i])-f32::from(a[i]))*t).round() as u8))
+}
+
 fn fixed(colour: LinearRgba) -> Role {
     Role { colour, step: None }
 }
@@ -227,7 +237,7 @@ impl Roles {
             walk(&scale.neutral, 10, &[surface], 7.0, None)?
         };
         let over = hover(surface, original_ink);
-        let pressed = gamma(surface, original_ink, 0.16);
+        let pressed = pressed(d);
         let raised = gamma(surface, original_ink, 0.06);
         let soft = gamma(surface, accent, 0.12);
         let surfaces = [surface, raised, over, soft];
@@ -538,6 +548,13 @@ mod tests {
                         assert!(
                             ratio(s.fill.colour, s.hover.colour) >= 1.1 || (high && s.fallback)
                         );
+                        if s.fallback {
+                            assert!(high);
+                            assert_eq!(s.fill.colour,s.hover.colour);
+                            assert_eq!(s.hover_border.colour,terminal(mode).colour);
+                        } else {
+                            assert!(ratio(c("surface"),s.hover.colour)>ratio(c("surface"),s.fill.colour));
+                        }
                         assert!(["outranks", "differs", "border-only"].contains(&s.relation));
                         for (name, role) in &roles.values {
                             println!(

@@ -261,7 +261,7 @@ fn every_non_selection_role_before_wiring() {
                     for (name, value) in [
                         ("surface", bg),
                         ("hover", over),
-                        ("pressed", gamma(bg, fg, 0.16)),
+                        ("pressed", pressed(d)),
                         ("accent.soft", soft),
                         ("shadow", c.primitives["chrome.shade.shadow"]),
                         ("scrim", c.primitives["chrome.shade.scrim"]),
