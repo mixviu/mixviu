@@ -979,6 +979,8 @@ settings-power-profile-battery-desc = Lowest power use, and silent
 settings-power-profile-balanced-desc = Quiet, with moderate power use
 settings-power-profile-performance-desc = Peak performance, at full power use
 
+startup-restore = Restore saved window positions
+settings-apps-startup-restore = Restore saved window positions
 settings-appearance-mono-size = Monospace text size (Term and Ced)
 
 row-appearance-text_scale = Text size
