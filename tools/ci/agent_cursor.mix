@@ -36,6 +36,7 @@ elif $mode == "test" or $mode == "verify" then
   print(join($suite, " "))
   $result = run_argv($suite, {timeout:1800, stdout:"inherit", stderr:"inherit"})
   checked(["cargo","test","--release","--locked","-p","headless","--features","headless/compositor-fixtures","--test","input","stop_binding_releases_agent_holds_and_preserves_human_pointer","--","--ignored","--exact","--test-threads=1"])
+  checked(["cargo","test","--release","--locked","-p","headless","--features","headless/compositor-fixtures","--test","capture","pattern_mixed_cursor_captures_and_presentation_ledger","--","--ignored","--exact","--test-threads=1"])
   if not $result.ok then exit($result.exit_code ?? 124) end
 else
   raise("CURSOR_CHECK", "expected fmt, clippy, test or verify")
