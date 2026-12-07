@@ -435,8 +435,10 @@ if $record then write_file($fixtures .. "/panel-cases.json", json_encode($panel_
 -- The template's default model evaluates every binding (no nil access) and
 -- renders an empty, clockless panel until the behaviour's first model.
 $default = resolve_template($panel_source, json_parse(header($panel_source, "model")), $tmp)
+$header_model = json_parse(header($panel_source, "model"))
+check($header_model.volume.shown and $header_model.volume.icon == "icon:ellipsis" and $header_model.network.icon == "icon:ellipsis", "default model: both status chips visible and loading")
 $empty = visible("root", $default.nodes, $default.values, "", nil)
-check(length($empty.children) == 8 and length($empty.children[2].children) == 0 and length($empty.children[4].children) == 0, "default model: no pager/task instances and no tray")
+check(length($empty.children) == 6 and length($empty.children[1].children) == 0 and length($empty.children[2].children) == 0, "default model: no pager/task instances and no tray")
 check(deep_eq(sort(keys(json_parse(header($panel_source, "model")))), sort(keys($panel_models["panel-busy"]))), "default model declares every published key")
 
 -- Caps, fallbacks and stable IDs.
@@ -599,7 +601,7 @@ $window = json_parse(before(after($header, "\nwindow: "), "\n"))
 check($window.panel == "settings.appearance" and $window.edge == "right", "settings keeps its declared page")
 $default_model = json_parse(after($header, "\nmodel: "))
 $nodes = data_parse(before(after($source, "```mix\n"), "\n```"))
-check($nodes.root.widget == "column" and length(keys($nodes)) == 64, "strict static settings document")
+check($nodes.root.widget == "column" and length(keys($nodes)) == 61, "strict static settings document")
 $snapshot = json_parse(read_file($fixtures .. "/settings-forest-fade.snapshot.json"))
 $expected = json_parse(read_file($fixtures .. "/settings-forest-fade.model.json"))
 check($models.settings_valid($snapshot), "fixture snapshot is valid")

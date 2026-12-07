@@ -219,6 +219,7 @@ impl Mouse {
                             continue;
                         };
                         sessions.activity();
+                        terminal.lock().unwrap().physical_launch_input();
                         out.push(Effect::Focus(hit.handle.clone()));
                         let local = modifiers.shift || !terminal.lock().unwrap().mouse_reporting();
                         if local && button == 0 {

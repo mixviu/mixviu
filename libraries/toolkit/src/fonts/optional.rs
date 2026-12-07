@@ -3,24 +3,7 @@
 use egui::{FontData, FontDefinitions, FontFamily};
 use std::path::{Path, PathBuf};
 
-pub const FILES: &[&str] = &[
-    "LiberationSans-Regular.ttf",
-    "LiberationSans-Bold.ttf",
-    "NotoSansMono-Regular.ttf",
-    "NotoSans-Regular.ttf",
-    "NotoSansMono-Medium.ttf",
-    "NotoSansMono-Bold.ttf",
-];
-
-/// The single optional-family catalogue: family, CSS weight, bundled file.
-pub const FACES: &[(&str, u16, &str)] = &[
-    ("Liberation Sans", 400, FILES[0]),
-    ("Liberation Sans", 700, FILES[1]),
-    ("Noto Sans Mono", 400, FILES[2]),
-    ("Noto Sans Mono", 500, FILES[4]),
-    ("Noto Sans Mono", 700, FILES[5]),
-    ("Noto Sans", 400, FILES[3]),
-];
+pub use ::fonts::{FACES, FILES, match_weight};
 
 pub fn directory() -> PathBuf {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../share/fonts");
@@ -61,34 +44,6 @@ pub fn register(fonts: &mut FontDefinitions, dir: &Path) -> std::io::Result<()> 
         }
     }
     Ok(())
-}
-
-/// CSS Fonts 4 §5.2 static weight search, including fractional requests.
-/// https://www.w3.org/TR/css-fonts-4/#font-style-matching
-pub fn match_weight(request: f32, weights: impl Iterator<Item = u16>) -> Option<u16> {
-    let priority = |weight: u16| {
-        let w = f32::from(weight);
-        if (400.0..=500.0).contains(&request) {
-            if w >= request && w <= 500.0 {
-                (0, w)
-            } else if w < request {
-                (1, -w)
-            } else {
-                (2, w)
-            }
-        } else if request < 400.0 {
-            if w <= request { (0, -w) } else { (1, w) }
-        } else if w >= request {
-            (0, w)
-        } else {
-            (1, -w)
-        }
-    };
-    weights.min_by(|a, b| {
-        let a = priority(*a);
-        let b = priority(*b);
-        a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1))
-    })
 }
 
 pub fn family(name: &str, request: f32) -> FontFamily {
