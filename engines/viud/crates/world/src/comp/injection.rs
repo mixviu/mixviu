@@ -29,7 +29,7 @@ use policy::agent::Holds;
 use smithay::backend::input::{
     ButtonState, InputBackend, InputEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent,
 };
-use surfaces::SeatKind;
+pub use surfaces::SeatKind;
 
 use crate::state::Loop;
 

@@ -341,7 +341,8 @@ impl State {
         let _ = self.panel(output, edge).apply(now, input);
         let after = self.panel(output, edge).snapshot().mode;
         if before != after {
-            self.panel_seats.insert((output.into(), edge.into()), "human".into());
+            self.panel_seats
+                .insert((output.into(), edge.into()), "human".into());
         }
         if before != after
             && !matches!(
@@ -1420,7 +1421,17 @@ async fn worker_connected(
                 shared
                     .panels
                     .iter()
-                    .map(|(key, p)| (key.clone(), p.snapshot().mode.as_str().to_owned(), shared.panel_seats.get(key).cloned().unwrap_or_else(|| "human".into())))
+                    .map(|(key, p)| {
+                        (
+                            key.clone(),
+                            p.snapshot().mode.as_str().to_owned(),
+                            shared
+                                .panel_seats
+                                .get(key)
+                                .cloned()
+                                .unwrap_or_else(|| "human".into()),
+                        )
+                    })
                     .collect()
             };
             for ((output, edge), mode, seat) in reports {
@@ -1648,8 +1659,15 @@ fn topic(state: &Shared, comp: &str, topic: &str, body: &Value) {
             _ => return,
         };
         shared.input(&output, edge, input);
-        shared.panel_seats.insert((output, edge.into()),
-            if body["seat"] == "agent" { "agent" } else { "human" }.into());
+        shared.panel_seats.insert(
+            (output, edge.into()),
+            if body["seat"] == "agent" {
+                "agent"
+            } else {
+                "human"
+            }
+            .into(),
+        );
     }
 }
 fn dispatch(

@@ -420,7 +420,11 @@ impl<A: WireTrait + 'static> Wire<A> {
         self.apply_constraint_restoration_on(surfaces::SeatKind::Human, token);
     }
 
-    fn apply_constraint_restoration_on(&mut self, seat: surfaces::SeatKind, token: (WlSurface, Point<f64, Logical>)) {
+    fn apply_constraint_restoration_on(
+        &mut self,
+        seat: surfaces::SeatKind,
+        token: (WlSurface, Point<f64, Logical>),
+    ) {
         let (hint_surface, hint_surface_local) = token;
         let handle = match seat {
             surfaces::SeatKind::Human => Some(self.state.seat.seat.clone()),

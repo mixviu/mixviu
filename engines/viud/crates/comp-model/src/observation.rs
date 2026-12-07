@@ -153,7 +153,13 @@ impl PanelRequest {
         let hold = command_name == "comp.panel.hold";
         let bounded = |value: &str| !value.is_empty() && value.len() <= 256;
         let checks = [
-            ("seat", request.seat.as_deref().is_none_or(|seat| matches!(seat, "human" | "agent"))),
+            (
+                "seat",
+                request
+                    .seat
+                    .as_deref()
+                    .is_none_or(|seat| matches!(seat, "human" | "agent")),
+            ),
             ("output", bounded(&request.output)),
             ("surface", bounded(&request.surface)),
             (

@@ -207,10 +207,18 @@ pub fn request(lp: &mut Loop, request: &PanelRequest) -> ControlReply {
         ));
     }
     if focus {
-        panels
-            .focus_owed
-            .insert(key.clone(), (request.sender.clone(), request.generation,
-                if request.seat.as_deref() == Some("agent") { surfaces::SeatKind::Agent } else { surfaces::SeatKind::Human }));
+        panels.focus_owed.insert(
+            key.clone(),
+            (
+                request.sender.clone(),
+                request.generation,
+                if request.seat.as_deref() == Some("agent") {
+                    surfaces::SeatKind::Agent
+                } else {
+                    surfaces::SeatKind::Human
+                },
+            ),
+        );
     } else if reporting && request.mode.as_deref() != Some("pinned") {
         panels.focus_owed.remove(&key);
     }

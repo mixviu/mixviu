@@ -92,7 +92,9 @@ pub struct KeyEdge {
 
 impl Bindings {
     fn sync_interception(&mut self, enabled: bool) {
-        if let Some(state) = self.state.as_mut() && state.enabled() != enabled {
+        if let Some(state) = self.state.as_mut()
+            && state.enabled() != enabled
+        {
             state.toggle_interception();
         }
         if let Some(agent) = self.agent.as_mut() {

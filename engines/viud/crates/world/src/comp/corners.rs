@@ -24,8 +24,8 @@
 //!
 //! Not here yet: the hover/flash affordance, with the furniture drawing work.
 
-use std::time::Instant;
 use dispatcher::wire::trait_::wire_trait::WireTrait;
+use std::time::Instant;
 
 pub use policy::corner::{CORNER_CLICK_SLOP_PX, CORNER_DEFAULT_DEADZONE_PX};
 use policy::corner::{
@@ -615,7 +615,13 @@ fn sync_seat_constraint(lp: &mut Loop, seat: surfaces::SeatKind, was_engaged: bo
 
 pub fn tick_seats(lp: &mut Loop) {
     let human = lp.inner.comp.corners.engaged().is_some();
-    let agent = lp.inner.comp.corners.for_seat_mut(surfaces::SeatKind::Agent).engaged().is_some();
+    let agent = lp
+        .inner
+        .comp
+        .corners
+        .for_seat_mut(surfaces::SeatKind::Agent)
+        .engaged()
+        .is_some();
     lp.inner.comp.corners.tick_seats();
     sync_constraint_state(lp, human);
     sync_seat_constraint(lp, surfaces::SeatKind::Agent, agent);

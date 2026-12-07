@@ -7,9 +7,10 @@
 //!   meets the same bindings, corners, edge pan and focus policy as a device.
 //!   A `{window}`-targeted button skips the device hit-test: the focus command
 //!   already applied the raise policy.
-//! - AGENT seat (`agent`): events go straight to that seat's own
-//!   smithay handles, hit-tested by the engine's `surface_under_filtered` in host-Space
-//!   coordinates. The agent pointer has compositor-owned cursor artwork; its
+//! - AGENT seat (`agent`): keys and buttons enter the seat-parametric
+//!   synthetic handlers, with independent binding and corner ownership. Hits use
+//!   the engine's `surface_under_filtered` in host-Space coordinates.
+//!   The agent pointer has compositor-owned cursor artwork; its
 //!   position is what injection last put there. Refusals are policy
 //!   `agent`'s, fed the facts read here.
 //!   Clients opt in through settingsd's `agent_seat.*`; changes apply the next
@@ -143,9 +144,20 @@ pub fn clear_agent(lp: &mut Loop) {
     lp.state.seat.agent_corner_engaged = false;
     lp.state.seat.agent_constraint_deferred = false;
     lp.state.seat.agent_unlock_restoration_location = None;
-    lp.state.deferred.retain(|event| !matches!(event,
-        dispatcher::state::deferred::Deferred::PointerRestore { seat: SeatKind::Agent, .. }));
-    lp.inner.comp.panels.focus_owed.retain(|_, claim| claim.2 != SeatKind::Agent);
+    lp.state.deferred.retain(|event| {
+        !matches!(
+            event,
+            dispatcher::state::deferred::Deferred::PointerRestore {
+                seat: SeatKind::Agent,
+                ..
+            }
+        )
+    });
+    lp.inner
+        .comp
+        .panels
+        .focus_owed
+        .retain(|_, claim| claim.2 != SeatKind::Agent);
     let Some(agent) = lp.state.seat.agent.clone() else {
         return;
     };
