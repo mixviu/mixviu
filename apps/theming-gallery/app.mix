@@ -8,7 +8,9 @@ $state={index:0,busy:false,status:"Choose a tile through theming-gallery.select,
 fn annotate_palette($palette)
   for $i=0 to len($palette.changes)-1
     $row=$palette.changes[$i]
-    $palette.changes[$i].label=$row.role..": "..substr($row.before,0,7).." → "..substr($row.after,0,7)
+    $before=if ends_with($row.before,"00") then "none" else substr($row.before,0,7) end
+    $after=if ends_with($row.after,"00") then "none" else substr($row.after,0,7) end
+    $palette.changes[$i].label=$row.role..": "..$before.." → "..$after
   end
   return $palette
 end
