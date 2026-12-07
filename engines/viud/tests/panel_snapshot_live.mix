@@ -63,13 +63,15 @@ fn check($ok, $why)
   if not $ok then raise("PANEL_LIVE", $why) end
 end
 
-on comp-headless.corner.clicked.v2
+on "comp-headless.corner.clicked.v2"
   global $agent_corner
+  print("AGENT_CORNER_EVENT " .. json_encode($event.args))
   $agent_corner.value = $event.args
 end
 
-on comp-headless.corner.entered
+on "comp-headless.corner.entered"
   global $agent_dwell
+  print("AGENT_DWELL_EVENT " .. json_encode($event.args))
   $agent_dwell.value = $event.args
 end
 
@@ -115,6 +117,8 @@ fn agent_seat_case()
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"hidden"})
   $before = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
   rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",x:1,y:719})
+  print("AGENT_CORNER_STATE " .. json_encode(rpc("comp-headless", "comp.props.get", {path:"input"})))
+  print("AGENT_CORNER_OUTPUTS " .. json_encode(rpc("comp-headless", "comp.outputs.list")))
   $until = monotonic() + 5
   while ($agent_dwell.value ?? {}).seat != "agent"
     check(monotonic() < $until, "agent corner dwell timer did not publish its seat")
