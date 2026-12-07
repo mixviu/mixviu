@@ -135,7 +135,7 @@ fn target(row: &Value) -> Value {
 #[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
 fn stop_binding_releases_agent_holds_and_preserves_human_pointer() {
     let bus = Bus::start("agent-stop");
-    let mut process = process::spawn_transitions("agent-stop", &bus.url);
+    let mut process = process::spawn_agent_transitions("agent-stop", &bus.url);
     let control = process.control.as_ref().unwrap();
     control.send(b"A").unwrap();
     let mut ack = [0];
@@ -144,6 +144,7 @@ fn stop_binding_releases_agent_holds_and_preserves_human_pointer() {
     let mut probe = Probe::start(&mut process, "headless-agent-stop");
     bus.ready(SERVICE);
     let row = window(&bus, SERVICE, "headless-agent-stop");
+    assert_eq!(row["agent_seat"], true);
     bus.call(
         SERVICE,
         "comp.input.pointer.move",
