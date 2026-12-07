@@ -98,15 +98,15 @@ mkdir($stage .. "/bin", {parents: true})
 for $f in tracked("apps")
   if not ends_with($f, ".desktop") then continue end
   $app = split($f, "/")[1]
-  if not contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app) then
+  if not any(["", " %f"], fn($suffix) = contains(lines(read_file($f)), "Exec=/opt/mix/bin/" .. $app .. $suffix)) then
     raise("LAUNCHER", $f .. " must say Exec=/opt/mix/bin/" .. $app)
   end
   if contains($engines, $app) then raise("LAUNCHER", "bin/" .. $app .. " would shadow the " .. $app .. " engine binary") end
   if contains($launchers, $app) then raise("LAUNCHER", $app .. " carries more than one desktop entry") end
   push($launchers, $app)
   place($stage, $f, "share/applications/" .. basename($f))
-  if $app == "term" then
-    place($stage, "apps/term/term.mix", "bin/term")
+  if $app == "term" or $app == "viewer" then
+    place($stage, "apps/" .. $app .. "/" .. $app .. ".mix", "bin/" .. $app)
   else
     write_file($stage .. "/bin/" .. $app, replace($template, "__APP__", $app))
   end
@@ -114,13 +114,18 @@ for $f in tracked("apps")
 end
 if not contains($launchers, "term") then raise("LAUNCHER", "apps/term lost its desktop entry") end
 for $f in ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE"] place($stage, $f, "share/mixviu/" .. $f) end
-for $f in tracked("share/scenes") place($stage, $f, $f) end
+print(run_argv_must([$mix, "tools/third_party_notices.mix", "--dest", $stage], {timeout:1800, max_output:8000000}))
+for $f in tracked("share/scenes")
+  if runtime_file($f) then place($stage, $f, $f) end
+end
 -- Prefs and the panel import the same canonical scene/model source closure.
-for $f in tracked("share/scenes/lib") place($stage, $f, "share/mixviu/" .. $f) end
+for $f in tracked("share/scenes/lib")
+  if runtime_file($f) then place($stage, $f, "share/mixviu/" .. $f) end
+end
 for $f in tracked("share/fonts") place($stage, $f, $f) end
 for $f in tracked("engines/viud/scripts") place($stage, $f, "share/viud/scripts/" .. substr($f, len("engines/viud/scripts/"))) end
 -- Mix services: their scripts install at <prefix>/lib/<service>/.
-for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "peersd", "releasesd", "daylight", "toolsd"]
+for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight", "toolsd"]
   $base = "services/" .. $svc .. "/scripts/"
   for $f in tracked($base) place($stage, $f, "lib/" .. $svc .. "/" .. substr($f, len($base))) end
 end
@@ -129,17 +134,8 @@ place($stage, "services/webd/vhosts/apps/tools_registry.mix", "lib/toolsd/lib/to
 -- the apps carry (desk-specific drop-ins and session targets are the desk image's).
 -- sysusers/tmpfiles snippets are prefixed with their owner when not already.
 $layout = require("../share/layout/files.mix")
-for $f in tracked(".")
-  $unit = re_match($f, "\\.(service|socket|target|slice|timer|path)$")
-  $snippet = contains($f, "/units/") and ends_with($f, ".conf")
-  if ($unit or $snippet) and (starts_with($f, "engines/") or starts_with($f, "services/") or starts_with($f, "apps/")) and not contains($f, "/tests/") then
-    if not $layout.desk_unit(read_file($f)) then continue end
-    $owner = split($f, "/")[1]
-    $name = basename($f)
-    if $snippet and not starts_with($name, $owner .. ".") then $name = $owner .. "." .. $name end
-    place($stage, $f, "share/mixviu/units/" .. $name)
-  end
-end
+$unit_bundle = require("bundle_units.mix")
+$unit_bundle.install($stage, tracked("."))
 for $dir in ["share/layout", "share/daylight"]
   for $f in tracked($dir)
     if $dir == "share/layout" and ($f == "share/layout/templates.mx" or starts_with($f, "share/layout/manifests/")) then continue end
@@ -271,6 +267,7 @@ end
 write_file($stage .. "/share/mixviu/BUNDLE.conf.mix", data_encode({schema: 1, source: $sha, prefix: "/opt/mix", apps: $apps, files: $rows}, true) .. "\n")
 mkdir(dirname($out), {parents: true})
 run_argv_must(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@" .. $when, "-C", $stage, "-cf", $out, "bin", "share", "lib", "env.mx"], {timeout: 600})
+run_argv_must([$mix, "tools/scene_bundle_check.mix", $out])
 $tops = {}
 for $r in $rows
   $parts = split($r.path, "/")

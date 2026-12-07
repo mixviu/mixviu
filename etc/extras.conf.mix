@@ -1,0 +1,4 @@
+-- External programs, never redistributed in the MixViu archives.
+{photocraft:{version:"0.24.2", repository:"storytold/photocraft", tag:"v0.24.2",
+  asset:"photocraft-0.24.2-linux-x86_64.pkg.tar.zst",
+  sha256:"568985d97ac9e1a4c6893f88b73672310f9e29c4839762f14265f62c6a1d1465"}}

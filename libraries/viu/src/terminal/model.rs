@@ -752,6 +752,7 @@ pub struct Cell {
     pub bold: bool,
 }
 pub struct Screen {
+    pub cursor_colour: [u8; 3],
     pub clusters: Clusters,
     pub cols: usize,
     pub rows: usize,
@@ -781,6 +782,8 @@ pub enum ScrollRequest {
     Bottom,
 }
 
+type TextDefaults = ([u8; 3], [u8; 3], Option<[[u8; 3]; 16]>);
+
 pub struct Terminal {
     rebind_wake: Option<std::thread::Thread>,
     default_shell: bool,
@@ -797,8 +800,8 @@ pub struct Terminal {
     grid: Grid,
     /// Updated only by consuming captures, under the grid lock.
     captured_offset: Mutex<usize>,
-    default_colours: Mutex<Option<([u8; 3], [u8; 3])>>,
-    captured_colours: Mutex<Option<([u8; 3], [u8; 3])>>,
+    default_colours: Mutex<Option<TextDefaults>>,
+    captured_colours: Mutex<Option<TextDefaults>>,
     damage: Mutex<Receiver<()>>,
     captured_cursor: Mutex<Option<((usize, usize), bool)>>,
     captured_selection: Mutex<Option<SelectionRange>>,
@@ -1427,8 +1430,20 @@ impl Terminal {
         self.damage.lock().unwrap().try_recv().is_ok()
     }
     /// Render defaults follow the embedding widget; SGR/OSC colours retain precedence.
+    #[cfg(test)]
     pub(crate) fn set_default_colours(&self, foreground: [u8; 3], background: [u8; 3]) {
-        *self.default_colours.lock().unwrap() = Some((foreground, background));
+        *self.default_colours.lock().unwrap() = Some((foreground, background, None));
+    }
+    pub(crate) fn set_text_palette(&self, body: &editor::Palette) {
+        *self.default_colours.lock().unwrap() = Some((
+            [body.text.r(), body.text.g(), body.text.b()],
+            [
+                body.background.r(),
+                body.background.g(),
+                body.background.b(),
+            ],
+            Some(body.ansi),
+        ));
     }
     pub fn screen(&self, consume: bool) -> Screen {
         self.capture(consume, None)
@@ -1595,7 +1610,7 @@ impl Terminal {
             .zip(search_colors);
         let defaults = *self.default_colours.lock().unwrap();
         let mut palette = List::from(&Colors::default());
-        if let Some((foreground, background)) = defaults {
+        if let Some((foreground, background, ansi)) = defaults {
             use rio_vt::config::colors::NamedColor;
             let rgba = |rgb: [u8; 3]| {
                 [
@@ -1623,6 +1638,11 @@ impl Terminal {
                 1.0,
             ];
             palette[NamedColor::Background] = rgba(background);
+            if let Some(ansi) = ansi {
+                for (index, rgb) in ansi.into_iter().enumerate() {
+                    palette[index] = rgba(rgb);
+                }
+            }
         }
         let colour = |c: AnsiColor| -> [u8; 3] {
             let index = match c {
@@ -1632,11 +1652,12 @@ impl Terminal {
             };
             let rgba = term.colors()[index].unwrap_or(palette[index]);
             [
-                (rgba[0] * 255.0) as u8,
-                (rgba[1] * 255.0) as u8,
-                (rgba[2] * 255.0) as u8,
+                (rgba[0] * 255.0).round() as u8,
+                (rgba[1] * 255.0).round() as u8,
+                (rgba[2] * 255.0).round() as u8,
             ]
         };
+        let cursor_colour = colour(AnsiColor::Named(rio_vt::config::colors::NamedColor::Cursor));
         let cols = term.columns();
         let rows = term.screen_lines();
         let mut cells = Vec::with_capacity(cols * rows);
@@ -1651,12 +1672,30 @@ impl Terminal {
                 for x in 0..cols {
                     let square = &row[Column(x)];
                     let style = term.grid.style_of(square);
-                    let mut fg = colour(style.fg);
-                    let mut bg = colour(style.bg);
+                    // Bold maps only unset default ANSI slots to their bright
+                    // partners. RGB, cube/ramp and OSC overrides are exact.
                     let bold = style.flags.contains(StyleFlags::BOLD);
-                    if bold {
-                        fg = fg.map(|v| v.saturating_add(40));
-                    }
+                    let fg_source = if bold {
+                        let index = match style.fg {
+                            AnsiColor::Named(n) => Some(n as usize),
+                            AnsiColor::Indexed(n) => Some(n as usize),
+                            AnsiColor::Spec(_) => None,
+                        };
+                        match index {
+                            Some(i)
+                                if i < 8
+                                    && term.colors()[i].is_none()
+                                    && term.colors()[i + 8].is_none() =>
+                            {
+                                AnsiColor::Indexed((i + 8) as u8)
+                            }
+                            _ => style.fg,
+                        }
+                    } else {
+                        style.fg
+                    };
+                    let mut fg = colour(fg_source);
+                    let mut bg = colour(style.bg);
                     if style.flags.contains(StyleFlags::INVERSE) {
                         std::mem::swap(&mut fg, &mut bg);
                     }
@@ -1816,6 +1855,7 @@ impl Terminal {
             .unwrap_or_else(Instant::now);
         Ok((
             Screen {
+                cursor_colour,
                 clusters: clusters.snapshot.clone(),
                 cols,
                 rows,
@@ -2481,6 +2521,93 @@ mod tests {
     }
 
     #[test]
+    fn explicit_colours_survive_every_text_theme_and_bold() {
+        let document = design::parse_design_source(
+            design::SourceIdentity::new("text-test"),
+            design::EMBEDDED_DEFAULT_SOURCE,
+        )
+        .unwrap();
+        for scheme in [
+            design::Scheme::Ocean,
+            design::Scheme::Crimson,
+            design::Scheme::Stone,
+            design::Scheme::Forest,
+            design::Scheme::Sunset,
+            design::Scheme::Mono,
+        ] {
+            for mode in [design::Mode::Light, design::Mode::Dark] {
+                let design::DesignCompileResult::Success(result) = design::compile_design_context(
+                    &document,
+                    design::DesignContext {
+                        scheme,
+                        mode,
+                        ..Default::default()
+                    },
+                ) else {
+                    panic!("design")
+                };
+                let p = &result.candidate.dictionary().colours.primitives;
+                let rgb = |name| {
+                    let [r, g, b, _] = design::SrgbColour::from_linear(p[name]).to_srgba8();
+                    [r, g, b]
+                };
+                let surface = design::SrgbColour::from_linear(p["palette.background.1"]);
+                let hues = design::roles::text_hues(surface);
+                let ink = design::SrgbColour::from_linear(p["palette.foreground.default"]);
+                let slots = hues.ansi(surface);
+                let mut defaults = String::new();
+                for i in 0..16 {
+                    defaults.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
+                let unset = Terminal::from_test_vt(40, 2, defaults.as_bytes());
+                *unset.default_colours.lock().unwrap() = Some((
+                    rgb("palette.foreground.default"),
+                    rgb("palette.background.1"),
+                    Some(slots),
+                ));
+                let resolved = unset.screen(false);
+                for i in 0..16 {
+                    assert_eq!(resolved.cells[i * 2].fg, slots[i]);
+                    assert_eq!(
+                        resolved.cells[i * 2 + 1].fg,
+                        slots[if i < 8 { i + 8 } else { i }]
+                    );
+                }
+                let mut bytes = String::from(
+                    "\x1b]4;1;rgb:12/34/56\x07\x1b]10;rgb:23/45/67\x07\x1b]11;rgb:34/56/78\x07\x1b[31mA\x1b[1mB\x1b[0;38;2;18;52;86mC\x1b[1mD\x1b[0mE\x1b[1mF",
+                );
+                for i in 16..=255 {
+                    bytes.push_str(&format!("\x1b[0;38;5;{i}mX\x1b[1mX"));
+                }
+                let terminal = Terminal::from_test_vt(512, 2, bytes.as_bytes());
+                let baseline = terminal.screen(false);
+                *terminal.default_colours.lock().unwrap() = Some((
+                    rgb("palette.foreground.default"),
+                    rgb("palette.background.1"),
+                    Some(slots),
+                ));
+                let themed = terminal.screen(false);
+                assert_eq!(themed.cursor_colour, rgb("palette.foreground.default"));
+                assert_eq!(themed.cells[0].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[1].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[2].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[3].fg, [18, 52, 86]);
+                assert_eq!(themed.cells[4].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[5].fg, [35, 69, 103]);
+                assert_eq!(themed.cells[4].bg, [52, 86, 120]);
+                for (before, after) in baseline.cells.iter().zip(&themed.cells).take(486) {
+                    assert_eq!(before.fg, after.fg);
+                    assert_eq!(before.bg, after.bg);
+                }
+                for pair in themed.cells[6..486].chunks_exact(2) {
+                    assert_eq!(pair[0].fg, pair[1].fg);
+                }
+                assert!(design::contrast_ratio(ink.to_linear(), surface.to_linear()) >= 3.0);
+            }
+        }
+    }
+
+    #[test]
     fn theme_defaults_recolour_idle_cells_without_replacing_ansi_colours() {
         let terminal =
             Terminal::from_test_vt(8, 2, b"A\x1b[31mB\x1b[48;2;18;52;86mC\x1b[0mD\x1b[1mE");
@@ -2488,7 +2615,7 @@ mod tests {
         let dark = terminal.grid_snapshot();
         let red = dark.screen.cells[1].fg;
         assert_eq!(dark.screen.cells[0].bg, [16, 16, 16]);
-        assert_ne!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
+        assert_eq!(dark.screen.cells[3].fg, dark.screen.cells[4].fg);
         assert!(
             terminal
                 .grid_snapshot()
@@ -2504,7 +2631,7 @@ mod tests {
         assert_eq!(light.screen.cells[1].fg, red);
         assert_eq!(light.screen.cells[2].bg, [18, 52, 86]);
         assert_eq!(light.screen.cells[3].fg, [20, 20, 20]);
-        assert_ne!(light.screen.cells[3].fg, light.screen.cells[4].fg);
+        assert_eq!(light.screen.cells[3].fg, light.screen.cells[4].fg);
         terminal.set_default_colours([20, 20, 20], [250, 250, 250]);
         assert!(
             terminal

@@ -94,6 +94,7 @@ struct Host {
     macro_pending: Vec<(std::sync::mpsc::Receiver<macros::commands::Answer>, Reply)>,
     macro_finished: std::sync::mpsc::Receiver<Value>,
     headless: bool,
+    startup_theme_installed: bool,
     drive: Option<String>,
     wire_deliveries: Vec<Arc<std::sync::atomic::AtomicU8>>,
     retained: BTreeMap<u64, Arc<std::sync::atomic::AtomicBool>>,
@@ -717,9 +718,6 @@ impl Host {
                     self.clipboard_reply = Some(r.reply);
                 }
             }
-            _ if !self.ready => {
-                let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
-            }
             "viu.capture" if self.output.is_some() => {
                 let _=r.reply.send((10,json!({"error_code":"LAYER_CAPTURE_UNAVAILABLE","message":"Use the compositor capture endpoint for layer surfaces"})));
             }
@@ -729,6 +727,9 @@ impl Host {
                     let _ = r.reply.send((10, json!({"error":e})));
                 }
             },
+            _ if !self.ready => {
+                let _ = r.reply.send((10, json!({"error_code":"NOT_READY"})));
+            }
             command if command.starts_with("viu.ui.") => {
                 let result = if self.input_reply.is_some() {
                     Err("BUSY".into())
@@ -790,6 +791,11 @@ impl eframe::App for Host {
         // initial viewport builder on Wayland.
         request_initial_fullscreen(ctx, &mut self.initial_fullscreen);
         if self.framed
+            && self.ready
+            && !self
+                .bus
+                .close_requested
+                .load(std::sync::atomic::Ordering::Acquire)
             && self.model["window_close"] != true
             && ctx.input(|i| i.viewport().close_requested())
         {
@@ -866,6 +872,12 @@ impl eframe::App for Host {
 }
 impl Host {
     fn pump(&mut self, ctx: &egui::Context) {
+        // A refused first model must still have the accepted file/session
+        // surface, fonts and captions, including transparent native windows.
+        if self.framed && !self.startup_theme_installed {
+            let _ = crate::appearance::install_theme(ctx, &self.file_theme);
+            self.startup_theme_installed = true;
+        }
         self.design_validation.poll();
         // Acceptance is protocol state, not a lossy UI notification. Admit
         // retained receipts before job/event producers refill the mailbox.
@@ -1390,7 +1402,9 @@ impl Host {
                             .or_else(|| model["native_root"]["scene"].as_str())
                             .unwrap_or(&self.scene_source)
                             .to_owned();
-                        let appearance = if self.framed
+                        let appearance = if self.framed && !model["appearance"].is_object() {
+                            Err("design context must be an object".to_owned())
+                        } else if self.framed
                             && self.session_appearance.is_none()
                             && (!self.loaded || self.model["appearance"] != model["appearance"])
                         {
@@ -2271,8 +2285,23 @@ impl Host {
             ui.ctx().request_repaint();
         }
         self.settle(ui.ctx());
-        if !self.error.is_empty() {
-            ui.colored_label(egui::Color32::RED, &self.error);
+        if !self.ready && self.framed && !self.error.is_empty() {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, ui.visuals().panel_fill);
+            let settings = self.window_settings(&self.model);
+            self.window_frame.show(ui, &self.title, &settings);
+            ui.add_space(24.0);
+            ui.heading("Could not open application");
+            ui.label(&self.error);
+            self.window_frame.edges(ui);
+            if self.window_frame.close_requested {
+                self.bus
+                    .close_requested
+                    .store(true, std::sync::atomic::Ordering::Release);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        } else if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().error_fg_color, &self.error);
         }
         if !self.design_validation.notice.is_empty() {
             egui::Area::new(egui::Id::unique("viu-design-notice"))
@@ -2291,6 +2320,20 @@ impl Host {
         if self.ready && self.view.current_revision_drawn() {
             crate::design_validation::drain(ui.ctx(), &mut self.design_validation);
             self.design_validation.after_frame();
+            // Attach readback to the shapes above, after consumed input and
+            // the selected model/theme have crossed the paint boundary.
+            if self.capture.waiting_for_paint()
+                && self.input.now.is_empty()
+                && self.input.later.is_empty()
+                && self.inflight.is_empty()
+            {
+                self.capture.painted(ui.ctx(), json!({
+                    "frame":ui.ctx().cumulative_frame_nr(),
+                    "scene_revision":self.view.revision,
+                    "model_revision":self.model_revision,
+                    "theme":crate::native_theme::describe(&crate::appearance::session_theme(ui.ctx()))
+                }));
+            }
         }
     }
 
@@ -2623,6 +2666,7 @@ fn create_with_theme(
         macro_pending: Vec::new(),
         macro_finished,
         headless: bundle.manifest.surface == "headless" || bundle.launch["headless"] == true,
+        startup_theme_installed: false,
         drive: bundle.manifest.drive.clone(),
 
         wire_deliveries: Vec::new(),
@@ -2709,6 +2753,130 @@ fn create_with_theme(
         last_viewport: None,
         notice_command: bundle.manifest.notice_command.clone(),
         saved,
+    }
+}
+
+/// One ordinary Mix bundle embedded in an on-demand provider viewport. Uses
+/// the same admission, jobs, raster, input and capture path as a standalone app;
+/// the provider owns transport and window lifetime, with no second Bus citizen.
+pub(crate) struct ProviderWindow {
+    host: Host,
+    requests: std::collections::VecDeque<Request>,
+    pub closed: bool,
+    fullscreen: Option<bool>,
+    session: Value,
+}
+impl ProviderWindow {
+    pub fn new(mut bundle: Bundle, ctx: &egui::Context, id: egui::ViewportId) -> Self {
+        bundle.manifest.bus = false;
+        bundle.manifest.follow_settings = false;
+        let context = ctx.clone();
+        let mut host = create(
+            bundle,
+            Arc::new(move || {
+                context.request_repaint_of(id);
+                context.request_repaint_of(egui::ViewportId::ROOT);
+            }),
+        );
+        host.session = None;
+        Self {
+            host,
+            requests: std::collections::VecDeque::new(),
+            closed: false,
+            fullscreen: None,
+            session: Value::Null,
+        }
+    }
+    pub fn state(&self) -> Value {
+        let mut state = self.host.state();
+        if let Some(fields) = self.host.model["viewer_state"].as_object() {
+            for (key, value) in fields {
+                state[key] = value.clone();
+            }
+        }
+        state
+    }
+    pub fn request(&mut self, request: Request) {
+        if self.requests.len() >= 32 {
+            let _ = request.reply.send((10, json!({"error_code":"BUSY"})));
+        } else {
+            self.requests.push_back(request);
+        }
+    }
+    pub fn raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::input::key_focus_for_viewport(ctx, raw.viewport_id, self.host.view.app_key_focus());
+        raw.events.append(&mut self.host.input.now);
+        raw.dropped_files.append(&mut self.host.input.dropped);
+        if !raw.dropped_files.is_empty() {
+            let paths: Vec<_> = raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_string_lossy().into_owned())
+                .collect();
+            self.host.dispatch(
+                "viu.files.dropped".into(),
+                json!({"paths":paths}),
+                BTreeMap::new(),
+                None,
+            );
+        }
+    }
+    pub fn show(&mut self, ui: &mut egui::Ui, snapshot: &Value) {
+        let ctx = ui.ctx().clone();
+        self.host.pump(&ctx);
+        if snapshot["state"]["values"].is_object()
+            && self.session != *snapshot
+            && let Ok(common) = crate::appearance::install_session(
+                &ctx,
+                snapshot,
+                &self.host.app,
+                &self.host.file_theme,
+                &self.host.last_ui,
+            )
+        {
+            self.host.last_ui = common;
+            self.host.session_window = Some(snapshot["state"]["values"].clone());
+            self.host.session_appearance = Some(snapshot["appearance"].clone());
+            self.session = snapshot.clone();
+        }
+        while let Some(request) = self.requests.pop_front() {
+            self.host.request(request, &ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.host.ready {
+                self.host
+                    .dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+            } else {
+                self.closed = true;
+            }
+        }
+        let fullscreen = self.host.model["fullscreen"].as_bool().unwrap_or(false);
+        if self.fullscreen != Some(fullscreen) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            self.fullscreen = Some(fullscreen);
+        }
+        self.host.frame(ui);
+        if self.host.owner_close_pending {
+            self.host.owner_close_pending = false;
+            if self.host.ready {
+                self.host
+                    .dispatch("viu.frame.close".into(), json!({}), BTreeMap::new(), None);
+            } else {
+                self.closed = true;
+            }
+        }
+        if self.closed
+            || self.host.model_close_ready()
+            || self
+                .host
+                .bus
+                .close_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.closed = true;
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
     }
 }
 

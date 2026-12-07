@@ -35,7 +35,7 @@ fn bundle_text($path)
     return not starts_with($path, "apps/gallery-reference/") and not contains($path, "/src/") and not contains($path, "/rust-core/") and not contains(["gate.mix", "capture-build.mix"], basename($path))
   end
   if starts_with($path, "share/") or starts_with($path, "libraries/viu/mix/") or starts_with($path, "engines/viud/scripts/") then return true end
-  for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "peersd", "releasesd", "daylight"]
+  for $svc in ["sound", "clipd", "notifyd", "exportd", "dlnad", "agentd", "streamd", "peersd", "releasesd", "daylight"]
     if starts_with($path, "services/" .. $svc .. "/scripts/") then return true end
   end
   return false

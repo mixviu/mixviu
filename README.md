@@ -41,6 +41,16 @@ Rust holds the native foundations.
 The engines share only the Mix library and the Bus crate. No engine links
 another; every other boundary is the Bus.
 
+### Platform support
+
+| Use | Platform | Evidence and limits |
+|---|---|---|
+| Headless: `mix`, `mixd` | Plain x86-64 Linux; no compositor or Proxmox required | Hosted CI builds and tests on Arch Linux. The [headless quickstart](docs/quickstart.md) documents a user-only Bus demo. Other distributions are untested. |
+| Desktop: `viud` with `viu` | x86-64 Linux with GPU/input access and `seatd` | Live desktop sessions have only been exercised in Proxmox containers. CI tests on Arch Linux; it does not establish hardware support. Bare-metal desktop installs are untested. |
+
+See the [CI recipe](.github/workflows/ci.yml) for system dependencies;
+the desktop needs libinput >= 1.26, newer than Ubuntu 24.04 provides.
+
 ### One Bus, two commands
 
 Commands are named `owner.verb` and routed by the node daemon, which also
@@ -132,59 +142,91 @@ progress:
 
 ## Install from source
 
-You need Linux on x86-64 and [rustup](https://rustup.rs). The toolchain is
+Build locally with plain Cargo; no mesh or build service is needed.
+You need Linux on x86-64, Git, a C compiler and linker, and
+[rustup](https://rustup.rs). The toolchain is
 pinned in [`rust-toolchain.toml`](rust-toolchain.toml), and rustup fetches it
-on the first build. Every MixViu binary lives in one prefix, `/opt/mix`.
+on the first build. Install the system libraries listed in the
+[CI recipe](.github/workflows/ci.yml) before building the desktop.
 
-**1. Build each engine with its own `-p`.** A workspace-wide build mixes the
-two Mix profiles' features and is refused.
+**Four-engine install.** Run this block in your existing shell from a fresh
+clone. Build `mix` first, then each other engine in a separate Cargo invocation.
+The newly built `target/release/mix` runs the bundler; an installed `mix` is
+not needed. Build `viu` beside it before bundling, from the same committed
+revision. The first build needs network access for Rust and dependencies;
+bundling also needs the network to fetch pinned fonts and wallpapers into
+the asset cache and verify their hashes.
 
 ```bash
-git clone https://github.com/mixviu/mixviu && cd mixviu
+git clone https://github.com/mixviu/mixviu mixviu
+cd mixviu
 cargo build --release --locked -p mix  --bin mix
 cargo build --release --locked -p mixd --bin mixd
 cargo build --release --locked -p viu  --bin viu
 cargo build --release --locked -p viud --bin viud
+target/release/mix tools/apps_bundle.mix apps.tar \
+    --mix target/release/mix --assets "$HOME/.cache/mixviu-assets"
+sudo install -Dm755 -t /opt/mix/bin target/release/{mix,mixd,viu,viud}
+sudo tar -xf apps.tar -C /opt/mix
+sudo ln -sf /opt/mix/bin/mix /usr/local/bin/mix
+sudo ln -sf mixd /opt/mix/bin/noded
+sudo ln -sf mixd /opt/mix/bin/webd
+/opt/mix/bin/mix --version
+/opt/mix/bin/mixd --personalities
 ```
 
-For a server, `mix` and `mixd` are enough. The release set also includes
-`av` (its AV1 encoder needs `nasm` to build), `inputd`, `portald` and
-`mix-mcp`; see
+This installs the four engines and shared data, including Mix apps, scenes,
+icons, fonts, wallpapers and unit templates. `noded` and `webd` are symlink
+personalities of `mixd`; link other personalities as needed. The systemd unit
+templates land in `/opt/mix/share/mixviu/units/`. Start with `noded`:
+everything else joins its Bus. This block installs files; it does not start
+a desktop session.
+
+The wider release set also includes `av` (its AV1 encoder needs `nasm` to
+build), `inputd`, `portald` and `mix-mcp`; see
 [`tools/release-set.conf.mix`](tools/release-set.conf.mix).
 
-**2. Install the binaries and the Mix shell.**
+**No-sudo headless install.** For a server, `mix` and `mixd` are enough.
+After cloning and entering the repository, install just those engines into
+your own prefix (no app bundle required):
 
 ```bash
-sudo install -Dm755 -t /opt/mix/bin target/release/{mix,mixd,viu,viud}
-sudo ln -sf /opt/mix/bin/mix /usr/local/bin/mix
+cargo build --release --locked -p mix --bin mix
+cargo build --release --locked -p mixd --bin mixd
+export MIX_BIN="$HOME/.local/mixviu/bin"
+export MIX_LIB="$HOME/.local/mixviu/lib"
+mkdir -p "$MIX_BIN" "$MIX_LIB"
+install -m755 target/release/mix target/release/mixd "$MIX_BIN/"
+ln -sf mixd "$MIX_BIN/noded"
+export PATH="$MIX_BIN:$PATH"
 mix --version
+mixd --personalities
 ```
 
-**3. Link the daemons you want to run** (each one is a personality of mixd):
+Keep these exports in your shell's environment when using this install.
+[`MIX_BIN` and `MIX_LIB`](etc/env.conf.mix) select the binary and library
+directories. They do not relocate the desktop app bundle: its
+[app launcher](tools/app_launcher.mix), [terminal launcher](apps/term/term.mix)
+and desktop entries still name `/opt/mix` explicitly. Use `/opt/mix` for the
+four-engine/app install above. For a private Bus configuration and a real
+service call without system services, follow the
+[headless quickstart](docs/quickstart.md).
 
-```bash
-/opt/mix/bin/mixd --personalities     # what this build carries
-(cd /opt/mix/bin && sudo ln -sf mixd noded && sudo ln -sf mixd webd)
-```
+> **Common build failure:** plain `cargo build` at the workspace root, or
+> `cargo build --workspace`, unifies incompatible features and reports:
+>
+> ```text
+> mix built with mixd features (Cargo feature unification): build with `cargo build -p mix`, not --workspace
+> ```
+>
+> Build one engine per invocation: `cargo build -p mix`, then
+> `cargo build -p mixd`, `cargo build -p viu`, `cargo build -p viud`.
 
-**4. Add the apps and shared data** (Mix apps, the Viu Mix library, scenes,
-icons, fonts, wallpapers and unit templates). The bundler needs `viu` built
-next to `mix`. It downloads the pinned fonts and wallpapers and checks every
-byte against its hash.
-
-```bash
-target/release/mix tools/apps_bundle.mix apps.tar \
-    --mix target/release/mix --assets ~/.cache/mixviu-assets
-sudo tar -xf apps.tar -C /opt/mix
-```
-
-The systemd unit templates land in `/opt/mix/share/mixviu/units/`. Start with
-`noded`: everything else joins its Bus.
-
-**5. Try it.** `mix` opens the Mix shell (a REPL, not the desktop),
+**Try it.** `mix` opens the Mix shell (a REPL, not the desktop),
 `mix man overview` explains the model, and `mix builtins` lists all ~400
 built-in functions.
 For a user-only build and a real Bus call, follow the [headless quickstart](docs/quickstart.md).
+Before starting more services, check the [laptop services safety map](docs/services.md).
 
 **The desktop** runs one session per virtual terminal, as systemd units:
 `viud@N` (the compositor on VT N, which needs `seatd`) plus `apps@N`,

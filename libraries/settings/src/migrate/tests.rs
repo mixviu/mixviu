@@ -540,8 +540,8 @@ fn email_accounts_are_one_array_leaf() {
 #[test]
 fn an_empty_record_keeps_its_scheme_and_frozen_auto_decorations() {
     // The format-4 record always serialises `scheme` (model.rs), and today's
-    // default scheme is studio, not the v2 default mixos (§2.2): so the one
-    // value an empty record carries is that scheme, copied explicitly.
+    // default scheme is studio, not the v2 default mixos (§2.2). Two values
+    // survive: that explicit scheme and the frozen auto decorations.
     let m = migrated(&Desktop::default());
     assert_eq!(m.values.len(), 2, "{:?}", m.values);
     assert_eq!(stored(&m, "window.decorations"), Some(&json!("auto")));

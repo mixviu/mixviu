@@ -1,3 +1,8 @@
+-- host: viu
+-- Lint vocabulary for imported Viu-facing helpers; this headless test runs
+-- under tree-built mix, not viu. The header does not choose an executable.
+-- /proc/self/exe reuses that same mix for child fixtures and installers,
+-- including the shared bundle harness, without depending on PATH or gold.
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- The Lucide icon bundle on real files in an off-tree share: the installer's
@@ -52,6 +57,19 @@ end
 fn put($path, $text)
   mkdir(dirname($path))
   write_file($path, $text)
+end
+
+fn mutate_file($path, $text)
+  $before = read_file($path)
+  check($text != $before, $path .. ": mutation must change the bytes")
+  write_file($path, $text)
+  check(read_file($path) == $text, $path .. ": mutation was not written")
+end
+
+fn remove_fixture_file($path)
+  check(is_file($path), $path .. ": removal needs an existing file")
+  remove($path)
+  check(not exists($path, {follow_symlinks: false}), $path .. ": removal had no effect")
 end
 
 fn snapshot($paths)
@@ -114,7 +132,9 @@ fn with_source($m, $name, $field, $value)
 end
 
 fn save_manifest($fx, $m)
-  write_file($fx .. "/manifest.conf.mix", json_encode($m))
+  $path = $fx .. "/manifest.conf.mix"
+  check(not deep_eq(load_data($path), $m), $path .. ": manifest mutation must change a value")
+  mutate_file($path, json_encode($m))
 end
 
 fn fixture($label)
@@ -130,6 +150,7 @@ fn refuse($fx, $label, $code)
   $root_bad = $tmp .. "/refused-" .. $label
   must_fail(run_mix([$mix, $fx .. "/install.mix", "--root", $root_bad], nil), $code, $label .. " install")
   check(not exists($root_bad, {follow_symlinks: false}), $label .. " created " .. $root_bad)
+  print("REFUSED " .. $label .. " " .. $code)
 end
 
 try
@@ -211,17 +232,6 @@ try
     check(contains($aliases, $name), "the live app " .. $app .. " has no alias in the manifest")
     check(hit_of($name, 32) != nil, "the live app " .. $app .. " icon does not resolve")
   end
-  -- The desktop entries shipped in the tree name icons that must resolve too.
-  $desktop_found = 0
-  for each $f in glob($repo .. "/apps/*/assets/*.desktop")
-    $entry = get_or(ini_parse(read_file($f)), "Desktop Entry", {})
-    if has_key($entry, "Icon") and starts_with($entry.Icon, "dev.mixos.") then
-      $desktop_found = $desktop_found + 1
-      check(hit_of($entry.Icon, 48) != nil, $f .. " names an icon that does not resolve: " .. $entry.Icon)
-    end
-  end
-  check($desktop_found >= 2, "the desktop entries for dopus and screenshot were not found")
-
   -- 4. The default theme: the bundle is selected without a desktop, and a user's
   -- own preference still wins.
   $probe = $tmp .. "/theme-probe.mix"
@@ -243,9 +253,17 @@ try
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $share], nil), "--verify after the brand installer")
   check(len(changed($kept)) == 0, "pre-existing files changed: " .. join(changed($kept), ", "))
 
+  -- Every desktop entry shipped by apps_bundle must resolve in the installed catalogue.
+  $shipped = require("lib/shipped_entries.mix")
+  $desktop_files = $shipped.verify($repo, $tmp, $apps)
+  for $f in $desktop_files
+    $entry = ini_parse(read_file($repo .. "/" .. $f))["Desktop Entry"]
+    check(hit_of($entry.Icon, 48) != nil, $f .. " names an icon that does not resolve: " .. $entry.Icon)
+  end
+
   -- 6. Drift in an installed output is detected, and a plain install repairs it.
   $drifted = out_path("apps", "dev.mixos.term-symbolic")
-  write_file($drifted, read_file($drifted) .. " ")
+  mutate_file($drifted, read_file($drifted) .. " ")
   must_fail(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $share], nil), "ICON_DRIFT", "--verify of a drifted output")
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--root", $share], nil), "repair install")
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $share], nil), "--verify after the repair")
@@ -253,26 +271,27 @@ try
 
   -- 7. Corrupt bundles are refused before anything is written.
   $fx = fixture("missing-caption")
-  remove($fx .. "/scalable/actions/window-close-symbolic.svg")
+  remove_fixture_file($fx .. "/scalable/actions/window-close-symbolic.svg")
   refuse($fx, "missing-caption", "ICON_SOURCE")
 
   $fx = fixture("caption-hash")
   $caption_path = $fx .. "/scalable/actions/window-close-symbolic.svg"
-  write_file($caption_path, read_file($caption_path) .. " ")
+  mutate_file($caption_path, read_file($caption_path) .. " ")
   refuse($fx, "caption-hash", "ICON_HASH")
 
   $fx = fixture("hash")
-  put($fx .. "/lucide/terminal.svg", read_file($fx .. "/lucide/terminal.svg") .. " ")
+  mutate_file($fx .. "/lucide/terminal.svg", read_file($fx .. "/lucide/terminal.svg") .. " ")
   refuse($fx, "hash", "ICON_HASH")
 
   $fx = fixture("missing")
-  remove($fx .. "/lucide/camera.svg")
+  remove_fixture_file($fx .. "/lucide/camera.svg")
   refuse($fx, "missing", "ICON_SOURCE")
 
   $fx = fixture("source-symlink")
   put($tmp .. "/outside-camera.svg", read_file($fx .. "/lucide/camera.svg"))
-  remove($fx .. "/lucide/camera.svg")
+  remove_fixture_file($fx .. "/lucide/camera.svg")
   symlink($tmp .. "/outside-camera.svg", $fx .. "/lucide/camera.svg")
+  check(stat($fx .. "/lucide/camera.svg", {follow_symlinks: false}).is_symlink, "source-symlink mutation must create a symlink")
   refuse($fx, "source-symlink", "ICON_SOURCE")
 
   $fx = fixture("null-digest")
@@ -288,7 +307,7 @@ try
   refuse($fx, "traversal", "ICON_SOURCE")
 
   $fx = fixture("viewbox")
-  put($fx .. "/lucide/camera.svg", replace(read_file($fx .. "/lucide/camera.svg"), 'viewBox="0 0 24 24"', 'viewBox="0 0 32 32"'))
+  mutate_file($fx .. "/lucide/camera.svg", replace(read_file($fx .. "/lucide/camera.svg"), 'viewBox="0 0 24 24"', 'viewBox="0 0 32 32"'))
   save_manifest($fx, with_source(load_data($fx .. "/manifest.conf.mix"), "camera", "sha256", hash_file($fx .. "/lucide/camera.svg", "sha256")))
   refuse($fx, "viewbox", "ICON_SVG")
 
@@ -341,23 +360,26 @@ try
   refuse($fx, "sources-empty", "ICON_MANIFEST")
 
   $fx = fixture("index-type")
-  put($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "Type=Scalable", "Type=Fixed"))
+  mutate_file($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "Type=Scalable", "Type=Fixed"))
   refuse($fx, "index-type", "ICON_INDEX")
 
   $fx = fixture("index-size")
-  put($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "Size=24", "Size=0"))
+  mutate_file($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "Size=24", "Size=0"))
   refuse($fx, "index-size", "ICON_INDEX")
 
   $fx = fixture("index-bounds")
-  put($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "MinSize=1", "MinSize=600"))
+  mutate_file($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "MinSize=1", "MinSize=600"))
   refuse($fx, "index-bounds", "ICON_INDEX")
 
   $fx = fixture("index-context")
-  put($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "Context=Applications", "Context=Status"))
+  mutate_file($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "Context=Applications", "Context=Status"))
   refuse($fx, "index-context", "ICON_INDEX")
 
   $fx = fixture("index-inherits")
-  put($fx .. "/index.theme", replace(read_file($fx .. "/index.theme"), "Name=MixViu", "Name=MixViu\nInherits=material"))
+  $index = read_file($fx .. "/index.theme")
+  $name_line = "Name=" .. ini_parse($index)["Icon Theme"].Name
+  check(contains(lines($index), $name_line), "index-inherits needs the live Name line")
+  mutate_file($fx .. "/index.theme", replace($index, $name_line, $name_line .. "\nInherits=material"))
   refuse($fx, "index-inherits", "ICON_INDEX")
 
   $fx = fixture("stroke")
@@ -425,8 +447,8 @@ try
   $status_dir = $rb_theme .. "/scalable/status"
   $third = $rb_theme .. "/scalable/apps/third-party.svg"
   $status_user = $status_dir .. "/user-own.svg"
-  put($term, "PREVIOUS-TERM")
-  remove($ced)
+  mutate_file($term, "PREVIOUS-TERM")
+  remove_fixture_file($ced)
   put($third, "THIRD PARTY")
   put($status_user, "USER STATUS")
   $owned_list = []
@@ -457,7 +479,7 @@ try
   must_pass(run_mix([$mix, $bundle .. "/install.mix", "--verify", "--root", $rb], nil), "--verify after the repair")
   check(len(changed($unrelated_before)) == 0, "the repair changed an unrelated file")
 
-  print("PASS offline Lucide bundle: source checks, install and verify, native lookup, default theme, brand mark, drift repair, corrupt-source and index refusals, root and symlink refusals, real EACCES rollback")
+  print("PASS offline Lucide bundle: source checks, install and verify, native lookup, default theme, brand mark, drift repair, corrupt-source and index refusals, root and symlink refusals, real EACCES rollback; shipped entries=" .. to_string(len($desktop_files)))
 finally
   remove_dir($tmp)
 end

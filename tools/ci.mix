@@ -115,6 +115,8 @@ fn stage_test($mix)
     run_step([$mix, "tools/media_bench/oracle_test.mix"], $test_env)
   end
   run_step(["cargo", "fetch", "--locked"])
+  run_step([$mix, "tools/third_party_notices.mix", "--check"])
+  run_step([$mix, "tools/third_party_notices_test.mix"], $test_env)
   -- The test binaries run in parallel (tools/ci/test_pool.mix, which adds
   -- --no-fail-fast); a short serial list (tools/ci/serial-tests.conf.mix)
   -- runs alone afterwards.
@@ -130,11 +132,18 @@ fn stage_test($mix)
   end
   run_step([$mix, "tools/ci/test_pool.mix", "--quarantine-out", path_join($records, "portald.jsonl"), "--", "--locked", "-p", "portald", "--no-default-features"], $test_env)
   stage_mix_services($mix)
+  for $case in ["engines/viud/crates/testkit/scripts/frame_ids_test.mix","tools/bench/proc_test.mix","tools/bench/workloads_test.mix","tools/tests/mesh_addr_identity_test.mix"]
+    $r = run_argv([$mix, $case], {timeout:120, stdout:"inherit", stderr:"inherit", env:$test_env})
+    print("REGISTERED_TEST " .. json_encode({case:$case, rc:$r.exit_code, duration_ms:$r.duration_ms}))
+    if not $r.ok then raise("REGISTERED_TEST", $case) end
+  end
   run_step([$mix, "tools/mesh/tests/all.mix"])
   for $case in sort(glob("apps/term/*-test.mix"))
     run_step([$mix, $case])
   end
-  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix"]
+  -- Standalone Mix tests, listed before the PR that adds them lands
+  -- (provision before you require): a missing path is skipped.
+  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "share/scenes/panel/status-test.mix", "engines/viud/scripts/lib/restore-test.mix", "engines/viud/tests/desk_pair_test.mix", "tools/ci/scene_literals_test.mix"]
     if exists($case) then
       run_step([$mix, $case])
     end
@@ -381,9 +390,11 @@ fn stage_mix_lint($mix)
   ensure_mix($mix)
   run_step([$mix, "tools/ci/lint_context_test.mix", $mix])
   run_step([$mix, "tools/ci/quarantine_test.mix"])
+  run_step([$mix, "tools/ci/retry_scope_check.mix"])
   run_step([$mix, "tools/ci/quarantine_report_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests.mix", "--check"])
+  run_step([$mix, "tools/ci/scene_literals.mix", "--check"])
   $now = lint_counts($mix)
   $base = {}
   if exists($baseline_path) then

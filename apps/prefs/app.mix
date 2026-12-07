@@ -132,6 +132,9 @@ fn execute_origin($s,$id,$params,$origin)
       $s=hint_prefs($s)
     end
   elif starts_with($id,"appearance.") then $s.look=$look.decide($s.look,split($id,".")[1]);$s=pump_look($s)
+  elif $id=="windows.forget" then
+    send comp comp.windows.forget timeout=2 body="{}"
+    $s.failed=$rc!=0;$s.status=if $rc==0 then "Saved window positions forgotten" else "Could not forget window positions" end
   elif $id=="terminal.reset" then
     for $k in $s.catalog if starts_with($k.path,"terminal.") then $s.queue_changes[$k.path]=nil end end
     $s=queued_prefs($s)
@@ -202,10 +205,11 @@ fn gallery_action($s,$action,$value)
 end
 fn sound_request($s,$request)
   if ($s.sound_task ?? nil)!=nil then raise("BUSY","Sound request in progress") end
-  $s.sound_serial=($s.sound_serial ?? 0)+1;$s.sound_task=$s.sound_serial
+  $s.sound_serial=($s.sound_serial ?? 0)+1
+  if $request.id=="state" then $s.sound_read_task=$s.sound_serial else $s.sound_task=$s.sound_serial end
   $path=path_join(dirname(script_path()),"sound-job.mix")
-  send "viu-local" "jobs.start" id="prefs-sound" owner=$s.sound_serial path=$path source=read_file($path) command="job.run" args=$request
-  if $rc!=0 then $s.sound_task=nil;$s.sound_message=to_string($result) end
+  send "viu-local" "jobs.start" id=if $request.id=="state" then "prefs-sound-read" else "prefs-sound" end owner=$s.sound_serial path=$path source=read_file($path) command="job.run" args=$request
+  if $rc!=0 then $s.sound_task=nil;$s.sound_read_task=nil;$s.sound_message=to_string($result) end
   return $s
 end
 fn enter_page($s)
@@ -284,7 +288,7 @@ fn email_task($s,$kind,$id,$command,$body,$launch,$token)
 end
 publish_prefs($state)
 on viu.tick
-  if $state.nav.page=="sound" and $state.connected and ($state.sound_task ?? nil)==nil and monotonic()-($state.sound_read_at ?? 0)>2 then
+  if $state.nav.page=="sound" and $state.connected and ($state.sound_task ?? nil)==nil and ($state.sound_read_task ?? nil)==nil and monotonic()-($state.sound_read_at ?? 0)>2 then
     $state=sound_request($state,{id:"state",params:{}})
   end
   if $state.connected and $panel.due($state) then
@@ -494,7 +498,7 @@ on prefs.reset
 end
 on viu.job.completed
   $d=$event.args
-  if $d.tag.id=="prefs-sound" then $state=$sound.completed($state,$d);publish_prefs($state);return end
+  if contains(["prefs-sound","prefs-sound-read"],$d.tag.id) then $state=$sound.completed($state,$d);publish_prefs($state);return end
   if $d.tag.id=="prefs-catalogues" then
     if $d.rc==0 then $state.live.options=$d.body.options
     else $state.status=$d.body.message ?? "Installed catalogues could not be read";$state.failed=true end

@@ -8,6 +8,7 @@
 /tools/ci/                        @markc
 /tools/ci/quarantine.conf.mix     @markc
 /deny.toml                        @markc
+etc/release/**                    @markc
 
 # mixd and its network personalities
 /engines/mixd/                    @markc

@@ -3,10 +3,10 @@
 -- toast seat (shell.toast.show/hide), which never takes keyboard focus and
 -- never competes with a dialog. A question (a notification with buttons)
 -- stays until it has an outcome; the oldest open question shows first, with
--- "+N more" for the rest. A passive notification shows for FLASH_S seconds,
+-- "+N more" for the rest. A non-critical passive notice shows for FLASH_S seconds,
 -- then the toast hides (it stays on the Notifications page).
 -- A button answers through notify.action; × dismisses a question
--- (notify.dismiss, never an answer) and only hides a passive one.
+-- (notify.dismiss, never an answer) and only hides a non-critical passive one.
 $LIB = env("SCENES_LIB", env("XDG_DATA_HOME", env("HOME") .. "/.local/share") .. "/mix/scenes/lib")
 $r = require($LIB .. "/runtime.mix")
 $ctx = $r.scene_context("toast")
@@ -33,7 +33,7 @@ end
 -- What to show from the open list: the oldest question, else the passive
 -- notification still within its flash. {note, more} or nil.
 fn pick($open, $flash, $now)
-  $questions = filter($open, fn($n) = len($n.actions ?? []) > 0)
+  $questions = filter($open, fn($n) = len($n.actions ?? []) > 0 or $n.urgency == "critical")
   if len($questions) > 0 then return {note: $questions[0], more: len($questions) - 1} end
   if $flash != nil and $flash.until > $now then
     for each $n in $open
@@ -229,7 +229,7 @@ end
 -- A new passive notification flashes; the hide is a local timer task.
 on notification.created
   $a = $r.event_args($event)
-  if type($a.id) == "number" and len($a.actions ?? []) == 0 then
+  if type($a.id) == "number" and len($a.actions ?? []) == 0 and $a.urgency != "critical" then
     $state.flash = {id: $a.id, until: time() + $FLASH_S}
     task_start("toast.flash_end", json_encode({id: $a.id}))
   end
@@ -261,7 +261,7 @@ fn disarm()
 end
 
 fn forget_shown($id)
-  if $id == $state.shown_id then
+  if $id == $state.shown_id or ($state.armed != nil and $state.snapshot != "" and json_parse($state.snapshot).model.id == $id) then
     disarm()
     $state.shown_id = 0
     $state.snapshot = ""
@@ -269,14 +269,17 @@ fn forget_shown($id)
 end
 
 fn expire_arm($token, $now)
-  if $state.armed != nil and $state.arm_token == $token and $now >= $state.armed.until then
+  if $state.armed == nil or $state.arm_token != $token then return end
+  if $now < $state.armed.until then
+    task_start("toast.arm_end", json_encode({token: $token, delay: $state.armed.until - $now}))
+  else
     disarm()
     schedule()
   end
 end
 
 on toast.arm_end async
-  sleep(5)
+  sleep($r.event_args($event).delay ?? 5)
 end
 on toast.arm_end
   expire_arm($r.event_args($event).token, time())
@@ -300,13 +303,21 @@ fn press($index, $now = time())
     if $state.armed == nil or $now >= $state.armed.until then
       disarm()
       $state.armed = {index: $index, until: $now + 5}
+      -- Invalidate before the timer/refresh can yield: another press must
+      -- wait until the Confirm: model is on screen and has settled.
+      $state.settle_until = $now + 1
+      $state.shown_id = 0
       task_start("toast.arm_end", json_encode({token: $state.arm_token}))
       schedule()
       return {ok: true, rc: 0, value: {armed: $action.id}}
     end
   end
   disarm()
-  $out = $r.call($NOTIFY, "notify.action", {id: $state.shown_id, action: $state.actions[$index].id})
+  $id = $state.shown_id
+  -- No press may re-arm or answer these buttons while the RPC yields.
+  $state.shown_id = 0
+  $state.actions = []
+  $out = $r.call($NOTIFY, "notify.action", {id: $id, action: $action.id})
   schedule()
   return $out
 end
@@ -327,7 +338,7 @@ end
 on toast.dismiss async
   disarm()
   if $state.shown_id < 1 then $r.respond($r.failure("not_shown", "no notification is showing")); return end
-  if len($state.actions) > 0 then
+  if len($state.actions) > 0 or $state.flash == nil or $state.flash.id != $state.shown_id then
     $out = $r.call($NOTIFY, "notify.dismiss", {id: $state.shown_id})
     schedule()
     $r.respond($out)

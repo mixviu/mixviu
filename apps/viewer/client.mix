@@ -1,0 +1,10 @@
+-- host: viu
+-- version: 0.2.0
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+fn request($args,$cwd)
+  $full=contains($args,"--fullscreen")
+  $paths=filter($args,fn($p)=$p!="--fullscreen")
+  if len($paths)==0 then raise("ARGUMENT","viewer requires a file or folder") end
+  $paths=map($paths,fn($p)=if starts_with($p,"/") then $p else path_join($cwd,$p) end)
+  return if len($paths)==1 then {path:$paths[0],fullscreen:$full} else {paths:$paths,index:0,fullscreen:$full} end
+end

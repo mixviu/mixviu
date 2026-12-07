@@ -1,4 +1,4 @@
-term — Terminal, the MixOS terminal: tabs, split panes, a GPU-drawn grid
+term — Terminal, the MixViu terminal: tabs, split panes, a GPU-drawn grid
 Usage: term [--headless] [--print-config]
 Settings: the desktop profile's terminal.* (settingsd; Prefs), defaults without it
 Font: TERM_SPIKE_FONT=/path/to/font.ttf, TERM_FONT_PX=<6..48> until settingsd answers

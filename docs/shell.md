@@ -31,3 +31,9 @@ also apply live and reply `persisted:false`, reason `PANEL_NOT_MANAGED`, with no
 settings transaction. The scenes loader relies on this to pin an edge for a popup.
 A legacy top record on another edge reaches settingsd's retirement fence:
 the caller receives `retired_key` in the diagnostics and the live mode reverts.
+
+### Transient panel holds
+
+`shell.panel.hold {edge, output?, owner, held, page?}` reveals an edge while held and blocks conceal. The optional page overrides the effective page without changing selection or mode. The reply includes the panel snapshot and its row, with `held` and `hold_owner`; readiness is `visible && held`.
+
+One owner holds an edge at a time. A different owner receives `PANEL_HELD` with `hold_owner`; repeating the same hold is idempotent. Release with `held:false`. Owner deregistration, output loss and host restart also drop holds. Holds never write settings or require a revision fence. User mode changes during a hold still apply and persist normally.

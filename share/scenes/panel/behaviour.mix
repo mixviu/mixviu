@@ -275,6 +275,7 @@ fn fetch_tray()
   if $state.tray_rejected or not contains($state.services, $TRAY) then
     $state.tray = []
     $state.tray_dirty = false
+    $state.tray_delay = 0.25
     return
   end
   $state.tray_dirty = true
@@ -334,6 +335,7 @@ fn fetch_notes()
   if not contains($state.services, $NOTIFY) then
     $state.notes_count = 0
     $state.notes_dirty = false
+    $state.notes_delay = 0.25
     return
   end
   $state.notes_dirty = true
@@ -623,7 +625,7 @@ fn services_changed($live)
   -- Names-only deliveries can hide a restart even when old != new. Native
   -- discovery rows do not yet carry registration ids, so every delivery is
   -- conservatively a sync hint for each present service (no idle poll).
-  if contains($live, $TRAY) then fetch_tray() else $state.tray = []; $state.tray_dirty = false end
+  if contains($live, $TRAY) then fetch_tray() else $state.tray = []; $state.tray_dirty = false; $state.tray_delay = 0.25 end
   fetch_notes()
   if contains($live, $APPS) then $state.icons = empty_icons() end
   if contains($live, $COMP) then

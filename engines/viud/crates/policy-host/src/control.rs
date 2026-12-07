@@ -220,6 +220,35 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
         return Some(locked);
     }
     match op {
+        WindowOp::SnapshotWindows => Some(match crate::remember::snapshot(lp) {
+            Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+            Err(error) => {
+                ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+            }
+        }),
+        WindowOp::RememberedWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                saved = serde_json::json!({(id): saved.get(id).cloned().unwrap_or(serde_json::json!([]))});
+            }
+            Some(ControlReply::Body(serde_json::json!({"apps":saved})))
+        }
+        WindowOp::ForgetWindows { app_id } => {
+            let mut saved = crate::remember::read();
+            if let Some(id) = app_id {
+                if let Some(apps) = saved.as_object_mut() {
+                    apps.remove(id);
+                }
+            } else {
+                saved = serde_json::json!({});
+            }
+            Some(match crate::remember::store(saved) {
+                Ok(()) => ControlReply::Body(serde_json::json!({"persisted":true})),
+                Err(error) => {
+                    ControlReply::refused("persist_failed", serde_json::json!({"reason":error}))
+                }
+            })
+        }
         WindowOp::Expect(spec) => {
             if spec
                 .workspace
@@ -230,7 +259,10 @@ fn window_op(lp: &mut Loop, op: &WindowOp) -> Option<ControlReply> {
                     serde_json::json!({"argument":"workspace"}),
                 ));
             }
+            // Saved geometry can name an unplugged output; prepare clamps it
+            // onto an available output. Explicit launch hints stay strict.
             if let Some(name) = &spec.output
+                && spec.geometry.is_none()
                 && !lp.inner.space_state().state.outputs().any(|o| {
                     o.name() == *name || comp_model::snapshot::output_key(&o.name()) == *name
                 })
@@ -1608,6 +1640,14 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
     {
         return;
     }
+    // Retain token activation causes after visibility bookkeeping.
+    let dirty: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::MarkDirty { id, cause } => Some((*id, *cause)),
+            _ => None,
+        })
+        .collect();
     let _span = ledger::frame_trace::span("comp_workspace_effects", 0);
     // Policy has already updated visibility. Wake every arrival and flush the
     // protocol batch before any effect can schedule its first redraw.
@@ -1654,7 +1694,7 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
             }
             Effect::MarkDirty { .. } | Effect::WorkspacesDirty(_) => moved = true,
             Effect::Settle { prefer } => {
-                settle(lp, prefer);
+                settle_with_origin(lp, prefer, origin);
                 moved = true;
             }
             Effect::Activate(id) => {
@@ -1687,7 +1727,7 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
             Effect::Restore(id) => {
                 lp.inner.comp.note_minimized(id, false);
                 crate::x11::sync_window(lp, id);
-                bring_into_view(lp, id);
+                bring_into_view(lp, id, origin);
                 activate_from(lp, id, origin);
                 moved = true;
             }
@@ -1794,6 +1834,9 @@ pub fn execute_from(lp: &mut Loop, effects: Vec<Effect>, origin: ActivationOrigi
         // projects its reply, including windows hidden on the destination.
         refresh_usable(lp);
     }
+    for (id, cause) in dirty {
+        lp.inner.comp.causes.note_window(id.0, cause);
+    }
 }
 
 /// The engine `Window` behind a registry record, wherever it lives.
@@ -1844,7 +1887,7 @@ fn activate_from(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
 
 /// A restored window on another workspace is brought on screen by switching
 /// to it.
-fn bring_into_view(lp: &mut Loop, id: SurfaceId) {
+fn bring_into_view(lp: &mut Loop, id: SurfaceId, origin: ActivationOrigin) {
     let locked = world::comp::session_lock::active(lp);
     let latched = world::comp::latch::active(lp);
     let comp = &mut lp.inner.comp;
@@ -1863,7 +1906,7 @@ fn bring_into_view(lp: &mut Loop, id: SurfaceId) {
         comp.workspaces
             .ensure_shown(&comp.registry, default_output.as_ref(), id, allowed)
     {
-        execute(lp, effects);
+        execute_from(lp, effects, origin);
     }
 }
 
@@ -1904,9 +1947,49 @@ pub fn apply_client_requests(lp: &mut Loop) {
             .get(id)
             .map(|record| (record.id().0, record.generation()))
         else {
+            if matches!(request, WindowRequest::TokenActivation { .. }) {
+                protocols::xdg::activation::request::refused("gone");
+            }
             continue;
         };
         match request {
+            WindowRequest::TokenActivation {
+                refusal,
+                created,
+                spent,
+                creator_focused,
+            } => {
+                let facts = window_facts(lp, id);
+                let scene = policy::window::SceneFacts {
+                    session_lock: world::comp::session_lock::active(lp),
+                    exclusive_layer: world::comp::latch::active(lp),
+                };
+                let comp = &mut lp.inner.comp;
+                let default_output = comp.default_output.clone();
+                match policy::window::activation(
+                    &mut comp.registry,
+                    &mut comp.workspaces,
+                    default_output.as_ref(),
+                    scene,
+                    &facts,
+                    window_id,
+                    generation,
+                    refusal,
+                    created.elapsed(),
+                    spent,
+                    creator_focused,
+                ) {
+                    Ok(decision) => {
+                        if let Some(reason) = decision.reason {
+                            protocols::xdg::activation::request::refused(reason);
+                        }
+                        execute_from(lp, decision.effects, ActivationOrigin::Token);
+                    }
+                    Err(reason) => {
+                        protocols::xdg::activation::request::refused(&format!("{reason:?}"))
+                    }
+                }
+            }
             WindowRequest::Maximize(enabled) => {
                 if window_state(
                     lp,
@@ -2320,6 +2403,10 @@ fn kill_wayland_client(lp: &Loop, window: &Window) -> Result<Killed, &'static st
 /// (or `prefer` names a shown one), focus `prefer`, else the topmost shown
 /// managed window on the current workspace, else nothing.
 fn settle(lp: &mut Loop, prefer: Option<SurfaceId>) {
+    settle_with_origin(lp, prefer, ActivationOrigin::Operator);
+}
+
+fn settle_with_origin(lp: &mut Loop, prefer: Option<SurfaceId>, origin: ActivationOrigin) {
     let comp = &lp.inner.comp;
     let shown = |id: SurfaceId| {
         comp.registry
@@ -2340,7 +2427,7 @@ fn settle(lp: &mut Loop, prefer: Option<SurfaceId>) {
             .find(|id| shown(*id))
     });
     match target {
-        Some(id) => activate(lp, id),
+        Some(id) => activate_from(lp, id, origin),
         None => {
             lp.inner.set_activated_exclusive(None);
             if let Some(keyboard) = lp.state.seat.seat.get_keyboard() {
