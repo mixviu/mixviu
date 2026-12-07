@@ -113,7 +113,11 @@ fn every_key_is_read_by_exactly_one_view() {
             .collect();
         for ((name, seen, decoded), (_, _, default)) in views.iter().zip(&defaults) {
             if *name == readers[0] {
-                assert_ne!(decoded, default, "{path}: {name} ignores the value");
+                if matches!(def.kind, registry::Kind::Enum([_])) {
+                    assert_eq!(decoded, default, "{path}: its sole value is the default");
+                } else {
+                    assert_ne!(decoded, default, "{path}: {name} ignores the value");
+                }
             } else if seen.is_disjoint(&companions) {
                 assert_eq!(decoded, default, "{path}: {name} changed too");
             }

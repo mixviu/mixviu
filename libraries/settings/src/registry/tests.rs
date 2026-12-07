@@ -89,6 +89,7 @@ fn sample(kind: &Kind, default: Option<&Value>) -> Value {
         Kind::Int { min, step, .. } => differs(vec![min.into(), (min + step).into()]),
         Kind::OneOf(set) => differs(set.iter().map(|n| json!(n)).collect()),
         Kind::Number { min, max, .. } => differs(vec![min.into(), max.into()]),
+        Kind::Enum([name]) => json!(name),
         Kind::Enum(names) | Kind::Known(names) => differs(names.iter().map(|n| json!(n)).collect()),
         Kind::Colour(_) | Kind::ColourOr(..) => "#123456".into(),
         Kind::ConnectorOr(_) => "DP-2".into(),
@@ -194,8 +195,8 @@ fn every_stored_registry_path_is_settable_and_resettable() {
         let changes: BTreeMap<String, Value> = batch.iter().cloned().collect();
         let written = apply(&Values::new(), &changes, &[])
             .unwrap_or_else(|e| panic!("{path} = {:?}: {e:?}", changes[&path]));
-        if matches!(def.kind, Kind::Enum(names) if names.len() == 1) {
-            assert!(!written.contains_key(&path), "{path}: sole default is elided");
+        if matches!(def.kind, Kind::Enum([_])) {
+            assert!(written.is_empty(), "{path}: its sole value is the default");
         } else {
             assert!(written.contains_key(&path), "{path}: stored");
         }
@@ -312,29 +313,29 @@ fn the_counts_match_the_design() {
         entry.1 += usize::from(def.is_live());
     }
     let expected = BTreeMap::from([
-        ("wallpaper", (13, 0)),
-        ("appearance", (28, 0)),
-        ("window", (22, 0)),
-        ("menu", (1, 0)),
-        ("shell", (16, 0)),
-        ("workspaces", (4, 0)),
+        ("accessibility", (16, 0)),
+        ("agent_seat", (3, 0)),
+        ("appearance", (29, 0)),
+        ("apps", (4, 0)),
+        ("apps_default+", (8, 0)),
+        ("ced", (4, 0)),
         ("displays", (7, 0)),
-        ("sound", (13, 7)),
-        ("power", (6, 2)),
+        ("email", (15, 0)),
         ("input", (23, 0)),
         ("keymaps", (2, 0)),
-        ("apps_default+", (8, 0)),
-        ("agent_seat", (3, 0)),
-        ("time+", (9, 0)),
-        ("system", (4, 4)),
-        ("accessibility", (16, 0)),
+        ("menu", (1, 0)),
         ("network+", (2, 2)),
+        ("power", (6, 2)),
+        ("shell", (16, 0)),
+        ("sound", (13, 7)),
         ("state", (2, 0)),
+        ("system", (4, 4)),
         ("terminal", (14, 0)),
-        ("email", (15, 0)),
-        ("ced", (4, 0)),
-        ("apps", (4, 0)),
+        ("time+", (9, 0)),
         ("tune", (2, 0)),
+        ("wallpaper", (13, 0)),
+        ("window", (22, 0)),
+        ("workspaces", (4, 0)),
     ]);
     assert_eq!(counts, expected);
     let desktop: Vec<_> = keys()
@@ -868,7 +869,7 @@ fn describe_lists_every_key_and_filters_by_prefix() {
         .iter()
         .map(|k| k["path"].as_str().unwrap())
         .collect();
-    assert_eq!(paths.len(), 28);
+    assert_eq!(paths.len(), 29);
     assert!(paths.iter().all(|p| p.starts_with("appearance.")));
     assert!(page.get("tunables").is_none());
     let hostname = describe_key(lookup("system.hostname").unwrap().def);
