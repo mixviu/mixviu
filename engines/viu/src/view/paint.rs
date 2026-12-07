@@ -47,7 +47,8 @@ fn scheme_accent(theme: &toolkit::Theme) -> Color32 {
         },
     )
 }
-\n// Semantic aliases resolve at paint time, so cached task/tray models recolour
+
+// Semantic aliases resolve at paint time, so cached task/tray models recolour
 // on a session update. The cache belongs to the theme, never a scene model.
 pub(super) fn scene_colour(theme: &toolkit::Theme, role: &str) -> Option<Color32> {
     if !role.starts_with("panel.") {

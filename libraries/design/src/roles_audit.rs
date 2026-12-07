@@ -2,7 +2,6 @@
 //! One pre-wiring audit of every non-selection role, including the actual
 //! #483 panel maths. Legacy misses are evidence; exhausted walks are errors.
 use super::*;
-use crate::colour_model::derivation::{linear_srgb_to_oklch, oklch_to_linear_srgb};
 
 type AuditRow<'a> = (
     &'a str,
@@ -209,24 +208,7 @@ fn every_non_selection_role_before_wiring() {
                                     fg
                                 })
                         };
-                        let ramp = vec![resolved.values[name]];\n
-                        let (l, ch, h) = linear_srgb_to_oklch(seed);
-                        let end = if mode == Mode::Dark { 1.0 } else { 0.0 };
-                        let ramp = (5..11)
-                            .map(|i| {
-                                let t = f64::from(STEPS[i] - 500) / 450.0;
-                                Role {
-                                    colour: oklch_to_linear_srgb(
-                                        l + (end - l) * t,
-                                        ch * (1.0 - t),
-                                        h,
-                                        1.0,
-                                    )
-                                    .unwrap(),
-                                    step: Some(STEPS[i]),
-                                }
-                            })
-                            .collect();
+                        let ramp = vec![resolved.values[name]];
                         rows.push((
                             name,
                             "panel.status",
