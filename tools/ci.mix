@@ -141,7 +141,7 @@ fn stage_test($mix)
   for $case in sort(glob("apps/term/*-test.mix"))
     run_step([$mix, $case])
   end
-  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix"]
+  for $case in ["apps/monitor/policy-test.mix", "apps/monitor/core-test.mix", "apps/monitor/history-test.mix", "apps/monitor/wire-test.mix", "apps/monitor/fetch-test.mix", "apps/screenshot/policy-test.mix", "tools/ci/scene_literals_test.mix"]
     if exists($case) then
       run_step([$mix, $case])
     end
@@ -392,6 +392,7 @@ fn stage_mix_lint($mix)
   run_step([$mix, "tools/ci/quarantine_report_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests_test.mix"])
   run_step([$mix, "tools/ci/unrun_tests.mix", "--check"])
+  run_step([$mix, "tools/ci/scene_literals.mix", "--check"])
   $now = lint_counts($mix)
   $base = {}
   if exists($baseline_path) then

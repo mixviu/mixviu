@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Exact paths only; no directory exemptions for future scenes.
+{
+  "allow": [
+    {
+      "path": "apps/gallery/deck-pages/brand.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/cards.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/chips.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/code.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/flow.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/mock.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/nested_grow.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/rail.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/stat.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/terminal.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/topic.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/tree.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/gallery/deck-pages/typography.scene.mix",
+      "reason": "Generated 1600x900 deck specimen; presentation-scale typography, layout and sample palette."
+    },
+    {
+      "path": "apps/theming-gallery/scene.mix",
+      "reason": "Read-only twelve-tile colour comparison specimen with fixed capture geometry."
+    }
+  ]
+}

@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Lexical ratchet: all Mix records (including behaviour returns), and scene
+-- JSON containing widget records. Tests/fixtures, symlinks (not duplicate
+-- source owners) and non-scene JSON are excluded. Inventory is Git-tracked.
+-- Counts exact six/eight-digit colour strings and the named scalar length keys.
+-- Bare/single/double-quoted keys are equivalent. Comments and prose strings do
+-- not count; scene expression strings (= ...) are scanned as code too.
+-- This is not an evaluator: numeric expressions starting with a literal count
+-- that literal; variables, arrays and token strings do not count as lengths.
+
+fn empty_counts()
+  return {colour:0, length:0, zero:0, histogram:{}, zeros:{}}
+end
+
+fn scan($source, $json = false)
+  $out = empty_counts()
+  $names = ["height","width","padding","gap","radius","size","max_width","min_width","icon_size","spacing","margin"]
+  -- Consume entire strings before comments, so a colour's # is never a comment.
+  $pattern = '"(?:\\\\.|[^"\\\\])*"|\x27(?:\\\\.|[^\x27\\\\])*\x27|--[^\n]*|#[^\n]*|[a-zA-Z_][a-zA-Z0-9_]*|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[^\s]'
+  $tokens = []
+  for $m in re_find($source, $pattern)
+    $t = $m.match
+    if not $json and (starts_with($t,"--") or starts_with($t,"#")) then continue end
+    push($tokens,$t)
+  end
+  for $i = 0 to len($tokens) - 1
+    $t = $tokens[$i]
+    $quoted = starts_with($t,'"') or starts_with($t,"'")
+    $key = if $quoted then substr($t,1,len($t)-2) else $t end
+    if $quoted and re_match($key,'^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$') then $out.colour = $out.colour + 1 end
+    if $quoted and starts_with($key,"= ") then
+      -- JSON decodes escaped quotes in embedded expression code.
+      $expr = if starts_with($t,'"') then json_parse($t) else $key end
+      $inner = scan(substr($expr,2))
+      $out = add_counts($out,$inner)
+    end
+    if contains($names,$key) and $i + 2 < len($tokens) and $tokens[$i+1] == ":" then
+      $num = $tokens[$i+2]
+      if re_match($num,'^[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$') then
+        $out.length = $out.length + 1
+        $out.histogram[$key] = ($out.histogram[$key] ?? 0) + 1
+        if to_number($num) == 0 then
+          $out.zero = $out.zero + 1
+          $out.zeros[$key] = ($out.zeros[$key] ?? 0) + 1
+        end
+      end
+    end
+  end
+  return $out
+end
+
+fn add_counts($a,$b)
+  for $k in ["colour","length","zero"]
+    $a[$k] = $a[$k] + $b[$k]
+  end
+  for $field in ["histogram","zeros"]
+    for $k in keys($b[$field])
+      $a[$field][$k] = ($a[$field][$k] ?? 0) + $b[$field][$k]
+    end
+  end
+  return $a
+end
+
+fn eligible($path)
+  return (starts_with($path,"apps/") or starts_with($path,"share/scenes/")) and (ends_with($path,".mix") or ends_with($path,".json")) and not re_match($path,'(^|/)(tests?|fixtures)(/|$)|[_-]test\.(mix|json)$')
+end
+
+fn inventory($root,$allow)
+  $files = {}; $exempt = {}; $allowed = {}
+  for $entry in $allow
+    if not eligible($entry.path) or trim($entry.reason) == "" or has_key($allowed,$entry.path) then raise("SCENE_ALLOWLIST","invalid/duplicate entry: " .. $entry.path) end
+    $allowed[$entry.path] = $entry.reason
+  end
+  $index = run_argv_must(["git","-C",$root,"ls-files","-s","-z","--","apps","share/scenes"])
+  for $row in split($index,"\0")
+    if $row == "" then continue end
+    $path = split($row,"\t")[1]
+    if not eligible($path) then continue end
+    if starts_with($row,"120000 ") then continue end
+    if not starts_with($row,"100644 ") and not starts_with($row,"100755 ") then raise("SCENE_FILE","not a regular file: " .. $path) end
+    $source = read_file(path_join($root,$path))
+    if ends_with($path,".json") and not re_match($source,'"widget"\s*:') then continue end
+    $c = scan($source,ends_with($path,".json"))
+    if has_key($allowed,$path) then $exempt[$path] = $c
+    elif $c.colour > 0 or $c.length > 0 then $files[$path] = $c end
+  end
+  for $p in keys($allowed)
+    if not has_key($exempt,$p) then raise("SCENE_ALLOWLIST","stale entry: " .. $p) end
+  end
+  return {files:$files, exempt:$exempt}
+end
+
+fn compare_counts($now,$base)
+  $lines = []; $regressions = 0; $improvements = 0
+  for $p in sort(unique(concat(keys($now),keys($base))))
+    for $kind in ["colour","length"]
+      $was = if has_key($base,$p) then $base[$p][$kind] ?? 0 else 0 end
+      $n = if has_key($now,$p) then $now[$p][$kind] ?? 0 else 0 end
+      $delta = $n - $was
+      if $delta > 0 then
+        push($lines,"::error::scene literal regression " .. $p .. " " .. $kind .. " +" .. to_string($delta) .. " (" .. to_string($was) .. " -> " .. to_string($n) .. ")")
+        $regressions = $regressions + 1
+      elif $delta < 0 then
+        push($lines,"scene literal improvement " .. $p .. " " .. $kind .. " " .. to_string($delta))
+        $improvements = $improvements + 1
+      end
+    end
+  end
+  if $improvements > 0 then push($lines,"Regenerate the baseline in the same PR: mix tools/ci/scene_literals.mix --baseline") end
+  return {lines:$lines, rc:if $regressions > 0 then 1 else 0 end}
+end
+
+fn report_group($label,$files)
+  $total = empty_counts(); $length_files = 0
+  for $p in sort(keys($files))
+    $c = $files[$p]; $total = add_counts($total,$c)
+    if $c.length > 0 then $length_files = $length_files + 1 end
+    print($p .. ": colours=" .. to_string($c.colour) .. " lengths=" .. to_string($c.length) .. " zero=" .. to_string($c.zero))
+  end
+  print($label .. ": colours=" .. to_string($total.colour) .. " lengths=" .. to_string($total.length) .. " in " .. to_string($length_files) .. " files; zero=" .. to_string($total.zero) .. " nonzero=" .. to_string($total.length-$total.zero))
+  for $k in ["gap","height","icon_size","margin","max_width","min_width","padding","radius","size","spacing","width"]
+    print("  " .. $k .. ": " .. to_string($total.histogram[$k] ?? 0) .. " (zero=" .. to_string($total.zeros[$k] ?? 0) .. ")")
+  end
+  return $total
+end
+
+fn main($argv,$root = ".")
+  $mode = $argv[0] ?? ""
+  if len($argv) != 1 or not contains(["--check","--report","--baseline"],$mode) then
+    eprint("Usage: mix tools/ci/scene_literals.mix --check|--report|--baseline"); return 2
+  end
+  $baseline = path_join($root,"tools/ci/scene-literals-baseline.json")
+  $data = inventory($root,load_data(path_join($root,"tools/ci/scene-literals.conf.mix")).allow)
+  if $mode == "--report" then
+    $a = report_group("Guarded",$data.files); $b = report_group("Allowlisted",$data.exempt)
+    print("All: colours=" .. to_string($a.colour+$b.colour) .. " lengths=" .. to_string($a.length+$b.length) .. " zero=" .. to_string($a.zero+$b.zero))
+  elif $mode == "--baseline" then
+    write_file($baseline,json_encode($data.files,true) .. "\n")
+    print("Wrote " .. $baseline)
+  else
+    $result = compare_counts($data.files,json_parse(read_file($baseline)))
+    for $line in $result.lines; print($line); end
+    print("scene literals: " .. to_string(len(keys($data.files))) .. " guarded files; baseline only shrinks")
+    return $result.rc
+  end
+  return 0
+end
+
+if ends_with(script_path() ?? "", "/scene_literals.mix") then exit(main(args())) end
