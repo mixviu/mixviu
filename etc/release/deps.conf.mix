@@ -1,42 +1,21 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Generated from release binaries: ldd, then pacman -Qo ownership; glibc excluded.
+-- Generated from release binaries: readelf DT_NEEDED, resolved by ldd, then
+-- pacman -Qo ownership; glibc excluded; transitive libraries are pacman's job.
 {
-  "schema": 1,
-  "server": [
-    "libgcc"
-  ],
   "desktop": [
-    "dbus",
-    "expat",
-    "flac",
-    "glib2",
-    "lame",
-    "libasyncns",
-    "libdrm",
-    "libevdev",
-    "libffi",
     "libgcc",
-    "libgudev",
     "libinput",
-    "libogg",
     "libpipewire",
     "libpulse",
-    "libsndfile",
     "libstdc++",
-    "libvorbis",
-    "libwacom",
-    "libxau",
-    "libxcb",
-    "libxdmcp",
     "libxkbcommon",
-    "lua54",
     "mesa",
-    "mpg123",
-    "mtdev",
-    "opus",
-    "pcre2",
     "pixman",
     "seatd",
     "systemd-libs"
+  ],
+  "schema": 1,
+  "server": [
+    "libgcc"
   ]
 }

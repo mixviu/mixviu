@@ -115,11 +115,11 @@ it does not bypass release verification. Removal leaves system packages installe
 ## System packages
 
 Generated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`
-and `openssh` for both profiles. Additional packages from the binaries'
-complete dynamic-library closure:
+and `openssh` for both profiles. Additional packages that provide the binaries'
+direct dynamic libraries (pacman installs their own dependencies):
 
 - Server: `libgcc`.
-- Desktop (in addition to server): `dbus`, `expat`, `flac`, `glib2`, `lame`, `libasyncns`, `libdrm`, `libevdev`, `libffi`, `libgcc`, `libgudev`, `libinput`, `libogg`, `libpipewire`, `libpulse`, `libsndfile`, `libstdc++`, `libvorbis`, `libwacom`, `libxau`, `libxcb`, `libxdmcp`, `libxkbcommon`, `lua54`, `mesa`, `mpg123`, `mtdev`, `opus`, `pcre2`, `pixman`, `seatd`, `systemd-libs`.
+- Desktop (in addition to server): `libgcc`, `libinput`, `libpipewire`, `libpulse`, `libstdc++`, `libxkbcommon`, `mesa`, `pixman`, `seatd`, `systemd-libs`.
 
 Mesa supplies userspace graphics libraries; ensure the appropriate Mesa
 drivers for the host GPU are installed and available to the desktop.

@@ -1,6 +1,10 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Arch runtime closure, measured from the release binaries, including transitive
--- libraries reported by ldd. glibc is the bootstrap prerequisite, not optional.
+-- Arch runtime packages, measured from the release binaries' DIRECT
+-- dependencies (readelf DT_NEEDED, resolved through ldd's soname => path
+-- rows) and mapped to owners with pacman -Qoq. Transitive libraries are
+-- pacman's job and differ between hosts (desk4's libinput links lua, the
+-- workers' does not), so listing them made staging host-dependent.
+-- glibc is the bootstrap prerequisite, not optional.
 fn profile($name)
   return if contains(["mix", "mixd", "mix-mcp"], $name) then "server" else "desktop" end
 end
@@ -10,16 +14,24 @@ fn derive($bin)
   for $b in load_data("tools/release-set.conf.mix").binaries
     $r = run_argv(["ldd", $bin .. "/" .. $b.name])
     if not $r.ok or contains($r.stdout, "not found") then raise("RELEASE_DEPS", "ldd failed for " .. $b.name .. ": " .. $r.stdout .. $r.stderr) end
-    $found = false
+    -- soname => path, as this host's loader resolves it.
+    $where = {}
     for $line in lines($r.stdout)
-      $paths = re_find($line, '/[^\\s()]+')
-      if len($paths) == 0 then
-        if trim($line) != "" and not contains($line,"linux-vdso") then raise("RELEASE_DEPS", "unrecognised ldd row: " .. $line) end
-        continue
-      end
-      $found = true
-      $lib = realpath($paths[len($paths) - 1].match)
-      if $lib == nil then raise("RELEASE_DEPS", "unresolved library: " .. $line) end
+      $m = re_find($line, "^\\s*(\\S+) => (/\\S+)")
+      if len($m) > 0 then $where[$m[0].groups[0]] = $m[0].groups[1] end
+    end
+    $e = run_argv(["readelf", "-d", $bin .. "/" .. $b.name])
+    if not $e.ok then raise("RELEASE_DEPS", "readelf failed for " .. $b.name .. ": " .. $e.stdout .. $e.stderr) end
+    $needed = []
+    for $line in lines($e.stdout)
+      $m = re_find($line, "\\(NEEDED\\)\\s+Shared library: \\[([^\\]]+)\\]")
+      if len($m) > 0 then push($needed, $m[0].groups[0]) end
+    end
+    if len($needed) == 0 then raise("RELEASE_DEPS", "no DT_NEEDED entries for " .. $b.name) end
+    for $so in $needed
+      if $where[$so] == nil then raise("RELEASE_DEPS", $b.name .. " needs " .. $so .. " but ldd did not resolve it") end
+      $lib = realpath($where[$so])
+      if $lib == nil then raise("RELEASE_DEPS", "unresolved library: " .. $where[$so]) end
       if $owners[$lib] == nil then
         $owner = trim(run_argv_must(["pacman", "-Qoq", $lib]))
         if not re_match($owner, '^[a-z0-9][a-z0-9@._+-]*$') then raise("RELEASE_DEPS", "invalid package owner for " .. $lib) end
@@ -28,7 +40,6 @@ fn derive($bin)
       $pr = profile($b.name)
       if $owners[$lib] != "glibc" then $packages[$pr] = sort(unique(concat($packages[$pr], [$owners[$lib]]))) end
     end
-    if not $found then raise("RELEASE_DEPS", "no dynamic loader/libraries reported for " .. $b.name) end
   end
   return $packages
 end
@@ -43,5 +54,5 @@ fn check($bin, $conf)
   return $derived
 end
 fn docs($conf)
-  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages from the binaries'\ncomplete dynamic-library closure:\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
+  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages that provide the binaries'\ndirect dynamic libraries (pacman installs their own dependencies):\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
 end
