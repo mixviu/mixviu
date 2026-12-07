@@ -36,6 +36,18 @@ pub fn theme(dictionary: &ResolvedDictionary, context: &DesignContext) -> Derive
     crate::derive::derive(&seeds(dictionary, context.mode), context.mode, context.contrast, &Default::default())
 }
 
+fn floor(colour: SrgbColour, backgrounds: &[SrgbColour], minimum: f64) -> SrgbColour {
+    let clears = |c: SrgbColour| backgrounds.iter().all(|bg| crate::contrast_ratio(c.to_linear().rendered(), bg.to_linear().rendered()) >= minimum);
+    if clears(colour) { return colour; }
+    let (l,c,h)=linear_srgb_to_oklch(colour.to_linear());
+    (1..=1000).flat_map(|i| [l+f64::from(i)/1000.0,l-f64::from(i)/1000.0])
+        .filter(|l| (0.0..=1.0).contains(l))
+        .map(|l| {
+            let [red,green,blue]=gamut_map_oklch(l,c,h,64);
+            SrgbColour::from_linear(LinearRgba {red,green,blue,alpha:1.0})
+        }).find(|c| clears(*c)).expect("a neutral ramp reaches its contrast floor")
+}
+
 pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDictionary, context: &DesignContext) {
     let t = theme(dictionary, context);
     for (name, from) in crate::seeds::ROLE_MAP {
@@ -43,6 +55,13 @@ pub(crate) fn complete(source: &mut DesignV1Source, dictionary: &ResolvedDiction
     }
     for (name, from) in crate::seeds::SEMANTIC_MAP {
         source.primitives.colors.insert(name.into(), crate::seeds::oklch(from.pick(&t)));
+    }
+    // The legacy swatch derivation had no surface-separation contract.
+    // Keep its resting tint exact and walk only the secondary semantic
+    // surfaces far enough to retain the compiler's existing 1.25:1 floor.
+    for name in ["palette.background.muted", "palette.background.elevated"] {
+        let original=if name.ends_with("muted") {t.background.component.base} else {t.secondary.base};
+        source.primitives.colors.insert(name.into(),crate::seeds::oklch(floor(original,&[t.background.base],1.25)));
     }
     source.primitives.colors.insert("palette.accent.default".into(), crate::seeds::oklch(crate::seeds::ring_safe_accent(&t)));
 }
