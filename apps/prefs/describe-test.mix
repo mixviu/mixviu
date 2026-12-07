@@ -35,6 +35,10 @@ if not deep_eq(map($advanced.sections[0].rows,fn($r)=$r.key),["appearance.roundn
 if any($n.pages,fn($p)=contains(["accessibility","magnifier","osk"],$p.id) or $p.parent=="accessibility") then raise("SIDEBAR","Accessibility pages must not be listed") end
 $alias=$pages.open_page($state,"accessibility",nil)
 if $alias.nav.page!="appearance" or $alias.nav.drawer!="advanced" then raise("ALIAS","accessibility must open Appearance Advanced") end
+if not any($n.search_view($state,"accessibility").hits,fn($h)=$h.page=="appearance" and $h.row=="roundness") then raise("ALIAS","Accessibility search must resolve to Advanced") end
+$search=$state;$search.nav.query="Reduce motion"
+$groups=$pages.search_groups($search)
+if not any($groups,fn($g)=$g.page=="appearance" and any($g.sections,fn($sec)=any($sec.rows,fn($r)=$r.key=="accessibility.reduced_motion"))) then raise("SEARCH","Generated Advanced rows must render in search results") end
 for $query in ["contrast","Reduce motion"]
   if not any($n.search_view($state,$query).hits,fn($h)=$h.page=="appearance" and contains(["contrast","reduced_motion"],$h.row)) then raise("SEARCH","Working Advanced controls must be searchable") end
 end

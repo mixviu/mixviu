@@ -257,7 +257,8 @@ fn wallpaper_sections($s,$sections)
 end
 fn search_groups($s)
   $hits=$n.search_view($s,$s.nav.query).hits;$out=[]
-  for $p in $n.pages
+  for $template in $n.pages
+    $p=$look.page($s,$template)
     $matches=filter($hits,fn($h)=$h.page==$p.id)
     if len($matches)==0 then continue end
     $sections=[]

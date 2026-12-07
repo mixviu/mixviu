@@ -101,6 +101,7 @@ fn search_view($s,$query)
   if type($query)!="string" then raise("ARGUMENT","query must be a string") end
   $q=lower(trim($query));$hits=[]
   if $q=="" then return {query:$query,hits:$hits} end
+  if $q=="accessibility" then push($hits,{page:"appearance",section:"advanced",row:"roundness",item:nil,title:text_for("row-appearance-advanced")}) end
   for $template in $pages
     $p=if len($s.catalog ?? [])==0 then $template else $look.page($s,$template) end
     $page_hit=contains(lower(translated("page-"..$p.id).."\n"..translated("page-"..$p.id.."-desc")),$q)
