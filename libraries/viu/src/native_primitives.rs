@@ -188,14 +188,17 @@ pub(crate) fn markdown_html() -> mix::evaluator::ExtFn {
 }
 pub(crate) fn palette() -> mix::evaluator::ExtFn {
     mix::sync_ext(|args| {
-        if let [
-            Value::String(scheme),
-            Value::String(mode),
-            Value::String(scope),
-        ] = args.as_slice()
+        if let [Value::String(scheme),Value::String(mode),Value::String(scope),options @ ..] = args.as_slice()
             && scope == "panel"
         {
-            let value = crate::furniture_palette::resolve(scheme, mode)
+            let (strength,contrast)=match options {
+                []=>(design::scale::DEFAULT_STRENGTH,design::Contrast::Normal),
+                [Value::Number(strength),Value::String(contrast)] if design::scale::STRENGTHS.contains(strength) => {
+                    (*strength,match contrast.as_str() {"normal"=>design::Contrast::Normal,"high"=>design::Contrast::High,_=>return Err(MixError::RuntimeError{msg:"unknown contrast".into(),span:None})})
+                },
+                _=>return Err(MixError::RuntimeError{msg:"panel preview expects an offered strength and normal/high contrast".into(),span:None}),
+            };
+            let value = crate::furniture_palette::resolve(scheme, mode,strength,contrast)
                 .map_err(|msg| MixError::RuntimeError { msg, span: None })?;
             return crate::runtime::from_json(value);
         }

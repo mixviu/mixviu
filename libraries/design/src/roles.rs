@@ -96,6 +96,35 @@ pub fn hover(surface: LinearRgba, ink: LinearRgba) -> LinearRgba {
 
 fn fixed(colour: LinearRgba) -> Role { Role {colour, step:None} }
 
+/// Frozen #483 pixels for the gallery's before/after swatches. This is a
+/// reference projection, never a second source of live scene colours.
+pub fn shipped_panel(d:&crate::ResolvedDictionary,mode:Mode,accent:LinearRgba) -> BTreeMap<&'static str,LinearRgba> {
+    let (_,bg,fg)=crate::surface::shared(&d.colours,mode);
+    let over=hover(bg,fg);
+    let raised=gamma(bg,fg,0.06);
+    let soft=gamma(bg,accent,0.12);
+    let surfaces=[bg,raised,over,soft];
+    let status=|source| (0..=100).map(|i|gamma(source,fg,i as f32/100.0)).find(|c|surfaces.iter().all(|bg|ratio(*c,*bg)>=4.5)).unwrap_or(fg);
+    let muted=[0.25,0.2,0.15,0.1,0.05].into_iter().map(|t|gamma(fg,bg,t)).find(|c|surfaces.iter().all(|bg|ratio(*c,*bg)>=4.5)).unwrap_or(fg);
+    let mut selected=None;
+    'tint: for step in if mode==Mode::Light {200}else{350}..=1000 {
+        for adjustment in 0..=100 {
+            let candidate=gamma(accent,fg,adjustment as f32/100.0);
+            let tint=step as f32/1000.0;
+            let fill=gamma(bg,candidate,tint);
+            if ratio(bg,fill)>=1.2 && ratio(bg,fill)>ratio(bg,over) && ratio(over,fill)>=1.1 {
+                let initial=gamma(bg,candidate,(tint+0.04).min(1.0));
+                let hover=(0..=100).map(|i|gamma(initial,fg,i as f32/100.0)).find(|c|ratio(bg,*c)>ratio(bg,fill)).unwrap_or(fg);
+                selected=Some((fill,hover));
+                break 'tint;
+            }
+        }
+    }
+    let (fill,selected_hover)=selected.expect("shipped selection search reaches ink");
+    let selected_ink=(0..=100).map(|i|gamma(accent,fg,i as f32/100.0)).find(|c|[fill,selected_hover].iter().all(|bg|ratio(*c,*bg)>=4.5)).unwrap_or(fg);
+    BTreeMap::from([("background",bg),("foreground",fg),("muted",muted),("border",d.colours.non_text["border"].value),("accent",status(accent)),("link",status(accent)),("selected",fill),("selected-hover",selected_hover),("selected-foreground",selected_ink),("selected-border",LinearRgba{alpha:0.0,..LinearRgba::BLACK})])
+}
+
 fn walk(ramp: &[LinearRgba;11], start:usize, backgrounds:&[LinearRgba], floor:f64, end:Option<Role>) -> Result<Role,&'static str> {
     (start..11).map(|i|Role::at(ramp,i)).chain(end)
         .find(|r|backgrounds.iter().all(|bg|ratio(r.colour,*bg)>=floor))

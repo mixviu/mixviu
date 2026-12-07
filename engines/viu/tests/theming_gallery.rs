@@ -8,8 +8,8 @@ use std::{
 use viu::{bundle::Bundle, runtime::Runtime};
 
 #[test]
-fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
-    viu::furniture_palette::register(furniture::view::panel_palette);
+fn all_thirty_six_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
+    viu::furniture_palette::register(furniture::view::panel_palette_preview);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/theming-gallery");
     let bundle = Bundle::load(&root, &[]).unwrap();
     let source = std::fs::read_to_string(root.join("scene.mix")).unwrap();
@@ -25,7 +25,7 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
     let boot = runtime.try_completion().unwrap();
     assert!(boot.error.is_none(), "{:?}", boot.error);
-    for index in 0..12 {
+    for index in 0..36 {
         runtime
             .event("theming-gallery.select".into(), json!({"index":index}))
             .unwrap();
@@ -50,9 +50,10 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
         );
         assert_eq!(
             model["panel"],
-            furniture::view::panel_palette(
+            furniture::view::panel_palette_preview(
                 choice["scheme"].as_str().unwrap(),
-                choice["mode"].as_str().unwrap()
+                choice["mode"].as_str().unwrap(),
+                model["strength"].as_f64().unwrap(),design::Contrast::Normal
             )
             .unwrap()
         );
@@ -65,7 +66,7 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
                     time: Some(t),
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
-                        egui::vec2(520., 420.),
+                        egui::vec2(520., 800.),
                     )),
                     ..Default::default()
                 },
@@ -79,7 +80,7 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
             }
         }
         for id in [
-            "panel", "primary", "field", "list.0", "list.1", "error", "link",
+            "normal-profile", "high-profile", "primary", "field", "list.0", "list.1", "error", "link",
         ] {
             assert!(
                 view.geometry.contains_key(id),
@@ -88,7 +89,7 @@ fn all_twelve_mix_specimens_resolve_and_paint_with_real_furniture_colours() {
         }
         assert!(view.geometry["list.1"].top() >= view.geometry["list.0"].bottom());
         let error = view.geometry["error"];
-        assert!(error.is_positive() && error.right() <= 520. && error.bottom() <= 420.);
+        assert!(error.is_positive() && error.right() <= 520. && error.bottom() <= 800.);
         assert!(error.left() >= view.geometry["list.0"].right());
     }
 }
