@@ -725,17 +725,19 @@ impl InnerHandle {
             ptr: std::ptr::null_mut(),
         }));
 
-        let ret = CREATING_GLOBAL.set(&(udata as *mut c_void), || HANDLE.set(&(self.state.clone(), std::ptr::null_mut()), || unsafe {
-            ffi_dispatch!(
-                wayland_server_handle(),
-                wl_global_create,
-                display,
-                interface_ptr,
-                version as i32,
-                udata as *mut c_void,
-                global_bind::<D>
-            )
-        }));
+        let ret = CREATING_GLOBAL.set(&(udata as *mut c_void), || {
+            HANDLE.set(&(self.state.clone(), std::ptr::null_mut()), || unsafe {
+                ffi_dispatch!(
+                    wayland_server_handle(),
+                    wl_global_create,
+                    display,
+                    interface_ptr,
+                    version as i32,
+                    udata as *mut c_void,
+                    global_bind::<D>
+                )
+            })
+        });
 
         if ret.is_null() {
             // free the user data as global creation failed
@@ -1475,10 +1477,14 @@ unsafe extern "C" fn global_filter<D: 'static>(
         let guard = state_arc.lock().unwrap();
         guard.is_known_global(global)
     });
-    let is_creating_global = CREATING_GLOBAL.is_set() && CREATING_GLOBAL.with(|creating| {
-        // Comparing an opaque pointer never interprets foreign global data.
-        *creating == unsafe { ffi_dispatch!(wayland_server_handle(), wl_global_get_user_data, global) }
-    });
+    let is_creating_global = CREATING_GLOBAL.is_set()
+        && CREATING_GLOBAL.with(|creating| {
+            // Comparing an opaque pointer never interprets foreign global data.
+            *creating
+                == unsafe {
+                    ffi_dispatch!(wayland_server_handle(), wl_global_get_user_data, global)
+                }
+        });
     if !is_known_global && !is_creating_global {
         return true;
     }
