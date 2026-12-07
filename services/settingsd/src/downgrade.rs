@@ -258,7 +258,15 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
         outcome: Outcome::Changed,
     });
     trim_legacy_receipts(&mut receipts);
-    let effective = v1::resolve_with_embedded(&reversed.desktop, &source.embedded_source)
+    // Pre-S4 compilers require every scheme binding to name an authored
+    // style. The built-in house form is the same Adwaita token set. Project
+    // only our shipped pin; an authored appearance.source remains opaque.
+    let embedded_source = if source.embedded_source == settings::EMBEDDED_DEFAULT_SOURCE {
+        source.embedded_source.replace("\"mixviu\"", "\"adwaita\"")
+    } else {
+        source.embedded_source.clone()
+    };
+    let effective = v1::resolve_with_embedded(&reversed.desktop, &embedded_source)
         .map_err(|e| anyhow::anyhow!("the format-4 record does not resolve: {e:?}"))?;
     let mut record = Record {
         schema: SCHEMA,
@@ -268,7 +276,7 @@ fn reverse(source: &Accepted, text: &str) -> anyhow::Result<(Vec<u8>, Value)> {
         revision,
         design_revision: next(source.design_revision)?,
         desktop: reversed.desktop,
-        embedded_source: source.embedded_source.clone(),
+        embedded_source,
         effective_digest: settings::digest(&effective)?,
         receipts,
         content_digest: String::new(),
@@ -462,6 +470,15 @@ mod tests {
                 panic!("format 4 projection")
             };
             assert_eq!(projected.desktop.appearance.scheme, scheme);
+            // This is the pre-S4 compiler's binding invariant: it cannot
+            // inject built-in forms into the authored style dictionary.
+            let doc = design::parse_design_source(
+                design::SourceIdentity::new("format4-projection"),
+                &projected.embedded_source,
+            )
+            .unwrap();
+            let family = doc.v1.families.style.as_ref().unwrap();
+            assert!(family.schemes.values().all(|name| family.styles.contains_key(name)));
             assert_eq!(
                 projected.desktop.appearance.style.as_deref(),
                 Some("adwaita")
