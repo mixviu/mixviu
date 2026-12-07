@@ -35,7 +35,7 @@ fn tier_controls($s,$tier)
     if not $accessibility and ($meta.tier!=$tier or not starts_with($meta.path,"appearance.")) then continue end
     if $meta.kind=="enum" and len($meta.variants ?? [])<2 then continue end
     $id=replace(replace($meta.path,"appearance.",""),"accessibility.","")
-    $control=if $meta.kind=="enum" then {control:"choice",style:"radio"} elif $meta.kind=="bool" then {control:"toggle"} elif $id=="icon_theme" then {control:"pick",list:"icon_themes"} else {control:"spin",min:$meta.min,max:$meta.max,step:if ($meta.step ?? 0)>0 then $meta.step else 0.05 end} end
+    $control=if $meta.kind=="enum" then {control:"choice",style:"dropdown"} elif $meta.kind=="bool" then {control:"toggle"} elif $id=="icon_theme" then {control:"pick",list:"icon_themes"} else {control:"spin",min:$meta.min,max:$meta.max,step:if ($meta.step ?? 0)>0 then $meta.step else 0.05 end} end
     push($rows,{id:$id,key:$meta.path,title:replace($id,"_"," "),backend:nil,control:$control})
   end
   return if $tier=="advanced" then sort_by($rows,fn($r)=if $r.key=="appearance.roundness" then 0 elif $r.key=="appearance.contrast" then 1 else 2 end) else $rows end
