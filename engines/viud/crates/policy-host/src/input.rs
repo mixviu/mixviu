@@ -896,7 +896,7 @@ fn agent_targeted(
         }) => {
             if raise {
                 match crate::control::window(lp, &WindowOp::Raise { id, generation }) {
-                    Some(ControlReply::Body(_)) => {},
+                    Some(ControlReply::Body(_)) => {}
                     Some(reply) => return reply,
                     None => return ControlReply::Busy,
                 }
@@ -922,7 +922,9 @@ fn move_agent_pointer(
 ) -> Result<(), ControlReply> {
     let (hit, position) = resolve_agent_motion(lp, target)?;
     match target {
-        PointerMoveTarget::Relative { dx, dy } => agent_motion_delta(lp, hit, position, time, Some((*dx, *dy))),
+        PointerMoveTarget::Relative { dx, dy } => {
+            agent_motion_delta(lp, hit, position, time, Some((*dx, *dy)))
+        }
         _ => agent_motion(lp, hit, position, time),
     }
     injected(lp, SeatKind::Agent);
@@ -1146,7 +1148,14 @@ fn agent_motion_delta(
     lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     lp.state
         .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
-    seat::inject::pointer_at_on(lp, SeatKind::Agent, Point::from(position), focus, relative.map(Point::from), time);
+    seat::inject::pointer_at_on(
+        lp,
+        SeatKind::Agent,
+        Point::from(position),
+        focus,
+        relative.map(Point::from),
+        time,
+    );
 }
 
 /// Convert wlcs screen coordinates with the compositor's native camera transform.

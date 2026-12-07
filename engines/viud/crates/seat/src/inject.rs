@@ -237,13 +237,17 @@ pub fn pointer_at_on(
     let previous = pointer.current_location();
     let (position, constrained) = if relative.is_some() {
         crate::pointer::input::constraint::apply_pointer_constraint_on(lp, seat, previous, position)
-    } else { (position, false) };
+    } else {
+        (position, false)
+    };
     let focus = if constrained {
         pointer.current_focus().and_then(|surface| {
             world::surface::interface::hit::grabbed_surface_origin(lp, &surface, position)
                 .map(|origin| (surface, origin))
         })
-    } else { focus };
+    } else {
+        focus
+    };
     if seat == surfaces::SeatKind::Agent {
         lp.inner.comp.injection.agent_pointer = Some((position.x, position.y));
         world::comp::corners::sample_agent(lp);

@@ -244,7 +244,10 @@ fn targeted_agent_input_is_fenced_with_or_without_raising() {
     };
     assert_eq!(
         plan(&key(PressAction::Both), true, &open).unwrap(),
-        AgentTargetedPlan::Deliver { focus_keyboard: true, move_pointer: false }
+        AgentTargetedPlan::Deliver {
+            focus_keyboard: true,
+            move_pointer: false
+        }
     );
     let locked = AgentTargetedFacts {
         session_lock: true,
