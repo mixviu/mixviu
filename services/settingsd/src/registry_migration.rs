@@ -325,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn same_batch_gate_keeps_desk4_layout_and_surface() {
+    fn same_batch_gate_keeps_existing_layout_and_surface() {
         use settings::view::{Look, View};
         let before = registry::Values::from([("appearance.scheme".into(), json!("adwaita"))]);
         let mut after = before.clone();
