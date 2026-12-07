@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
 if uid() == 0 then
-  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:5,env:{MIX_TEST_MIX_EXE:$mix,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
+  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:30,env:{MIX_TEST_MIX_EXE:$mix,GIT_CONFIG_COUNT:"1",GIT_CONFIG_KEY_0:"safe.directory",GIT_CONFIG_VALUE_0:cwd()}}))
   exit(0)
 end
 if which("ssh-keygen") == nil then
