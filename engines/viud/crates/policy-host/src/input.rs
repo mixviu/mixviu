@@ -972,7 +972,12 @@ fn move_agent_pointer(
         }
         _ => agent_motion(lp, hit, position, time),
     }
-    lp.inner.comp.injection.agent_placement = if lp.inner.comp.injection.agent_pointer == Some(position) { placement } else { None };
+    lp.inner.comp.injection.agent_placement =
+        if lp.inner.comp.injection.agent_pointer == Some(position) {
+            placement
+        } else {
+            None
+        };
     injected(lp, SeatKind::Agent);
     Ok(())
 }
@@ -1037,7 +1042,9 @@ fn resolve_agent_motion(
         }
     };
     let (extent_position, placement) = seat::pointer::input::extent::agent_position(
-        lp, Point::from(position), matches!(target, PointerMoveTarget::Relative { .. }),
+        lp,
+        Point::from(position),
+        matches!(target, PointerMoveTarget::Relative { .. }),
     );
     let position = (extent_position.x, extent_position.y);
     let click_grab = pointer
@@ -1135,9 +1142,15 @@ pub fn coalesce_agent_motion(lp: &Loop, previous: &InputOp, next: &InputOp) -> O
     };
     let (before, before_position, _) = resolve_agent_motion(lp, &previous).ok()?;
     let (after, after_position, _) = resolve_agent_motion(lp, &combined).ok()?;
-    if let (PointerMoveTarget::Relative { dx, dy }, PointerMoveTarget::Relative { dx: cx, dy: cy }) = (&previous, &combined) {
+    if let (
+        PointerMoveTarget::Relative { dx, dy },
+        PointerMoveTarget::Relative { dx: cx, dy: cy },
+    ) = (&previous, &combined)
+    {
         let (x, y) = lp.inner.comp.injection.agent_pointer?;
-        if before_position != (x + dx, y + dy) || after_position != (x + cx, y + cy) { return None; }
+        if before_position != (x + dx, y + dy) || after_position != (x + cx, y + cy) {
+            return None;
+        }
     }
     if before.as_ref()?.0 != after.as_ref()?.0 {
         return None;
@@ -1245,7 +1258,9 @@ fn agent_motion_delta(
     time: u32,
     relative: Option<(f64, f64)>,
 ) {
-    if relative.is_none() { lp.inner.comp.injection.agent_placement = None; }
+    if relative.is_none() {
+        lp.inner.comp.injection.agent_placement = None;
+    }
     lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     lp.state
         .schedule_redraw(dispatcher::state::RedrawReason::AgentInput);
