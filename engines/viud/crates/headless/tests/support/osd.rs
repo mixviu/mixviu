@@ -10,7 +10,9 @@ fn mode_colours(mode: &str) -> ([u8; 3], [u8; 3]) {
         ("appearance.scheme".into(), json!("breeze")),
     ]);
     // Stored values are canonical: dark is represented by an absent key.
-    if mode == "dark" { values.remove("appearance.mode"); }
+    if mode == "dark" {
+        values.remove("appearance.mode");
+    }
     let resolved =
         settings::resolve::values::resolve(&values, settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
     let luminance = |c: [f64; 4]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
