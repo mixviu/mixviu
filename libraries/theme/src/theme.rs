@@ -226,8 +226,8 @@ impl Theme {
     pub fn for_context(context: DesignContext) -> Self {
         let document = embedded_document();
         let context = design::desktop_tint::context(&document, context);
-        let mut theme =
-            Self::compile_inner(&document, context, true).expect("the embedded default design compiles");
+        let mut theme = Self::compile_inner(&document, context, true)
+            .expect("the embedded default design compiles");
         theme.source_digest = design::source_digest(design::EMBEDDED_DEFAULT_SOURCE);
         theme
     }
@@ -383,7 +383,11 @@ impl Theme {
         Self::compile_inner(document, context, false)
     }
 
-    fn compile_inner(document: &DesignSourceDocument, context: DesignContext, desktop_tint: bool) -> Result<Self, Error> {
+    fn compile_inner(
+        document: &DesignSourceDocument,
+        context: DesignContext,
+        desktop_tint: bool,
+    ) -> Result<Self, Error> {
         let compiled = if desktop_tint {
             design::compile_desktop_context(document, context.clone())
         } else {
@@ -474,11 +478,17 @@ impl Theme {
                     })?;
                     Self::from_source_in(&path.display().to_string(), &source, context)?
                 } else {
-                    let context=if self.desktop_tint {design::desktop_tint::context(&self.document,context)} else {context};
-                    Self::compile_inner(&self.document, context, self.desktop_tint).map_err(|error| Error::Validation {
-                        digest: self.source_digest.clone(),
-                        error: Box::new(error),
-                    })?
+                    let context = if self.desktop_tint {
+                        design::desktop_tint::context(&self.document, context)
+                    } else {
+                        context
+                    };
+                    Self::compile_inner(&self.document, context, self.desktop_tint).map_err(
+                        |error| Error::Validation {
+                            digest: self.source_digest.clone(),
+                            error: Box::new(error),
+                        },
+                    )?
                 };
                 if self.source_path.is_none() {
                     theme.source_digest = self.source_digest.clone();
