@@ -21,6 +21,7 @@ warnings = "allow"
 mod_module_files = "deny"
 
 [dependencies]
+fonts = { workspace = true, features = ["cosmic-text"] }
 tracing.workspace = true
 settings.workspace = true
 theme.workspace = true

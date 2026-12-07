@@ -220,7 +220,7 @@ fn start_app($request, $activation_token = nil)
   $placement_status = nil
   if has_key($request, "place") then
     $place = $request.place
-    if type($place) != "map" or len(filter(keys($place), fn($k) = not contains(["workspace", "placement", "slot", "output"], $k))) > 0 then return $bad end
+    if not $a.place_valid($place) then return $bad end
     $app_id = $entry.startup_wm_class == "" ? re_replace($id, "\\.desktop$", "") : $entry.startup_wm_class
     -- Arm before spawn: even a fast client cannot beat the Bus registration.
     -- Firefox/Thunderbird fork, so matching their app_id is essential.
