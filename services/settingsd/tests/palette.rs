@@ -109,13 +109,28 @@ fn the_live_accent_follows_the_family_and_keeps_the_sealed_interpretation() {
                 accent
             );
             let answer = palette(&mut state, json!({"binding": binding()})).unwrap();
-            let document=design::parse_design_source(design::SourceIdentity::new("export-family-input"),design::EMBEDDED_DEFAULT_SOURCE).unwrap();
-            let context=design::DesignContext {scheme:design::Scheme::from_name(scheme).unwrap(),mode:design::Mode::from_name(mode).unwrap(),..Default::default()};
-            let design::DesignCompileResult::Success(authored)=design::compile_design_context(&document,context) else {panic!("authored family")};
-            let painted:design::SrgbColour=serde_json::from_value(answer["palette"][desktop.mode.as_str()]["accent"].clone()).unwrap();
+            let document = design::parse_design_source(
+                design::SourceIdentity::new("export-family-input"),
+                design::EMBEDDED_DEFAULT_SOURCE,
+            )
+            .unwrap();
+            let context = design::DesignContext {
+                scheme: design::Scheme::from_name(scheme).unwrap(),
+                mode: design::Mode::from_name(mode).unwrap(),
+                ..Default::default()
+            };
+            let design::DesignCompileResult::Success(authored) =
+                design::compile_design_context(&document, context)
+            else {
+                panic!("authored family")
+            };
+            let painted: design::SrgbColour =
+                serde_json::from_value(answer["palette"][desktop.mode.as_str()]["accent"].clone())
+                    .unwrap();
             assert_eq!(
                 painted.to_srgba8(),
-                authored.candidate.dictionary().colours.primitives["palette.accent.default"].to_srgba8(),
+                authored.candidate.dictionary().colours.primitives["palette.accent.default"]
+                    .to_srgba8(),
                 "{values:?}"
             );
             for each in ["dark", "light"] {
