@@ -25,7 +25,7 @@ n_edit_col: {"children":["e_title","e_link","e_wg","e_wifi","e_btns","e_note"],"
 e_title: {"bold":true,"color":"panel.foreground","size":14,"text":"= $model.edit.title","widget":"text"}
 n_newwg: {"flow":"horizontal","gap":6,"hidden":"= not $model.has_new_tunnels","on_click":"net_wg_new","row":"n_newwg_btn","row_height":30,"rows":"= $model.new_tunnels","widget":"list"}
 n_newwg_btn: {"align":"center","background":"panel.raised","children":["n_newwg_t"],"height":30,"hover":"panel.hover","padding":10,"radius":6,"widget":"row"}
-n_newwg_t: {"color":"panel.selected","size":12,"text":"= $item.label","widget":"text"}
+n_newwg_t: {"color":"panel.accent","size":12,"text":"= $item.label","widget":"text"}
 e_link: {"children":["e_mode","e_addr_l","e_addr","e_gw_l","e_gw","e_dns_l","e_dns"],"gap":6,"hidden":"= not $model.edit.is_link","widget":"column"}
 e_wg: {"children":["w_addr_l","w_addr","w_port_l","w_port","w_peer_t","w_key_l","w_key","w_ep_l","w_ep","w_allowed_l","w_allowed","w_ka_l","w_ka","w_hs","w_pub_l","w_pub"],"gap":6,"hidden":"= not $model.edit.is_wg","widget":"column"}
 w_addr_l: {"color":"panel.muted","size":11,"text":"= $model.edit.wg_addresses_label","widget":"text"}
@@ -81,5 +81,5 @@ n_name: {"bold":true,"color":"panel.foreground","elide":true,"size":14,"text":"=
 n_sub: {"color":"panel.muted","elide":true,"size":12,"text":"= $item.sub","widget":"text"}
 n_addr: {"color":"panel.foreground","elide":false,"min_height":"= $item.address_height ?? 16","shrink":0,"size":12,"text":"= $item.addresses","widget":"text"}
 n_detail: {"color":"panel.muted","elide":true,"hidden":"= not $item.has_detail","size":11,"text":"= $item.detail","widget":"text"}
-n_cta: {"color":"panel.selected","hidden":"= not $item.editable","size":12,"text":"= $item.cta","widget":"text"}
+n_cta: {"color":"panel.accent","hidden":"= not $item.editable","size":12,"text":"= $item.cta","widget":"text"}
 ```
