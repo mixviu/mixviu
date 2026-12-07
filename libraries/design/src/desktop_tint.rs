@@ -46,6 +46,10 @@ pub fn seeds(dictionary: &ResolvedDictionary, mode: Mode) -> Seeds {
         "palette.background.2"
     }];
     let (l, c, h) = linear_srgb_to_oklch(neutral);
+    // Interpolate the dark neutral ramp at the legacy #203040 swatch's
+    // lightness band. Its elevated anchor alone is too light for the
+    // high-contrast transient-ink floors.
+    let l = if mode == Mode::Dark { 0.30 } else { l };
     let (_, accent_chroma, _) = linear_srgb_to_oklch(p["palette.accent.default"]);
     let chroma = if accent_chroma < 0.00001 {
         0.0
