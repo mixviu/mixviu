@@ -240,16 +240,17 @@ pub(crate) fn complete(
         "palette.foreground.default".into(),
         crate::seeds::oklch(text),
     );
+    let derived_role = |name: &str| crate::seeds::ROLE_MAP.iter().find(|(role, _)| *role == name).expect("retained derivation role").1.pick(&t);
     for (name, colour, minimum) in [
         ("text", text, 7.0),
         (
             "text_dim",
-            t.background.component.on,
+            derived_role("text_dim"),
             if high { 7.0 } else { 4.5 },
         ),
         (
             "text_faint",
-            t.background.component.on,
+            crate::derive::primitives::over(derived_role("text_faint"), t.background.base),
             if high { 4.5 } else { 3.0 },
         ),
         ("icon", t.icon_button.on, if high { 7.0 } else { 4.5 }),
