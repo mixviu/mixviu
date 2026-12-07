@@ -7,8 +7,9 @@
 //! synthetic [`InputBackend`] (like `touch::backend::TouchEmu`)
 //! whose events go through the very handlers a real device's do. It enters
 //! below `process_input_event`'s modality tracking and below the human-input
-//! point (`scenegraph` lifecycle), so injected input never counts as a person
-//! at the keyboard. Agent keys and buttons enter the seat-parametric handlers
+//! point (`scenegraph` lifecycle). The Bus adapter accounts for human activity
+//! on human-seat calls; agent calls never advance that clock. Agent keys and
+//! buttons enter the seat-parametric handlers
 //! here, retaining their own Smithay focus and key/button ownership.
 
 use smithay::backend::input::{

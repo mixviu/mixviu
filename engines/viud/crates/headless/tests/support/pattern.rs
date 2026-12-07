@@ -238,6 +238,10 @@ impl Pattern {
     }
 
     pub fn confine(&mut self) -> ZwpConfinedPointerV1 {
+        self.confine_region(1280, 680)
+    }
+
+    pub fn confine_region(&mut self, width: i32, height: i32) -> ZwpConfinedPointerV1 {
         let name = self
             .state
             .globals
@@ -248,7 +252,7 @@ impl Pattern {
         let qh = self.queue.handle();
         let manager: ZwpPointerConstraintsV1 = self.registry.bind(name, 1, &qh, ());
         let region = self.compositor.create_region(&qh, ());
-        region.add(0, 0, 1280, 680);
+        region.add(0, 0, width, height);
         let (_, pointer) = self.state.last_enter.clone().expect("pointer entered app");
         let confined = manager.confine_pointer(
             &self.surface,
