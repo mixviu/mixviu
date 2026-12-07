@@ -30,11 +30,11 @@ pub struct CursorThemeCache {
     cache: Mutex<HashMap<String, Option<Arc<Cursor>>>>,
     builtin: Mutex<HashMap<u32, Arc<Cursor>>>,
     agent: Mutex<HashMap<u32, Arc<Cursor>>>,
-    tags: Mutex<HashMap<u32, MemoryRenderBuffer>>,
+    tags: Mutex<HashMap<u32, (MemoryRenderBuffer, Size<i32, Physical>)>>,
 }
 
 impl CursorThemeCache {
-    pub fn agent_tag(&self, scale: f64) -> MemoryRenderBuffer {
+    pub fn agent_tag(&self, scale: f64) -> (MemoryRenderBuffer, Size<i32, Physical>) {
         let key = (scale.clamp(0.1, 16.0) * 1000.0).round() as u32;
         let scale = key as f32 / 1000.0;
         self.tags
@@ -76,14 +76,15 @@ impl CursorThemeCache {
                 let (format, _) = render_gles::format::answer::constant(
                     render_gles::format::answer::Consumer::CursorImage,
                 );
-                MemoryRenderBuffer::from_slice(
+                let buffer = MemoryRenderBuffer::from_slice(
                     &bytes,
                     format,
                     (width as i32, height as i32),
                     1,
                     Transform::Normal,
                     None,
-                )
+                );
+                (buffer, Size::from((width as i32, height as i32)))
             })
             .clone()
     }

@@ -253,8 +253,15 @@ where
     ));
     let theme = std::sync::Arc::clone(&state.inner.pointer_mut().element.theme);
     let cursor = theme.agent_arrow(scale);
-    let tag = theme.agent_tag(scale);
-    let tag_at = at + Point::from((f64::from(theme.base_size()) * scale, 12.0 * scale));
+    let (tag, tag_size) = theme.agent_tag(scale);
+    let mut tag_at = at + Point::from((f64::from(theme.base_size()) * scale, 12.0 * scale));
+    if let Some(mode) = output.current_mode() {
+        if tag_at.x + f64::from(tag_size.w) > f64::from(mode.size.w) {
+            tag_at.x = at.x - f64::from(tag_size.w) - 4.0 * scale;
+        }
+        tag_at.x = tag_at.x.clamp(0.0, f64::from((mode.size.w - tag_size.w).max(0)));
+        tag_at.y = tag_at.y.clamp(0.0, f64::from((mode.size.h - tag_size.h).max(0)));
+    }
     for (buffer, location) in [(&cursor.frames[0].buffer, at), (&tag, tag_at)] {
         if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
             renderer,
