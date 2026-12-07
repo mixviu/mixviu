@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! LSUB shares LIST reference and wildcard rules and includes persistent
 //! subscriptions whose mailbox no longer exists. Subscription names survive

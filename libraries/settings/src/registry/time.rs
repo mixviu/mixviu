@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.12 `time.*`, `region.*`. Zone, NTP and region are choices, applied by
 //! each machine's hostd; the migration takes them from the host.
 use super::{DefaultValue as D, Domain::*, Grammar, KeyDef as K, Kind, Kind::*};

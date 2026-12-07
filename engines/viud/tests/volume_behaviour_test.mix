@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- The volume popup's behaviour (share/scenes/volume/behaviour.mix), run as
 -- its own --serve citizen on a private broker. Real: the behaviour,
 -- models.mix, runtime.mix, audio.mix and Mix's audio_watch. Stand-ins: the

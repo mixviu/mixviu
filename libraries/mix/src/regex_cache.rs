@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Bounded LRU cache of compiled regexes, shared by every builtin that
 //! compiles a user pattern through `builtins::compile_regex` (re_match,
 //! re_find, re_replace, re_replace_must, re_split, grep_lines).

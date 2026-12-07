@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- impostor: a test citizen started under a session's mixos-mcp name
 -- (mcp-s-<session>-...), standing in for that session's own agent. It
 -- forwards impostor.call {command, body} to agentd and replies with the rc,

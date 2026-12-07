@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Line-by-line highlighting over a [`LineSource`], adapted from msedit
 //! `crates/edit/src/lsh/highlighter.rs` at microsoft/edit@826b4c0:
 //! <https://github.com/microsoft/edit/blob/826b4c097b6f14ba0a846dc56f2f0223a3aaf73a/crates/edit/src/lsh/highlighter.rs>.

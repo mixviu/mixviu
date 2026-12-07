@@ -59,7 +59,7 @@ real agent CLI, service installation or desktop is used by these tests.
 
 ## Retained `mixos` tokens
 
-- `mc@mixos.dev`, documentation URLs: original copyright/contact and the
+- `mc@mixviu.ai`, documentation URLs: original copyright/contact and the
   currently retained documentation domain.
 - `package.metadata.mixos`: component manifest comments describe the existing
   metadata schema; no new key or schema was introduced.

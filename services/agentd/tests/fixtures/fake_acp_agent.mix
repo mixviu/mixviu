@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- fake_acp_agent: a minimal ACP v1 agent on stdio for agentd's tests. No
 -- model: it answers initialize and session/new, and a prompt by streaming
 -- text back. Prompt text drives it:

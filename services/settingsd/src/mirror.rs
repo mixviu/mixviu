@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The mirror's sealed cache (F1, design §5.4): what a desk's settingsd
 //! serves when it mirrors the machine's authority. It is not a profile: no
 //! writer lock, no receipts, never migrated, and never a source of writes.

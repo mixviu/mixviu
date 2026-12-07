@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Drives one ScreenCast session against the running session portal, the way
 //! a client does: CreateSession, SelectSources, Start, OpenPipeWireRemote.
 //! Prints the stream it was given, holds the session for the given number of

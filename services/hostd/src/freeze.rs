@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The kill switch. A frozen hostd serves reads and refuses every write
 //! until a local caller thaws it. The state is a file in hostd's state
 //! directory, written durably, so it survives restarts, crashes and reboots.

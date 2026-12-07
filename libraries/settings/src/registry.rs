@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The settings key registry (key space v2): one declaration per key.
 //!
 //! Every key is a [`KeyDef`] in one static table per prefix: its kind and

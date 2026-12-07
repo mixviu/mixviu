@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `org.freedesktop.portal.Session` and the registry of live ScreenCast
 //! sessions. A session's capture stops when its entry leaves the registry:
 //! the stream handle is dropped with it.

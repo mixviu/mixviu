@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.3 `window.*` (Desktop › Window management: chrome and behaviour). The
 //! last eight are the framing keys moved from `appearance.*`.
 use super::{Alpha, DefaultValue as D, Domain, Domain::*, KeyDef as K, Kind, Kind::*};

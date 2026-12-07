@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Minimum-jerk position profile (Flash and Hogan, 1985). Zero velocity and
 //! zero acceleration at both ends, peak speed 1.875 times the average at
 //! the midpoint. Used for human-like pointer travel.

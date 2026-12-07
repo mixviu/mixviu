@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `maild.tls.reload` Bus command — Phase 5a-commit-2 hot-swap entry
 //! point. Walks the substrate's `maild.domains` rows, merges every

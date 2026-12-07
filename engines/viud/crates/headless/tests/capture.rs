@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Real render-node compositor, Wayland clients and an owned private Bus.
 //! Build viud (backend-headless,test-support), noded and testkit binaries first.
 #[path = "support/csd_corners.rs"]

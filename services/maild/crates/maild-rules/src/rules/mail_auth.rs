@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! `mail_auth` — fires when `maild-auth`'s `VerifyResult`
 //! matches the configured outcome predicates. Each `Option<…>` field

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! `settings.palette` (key space v2 §5.2): the desktop look's palette per
 //! mode, from `design::palette`, tagged with the record's identity.
 use serde_json::{Value, json};

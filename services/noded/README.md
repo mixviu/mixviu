@@ -145,7 +145,7 @@ diagnostic data, not authenticated inventory authority; epoch skew stays at debu
 
 The native ABP broker: service discovery, routing, subscriptions and authenticated local session grants.
 
-Documentation: <https://mixos.dev/noded/> — source the component manual (not included in this source tree).
+Documentation: <https://mixviu.ai/noded/> — source the component manual (not included in this source tree).
 
 ## Inter-node frame policy rollout
 

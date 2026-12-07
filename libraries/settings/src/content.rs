@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The style of one prose surface: an email body, a composer, an editor. Each
 //! surface keeps its own [`Content`] in the profile, so the reader can be dark
 //! while the composer is light, and the editor can use another size. The

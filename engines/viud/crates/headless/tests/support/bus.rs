@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Private Bus helper using the checkout's binaries or explicit test overrides.
 #[path = "owned_bus.rs"]
 mod owned_bus;

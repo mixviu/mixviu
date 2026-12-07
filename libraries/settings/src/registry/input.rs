@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! §2.9 `input.*`: the keyboard is applied by inputd (xkb), pointers and
 //! tablets by viud.
 use super::{DefaultValue as D, Domain::*, KeyDef as K, Kind, Kind::*};

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The `input.*` Bus command surface, dispatched over the shared [`Resolver`].
 //!
 //! This module needs no keyboard at all: an agent can query and rebind the

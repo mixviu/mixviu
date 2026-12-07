@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Serde `Serializer` building a Mix `Value` tree, plus
 //! [`to_conf_mix_string`] for write-back.
 //!

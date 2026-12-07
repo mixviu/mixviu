@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::state::Dispatch;
 use protocols::space::state::SpaceState;
 use smithay::backend::allocator::dmabuf::Dmabuf;

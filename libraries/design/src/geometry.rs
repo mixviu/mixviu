@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Geometry after the compile: the roundness and density axes laid over a
 //! resolved style (the theming ADR's R5 step 2a). One function, [`apply`],
 //! shared by the toolkit and viud's decor, so both draw the same lengths.

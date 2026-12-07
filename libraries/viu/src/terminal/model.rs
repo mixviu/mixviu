@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Terminal model and PTY launch, including the issuing endpoint for native handoffs.
 use crate::terminal::clusters::ClusterInterner;
 pub use crate::terminal::clusters::{CellWidth, Clusters};

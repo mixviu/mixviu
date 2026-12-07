@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! [`Harness`]: one viud engine and its clients, pumped in one thread.
 
 use std::os::unix::net::UnixStream;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! systemd readiness notification (`sd_notify(3)`), without libsystemd.
 //!
 //! The compositor tells its service manager it is

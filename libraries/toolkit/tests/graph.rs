@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Painted graph fixtures also exercise the delayed hover formatter.
 use egui::{Rect, Ui, vec2};
 use egui_kittest::Harness;

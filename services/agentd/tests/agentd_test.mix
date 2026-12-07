@@ -1,6 +1,6 @@
 $test_bins = require("../../../tests/lib/binaries.mix")
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- agentd_test: the agent.* commands over a real Bus, against a fake ACP
 -- agent (fixtures/fake_acp_agent.mix) on the stage 0 stdin pipe.
 -- - A private noded broker, the real notifyd, a topic listener and agentd.

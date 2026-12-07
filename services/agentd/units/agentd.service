@@ -7,7 +7,7 @@
 # ~/.local/state/mixos/agentd/sessions.db.
 [Unit]
 Description=MixViu agent sessions (agentd)
-Documentation=https://mixos.dev/agentd/
+Documentation=https://mixviu.ai/agentd/
 # The broker is the system noded.service, which a user unit cannot order
 # after or want; `mix --serve` is supervised and keeps retrying until the
 # broker answers. The After= covers a user-manager noded where there is one.

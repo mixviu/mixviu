@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Installed values update idle widgets and cached icon resources.
 
 use egui::{Color32, Id, Rect, Ui, vec2};

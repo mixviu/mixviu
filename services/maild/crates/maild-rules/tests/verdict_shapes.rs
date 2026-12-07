@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Tests verdict-shape priority: allowlist > blocklist > mail-auth
 //! hard-fail > structural anomaly > score breach > continue. Plus

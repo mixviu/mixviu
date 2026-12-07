@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Vhost management and ACME intent commands for every Bus caller.
 //! Validated property writes and provisioner notifications share the same
 //! per-FQDN locks as the ACME provisioner.

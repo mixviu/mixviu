@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! On/off controls (chrome specification §3.16): the checkbox, the Studio
 //! switch, and [`Toggle`], the style's on/off control: the checkbox in Pro
 //! (every Pro on/off toggle is one) and the switch otherwise.

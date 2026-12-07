@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Keymap persistence, so a rebind is remembered across restarts.
 //!
 //! The file is keymap.v1 JSON, `{"version":1,"physical":[...]}`, byte for

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! decor: server-side window chrome (SSD) for viud.
 //!
 //! viud draws its chrome as scene elements. The decoration engine is

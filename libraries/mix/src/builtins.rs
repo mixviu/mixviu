@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 use crate::builtin_table;
 use crate::contract;
 use crate::error::{MixError, MixResult};
@@ -38481,7 +38481,7 @@ mod bytes_tests {
 
     /// clean_urls (GitHub Pages parity): /foo serves /foo.html when the
     /// pre-rendered page exists — the fix for a stub/page-per-route site
-    /// like mixos.dev, distinct from and tried before the SPA shell.
+    /// like mixviu.ai, distinct from and tried before the SPA shell.
     #[test]
     fn http_serve_clean_urls_resolves_dot_html() {
         let dir = std::env::temp_dir().join(format!("mix-http-clean-{}", std::process::id()));

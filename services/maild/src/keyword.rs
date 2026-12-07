@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 
 //! Canonical user-keyword (IMAP "Tags" / JMAP custom `keywords`) parsing,
 //! validation, and normalisation — the single source of truth shared by the

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The shell's look, prepared on the Bus worker from an accepted settings
 //! snapshot and activated as one value after the session fence: the MixViu
 //! theme the desktop profile describes (`toolkit::theme::Theme`, the one the

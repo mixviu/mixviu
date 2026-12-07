@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Response-rcode counters (citizen build only) — backs the plan §7
 //! `dnsd.stats` action and its **`REFUSED` canary**.
 //!

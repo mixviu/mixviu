@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Copyright 2026 Mark Constable <mc@mixos.dev>
+-- Copyright 2026 Mark Constable <mc@mixviu.ai>
 -- Run via the ignored Rust test, only in an exclusive build-worker checkout.
 if env("MIX_PROCESS_LIFETIME_NEGATIVE", "") != "1" then
   raise("NEGATIVE_OPT_IN", "set MIX_PROCESS_LIFETIME_NEGATIVE=1 on a build worker")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The table's Bus commands: one set any app mounts under its own prefix
 //! (`<app>.table.*`), so every table is readable and drivable by agents
 //! with no app code beyond the mount.

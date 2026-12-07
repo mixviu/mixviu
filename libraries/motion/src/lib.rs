@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! Motion maths for viud (plan `_plan/2026-10-13-motion.md`, phase 1).
 //!
 //! Everything here is a pure function of time or distance. Nothing reads a

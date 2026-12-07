@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Copyright 2026 Mark Constable <mc@mixos.dev>
+// Copyright 2026 Mark Constable <mc@mixviu.ai>
 //! The editor's colours, from the MixViu theme.
 //!
 //! Surfaces and text use the shared scheme surface pair. Other roles start
