@@ -18,7 +18,8 @@ send "theming-gallery" "theming-gallery.state" body={}
 The action returns `started`, and state reports `busy`, `status` and the
 completion receipt, including each tile's painted frame, scene revision and
 resolved theme. Busy/progress text stays on the Bus, outside the specimen.
-The app displays the finished sheet. The PNG is six columns by six rows: Ocean, Crimson, Stone, Forest, Sunset, Mono;
+The app displays the finished sheet. The PNG is six columns by six rows:
+Ocean, Crimson, Stone, Forest, Sunset, Mono;
 each row is light then dark, each at strengths 0, 0.035 and 0.07.
 Every tile shows normal and high contrast, eleven-step neutral and accent
 strips (50 through 950), the selection relation and step-6 fallback marker,
@@ -48,6 +49,10 @@ without scaling and with the existing exclusive PNG writer and pixel budget.
 The optional fourth/fifth palette arguments select an offered tint strength and
 normal/high contrast for this read-only gallery; they are not user settings.
 
-Checks run on CBC: `mix apps/theming-gallery/gallery-test.mix` (under five
-seconds), Mix lint, `cargo test -p viu --all-targets`, the `lib-viu` capture
-unit tests, and clippy on the two touched crates.
+Checks on CBC cover `design`, `lib-viu`, `viu` and design's direct dependants
+with `cargo test --locked --all-targets`. Clippy runs in CI's two forms:
+`cargo clippy --locked --workspace --exclude mix --all-targets`, then
+`cargo clippy --locked -p mix --all-targets`. The Mix gallery test stays
+under five seconds; each native colour/mode fixture covers three strengths
+and also stays under five seconds standalone. Mix lint and
+`tools/ci/unrun_tests.mix --check` cover the behaviour and capture files.
