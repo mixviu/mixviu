@@ -335,11 +335,13 @@ impl LayerProgram for Program {
                     egui::Color32::from_rgba_unmultiplied(20, 24, 32, 240),
                 );
             }
-            let content = draw_rect.shrink(12.).intersect(draw_rect);
-            let mut content_ui = child.new_child(egui::UiBuilder::new().max_rect(content));
-            content_ui.set_clip_rect(content);
-            let entry = self.items.get_mut(&key).unwrap();
-            if !shape && kind != "step" { let _ = entry.view.show(&mut content_ui); }
+            if !shape && kind != "step" {
+                let content = draw_rect.shrink(12.).intersect(draw_rect);
+                let mut content_ui = child.new_child(egui::UiBuilder::new().max_rect(content));
+                content_ui.set_clip_rect(content);
+                let entry = self.items.get_mut(&key).unwrap();
+                let _ = entry.view.show(&mut content_ui);
+            }
             #[allow(deprecated)]
             ui.ctx().transform_layer_shapes(
                 layer,
