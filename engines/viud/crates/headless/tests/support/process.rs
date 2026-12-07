@@ -359,6 +359,9 @@ fn spawn_options(options: Options<'_>) -> Process {
         fs::write(theme.join("cursors/crosshair"), bytes).unwrap();
     }
     if osd {
+        if label == "osd-annotations" {
+            command.env("MIX_INSTANCE", "headless-test");
+        }
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let viu = std::env::var_os(paths::env::test::TEST_VIU_EXE)
             .map(PathBuf::from)

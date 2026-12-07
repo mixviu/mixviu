@@ -81,6 +81,7 @@ fn enabled($s,$id)
     if $id=="email.account.default" then return $s.values["email.default_account"]!=$s.ui.email_account end
     return $id!="email.account.remove" or $e.task==nil
   end
+  if $id=="windows.forget" then return $free and $s.connected and not $s.busy end
   if $id=="view.refresh" or $id=="terminal.reset" then return $free and $s.connected and not $s.busy end
   return $free
 end
