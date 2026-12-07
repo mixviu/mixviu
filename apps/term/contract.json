@@ -60,7 +60,6 @@
     "term.window.state"
   ],
   "host": {
-    "startup": "startup.mix",
     "authored_discovery": true,
     "command_descriptors": [
       {
@@ -95,13 +94,13 @@
       },
       {
         "args": [],
-        "description": "Read terminal identity and diagnostics",
+        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. Only first physical key, text, IME commit or pointer press may replace an untouched default foreground shell once; focus and Bus calls never trigger replacement",
         "name": "term.info",
         "read_only": true
       },
       {
         "args": [],
-        "description": "Read terminal identity and diagnostics",
+        "description": "Read terminal identity, diagnostics and rebind progress/results; presence expiry reports no user presence at launch. Only first physical key, text, IME commit or pointer press may replace an untouched default foreground shell once; focus and Bus calls never trigger replacement",
         "name": "term.session",
         "read_only": true
       },
@@ -113,7 +112,7 @@
       },
       {
         "args": [],
-        "description": "term.tab.new {cwd?:<absolute existing directory>, title?:<string>}: open and activate a tab; the reply adds binding=pending (no pid yet; at most 3 s), granted (native launch grant delivered, enrolment async), graphics-only (no usable grant) or unavailable (no native session); resolved panes may report failed (launch failed, child_pid=none); read term.panes for resolution and term.session for the fallback reason",
+        "description": "term.tab.new {cwd?:<absolute existing directory>, title?:<string>}: open and activate a tab; the reply adds binding=pending (no pid yet; at most 3 s), granted (native launch grant delivered, enrolment async), graphics-only (no usable grant) or unavailable (no native session); resolved panes may report failed (launch failed, child_pid=none); without user presence Bus creates fall back immediately, with or without a slot; read term.panes for resolution, rebind and binding_reason, and term.session for diagnostics",
         "name": "term.tab.new",
         "read_only": false
       },
@@ -550,19 +549,20 @@
     "frame": "gold",
     "macros": true,
     "native_drive": true,
-    "native_selection": true,
     "native_macros": true,
+    "native_selection": true,
+    "preserve_request_body": true,
     "registration_pid_fallback": true,
     "service": "term",
     "size": [
       900,
       560
     ],
+    "startup": "startup.mix",
     "text_replies": true,
-    "preserve_request_body": true,
     "title": "Term",
-    "unknown_reply": "unknown command; use HELP",
     "unknown_handler": "term.unknown.request",
+    "unknown_reply": "unknown command; use HELP",
     "window_app_id": "mixviu.term"
   }
 }

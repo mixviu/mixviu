@@ -47,6 +47,93 @@
     }
 
     #[test]
+    fn retired_close_cannot_close_a_rebound_pane_with_the_same_id() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let retired = actor.children[&1].pane.clone();
+            handle.revoke_pane(1);
+            actor.close_child(1).await;
+            handle.reserve_from(1, now, LaunchSource::User);
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let replacement = actor.children[&1].pane.clone();
+            assert!(!Arc::ptr_eq(&retired, &replacement));
+            actor.close_retired(&retired).await;
+            assert!(Arc::ptr_eq(&actor.children[&1].pane, &replacement));
+            assert!(replacement.live.load(Ordering::Acquire));
+            assert!(handle.poll_launch(1, now).unwrap().is_ok());
+            let (_pane, _fd) = handle.prepare(1).unwrap();
+            assert!(handle.launched(1));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn refused_launch_keeps_broker_code_and_reason_in_diagnostic_and_fallback() {
+        let broker = Broker::with_grant_limit(1);
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            let handle = test_handle(&actor);
+            let now = Instant::now();
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let (_pane, _fd) = handle.prepare(1).unwrap();
+            // The child has not enrolled: its Pending grant occupies quota.
+            actor.provision_at(now, clock_ms().unwrap()).await;
+            let reason = actor.shared.lock().unwrap().unavailable[&2].clone();
+            assert!(reason.contains("error_code=\"RESOURCE_LIMIT\""), "{reason}");
+            assert!(reason.contains("details.reason=\"grant_limit\""), "{reason}");
+            assert_eq!(handle.status()["diagnostic"], reason);
+            handle.reserve_from(2, now, LaunchSource::User);
+            assert_eq!(handle.poll_launch(2, now).unwrap().unwrap_err(), reason);
+            assert_eq!(handle.status()["panes"]["2"], format!("no Bus session: {reason}"));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn rebind_then_split_reissues_the_retired_lookahead_generation() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            let mut actor = test_actor(&broker);
+            actor.connect().await;
+            actor.activity.store(0, Ordering::Release);
+            let handle = test_handle(&actor);
+            let start = Instant::now();
+            handle.reserve(1, start);
+            actor.provision_at(start, clock_ms().unwrap()).await;
+            assert_eq!(actor.grant_creates, 0);
+            assert_eq!(handle.poll_launch(1, start + Duration::from_secs(3)).unwrap().unwrap_err(), "no user presence at launch");
+            handle.activity(); // first physical key, while the old shell reaps
+            let now = Instant::now();
+            let clock = clock_ms().unwrap();
+            // Retirement's queued Provision may run before the rebind reserve.
+            actor.provision_at(now, clock).await;
+            assert_eq!(actor.shared.lock().unwrap().ready.as_ref().unwrap().pane.id, 2);
+            let old_key = actor.children[&2].pane.public_key;
+            handle.reserve_from(1, now, LaunchSource::User);
+            actor.provision_at(now, clock).await;
+            let (_pane1, _fd1) = handle.prepare(1).unwrap();
+            assert!(handle.launched(1));
+            actor.provision_at(now, clock).await;
+            handle.reserve_from(2, now, LaunchSource::User);
+            let split = handle.poll_launch(2, now);
+            eprintln!("rebind then split: {split:?}; {}", handle.status());
+            assert!(matches!(split, Some(Ok(()))), "pane 2 must bind: {split:?}");
+            let (_pane2, fd2) = handle.prepare(2).unwrap();
+            let grant = descriptor(&fd2);
+            assert_ne!(grant.grant.public_key, old_key);
+            assert_eq!(grant.record.pane_generation, Some(DecimalU64(2)));
+            assert!(handle.launched(2));
+            actor.shutdown().await;
+        });
+    }
+
+    #[test]
     fn three_pane_launches_receive_bundles_within_one_mint_cycle() {
         let broker = Broker::start();
         runtime().block_on(async {
@@ -112,7 +199,7 @@
         handle.reserve(1, now);
         assert!(handle.poll_launch(1, now).is_none());
         assert!(handle.poll_launch(1, now + Duration::from_millis(2999)).is_none());
-        assert!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err().contains("deadline"));
+        assert_eq!(handle.poll_launch(1, now + Duration::from_secs(3)).unwrap().unwrap_err(), "no user presence at launch");
         assert_eq!(handle.2.load(Ordering::Acquire), 0);
         assert!(!handle.launched(1));
         drop(paused);
@@ -352,7 +439,7 @@
             expire(&mut actor, 1, now + GRANT_LIFETIME).await;
             actor.activity.store(0, Ordering::Release);
             let handle = test_handle(&actor);
-            handle.reserve(1, now);
+            handle.reserve_from(1, now, LaunchSource::Bus);
             actor.provision_at(now, clock_ms().unwrap()).await;
             assert!(handle.poll_launch(1, now).unwrap().unwrap_err().contains("presence"));
             assert_eq!(actor.grant_creates, 1);
@@ -468,11 +555,33 @@
             actor.activity.store(0, Ordering::Release);
             let handle = test_handle(&actor);
             let now = Instant::now();
-            handle.reserve(41, now);
+            handle.reserve_from(41, now, LaunchSource::Bus);
             assert_eq!(handle.2.load(Ordering::Acquire), 0);
-            assert!(handle.poll_launch(41, now).is_none());
+            assert_eq!(handle.poll_launch(41, now).unwrap().unwrap_err(), "no user presence at launch");
             assert_eq!(actor.grant_creates, 0);
             actor.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn bus_without_presence_falls_back_immediately_with_or_without_slot() {
+        let broker = Broker::start();
+        runtime().block_on(async {
+            for slot in [false, true] {
+                let mut actor = test_actor(&broker);
+                actor.connect().await;
+                let now = Instant::now();
+                if slot { actor.provision_at(now, clock_ms().unwrap()).await; }
+                let before = actor.grant_creates;
+                actor.activity.store(0, Ordering::Release);
+                let handle = test_handle(&actor);
+                handle.reserve_from(1, now, LaunchSource::Bus);
+                assert_eq!(handle.poll_launch(1, now).unwrap().unwrap_err(), "no user presence at launch");
+                assert_eq!(actor.grant_creates, before);
+                assert_eq!(handle.2.load(Ordering::Acquire), 0);
+                assert!(!handle.launched(1));
+                actor.shutdown().await;
+            }
         });
     }
 
