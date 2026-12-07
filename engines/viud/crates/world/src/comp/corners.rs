@@ -56,6 +56,7 @@ pub fn panel_input_enabled() -> bool {
 /// The corner state of the viud host.
 #[derive(Debug)]
 pub struct Corners {
+    agent: Option<Box<Corners>>,
     config: CornerConfig,
     detector: CornerDetector,
     presses: CornerPresses,
@@ -79,6 +80,7 @@ impl Default for Corners {
     fn default() -> Self {
         let config = CornerConfig::default();
         Self {
+            agent: None,
             config,
             detector: CornerDetector::new(config, (0.0, 0.0)),
             presses: CornerPresses::default(),
@@ -94,6 +96,40 @@ impl Default for Corners {
 }
 
 impl Corners {
+    /// The same configuration, with independent detector and press ownership.
+    pub fn for_seat_mut(&mut self, seat: surfaces::SeatKind) -> &mut Self {
+        if seat == surfaces::SeatKind::Human {
+            return self;
+        }
+        let config = self.config;
+        self.agent.get_or_insert_with(|| {
+            let mut corners = Self::default();
+            corners.set_config(config);
+            Box::new(corners)
+        })
+    }
+
+    pub fn seats_deadline(&self) -> Option<Instant> {
+        self.next_deadline().into_iter()
+            .chain(self.agent.as_ref().and_then(|agent| agent.next_deadline()))
+            .min()
+    }
+
+    pub fn tick_seats(&mut self) {
+        self.tick();
+        if let Some(agent) = self.agent.as_mut() {
+            agent.tick();
+        }
+    }
+
+    pub fn clear_agent(&mut self) {
+        if let Some(agent) = self.agent.as_mut() {
+            agent.reset();
+            agent.presses = CornerPresses::default();
+            agent.panel_presses.clear();
+        }
+    }
+
     pub fn config(&self) -> CornerConfig {
         self.config
     }
@@ -273,6 +309,9 @@ impl Corners {
     /// `props.set input.corners.*`: a change
     /// to a detection leaf ends any engagement.
     pub fn set_config(&mut self, config: CornerConfig) {
+        if let Some(agent) = self.agent.as_mut() {
+            agent.set_config(config);
+        }
         if config == self.config {
             return;
         }
@@ -427,25 +466,17 @@ pub fn clamp_to_last_output_pixel(
 /// Every owned release is consumed even after departure, disconnect or lock;
 /// losing the claim cancels the action, never the ownership of the release.
 pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
+    panel_button_on(lp, surfaces::SeatKind::Human, button, pressed)
+}
+
+pub fn panel_button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool) -> bool {
     if !PANEL_INPUT.load(std::sync::atomic::Ordering::Acquire) {
         return false;
     }
-    let point = lp.inner.pointer_mut().motion;
-    // The accumulator is local to cursor_output (teleport changes both).
-    // Do not pair it with size_ctx_all: current_output can prefer render_output.
-    let output = select_pointer_output(
-        lp.inner.space_state().state.outputs(),
-        lp.inner.cursor_output.as_deref(),
-    );
-    let pointer = output
-        .as_ref()
-        .and_then(|output| button_pointer(output, Point::from((point.x, point.y))));
+    let pointer = seat_pointer(lp, seat);
     let locked = super::session_lock::active(lp);
-    let modifiers = lp
-        .state
-        .seat
-        .seat
-        .get_keyboard()
+    let modifiers = super::injection::seat(lp, seat)
+        .and_then(|seat| seat.get_keyboard())
         .map(|keyboard| {
             let state = keyboard.modifier_state();
             [
@@ -459,10 +490,10 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
             .collect()
         })
         .unwrap_or_default();
-    let was_engaged = lp.inner.comp.corners.engaged().is_some();
+    let was_engaged = lp.inner.comp.corners.for_seat_mut(seat).engaged().is_some();
     let comp = &mut lp.inner.comp;
     let consumed = resample_and_claim(
-        &mut comp.corners,
+        comp.corners.for_seat_mut(seat),
         pointer,
         button,
         pressed,
@@ -470,7 +501,7 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
         modifiers,
         |output, corner| panel_claim(&comp.panels, output, corner),
     );
-    sync_constraint_state(lp, was_engaged);
+    sync_seat_constraint(lp, seat, was_engaged);
     consumed
 }
 
@@ -479,6 +510,73 @@ struct ButtonPointer {
     size: (f64, f64),
     scale: f64,
     local: Point<f64, Physical>,
+}
+
+fn seat_pointer(lp: &Loop, seat: surfaces::SeatKind) -> Option<ButtonPointer> {
+    if seat == surfaces::SeatKind::Human {
+        let point = lp.inner.pointer().motion;
+        let output = select_pointer_output(
+            lp.inner.space_state().state.outputs(), lp.inner.cursor_output.as_deref(),
+        )?;
+        return button_pointer(&output, Point::from((point.x, point.y)));
+    }
+    let (x, y) = lp.inner.comp.injection.agent_pointer?;
+    let space = &lp.inner.host_space().state;
+    for output in space.outputs() {
+        let geometry = space.output_geometry(output)?;
+        if geometry.to_f64().contains(Point::from((x, y))) {
+            let scale = output.current_scale().fractional_scale();
+            return button_pointer(output, Point::from((
+                (x - f64::from(geometry.loc.x)) * scale,
+                (y - f64::from(geometry.loc.y)) * scale,
+            )));
+        }
+    }
+    None
+}
+
+/// Agent coordinates stay in host Space; only the detector sample is output-local.
+pub fn sample_agent(lp: &mut Loop) -> bool {
+    let seat = surfaces::SeatKind::Agent;
+    let pointer = seat_pointer(lp, seat);
+    let locked = super::session_lock::active(lp);
+    let corners = lp.inner.comp.corners.for_seat_mut(seat);
+    let was_engaged = corners.engaged().is_some();
+    let hot = if let Some(pointer) = pointer.filter(|_| !corners.suppressed) {
+        corners.sample(
+            &pointer.output,
+            (pointer.size.0 / pointer.scale, pointer.size.1 / pointer.scale),
+            (pointer.local.x / pointer.scale, pointer.local.y / pointer.scale),
+            (0.0, 0.0), locked,
+        )
+    } else {
+        corners.reset();
+        false
+    };
+    sync_seat_constraint(lp, seat, was_engaged);
+    hot
+}
+
+fn sync_seat_constraint(lp: &mut Loop, seat: surfaces::SeatKind, was_engaged: bool) {
+    if seat == surfaces::SeatKind::Human {
+        sync_constraint_state(lp, was_engaged);
+        return;
+    }
+    let engaged = lp.inner.comp.corners.for_seat_mut(seat).engaged().is_some();
+    let Some(handle) = super::injection::seat(lp, seat) else { return };
+    let Some(pointer) = handle.get_pointer() else { return };
+    let Some(surface) = pointer.current_focus() else { return };
+    if engaged && !was_engaged {
+        lp.state.deactivate_constraint_for(&surface, &pointer);
+    } else if !engaged && was_engaged
+        && handle.get_keyboard().and_then(|k| k.current_focus()).as_ref() == Some(&surface)
+    {
+        with_pointer_constraint(&surface, &pointer, |constraint| {
+            if let Some(constraint) = constraint && !constraint.is_active() {
+                constraint.activate();
+            }
+        });
+    }
 }
 
 fn button_pointer(
@@ -602,15 +700,16 @@ fn resample_and_claim(
 
 /// The seat button call-out. Returns whether the corners consumed the button.
 pub fn button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
+    button_on(lp, surfaces::SeatKind::Human, button, pressed)
+}
+
+pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool) -> bool {
     if !pressed {
-        return lp.inner.comp.corners.release(button);
+        return lp.inner.comp.corners.for_seat_mut(seat).release(button);
     }
     // Read at the press; the release may hold different modifiers.
-    let modifiers = lp
-        .state
-        .seat
-        .seat
-        .get_keyboard()
+    let modifiers = super::injection::seat(lp, seat)
+        .and_then(|seat| seat.get_keyboard())
         .map(|keyboard| {
             let state = keyboard.modifier_state();
             [
@@ -625,7 +724,7 @@ pub fn button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
         })
         .unwrap_or_default();
     let locked = super::session_lock::active(lp);
-    lp.inner.comp.corners.press(button, modifiers, locked)
+    lp.inner.comp.corners.for_seat_mut(seat).press(button, modifiers, locked)
 }
 
 /// The output the cursor is on: its smithay name and scale.

@@ -60,9 +60,13 @@ struct Published {
 /// The corner topics the pointer path earned since the last call, in order,
 /// each output named by its `o_<slug>` key. Numbered by the caller as it
 /// offers them (`CornerTopic::into_record`).
-pub fn corner_topics(lp: &mut Loop) -> Vec<CornerTopic> {
-    let mut topics = lp.inner.comp.corners.take_topics();
-    for topic in &mut topics {
+pub fn corner_topics(lp: &mut Loop) -> Vec<(surfaces::SeatKind, CornerTopic)> {
+    use surfaces::SeatKind;
+    let mut topics: Vec<_> = lp.inner.comp.corners.take_topics().into_iter()
+        .map(|topic| (SeatKind::Human, topic)).collect();
+    topics.extend(lp.inner.comp.corners.for_seat_mut(SeatKind::Agent).take_topics()
+        .into_iter().map(|topic| (SeatKind::Agent, topic)));
+    for (_, topic) in &mut topics {
         let (CornerTopic::Input { output, .. }
         | CornerTopic::Entered { output, .. }
         | CornerTopic::Left { output, .. }

@@ -391,6 +391,7 @@ fn corner_clicked_v2_wire_has_press_modifiers_even_when_empty() {
         ("right", vec![]),
     ] {
         let record = ObservationRecord::CornerClickedV2 {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::BottomRight,
             dwell_ms: 217,
@@ -417,6 +418,7 @@ fn corner_clicked_v2_wire_has_press_modifiers_even_when_empty() {
 #[test]
 fn corner_clicked_wire_matches_entered_and_left() {
     let clicked = ObservationRecord::CornerClicked {
+            seat: surfaces::SeatKind::Human,
         output: "o_nested".into(),
         corner: Corner::BottomRight,
         dwell_ms: 217,
@@ -434,12 +436,14 @@ fn corner_clicked_wire_matches_entered_and_left() {
     );
     for record in [
         ObservationRecord::CornerEntered {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::BottomRight,
             dwell_ms: 217,
             event_seq: 42,
         },
         ObservationRecord::CornerLeft {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::BottomRight,
             dwell_ms: 217,
@@ -524,18 +528,21 @@ fn every_topic_uses_the_registered_service_and_an_unprefixed_command() {
             event_seq: 5,
         },
         ObservationRecord::CornerEntered {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::TopLeft,
             dwell_ms: 200,
             event_seq: 6,
         },
         ObservationRecord::CornerLeft {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::TopLeft,
             dwell_ms: 200,
             event_seq: 7,
         },
         ObservationRecord::CornerClicked {
+            seat: surfaces::SeatKind::Human,
             output: "o_nested".into(),
             corner: Corner::TopLeft,
             dwell_ms: 200,

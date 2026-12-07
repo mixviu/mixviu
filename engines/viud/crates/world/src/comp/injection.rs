@@ -33,6 +33,15 @@ use surfaces::SeatKind;
 
 use crate::state::Loop;
 
+/// Resolve input ownership explicitly. The primary seat is never substituted
+/// while an agent event is being handled.
+pub fn seat(lp: &Loop, kind: SeatKind) -> Option<smithay::input::Seat<dispatcher::state::Dispatch>> {
+    match kind {
+        SeatKind::Human => Some(lp.state.seat.seat.clone()),
+        SeatKind::Agent => lp.state.seat.agent.clone(),
+    }
+}
+
 pub const AGENT_POINTER_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Input policy selected by the backend, per compositor instance. Session

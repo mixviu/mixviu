@@ -150,6 +150,13 @@ pub fn apply_focus(
     keyboard: &KeyboardHandle<Dispatch>,
     serial: Serial,
 ) {
+    apply_focus_on(_loop, surfaces::SeatKind::Human, hit, keyboard, serial);
+}
+
+pub fn apply_focus_on(
+    _loop: &mut Loop, seat: surfaces::SeatKind, hit: &SurfaceHit,
+    keyboard: &KeyboardHandle<Dispatch>, serial: Serial,
+) {
     // Pointer-only OSD input leaves the person's keyboard focus untouched.
     if let SurfaceHit::Layer { surface, .. } = hit
         && protocols::layershell::osd::marked(surface)
@@ -295,7 +302,7 @@ pub fn apply_focus(
         SurfaceHit::UI { handle, .. } => Some(*handle),
         _ => None,
     };
-    if let Some(registry) = _loop.inner.surface_mut().registry.as_mut() {
+    if seat == surfaces::SeatKind::Human && let Some(registry) = _loop.inner.surface_mut().registry.as_mut() {
         registry.set_keyboard_focus(ui_focus);
     }
 }

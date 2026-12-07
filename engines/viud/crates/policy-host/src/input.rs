@@ -134,6 +134,8 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
 /// bumps the agent epoch and answers the agent's runs `input_cleared`.
 pub fn clear_agent(lp: &mut Loop) {
     dismiss_agent_popups(lp);
+    lp.inner.comp.corners.clear_agent();
+    lp.inner.comp.bindings.for_seat_mut(SeatKind::Agent).reset_holds();
     let Some(agent) = lp.state.seat.agent.clone() else {
         return;
     };
@@ -283,7 +285,12 @@ fn payload(
                 json!({"message":"agent pointer is off; send a pointer move or a targeted call with window and x/y first"}),
             );
         }
-        if let Err(reply) = agent_preflight(op, &facts) {
+        // Global bindings and reserved corners do not require a client focus.
+        // Client delivery retains the existing opt-in and binding checks.
+        let policy_target = matches!(op, InputOp::Key { .. }) && facts.keyboard_target.is_none()
+            || matches!(op, InputOp::PointerButton { .. })
+                && lp.inner.comp.corners.for_seat_mut(SeatKind::Agent).contact().is_some();
+        if !policy_target && let Err(reply) = agent_preflight(op, &facts) {
             return reply;
         }
         // A stationary pointer may have a new surface/input region beneath
@@ -1042,6 +1049,7 @@ fn agent_motion(
     time: u32,
 ) {
     lp.inner.comp.injection.agent_pointer = Some(position);
+    world::comp::corners::sample_agent(lp);
     lp.inner.comp.injection.agent_pointer_input_at = Some(std::time::Instant::now());
     // The agent arrow is drawn at this position (seat `pointer::draw`).
     lp.state
@@ -1321,24 +1329,7 @@ fn inject_button(lp: &mut Loop, seat: SeatKind, button: u32, pressed: bool, time
     }
     note_hold(lp, seat, Hold::Button(button), pressed);
     injected(lp, seat);
-    match seat {
-        SeatKind::Human => seat::inject::button(lp, button, pressed, time),
-        SeatKind::Agent => {
-            let Some(pointer) = agent_pointer(lp) else {
-                return;
-            };
-            pointer.button(
-                &mut lp.state,
-                &ButtonEvent {
-                    serial: SERIAL_COUNTER.next_serial(),
-                    time,
-                    button,
-                    state: button_state(pressed),
-                },
-            );
-            pointer.frame(&mut lp.state);
-        }
-    }
+    seat::inject::button_on(lp, seat, button, pressed, time);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1485,58 +1476,15 @@ fn inject_key(
     }
     note_hold(lp, seat, Hold::Key(keycode.raw()), pressed);
     injected(lp, seat);
-    match seat {
-        SeatKind::Human => {
-            // A compositor UI surface holding the keyboard (a scene dialog
-            // takes it on show and drops the seat's wayland focus) gets the key
-            // ahead of any client (seat `should_forward`): it is the
-            // keyboard target, as Quoin's dialog layer is. Read
-            // before the key, which may hide the dialog (Escape).
-            let ui_held = ui_keyboard_held(lp);
-            // A key a binding took (its press acted, or
-            // its release was swallowed) is handled with or without a focused
-            // client, and so is a bare modifier (a chord's prefix); a key the
-            // binding filter took is delivered to no window.
-            lp.inner.comp.bindings.last_edge = None;
-            seat::inject::key(lp, keycode, pressed, time);
-            if let Some(edge) = lp.inner.comp.bindings.last_edge
-                && (edge.took || edge.modifier)
-            {
-                let delivered = if edge.took {
-                    None
-                } else {
-                    delivery_target(lp, seat, true)
-                };
-                return (true, delivered);
-            }
-            if ui_held {
-                return (true, scene_keyboard_target(lp));
-            }
-        }
-        SeatKind::Agent => {
-            if let Some(keyboard) = lp
-                .state
-                .seat
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.get_keyboard())
-            {
-                let state = if pressed {
-                    KeyState::Pressed
-                } else {
-                    KeyState::Released
-                };
-                keyboard.input::<(), _>(
-                    &mut lp.state,
-                    keycode,
-                    state,
-                    SERIAL_COUNTER.next_serial(),
-                    time,
-                    |_, _, _| FilterResult::Forward,
-                );
-            }
-        }
+    let ui_held = seat == SeatKind::Human && ui_keyboard_held(lp);
+    lp.inner.comp.bindings.for_seat_mut(seat).last_edge = None;
+    seat::inject::key_on(lp, seat, keycode, pressed, time);
+    if let Some(edge) = lp.inner.comp.bindings.for_seat_mut(seat).last_edge
+        && (edge.took || edge.modifier)
+    {
+        return (true, if edge.took { None } else { delivery_target(lp, seat, true) });
     }
+    if ui_held { return (true, scene_keyboard_target(lp)); }
     let focused = seat_of(lp, seat)
         .and_then(|handle| handle.get_keyboard())
         .is_some_and(|keyboard| keyboard.current_focus().is_some());

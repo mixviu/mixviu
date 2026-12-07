@@ -361,7 +361,7 @@ impl OneShot {
 
 impl Bus {
     fn stop_agent(&mut self, lp: &mut Loop) {
-        if !std::mem::take(&mut lp.inner.comp.bindings.stop_agent) {
+        if !lp.inner.comp.bindings.take_stop_agent() {
             return;
         }
         self.context.clear_agent();
@@ -575,13 +575,13 @@ impl Bus {
         }
         // The corner topics the pointer path earned, then the dwell timer for
         // whatever is pending now.
-        for topic in policy_host::edges::corner_topics(lp) {
+        for (seat, topic) in policy_host::edges::corner_topics(lp) {
             self.producer
-                .offer_next(move |event_seq| topic.into_record(event_seq));
+                .offer_next(move |event_seq| topic.into_record_on(event_seq, seat));
         }
         self.dwell
-            .rearm(&self.handle, lp.inner.comp.corners.next_deadline(), |lp| {
-                lp.inner.comp.corners.tick()
+            .rearm(&self.handle, lp.inner.comp.corners.seats_deadline(), |lp| {
+                lp.inner.comp.corners.tick_seats()
             });
         let (context, binding_profile) = (&self.context, self.binding_profile);
         for record in self.edges.pass(lp, || identity(context, binding_profile)) {

@@ -8,8 +8,8 @@
 //! whose events go through the very handlers a real device's do. It enters
 //! below `process_input_event`'s modality tracking and below the human-input
 //! point (`scenegraph` lifecycle), so injected input never counts as a person
-//! at the keyboard. The agent seat does not come here: its events go straight
-//! to its own smithay handles (policy-host `input`).
+//! at the keyboard. Agent keys and buttons enter the seat-parametric handlers
+//! here, retaining their own Smithay focus and key/button ownership.
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device,
@@ -217,18 +217,23 @@ pub fn pointer_by(lp: &mut Loop, dx: f64, dy: f64, time: u32) {
 }
 
 pub fn button(lp: &mut Loop, button: u32, pressed: bool, time: u32) {
+    button_on(lp, surfaces::SeatKind::Human, button, pressed, time);
+}
+
+pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool, time: u32) {
     let state = if pressed {
         ButtonState::Pressed
     } else {
         ButtonState::Released
     };
-    crate::pointer::input::button::button::<Injected>(
+    crate::pointer::input::button::button_on::<Injected>(
         &Btn {
             time,
             button,
             state,
         },
         lp,
+        seat,
     );
 }
 
@@ -237,10 +242,14 @@ pub fn scroll(lp: &mut Loop, scroll: Scroll) {
 }
 
 pub fn key(lp: &mut Loop, code: Keycode, pressed: bool, time: u32) {
+    key_on(lp, surfaces::SeatKind::Human, code, pressed, time);
+}
+
+pub fn key_on(lp: &mut Loop, seat: surfaces::SeatKind, code: Keycode, pressed: bool, time: u32) {
     let state = if pressed {
         KeyState::Pressed
     } else {
         KeyState::Released
     };
-    crate::keyboard::input::keyboard::input_received::<Injected>(&Key { time, code, state }, lp);
+    crate::keyboard::input::keyboard::input_received_on::<Injected>(&Key { time, code, state }, lp, seat);
 }

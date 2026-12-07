@@ -100,6 +100,13 @@ pub fn nested_shortcut_view(
     shortcut_sym: Keysym,
     modifiers: smithay::input::keyboard::ModifiersState,
 ) -> (Keysym, smithay::input::keyboard::ModifiersState) {
+    nested_shortcut_view_on(_loop, surfaces::SeatKind::Human, shortcut_sym, modifiers)
+}
+
+fn nested_shortcut_view_on(
+    _loop: &Loop, seat: surfaces::SeatKind, shortcut_sym: Keysym,
+    modifiers: smithay::input::keyboard::ModifiersState,
+) -> (Keysym, smithay::input::keyboard::ModifiersState) {
     if !_loop.inner.storage.nested {
         return (shortcut_sym, modifiers);
     }
@@ -125,11 +132,8 @@ pub fn nested_shortcut_view(
     if !modifiers.ctrl {
         return (shortcut_sym, modifiers);
     }
-    let (left, right) = _loop
-        .state
-        .seat
-        .seat
-        .get_keyboard()
+    let (left, right) = world::comp::injection::seat(_loop, seat)
+        .and_then(|seat| seat.get_keyboard())
         .map(|keyboard| {
             keyboard.with_pressed_keysyms(|syms| {
                 let raw = |h: &smithay::input::keyboard::KeysymHandle<'_>| h.modified_sym().raw();
@@ -209,6 +213,10 @@ fn key_trace_enabled() -> bool {
 }
 
 pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop) {
+    input_received_on::<I>(event, _loop, surfaces::SeatKind::Human);
+}
+
+pub fn input_received_on<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut Loop, seat: surfaces::SeatKind) {
     let serial = SERIAL_COUNTER.next_serial();
     let time = Event::time_msec(event);
     let key_state = event.state();
@@ -221,7 +229,7 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
         );
     }
 
-    {
+    if seat == surfaces::SeatKind::Human {
         // World input bus first (phase 3); Pass falls through to legacy routing.
         // Modifiers transitional 0 until the first keyboard-consuming system lands.
         let ev = slots::input::event::base::InputEvent::Keyboard {
@@ -243,7 +251,7 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
     // if nothing intercepted (no xkb re-processing, no double-count). This restores
     // the pre-P2 intercept semantics — shortcuts no longer leak to the focused
     // client.
-    let keyboard = _loop.state.seat.seat.get_keyboard().unwrap();
+    let Some(keyboard) = world::comp::injection::seat(_loop, seat).and_then(|seat| seat.get_keyboard()) else { return }; 
     // Resolve TWO keysyms in one xkb pass. `keysym` = the active-layout MODIFIED sym —
     // what the user is TYPING (fed to UI text fields; clients re-resolve from the
     // keycode). `shortcut_sym` = a layout-AGNOSTIC sym (the Latin / base identity of the
@@ -277,7 +285,7 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
         },
     );
 
-    if world::comp::tiling::key(
+    if seat == surfaces::SeatKind::Human && world::comp::tiling::key(
         &mut _loop.inner.comp,
         &mut _loop.state,
         key_code.raw(),
@@ -291,7 +299,7 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
     // Pen click-to-bind: while the settings Pen tab is capturing a key, swallow all
     // keys; the first non-modifier press records the combo (Escape cancels). Uses the
     // layout-agnostic sym so a captured binding matches regardless of active layout.
-    if capture_pen_key(_loop, key_code, shortcut_sym, key_state, &modifiers) {
+    if seat == surfaces::SeatKind::Human && capture_pen_key(_loop, key_code, shortcut_sym, key_state, &modifiers) {
         return;
     }
 
@@ -299,13 +307,13 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
     // Ctrl still Ctrl) — both the modifier bits and the key identity. The pen
     // capture above deliberately took the RAW pair: it records the physical combo
     // the user pressed, not what the compositor binds it to.
-    let (shortcut_sym, modifiers) = nested_shortcut_view(_loop, shortcut_sym, modifiers);
+    let (shortcut_sym, modifiers) = nested_shortcut_view_on(_loop, seat, shortcut_sym, modifiers);
 
     // The comp policy's key bindings before the compositor shortcuts and the client: a
     // key they take, and its release, never reaches a client. The
     // modifiers are the shortcut view, so nested Right Ctrl is Super here too.
-    if world::comp::bindings::key(
-        _loop,
+    if world::comp::bindings::key_on(
+        _loop, seat,
         key_code.raw(),
         key_state == KeyState::Pressed,
         binding_sym,
@@ -314,14 +322,21 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
         return;
     }
 
-    let forward = should_forward::<I>(
+    let forward = if seat == surfaces::SeatKind::Agent {
+        // Layer-shell focus is seat-local; compositor UI remains in its owning
+        // seat's registry. Agent shell advertisement is a separate stage.
+        if let Some(surface) = exclusive_layer(_loop) {
+            keyboard.set_focus(&mut _loop.state, Some(surface), SERIAL_COUNTER.next_serial());
+        }
+        !is_dark(_loop)
+    } else { should_forward::<I>(
         _loop,
         key_code.raw(),
         keysym,
         shortcut_sym,
         key_state,
         &modifiers,
-    );
+    ) };
     if key_trace_enabled() {
         eprintln!(
             "key-trace seat code={} state={:?} keysym={:#x} shortcut={:#x} forward={forward}",
@@ -352,6 +367,7 @@ pub fn input_received<I: InputBackend>(event: &I::KeyboardKeyEvent, _loop: &mut 
 /// shortcuts. UI surface focused → dispatch to UI (modifier tracking + char);
 /// otherwise → forward to the focused client.
 pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32) {
+    let seat = surfaces::SeatKind::Human;
     let serial = SERIAL_COUNTER.next_serial();
     let key_state = if pressed {
         KeyState::Pressed
@@ -367,7 +383,7 @@ pub fn inject_key(_loop: &mut Loop, key_code: Keycode, pressed: bool, time: u32)
         key_state,
         |_d, modifiers, handle| (handle.modified_sym(), *modifiers),
     );
-    if world::comp::tiling::key(
+    if seat == surfaces::SeatKind::Human && world::comp::tiling::key(
         &mut _loop.inner.comp,
         &mut _loop.state,
         key_code.raw(),
