@@ -17,12 +17,17 @@ impl Colours {
         let fill = crate::appearance::scene_colour(theme, "panel.background").unwrap();
         let ink = crate::appearance::scene_colour(theme, "panel.foreground").unwrap();
         Self {
-            fill, ink,
+            fill,
+            ink,
             // Main has no attention/on-accent roles yet. Use its shared ink
             // pair, rather than importing the unmerged S2 role solver.
             attention: ink,
             on_attention: fill,
-            scrim: egui::Color32::from_black_alpha(if theme.mode() == design::Mode::Dark {144} else {80}),
+            scrim: egui::Color32::from_black_alpha(if theme.mode() == design::Mode::Dark {
+                144
+            } else {
+                80
+            }),
         }
     }
 }
@@ -181,7 +186,8 @@ impl LayerProgram for Program {
             // every surface is detached. egui coalesces repaint requests
             // until its next pass, which an empty OSD never draws.
             let mut host = create(bundle, wake);
-            crate::appearance::install_theme(&self.logic, &host.file_theme).expect("OSD file theme");
+            crate::appearance::install_theme(&self.logic, &host.file_theme)
+                .expect("OSD file theme");
             // Per-item views present the model, not Host's root view.
             host.headless = true;
             self.host = Some(host);
@@ -190,8 +196,15 @@ impl LayerProgram for Program {
 
     fn wake_deadline(&self) -> Option<Instant> {
         let host = self.host.as_ref()?;
-        [host.timers.deadline(), host.session.as_ref().and_then(crate::session::Session::deadline)]
-            .into_iter().flatten().min()
+        [
+            host.timers.deadline(),
+            host.session
+                .as_ref()
+                .and_then(crate::session::Session::deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn service(&mut self) {
@@ -212,7 +225,8 @@ impl LayerProgram for Program {
     fn setup(&mut self, ctx: &egui::Context) {
         self.surfaces.push(ctx.clone());
         crate::icons::install(ctx);
-        crate::appearance::install_theme(ctx, &crate::appearance::session_theme(&self.logic)).expect("OSD output theme");
+        crate::appearance::install_theme(ctx, &crate::appearance::session_theme(&self.logic))
+            .expect("OSD output theme");
     }
 
     fn presentation(&mut self, _ctx: &egui::Context, info: &SurfaceInfo) -> LayerPresentation {
@@ -339,7 +353,13 @@ impl LayerProgram for Program {
                 ui.new_child(egui::UiBuilder::new().max_rect(draw_rect).layer_id(layer));
             let kind = snapshot["scene"]["kind"].as_str().unwrap_or_default();
             let shape = matches!(kind, "highlight" | "arrow");
-            child.set_clip_rect(if shape { ui.clip_rect() } else if kind == "step" { draw_rect.expand(2.) } else { draw_rect });
+            child.set_clip_rect(if shape {
+                ui.clip_rect()
+            } else if kind == "step" {
+                draw_rect.expand(2.)
+            } else {
+                draw_rect
+            });
             child.set_opacity(values.get(motion::Property::Opacity) as f32);
             child.visuals_mut().override_text_color = Some(colours.ink);
             if kind == "highlight" {
@@ -362,7 +382,12 @@ impl LayerProgram for Program {
                         painter.rect_filled(r, 0., colours.scrim);
                     }
                 }
-                painter.rect_stroke(rect.expand(2.), 10., egui::Stroke::new(8., colours.fill), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    rect.expand(2.),
+                    10.,
+                    egui::Stroke::new(8., colours.fill),
+                    egui::StrokeKind::Inside,
+                );
                 painter.rect_stroke(
                     rect,
                     8.,
@@ -374,7 +399,11 @@ impl LayerProgram for Program {
                 let from = point(&scene["from"]);
                 let to = point(&scene["to"]);
                 let origin = rect.min - from.min(to);
-                child.painter().arrow(origin + from, to - from, egui::Stroke::new(8., colours.fill));
+                child.painter().arrow(
+                    origin + from,
+                    to - from,
+                    egui::Stroke::new(8., colours.fill),
+                );
                 child.painter().arrow(
                     origin + from,
                     to - from,
@@ -388,12 +417,12 @@ impl LayerProgram for Program {
                     colours.ink,
                 );
             } else if kind == "step" {
-                child.painter().circle_filled(rect.center(), 34., colours.fill);
-                child.painter().circle_filled(
-                    rect.center(),
-                    32.,
-                    colours.attention,
-                );
+                child
+                    .painter()
+                    .circle_filled(rect.center(), 34., colours.fill);
+                child
+                    .painter()
+                    .circle_filled(rect.center(), 32., colours.attention);
                 child.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -402,11 +431,7 @@ impl LayerProgram for Program {
                     colours.on_attention,
                 );
             } else if snapshot["backing"] != "none" {
-                child.painter().rect_filled(
-                    draw_rect,
-                    8.,
-                    colours.fill,
-                );
+                child.painter().rect_filled(draw_rect, 8., colours.fill);
             }
             if !shape && kind != "step" {
                 let content = draw_rect.shrink(12.).intersect(draw_rect);
@@ -481,11 +506,18 @@ mod tests {
     fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
         let luminance = |c: egui::Color32| {
             let c = c.to_srgba_unmultiplied();
-            let linear = |v: u8| { let v = f64::from(v)/255.; if v <= 0.04045 {v/12.92} else {((v+0.055)/1.055).powf(2.4)} };
-            0.2126*linear(c[0])+0.7152*linear(c[1])+0.0722*linear(c[2])
+            let linear = |v: u8| {
+                let v = f64::from(v) / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2])
         };
-        let (a,b) = (luminance(a),luminance(b));
-        (a.max(b)+0.05)/(a.min(b)+0.05)
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     #[test]
@@ -494,28 +526,69 @@ mod tests {
         for scheme in design::Scheme::ALL {
             let mut fills = Vec::new();
             for mode in [design::Mode::Dark, design::Mode::Light] {
-                let theme = toolkit::Theme::for_context(design::DesignContext {scheme,mode,..Default::default()});
+                let theme = toolkit::Theme::for_context(design::DesignContext {
+                    scheme,
+                    mode,
+                    ..Default::default()
+                });
                 let c = Colours::resolve(&theme);
-                crate::appearance::install_theme(&ctx,&theme).unwrap();
-                assert_eq!(crate::appearance::colour(&ctx,"panel.foreground"),Some(c.ink));
-                assert_eq!(crate::appearance::colour(&ctx,"panel.background"),Some(c.fill));
-                assert_eq!(Some(c.fill), crate::appearance::scene_colour(&theme,"panel.background"));
-                assert_eq!(Some(c.ink), crate::appearance::scene_colour(&theme,"panel.foreground"));
-                assert!(contrast(c.fill,c.ink) >= 4.5);
-                assert!(contrast(c.attention,c.fill) >= 3.);
-                assert!(contrast(c.attention,c.on_attention) >= 4.5);
-                let extreme = if mode == design::Mode::Dark {egui::Color32::BLACK} else {egui::Color32::WHITE};
-                assert!(contrast(c.attention,extreme) >= 3.);
+                crate::appearance::install_theme(&ctx, &theme).unwrap();
+                assert_eq!(
+                    crate::appearance::colour(&ctx, "panel.foreground"),
+                    Some(c.ink)
+                );
+                assert_eq!(
+                    crate::appearance::colour(&ctx, "panel.background"),
+                    Some(c.fill)
+                );
+                assert_eq!(
+                    Some(c.fill),
+                    crate::appearance::scene_colour(&theme, "panel.background")
+                );
+                assert_eq!(
+                    Some(c.ink),
+                    crate::appearance::scene_colour(&theme, "panel.foreground")
+                );
+                assert!(contrast(c.fill, c.ink) >= 4.5);
+                assert!(contrast(c.attention, c.fill) >= 3.);
+                assert!(contrast(c.attention, c.on_attention) >= 4.5);
+                let extreme = if mode == design::Mode::Dark {
+                    egui::Color32::BLACK
+                } else {
+                    egui::Color32::WHITE
+                };
+                assert!(contrast(c.attention, extreme) >= 3.);
                 let rgba = c.fill.to_srgba_unmultiplied();
                 let alpha = c.scrim.a();
-                let dim = |v:u8| ((u32::from(v)*u32::from(255-alpha)+127)/255) as u8;
-                let dimmed = egui::Color32::from_rgb(dim(rgba[0]),dim(rgba[1]),dim(rgba[2]));
-                assert!(contrast(c.attention,dimmed) >= 3., "{} {}",scheme.name(),mode.name());
-                assert_eq!(c.scrim.to_srgba_unmultiplied(),[0,0,0,if mode == design::Mode::Dark {144} else {80}]);
-                println!("OSD_COLOURS {} {} fill={:?} ink={:?} attention={:?} digits={:?} scrim={:?} text={:.3} attention_surface={:.3} digits_badge={:.3} attention_dim={:.3}",scheme.name(),mode.name(),c.fill.to_srgba_unmultiplied(),c.ink.to_srgba_unmultiplied(),c.attention.to_srgba_unmultiplied(),c.on_attention.to_srgba_unmultiplied(),c.scrim.to_srgba_unmultiplied(),contrast(c.fill,c.ink),contrast(c.attention,c.fill),contrast(c.attention,c.on_attention),contrast(c.attention,dimmed));
+                let dim = |v: u8| ((u32::from(v) * u32::from(255 - alpha) + 127) / 255) as u8;
+                let dimmed = egui::Color32::from_rgb(dim(rgba[0]), dim(rgba[1]), dim(rgba[2]));
+                assert!(
+                    contrast(c.attention, dimmed) >= 3.,
+                    "{} {}",
+                    scheme.name(),
+                    mode.name()
+                );
+                assert_eq!(
+                    c.scrim.to_srgba_unmultiplied(),
+                    [0, 0, 0, if mode == design::Mode::Dark { 144 } else { 80 }]
+                );
+                println!(
+                    "OSD_COLOURS {} {} fill={:?} ink={:?} attention={:?} digits={:?} scrim={:?} text={:.3} attention_surface={:.3} digits_badge={:.3} attention_dim={:.3}",
+                    scheme.name(),
+                    mode.name(),
+                    c.fill.to_srgba_unmultiplied(),
+                    c.ink.to_srgba_unmultiplied(),
+                    c.attention.to_srgba_unmultiplied(),
+                    c.on_attention.to_srgba_unmultiplied(),
+                    c.scrim.to_srgba_unmultiplied(),
+                    contrast(c.fill, c.ink),
+                    contrast(c.attention, c.fill),
+                    contrast(c.attention, c.on_attention),
+                    contrast(c.attention, dimmed)
+                );
                 fills.push(c.fill);
             }
-            assert_ne!(fills[0],fills[1]);
+            assert_ne!(fills[0], fills[1]);
         }
     }
 
