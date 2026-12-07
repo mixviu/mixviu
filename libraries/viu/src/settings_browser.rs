@@ -2156,10 +2156,11 @@ fn scheme_swatch(name: &str, dark: bool) -> Option<(Color32, Option<Color32>)> {
             mode,
             ..Default::default()
         });
-        theme.dictionary().colours.pairs.get("primary").map(|pair| {
+        theme.accent().map(|accent| {
+            let [r, g, b, _] = accent.to_srgba8();
             (
-                toolkit::style::colour(pair.rendered_surface),
-                Some({
+                Color32::from_rgb(r, g, b),
+                theme.dictionary().colours.pairs.get("primary").map(|pair| {
                     let [r, g, b, a] = pair.rendered_foreground.to_srgba8();
                     Color32::from_rgba_unmultiplied(r, g, b, a)
                 }),
@@ -2171,6 +2172,17 @@ fn scheme_swatch(name: &str, dark: bool) -> Option<(Color32, Option<Color32>)> {
 #[cfg(test)]
 mod colour_grid_tests {
     use super::*;
+
+    #[test]
+    fn colour_chips_use_the_family_seed_as_the_panel_previews_do() {
+        let document=design::parse_design_source(design::SourceIdentity::new("colour-chip-input"),design::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        for scheme in design::Scheme::REVISION_ONE {
+            for mode in design::Mode::ALL {
+                let design::DesignCompileResult::Success(authored)=design::compile_design_context(&document,design::DesignContext{scheme,mode,..Default::default()}) else {panic!("authored family")};
+                assert_eq!(scheme_swatch(scheme.name(),mode==design::Mode::Dark).unwrap().0.to_array(),authored.candidate.dictionary().colours.primitives["palette.accent.default"].to_srgba8());
+            }
+        }
+    }
 
     #[test]
     fn colour_choices_keep_two_columns_of_three_and_route_the_clicked_scheme() {
