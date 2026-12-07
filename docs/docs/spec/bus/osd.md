@@ -65,6 +65,11 @@ default bounds are 480×80 (card 480×160); large defaults are 960×160
 (card 960×320). Explicit width is 32–2048 and height 24–1024. Text is clipped
 to the bounds with a 12-pixel inset. Large text is intended for 4K outputs;
 all sizes are logical pixels and follow output scale.
+Title text is centred horizontally and vertically within its bounds (the
+optional card heading is not drawn for a title). A transparent title at
+`edge:"center"` therefore needs no caller-sized box to centre its text.
+The canonical `fade` enter and exit duration is 1,000 ms; callers and tests
+must wait for the preset duration before expecting an exiting item to clear.
 
 `highlight` requires `rect:{x,y,w,h}` and accepts `dim` (boolean, default false).
 It draws a 4-pixel amber (#ffc440) ring with 8-pixel rounded corners inside

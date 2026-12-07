@@ -4,5 +4,5 @@ name: osd
 citizen: osd
 ---
 ```mix
-{root:{widget:"column",gap:4,children:["title","body"]},title:{widget:"text",text:"= $model.title",size:"= $model.title_size",bold:true,color:"#ffffff"},body:{widget:"text",text:"= $model.text",size:"= $model.text_size",color:"#ffffff"}}
+{root:{widget:"column",gap:4,height:"= ($model.height ?? 80) - 24",align:"= if $model.kind == 'title' then 'center' else 'start' end",justify:"= if $model.kind == 'title' then 'center' else 'start' end",children:["title","body"]},title:{widget:"text",hidden:"= $model.kind == 'title'",text:"= $model.title",size:"= $model.title_size",bold:true,color:"#ffffff"},body:{widget:"text",text:"= $model.text",size:"= $model.text_size",color:"#ffffff"}}
 ```

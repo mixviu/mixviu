@@ -17,8 +17,11 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
     bus.ready();
     ready(&bus);
     let (width, _, before) = ppm(&bus, &process, "annotations-before", None);
+    let fade = motion::presets().into_iter().find(|p| p.name == "fade").unwrap();
+    // The canonical fade lasts 1s; the old 850ms wait asserted before expiry.
+    let settled = Duration::from_secs_f64(fade.timing.duration + 0.25);
     let path = process.root.join("annotations.vfl");
-    let record = bus.call("comp.record.start", json!({"request_id":"annotations","target":{"output":"headless-0"},"path":path,"fps":10,"cursor":false,"max_seconds":10}));
+    let record = bus.call("comp.record.start", json!({"request_id":"annotations","target":{"output":"headless-0"},"path":path,"fps":10,"cursor":false,"max_seconds":20}));
     for (index, scene, region, sample) in [
         (
             0,
@@ -34,8 +37,8 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
         ),
         (
             2,
-            json!({"kind":"title","text":"BIG","size":"large","width":400,"height":160}),
-            [120, 100, 400, 160],
+            json!({"kind":"title","text":"BIG","size":"large"}),
+            [0, 100, 640, 160],
             [130, 150],
         ),
     ] {
@@ -44,7 +47,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
             "osd.show",
             json!({"id":"annotation","scene":scene,"anchor":{"output":"headless-0","edge":"center","margin":99},"pointer_input":false,"backing":"none","enter":"fade","exit":"fade"}),
         );
-        wait(&mut pattern, Duration::from_millis(850));
+        wait(&mut pattern, settled);
         let (_, _, shown) = ppm(&bus, &process, &format!("annotation-{index}"), None);
         assert!(
             bounds(&before, &shown, width, region).is_some(),
@@ -58,6 +61,10 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
         } else {
             let bbox = bounds(&before, &shown, width, region).unwrap();
             assert!(bbox[3] > 45, "large title must have large glyphs: {bbox:?}");
+            // Default 960x160 bounds may exceed this small output. Centred
+            // text must still sit at the output centre without hand sizing.
+            assert!((bbox[0] as f64 + bbox[2] as f64 / 2. - 320.).abs() <= 8., "title horizontal centre: {bbox:?}");
+            assert!((bbox[1] as f64 + bbox[3] as f64 / 2. - 180.).abs() <= 12., "title vertical centre: {bbox:?}");
         }
         let buttons = pattern.state.pointer_buttons;
         bus.call(
@@ -74,7 +81,7 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
             "annotation must pass clicks to client"
         );
         call(&bus, "osd.hide", json!({"id":"annotation"}));
-        wait(&mut pattern, Duration::from_millis(850));
+        wait(&mut pattern, settled);
         assert!(
             call(&bus, "osd.list", json!({}))["items"]
                 .as_array()
