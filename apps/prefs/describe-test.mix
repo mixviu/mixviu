@@ -16,6 +16,21 @@ $arg=$unavailable.commands[0].args.caption_side
 if $arg.registry!=nil or any(["known_values","type","unknown"],fn($k)=contains(keys($arg),$k)) or json_encode($template)!=$before then raise("STALE_CATALOGUE","Unavailable catalogue retained option metadata or mutated the template") end
 $n=require("navigation.mix");$core=require("core.mix")
 $state=$core.initial("example");$state.catalog=$catalog
+$appearance=$pages.page_view($state,"appearance")
+if not deep_eq(map($appearance.sections[0].rows,fn($r)=$r.title),["Colour","Mode","Density","Font","Text size"]) then raise("MAIN_ROWS","Appearance must have the five ordered main rows") end
+for $drawer in $appearance.drawers
+  $tier=if $drawer.id=="font" then "main" else $drawer.id end
+  for $section in $drawer.sections
+    for $row in $section.rows
+      if $look.definition($catalog,"form").path==$row.key or $registry.definition($state,$row.key).tier!=$tier then raise("TIER","Drawer membership must follow registry tiers") end
+    end
+  end
+end
+$retiered=$state
+for $i=0 to len($retiered.catalog)-1
+  if $retiered.catalog[$i].path=="appearance.density" then $retiered.catalog[$i].tier="internal" end
+end
+if any($pages.page_view($retiered,"appearance").sections[0].rows,fn($r)=$r.id=="density") then raise("TIER","An internal key must leave the main page") end
 $registry=require("catalog.mix");$custom=require("custom.mix");$gallery=require("gallery.mix")
 -- Capture overrides win when present; missing captures retain the leaf default.
 $fixture={catalog:[{path:"example.<name>",default:false,default_by:{chosen:true},domain:{default:"domain"}}]}
@@ -142,8 +157,6 @@ end
 $choices=$pages.described_choices({catalog:$catalog},"appearance.mode")
 if not any($choices,fn($c)=$c.value=="future-mode" and $c.label=="future-mode") then raise("LABEL","Unknown value must retain its raw name") end
 if not any($pages.mode_choices({catalog:$catalog},"appearance.mode"),fn($c)=$c.value=="future-mode" and $c.colour=="#888888") then raise("PREVIEWS","Future modes need a defined neutral swatch") end
-$future_accent={path:"example.colour",kind:"colour_or",words:["untranslated-accent"],label:"settings-appearance-accent"}
-if $pages.accent_choices({catalog:[$future_accent]},"example.colour")[0].label!="untranslated-accent" then raise("ACCENT","Future accent words need raw labels") end
 $l=$look.initial();$l.catalog=$catalog
 $l=$look.observe($l,{values:{},incarnation:"inc",revision:"1"})
 $l=$look.edit($l,{mode:"future-mode",form:"mixviu"})

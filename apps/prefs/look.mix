@@ -3,6 +3,23 @@
 -- Copyright 2026 Mark Constable <mc@mixos.dev>
 -- Appearance draft/fence/receipt state, adapted from gold appearance.rs.
 $registry=require("catalog.mix")
+-- Control templates carry presentation only. The registry owns membership,
+-- tiers, options and numeric bounds; an internal or single-value enum has no UI.
+fn tier_rows($s,$rows,$tier)
+  return filter($rows,fn($r)=($registry.definition($s,$r.key).tier==$tier) and len($registry.definition($s,$r.key).variants ?? [nil,nil])>1)
+end
+fn page($s,$p)
+  if $p.id!="appearance" then return $p end
+  for $i=0 to len($p.drawers)-1
+    $d=$p.drawers[$i]
+    for $j=0 to len($d.sections)-1
+      $tier=if $d.id=="font" then "main" else $d.id end
+      $p.drawers[$i].sections[$j].rows=tier_rows($s,$d.sections[$j].rows,$tier)
+    end
+  end
+  $p.sections[0].rows=filter($p.sections[0].rows,fn($r)=$r.id=="font" or len(tier_rows($s,[$r],"main"))==1)
+  return $p
+end
 $paths={scheme:"appearance.scheme",form:"appearance.form",mode:"appearance.mode",contrast:"appearance.contrast",decorations:"window.decorations",caption_side:"window.caption_side",window_style:"window.style",menu_style:"window.menu_style",menu_side:"window.menu_side",actions_place:"window.actions_place",actions_align:"window.actions_align",title_align:"window.title_align",font_family:"appearance.font_family",mono_family:"appearance.mono_family",text_scale:"accessibility.text_scale",density:"appearance.density",reduced_motion:"accessibility.reduced_motion"}
 fn definition($catalog,$axis)
   return $registry.definition({catalog:$catalog},$paths[$axis])
