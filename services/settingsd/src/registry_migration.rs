@@ -7,6 +7,22 @@ use settings::{
     *,
 };
 
+/// S6 may rewrite a profile only when the shipped S4 source binds every
+/// current colour to the house form. Authored profile sources stay untouched.
+pub(crate) fn require_house_form(source: &str) -> anyhow::Result<()> {
+    let doc = design::parse_design_source(design::SourceIdentity::new("theming-gate"), source)
+        .map_err(|error| anyhow::anyhow!("theming migration pending: {error:?}"))?;
+    anyhow::ensure!(
+        doc.v1.families.style.as_ref().is_some_and(|family| {
+            ["ocean", "crimson", "stone", "forest", "sunset", "mono"]
+                .iter()
+                .all(|name| family.schemes.get(*name).map(String::as_str) == Some("mixviu"))
+        }),
+        "theming migration pending: S4 mixviu form is not present"
+    );
+    Ok(())
+}
+
 pub fn plan(record: Accepted, text: &str) -> anyhow::Result<(Accepted, Value)> {
     plan_with(record, text, registry::REGISTRY_VERSION, &t::declared())
 }
@@ -55,6 +71,9 @@ fn plan_with_content(
     let design_steps = design::transitions::chain(interpretation, revision, &design_table)
         .map_err(anyhow::Error::msg)?;
     let steps = t::chain(record.registry_version, target, table).map_err(anyhow::Error::msg)?;
+    if record.registry_version < 7 && target >= 7 {
+        require_house_form(settings::EMBEDDED_DEFAULT_SOURCE)?;
+    }
     let historical = t::historical(&record.values, &steps);
     let old = if record.registry_version < 7 {
         crate::design_transition::compile_historical(&historical, &record.embedded_source)?
@@ -400,6 +419,14 @@ mod tests {
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn theming_gate_accepts_s4_and_stays_pending_without_its_form() {
+        require_house_form(settings::EMBEDDED_DEFAULT_SOURCE).unwrap();
+        let without_s4 = settings::EMBEDDED_DEFAULT_SOURCE.replace("mixviu", "plain");
+        let error = require_house_form(&without_s4).unwrap_err().to_string();
+        assert!(error.contains("pending") && error.contains("S4"), "{error}");
     }
     use super::*;
     use crate::store::{BACKUP, Stored};
