@@ -382,7 +382,9 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                     let hover = scene_colour(&scene.theme(), port_text(&node, "hover")).or(normal);
                     // Selected labels use their paired ink. A generic hover
                     // surface must not replace that ink's contrasting fill.
-                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected") {
+                    let hover = if normal == scene_colour(&scene.theme(), "panel.selected")
+                        && hover == scene_colour(&scene.theme(), "panel.hover")
+                    {
                         scene_colour(&scene.theme(), "panel.selected-hover")
                     } else {
                         hover

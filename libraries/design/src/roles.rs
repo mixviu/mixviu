@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Scale roles and the paired selection solve (Fable, 2026-12-07).
+//! Shared text hues, scale roles and the paired selection solve.
+//! The fixed text hue table defines danger, warning and success, including
+//! Mono. Status roles project those hues onto their own multi-surface floors.
 use crate::scale::{STEPS, Scale};
 use crate::{Contrast, LinearRgba, Mode, contrast_ratio};
 use std::collections::BTreeMap;
