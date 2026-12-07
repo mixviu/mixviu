@@ -88,7 +88,14 @@ fn it_follows_the_authored_look() {
 /// each mode carries `flat`.
 #[test]
 fn the_accent_in_the_resolved_mode_is_the_sealed_accent() {
-    for scheme in settings::registry::SCHEMES {
+    let key = registry::keys()
+        .iter()
+        .find(|key| key.path == "appearance.scheme")
+        .unwrap();
+    let registry::Kind::Enum(schemes) = &key.kind else {
+        panic!("scheme choices must be an enum");
+    };
+    for scheme in *schemes {
         for mode in ["dark", "light"] {
             let values = settingsd::store::canonical(registry::Values::from([
                 ("appearance.scheme".into(), json!(scheme)),
