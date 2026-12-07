@@ -11,6 +11,8 @@ mkdir($g.opts.out, {parents:true})
 $out = realpath($g.opts.out)
 if len(glob($out .. "/*")) != 0 then raise("OUTPUT", "output directory must be empty") end
 $bin = realpath($g.opts.bin)
+$deps = require("release_deps.mix")
+$deps.check($bin, load_data("etc/release/deps.conf.mix"))
 $sha = trim(run_argv_must(["git", "rev-parse", "HEAD"]))
 $work = trim(run_argv_must(["mktemp", "-d"]))
 fn place($root, $src, $dst)
@@ -72,6 +74,7 @@ try
       place($root, "etc/release/" .. $name, "etc/release/" .. $name)
     end
     place($root, "etc/extras.conf.mix", "etc/extras.conf.mix")
+    place($root, "etc/release/deps.conf.mix", "etc/release/deps.conf.mix")
     $asset = "mixviu-" .. $profile .. "-" .. $v .. "-x86_64.tar.zst"
     for $f in sort(walk($root))
       $rel = substr($f, len($root) + 1)

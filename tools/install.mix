@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 -- version-flag: script
 -- Standalone bootstrap: no repository imports or installed Mix required.
-$g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, remove:{}, yes:{}})
-if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--remove] [--extra photocraft] [--yes]") end
+$g = getopt(args(), {profile:{arg:true}, version:{arg:true}, from:{arg:true}, prefix:{arg:true}, extra:{arg:true}, trust:{arg:true}, "insecure-no-sig":{}, "skip-deps":{}, remove:{}, yes:{}})
+if len($g.errors) != 0 or len($g.rest) != 0 then raise("USAGE", "install.mix --profile server|desktop [--version V|latest] [--from DIR] [--prefix P] [--trust FILE] [--insecure-no-sig --from DIR] [--skip-deps] [--remove] [--extra photocraft] [--yes]") end
 $insecure = $g.opts["insecure-no-sig"] ?? false
 if $insecure then
   if $g.opts.from == nil then raise("SIGNATURE", "--insecure-no-sig requires --from DIR; never allowed for network installs") end
@@ -107,6 +107,34 @@ try
   for $pr in $profiles
     $name = "mixviu-" .. $pr .. "-" .. $v .. "-x86_64.tar.zst"
     tar_unpack($tmp .. "/" .. $name, $tmp .. "/" .. $pr, {numeric_owner:false})
+  end
+  if $g.opts["skip-deps"] ?? false then
+    print("WARNING: system package checks skipped (--skip-deps); required libraries may be missing")
+  else
+    $deps = load_data($tmp .. "/server/etc/release/deps.conf.mix")
+    $packages = $deps.server
+    if $profile == "desktop" then $packages = concat($packages, $deps.desktop) end
+    $packages = sort(unique($packages))
+    for $pkg in $packages
+      if not re_match($pkg,'^[a-z0-9][a-z0-9@._+-]*$') then raise("DEPS", "invalid system package name") end
+    end
+    if which("pacman") == nil then raise("DEPS", "Arch pacman is required to check system packages; use --skip-deps only when managing them yourself") end
+    if len($packages) > 0 then
+      $check = run_argv(concat(["pacman","-T"], $packages))
+      if not $check.ok then
+        $missing = filter(lines(trim($check.stdout)),fn($l)=$l!="")
+        if $check.exit_code != 127 or len($missing) == 0 or not all($missing,fn($pkg)=contains($packages,$pkg)) then raise("DEPS", "pacman -T failed: " .. $check.stdout .. $check.stderr) end
+        $command = "sudo pacman -S --needed " .. join($missing," ")
+        print("Missing system packages: " .. join($missing," "))
+        if uid() != 0 then
+          print($command)
+          raise("DEPS", "install the system packages with the command above, then re-run; --skip-deps bypasses this check")
+        end
+        confirm_change("Install system packages: pacman -S --needed " .. join($missing," "), $g.opts.yes ?? false)
+        run_argv_must(concat(["pacman","-S","--needed","--noconfirm"],$missing), {timeout:600,stdout:"inherit",stderr:"inherit"})
+        run_argv_must(concat(["pacman","-T"],$packages))
+      end
+    end
   end
   mkdir($versions, {parents:true})
   $dest = $versions .. "/" .. $v .. "-" .. $profile .. "-" .. to_string(pid())

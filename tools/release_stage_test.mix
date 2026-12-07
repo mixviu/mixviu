@@ -1,5 +1,9 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
 $mix = env("MIX_TEST_MIX_EXE", "/usr/local/bin/mix")
+if uid() == 0 then
+  print(run_argv_must(["runuser","-u","nobody","--",$mix,realpath(script_path())], {timeout:5,env:{MIX_TEST_MIX_EXE:$mix}}))
+  exit(0)
+end
 if which("ssh-keygen") == nil then
   print("SKIP release_stage signature round trip: ssh-keygen absent; install with pacman -S openssh")
   exit(0)
@@ -12,6 +16,14 @@ fn invoke($mix, $argv)
   return $r.stdout
 end
 try
+  -- PATH shims are confined to this fixture process and refuse mutations.
+  mkdir($tmp .. "/shim")
+  $fixture_pkg = load_data("etc/release/deps.conf.mix").desktop[0]
+  write_file($tmp .. "/shim/ldd", "#!" .. $mix .. "\nprint(\"libc.so.6 => /usr/lib/libc.so.6 (0x0)\")\nif contains([\"viud\",\"viu\",\"inputd\",\"portald\",\"av\"],basename(args()[0])) then print(\"fixture => \" .. args()[0] .. \" (0x0)\") end\n")
+  write_file($tmp .. "/shim/pacman", "#!" .. $mix .. "\nif args()[0] == \"-Qoq\" then\n  print(if ends_with(args()[1],\"/libc.so.6\") then \"glibc\" else " .. json_encode($fixture_pkg) .. " end)\n  exit(0)\nend\nif args()[0] == \"-T\" then\n  if is_file(" .. json_encode($tmp .. "/missing") .. ") then print(" .. json_encode($fixture_pkg) .. "); exit(127) end\n  exit(0)\nend\nraise(\"TEST\",\"fixture refuses package mutations\")\n")
+  chmod($tmp .. "/shim/ldd",0o755)
+  chmod($tmp .. "/shim/pacman",0o755)
+  export PATH = $tmp .. "/shim:" .. env("PATH")
   mkdir($tmp .. "/bin")
   for $b in load_data("tools/release-set.conf.mix").binaries write_file($tmp .. "/bin/" .. $b.name, "fixture " .. $b.name) end
   write_file($tmp .. "/bin/mixd", "#!" .. $mix .. "\nprint(\"mixd fixture\\nnoded fixture\")\n")
@@ -50,7 +62,11 @@ try
   invoke($mix,[$tmp .. "/pinned/install.mix","--from",$tmp .. "/assets","--prefix",$tmp .. "/prefix","--yes","--profile","server"])
   if not is_file($tmp .. "/prefix/bin/mix") or is_file($tmp .. "/prefix/bin/viu") or read_link($tmp .. "/prefix/bin/noded") != "mixd" then raise("TEST","server layout") end
   $previous = read_link($tmp .. "/prefix")
-  invoke($mix,concat($install,["--profile","desktop"]))
+  write_file($tmp .. "/missing", "missing")
+  $r = run_argv(concat([$mix],concat($install,["--profile","desktop"])))
+  if $r.ok or not contains($r.stdout,"sudo pacman -S --needed " .. $fixture_pkg) or read_link($tmp .. "/prefix") != $previous then raise("TEST","missing desktop packages accepted or sudo instruction absent") end
+  invoke($mix,concat($install,["--profile","desktop","--skip-deps"]))
+  remove($tmp .. "/missing")
   if not is_file($tmp .. "/prefix/bin/viu") or not is_file($previous .. "/bin/mix") or read_file($tmp .. "/prefix/app-fixture") != "desktop" then raise("TEST","desktop upgrade") end
   -- Correctly signed but ambiguous checksum lists are still refused.
   $entry = filter(lines($sums),fn($l)=ends_with($l,"  mixviu-server-1.0.0-preview.1-x86_64.tar.zst"))[0]

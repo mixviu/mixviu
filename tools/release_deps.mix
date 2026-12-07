@@ -1,0 +1,47 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Arch runtime closure, measured from the release binaries, including transitive
+-- libraries reported by ldd. glibc is the bootstrap prerequisite, not optional.
+fn profile($name)
+  return if contains(["mix", "mixd", "mix-mcp"], $name) then "server" else "desktop" end
+end
+fn derive($bin)
+  $packages = {schema:1, server:[], desktop:[]}
+  $owners = {}
+  for $b in load_data("tools/release-set.conf.mix").binaries
+    $r = run_argv(["ldd", $bin .. "/" .. $b.name])
+    if not $r.ok or contains($r.stdout, "not found") then raise("RELEASE_DEPS", "ldd failed for " .. $b.name .. ": " .. $r.stdout .. $r.stderr) end
+    $found = false
+    for $line in lines($r.stdout)
+      $paths = re_find($line, '/[^\\s()]+')
+      if len($paths) == 0 then
+        if trim($line) != "" and not contains($line,"linux-vdso") then raise("RELEASE_DEPS", "unrecognised ldd row: " .. $line) end
+        continue
+      end
+      $found = true
+      $lib = realpath($paths[len($paths) - 1].match)
+      if $lib == nil then raise("RELEASE_DEPS", "unresolved library: " .. $line) end
+      if $owners[$lib] == nil then
+        $owner = trim(run_argv_must(["pacman", "-Qoq", $lib]))
+        if not re_match($owner, '^[a-z0-9][a-z0-9@._+-]*$') then raise("RELEASE_DEPS", "invalid package owner for " .. $lib) end
+        $owners[$lib] = $owner
+      end
+      $pr = profile($b.name)
+      if $owners[$lib] != "glibc" then $packages[$pr] = sort(unique(concat($packages[$pr], [$owners[$lib]]))) end
+    end
+    if not $found then raise("RELEASE_DEPS", "no dynamic loader/libraries reported for " .. $b.name) end
+  end
+  return $packages
+end
+fn check($bin, $conf)
+  $derived = derive($bin)
+  for $pr in ["server", "desktop"]
+    for $pkg in $derived[$pr]
+      if not contains($conf[$pr], $pkg) then raise("RELEASE_DEPS", $pr .. " requires unlisted Arch package " .. $pkg .. "; regenerate etc/release/deps.conf.mix on the release worker") end
+    end
+  end
+  print("DERIVED_DEPS " .. data_encode($derived))
+  return $derived
+end
+fn docs($conf)
+  return "<!-- release-deps:start -->\n## System packages\n\nGenerated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`\nand `openssh` for both profiles. Additional packages from the binaries'\ncomplete dynamic-library closure:\n\n- Server: " .. (if len($conf.server) == 0 then "none." else "`" .. join($conf.server, "`, `") .. "`." end) .. "\n- Desktop (in addition to server): `" .. join($conf.desktop, "`, `") .. "`.\n\nMesa supplies userspace graphics libraries; ensure the appropriate Mesa\ndrivers for the host GPU are installed and available to the desktop.\n<!-- release-deps:end -->"
+end

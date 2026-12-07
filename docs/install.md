@@ -103,3 +103,24 @@ Signing keys and publication are managed separately. A signature identifies
 what the release process published; it does not prove a clean or reproducible
 build. The bootstrap must be verified with system tools before the installer
 can verify its archives.
+
+After release verification, the installer checks the selected profile's packages
+with `pacman -T`. Root installs print missing packages and ask for confirmation
+before `pacman -S --needed` (`--yes` confirms). User installs print the exact
+`sudo pacman -S --needed ...` command and stop, so install those packages and
+re-run. `--skip-deps` bypasses these checks when you manage dependencies yourself;
+it does not bypass release verification. Removal leaves system packages installed.
+
+<!-- release-deps:start -->
+## System packages
+
+Generated from `etc/release/deps.conf.mix`. Arch x86_64 requires `glibc`
+and `openssh` for both profiles. Additional packages from the binaries'
+complete dynamic-library closure:
+
+- Server: `libgcc`.
+- Desktop (in addition to server): `dbus`, `expat`, `flac`, `glib2`, `lame`, `libasyncns`, `libdrm`, `libevdev`, `libffi`, `libgcc`, `libgudev`, `libinput`, `libogg`, `libpipewire`, `libpulse`, `libsndfile`, `libstdc++`, `libvorbis`, `libwacom`, `libxau`, `libxcb`, `libxdmcp`, `libxkbcommon`, `lua54`, `mesa`, `mpg123`, `mtdev`, `opus`, `pcre2`, `pixman`, `seatd`, `systemd-libs`.
+
+Mesa supplies userspace graphics libraries; ensure the appropriate Mesa
+drivers for the host GPU are installed and available to the desktop.
+<!-- release-deps:end -->

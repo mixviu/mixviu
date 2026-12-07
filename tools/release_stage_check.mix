@@ -5,6 +5,10 @@ $release = load_data("tools/release-set.conf.mix")
 for $b in $release.binaries
   print(run_argv_must(["cargo","build","--release","--locked","-p",$b.package,"--bin",$b.name], {timeout:7200, stdout:"inherit", stderr:"inherit", env:{CARGO_BUILD_JOBS:"2"}}))
 end
+$deps = require("release_deps.mix")
+$derived = $deps.check("target/release", load_data("etc/release/deps.conf.mix"))
+print("DERIVED etc/release/deps.conf.mix\n" .. data_encode($derived, true))
+if not contains(read_file("docs/install.md"), $deps.docs(load_data("etc/release/deps.conf.mix"))) then raise("RELEASE_DEPS", "regenerate the System packages section from deps.conf.mix") end
 $sha = trim(run_argv_must(["git","rev-parse","HEAD"]))
 $dest = "/build/release-stage/" .. $sha
 mkdir($dest,{parents:true})
