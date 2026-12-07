@@ -79,6 +79,11 @@ mod tests {
                 ("appearance.contrast".into(), json!("high")),
                 ("appearance.font_family".into(), json!("Example Sans")),
                 ("appearance.mono_family".into(), json!("Example Mono")),
+                ("appearance.font_weight".into(), json!(300)),
+                ("appearance.font_size".into(), json!(16.0)),
+                ("appearance.icon_stroke".into(), json!(1.75)),
+                ("appearance.mono_size".into(), json!(18.0)),
+                ("accessibility.text_scale".into(), json!(1.25)),
                 ("appearance.icon_theme".into(), json!("example")),
                 ("appearance.export_toolkits".into(), json!(false)),
                 ("appearance.export_desktop".into(), json!(false)),
@@ -95,6 +100,18 @@ mod tests {
                     assert_eq!(values.get(key), Some(value), "{key}");
                 }
             }
+            let once = values.clone();
+            migrate(&mut values);
+            assert_eq!(values, once);
+        }
+    }
+
+    #[test]
+    fn accent_auto_swatch_and_hex_are_all_retired_once() {
+        for accent in ["auto", "green", "#ff00ff"] {
+            let mut values = Values::from([("appearance.accent".into(), json!(accent))]);
+            migrate(&mut values);
+            assert!(!values.contains_key("appearance.accent"));
             let once = values.clone();
             migrate(&mut values);
             assert_eq!(values, once);

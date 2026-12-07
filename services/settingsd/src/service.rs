@@ -853,7 +853,7 @@ async fn theming_notice(authority: &Authority, ctx: &Ctx) {
     if !migrated || ctx.root.join(MARKER).exists() { return; }
     let body = json!({
         "app":"Preferences", "source":"settingsd", "summary":"Appearance is now Mono",
-        "body":"Your surface and layout are unchanged. Adwaita’s blue selection, focus rings, primary buttons, links and panel chips are now Mono’s neutral grey. Pick Ocean for blue with a lightly tinted surface. There is no Mono plus blue option.",
+        "body":"The MixViu form keeps the previous Adwaita surface and layout. Its blue selection, focus rings, primary buttons, links and panel chips are now Mono’s neutral grey. Pick Ocean for blue with a lightly tinted surface. There is no Mono plus blue option.",
     });
     match tokio::time::timeout(Duration::from_secs(2), ctx.client.call("notify", "notify.send", body)).await {
         Ok(Ok(_)) => {
