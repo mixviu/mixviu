@@ -35,7 +35,8 @@ fn both_modes_by_default_one_when_asked_tagged_with_the_record() {
         let one = &both["palette"][mode];
         assert_eq!(one["mode"], mode);
         assert_eq!(one["scheme"], "mono", "a new profile starts on Mono");
-        assert_eq!(one["parity"], "exact");
+        // Mono uses the authored DCS family; COSMIC export is the closest map.
+        assert_eq!(one["parity"], "closest");
         assert_eq!(one["roles"].as_object().unwrap().len(), 31);
         assert_eq!(one["swatches"].as_object().unwrap().len(), 9);
         assert!(one["cosmic"]["theme"].is_object());
