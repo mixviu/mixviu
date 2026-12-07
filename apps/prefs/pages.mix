@@ -178,11 +178,11 @@ fn browser_row($s,$p,$r)
   $v.reason=if $p.backend!=nil then nil else $v.blocked end
   $v.kind="info";$v.choices=nil
   $v.resolved_dark=if stored($s,"appearance.mode")=="auto" then ($s.theme_effective ?? {}).mode=="dark" else stored($s,"appearance.mode")=="dark" end
-  if contains(["toggle","flag","auto_mode","hint_accent","live"],$kind) then
+  if contains(["toggle","flag","auto_mode","live"],$kind) then
     $v.kind="toggle"
     if $kind=="flag" then $v.value=deep_eq($v.value,$c.on)
     elif $kind=="auto_mode" then $v.value=$v.value=="auto"
-    elif $kind=="hint_accent" then $v.value=$v.value=="accent" end
+    end
   elif $kind=="mode" then
     $v.kind="previews";$v.choices=mode_choices($s,$r.key)
   elif $kind=="choice" then
