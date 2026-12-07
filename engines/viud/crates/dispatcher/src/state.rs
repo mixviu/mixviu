@@ -843,7 +843,7 @@ impl Dispatch {
 // the input event that caused it reaches the client.
 impl SeatHandler for Dispatch {
     fn surface_input(&mut self, seat: &Seat<Self>, surface: &WlSurface) {
-        if seat != &self.seat.seat {
+        if seat != &self.seat.seat || !self.seat.human_input_dispatch {
             return;
         }
         use smithay::reexports::wayland_server::Resource;

@@ -133,6 +133,33 @@ fn target(row: &Value) -> Value {
 
 #[test]
 #[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
+fn human_input_yields_agent_injection_for_500_ms() {
+    let bus = Bus::start("agent-yield");
+    let mut process = process::spawn_agent_transitions("agent-yield", &bus.url);
+    let control = process.control.as_ref().unwrap();
+    control.send(b"A").unwrap();
+    let mut ack = [0];
+    control.recv(&mut ack).unwrap();
+    assert_eq!(ack, *b"A");
+    let mut probe = Probe::start(&mut process, "headless-agent-yield");
+    bus.ready(SERVICE);
+    let row = window(&bus, SERVICE, "headless-agent-yield");
+    bus.call(SERVICE, "comp.input.key", json!({"seat":"human","window":target(&row),"key":"a"}));
+    probe.wait_for("PROBE seat \"seat0\" key 30 0");
+    let before = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    let refused = bus.request(SERVICE, "comp.input.key", json!({"seat":"agent","window":target(&row),"key":"b"}));
+    assert_ne!(refused["rc"], 0, "{refused}");
+    assert!(refused.to_string().contains("human_input"), "{refused}");
+    bus.call(SERVICE, "comp.input.key", json!({"seat":"agent","window":target(&row),"key":"b","action":"release"}));
+    thread::sleep(Duration::from_millis(510));
+    bus.call(SERVICE, "comp.input.key", json!({"seat":"agent","window":target(&row),"key":"b"}));
+    probe.wait_for("PROBE seat \"agent\" key 48 0");
+    let after = bus.call(SERVICE, "comp.props.get", json!({"path":"input.seats"}));
+    assert_eq!(after["human"], before["human"]);
+}
+
+#[test]
+#[ignore = "needs a GPU render node and built viud, mixd and testkit-input-probe"]
 fn agent_chord_tiles_its_window_without_human_input_or_focus_changes() {
     let bus = Bus::start("agent-chord");
     let mut process = process::spawn(1, None, "agent-chord", Some(&bus.url));

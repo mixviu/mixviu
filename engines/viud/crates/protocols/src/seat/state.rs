@@ -26,6 +26,7 @@ pub struct Seat<Handler: SeatHandler> {
     pub agent_corner_engaged: bool,
     /// Actual human-seat event recipients, retained for the 500 ms yield window.
     pub human_surface_input: Vec<(WlSurface, std::time::Instant)>,
+    pub human_input_dispatch: bool,
     pub agent_constraint_deferred: bool,
     pub agent_unlock_restoration_location: Option<(WlSurface, Point<f64, Logical>)>,
     /// First registry decision, fixed for this connection. Dead clients are pruned

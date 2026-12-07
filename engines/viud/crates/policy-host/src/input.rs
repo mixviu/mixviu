@@ -275,6 +275,19 @@ fn payload(
     op: &InputOp,
     target_window: Option<(u64, u64)>,
 ) -> ControlReply {
+    let previous = lp.state.seat.human_input_dispatch;
+    lp.state.seat.human_input_dispatch = seat == SeatKind::Human;
+    let reply = payload_inner(lp, seat, op, target_window);
+    lp.state.seat.human_input_dispatch = previous;
+    reply
+}
+
+fn payload_inner(
+    lp: &mut Loop,
+    seat: SeatKind,
+    op: &InputOp,
+    target_window: Option<(u64, u64)>,
+) -> ControlReply {
     if matches!(op, InputOp::PointerOff) {
         if seat != SeatKind::Agent {
             return ControlReply::refused("seat_unavailable", json!({"reason":"agent_only"}));
