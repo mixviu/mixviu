@@ -118,7 +118,7 @@ fn agent_seat_case()
   $before = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
   rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",x:1,y:719})
   print("AGENT_CORNER_STATE " .. json_encode(rpc("comp-headless", "comp.props.get", {path:"input"})))
-  print("AGENT_CORNER_OUTPUTS " .. json_encode(rpc("comp-headless", "comp.outputs.list")))
+  print("AGENT_CORNER_OUTPUTS " .. json_encode(rpc("comp-headless", "comp.props.get", {path:"outputs"})))
   $until = monotonic() + 5
   while ($agent_dwell.value ?? {}).seat != "agent"
     check(monotonic() < $until, "agent corner dwell timer did not publish its seat")
