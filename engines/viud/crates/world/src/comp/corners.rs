@@ -137,6 +137,15 @@ impl Corners {
         }
     }
 
+    /// Lost authority also cancels corner actions not yet delivered to the Bus.
+    /// Pointer-off alone keeps already-earned clicks, just like a device leave.
+    pub fn cancel_agent(&mut self) {
+        if let Some(agent) = self.agent.as_mut() {
+            agent.topics.clear();
+        }
+        self.clear_agent();
+    }
+
     pub fn config(&self) -> CornerConfig {
         self.config
     }

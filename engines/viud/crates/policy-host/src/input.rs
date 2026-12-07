@@ -135,7 +135,7 @@ pub fn release_keys_for_lock(lp: &mut Loop) {
 /// bumps the agent epoch and answers the agent's runs `input_cleared`.
 pub fn clear_agent(lp: &mut Loop) {
     dismiss_agent_popups(lp);
-    lp.inner.comp.corners.clear_agent();
+    lp.inner.comp.corners.cancel_agent();
     lp.state.seat.agent_corner_engaged = false;
     lp.state.seat.agent_constraint_deferred = false;
     lp.state.seat.agent_unlock_restoration_location = None;

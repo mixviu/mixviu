@@ -41,6 +41,7 @@ $notices = []
 $outcome = {value:nil}
 $closing = false
 $agent_corner = {value:nil}
+$agent_dwell = {value:nil}
 $context_event = {value:nil}
 $popup_calls = {args:nil, installs:0}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
@@ -65,6 +66,11 @@ end
 on comp-headless.corner.clicked.v2
   global $agent_corner
   $agent_corner.value = $event.args
+end
+
+on comp-headless.corner.entered
+  global $agent_dwell
+  $agent_dwell.value = $event.args
 end
 
 on context.received
@@ -105,7 +111,11 @@ fn agent_seat_case()
   rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"hidden"})
   $before = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
   rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",x:1,y:719})
-  sleep(0.5)
+  $until = monotonic() + 5
+  while ($agent_dwell.value ?? {}).seat != "agent"
+    check(monotonic() < $until, "agent corner dwell timer did not publish its seat")
+    sleep(0.025)
+  end
   rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
   $until = monotonic() + 5
   while rpc("shell", "shell.props.get").panels.bottom.mode != "pinned"
@@ -940,5 +950,6 @@ on snapshot.run
   finish(($outcome.value ?? {}).ok == true ? 0 : 1)
 end
 subscribe("comp-headless.corner.clicked.v2")
+subscribe("comp-headless.corner.entered")
 subscribe("shell.panel.changed")
 task_start("snapshot.run", "{}")
