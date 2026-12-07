@@ -503,6 +503,10 @@ mod tests {
         for def in registry::keys().iter().filter(|d| !d.is_live()) {
             let changes = registry::tests::sample_batch(def).into_iter().collect();
             let next = registry::apply(&Values::new(), &changes, &[]).unwrap();
+            if matches!(def.kind, registry::Kind::Enum([_])) {
+                assert!(next.is_empty(), "a singleton enum cannot change domains");
+                continue;
+            }
             for plan in [
                 ChangePlan::of_values(&Values::new(), &next),
                 ChangePlan::of_values(&next, &Values::new()),
