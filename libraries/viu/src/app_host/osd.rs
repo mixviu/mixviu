@@ -106,13 +106,21 @@ fn geometry(item: &Value, model: &Value, info: &SurfaceInfo) -> Option<egui::Rec
 }
 
 fn point(value: &Value) -> egui::Vec2 {
-    egui::vec2(value["x"].as_f64().unwrap_or(0.) as f32, value["y"].as_f64().unwrap_or(0.) as f32)
+    egui::vec2(
+        value["x"].as_f64().unwrap_or(0.) as f32,
+        value["y"].as_f64().unwrap_or(0.) as f32,
+    )
 }
 
 fn shape_geometry(scene: &Value, origin: egui::Pos2) -> Option<egui::Rect> {
     Some(if scene["kind"] == "highlight" {
-        egui::Rect::from_min_size(origin + point(&scene["rect"]), egui::vec2(
-            scene["rect"]["w"].as_f64()? as f32, scene["rect"]["h"].as_f64()? as f32))
+        egui::Rect::from_min_size(
+            origin + point(&scene["rect"]),
+            egui::vec2(
+                scene["rect"]["w"].as_f64()? as f32,
+                scene["rect"]["h"].as_f64()? as f32,
+            ),
+        )
     } else {
         egui::Rect::from_two_pos(origin + point(&scene["from"]), origin + point(&scene["to"]))
     })
@@ -312,22 +320,54 @@ impl LayerProgram for Program {
                     for r in [
                         egui::Rect::from_min_max(screen.min, egui::pos2(screen.max.x, hole.min.y)),
                         egui::Rect::from_min_max(egui::pos2(screen.min.x, hole.max.y), screen.max),
-                        egui::Rect::from_min_max(egui::pos2(screen.min.x, hole.min.y), egui::pos2(hole.min.x, hole.max.y)),
-                        egui::Rect::from_min_max(egui::pos2(hole.max.x, hole.min.y), egui::pos2(screen.max.x, hole.max.y)),
-                    ] { painter.rect_filled(r, 0., egui::Color32::from_black_alpha(144)); }
+                        egui::Rect::from_min_max(
+                            egui::pos2(screen.min.x, hole.min.y),
+                            egui::pos2(hole.min.x, hole.max.y),
+                        ),
+                        egui::Rect::from_min_max(
+                            egui::pos2(hole.max.x, hole.min.y),
+                            egui::pos2(screen.max.x, hole.max.y),
+                        ),
+                    ] {
+                        painter.rect_filled(r, 0., egui::Color32::from_black_alpha(144));
+                    }
                 }
-                painter.rect_stroke(rect, 8., egui::Stroke::new(4., egui::Color32::from_rgb(255, 196, 64)), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    rect,
+                    8.,
+                    egui::Stroke::new(4., egui::Color32::from_rgb(255, 196, 64)),
+                    egui::StrokeKind::Inside,
+                );
             } else if kind == "arrow" {
                 let scene = &snapshot["scene"];
                 let from = point(&scene["from"]);
                 let to = point(&scene["to"]);
                 let origin = rect.min - from.min(to);
-                child.painter().arrow(origin + from, to - from, egui::Stroke::new(4., egui::Color32::from_rgb(255, 196, 64)));
-                child.painter().text(origin + from + egui::vec2(0., -12.), egui::Align2::LEFT_BOTTOM,
-                    scene["text"].as_str().unwrap_or_default(), egui::FontId::proportional(22.), egui::Color32::WHITE);
+                child.painter().arrow(
+                    origin + from,
+                    to - from,
+                    egui::Stroke::new(4., egui::Color32::from_rgb(255, 196, 64)),
+                );
+                child.painter().text(
+                    origin + from + egui::vec2(0., -12.),
+                    egui::Align2::LEFT_BOTTOM,
+                    scene["text"].as_str().unwrap_or_default(),
+                    egui::FontId::proportional(22.),
+                    egui::Color32::WHITE,
+                );
             } else if kind == "step" {
-                child.painter().circle_filled(rect.center(), 32., egui::Color32::from_rgb(255, 196, 64));
-                child.painter().text(rect.center(), egui::Align2::CENTER_CENTER, snapshot["scene"]["text"].as_str().unwrap_or_default(), egui::FontId::proportional(28.), egui::Color32::from_rgb(20,24,32));
+                child.painter().circle_filled(
+                    rect.center(),
+                    32.,
+                    egui::Color32::from_rgb(255, 196, 64),
+                );
+                child.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    snapshot["scene"]["text"].as_str().unwrap_or_default(),
+                    egui::FontId::proportional(28.),
+                    egui::Color32::from_rgb(20, 24, 32),
+                );
             } else if snapshot["backing"] != "none" {
                 child.painter().rect_filled(
                     draw_rect,

@@ -4,7 +4,9 @@ use super::*;
 
 #[test]
 fn annotations_and_centered_large_title_click_through_and_clear() {
-    if !process::record_available() { return; }
+    if !process::record_available() {
+        return;
+    }
     let bus = Bus::start("osd-annotations");
     let mut process = process::spawn_osd("osd-annotations", &bus.url, "640x360");
     let mut pattern = Pattern::new(connect(&mut process));
@@ -18,37 +20,78 @@ fn annotations_and_centered_large_title_click_through_and_clear() {
     let path = process.root.join("annotations.vfl");
     let record = bus.call("comp.record.start", json!({"request_id":"annotations","target":{"output":"headless-0"},"path":path,"fps":10,"cursor":false,"max_seconds":10}));
     for (index, scene, region, sample) in [
-        (0, json!({"kind":"highlight","rect":{"x":100,"y":100,"w":120,"h":60}}), [100,100,120,60], [102,130]),
-        (1, json!({"kind":"arrow","from":{"x":100,"y":130},"to":{"x":220,"y":130}}), [95,100,140,60], [160,130]),
-        (2, json!({"kind":"title","text":"BIG","size":"large","width":400,"height":160}), [120,100,400,160], [130,150]),
+        (
+            0,
+            json!({"kind":"highlight","rect":{"x":100,"y":100,"w":120,"h":60}}),
+            [100, 100, 120, 60],
+            [102, 130],
+        ),
+        (
+            1,
+            json!({"kind":"arrow","from":{"x":100,"y":130},"to":{"x":220,"y":130}}),
+            [95, 100, 140, 60],
+            [160, 130],
+        ),
+        (
+            2,
+            json!({"kind":"title","text":"BIG","size":"large","width":400,"height":160}),
+            [120, 100, 400, 160],
+            [130, 150],
+        ),
     ] {
-        call(&bus,"osd.show",json!({"id":"annotation","scene":scene,"anchor":{"output":"headless-0","edge":"center","margin":99},"pointer_input":false,"backing":"none","enter":"fade","exit":"fade"}));
+        call(
+            &bus,
+            "osd.show",
+            json!({"id":"annotation","scene":scene,"anchor":{"output":"headless-0","edge":"center","margin":99},"pointer_input":false,"backing":"none","enter":"fade","exit":"fade"}),
+        );
         wait(&mut pattern, Duration::from_millis(850));
         let (_, _, shown) = ppm(&bus, &process, &format!("annotation-{index}"), None);
-        assert!(bounds(&before,&shown,width,region).is_some(), "annotation must draw at declared coordinates");
+        assert!(
+            bounds(&before, &shown, width, region).is_some(),
+            "annotation must draw at declared coordinates"
+        );
         if index < 2 {
-            assert_ne!(rgb(&shown,width,sample[0],sample[1]),rgb(&before,width,sample[0],sample[1]));
+            assert_ne!(
+                rgb(&shown, width, sample[0], sample[1]),
+                rgb(&before, width, sample[0], sample[1])
+            );
         } else {
-            let bbox = bounds(&before,&shown,width,region).unwrap();
+            let bbox = bounds(&before, &shown, width, region).unwrap();
             assert!(bbox[3] > 45, "large title must have large glyphs: {bbox:?}");
         }
         let buttons = pattern.state.pointer_buttons;
-        bus.call("comp.input.pointer.move",json!({"seat":"agent","output":"headless-0","x":160,"y":130}));
-        bus.call("comp.input.pointer.button",json!({"seat":"agent","button":"left","action":"click"}));
+        bus.call(
+            "comp.input.pointer.move",
+            json!({"seat":"agent","output":"headless-0","x":160,"y":130}),
+        );
+        bus.call(
+            "comp.input.pointer.button",
+            json!({"seat":"agent","button":"left","action":"click"}),
+        );
         wait(&mut pattern, Duration::from_millis(50));
-        assert!(pattern.state.pointer_buttons > buttons, "annotation must pass clicks to client");
-        call(&bus,"osd.hide",json!({"id":"annotation"}));
+        assert!(
+            pattern.state.pointer_buttons > buttons,
+            "annotation must pass clicks to client"
+        );
+        call(&bus, "osd.hide", json!({"id":"annotation"}));
         wait(&mut pattern, Duration::from_millis(850));
-        assert!(call(&bus,"osd.list",json!({}))["items"].as_array().unwrap().is_empty());
-        let (_, _, hidden) = ppm(&bus,&process,&format!("annotation-hidden-{index}"),None);
-        assert_eq!(hidden,before,"hide must leave no pixels");
+        assert!(
+            call(&bus, "osd.list", json!({}))["items"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let (_, _, hidden) = ppm(&bus, &process, &format!("annotation-hidden-{index}"), None);
+        assert_eq!(hidden, before, "hide must leave no pixels");
     }
-    let stopped = bus.call("comp.record.stop",json!({"session":record["session"]}));
-    assert_eq!(stopped["dropped"],0,"{stopped}");
+    let stopped = bus.call("comp.record.stop", json!({"session":record["session"]}));
+    assert_eq!(stopped["dropped"], 0, "{stopped}");
     let mut reader = media_vfl::reader::Reader::open(&path).unwrap();
     let mut final_pixels = Vec::new();
-    while let Some(frame) = reader.read().unwrap() { final_pixels = decoded_rgb(frame.pixels); }
-    assert_eq!(final_pixels,before);
+    while let Some(frame) = reader.read().unwrap() {
+        final_pixels = decoded_rgb(frame.pixels);
+    }
+    assert_eq!(final_pixels, before);
 }
 
 fn osd_helper(action: &str, root: &Path, rest: &[&str], _url: Option<&str>) -> Output {
