@@ -40,6 +40,7 @@ write_file($root .. "/managed.pid", to_string(pid()))
 $notices = []
 $outcome = {value:nil}
 $closing = false
+$agent_corner = {value:nil}
 $context_event = {value:nil}
 $popup_calls = {args:nil, installs:0}
 $restart_control = {armed:false,expected_exit:nil,reads:0}
@@ -51,6 +52,7 @@ if $config.case == "output-context" then
   write_file($root .. "/two-outputs", "fixture")
   $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu"
 end
+if $config.case == "agent-seat" then $vars.MIX_TEST_VIUD_AGENT_SEAT_ALLOW = "viu" end
 chmod($root, 0o700)
 if contains(["side-percent","mode","mode-echo"], $config.case) then $vars["MIX_TEST_RECORD_FIXTURE"]=$root end
 write_file($root .. "/preferences.json", json_encode({scene_host:false}))
@@ -58,6 +60,11 @@ $_deadline = timer_once(90, "deadline")
 
 fn check($ok, $why)
   if not $ok then raise("PANEL_LIVE", $why) end
+end
+
+on comp-headless.corner.clicked.v2
+  global $agent_corner
+  $agent_corner.value = $event.args
 end
 
 on context.received
@@ -89,6 +96,32 @@ on scenes.install
   global $popup_calls
   $popup_calls.installs = $popup_calls.installs + 1
   reply(10, {error_code:"UNEXPECTED_INSTALL"})
+end
+
+fn agent_seat_case()
+  $source = "---\nscene: 1\nname: agent-corner-probe\ncitizen: panel-snapshot-gate\nwindow: {\"kind\":\"edge\",\"edge\":\"bottom\",\"h\":40}\n---\n```mix\nroot: {widget: label, label: Agent corner fixture}\n```\n"
+  rpc("shell", "shell.scene.load", {source:$source})
+  rpc("shell", "shell.panel.mode", {edge:"bottom",mode:"hidden"})
+  $before = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
+  rpc("comp-headless", "comp.input.pointer.move", {seat:"agent",x:1,y:719})
+  sleep(0.5)
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"left",action:"click"})
+  $until = monotonic() + 5
+  while rpc("shell", "shell.props.get").panels.bottom.mode != "pinned"
+    check(monotonic() < $until, "agent corner left click did not pin panel")
+    sleep(0.025)
+  end
+  check(($agent_corner.value ?? {}).seat == "agent", "corner event omitted agent identity")
+  check($agent_corner.value.button == "left", "wrong corner click event")
+  rpc("comp-headless", "comp.input.pointer.button", {seat:"agent",button:"right",action:"click"})
+  $until = monotonic() + 5
+  while rpc("shell", "shell.props.get").panels.bottom.mode != "docked"
+    check(monotonic() < $until, "agent corner right click did not dock panel")
+    sleep(0.025)
+  end
+  $after = rpc("comp-headless", "comp.props.get", {path:"input.seats"})
+  check(deep_eq($before.human, $after.human), "agent input changed the human seat")
+  print("AGENT_CORNER_PIN_DOCK_PASSED")
 end
 
 fn output_context_case()
@@ -809,6 +842,11 @@ on snapshot.run async
     end
     start_child("host", [$viu,"--host"])
     ready("shell", "shell.ping")
+    if $config.case == "agent-seat" then
+      agent_seat_case()
+      $outcome.value = {ok:true}
+      return
+    end
     if $config.case == "output-context" then
       output_context_case()
       $outcome.value = {ok:true}
@@ -900,5 +938,6 @@ on snapshot.run
   print("LIVE_RESULT " .. json_encode($outcome.value))
   finish(($outcome.value ?? {}).ok == true ? 0 : 1)
 end
+subscribe("comp-headless.corner.clicked.v2")
 subscribe("shell.panel.changed")
 task_start("snapshot.run", "{}")

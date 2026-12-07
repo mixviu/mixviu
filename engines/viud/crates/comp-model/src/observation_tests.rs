@@ -418,7 +418,7 @@ fn corner_clicked_v2_wire_has_press_modifiers_even_when_empty() {
 #[test]
 fn corner_clicked_wire_matches_entered_and_left() {
     let clicked = ObservationRecord::CornerClicked {
-            seat: surfaces::SeatKind::Human,
+        seat: surfaces::SeatKind::Human,
         output: "o_nested".into(),
         corner: Corner::BottomRight,
         dwell_ms: 217,

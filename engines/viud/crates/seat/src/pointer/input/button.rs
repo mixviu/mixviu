@@ -43,7 +43,11 @@ pub fn button<I: InputBackend>(event: &<I as InputBackend>::PointerButtonEvent, 
     button_on::<I>(event, _loop, surfaces::SeatKind::Human);
 }
 
-pub fn button_on<I: InputBackend>(event: &I::PointerButtonEvent, _loop: &mut Loop, seat: surfaces::SeatKind) {
+pub fn button_on<I: InputBackend>(
+    event: &I::PointerButtonEvent,
+    _loop: &mut Loop,
+    seat: surfaces::SeatKind,
+) {
     if seat == surfaces::SeatKind::Agent {
         agent_button::<I>(event, _loop, seat);
         return;
@@ -255,25 +259,45 @@ pub fn button_on<I: InputBackend>(event: &I::PointerButtonEvent, _loop: &mut Loo
 
 /// The device-independent policy uses the invoking seat's focus and grabs.
 /// Primary-seat canvas tools and compositor UI own their separate input state.
-fn agent_button<I: InputBackend>(event: &I::PointerButtonEvent, lp: &mut Loop, seat: surfaces::SeatKind) {
+fn agent_button<I: InputBackend>(
+    event: &I::PointerButtonEvent,
+    lp: &mut Loop,
+    seat: surfaces::SeatKind,
+) {
     let pressed = event.state() == ButtonState::Pressed;
     if world::comp::corners::panel_button_on(lp, seat, event.button_code(), pressed)
         || world::comp::corners::button_on(lp, seat, event.button_code(), pressed)
     {
         return;
     }
-    let Some(handle) = world::comp::injection::seat(lp, seat) else { return };
-    let (Some(pointer), Some(keyboard)) = (handle.get_pointer(), handle.get_keyboard()) else { return };
-    if pressed && !pointer.is_grabbed()
+    let Some(handle) = world::comp::injection::seat(lp, seat) else {
+        return;
+    };
+    let (Some(pointer), Some(keyboard)) = (handle.get_pointer(), handle.get_keyboard()) else {
+        return;
+    };
+    if pressed
+        && !pointer.is_grabbed()
         && let Some(hit) = surface_under_filtered(lp, pointer.current_location(), &|hit| {
             hit.window().is_none_or(|window| window.visible(lp))
         })
     {
-        native_press::press::apply_focus_on(lp, seat, &hit, &keyboard, SERIAL_COUNTER.next_serial());
+        native_press::press::apply_focus_on(
+            lp,
+            seat,
+            &hit,
+            &keyboard,
+            SERIAL_COUNTER.next_serial(),
+        );
     }
-    pointer.button(&mut lp.state, &ButtonEvent {
-        serial: SERIAL_COUNTER.next_serial(), time: event.time_msec(),
-        button: event.button_code(), state: event.state(),
-    });
+    pointer.button(
+        &mut lp.state,
+        &ButtonEvent {
+            serial: SERIAL_COUNTER.next_serial(),
+            time: event.time_msec(),
+            button: event.button_code(),
+            state: event.state(),
+        },
+    );
     pointer.frame(&mut lp.state);
 }

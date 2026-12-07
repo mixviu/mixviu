@@ -2100,7 +2100,7 @@ pub fn apply_bindings(lp: &mut Loop) {
         match action {
             BindingAction::TileFocused(direction) => {
                 if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat) {
-                    let _ = , seat,
+                    let _ = binding_window(lp, seat,
                         &WindowOp::TileKey {
                             id,
                             generation,
@@ -2125,7 +2125,7 @@ pub fn apply_bindings(lp: &mut Loop) {
                         BindingAction::MinimizeFocused => WindowOp::Minimize { id, generation },
                         _ => unreachable!(),
                     };
-                    let _ = , seat, &op);
+                    let _ = binding_window(lp, seat, &op);
                 }
             }
             BindingAction::RestoreFocused => {
@@ -2139,9 +2139,9 @@ pub fn apply_bindings(lp: &mut Loop) {
                         generation,
                         &target,
                     ) {
-                        let _ = , seat, &op);
+                        let _ = binding_window(lp, seat, &op);
                     }
-                    let _ = , seat,
+                    let _ = binding_window(lp, seat,
                         &WindowOp::Focus {
                             id,
                             generation,
@@ -2152,11 +2152,11 @@ pub fn apply_bindings(lp: &mut Loop) {
             }
             BindingAction::RequestCloseFocused => {
                 if let Some((id, generation)) = world::comp::bindings::focused_window_on(lp, seat) {
-                    let _ = , seat, &WindowOp::Close { id, generation });
+                    let _ = binding_window(lp, seat, &WindowOp::Close { id, generation });
                 }
             }
             BindingAction::RestoreMostRecentlyMinimized => {
-                let _ = , seat,
+                let _ = binding_window(lp, seat,
                     &WindowOp::Restore {
                         target: None,
                         activate: true,
@@ -2165,7 +2165,7 @@ pub fn apply_bindings(lp: &mut Loop) {
             }
             BindingAction::WorkspaceJump(n) => {
                 let index = WorkspaceIndex::Absolute(u32::from(n));
-                let _ = , seat,
+                let _ = binding_window(lp, seat,
                     &WindowOp::SwitchWorkspace {
                         output: None,
                         index,
@@ -2179,7 +2179,7 @@ pub fn apply_bindings(lp: &mut Loop) {
                 } else {
                     WorkspaceIndex::Next
                 };
-                let _ = , seat,
+                let _ = binding_window(lp, seat,
                     &WindowOp::SwitchWorkspace {
                         output: None,
                         index,
@@ -2194,7 +2194,7 @@ pub fn apply_bindings(lp: &mut Loop) {
                     && !crate::input::exclusive_layer(lp)
                 {
                     let index = WorkspaceIndex::Absolute(u32::from(n));
-                    let _ = , seat,
+                    let _ = binding_window(lp, seat,
                         &WindowOp::SendToWorkspace {
                             id,
                             generation,

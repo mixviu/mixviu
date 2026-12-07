@@ -110,7 +110,8 @@ impl Corners {
     }
 
     pub fn seats_deadline(&self) -> Option<Instant> {
-        self.next_deadline().into_iter()
+        self.next_deadline()
+            .into_iter()
             .chain(self.agent.as_ref().and_then(|agent| agent.next_deadline()))
             .min()
     }
@@ -469,7 +470,12 @@ pub fn panel_button(lp: &mut Loop, button: u32, pressed: bool) -> bool {
     panel_button_on(lp, surfaces::SeatKind::Human, button, pressed)
 }
 
-pub fn panel_button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: bool) -> bool {
+pub fn panel_button_on(
+    lp: &mut Loop,
+    seat: surfaces::SeatKind,
+    button: u32,
+    pressed: bool,
+) -> bool {
     if !PANEL_INPUT.load(std::sync::atomic::Ordering::Acquire) {
         return false;
     }
@@ -516,7 +522,8 @@ fn seat_pointer(lp: &Loop, seat: surfaces::SeatKind) -> Option<ButtonPointer> {
     if seat == surfaces::SeatKind::Human {
         let point = lp.inner.pointer().motion;
         let output = select_pointer_output(
-            lp.inner.space_state().state.outputs(), lp.inner.cursor_output.as_deref(),
+            lp.inner.space_state().state.outputs(),
+            lp.inner.cursor_output.as_deref(),
         )?;
         return button_pointer(&output, Point::from((point.x, point.y)));
     }
@@ -526,10 +533,13 @@ fn seat_pointer(lp: &Loop, seat: surfaces::SeatKind) -> Option<ButtonPointer> {
         let geometry = space.output_geometry(output)?;
         if geometry.to_f64().contains(Point::from((x, y))) {
             let scale = output.current_scale().fractional_scale();
-            return button_pointer(output, Point::from((
-                (x - f64::from(geometry.loc.x)) * scale,
-                (y - f64::from(geometry.loc.y)) * scale,
-            )));
+            return button_pointer(
+                output,
+                Point::from((
+                    (x - f64::from(geometry.loc.x)) * scale,
+                    (y - f64::from(geometry.loc.y)) * scale,
+                )),
+            );
         }
     }
     None
@@ -545,9 +555,16 @@ pub fn sample_agent(lp: &mut Loop) -> bool {
     let hot = if let Some(pointer) = pointer.filter(|_| !corners.suppressed) {
         corners.sample(
             &pointer.output,
-            (pointer.size.0 / pointer.scale, pointer.size.1 / pointer.scale),
-            (pointer.local.x / pointer.scale, pointer.local.y / pointer.scale),
-            (0.0, 0.0), locked,
+            (
+                pointer.size.0 / pointer.scale,
+                pointer.size.1 / pointer.scale,
+            ),
+            (
+                pointer.local.x / pointer.scale,
+                pointer.local.y / pointer.scale,
+            ),
+            (0.0, 0.0),
+            locked,
         )
     } else {
         corners.reset();
@@ -563,16 +580,29 @@ fn sync_seat_constraint(lp: &mut Loop, seat: surfaces::SeatKind, was_engaged: bo
         return;
     }
     let engaged = lp.inner.comp.corners.for_seat_mut(seat).engaged().is_some();
-    let Some(handle) = super::injection::seat(lp, seat) else { return };
-    let Some(pointer) = handle.get_pointer() else { return };
-    let Some(surface) = pointer.current_focus() else { return };
+    let Some(handle) = super::injection::seat(lp, seat) else {
+        return;
+    };
+    let Some(pointer) = handle.get_pointer() else {
+        return;
+    };
+    let Some(surface) = pointer.current_focus() else {
+        return;
+    };
     if engaged && !was_engaged {
         lp.state.deactivate_constraint_for(&surface, &pointer);
-    } else if !engaged && was_engaged
-        && handle.get_keyboard().and_then(|k| k.current_focus()).as_ref() == Some(&surface)
+    } else if !engaged
+        && was_engaged
+        && handle
+            .get_keyboard()
+            .and_then(|k| k.current_focus())
+            .as_ref()
+            == Some(&surface)
     {
         with_pointer_constraint(&surface, &pointer, |constraint| {
-            if let Some(constraint) = constraint && !constraint.is_active() {
+            if let Some(constraint) = constraint
+                && !constraint.is_active()
+            {
                 constraint.activate();
             }
         });
@@ -724,7 +754,11 @@ pub fn button_on(lp: &mut Loop, seat: surfaces::SeatKind, button: u32, pressed: 
         })
         .unwrap_or_default();
     let locked = super::session_lock::active(lp);
-    lp.inner.comp.corners.for_seat_mut(seat).press(button, modifiers, locked)
+    lp.inner
+        .comp
+        .corners
+        .for_seat_mut(seat)
+        .press(button, modifiers, locked)
 }
 
 /// The output the cursor is on: its smithay name and scale.
@@ -773,7 +807,10 @@ mod tests {
             let agent = corners.for_seat_mut(SeatKind::Agent);
             assert_eq!(agent.engaged(), Some(Corner::TopLeft));
             assert!(agent.press(button, vec![], false));
-            assert!(!corners.release(button), "human release cannot end an agent press");
+            assert!(
+                !corners.release(button),
+                "human release cannot end an agent press"
+            );
             let agent = corners.for_seat_mut(SeatKind::Agent);
             assert_eq!(agent.owned_buttons(), [button]);
             assert!(agent.release(button));
@@ -781,7 +818,11 @@ mod tests {
                 matches!(topic, CornerTopic::ClickedV2 { button, .. } if *button == name)
             }).collect();
             assert_eq!(clicks.len(), 1);
-            let event = clicks.into_iter().next().unwrap().into_record_on(7, SeatKind::Agent);
+            let event = clicks
+                .into_iter()
+                .next()
+                .unwrap()
+                .into_record_on(7, SeatKind::Agent);
             let body: serde_json::Value = serde_json::from_str(&event.wire().body).unwrap();
             assert_eq!(body["seat"], "agent");
             assert_eq!(body["button"], name);

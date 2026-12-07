@@ -96,37 +96,62 @@ impl Bindings {
             return self;
         }
         let rows = self.user.rows().to_vec();
-        let profile = self.state.as_ref().map(|state| (state.profile(), state.enabled()));
-        self.agent.get_or_insert_with(|| Box::new(Self {
-            user: UserKeys::new(rows),
-            state: profile.map(|(profile, enabled)| BindingState::for_profile(profile, enabled)),
-            ..Self::default()
-        }))
+        let profile = self
+            .state
+            .as_ref()
+            .map(|state| (state.profile(), state.enabled()));
+        self.agent.get_or_insert_with(|| {
+            Box::new(Self {
+                user: UserKeys::new(rows),
+                state: profile
+                    .map(|(profile, enabled)| BindingState::for_profile(profile, enabled)),
+                ..Self::default()
+            })
+        })
     }
 
     pub fn take_seated_pending(&mut self) -> Vec<(surfaces::SeatKind, BindingAction)> {
         use surfaces::SeatKind;
-        let mut pending: Vec<_> = self.take_pending().into_iter()
-            .map(|action| (SeatKind::Human, action)).collect();
+        let mut pending: Vec<_> = self
+            .take_pending()
+            .into_iter()
+            .map(|action| (SeatKind::Human, action))
+            .collect();
         if let Some(agent) = self.agent.as_mut() {
-            pending.extend(agent.take_pending().into_iter().map(|action| (SeatKind::Agent, action)));
+            pending.extend(
+                agent
+                    .take_pending()
+                    .into_iter()
+                    .map(|action| (SeatKind::Agent, action)),
+            );
         }
         pending
     }
 
     pub fn take_seated_comp_fires(&mut self) -> Vec<(surfaces::SeatKind, UserFire)> {
         use surfaces::SeatKind;
-        let mut fires: Vec<_> = self.take_comp_fires().into_iter()
-            .map(|fire| (SeatKind::Human, fire)).collect();
+        let mut fires: Vec<_> = self
+            .take_comp_fires()
+            .into_iter()
+            .map(|fire| (SeatKind::Human, fire))
+            .collect();
         if let Some(agent) = self.agent.as_mut() {
-            fires.extend(agent.take_comp_fires().into_iter().map(|fire| (SeatKind::Agent, fire)));
+            fires.extend(
+                agent
+                    .take_comp_fires()
+                    .into_iter()
+                    .map(|fire| (SeatKind::Agent, fire)),
+            );
         }
         fires
     }
 
     pub fn take_stop_agent(&mut self) -> bool {
         let human = std::mem::take(&mut self.stop_agent);
-        let agent = self.agent.as_mut().is_some_and(|agent| std::mem::take(&mut agent.stop_agent));
+        let agent = self
+            .agent
+            .as_mut()
+            .is_some_and(|agent| std::mem::take(&mut agent.stop_agent));
         human || agent
     }
     /// Synthetic human-seat releases ended every held binding and repeat.
@@ -226,7 +251,8 @@ impl Bindings {
     /// longer than [`BUS_FIRE_TTL`] is dropped.
     pub fn take_bus_fires(&mut self) -> Vec<UserFire> {
         let now = Instant::now();
-        let mut fires: Vec<_> = self.bus_fires
+        let mut fires: Vec<_> = self
+            .bus_fires
             .drain(..)
             .filter(|(queued, _)| now.duration_since(*queued) <= BUS_FIRE_TTL)
             .map(|(_, fire)| fire)
@@ -267,7 +293,10 @@ impl Bindings {
             }
         };
         let count = rows.len();
-        let agent_changed = self.agent.as_mut().is_some_and(|agent| agent.user.replace(rows.clone()));
+        let agent_changed = self
+            .agent
+            .as_mut()
+            .is_some_and(|agent| agent.user.replace(rows.clone()));
         let changed = self.user.replace(rows) || agent_changed;
         if changed {
             info!("user keymap {}: {count} user-key bindings", path.display());
@@ -419,7 +448,14 @@ pub fn key(
     keysym: Option<u32>,
     modifiers: &ModifiersState,
 ) -> bool {
-    key_on(lp, surfaces::SeatKind::Human, keycode, pressed, keysym, modifiers)
+    key_on(
+        lp,
+        surfaces::SeatKind::Human,
+        keycode,
+        pressed,
+        keysym,
+        modifiers,
+    )
 }
 
 pub fn key_on(
@@ -558,7 +594,9 @@ pub fn focused_window(lp: &Loop) -> Option<(u64, u64)> {
 
 pub fn focused_window_on(lp: &Loop, seat: surfaces::SeatKind) -> Option<(u64, u64)> {
     use dispatcher::wire::trait_::surface_event::SurfaceHandle;
-    let surface = super::injection::seat(lp, seat)?.get_keyboard()?.current_focus()?;
+    let surface = super::injection::seat(lp, seat)?
+        .get_keyboard()?
+        .current_focus()?;
     let registry = &lp.inner.comp.registry;
     let mut id = registry.id_for_handle(&SurfaceHandle::resolve(&surface))?;
     for _ in 0..64 {

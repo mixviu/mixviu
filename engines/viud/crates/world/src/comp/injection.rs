@@ -35,7 +35,10 @@ use crate::state::Loop;
 
 /// Resolve input ownership explicitly. The primary seat is never substituted
 /// while an agent event is being handled.
-pub fn seat(lp: &Loop, kind: SeatKind) -> Option<smithay::input::Seat<dispatcher::state::Dispatch>> {
+pub fn seat(
+    lp: &Loop,
+    kind: SeatKind,
+) -> Option<smithay::input::Seat<dispatcher::state::Dispatch>> {
     match kind {
         SeatKind::Human => Some(lp.state.seat.seat.clone()),
         SeatKind::Agent => lp.state.seat.agent.clone(),

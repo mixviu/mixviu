@@ -251,5 +251,9 @@ pub fn key_on(lp: &mut Loop, seat: surfaces::SeatKind, code: Keycode, pressed: b
     } else {
         KeyState::Released
     };
-    crate::keyboard::input::keyboard::input_received_on::<Injected>(&Key { time, code, state }, lp, seat);
+    crate::keyboard::input::keyboard::input_received_on::<Injected>(
+        &Key { time, code, state },
+        lp,
+        seat,
+    );
 }

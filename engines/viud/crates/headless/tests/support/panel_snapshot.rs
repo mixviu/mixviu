@@ -174,6 +174,11 @@ fn furniture_events_carry_output_context() {
 }
 
 #[test]
+fn agent_corner_pins_and_docks_the_native_panel_with_seat_attribution() {
+    run_case("agent-seat");
+}
+
+#[test]
 fn real_loader_and_host_restore_panel_snapshots_without_retry() {
     run_case("normal");
 }
