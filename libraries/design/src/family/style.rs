@@ -1466,6 +1466,8 @@ mod tests {
                 Scheme::Forest, Scheme::Sunset, Scheme::Mono] {
                 let dictionary = resolve(scheme);
                 assert_eq!(dictionary.style, reference.style, "{scheme:?}/{mode:?}");
+                assert_eq!(dictionary.metrics, reference.metrics, "{scheme:?}/{mode:?}");
+                assert_eq!(dictionary.scales, reference.scales, "{scheme:?}/{mode:?}");
                 assert_eq!(dictionary.style.unwrap().widgets, Widgets::Chrome);
                 let chrome = dictionary.chrome.unwrap();
                 let palette = ["chrome", "accent", "primary_bg"].map(|role|
@@ -1607,7 +1609,14 @@ mod tests {
                     else {
                         panic!("{scheme:?}/{mode:?}/{style:?} must compile");
                     };
-                    let DesignCompileResult::Success(new) = crate::compile_design(&today, context)
+                    // The old document keeps its pair grammar. Today the six
+                    // colours use the house form; Plain remains selectable for
+                    // compatibility until the legacy styles are retired.
+                    let mut today_context = context;
+                    if style.is_none() && !scheme.is_chrome_scheme() {
+                        today_context.style = Some(Style::Plain);
+                    }
+                    let DesignCompileResult::Success(new) = crate::compile_design(&today, today_context)
                     else {
                         panic!("today's design compiles");
                     };
