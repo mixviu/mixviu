@@ -179,8 +179,8 @@ pub fn describe_key(def: &KeyDef) -> Value {
         out.insert("read".into(), def.read.into());
         out.insert("write".into(), def.write.into());
     }
-    if def.path == "appearance.accent" {
-        out.insert("swatches".into(), swatches());
+    if let Some(tier) = def.tier {
+        out.insert("tier".into(), tier.into());
     }
     if !def.domains.is_empty() {
         let names: Vec<&str> = def.domains.iter().map(|d| d.name()).collect();

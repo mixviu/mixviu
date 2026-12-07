@@ -56,7 +56,6 @@ fn described_choices($s,$key)
     $id=$meta.label.."-"..replace(to_string($value),"_","-")
     push($out,{value:$value,label_id:$id,label:$labels[$id] ?? to_string($value),description:$labels[$id.."-desc"]})
   end
-  if $key=="appearance.style" and $meta.kind!=nil then $out=concat([{value:nil,label:text_for("look-style-own")}],$out) end
   return $out
 end
 fn initial_ui()

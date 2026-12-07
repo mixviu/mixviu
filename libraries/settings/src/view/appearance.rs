@@ -128,6 +128,45 @@ impl View for Appearance {
     fn read(r: &Reader) -> Self {
         Self {
             mode: r.text("appearance.mode"),
+            scheme: crate::registry::theming::scheme(&r.text("appearance.scheme")).into(),
+            // The v1 house form is today's Adwaita token bundle. Keep the
+            // legacy compiler spelling at this boundary until S8 removes it.
+            style: { r.text("appearance.form"); Some("adwaita".into()) },
+            accent: Accent::Auto,
+            window_bg: None,
+            container_bg: None,
+            text_tint: None,
+            control_tint: None,
+            contrast: r.text("appearance.contrast"),
+            roundness: Roundness::from_name(&r.text("appearance.roundness")).unwrap_or_default(),
+            density: Density::from_name(&r.text("appearance.density")).unwrap_or_default(),
+            frosted: Frosted {
+                thickness: 6,
+                opacity: 0.5,
+                panel: false,
+                applets: false,
+                system: false,
+                windows: false,
+            },
+            font_family: r.opt_text("appearance.font_family"),
+            font_weight: r
+                .opt_int("appearance.font_weight")
+                .and_then(|w| u16::try_from(w).ok()),
+            font_size: r.opt_number("appearance.font_size"),
+            mono_family: r.opt_text("appearance.mono_family"),
+            icon_stroke: r.opt_number("appearance.icon_stroke"),
+            accent_palette: None,
+            export_toolkits: r.bool("appearance.export_toolkits"),
+            export_desktop: r.bool("appearance.export_desktop"),
+            source: r.opt_text("appearance.source"),
+        }
+    }
+}
+
+impl Appearance {
+    pub(crate) fn historical(r: &Reader) -> Self {
+        Self {
+            mode: r.text("appearance.mode"),
             scheme: r.text("appearance.scheme"),
             style: r.opt_text("appearance.style"),
             accent: Accent::of(&r.text("appearance.accent")),

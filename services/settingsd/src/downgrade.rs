@@ -103,7 +103,7 @@ pub fn downgrade(
     let source = format5_source(&store, binding);
     // The format-5 text to keep, None when it is already kept (a resumed run)
     // or there is none to keep.
-    let (candidate, mut report, keep) = if from_kept {
+    let (candidate, mut report, keep) = if from_kept || store.root().join(KEPT).exists() {
         // The kept record is for when the live files are damaged too: a
         // format-5 record that does not read only loses the report of what
         // changed since the migration.

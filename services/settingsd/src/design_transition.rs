@@ -62,3 +62,12 @@ pub(crate) fn compile(
     let effective = crate::test_design::project(effective);
     Ok(effective)
 }
+
+/// Removed inputs remain readable only while authenticating an older registry.
+pub(crate) fn compile_historical(
+    values: &settings::registry::Values,
+    source: &str,
+) -> anyhow::Result<BTreeMap<String, Effective>> {
+    settings::resolve::values::resolve_historical(values, source)
+        .map_err(|e| anyhow::anyhow!("historical compilation refused: {e:?}"))
+}

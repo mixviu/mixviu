@@ -206,7 +206,7 @@ impl Accepted {
                 &table,
             )
             .map_err(anyhow::Error::msg)?;
-            crate::design_transition::compile(
+            crate::design_transition::compile_historical(
                 &registry::transitions::historical(&self.values, &steps),
                 &self.embedded_source,
             )

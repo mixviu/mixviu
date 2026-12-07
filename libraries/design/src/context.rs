@@ -13,9 +13,9 @@ pub enum Scheme {
     Stone,
     Forest,
     Sunset,
+    #[default]
     Mono,
     Pro,
-    #[default]
     Studio,
     Classic,
     Breeze,
@@ -677,7 +677,7 @@ impl DesignContext {
     /// against it.
     pub const fn revision_one() -> Self {
         Self {
-            scheme: Scheme::Ocean,
+            scheme: Scheme::Mono,
             mode: Mode::Light,
             contrast: Contrast::Normal,
             style: None,
