@@ -139,10 +139,8 @@ pub fn look(look: &Look, app: Option<&str>) -> Option<Theme> {
         Some(name) if appearance.contrast != "high" => name,
         _ => &appearance.contrast,
     };
-    let style = match &appearance.style {
-        None => None,
-        Some(name) => Some(Style::from_name(name)?),
-    };
+    // mixviu's v1 form is the Adwaita token bundle in the legacy compiler.
+    let style = Some(Style::Adwaita);
     // Step 2: the compile, with the accent and, under the derived scheme
     // only, the tints (an authored scheme has no slot for them, A3).
     let context = DesignContext {
@@ -446,13 +444,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_appearance_is_the_embedded_default() {
+    fn the_frozen_format_four_default_is_studio() {
         let theme = theme(&Appearance::default()).expect("drawable");
-        let embedded = Theme::embedded();
-        assert_eq!(
-            (theme.scheme(), theme.mode(), theme.style_axis()),
-            (embedded.scheme(), embedded.mode(), embedded.style_axis())
-        );
+        assert_eq!(theme.scheme(), Scheme::Studio);
+        assert_eq!(theme.mode(), Mode::Dark);
     }
 
     #[test]
@@ -578,9 +573,9 @@ mod tests {
     }
 
     #[test]
-    fn the_default_look_is_the_derived_mixos_and_round() {
+    fn the_default_look_is_mono_and_round() {
         let theme = look(&look_of(&[]), None).expect("drawable");
-        assert_eq!(theme.scheme(), Scheme::Mixos);
+        assert_eq!(theme.scheme(), Scheme::Mono);
         assert_eq!(theme.mode(), Mode::Dark);
         let style = theme.style();
         let [_, xs, s, m, _, xl] = design::geometry::Roundness::Round.radii();
@@ -745,46 +740,32 @@ mod tests {
     }
 
     #[test]
-    fn the_accent_and_the_mode_reach_the_theme() {
+    fn the_family_accent_and_mode_reach_the_theme() {
         for mode in [Mode::Dark, Mode::Light] {
-            let theme = look(
-                &look_of(&[
-                    ("appearance.scheme", "studio".into()),
-                    ("appearance.accent", "green".into()),
-                    ("appearance.mode", mode.name().into()),
-                ]),
-                None,
-            )
-            .unwrap();
+            let theme = look(&look_of(&[
+                ("appearance.scheme", "forest".into()),
+                ("appearance.mode", mode.name().into()),
+            ]), None).unwrap();
+            let expected = Theme::for_context(DesignContext {
+                scheme: Scheme::Forest, mode, style: Some(Style::Adwaita), ..Default::default()
+            });
             assert_eq!(theme.mode(), mode);
-            assert_eq!(
-                theme.accent().map(|a| a.to_hex()),
-                Some(design::Swatch::Green.colour(mode).to_hex())
-            );
+            assert_eq!(theme.accent(), expected.accent());
         }
-        let auto = look_of(&[
-            ("appearance.mode", "auto".into()),
-            ("state.appearance.daylight", true.into()),
-        ]);
+        let auto = look_of(&[("appearance.mode", "auto".into()), ("state.appearance.daylight", true.into())]);
         assert_eq!(look(&auto, None).unwrap().mode(), Mode::Light);
     }
 
     #[test]
-    fn a_tint_reaches_the_derived_scheme_only() {
-        let tinted = |scheme: &str| {
-            look(
-                &look_of(&[
-                    ("appearance.scheme", scheme.into()),
-                    ("appearance.window_bg", "#203040".into()),
-                ]),
-                None,
-            )
-            .unwrap()
-        };
-        let plain =
-            |scheme: &str| look(&look_of(&[("appearance.scheme", scheme.into())]), None).unwrap();
-        assert_ne!(tinted("mixos").dictionary(), plain("mixos").dictionary());
-        assert_eq!(tinted("studio").dictionary(), plain("studio").dictionary());
+    fn retired_wire_tints_and_accents_do_not_override_the_family() {
+        for scheme in ["mono", "forest"] {
+            let base = look_of(&[("appearance.scheme", scheme.into())]);
+            let mut old_wire = base.clone();
+            old_wire.appearance.window_bg = Some("#203040".into());
+            old_wire.appearance.accent = settings::view::Accent::Colour("#ff0000".into());
+            old_wire.appearance.style = Some("classic".into());
+            assert_eq!(look(&base, None).unwrap().dictionary(), look(&old_wire, None).unwrap().dictionary());
+        }
     }
 
     /// R5: a tune beats the roundness it overrides; density scales the
