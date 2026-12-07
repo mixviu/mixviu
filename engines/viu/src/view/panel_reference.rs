@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Frozen #483 reference used only by the strength-none identity test.
 use super::*;
-fn contrast(a: Color32, b: Color32) -> f32 {
+pub(super) fn contrast(a: Color32, b: Color32) -> f32 {
     let luminance = |c: Color32| {
         let c = egui::Rgba::from(c);
         0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()

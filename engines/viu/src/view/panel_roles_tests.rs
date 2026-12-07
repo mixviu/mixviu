@@ -251,67 +251,67 @@ fn furniture_colour_ports_and_expression_literals_are_semantic() {
     }
 }
 
-    #[test]
-    fn furniture_ink_is_readable_on_every_shared_surface() {
-        for scheme in design::Scheme::ALL {
-            for mode in [design::Mode::Light, design::Mode::Dark] {
-                let theme = toolkit::Theme::for_context(design::DesignContext {
-                    scheme,
-                    mode,
-                    ..Default::default()
-                });
-                for preview in design::Scheme::ALL {
-                    let role = format!("panel.accent.{}", preview.name());
-                    assert!(scene_colour(&theme, &role).is_some(), "{role}");
-                }
-                for source in FURNITURE
-                    .iter()
-                    .copied()
-                    .chain([include_str!("../../../../share/scenes/lib/models.mix")])
-                {
-                    for role in source
-                        .split(['"', '\''])
-                        .map(|s| s.trim_end_matches('\\'))
-                        .filter(|s| s.starts_with("panel.") && *s != "panel.accent.")
-                    {
-                        assert!(
-                            scene_colour(&theme, role).is_some(),
-                            "{scheme:?} {mode:?} {role}"
-                        );
-                    }
-                }
-                for surface in [
-                    "panel.background",
-                    "panel.raised",
-                    "panel.hover",
-                    "panel.accent-soft",
-                ] {
-                    let bg = scene_colour(&theme, surface).unwrap();
-                    assert_eq!(bg.a(), 255);
-                    if mode == design::Mode::Light {
-                        assert_ne!(bg, Color32::WHITE);
-                    }
-                    for ink in [
-                        "panel.foreground",
-                        "panel.muted",
-                        "panel.accent",
-                        "panel.warning",
-                        "panel.danger",
-                        "panel.success",
-                    ] {
-                        assert!(
-                            contrast(bg, scene_colour(&theme, ink).unwrap()) >= 4.5,
-                            "{scheme:?} {mode:?} {surface} {ink}"
-                        );
-                    }
-                }
-                assert_ne!(
-                    scene_colour(&theme, "panel.raised"),
-                    scene_colour(&theme, "panel.hover")
-                );
-                let bytes = |name| design::roles::from_bytes(scene_colour(&theme, name).unwrap().to_array());
-                assert!(design::roles::ratio(bytes("panel.background"), bytes("panel.border")) >= 1.3);
+#[test]
+fn furniture_ink_is_readable_on_every_shared_surface() {
+    for scheme in design::Scheme::ALL {
+        for mode in [design::Mode::Light, design::Mode::Dark] {
+            let theme = toolkit::Theme::for_context(design::DesignContext {
+                scheme,
+                mode,
+                ..Default::default()
+            });
+            for preview in design::Scheme::ALL {
+                let role = format!("panel.accent.{}", preview.name());
+                assert!(scene_colour(&theme, &role).is_some(), "{role}");
             }
+            for source in FURNITURE
+                .iter()
+                .copied()
+                .chain([include_str!("../../../../share/scenes/lib/models.mix")])
+            {
+                for role in source
+                    .split(['"', '\''])
+                    .map(|s| s.trim_end_matches('\\'))
+                    .filter(|s| s.starts_with("panel.") && *s != "panel.accent.")
+                {
+                    assert!(
+                        scene_colour(&theme, role).is_some(),
+                        "{scheme:?} {mode:?} {role}"
+                    );
+                }
+            }
+            for surface in [
+                "panel.background",
+                "panel.raised",
+                "panel.hover",
+                "panel.accent-soft",
+            ] {
+                let bg = scene_colour(&theme, surface).unwrap();
+                assert_eq!(bg.a(), 255);
+                if mode == design::Mode::Light {
+                    assert_ne!(bg, Color32::WHITE);
+                }
+                for ink in [
+                    "panel.foreground",
+                    "panel.muted",
+                    "panel.accent",
+                    "panel.warning",
+                    "panel.danger",
+                    "panel.success",
+                ] {
+                    assert!(
+                        reference::contrast(bg, scene_colour(&theme, ink).unwrap()) >= 4.5,
+                        "{scheme:?} {mode:?} {surface} {ink}"
+                    );
+                }
+            }
+            assert_ne!(
+                scene_colour(&theme, "panel.raised"),
+                scene_colour(&theme, "panel.hover")
+            );
+            let bytes =
+                |name| design::roles::from_bytes(scene_colour(&theme, name).unwrap().to_array());
+            assert!(design::roles::ratio(bytes("panel.background"), bytes("panel.border")) >= 1.3);
         }
     }
-
+}
