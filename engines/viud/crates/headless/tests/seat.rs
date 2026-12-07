@@ -41,13 +41,18 @@ fn ending_an_agent_drag_preserves_human_drag_artwork_focus_and_holds() {
             (Agent, agent_surface.clone(), (23.0, 29.0).into()),
         ];
         if dropped {
-            h.wire.state.dropped(None, false, agent.clone(), (0.0, 0.0).into());
+            h.wire
+                .state
+                .dropped(None, false, agent.clone(), (0.0, 0.0).into());
         } else {
             h.wire.state.cancelled(agent.clone(), (0.0, 0.0).into());
             assert_eq!(h.wire.state.toplevel_drag.moves.len(), 1);
         }
         assert!(h.wire.state.dnd.for_seat(Human).active);
-        assert_eq!(h.wire.state.dnd.for_seat(Human).icon, Some(human_surface.clone()));
+        assert_eq!(
+            h.wire.state.dnd.for_seat(Human).icon,
+            Some(human_surface.clone())
+        );
         assert!(!h.wire.state.dnd.for_seat(Agent).active);
         assert!(h.wire.state.dnd.for_seat(Agent).icon.is_none());
         assert_eq!(
