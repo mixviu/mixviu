@@ -77,6 +77,11 @@ fn refresh_tabs($s)
   if len(keys($s.restore))==0 and $s.restore_active!=nil then
     $s.active=min(max(0,$s.restore_active),max(0,len($s.tabs)-1));$s.restore_active=nil
   end
+  if $s.launch_focus!=nil and $s.session_loaded and len(keys($s.restore))==0 then
+    for $i=0 to len($s.tabs)-1
+      if $s.tabs[$i].path==$s.launch_focus then $s.active=$i;$s.launch_focus=nil end
+    end
+  end
   $s.busy=any($s.tabs,fn($t)=$t.phase!="live" or not $t.idle) or len($s.running)>0 or len($s.queue)>0
   return $s
 end

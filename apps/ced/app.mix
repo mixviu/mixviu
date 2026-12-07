@@ -146,6 +146,14 @@ on edit.changed
 end
 on bus.connected
   if not $state.recovery_checked then viu_timer("recovery-survey",500,{kind:"recovery-survey"}) end
+  -- Files named on the command line (launch.mix), once: the session restore
+  -- skips any path already opening, and launch_focus keeps the last one active.
+  if not ($state.launch_opened ?? false) then
+    $state.launch_opened=true
+    for $path in $state.launch.paths ?? []
+      $state=$ced_core.operation($state,"open",{path:$path});$state.launch_focus=$ced_core.open_location($path).path
+    end
+  end
   if not $state.session_loaded and not any(concat($state.queue,values($state.running)),fn($j)=$j.kind=="session-load") then $state=$ced_core.queue_job($state,"session-load",{}) end
   subscribe("edit.changed")
   subscribe("noded.props.changed")

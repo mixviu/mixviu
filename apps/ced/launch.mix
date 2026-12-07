@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT OR Apache-2.0
+-- Launch policy: `ced [--] [FILE[:LINE[:COL]]...]`. Runs before any window
+-- or Bus connection. Paths are made absolute here, against the caller's
+-- working directory, because a running editor that receives them has its own.
+fn plan($args)
+  $paths=[];$only_paths=false
+  for $arg in $args
+    if $only_paths then push($paths,$arg)
+    elif $arg=="--" then $only_paths=true
+    elif starts_with($arg,"--") then raise("ARGUMENT","unknown option "..$arg.." (usage: ced [--] [FILE[:LINE[:COL]]...])")
+    else push($paths,$arg) end
+  end
+  $absolute=[]
+  for $path in $paths
+    if $path=='~' then $path=env("HOME","/")
+    elif starts_with($path,'~/') then $path=path_join(env("HOME","/"),slice($path,2)) end
+    push($absolute,if starts_with($path,"/") then $path else path_join(cwd(),$path) end)
+  end
+  -- A running editor opens the files and comes forward; otherwise the new
+  -- editor reads `paths` from $app_launch once it is on the Bus.
+  $activation=if len($absolute)>0 then [{command:"ced.open",body:{paths:$absolute}}] else [] end
+  push($activation,{command:"ced.show",body:{}})
+  return {paths:$absolute,activation:$activation}
+end
