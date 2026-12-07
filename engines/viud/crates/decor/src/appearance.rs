@@ -262,7 +262,18 @@ mod tests {
             )
             .unwrap();
             let updated = build(&snapshot).unwrap();
-            assert_eq!(updated.theme.accent(), snapshot.effective["desktop"].accent);
+            // The seal retains the authored interpretation; live tinting
+            // takes the family's accent seed rather than its old soft fill.
+            let document = design::parse_design_source(
+                design::SourceIdentity::new("family-accent-input"),
+                settings::EMBEDDED_DEFAULT_SOURCE,
+            ).unwrap();
+            let design::DesignCompileResult::Success(authored) = design::compile_design_context(
+                &document,
+                DesignContext {scheme:Scheme::from_name(scheme).unwrap(),mode:Mode::Light,..Default::default()},
+            ) else {panic!("authored family")};
+            assert_eq!(updated.theme.scheme().name(), scheme);
+            assert_eq!(updated.theme.accent().unwrap().to_srgba8(), authored.candidate.dictionary().colours.primitives["palette.accent.default"].to_srgba8());
         }
         for style in ChromeStyle::ALL {
             let chrome = look.chrome(style);
