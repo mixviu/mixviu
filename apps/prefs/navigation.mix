@@ -22,6 +22,8 @@ for $side in ["left","right"]
   end
   push($pages,$p)
 end
+-- Registry-derived tier page, alongside the generated side-panel pages.
+push($pages,{"backend": nil, "drawers": [], "icon": "flask-conical", "id": "appearance_experimental", "kind": "sections", "parent": "appearance", "sections": [{"id": "experimental", "rows": [], "source": nil, "title": nil}], "title": "Experimental"})
 $catalog=require("catalog.mix")
 $look=require("look.mix")
 $labels={}
