@@ -53,9 +53,7 @@ pub fn dispatch_on(
     // it tracks the cursor, so it would otherwise be the answer to every hit and
     // the drop target underneath would never be reached. Computed before the
     // filter so the closure does not also borrow `_loop`.
-    let carried = (seat == surfaces::SeatKind::Human)
-        .then(|| _loop.state.toplevel_drag.carried_surface())
-        .flatten();
+    let carried = _loop.state.toplevel_drag.carried_surface(seat);
     let under = surface_under_filtered(_loop, position_normalized, &|hit| {
         if let (Some(carried), Some(window)) = (carried.as_ref(), hit.window())
             && find::is_surface(window, carried)

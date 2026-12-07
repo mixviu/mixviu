@@ -241,7 +241,7 @@ pub fn drain_lifecycle(_loop: &mut Loop) {
 /// coordinates and the camera is applied at render time — so it goes in
 /// unprojected.
 fn _apply_toplevel_drag_moves(state: &mut Loop) {
-    for (surface, location) in std::mem::take(&mut state.state.toplevel_drag.moves) {
+    for (_, surface, location) in std::mem::take(&mut state.state.toplevel_drag.moves) {
         // Resolved across ALL worlds, and mapped into the one that actually holds
         // it. A drag can outlive the world it started in, and every `space_state`
         // accessor is bound to `spawn_target` — so after a switch the carried
@@ -312,7 +312,7 @@ fn _initial_mapped(state: &mut Loop, window: Window) {
     let carried = state
         .state
         .toplevel_drag
-        .carried_with_offset()
+        .carried_with_offset(surfaces::SeatKind::Human)
         .filter(|(surface, _)| find::is_surface(&window, surface))
         .and_then(|(_, offset)| {
             let pointer = state.state.seat.seat.get_pointer()?;

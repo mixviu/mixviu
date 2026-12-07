@@ -74,6 +74,7 @@ pub struct ToplevelDragData {
     /// True while the underlying DnD grab is running. `destroy` in that window
     /// is an `ongoing_drag` protocol error.
     pub active: Mutex<bool>,
+    seat: Mutex<Option<surfaces::SeatKind>>,
     /// The toplevel the drag STARTED on — the subsurface root of the pointer's
     /// focus when the grab was installed. Read by [`live`](Self::live).
     origin: Mutex<Option<WlSurface>>,
@@ -85,6 +86,7 @@ impl ToplevelDragData {
             source,
             attached: Mutex::new(None),
             active: Mutex::new(false),
+            seat: Mutex::new(None),
             origin: Mutex::new(None),
         }
     }
@@ -127,6 +129,14 @@ impl ToplevelDragData {
         Some(attached)
     }
 
+    pub fn set_seat(&self, seat: surfaces::SeatKind) {
+        *self.seat.lock().unwrap() = Some(seat);
+    }
+
+    pub fn seat(&self) -> Option<surfaces::SeatKind> {
+        *self.seat.lock().unwrap()
+    }
+
     pub fn set_active(&self, on: bool) {
         if let Ok(mut a) = self.active.lock() {
             *a = on;
@@ -167,7 +177,7 @@ pub struct ToplevelDragState {
     /// Positions the grab queued for the window it is carrying, in world
     /// logical coordinates. The grab cannot place the window itself (`Dispatch`
     /// owns no `Space`), so the frame hook applies these.
-    pub moves: Vec<(WlSurface, Point<f64, Logical>)>,
+    pub moves: Vec<(surfaces::SeatKind, WlSurface, Point<f64, Logical>)>,
     /// Toplevels a carry has just finished with. Drained into the window
     /// lifecycle queue, which re-syncs their placeholder to where the carry
     /// left them.
@@ -192,12 +202,13 @@ impl ToplevelDragState {
     /// enough either, because then the drag has no target at all and the window
     /// underneath — the one the user is actually aiming at — never sees an
     /// enter or a drop. Excluding it here lets the hit fall through to it.
-    pub fn carried_surface(&self) -> Option<WlSurface> {
+    pub fn carried_surface(&self, seat: surfaces::SeatKind) -> Option<WlSurface> {
         self.drags
             .values()
             .filter(|d| d.is_alive())
             .filter_map(|d| d.data::<ToplevelDragData>())
             .filter(|d| d.active.lock().is_ok_and(|a| *a))
+            .filter(|d| d.seat() == Some(seat))
             .find_map(|d| d.live().map(|a| a.surface))
     }
 
@@ -206,12 +217,13 @@ impl ToplevelDragState {
     /// Needed wherever the carried window has to be re-anchored without a
     /// pointer motion to hang it off — a camera pan or zoom moves the world
     /// under a stationary cursor, and emits no motion event at all.
-    pub fn carried_with_offset(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
+    pub fn carried_with_offset(&self, seat: surfaces::SeatKind) -> Option<(WlSurface, Point<i32, Logical>)> {
         self.drags
             .values()
             .filter(|d| d.is_alive())
             .filter_map(|d| d.data::<ToplevelDragData>())
             .filter(|d| d.active.lock().is_ok_and(|a| *a))
+            .filter(|d| d.seat() == Some(seat))
             .find_map(|d| d.live().map(|a| (a.surface, a.offset)))
     }
 
@@ -224,9 +236,9 @@ impl ToplevelDragState {
     /// would answer a legal request with `ongoing_drag`, which kills the
     /// client. Clearing here makes that unreachable regardless of how the
     /// grab teardown and the client's next request interleave.
-    pub fn deactivate_all(&mut self) {
+    pub fn deactivate_seat(&mut self, seat: surfaces::SeatKind) {
         for drag in self.drags.values() {
-            if let Some(d) = drag.data::<ToplevelDragData>() {
+            if let Some(d) = drag.data::<ToplevelDragData>() && d.seat() == Some(seat) {
                 d.set_active(false);
             }
         }
@@ -297,7 +309,7 @@ pub trait ToplevelDragHost {
     /// Move `surface`'s window to `location`, given in **world** logical
     /// coordinates — already the space `Space::map_element` stores, so no
     /// camera projection may be applied on the way.
-    fn queue_toplevel_drag_move(&mut self, surface: WlSurface, location: Point<f64, Logical>);
+    fn queue_toplevel_drag_move(&mut self, seat: surfaces::SeatKind, surface: WlSurface, location: Point<f64, Logical>);
 }
 
 pub fn create_global<W>(dh: &DisplayHandle)

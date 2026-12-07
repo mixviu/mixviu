@@ -346,7 +346,7 @@ impl<A: WireTrait + 'static> Wire<A> {
     /// only by a physical button release. This path therefore lands on `cancel()`
     /// and can never emit `dnd_drop_performed`, which is owed to real drops alone.
     fn abort_toplevel_drag(&mut self) {
-        let Some(carried) = self.state.toplevel_drag.carried_surface() else {
+        let Some(carried) = self.state.toplevel_drag.carried_surface(surfaces::SeatKind::Human) else {
             return;
         };
         let Some(pointer) = self.state.seat.seat.get_pointer() else {

@@ -117,7 +117,9 @@ impl<D: DragHost + 'static, S: Source> PointerGrab<D> for ToplevelDragGrab<D, S>
         if let Some(a) = &attached {
             // `event.location` is already in world space (see the module note), so the
             // surface-local offset subtracts straight off it.
-            data.queue_toplevel_drag_move(a.surface.clone(), event.location - a.offset.to_f64());
+            if let Some(seat) = self.drag.data::<ToplevelDragData>().and_then(|d| d.seat()) {
+                data.queue_toplevel_drag_move(seat, a.surface.clone(), event.location - a.offset.to_f64());
+            }
         }
         self.inner
             .motion(data, handle, suppress_self(focus, attached.as_ref()), event);
