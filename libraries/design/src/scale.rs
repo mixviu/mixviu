@@ -38,12 +38,8 @@ impl Scale {
         self.accent[5] = accent;
         self.accent[6] = interpolate(accent, self.neutral[10], 0.15, hue);
         for (i, step) in STEPS.iter().enumerate().take(5) {
-            self.accent[i] = interpolate(
-                self.neutral[0],
-                accent,
-                f64::from(*step - 50) / 450.0,
-                hue,
-            );
+            self.accent[i] =
+                interpolate(self.neutral[0], accent, f64::from(*step - 50) / 450.0, hue);
         }
         for (i, step) in STEPS.iter().enumerate().skip(7) {
             self.accent[i] = interpolate(

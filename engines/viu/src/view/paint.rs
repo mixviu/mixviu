@@ -476,7 +476,7 @@ pub(crate) fn paint(scene: &mut SceneUi, ui: &mut Ui, emit: &mut Vec<SceneMessag
                                 },
                             )
                         } else {
-                            scene_colour(&scene.theme(), port_text(&node, "border"))
+                            scene_colour(&scene.theme(), port_text(&node, "outline"))
                         };
                         if let Some(border) = border {
                             painter.rect_stroke(

@@ -3,25 +3,63 @@ use super::*;
 
 #[test]
 fn selected_border_is_painted_and_high_fallback_changes_it_on_hover() {
-    fn has_border(shape:&egui::Shape,colour:Color32)->bool {
+    fn has_border(shape: &egui::Shape, colour: Color32) -> bool {
         match shape {
-            egui::Shape::Rect(rect)=>rect.stroke.width==1.0 && rect.stroke.color==colour,
-            egui::Shape::Vec(shapes)=>shapes.iter().any(|s|has_border(s,colour)),
-            _=>false,
+            egui::Shape::Rect(rect) => rect.stroke.width == 1.0 && rect.stroke.color == colour,
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| has_border(s, colour)),
+            _ => false,
         }
     }
-    let source="---\nscene: 1\nname: selected-border\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"selected\"]}\nselected:{widget:\"row\",height:40,width:120,background:\"panel.selected\",hover:\"panel.hover\",children:[]}\n```\n";
-    for (mode,contrast) in [(design::Mode::Light,design::Contrast::Normal),(design::Mode::Dark,design::Contrast::High)] {
-        let theme=Arc::new(toolkit::Theme::for_context(design::DesignContext{scheme:design::Scheme::Mono,mode,contrast,..Default::default()}));
-        let mut scene=super::super::SceneUi::with_theme(super::super::tests::content(source,None,false),theme.clone());
-        let ctx=egui::Context::default();
+    let source = "---\nscene: 1\nname: selected-border\ncitizen: test\n---\n```mix\nroot:{widget:\"column\",children:[\"selected\"]}\nselected:{widget:\"row\",height:40,min_width:120,max_width:120,background:\"panel.selected\",hover:\"panel.hover\",children:[]}\n```\n";
+    for (mode, contrast) in [
+        (design::Mode::Light, design::Contrast::Normal),
+        (design::Mode::Dark, design::Contrast::High),
+    ] {
+        let theme = Arc::new(toolkit::Theme::for_context(design::DesignContext {
+            scheme: design::Scheme::Mono,
+            mode,
+            contrast,
+            ..Default::default()
+        }));
+        let mut scene = super::super::SceneUi::with_theme(
+            super::super::tests::content(source, None, false),
+            theme.clone(),
+        );
+        let ctx = egui::Context::default();
         scene.setup(&ctx);
-        let mut pointer=pos2(300.0,200.0);
+        let mut pointer = pos2(300.0, 200.0);
         for frame in 0..3 {
-            let output=ctx.run_ui(egui::RawInput{time:Some(frame as f64),screen_rect:Some(Rect::from_min_size(pos2(0.0,0.0),vec2(400.0,300.0))),events:vec![egui::Event::PointerMoved(pointer)],..Default::default()},|ui|scene.show(ui,&mut Vec::new()));
-            let name=if frame==2 {"panel.selected-hover-border"}else{"panel.selected-border"};
-            assert!(output.shapes.iter().any(|s|has_border(&s.shape,scene_colour(&theme,name).unwrap())),"{mode:?} {contrast:?} frame={frame}");
-            if frame==1 {pointer=scene.layout.placed.iter().find(|p|p.id=="selected").unwrap().rect.center();}
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(frame as f64),
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))),
+                    events: vec![egui::Event::PointerMoved(pointer)],
+                    ..Default::default()
+                },
+                |ui| scene.show(ui, &mut Vec::new()),
+            );
+            let name = if frame == 2 {
+                "panel.selected-hover-border"
+            } else {
+                "panel.selected-border"
+            };
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| has_border(&s.shape, scene_colour(&theme, name).unwrap())),
+                "{mode:?} {contrast:?} frame={frame}"
+            );
+            if frame == 1 {
+                pointer = scene
+                    .layout
+                    .placed
+                    .iter()
+                    .find(|p| p.id == "selected")
+                    .unwrap()
+                    .rect
+                    .center();
+            }
             output.drop_without_applying_deltas();
         }
     }
@@ -44,7 +82,11 @@ fn strength_none_preserves_every_unexempted_panel_pixel() {
                 ..Default::default()
             });
             let roles = roles(&theme, 0.0).unwrap();
-            assert_eq!(linear(roles.panel("pressed").unwrap()),toolkit::style::visuals(&theme).widgets.active.weak_bg_fill,"{scheme:?} {mode:?} pressed");
+            assert_eq!(
+                linear(roles.panel("pressed").unwrap()),
+                toolkit::style::visuals(&theme).widgets.active.weak_bg_fill,
+                "{scheme:?} {mode:?} pressed"
+            );
             for name in [
                 "background",
                 "raised",
